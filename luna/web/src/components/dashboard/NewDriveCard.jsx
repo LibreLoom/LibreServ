@@ -30,7 +30,7 @@ export default function NewDriveCard({ drives }) {
           )}
         </p>
         <Button size="sm" variant="primary" asChild>
-          <Link to="/files#unrecognized-drives">{single ? "Add drive" : "Add drives"}</Link>
+          <Link to="/files#unrecognized-drives" state={single ? { openAddDrive: true } : undefined}>{single ? "Add drive" : "Add drives"}</Link>
         </Button>
       </div>
     </Card>

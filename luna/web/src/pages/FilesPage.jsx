@@ -603,6 +603,16 @@ export default function FilesPage() {
     setInspectFor(drive);
     inspectDrive(drive);
   }, [resetInspect, resetAdopt, inspectDrive]);
+  // The dashboard's single-drive "Add drive" button asks for the window straight away, once.
+  const openedFor = useRef("");
+  useEffect(() => {
+    if (!location.state?.openAddDrive || openedFor.current === location.key) return;
+    const ready = unknownDrives.filter((d) => !d.formatting && d.size_bytes);
+    if (unknownDrives.length !== 1 || ready.length !== 1) return;
+    openedFor.current = location.key;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- opens the window the dashboard asked for
+    openDetectedDrive(ready[0]);
+  }, [location.state, location.key, unknownDrives, openDetectedDrive]);
   const showDetectedProgress = useCallback((drive) => {
     setEraseDevice({ name: drive.name, model: drive.model, label: drive.model || "", format_id: drive.format_id });
   }, []);
