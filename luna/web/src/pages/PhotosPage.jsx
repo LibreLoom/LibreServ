@@ -1964,7 +1964,7 @@ export default function PhotosPage() {
       )}
 
       {photoQuery.isLoading && photos.length === 0 && activeSegment === "library" && (
-        <PhotosLoadingStatus label="Loading library…" />
+        <PhotosLoadingStatus label={search ? "Searching…" : "Loading library…"} spinnerFirst={!!search} />
       )}
 
       {indexing && photos.length === 0 && !photoQuery.isLoading && activeSegment === "library" && (
@@ -2105,7 +2105,7 @@ export default function PhotosPage() {
       )}
 
       {photoQuery.isLoading && photos.length === 0 && activeSegment === "favorites" && (
-        <PhotosLoadingStatus label="Loading favorites…" />
+        <PhotosLoadingStatus label={search ? "Searching…" : "Loading favorites…"} spinnerFirst={!!search} />
       )}
 
       {noFavorites && (
@@ -2608,21 +2608,23 @@ export default function PhotosPage() {
   );
 }
 
-function PhotosLoadingStatus({ label }) {
+function PhotosLoadingStatus({ label, spinnerFirst = false }) {
   return (
     <div
       className="flex items-center justify-center gap-3 py-20 text-secondary"
       role="status"
       aria-live="polite"
     >
+      {spinnerFirst && <Spinner size="lg" decorative className="text-secondary" />}
       <p className="text-sm font-mono">{label}</p>
-      <Spinner size="lg" decorative className="text-secondary" />
+      {!spinnerFirst && <Spinner size="lg" decorative className="text-secondary" />}
     </div>
   );
 }
 
 PhotosLoadingStatus.propTypes = {
   label: PropTypes.string.isRequired,
+  spinnerFirst: PropTypes.bool,
 };
 
 function AlbumsPanel({

@@ -555,6 +555,21 @@ describe("PhotosPage", () => {
     expect(screen.queryByText(/Loading library/i)).not.toBeInTheDocument();
   });
 
+  it("says Searching with a spinner first while a search is loading", async () => {
+    /** @type {((value?: unknown) => void) | undefined} */
+    let releasePhotos;
+    const photosHold = new Promise((resolve) => {
+      releasePhotos = resolve;
+    });
+    stubPhotosFetch({ photosHold });
+    renderPhotos();
+    await userEvent.type(await screen.findByLabelText("Search photos"), "beach");
+    const status = await screen.findByText(/Searching/i);
+    expect(screen.queryByText(/Loading library/i)).not.toBeInTheDocument();
+    expect(status.parentElement?.firstElementChild).toHaveAttribute("data-slot", "spinner");
+    releasePhotos?.();
+  });
+
   it("shows a centered spinner while favorites are still loading", async () => {
     /** @type {((value?: unknown) => void) | undefined} */
     let releasePhotos;
