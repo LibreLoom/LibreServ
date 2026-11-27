@@ -452,9 +452,9 @@ HintShell.propTypes = {
 /**
  * ⓘ for a longer explanation next to a label or badge.
  *
- * @param {HintSharedProps & { label?: string }} props
+ * @param {HintSharedProps & { label?: string, triggerClassName?: string }} props
  */
-export function InfoHint({ content, surface = "secondary", delayMs, className, label = "More about this" }) {
+export function InfoHint({ content, surface = "secondary", delayMs, className, triggerClassName, label = "More about this" }) {
   return (
     <HintShell
       content={content}
@@ -492,6 +492,7 @@ export function InfoHint({ content, surface = "secondary", delayMs, className, l
             "focus-visible:ring-2 focus-visible:ring-accent",
             "hover:bg-current/15 motion-safe:transition-[color,background-color,scale] motion-safe:duration-150",
             textClass,
+            triggerClassName,
           )}
         >
           <Info size={ICON_SIZE.sm} aria-hidden="true" />
@@ -506,6 +507,7 @@ InfoHint.propTypes = {
   surface: PropTypes.oneOf(["primary", "secondary"]),
   delayMs: PropTypes.number,
   className: PropTypes.string,
+  triggerClassName: PropTypes.string,
   label: PropTypes.string,
 };
 

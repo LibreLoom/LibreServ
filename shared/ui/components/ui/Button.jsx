@@ -50,7 +50,7 @@ import { cn } from "../../lib/utils";
 import { useSmoothResize } from "../../hooks/useSmoothResize";
 import { haptic } from "../../utils/haptics";
 import Spinner from "./Spinner.jsx";
-import { Tooltip } from "./Tooltip.jsx";
+import { InfoHint, Tooltip } from "./Tooltip.jsx";
 
 // Minimal Slot implementation — merges props onto the single element child.
 // Replaces the radix-ui Slot dependency for the asChild pattern. Tolerates
@@ -126,6 +126,19 @@ export const buttonVariants = cva(
   }
 );
 
+// [resting, hover] label colours of a button, for the info icon laid over it.
+function hintColors(variant, surface) {
+  const onPage = surface === "primary";
+  if (variant === "primary") return ["text-secondary", "peer-hover:text-primary"];
+  if (variant === "secondary") return ["text-primary", "peer-hover:text-secondary"];
+  if (variant === "accent") return ["text-primary", "peer-hover:text-primary"];
+  if (variant === "danger") return ["text-secondary", "peer-hover:text-primary"];
+  if (variant === "outline") {
+    return onPage ? ["text-secondary", "peer-hover:text-primary"] : ["text-primary", "peer-hover:text-secondary"];
+  }
+  return onPage ? ["text-secondary", ""] : ["text-primary", ""];
+}
+
 /**
  * @param {{
  *   children?: any, variant?: string, size?: string, loading?: boolean,
@@ -153,6 +166,7 @@ export default function Button({
   asChild = false,
   className = "",
   tooltip,
+  hint,
   title,
   onClick,
   haptic: hapticProp,
@@ -324,6 +338,36 @@ export default function Button({
     </button>
   );
 
+  if (hint) {
+    // A button cannot hold another button, so the info icon sits over the
+    // pill's right edge as a sibling. It takes the label's colour, hover included.
+    const [rest, hover] = hintColors(variant, surface);
+    return (
+      <span className="relative inline-flex">
+        {cloneElement(buttonEl, {
+          className: cn(buttonEl.props.className, "peer pr-10"),
+        })}
+        <span
+          className={cn(
+            "pointer-events-none absolute inset-y-0 right-2 inline-flex items-center",
+            "motion-safe:transition-colors",
+            rest,
+            hover,
+          )}
+        >
+          <span className="pointer-events-auto inline-flex">
+            <InfoHint
+              label={hint.label}
+              content={hint.content}
+              surface={surface}
+              triggerClassName="text-inherit"
+            />
+          </span>
+        </span>
+      </span>
+    );
+  }
+
   if (tooltip) {
     return (
       <Tooltip content={tooltip} surface={surface}>
@@ -349,6 +393,7 @@ Button.propTypes = {
   asChild: PropTypes.bool,
   className: PropTypes.string,
   tooltip: PropTypes.node,
+  hint: PropTypes.object,
   title: PropTypes.string,
   autoFocus: PropTypes.bool,
   ref: PropTypes.oneOfType([
