@@ -31,7 +31,7 @@ function tokenProblem(status) {
   return "";
 }
 
-/** The device token inside Settings → About → Advanced: its state for everyone, set and replace for Admins. */
+/** The device token inside Settings -> About -> Advanced: its state for everyone, set and replace for Admins. */
 export default function DeviceTokenAdvanced({ className = "" }) {
   const queryClient = useQueryClient();
   const { addToast } = useToast();
@@ -155,7 +155,6 @@ export default function DeviceTokenAdvanced({ className = "" }) {
         onClose={() => setOpen(false)}
       >
         <div className="space-y-4">
-          {problem ? <PageNotice variant="error">{problem}</PageNotice> : null}
           <p className="text-sm text-primary">
             Your device token is printed in the quick-start guide that came with your Luna, or shown when it was created in{" "}
             <a

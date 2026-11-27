@@ -107,7 +107,7 @@ describe("DeviceTokenAdvanced", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   });
 
-  it("shows a refused token inline in the section and the modal", async () => {
+  it("shows a refused token in the section but not in the replace modal", async () => {
     stubApi(true, { connect_error: "Luna Connect did not accept this device token." });
     const user = userEvent.setup();
     renderSection();
@@ -116,7 +116,7 @@ describe("DeviceTokenAdvanced", () => {
     expect(await screen.findByText("Luna Connect did not accept this device token.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Replace token" }));
     const dialog = await screen.findByRole("dialog", { name: "Replace device token" });
-    expect(within(dialog).getByText("Luna Connect did not accept this device token.")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Luna Connect did not accept this device token.")).not.toBeInTheDocument();
     expect(within(dialog).getByText(/quick-start guide/)).toBeInTheDocument();
     expect(within(dialog).getByRole("link", { name: "Luna Connect" })).toHaveAttribute(
       "href",
