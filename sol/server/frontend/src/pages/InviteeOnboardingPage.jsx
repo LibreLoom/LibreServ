@@ -11,6 +11,8 @@ import {
   meetsPasswordPolicy,
   PASSWORD_POLICY_HINT,
 } from "@libreloom/ui/lib/passwordPolicy.js";
+import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
+import { checkPasswordBreach } from "../lib/passwordCheck.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
@@ -29,6 +31,9 @@ export default function InviteeOnboardingPage() {
   const [error, setError] = useState(null);
 
   const passwordOk = meetsPasswordPolicy(password);
+  // Asked when the password is first entered (leaving the field), not after Finish setup.
+  const breach = usePasswordBreachCheck(checkPasswordBreach);
+  const breachMessage = breach.breachMessageFor(password);
 
   useEffect(() => {
     let cancelled = false;
@@ -45,6 +50,10 @@ export default function InviteeOnboardingPage() {
     if (!username.trim() || !passwordOk || submitting) return;
     setSubmitting(true);
     setError(null);
+    if ((await breach.run(password)) === "breached") {
+      setSubmitting(false);
+      return;
+    }
     try {
       const res = await api(`/auth/invite/${token}/redeem`, {
         method: "POST",
@@ -91,7 +100,7 @@ export default function InviteeOnboardingPage() {
 
   const isAdmin = invite.role === "admin";
   const usernameShake = error && /username/i.test(error) ? error : null;
-  const passwordShake = error && !usernameShake ? error : null;
+  const passwordShake = breachMessage || (error && !usernameShake ? error : null);
 
   return (
     <main className="fixed inset-0 grid place-items-center surface-primary px-4 overflow-auto" id="main-content" tabIndex={-1} data-slot="invitee-onboarding">
@@ -148,6 +157,7 @@ export default function InviteeOnboardingPage() {
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                onBlur={() => breach.run(password)}
                 placeholder={PASSWORD_POLICY_HINT}
                 className=" border-2 border-secondary rounded-pill p-2 outline-none focus:border-accent w-full"
                 autoComplete="new-password"
@@ -157,6 +167,7 @@ export default function InviteeOnboardingPage() {
                 password={password}
                 surface="primary"
               />
+              {breachMessage && <Alert variant="error" message={breachMessage} className="mt-3" />}
             </div>
           </ShakeTarget>
 
@@ -164,7 +175,7 @@ export default function InviteeOnboardingPage() {
             type="submit"
             variant="secondary"
             surface="primary"
-            loading={submitting}
+            loading={submitting || breach.checkingFor(password)}
             disabled={submitting || !username.trim() || !passwordOk}
             className="mt-6 p-2"
           >

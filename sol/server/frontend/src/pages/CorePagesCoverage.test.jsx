@@ -15,6 +15,10 @@ const testState = vi.hoisted(() => ({
   search: "",
 }));
 
+vi.mock("../lib/passwordCheck.js", () => ({
+  checkPasswordBreach: vi.fn(async () => ({ status: "clean" })),
+}));
+
 vi.mock("react-router-dom", async (importOriginal) => {
   const original = /** @type {Record<string, any>} */ (await importOriginal());
   return {
@@ -378,16 +382,19 @@ describe("MyProfile", () => {
         body: JSON.stringify({ email: "new@example.test" }),
       }),
     );
-    expect(testState.auth.request).toHaveBeenCalledWith(
-      "/auth/change-password",
-      expect.objectContaining({
-        body: JSON.stringify({
-          old_password: "OldPassword123",
-          new_password: "NewPassword123",
+    // The breach check runs first, so the change call follows a moment later.
+    await waitFor(() =>
+      expect(testState.auth.request).toHaveBeenCalledWith(
+        "/auth/change-password",
+        expect.objectContaining({
+          body: JSON.stringify({
+            old_password: "OldPassword123",
+            new_password: "NewPassword123",
+          }),
         }),
-      }),
+      ),
     );
-    expect(testState.addToast).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(testState.addToast).toHaveBeenCalledTimes(2));
   });
 
   it("shows local validation and API errors", async () => {

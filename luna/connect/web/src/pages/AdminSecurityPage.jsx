@@ -7,6 +7,8 @@ import { Input } from "../components/ui/input.jsx";
 import ShakeTarget from "../components/ui/shake-target.jsx";
 import { Label } from "../components/ui/label.jsx";
 import { adminApi, useAdminAuth } from "../context/AdminAuthContext.jsx";
+import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
+import { checkPasswordBreach } from "../lib/passwordCheck.js";
 import { KeyRound, Plus, Shield, Trash2, Users } from "lucide-react";
 
 export default function AdminSecurityPage() {
@@ -23,6 +25,11 @@ export default function AdminSecurityPage() {
   const [showAdminForm, setShowAdminForm] = useState(false);
   const [newAdmin, setNewAdmin] = useState({ email: "", password: "", name: "" });
   const [busy, setBusy] = useState("");
+  // Asked when a new password is first entered (leaving the field), not after Update/Create.
+  const pwdBreach = usePasswordBreachCheck(checkPasswordBreach);
+  const adminBreach = usePasswordBreachCheck(checkPasswordBreach);
+  const pwdBreachMessage = pwdBreach.breachMessageFor(pwd.next);
+  const adminBreachMessage = adminBreach.breachMessageFor(newAdmin.password);
 
   const loadAdmins = () =>
     adminApi("/admin/admins")
@@ -76,6 +83,10 @@ export default function AdminSecurityPage() {
       return;
     }
     setBusy("password");
+    if ((await pwdBreach.run(pwd.next)) === "breached") {
+      setBusy("");
+      return;
+    }
     try {
       await adminApi("/admin/password", {
         method: "POST",
@@ -94,6 +105,10 @@ export default function AdminSecurityPage() {
     setBusy("create-admin");
     setAdminsError("");
     setAdminFormError("");
+    if ((await adminBreach.run(newAdmin.password)) === "breached") {
+      setBusy("");
+      return;
+    }
     try {
       await adminApi("/admin/admins", {
         method: "POST",
@@ -184,15 +199,17 @@ export default function AdminSecurityPage() {
           </div>
           <div>
             <Label htmlFor="new-password">New password</Label>
-            <ShakeTarget shake={pwdError}>
+            <ShakeTarget shake={pwdError || pwdBreachMessage}>
               <Input
                 id="new-password"
                 type="password"
                 placeholder="At least 12 characters"
                 value={pwd.next}
                 onChange={(e) => setPwd({ ...pwd, next: e.target.value })}
+                onBlur={() => pwdBreach.run(pwd.next)}
               />
             </ShakeTarget>
+            {pwdBreachMessage && <p className="mt-1 text-sm text-error">{pwdBreachMessage}</p>}
           </div>
           <div>
             <Label htmlFor="confirm-password">Confirm new password</Label>
@@ -342,9 +359,11 @@ export default function AdminSecurityPage() {
                     type="password"
                     value={newAdmin.password}
                     onChange={(e) => setNewAdmin({ ...newAdmin, password: e.target.value })}
+                    onBlur={() => adminBreach.run(newAdmin.password)}
                     placeholder="At least 12 characters"
                   />
                 </ShakeTarget>
+                {adminBreachMessage && <p className="mt-1 text-sm text-error">{adminBreachMessage}</p>}
               </div>
               {adminFormError && <p className="text-sm text-error">{adminFormError}</p>}
               <div className="flex gap-2">

@@ -20,6 +20,8 @@ import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import useLabelErrorState from "@libreloom/ui/hooks/useLabelErrorState.js";
 import PasswordStrengthChecklist from "@libreloom/ui/components/common/PasswordStrengthChecklist.jsx";
 import { meetsPasswordPolicy, passwordChecks } from "@libreloom/ui/lib/passwordPolicy.js";
+import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
+import { checkPasswordBreach } from "../lib/passwordCheck.js";
 import Login from "./Login";
 
 // ─── Step constants ───────────────────────────────────────────────────────────
@@ -602,6 +604,8 @@ function AccountStep({ onSuccess, onError }) {
   const [showPw, setShowPw]         = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [fieldError, setFieldError] = useState(null);
+  // Asked when the password is first entered (leaving the field), not after the confirm field.
+  const breach = usePasswordBreachCheck(checkPasswordBreach);
 
   const pw       = form.admin_password;
   const confirm  = form.confirm_password;
@@ -611,7 +615,9 @@ function AccountStep({ onSuccess, onError }) {
   // them would reject valid passwords the backend accepts.
   const meetsPolicy = meetsPasswordPolicy(pw);
   const confirmOk   = confirm === pw && pw !== "";
+  const breachMessage = breach.breachMessageFor(pw);
   const isValid  =
+    !breachMessage &&
     !!(form.admin_username.trim() &&
     form.admin_email.trim() &&
     pw &&
@@ -628,6 +634,10 @@ function AccountStep({ onSuccess, onError }) {
     if (!isValid || submitting) return;
     setSubmitting(true);
     setFieldError(null);
+    if ((await breach.run(pw)) === "breached") {
+      setSubmitting(false);
+      return;
+    }
     try {
       const res = await api("/setup/complete", {
         method:  "POST",
@@ -650,10 +660,10 @@ function AccountStep({ onSuccess, onError }) {
     fieldError && /username/i.test(fieldError) ? fieldError : null;
   const emailShake =
     fieldError && /email/i.test(fieldError) ? fieldError : null;
-  const passwordShake =
-    fieldError && (!usernameShake && !emailShake || /password/i.test(fieldError))
+  const passwordShake = breachMessage ||
+    (fieldError && (!usernameShake && !emailShake || /password/i.test(fieldError))
       ? fieldError
-      : null;
+      : null);
 
   return (
     <>
@@ -720,6 +730,7 @@ function AccountStep({ onSuccess, onError }) {
                   placeholder="At least 12 characters"
                   value={pw}
                   onChange={handleChange}
+                  onBlur={() => breach.run(pw)}
                   disabled={submitting}
                   required
                   className={cn(WIZARD_INPUT_CLASS, "pr-12")}
@@ -739,6 +750,11 @@ function AccountStep({ onSuccess, onError }) {
               {/* Strength bar + label */}
               {strength && (
                 <PasswordStrengthChecklist password={pw} />
+              )}
+              {breachMessage && (
+                <p className="text-xs text-error mt-1.5 translate-x-5" role="alert">
+                  {breachMessage}
+                </p>
               )}
             </FormField>
             </ShakeTarget>

@@ -34,6 +34,57 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/revoke-devices", post(revoke_devices))
         .route("/api/v1/auth/me", get(me).patch(update_me))
         .route("/api/v1/auth/status", get(status))
+        .route("/api/v1/auth/password-check", post(password_check))
+}
+
+#[derive(Deserialize)]
+struct PasswordCheckBody {
+    password: String,
+}
+
+/// Asks the breach list about a password the person just typed, so the form
+/// can say "choose another" right away instead of after they confirm it.
+/// Open to anyone who can reach Luna (setup needs it before any account
+/// exists); it only ever answers "in a breach", "not in one", or "could not
+/// check" and stores nothing.
+async fn password_check(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<PasswordCheckBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let key = crate::rate_limit::ip_key("password-check", &client_ip(&addr, &headers).to_string());
+    if !state.password_check_limiter.allow(&key) {
+        return Err(json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many checks. Wait a minute and try again.",
+        ));
+    }
+    // Same rules the account forms enforce, so a too-short password gets its
+    // own message instead of a breach lookup.
+    if let Err(e) = crate::password::validate_password(&body.password) {
+        return Err(json_error(StatusCode::BAD_REQUEST, e.to_string()));
+    }
+    let password = body.password;
+    let breach = tokio::task::spawn_blocking(move || crate::hibp::check_password_breach(&password))
+        .await
+        .map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna could not check this password. Try again.",
+            )
+        })?;
+    Ok(Json(match breach {
+        crate::hibp::BreachCheck::Clean => json!({ "status": "clean" }),
+        crate::hibp::BreachCheck::Breached => json!({
+            "status": "breached",
+            "message": crate::hibp::BREACHED_PASSWORD_MESSAGE,
+        }),
+        crate::hibp::BreachCheck::Unavailable => json!({
+            "status": "unavailable",
+            "message": crate::hibp::BREACH_CHECK_UNAVAILABLE_MESSAGE,
+        }),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -1002,6 +1053,57 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!(!body.to_string().contains("has no device token"), "{body}");
+    }
+
+    async fn password_check_body(state: &AppState, body: &str) -> (StatusCode, serde_json::Value) {
+        let router = axum::Router::new()
+            .merge(super::router())
+            .with_state(state.clone());
+        let mut http = axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri("/api/v1/auth/password-check")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        http.extensions_mut()
+            .insert(ConnectInfo(addr("192.168.1.30")));
+        let res = router.oneshot(http).await.unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn password_check_answers_before_any_account_exists() {
+        let (_dir, state) = state();
+        // The test breach service is unreachable, so the answer is "could
+        // not check" — never a silent "clean".
+        let (status, body) = password_check_body(&state, r#"{"password":"hunter22hunter1"}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "unavailable", "{body}");
+        assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn password_check_gives_the_length_rule_before_the_breach_lookup() {
+        let (_dir, state) = state();
+        let (status, body) = password_check_body(&state, r#"{"password":"short1"}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains("12 characters"));
+    }
+
+    #[test]
+    fn password_check_is_open_before_setup() {
+        assert!(crate::auth::pre_setup_route_allowed(
+            &axum::http::Method::POST,
+            "/api/v1/auth/password-check"
+        ));
+        assert!(!crate::auth::pre_setup_route_allowed(
+            &axum::http::Method::GET,
+            "/api/v1/auth/password-check"
+        ));
     }
 
     #[tokio::test]

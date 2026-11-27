@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,6 +9,9 @@ const { addToastMock, requestMock } = vi.hoisted(() => ({
 
 vi.mock("../../../hooks/useAuth.jsx", () => ({
   useAuth: () => ({ request: requestMock }),
+}));
+vi.mock("../../../lib/passwordCheck.js", () => ({
+  checkPasswordBreach: vi.fn(async () => ({ status: "clean" })),
 }));
 vi.mock("@libreloom/ui/context/ToastContext.jsx", () => ({
   useToast: () => ({ addToast: addToastMock }),
@@ -91,18 +94,21 @@ describe("account form coverage", () => {
     await user.selectOptions(screen.getByLabelText("Role"), "admin");
     await user.click(screen.getByRole("button", { name: /Create user/ }));
 
-    expect(requestMock).toHaveBeenCalledWith(
-      "/users",
-      expect.objectContaining({
-        body: JSON.stringify({
-          username: "ada",
-          email: "ada@example.test",
-          password: "LongPassword123!",
-          role: "admin",
+    // The breach check runs first, so the create call follows a moment later.
+    await waitFor(() =>
+      expect(requestMock).toHaveBeenCalledWith(
+        "/users",
+        expect.objectContaining({
+          body: JSON.stringify({
+            username: "ada",
+            email: "ada@example.test",
+            password: "LongPassword123!",
+            role: "admin",
+          }),
         }),
-      }),
+      ),
     );
-    expect(onSuccess).toHaveBeenCalledWith({ id: "user-1" });
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledWith({ id: "user-1" }));
   });
 
   it("maps create-user conflicts to the matching field", async () => {
@@ -211,16 +217,18 @@ describe("account form coverage", () => {
       "NewLongPassword123",
     );
     await user.click(screen.getByRole("button", { name: "Reset password" }));
-    expect(requestMock).toHaveBeenLastCalledWith(
-      "/auth/change-password",
-      expect.objectContaining({
-        body: JSON.stringify({
-          old_password: "CurrentPassword123",
-          new_password: "NewLongPassword123",
+    await waitFor(() =>
+      expect(requestMock).toHaveBeenLastCalledWith(
+        "/auth/change-password",
+        expect.objectContaining({
+          body: JSON.stringify({
+            old_password: "CurrentPassword123",
+            new_password: "NewLongPassword123",
+          }),
         }),
-      }),
+      ),
     );
-    expect(onSuccess).toHaveBeenCalled();
+    await waitFor(() => expect(onSuccess).toHaveBeenCalled());
   });
 
   it("sets another user's password", async () => {
@@ -247,12 +255,33 @@ describe("account form coverage", () => {
       "AnotherPassword123",
     );
     await user.click(screen.getByRole("button", { name: "Set password" }));
-    expect(requestMock).toHaveBeenLastCalledWith(
-      "/users/two/password",
-      expect.objectContaining({
-        body: JSON.stringify({ new_password: "AnotherPassword123" }),
-      }),
+    await waitFor(() =>
+      expect(requestMock).toHaveBeenLastCalledWith(
+        "/users/two/password",
+        expect.objectContaining({
+          body: JSON.stringify({ new_password: "AnotherPassword123" }),
+        }),
+      ),
     );
-    expect(onSuccess).toHaveBeenCalled();
+    await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+  });
+
+  it("stops a breached password when the field is left, before Create user", async () => {
+    const { checkPasswordBreach } = await import("../../../lib/passwordCheck.js");
+    vi.mocked(checkPasswordBreach).mockResolvedValueOnce({
+      status: "breached",
+      message: "That password has appeared in known data breaches.",
+    });
+    const user = userEvent.setup();
+    render(<AddUserForm />);
+    await user.type(screen.getByLabelText(/Username/), "ada");
+    await user.type(screen.getByLabelText(/^Password/), "LongPassword123!");
+    await user.tab();
+    expect(
+      await screen.findByText("That password has appeared in known data breaches."),
+    ).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: /Create user/ }));
+    expect(requestMock).not.toHaveBeenCalled();
   });
 });

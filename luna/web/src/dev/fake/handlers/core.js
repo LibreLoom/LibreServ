@@ -58,6 +58,17 @@ post("/api/v1/auth/login", ({ world, body }) => {
   return { ok: true, ...userJson(u) };
 }, { public: true });
 
+// Real lunad asks the Have I Been Pwned list; the fake knows a few famous ones.
+const BREACHED_FOR_DEMO = new Set(["password1234", "password12345", "123456789abc", "qwertyuiop12", "letmein12345"]);
+post("/api/v1/auth/password-check", ({ body }) => {
+  const weak = badPassword(body.password);
+  if (weak) return weak;
+  if (BREACHED_FOR_DEMO.has(String(body.password).toLowerCase())) {
+    return { status: "breached", message: "That password is in known data breaches, so it is not safe. Choose a different password." };
+  }
+  return { status: "clean" };
+}, { public: true });
+
 post("/api/v1/auth/logout", ({ world }) => { world.sessionUserId = null; return { ok: true }; }, { public: true });
 
 post("/api/v1/auth/register", ({ world, user, body }) => {
@@ -427,6 +438,13 @@ post("/api/v1/drives/:id/remove", ({ world, user, params }) => {
   if (!world.drives.some((x) => x.id === params.id)) return fail(404, "Luna doesn't know this drive.");
   world.drives = world.drives.filter((d) => d.id !== params.id);
   delete world.summaries[params.id];
+  return { ok: true };
+});
+post("/api/v1/drives/:id/repair-notice/dismiss", ({ world, user, params }) => {
+  driveGate(user);
+  const drive = world.drives.find((d) => d.id === params.id);
+  if (!drive) return fail(404, "Luna doesn't know this drive.");
+  delete drive.repair_notice;
   return { ok: true };
 });
 get("/api/v1/drives/:id/health", ({ world, user, params }) => {

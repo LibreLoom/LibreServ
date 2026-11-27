@@ -8,6 +8,8 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
+import { checkPasswordBreach } from "../../../lib/passwordCheck.js";
 import PasswordStrengthChecklist from "@libreloom/ui/components/common/PasswordStrengthChecklist.jsx";
 import {
   PASSWORD_FIELD_PLACEHOLDER,
@@ -65,6 +67,8 @@ export default function CreateUserForm({
     role: "user",
   });
   const [errors, setErrors] = useState(/** @type {Record<string, string>} */ ({}));
+  // Asked when the password is first entered (leaving the field), not after Add user.
+  const breach = usePasswordBreachCheck(checkPasswordBreach);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset draft when parent bumps resetKey (modal reopen)
@@ -102,7 +106,7 @@ export default function CreateUserForm({
   }, [formData]);
 
   const handleSubmit = useCallback(
-    (e) => {
+    async (e) => {
       e.preventDefault();
       const validationErrors = validateForm();
       if (Object.keys(validationErrors).length > 0) {
@@ -111,6 +115,10 @@ export default function CreateUserForm({
         return;
       }
       setErrors({});
+      if ((await breach.run(formData.password)) === "breached") {
+        haptic("error");
+        return;
+      }
       const username = formData.username.trim();
       onSubmit({
         username,
@@ -119,7 +127,7 @@ export default function CreateUserForm({
         role: formData.role,
       });
     },
-    [formData, onSubmit, validateForm],
+    [formData, onSubmit, validateForm, breach],
   );
 
   // Live unmet requirements are shown by the checklist. Hide the duplicate
@@ -129,7 +137,10 @@ export default function CreateUserForm({
     formData.password.length > 0 &&
     Boolean(errors.password) &&
     (errors.password === policyMessage || errors.password === "Choose a stronger password.");
-  const passwordDisplayError = hidePolicyErrorUnderField ? null : errors.password || null;
+  const passwordDisplayError =
+    (hidePolicyErrorUnderField ? null : errors.password) ||
+    breach.breachMessageFor(formData.password) ||
+    null;
 
   return (
     <form onSubmit={handleSubmit} className="space-y-1" data-slot="create-user-form">
@@ -169,6 +180,7 @@ export default function CreateUserForm({
           type="password"
           value={formData.password}
           onChange={handleChange("password")}
+          onBlur={() => breach.run(formData.password)}
           placeholder={PASSWORD_FIELD_PLACEHOLDER}
           error={passwordDisplayError}
           shake={passwordDisplayError || errors.form}
@@ -208,7 +220,7 @@ export default function CreateUserForm({
       <ModalErrorNotice error={errors.form || null} />
 
       <div className="flex gap-3 pt-1">
-        <Button type="submit" variant="primary" loading={busy} className="flex-1 py-3">
+        <Button type="submit" variant="primary" loading={busy || breach.checkingFor(formData.password)} className="flex-1 py-3">
           {busy ? (
             "Adding…"
           ) : (

@@ -21,6 +21,8 @@ import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { useAnimatedHeight } from "@libreloom/ui/hooks/useAnimatedHeight.jsx";
 import useStrandedErrorToast from "../../../hooks/useStrandedErrorToast";
+import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
+import { checkPasswordBreach } from "../../../lib/passwordCheck.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 
@@ -227,6 +229,8 @@ function ProfileCard() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [passwordError, setPasswordError] = useState(null);
+  // Asked when the new password is first entered, not when Change password is pressed.
+  const breach = usePasswordBreachCheck(checkPasswordBreach);
 
   const nameClean = name.trim();
   const nameDirty = nameClean !== (user?.display_name || "");
@@ -371,9 +375,10 @@ function ProfileCard() {
               setNewPassword(e.target.value);
               setPasswordError(null);
             }}
+            onBlur={() => breach.run(newPassword)}
             autoComplete="new-password"
             placeholder="Pick a new password"
-            error={passwordError}
+            error={passwordError || breach.breachMessageFor(newPassword) || null}
           />
         </div>
         {newPassword ? (
@@ -382,9 +387,12 @@ function ProfileCard() {
         <Button
           variant="secondary"
           surface="primary"
-          loading={changePassword.isPending}
+          loading={changePassword.isPending || breach.checkingFor(newPassword)}
           disabled={!currentPassword || !newPassword || Boolean(passwordProblem)}
-          onClick={() => changePassword.mutate()}
+          onClick={async () => {
+            if ((await breach.run(newPassword)) === "breached") return;
+            changePassword.mutate();
+          }}
         >
           Change password
         </Button>

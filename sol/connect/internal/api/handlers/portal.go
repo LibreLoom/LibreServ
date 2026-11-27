@@ -89,6 +89,27 @@ func isValidUsername(s string) bool {
 }
 
 // Register creates a new customer account.
+// CheckPassword tells a form whether the password just typed is in a known
+// breach, so it can say so at the first entry instead of after the confirm
+// step. Public (sign-up has no session yet) and stateless; the per-IP limit
+// lives in the router's rate rules.
+func (h *PortalHandler) CheckPassword(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Password string `json:"password"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" {
+		JSONError(w, http.StatusBadRequest, "Enter a password to check.")
+		return
+	}
+	switch status := auth.CheckPasswordBreach(req.Password); status {
+	case auth.BreachBreached:
+		JSON(w, http.StatusOK, map[string]string{"status": string(status), "message": auth.BreachedPasswordMessage})
+	default:
+		JSON(w, http.StatusOK, map[string]string{"status": string(status)})
+	}
+}
+
 func (h *PortalHandler) Register(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email    string `json:"email"`

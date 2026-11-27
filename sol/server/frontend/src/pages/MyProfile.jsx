@@ -11,6 +11,8 @@ import ApiTokensCard from "../components/profile/ApiTokensCard";
 import MfaCard from "../components/profile/MfaCard";
 import PasswordStrengthChecklist from "@libreloom/ui/components/common/PasswordStrengthChecklist.jsx";
 import { passwordPolicyError, PASSWORD_POLICY_HINT } from "@libreloom/ui/lib/passwordPolicy.js";
+import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
+import { checkPasswordBreach } from "../lib/passwordCheck.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
@@ -56,6 +58,9 @@ export default function MyProfile() {
     }
   };
 
+  // Asked when the new password is first entered (leaving the field), not after Change password.
+  const breach = usePasswordBreachCheck(checkPasswordBreach);
+
   const handleChangePassword = async (e) => {
     e.preventDefault();
     /** @type {Record<string, string>} */
@@ -70,6 +75,10 @@ export default function MyProfile() {
 
     setPwSaving(true);
     setPwErrors({});
+    if ((await breach.run(pw.new)) === "breached") {
+      setPwSaving(false);
+      return;
+    }
     try {
       await request("/auth/change-password", {
         method: "POST",
@@ -170,9 +179,10 @@ export default function MyProfile() {
                 setPw((p) => ({ ...p, new: e.target.value }));
                 setPwErrors((x) => ({ ...x, new: "" }));
               }}
+              onBlur={() => breach.run(pw.new)}
               placeholder={PASSWORD_POLICY_HINT}
-              error={pwErrors.new}
-              shake={pwErrors.new || pwErrors.form}
+              error={pwErrors.new || breach.breachMessageFor(pw.new) || undefined}
+              shake={pwErrors.new || breach.breachMessageFor(pw.new) || pwErrors.form}
               icon="password"
               required
               disabled={pwSaving}

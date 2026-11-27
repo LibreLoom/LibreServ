@@ -46,6 +46,11 @@ export const api = {
     method: "POST",
     body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
   }),
+  // Public breach check for a password being typed (same one sign-up uses).
+  checkPassword: (password) => request("/portal/check-password", {
+    method: "POST",
+    body: JSON.stringify({ password }),
+  }),
   listAdmins: () => request("/admin/admins"),
   createAdmin: (email, password, name) => request("/admin/admins", {
     method: "POST",

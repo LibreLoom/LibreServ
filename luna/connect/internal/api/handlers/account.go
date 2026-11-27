@@ -59,6 +59,30 @@ func (h AccountHandler) CheckEmail(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]any{"available": true})
 }
 
+// CheckPassword tells a form whether the password just typed is in a known
+// breach, so it can say so at the first entry instead of after the confirm
+// step. Public (sign-up and admin setup have no session yet) and stateless.
+func (h AccountHandler) CheckPassword(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" {
+		JSONError(w, http.StatusBadRequest, "Enter a password to check.")
+		return
+	}
+	// Separate bucket so typing a password never burns register/login tries.
+	if !allowGuess(h.DB, "password-check:"+ClientIP(r), 60, authAttemptWindow) {
+		JSONError(w, http.StatusTooManyRequests, "Too many checks. Wait a minute, then try again.")
+		return
+	}
+	switch status := auth.CheckPasswordBreach(req.Password); status {
+	case auth.BreachBreached:
+		JSON(w, http.StatusOK, map[string]string{"status": string(status), "message": auth.BreachedPasswordMessage})
+	default:
+		JSON(w, http.StatusOK, map[string]string{"status": string(status)})
+	}
+}
+
 func (h AccountHandler) Register(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email    string `json:"email"`

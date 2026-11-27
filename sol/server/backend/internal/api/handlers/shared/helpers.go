@@ -167,6 +167,10 @@ func CheckBreachedPassword(pw string) (bool, error) {
 	return false, nil
 }
 
+// BreachedPasswordMessage is what the person reads when a password is in a
+// known breach, whether it is caught as they type or when they save.
+const BreachedPasswordMessage = "That password has appeared in known data breaches, so it isn't safe to use. Please choose a different password."
+
 // RejectBreachedPassword writes a plain-language 400 and returns true when pw
 // appears in known data breaches. It fails open on any HIBP API/network error
 // (logs, no rejection) so password changes are never blocked by an outage.
@@ -177,7 +181,7 @@ func RejectBreachedPassword(w http.ResponseWriter, pw string) bool {
 		return false
 	}
 	if breached {
-		JSONError(w, http.StatusBadRequest, "That password has appeared in known data breaches, so it isn't safe to use. Please choose a different password.")
+		JSONError(w, http.StatusBadRequest, BreachedPasswordMessage)
 		return true
 	}
 	return false

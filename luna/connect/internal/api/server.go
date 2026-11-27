@@ -89,6 +89,7 @@ func (s *Server) routes() {
 				r.Get("/domain/available", dev.Available)
 				r.Post("/account/register", acct.Register)
 				r.Post("/account/check-email", acct.CheckEmail)
+				r.Post("/account/check-password", acct.CheckPassword)
 				r.Post("/account/login", acct.Login)
 				r.Post("/account/verify-email", acct.VerifyEmail)
 				r.Get("/share", share.Info)

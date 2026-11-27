@@ -51,3 +51,25 @@ func TestRejectBreachedPasswordFailsOpen(t *testing.T) {
 		t.Fatalf("unreachable API must fail open, got %q", msg)
 	}
 }
+
+func TestCheckPasswordBreachNamesEveryOutcome(t *testing.T) {
+	sum := sha1.Sum([]byte("password123")) //nolint:gosec
+	suffix := strings.ToUpper(hex.EncodeToString(sum[:]))[5:]
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(suffix + ":999\nDEADBEEF:1\n"))
+	}))
+	t.Cleanup(stub.Close)
+	t.Cleanup(func() { SetHIBPRangeURL("https://api.pwnedpasswords.com/range/") })
+
+	SetHIBPRangeURL(stub.URL + "/")
+	if got := CheckPasswordBreach("password123"); got != BreachBreached {
+		t.Fatalf("listed password = %q, want breached", got)
+	}
+	if got := CheckPasswordBreach("Tr0ub4dor&3-Good!"); got != BreachClean {
+		t.Fatalf("unlisted password = %q, want clean", got)
+	}
+	SetHIBPRangeURL("http://127.0.0.1:1/range/")
+	if got := CheckPasswordBreach("whatever123"); got != BreachUnavailable {
+		t.Fatalf("unreachable service = %q, want unavailable", got)
+	}
+}

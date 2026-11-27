@@ -36,10 +36,12 @@ function stubFetch({
   deviceTokenSet = undefined,
   connect = /** @type {Record<string, unknown>} */ ({}),
   me = null,
+  passwordCheck = /** @type {Record<string, unknown>} */ ({ status: "clean" }),
 } = {}) {
   return vi.fn(async (url, init) => {
     const u = String(url);
     const method = (init?.method || "GET").toUpperCase();
+    if (u.includes("/auth/password-check")) return jsonResponse(passwordCheck);
     if (u.includes("/auth/me")) {
       if (me) return jsonResponse(me);
       return jsonResponse({}, 401);
@@ -122,7 +124,8 @@ async function openDeviceTokenField({ prefilled = false, asked = true } = {}) {
   fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
   fireEvent.change(screen.getByLabelText(/Choose a password/i), { target: { value: "SecurePass123!" } });
   fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
-  fireEvent.change(screen.getByLabelText(/Confirm your password/i), { target: { value: "SecurePass123!" } });
+  // The breach check runs before this step opens.
+  fireEvent.change(await screen.findByLabelText(/Confirm your password/i), { target: { value: "SecurePass123!" } });
   if (prefilled || !asked) return null;
   fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
   return screen.findByLabelText(/^Device token/i);
@@ -397,6 +400,77 @@ describe("SetupPage", () => {
     ).toBeNull();
     expect(screen.getByText("12+ chars")).toBeTruthy();
     expect(screen.getByText("Not strong enough yet")).toBeTruthy();
+  });
+
+  /** Walks to the password step with a LAN setup. */
+  async function openPasswordStep(options = {}) {
+    vi.stubGlobal(
+      "fetch",
+      stubFetch({
+        network: { ethernet_connected: true, has_default_route: true, ipv4: ["192.168.1.8"] },
+        setup: {
+          name: "Luna",
+          setup_completed: false,
+          current_step: "account",
+          step_data: { network_connected: true },
+        },
+        ...options,
+      }),
+    );
+    renderSetup();
+    fireEvent.click(await screen.findByRole("button", { name: /^Continue$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Continue/i }));
+    fireEvent.change(screen.getByLabelText(/Pick a username/i), { target: { value: "alex" } });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+    return screen.findByLabelText(/Choose a password/i);
+  }
+
+  it("stops a breached password on the password step, before it is confirmed", async () => {
+    const passwordInput = await openPasswordStep({
+      passwordCheck: { status: "breached", message: "That password is in known data breaches, so it is not safe. Choose a different password." },
+    });
+    fireEvent.change(passwordInput, { target: { value: "password1234" } });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+
+    expect(await screen.findByText(/known data breaches/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Choose a password/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/Confirm your password/i)).toBeNull();
+  });
+
+  it("clears the breach notice when the password is changed and lets a clean one through", async () => {
+    const check = vi.fn(async (u, init) => {
+      const { password } = JSON.parse(init.body);
+      return jsonResponse(password === "password1234"
+        ? { status: "breached", message: "In a breach." }
+        : { status: "clean" });
+    });
+    const base = stubFetch({
+      network: { ethernet_connected: true, has_default_route: true, ipv4: ["192.168.1.8"] },
+      setup: { name: "Luna", setup_completed: false, current_step: "account", step_data: { network_connected: true } },
+    });
+    vi.stubGlobal("fetch", vi.fn((url, init) => (String(url).includes("/auth/password-check") ? check(url, init) : base(url, init))));
+    renderSetup();
+    fireEvent.click(await screen.findByRole("button", { name: /^Continue$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Continue/i }));
+    fireEvent.change(screen.getByLabelText(/Pick a username/i), { target: { value: "alex" } });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+
+    const passwordInput = await screen.findByLabelText(/Choose a password/i);
+    fireEvent.change(passwordInput, { target: { value: "password1234" } });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+    expect(await screen.findByText("In a breach.")).toBeTruthy();
+
+    fireEvent.change(passwordInput, { target: { value: "SecurePass123!" } });
+    expect(screen.queryByText("In a breach.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+    expect(await screen.findByLabelText(/Confirm your password/i)).toBeTruthy();
+  });
+
+  it("lets the person continue when the breach check cannot run", async () => {
+    const passwordInput = await openPasswordStep({ passwordCheck: { status: "unavailable" } });
+    fireEvent.change(passwordInput, { target: { value: "SecurePass123!" } });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+    expect(await screen.findByLabelText(/Confirm your password/i)).toBeTruthy();
   });
 
   it("asks for the device token when Luna says setup is off the home network", async () => {

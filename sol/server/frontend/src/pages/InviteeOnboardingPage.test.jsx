@@ -3,6 +3,9 @@ import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 
 const { mockApi } = vi.hoisted(() => ({ mockApi: vi.fn() }));
 vi.mock("../lib/api", () => ({ __esModule: true, default: mockApi }));
+vi.mock("../lib/passwordCheck.js", () => ({
+  checkPasswordBreach: vi.fn(async () => ({ status: "clean" })),
+}));
 vi.mock("react-router-dom", () => ({ useParams: () => ({ token: "tok123" }) }));
 
 import InviteeOnboardingPage from "./InviteeOnboardingPage";

@@ -324,12 +324,15 @@ describe("UsersCategory", () => {
     await user.click(await screen.findByRole("option", { name: /^Admin$/i }));
     await user.click(addBtn);
 
-    expect(fetch).toHaveBeenCalledWith(
-      expect.stringMatching(/\/api\/v1\/users$/),
-      expect.objectContaining({
-        method: "POST",
-        body: expect.stringContaining('"password":"hunter22hunter1"'),
-      }),
+    // The breach check runs first, so the create call follows a moment later.
+    await vi.waitFor(() =>
+      expect(fetch).toHaveBeenCalledWith(
+        expect.stringMatching(/\/api\/v1\/users$/),
+        expect.objectContaining({
+          method: "POST",
+          body: expect.stringContaining('"password":"hunter22hunter1"'),
+        }),
+      ),
     );
     const createCall = vi.mocked(fetch).mock.calls.find(
       ([url, init]) => String(url).endsWith("/api/v1/users") && init?.method === "POST",

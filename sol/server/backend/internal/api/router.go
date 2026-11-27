@@ -203,6 +203,13 @@ func (s *Server) setupRoutes() {
 			r.With(setupAccess).Post("/finalize", setupHandler.FinalizeSetup)
 		})
 
+		// Breach check for a password being typed. Public and outside the setup
+		// guard: the setup wizard, invites and password reset all use it before
+		// there is a session (or before setup is complete).
+		r.With(middleware.RateLimit([]middleware.RateRule{
+			{Prefix: "/api/v1/auth/password-check", Limit: 30, Window: time.Minute},
+		})).Post("/auth/password-check", handlersauth.PasswordCheck)
+
 		// Public auth routes (login, register, password reset, token refresh)
 		r.Group(func(r chi.Router) {
 			r.Use(setupGuard)

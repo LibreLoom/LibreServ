@@ -16,8 +16,10 @@ const ALEX = { id: "2", username: "alex", display_name: "Alex", role: "user" };
 
 let patches;
 let deletes;
+let passwordCheckAnswer;
 
 function stubFetch() {
+  passwordCheckAnswer = { status: "clean" };
   patches = [];
   deletes = [];
   vi.stubGlobal(
@@ -26,6 +28,7 @@ function stubFetch() {
       const u = String(url);
       const method = init?.method || "GET";
       if (u.endsWith("/private-count")) return jsonResponse({ count: 2 });
+      if (u.endsWith("/auth/password-check")) return jsonResponse(passwordCheckAnswer);
       if (u.includes("/api/v1/users/") && method === "DELETE") {
         deletes.push(u);
         return jsonResponse({ ok: true });
@@ -103,6 +106,16 @@ describe("EditUserModal", () => {
     expect(screen.getByText(/Saving signs Alex out in every browser and app/)).toBeInTheDocument();
     expect(screen.getByText("✓ Acceptable")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Save changes/ })).toBeEnabled();
+  });
+
+  it("flags a breached new password when the field is left, and does not save it", async () => {
+    passwordCheckAnswer = { status: "breached", message: "That password is in known data breaches." };
+    const user = userEvent.setup();
+    renderModal();
+    await user.type(await screen.findByLabelText(/New password/i), "password1234");
+    await user.tab();
+    expect(await screen.findByText("That password is in known data breaches.")).toBeInTheDocument();
+    expect(patches).toHaveLength(0);
   });
 
   it("blocks an invalid username before saving", async () => {

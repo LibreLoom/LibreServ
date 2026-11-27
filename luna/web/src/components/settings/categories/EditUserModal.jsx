@@ -9,10 +9,12 @@ import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import PasswordStrengthChecklist from "@libreloom/ui/components/common/PasswordStrengthChecklist.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { meetsPasswordPolicy, passwordPolicyError } from "@libreloom/ui/lib/passwordPolicy.js";
+import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, deleteJson, getJson, patchJson } from "../../../lib/api";
 import { DISPLAY_NAME_MAX, USERNAME_POLICY_HINT, isValidUsername } from "../../../lib/usernamePolicy";
+import { checkPasswordBreach } from "../../../lib/passwordCheck.js";
 import FormInput from "../../common/forms/FormInput";
 
 const ROLE_OPTIONS = [
@@ -72,9 +74,11 @@ function EditUserBody({ target, onClose }) {
     : !isValidUsername(usernameClean)
       ? USERNAME_POLICY_HINT
       : null;
+  // Asked when the new password is first entered, not when Save is pressed.
+  const breach = usePasswordBreachCheck(checkPasswordBreach);
   const passwordProblem = password && !meetsPasswordPolicy(password)
     ? passwordPolicyError(password) || "Choose a stronger password."
-    : null;
+    : breach.breachMessageFor(password) || null;
   const invalid = Boolean(nameError || usernameError || passwordProblem);
 
   const changes = {};
@@ -128,10 +132,14 @@ function EditUserBody({ target, onClose }) {
     },
   });
 
-  function onSubmit(event) {
+  async function onSubmit(event) {
     event.preventDefault();
     if (invalid || !dirty || save.isPending) return;
     setError(null);
+    if (password && (await breach.run(password)) === "breached") {
+      haptic("error");
+      return;
+    }
     save.mutate();
   }
 
@@ -207,6 +215,7 @@ function EditUserBody({ target, onClose }) {
             icon="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
+            onBlur={() => breach.run(password)}
             placeholder="Leave blank to keep the current password"
             autoComplete="new-password"
             surface="primary"

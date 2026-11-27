@@ -6,6 +6,8 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import PasswordStrengthChecklist from "@libreloom/ui/components/common/PasswordStrengthChecklist.jsx";
 import { passwordPolicyError, PASSWORD_POLICY_HINT } from "@libreloom/ui/lib/passwordPolicy.js";
+import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
+import { checkPasswordBreach } from "../../../lib/passwordCheck.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
@@ -19,6 +21,8 @@ export default function ResetPasswordForm({ user, onSuccess, onCancel }) {
   });
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState(/** @type {Record<string, string>} */ ({}));
+  // Asked when the new password is first entered (leaving the field), not after Save.
+  const breach = usePasswordBreachCheck(checkPasswordBreach);
 
   const handleChange = useCallback(
     (field) => (e) => {
@@ -51,6 +55,11 @@ export default function ResetPasswordForm({ user, onSuccess, onCancel }) {
 
       setLoading(true);
       setErrors({});
+
+      if ((await breach.run(formData.newPassword)) === "breached") {
+        setLoading(false);
+        return;
+      }
 
       try {
         await request("/auth/change-password", {
@@ -86,8 +95,11 @@ export default function ResetPasswordForm({ user, onSuccess, onCancel }) {
         setLoading(false);
       }
     },
-    [formData, request, validateForm, onSuccess],
+    [formData, request, validateForm, onSuccess, breach],
   );
+
+  const newPasswordError =
+    errors.newPassword || breach.breachMessageFor(formData.newPassword) || "";
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4" data-slot="reset-password-form">
@@ -140,7 +152,7 @@ export default function ResetPasswordForm({ user, onSuccess, onCancel }) {
         </div>
       </ShakeTarget>
 
-      <ShakeTarget shake={errors.newPassword || errors.form}>
+      <ShakeTarget shake={newPasswordError || errors.form}>
         <div>
           <label
             htmlFor="newPassword"
@@ -159,23 +171,24 @@ export default function ResetPasswordForm({ user, onSuccess, onCancel }) {
               type="password"
               value={formData.newPassword}
               onChange={handleChange("newPassword")}
+            onBlur={() => breach.run(formData.newPassword)}
               placeholder={PASSWORD_POLICY_HINT}
               className={cn(
                 "w-full pl-11 pr-4 py-2 border-2 rounded-pill outline-none",
-                errors.newPassword && "border-accent",
-                !errors.newPassword && "border-primary/30 focus:border-accent",
+                newPasswordError && "border-accent",
+                !newPasswordError && "border-primary/30 focus:border-accent",
               )}
               disabled={loading}
-              aria-invalid={Boolean(errors.newPassword)}
+              aria-invalid={Boolean(newPasswordError)}
               aria-describedby={
-                errors.newPassword ? "new-password-error" : undefined
+                newPasswordError ? "new-password-error" : undefined
               }
             />
           </div>
           <PasswordStrengthChecklist password={formData.newPassword} />
-          {errors.newPassword && (
+          {newPasswordError && (
             <p id="new-password-error" className="text-secondary text-xs mt-1 px-5">
-              {errors.newPassword}
+              {newPasswordError}
             </p>
           )}
         </div>

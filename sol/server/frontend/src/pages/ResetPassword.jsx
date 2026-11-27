@@ -6,6 +6,11 @@ import Alert from "@libreloom/ui/components/common/Alert.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { passwordreset as resetQuips } from "../assets/greetings";
 import api from "../lib/api";
+import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
+import { checkPasswordBreach } from "../lib/passwordCheck.js";
+
+// This page accepts 8 or more characters, so it asks about anything that long.
+const longEnoughToCheck = (pw) => pw.length >= 8;
 
 function getResetQuip() {
   const hoursSinceEpoch = Math.floor(Date.now() / 43200000);
@@ -26,6 +31,9 @@ export default function ResetPassword() {
   const [validating, setValidating] = useState(true);
   const [tokenValid, setTokenValid] = useState(false);
   const resetQuip = useMemo(() => getResetQuip(), []);
+  // Asked when the password is first entered (leaving the field), not after the confirm field.
+  const breach = usePasswordBreachCheck(checkPasswordBreach, { shouldCheck: longEnoughToCheck });
+  const breachMessage = breach.breachMessageFor(password);
 
   useEffect(() => {
     const t = searchParams.get("token");
@@ -74,6 +82,11 @@ export default function ResetPassword() {
 
     setLoading(true);
     setError(null);
+
+    if ((await breach.run(password)) === "breached") {
+      setLoading(false);
+      return;
+    }
 
     try {
       const res = await api("/auth/password-reset/confirm", {
@@ -183,13 +196,14 @@ export default function ResetPassword() {
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              onBlur={() => breach.run(password)}
               placeholder="At least 8 characters"
               required
               minLength={8}
               autoComplete="new-password"
               surface="primary"
-              error={error}
-              shake={error}
+              error={error || breachMessage}
+              shake={error || breachMessage}
             />
 
             <FormInput
@@ -204,8 +218,8 @@ export default function ResetPassword() {
               surface="primary"
             />
 
-            {error && (
-              <Alert variant="error" message={error} className="mb-4" />
+            {(error || breachMessage) && (
+              <Alert variant="error" message={error || breachMessage} className="mb-4" />
             )}
 
             <Button

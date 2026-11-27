@@ -10,6 +10,8 @@ import {
   passwordPolicyError,
   PASSWORD_FIELD_PLACEHOLDER,
 } from "@libreloom/ui/lib/passwordPolicy.js";
+import usePasswordBreachCheck from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
+import { checkPasswordBreach } from "../../../lib/passwordCheck.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 /**
@@ -25,6 +27,8 @@ export default function AddUserForm({ onSuccess }) {
   });
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState(/** @type {Record<string, string>} */ ({}));
+  // Asked when the password is first entered (leaving the field), not after Create user.
+  const breach = usePasswordBreachCheck(checkPasswordBreach);
 
   const handleChange = useCallback(
     (field) => (e) => {
@@ -59,6 +63,11 @@ export default function AddUserForm({ onSuccess }) {
 
       setLoading(true);
       setErrors({});
+
+      if ((await breach.run(formData.password)) === "breached") {
+        setLoading(false);
+        return;
+      }
 
       try {
         const response = await request("/users", {
@@ -98,7 +107,7 @@ export default function AddUserForm({ onSuccess }) {
         setLoading(false);
       }
     },
-    [formData, request, validateForm, onSuccess],
+    [formData, request, validateForm, onSuccess, breach],
   );
 
   // Live unmet requirements are shown by the checklist. Hide the duplicate
@@ -108,7 +117,10 @@ export default function AddUserForm({ onSuccess }) {
     formData.password.length > 0 &&
     Boolean(errors.password) &&
     (errors.password === policyMessage || errors.password === "Choose a stronger password.");
-  const passwordDisplayError = hidePolicyErrorUnderField ? null : errors.password || null;
+  const passwordDisplayError =
+    (hidePolicyErrorUnderField ? null : errors.password) ||
+    breach.breachMessageFor(formData.password) ||
+    null;
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4" data-slot="add-user-form">
@@ -145,6 +157,7 @@ export default function AddUserForm({ onSuccess }) {
           type="password"
           value={formData.password}
           onChange={handleChange("password")}
+          onBlur={() => breach.run(formData.password)}
           placeholder={PASSWORD_FIELD_PLACEHOLDER}
           error={passwordDisplayError}
           shake={passwordDisplayError || errors.form}

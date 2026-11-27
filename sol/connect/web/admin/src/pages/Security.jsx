@@ -22,6 +22,23 @@ export default function Security() {
   const [pwdError, setPwdError] = useState("");
   const [pwdSuccess, setPwdSuccess] = useState("");
 
+  // Asked when the new password is first entered (leaving the field), not after Update.
+  // Remembers which password the answer was for, so editing the field hides it.
+  const [pwdBreach, setPwdBreach] = useState({ password: "", message: "" });
+  const pwdBreachMessage = pwdBreach.password === pwd.next ? pwdBreach.message : "";
+  const checkNewPassword = async () => {
+    const password = pwd.next;
+    if (password.length < 12 || pwdBreach.password === password) return pwdBreach.message;
+    try {
+      const res = await api.checkPassword(password);
+      const message = res.status === "breached" ? res.message : "";
+      setPwdBreach({ password, message });
+      return message;
+    } catch {
+      return ""; // The check could not run; the save still has the final say.
+    }
+  };
+
   // New admin form
   const [newAdmin, setNewAdmin] = useState({ email: "", password: "", name: "" });
   const [showAdminForm, setShowAdminForm] = useState(false);
@@ -48,7 +65,7 @@ export default function Security() {
     onError: (err) => { setPwdError(err.message); setPwdSuccess(""); },
   });
 
-  const handlePasswordSubmit = () => {
+  const handlePasswordSubmit = async () => {
     setPwdError("");
     setPwdSuccess("");
     if (pwd.next !== pwd.confirm) {
@@ -59,6 +76,7 @@ export default function Security() {
       setPwdError("New password must be at least 12 characters.");
       return;
     }
+    if (await checkNewPassword()) return;
     pwdMut.mutate();
   };
 
@@ -114,8 +132,9 @@ export default function Security() {
             </div>
             <div>
               <Label htmlFor="new-pwd">New Password</Label>
-              <Input id="new-pwd" type="password" placeholder="At least 12 characters" value={pwd.next} onChange={(e) => setPwd({ ...pwd, next: e.target.value })} />
+              <Input id="new-pwd" type="password" placeholder="At least 12 characters" value={pwd.next} onChange={(e) => setPwd({ ...pwd, next: e.target.value })} onBlur={checkNewPassword} />
               <p className="text-xs text-muted-foreground mt-1">At least 12 characters.</p>
+              {pwdBreachMessage && <p className="text-sm text-destructive mt-1">{pwdBreachMessage}</p>}
             </div>
             <div>
               <Label htmlFor="confirm-pwd">Confirm New Password</Label>

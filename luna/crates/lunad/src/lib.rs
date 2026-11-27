@@ -139,6 +139,9 @@ pub struct AppState {
     pub auth: Arc<crate::auth::AuthService>,
     pub connect: Arc<crate::net::connect::ConnectService>,
     pub login_limiter: Arc<crate::rate_limit::RateLimiter>,
+    /// "Is this password in a breach?" lookups made while someone types a new
+    /// password. Looser than login: one lookup per field, not per guess.
+    pub password_check_limiter: Arc<crate::rate_limit::RateLimiter>,
     /// Wrong passwords on an encrypted drive: per user, per drive.
     pub unlock_guard: Arc<crate::rate_limit::UnlockGuard>,
     pub dav_limiter: Arc<crate::rate_limit::RateLimiter>,
@@ -216,6 +219,11 @@ impl AppState {
                 db.clone(),
                 std::time::Duration::from_secs(300),
                 10,
+            )),
+            password_check_limiter: Arc::new(crate::rate_limit::RateLimiter::new(
+                db.clone(),
+                std::time::Duration::from_secs(60),
+                30,
             )),
             unlock_guard: Arc::new(crate::rate_limit::UnlockGuard::new(db.clone())),
             dav_limiter: Arc::new(crate::rate_limit::RateLimiter::new(

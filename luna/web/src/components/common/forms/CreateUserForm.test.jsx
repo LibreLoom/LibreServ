@@ -1,7 +1,12 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import CreateUserForm, { mapCreateUserApiError } from "./CreateUserForm";
+import { checkPasswordBreach } from "../../../lib/passwordCheck.js";
+
+vi.mock("../../../lib/passwordCheck.js", () => ({
+  checkPasswordBreach: vi.fn(async () => ({ status: "clean" })),
+}));
 
 vi.mock("@libreloom/ui/components/ui/Button.jsx", () => ({
   default: ({ children, disabled, loading, onClick, type = "button" }) => (
@@ -115,12 +120,36 @@ describe("CreateUserForm", () => {
     await user.type(screen.getByLabelText(/^Name$/i), "Jamie");
     await user.click(screen.getByRole("button", { name: /Add user/i }));
 
-    expect(onSubmit).toHaveBeenCalledWith({
-      username: "jamie",
-      display_name: "Jamie",
-      password: "LongPassword123!",
-      role: "admin",
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith({
+        username: "jamie",
+        display_name: "Jamie",
+        password: "LongPassword123!",
+        role: "admin",
+      }),
+    );
+  }, 15000);
+
+  it("flags a breached password when the field is left, and does not submit it", async () => {
+    vi.mocked(checkPasswordBreach).mockResolvedValueOnce({
+      status: "breached",
+      message: "That password is in known data breaches.",
     });
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    render(<CreateUserForm onSubmit={onSubmit} />);
+    await user.type(screen.getByLabelText(/^Username/i), "jamie");
+    const password = screen.getByLabelText(/^Password/i);
+    await user.type(password, "password1234");
+    await user.tab();
+    expect(await screen.findByText("That password is in known data breaches.")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: /Add user/i }));
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Editing the password clears the notice.
+    await user.type(password, "x");
+    expect(screen.queryByText("That password is in known data breaches.")).toBeNull();
   }, 15000);
 
   it("maps API submit errors onto the matching field", async () => {

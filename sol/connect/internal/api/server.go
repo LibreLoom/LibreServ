@@ -82,6 +82,7 @@ func (s *Server) setupRoutes() {
 		{Prefix: "/portal/login", Limit: 10, Window: time.Minute},
 		{Prefix: "/portal/register", Limit: 5, Window: time.Minute},
 		{Prefix: "/portal/verify-email", Limit: 10, Window: time.Minute},
+		{Prefix: "/portal/check-password", Limit: 30, Window: time.Minute},
 		{Prefix: "/api/v1/activate", Limit: 20, Window: time.Minute},
 	}))
 
@@ -128,6 +129,7 @@ func (s *Server) setupRoutes() {
 			r.Post("/register", portal.Register)
 			r.Post("/login", portal.Login)
 		})
+		r.Post("/check-password", portal.CheckPassword)
 		r.Post("/verify-email", portal.VerifyEmail)
 		r.Get("/plans", portal.GetPlans)
 

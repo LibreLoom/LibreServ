@@ -98,3 +98,28 @@ func RejectBreachedPassword(pw string) string {
 	}
 	return ""
 }
+
+// BreachStatus is what the breach list says about a password.
+type BreachStatus string
+
+const (
+	BreachClean       BreachStatus = "clean"
+	BreachBreached    BreachStatus = "breached"
+	BreachUnavailable BreachStatus = "unavailable"
+)
+
+// CheckPasswordBreach is CheckBreachedPassword with the "nobody answered"
+// case named instead of failing open, so a form can say the check did not
+// happen. The real save still fails open.
+func CheckPasswordBreach(pw string) BreachStatus {
+	breached, err := CheckBreachedPassword(pw)
+	switch {
+	case err != nil:
+		slog.Warn("HIBP breach check skipped", "error", err)
+		return BreachUnavailable
+	case breached:
+		return BreachBreached
+	default:
+		return BreachClean
+	}
+}

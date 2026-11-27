@@ -41,6 +41,8 @@ import PasswordStrengthChecklist from "@libreloom/ui/components/common/PasswordS
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import usePasswordBreachCheck, { BREACHED_PASSWORD_MESSAGE } from "@libreloom/ui/hooks/usePasswordBreachCheck.js";
+import { checkPasswordBreach } from "../lib/passwordCheck.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 
 // ─── Step constants ───────────────────────────────────────────────────────────
@@ -357,6 +359,9 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
   // the initial mount (parent SetupCard already owns that entrance).
   const authSubAnimatedRef = useRef(false);
   const fieldInputRef = useRef(null);
+  // The breach check runs when the password is first entered, not after the
+  // confirm step, so a breached one is replaced before it is typed twice.
+  const breach = usePasswordBreachCheck(checkPasswordBreach);
 
   const pw       = form.password;
   const confirm  = form.confirm_password;
@@ -523,7 +528,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
 
   const handleSubSubmit = async (e) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || breach.checkingFor(pw)) return;
     if (!currentAuthField.valid) {
       // Keep them on this field with a clear reason instead of advancing.
       if (currentAuthField.inlineError) {
@@ -534,6 +539,13 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
       return;
     }
     setFieldError(null);
+    if (currentAuthField.name === "password") {
+      const verdict = await breach.run(pw);
+      if (verdict === "breached") {
+        setFieldError(breach.breachMessageFor(pw) || BREACHED_PASSWORD_MESSAGE);
+        return;
+      }
+    }
     if (isLastAuthSubStep) {
       await handleCreateAccount();
     } else {
@@ -666,6 +678,9 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
                   value={form[currentAuthField.name]}
                   onChange={(e) => setField(currentAuthField.name, e.target.value)}
                   disabled={submitting}
+                  // Read-only (not disabled) while the breach check runs, so the
+                  // password cannot change under it and focus stays put.
+                  readOnly={breach.checkingFor(pw)}
                   autoFocus
                   className={cn(WIZARD_INPUT_CLASS, "pr-12")}
                 />
@@ -756,7 +771,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
             type="submit"
             variant="primary"
             fullWidth
-            loading={submitting && isLastAuthSubStep}
+            loading={(submitting && isLastAuthSubStep) || breach.checkingFor(pw)}
             disabled={!currentAuthField.valid || submitting}
             className="group py-4 font-mono hover:scale-[1.02]"
           >

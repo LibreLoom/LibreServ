@@ -893,7 +893,8 @@ pub fn luna_unprovisioned(state: &AppState) -> bool {
 /// - `GET`/`POST /api/v1/setup`, `GET /api/v1/setup/preflight`,
 ///   `POST /api/v1/setup/fetch-mag`;
 /// - `POST /api/v1/auth/register`, `POST /api/v1/auth/login`,
-///   `POST /api/v1/auth/logout`, `GET /api/v1/auth/status`,
+///   `POST /api/v1/auth/logout`, `POST /api/v1/auth/password-check`,
+///   `GET /api/v1/auth/status`,
 ///   `GET /api/v1/auth/me`;
 /// - `GET /api/v1/network/status`, `GET /api/v1/connect/status` and
 ///   `PUT /api/v1/connect/device-token` (which itself also needs Luna's own
@@ -913,7 +914,10 @@ pub fn pre_setup_route_allowed(method: &axum::http::Method, path: &str) -> bool 
         "/api/v1/setup" => get || post,
         "/api/v1/setup/preflight" => get,
         "/api/v1/setup/fetch-mag" => post,
-        "/api/v1/auth/register" | "/api/v1/auth/login" | "/api/v1/auth/logout" => post,
+        "/api/v1/auth/register"
+        | "/api/v1/auth/login"
+        | "/api/v1/auth/logout"
+        | "/api/v1/auth/password-check" => post,
         "/api/v1/auth/status" | "/api/v1/auth/me" => get,
         "/api/v1/network/status" | "/api/v1/connect/status" => get,
         "/api/v1/connect/device-token" => put,
@@ -1016,6 +1020,7 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
     ) && uses_session_cookie(&headers)
         && !path.starts_with("/api/v1/auth/login")
         && !path.starts_with("/api/v1/auth/register")
+        && !path.starts_with("/api/v1/auth/password-check")
         && !csrf_valid(&headers)
     {
         return json_error(
