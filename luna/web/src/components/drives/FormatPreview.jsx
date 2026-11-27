@@ -62,8 +62,8 @@ export default function FormatPreview({ preview }) {
     <section className="surface-primary rounded-large-element p-4" aria-label="What is on this drive">
       <div className="flex items-center gap-3">
         <HardDrive size={20} className="shrink-0" aria-hidden="true" />
-        <p className="min-w-0 flex-1 break-words font-mono text-base">
-          {device.model || device.name}{" "}
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          <p className="min-w-0 break-words font-mono text-base">{device.model || device.name}</p>
           <InfoHint
             surface="primary"
             label="Which drive is this?"
@@ -75,7 +75,7 @@ export default function FormatPreview({ preview }) {
               </dl>
             )}
           />
-        </p>
+        </div>
         {device.size_bytes ? <p className="shrink-0 font-mono text-sm">{formatBytes(device.size_bytes)}</p> : null}
       </div>
       <p className="mt-2 flex items-center gap-2 text-sm">
