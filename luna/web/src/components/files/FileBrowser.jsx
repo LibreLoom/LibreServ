@@ -28,6 +28,7 @@ import { cn } from "@libreloom/ui/lib/utils.js";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import RowActionMenu from "@libreloom/ui/components/ui/RowActionMenu.jsx";
 import TextLink from "../ui/TextLink.jsx";
 import AnimatedCheckbox from "@libreloom/ui/components/ui/AnimatedCheckbox.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
@@ -618,6 +619,7 @@ function createRowSlots() {
  *   renderRowActions?: (ctx: FileBrowserRowContext, extraActions?: Array<{ key: string, label: string, aria: string, icon: any, run: () => void }>) => import("react").ReactNode,
  *   renderRowSheetActions?: (ctx: FileBrowserRowContext, close: () => void) => import("react").ReactNode,
  *   renderSelectionActions?: (paths: string[], rows: FileBrowserRowContext[]) => import("react").ReactNode,
+ *   selectionSheetActions?: (paths: string[], rows: FileBrowserRowContext[]) => import("@libreloom/ui/components/ui/RowActionMenu.jsx").RowAction[] | null,
  *   enableDownload?: boolean,
  *   enableUploadDrop?: boolean,
  *   linkNavigation?: boolean,
@@ -667,6 +669,7 @@ export default function FileBrowser({
   renderRowActions,
   renderRowSheetActions,
   renderSelectionActions,
+  selectionSheetActions,
   enableDownload = true,
   enableUploadDrop = false,
   linkNavigation = false,
@@ -1637,6 +1640,12 @@ export default function FileBrowser({
     && visiblePaths.every((p) => selectedSet.has(p));
   const selectedCount = selectedPaths.length;
   const showSelectionToolbar = !isPicker && multiSelect && selectedCount > 0;
+  // Trash on a phone: the selection bar is the count, Clear and one three-dot
+  // button, not a row of labeled buttons that runs off the screen.
+  const collapseSelection = trashView && !isSmUp;
+  const selectedRows = showSelectionToolbar && collapseSelection
+    ? selectedPaths.map((p) => entryByPath.get(p)).filter(Boolean).map((e) => rowContext(e))
+    : [];
   // The single-item Sharing button: only when exactly one item is selected and
   // the person can at least read it (same rule as the row action — Read shows
   // the item's links, the sheet gates changes).
@@ -2223,6 +2232,36 @@ export default function FileBrowser({
                 <Button variant="outline" surface={surface} size="sm" className="shrink-0" onClick={clearSelection}>
                   Clear
                 </Button>
+                {collapseSelection ? (
+                  <RowActionMenu
+                    label="selected items"
+                    surface={surface}
+                    size="sm"
+                    actions={[
+                      ...(selectionSheetActions?.(selectedPaths, selectedRows) ?? []),
+                      ...(selectedCount === 1 && enableDownload
+                        ? [{
+                          key: "download",
+                          label: "Download",
+                          icon: Download,
+                          href: source.downloadHref(driveId, selectedPaths[0] ?? ""),
+                        }]
+                        : []),
+                      ...(onCopy ? [{ key: "copy", label: "Copy", icon: Copy, run: () => onCopy(selectedPaths) }] : []),
+                      ...(onMove ? [{ key: "move", label: "Move", icon: FolderInput, run: () => onMove(selectedPaths) }] : []),
+                      ...(onDelete
+                        ? [{
+                          key: "delete",
+                          label: trashView ? "Delete permanently" : "Move to trash",
+                          icon: Trash2,
+                          danger: true,
+                          run: () => onDelete(selectedPaths),
+                        }]
+                        : []),
+                    ]}
+                  />
+                ) : (
+                <>
                 <SlideCollapse show={!!shareTarget}>
                   <Button
                     variant="outline"
@@ -2289,6 +2328,8 @@ export default function FileBrowser({
                     .map((p) => entryByPath.get(p))
                     .filter(Boolean)
                     .map((e) => rowContext(e)),
+                )}
+                </>
                 )}
                 {toolbarExtra}
               </div>
@@ -2705,6 +2746,7 @@ FileBrowser.propTypes = {
   renderRowActions: PropTypes.func,
   renderRowSheetActions: PropTypes.func,
   renderSelectionActions: PropTypes.func,
+  selectionSheetActions: PropTypes.func,
   enableDownload: PropTypes.bool,
   enableUploadDrop: PropTypes.bool,
   linkNavigation: PropTypes.bool,

@@ -20,7 +20,7 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import { RowActionSheet } from "@libreloom/ui/components/ui/RowActionMenu.jsx";
+import RowActionMenu, { RowActionSheet } from "@libreloom/ui/components/ui/RowActionMenu.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import IconActions from "@libreloom/ui/components/ui/IconActions.jsx";
 import { InfoHint, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
@@ -38,6 +38,7 @@ import {
   postJson,
 } from "../../lib/api.js";
 import { FileSourceProvider, fileListKey, fileSourceScope, useFileSource } from "../../lib/fileSource.jsx";
+import { useIsSmUp } from "./fileRowUtils.js";
 import UploadFilesPanel from "./UploadFilesPanel.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import {
@@ -181,6 +182,7 @@ export default function DriveFileExplorer({
   const [protectTarget, setProtectTarget] = useState(/** @type {null|{ path: string }} */ (null));
   const [createKind, setCreateKind] = useState(/** @type {import("../../lib/createKinds.js").CreateKind|null} */ (null));
   const [createName, setCreateName] = useState("");
+  const isSmUp = useIsSmUp();
   const selectedRef = useRef(/** @type {string[]} */ ([]));
   const [restoreTarget, setRestoreTarget] = useState(/** @type {null|{ fullPath: string, displayName: string, originalPath: string, isDir?: boolean }} */ (null));
   const [restoreName, setRestoreName] = useState("");
@@ -767,6 +769,33 @@ export default function DriveFileExplorer({
   }, [rowActionsFor, inBackups, driveId, openVersions]);
 
 
+  // Restore only works on whole top-level trash entries: a mixed or nested
+  // selection gets no Restore at all. Returns the click handler, or null.
+  function openEmptyTrash() {
+    setActionError(null);
+    setEmptyTrashOpen(true);
+  }
+
+  function restoreSelectionFor(/** @type {string[]} */ paths, /** @type {any[]} */ rows) {
+    if (paths.length === 0 || !paths.every((p) => parentPath(p) === TRASH_PATH)) return null;
+    const rowsByPath = new Map(rows.map((r) => [r.fullPath, r]));
+    return () => {
+      setActionError(null);
+      const items = paths.map((p) => {
+        const row = rowsByPath.get(p);
+        const origin = row?.entry.original_path || "";
+        const name = row?.displayName || pathBasename(p);
+        return { path: p, dest: joinPath(parentPath(origin), name), name };
+      });
+      if (items.length === 1) {
+        const [only] = items;
+        restoreMutation.mutateAsync({ path: only.path, dest: only.dest }).catch(() => {});
+      } else {
+        restoreMany(items);
+      }
+    };
+  }
+
   return (
     <>
       {!guest && !isAdmin && access.isPending ? (
@@ -895,53 +924,46 @@ export default function DriveFileExplorer({
         })()}
         headerExtra={inTrash && path === TRASH_PATH ? (
           <>
-            <Button
-              variant="outline"
-              surface="secondary"
-              size="sm"
-              disabled={!trashListing.data?.length}
-              onClick={() => {
-                setActionError(null);
-                setEmptyTrashOpen(true);
-              }}
-            >
-              <Trash2 size={14} aria-hidden="true" />
-              Empty trash
-            </Button>
+            {isSmUp ? (
+              <Button
+                variant="outline"
+                surface="secondary"
+                size="sm"
+                disabled={!trashListing.data?.length}
+                onClick={openEmptyTrash}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+                Empty trash
+              </Button>
+            ) : trashListing.data?.length ? (
+              <RowActionMenu
+                label="Trash"
+                size="sm"
+                actions={[{ key: "empty", label: "Empty trash", icon: Trash2, danger: true, run: openEmptyTrash }]}
+              />
+            ) : null}
             {headerExtra}
           </>
         ) : headerExtra}
         renderSelectionActions={inTrash ? (paths, rows) => {
-          // Restore only works on whole top-level trash entries — a mixed
-          // or nested selection doesn't get the button at all.
-          if (paths.length === 0 || !paths.every((p) => parentPath(p) === TRASH_PATH)) return null;
-          const rowsByPath = new Map(rows.map((r) => [r.fullPath, r]));
+          const restore = restoreSelectionFor(paths, rows);
+          if (!restore) return null;
           return (
             <Button
               variant="outline"
               surface="secondary"
               size="sm"
               className="shrink-0"
-              onClick={() => {
-                setActionError(null);
-                const items = paths.map((p) => {
-                  const row = rowsByPath.get(p);
-                  const origin = row?.entry.original_path || "";
-                  const name = row?.displayName || pathBasename(p);
-                  return { path: p, dest: joinPath(parentPath(origin), name), name };
-                });
-                if (items.length === 1) {
-                  const [only] = items;
-                  restoreMutation.mutateAsync({ path: only.path, dest: only.dest }).catch(() => {});
-                } else {
-                  restoreMany(items);
-                }
-              }}
+              onClick={restore}
             >
               <RotateCcw size={14} aria-hidden="true" />
               Restore
             </Button>
           );
+        } : undefined}
+        selectionSheetActions={inTrash ? (paths, rows) => {
+          const restore = restoreSelectionFor(paths, rows);
+          return restore ? [{ key: "restore", label: "Restore", icon: RotateCcw, run: restore }] : null;
         } : undefined}
         renderRowActions={renderRowActions}
         renderRowSheetActions={renderRowSheetActions}
