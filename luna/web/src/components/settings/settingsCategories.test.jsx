@@ -9,12 +9,18 @@ import { visibleCategories } from "./settingsCategories.js";
 import { CATEGORY_COMPONENTS } from "./categoryComponents.js";
 import LunaConnectCategory from "./categories/LunaConnectCategory.jsx";
 
-const ids = (isAdmin, connectActive) => visibleCategories(isAdmin, connectActive).map((c) => c.id);
+const ids = (isAdmin, tokenSet) => visibleCategories(isAdmin, tokenSet).map((c) => c.id);
 
 describe("visibleCategories", () => {
+  it("hides Luna Connect until a device token is set", () => {
+    for (const isAdmin of [false, true]) {
+      expect(ids(isAdmin, false)).not.toContain("luna_connect");
+      expect(ids(isAdmin, undefined)).not.toContain("luna_connect");
+    }
+  });
+
   it("gives everyone one Luna Connect entry, with cloud backup inside", () => {
     for (const isAdmin of [false, true]) {
-      expect(ids(isAdmin, false)).toContain("luna_connect");
       expect(ids(isAdmin, true)).toContain("luna_connect");
       expect(ids(isAdmin, false)).not.toContain("cloud_backup");
     }

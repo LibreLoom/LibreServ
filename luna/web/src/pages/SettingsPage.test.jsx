@@ -13,7 +13,7 @@ import { settingsIndexCategories } from "../components/settings/categoryComponen
 import { settingsIndexWrapper } from "../components/settings/useSettingsSearch.jsx";
 import * as settingsSearch from "@libreloom/ui/lib/settingsSearch.js";
 
-function stubFetch(role = "admin", connectActive = false) {
+function stubFetch(role = "admin", connectActive = false, deviceTokenSet = true) {
   vi.stubGlobal("fetch", vi.fn(async (url) => {
     const u = String(url);
     if (u.includes("/auth/me")) {
@@ -23,7 +23,7 @@ function stubFetch(role = "admin", connectActive = false) {
       });
     }
     if (u.includes("/auth/status")) {
-      return new Response(JSON.stringify({ has_admin: role === "admin", connect_active: connectActive }), {
+      return new Response(JSON.stringify({ has_admin: role === "admin", connect_active: connectActive, device_token_set: deviceTokenSet }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
@@ -223,7 +223,15 @@ describe("SettingsPage", () => {
     expect(screen.getByRole("button", { name: /^About$/i })).toBeTruthy();
   });
 
-  it("still shows Luna Connect when Connect is inactive, with cloud backup inside", async () => {
+  it("hides Luna Connect when no device token is set", async () => {
+    stubFetch("admin", false, false);
+    renderPage();
+    await screen.findByText("max");
+    expect(screen.queryByRole("button", { name: /^Luna Connect$/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /^About$/i })).toBeTruthy();
+  });
+
+  it("still shows Luna Connect when Connect is inactive but a token is set, with cloud backup inside", async () => {
     stubFetch("admin", false);
     renderPage();
     await screen.findByText("max");

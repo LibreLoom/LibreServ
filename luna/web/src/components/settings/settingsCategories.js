@@ -16,7 +16,12 @@ const CATEGORIES = [
   { id: "about", label: "About", icon: Info, adminOnly: true },
 ];
 
-/** Categories visible to a user with the given admin status. */
-export function visibleCategories(isAdmin, _connectActive = false) {
-  return CATEGORIES.filter((c) => isAdmin || !c.adminOnly);
+/**
+ * Categories visible to a user with the given admin status. Luna Connect only
+ * shows once a device token is saved (it is entered in About -> Advanced).
+ */
+export function visibleCategories(isAdmin, deviceTokenSet = false) {
+  return CATEGORIES.filter(
+    (c) => (isAdmin || !c.adminOnly) && (c.id !== "luna_connect" || deviceTokenSet),
+  );
 }
