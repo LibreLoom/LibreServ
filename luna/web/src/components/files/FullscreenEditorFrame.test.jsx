@@ -51,7 +51,7 @@ function renderFrame({ canWrite = true, onClose = vi.fn() } = {}) {
   return { ...view, api, onClose };
 }
 
-/** The mobile save pill's animated wrapper, or null when it isn't drawn. */
+/** The mobile menu's status row, or null when the menu is closed. */
 function savePill() {
   return document.querySelector('[data-slot="save-status"]');
 }
@@ -61,28 +61,56 @@ function topbar() {
   return /** @type {HTMLElement} */ (document.querySelector('[data-slot="editor-topbar"]'));
 }
 
+/** Open the mobile three-dot menu. */
+async function openMenu() {
+  await userEvent.click(within(topbar()).getByRole("button", { name: /^Document options/ }));
+  return screen.findByRole("dialog", { name: "Letter.docx" });
+}
+
+/** Close the editor from the mobile menu. */
+async function closeFromMenu() {
+  const menu = await openMenu();
+  await userEvent.click(within(menu).getByRole("button", { name: "Close" }));
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("FullscreenEditorFrame save pill", () => {
-  it("shows exactly Saved, Unsaved or Saving… — never a clock time", () => {
+describe("FullscreenEditorFrame mobile save status", () => {
+  it("shows exactly Saved, Unsaved or Saving… in the menu — never a clock time", async () => {
     stubPhoneViewport();
     const { api } = renderFrame();
 
-    // A clean file reads "Saved": no "just now" window, no clock time.
-    expect(savePill()).toHaveTextContent(/^Saved$/);
+    await openMenu();
+    expect(savePill()).toHaveTextContent(/Saved$/);
 
     act(() => api.onSaveStateChange(true));
-    expect(savePill()).toHaveTextContent(/^Unsaved$/);
+    expect(savePill()).toHaveTextContent(/Unsaved$/);
 
     act(() => api.onSaveStateChange(false));
-    expect(savePill()).toHaveTextContent(/^Saved$/);
+    expect(savePill()).toHaveTextContent(/Saved$/);
 
     expect(savePill()?.textContent).not.toMatch(/\d{1,2}:\d{2}|just now/i);
   });
 
-  it("reads Saving… while a save is in flight, then Saved", async () => {
+  it("offers Save in the menu only while there are changes, and runs the save", async () => {
+    stubPhoneViewport();
+    const { api } = renderFrame();
+    const save = vi.fn(async () => true);
+    act(() => api.onRegisterSave(save));
+
+    let menu = await openMenu();
+    expect(within(menu).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+    await userEvent.click(within(menu).getByRole("button", { name: "Close" }));
+
+    act(() => api.onSaveStateChange(true));
+    menu = await openMenu();
+    await userEvent.click(within(menu).getByRole("button", { name: "Save" }));
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads Saving… while a save is in flight, then closes when it finishes", async () => {
     stubPhoneViewport();
     const { api, onClose } = renderFrame();
 
@@ -96,16 +124,15 @@ describe("FullscreenEditorFrame save pill", () => {
     );
     act(() => api.onRegisterSave(save));
     act(() => api.onSaveStateChange(true));
-    expect(savePill()).toHaveTextContent(/^Unsaved$/);
 
-    // The phone bar has no Save button (every editor autosaves); the guard
-    // modal's "Save and close" is the save path that runs the thunk here.
-    await userEvent.click(within(topbar()).getByRole("button", { name: "Close editor" }));
+    await closeFromMenu();
     await userEvent.click(await screen.findByRole("button", { name: "Save and close" }));
 
     expect(save).toHaveBeenCalledTimes(1);
-    // The thunk is still pending, so the pill holds "Saving…".
-    expect(savePill()).toHaveTextContent(/^Saving…$/);
+    // The thunk is still pending, so the button's label says so.
+    expect(
+      within(topbar()).getByRole("button", { name: "Document options (Saving…)" }),
+    ).toBeInTheDocument();
 
     await act(async () => {
       api.onSaveStateChange(false);
@@ -122,7 +149,7 @@ describe("FullscreenEditorFrame save pill", () => {
     act(() => api.onRegisterSave(() => new Promise((resolve) => { finishSave = resolve; })));
     act(() => api.onSaveStateChange(true));
 
-    await userEvent.click(within(topbar()).getByRole("button", { name: "Close editor" }));
+    await closeFromMenu();
     await userEvent.click(await screen.findByRole("button", { name: "Save and close" }));
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await act(async () => {
@@ -130,24 +157,12 @@ describe("FullscreenEditorFrame save pill", () => {
       finishSave(true);
     });
     expect(onClose).not.toHaveBeenCalled();
-    expect(savePill()).toHaveTextContent(/^Saved$/);
+    expect(
+      within(topbar()).getByRole("button", { name: "Document options (Saved)" }),
+    ).toBeInTheDocument();
   });
 
-  it("keeps the pill in the topbar, capped at 40% so a long filename still reads", () => {
-    stubPhoneViewport();
-    renderFrame();
-
-    const pill = /** @type {HTMLElement} */ (savePill());
-    expect(topbar()).toContainElement(pill);
-    expect(pill.className).toContain("max-w-[40%]");
-    expect(within(topbar()).getByText("Letter.docx")).toBeInTheDocument();
-    // The status still wears the badge, and its words sit inside it.
-    const badge = pill.querySelector('[data-slot="badge"]');
-    expect(badge).not.toBeNull();
-    expect(badge).toHaveTextContent("Saved");
-  });
-
-  it("shows a failed save's message in the pill instead of the three states", async () => {
+  it("shows a failed save's message in the menu instead of the three states", async () => {
     stubPhoneViewport();
     const { api } = renderFrame();
 
@@ -160,51 +175,66 @@ describe("FullscreenEditorFrame save pill", () => {
     );
     act(() => api.onSaveStateChange(true));
 
-    await userEvent.click(within(topbar()).getByRole("button", { name: "Close editor" }));
+    await closeFromMenu();
     await userEvent.click(await screen.findByRole("button", { name: "Save and close" }));
 
-    // An error is not a fourth state — it takes the pill's place, and the
+    // An error is not a fourth state — it takes the status's place, and the
     // guard modal stays open so the change is not lost.
     await waitFor(() =>
       expect(
-        within(/** @type {HTMLElement} */ (savePill())).getByText(
-          "EuroOffice couldn't save this file.",
-        ),
+        within(topbar()).getByRole("button", {
+          name: "Document options (EuroOffice couldn't save this file.)",
+        }),
       ).toBeInTheDocument(),
     );
     expect(screen.getByText("Document unsaved")).toBeInTheDocument();
   });
 
-  it("hides the pill in a view-only session", () => {
+  it("hides the status and Save in a view-only session", async () => {
     stubPhoneViewport();
     renderFrame({ canWrite: false });
+    const menu = await openMenu();
     expect(savePill()).toBeNull();
-    expect(within(topbar()).queryByText("Saved")).not.toBeInTheDocument();
+    expect(within(menu).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+    expect(within(menu).getByRole("button", { name: "Close" })).toBeInTheDocument();
   });
 });
 
 describe("FullscreenEditorFrame mobile bar", () => {
-  it("keeps the filename, the save status and a Close button — and no menu", () => {
+  it("is just the filename and one three-dot menu button", () => {
     stubPhoneViewport();
     renderFrame();
 
     const bar = within(topbar());
     expect(bar.getByText("Letter.docx")).toBeInTheDocument();
-    expect(savePill()).not.toBeNull();
-    expect(bar.getByRole("button", { name: "Close editor" })).toBeInTheDocument();
-
-    // The ellipsis menu is gone: no trigger, no menu, no "Editor options".
-    expect(screen.queryByRole("button", { name: "Editor options" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(screen.queryByRole("menuitem")).not.toBeInTheDocument();
+    expect(bar.getAllByRole("button")).toHaveLength(1);
+    expect(bar.getByRole("button", { name: "Document options (Saved)" })).toBeInTheDocument();
+    // No loose status pill and no loose Close button.
+    expect(savePill()).toBeNull();
+    expect(bar.queryByRole("button", { name: "Close editor" })).not.toBeInTheDocument();
   });
 
-  it("closes through the unsaved-changes guard from the Close button", async () => {
+  it("puts Share in the menu when sharing is available", async () => {
+    stubPhoneViewport();
+    const onShare = vi.fn();
+    render(
+      <ToastProvider>
+        <FullscreenEditorFrame name="Letter.docx" sessionKey="s" onShare={onShare} onClose={vi.fn()}>
+          {() => <div />}
+        </FullscreenEditorFrame>
+      </ToastProvider>,
+    );
+    const menu = await openMenu();
+    await userEvent.click(within(menu).getByRole("button", { name: "Share" }));
+    expect(onShare).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes through the unsaved-changes guard from the menu's Close", async () => {
     stubPhoneViewport();
     const { api, onClose } = renderFrame();
 
     act(() => api.onSaveStateChange(true));
-    await userEvent.click(within(topbar()).getByRole("button", { name: "Close editor" }));
+    await closeFromMenu();
 
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByText("Document unsaved")).toBeInTheDocument();
@@ -217,7 +247,7 @@ describe("FullscreenEditorFrame mobile bar", () => {
     stubPhoneViewport();
     const { onClose } = renderFrame();
 
-    await userEvent.click(within(topbar()).getByRole("button", { name: "Close editor" }));
+    await closeFromMenu();
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.queryByText("Document unsaved")).not.toBeInTheDocument();
   });

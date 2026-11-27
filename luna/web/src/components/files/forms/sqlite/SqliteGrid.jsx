@@ -224,8 +224,8 @@ export default function SqliteGrid({
   }
 
   return (
-    <TooltipTargets className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-large-element border border-secondary/20 surface-primary">
-      <div className="min-h-0 flex-1 overflow-auto">
+    <TooltipTargets className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-large-element border border-secondary/20 surface-primary">
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-x-contain">
         <table
           aria-label={`${table.name} rows`}
           className="w-max min-w-full border-separate border-spacing-0 text-sm"

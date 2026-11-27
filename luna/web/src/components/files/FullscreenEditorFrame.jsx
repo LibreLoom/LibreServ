@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
-import { Download, RotateCw, Save, X } from "lucide-react";
+import { Download, Ellipsis, RotateCw, Save, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import Pill from "@libreloom/ui/components/common/Pill.jsx";
+import CardButton from "@libreloom/ui/components/ui/CardButton.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
-import { useSmoothResize } from "@libreloom/ui/hooks/useSmoothResize.js";
 import { apiErrorMessage } from "../../lib/api.js";
 import { downloadBlob } from "../../lib/downloadBlob.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -24,9 +23,8 @@ const MD_UP_QUERY = "(min-width: 768px)";
 const editorLayers = [];
 
 /**
- * The save pill resizes with `useSmoothResize`, which writes its own inline
- * width transition and so can't be switched off with a `motion-safe:` class.
- * Read the preference here instead and skip the animation when it's on.
+ * The entrance wait below skips the animation under reduced motion, which a
+ * `motion-safe:` class can't express for JS-driven timing.
  */
 function prefersReducedMotion() {
   return (
@@ -114,8 +112,9 @@ function useIsMdUp() {
 /**
  * The standardized fullscreen editor shell: a portaled overlay with a
  * book-spine rail on desktop (filename down the left edge, Save + Close
- * pinned to the bottom) or a thin topbar on mobile (filename, save status,
- * Close). It owns all the editor chrome — save button state machine, the
+ * pinned to the bottom) or a thin topbar on mobile (filename and one
+ * three-dot menu holding the save status, Save, Share and Close). It owns all
+ * the editor chrome — save button state machine, the
  * "Document Unsaved" guard modal, save-and-close, `beforeunload`, and
  * capture-phase Escape — so every editor gets identical behavior.
  *
@@ -199,11 +198,8 @@ export default function FullscreenEditorFrame({
   // Desktop shows a left rail, mobile a thin bar — jsdom has no layout, so
   // the branch is chosen by matchMedia (see useIsMdUp).
   const isMdUp = useIsMdUp();
-  // The mobile save pill animates its width between the three states. The
-  // hook writes the width itself, so it is turned off under reduced motion
-  // rather than with a `motion-safe:` class.
-  const savePillRef = useRef(/** @type {HTMLSpanElement | null} */ (null));
-  useSmoothResize(savePillRef, { x: !prefersReducedMotion() });
+  // Mobile: the three-dot menu sheet. Mounted on first open, like RowActionMenu.
+  const [menuStatus, setMenuStatus] = useState(/** @type {"unused" | "open" | "closed"} */ ("unused"));
   const overlayRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const entered = useEntranceSettled(overlayRef, sessionKey, isClosing);
   useLayoutEffect(() => lockBodyScroll(), []);
@@ -498,7 +494,8 @@ export default function FullscreenEditorFrame({
   // Exactly three save states — the file is either saved or it isn't, so
   // there is no "just now" window and no clock time. A failed save is not a
   // fourth state: its message takes the pill's place until the next save
-  // clears it, the same way the rail's tooltip shows it.
+  // clears it, the same way the rail's tooltip shows it. On mobile it is the status row
+  // at the top of the menu.
   const saveLabel = saving
     ? "Saving…"
     : saveError
@@ -607,10 +604,11 @@ export default function FullscreenEditorFrame({
                   </div>
                 </div>
               ) : (
-                /* Mobile bar: one thin strip — filename, save status, Close —
-                   so the editor keeps ~95% of the viewport height. There is
-                   no menu: the status pill already says whether the file is
-                   saved, and closing is one tap. */
+                /* Mobile bar: one thin strip, the filename and a three-dot menu,
+                   so the editor keeps ~95% of the viewport height. Save status,
+                   Save, Share and Close all live in the menu. The button turns
+                   solid while there are unsaved changes, the same cue as the
+                   desktop Save button. */
                 <TooltipTargets
                   data-slot="editor-topbar"
                   // Same rule as the rail — a chrome click must not pull
@@ -624,46 +622,19 @@ export default function FullscreenEditorFrame({
                   >
                     {name}
                   </span>
-                  {canWrite ? (
-                    /* The wrapper is the animated box: useSmoothResize pins
-                       its width, so the pill fills it (w-full) and the width
-                       transition moves the pill's own background. It stays
-                       capped at 40% of the bar, and the text truncates when
-                       the filename needs the room. */
-                    <span
-                      ref={savePillRef}
-                      data-slot="save-status"
-                      className="inline-flex min-w-0 max-w-[40%] shrink-0 overflow-hidden"
-                    >
-                      <Pill variant="muted" className="w-full min-w-0 text-primary">
-                        <span className="min-w-0 truncate">{saveLabel}</span>
-                      </Pill>
-                    </span>
-                  ) : null}
-                  {onShare ? (
-                    <Button
-                      variant="ghost"
-                      surface="secondary"
-                      size="iconSm"
-                      smoothResize={false}
-                      haptic="light"
-                      onClick={onShare}
-                      aria-label="Share"
-                    >
-                      <Share size={ICON_SIZE.lg} aria-hidden="true" />
-                    </Button>
-                  ) : null}
                   <Button
                     ref={closeRef}
-                    variant="ghost"
+                    variant={canWrite && saveReady && hasUnsaved ? "primary" : "ghost"}
                     surface="secondary"
                     size="iconSm"
                     smoothResize={false}
                     haptic="light"
-                    onClick={requestClose}
-                    aria-label="Close editor"
+                    loading={saving}
+                    onClick={() => setMenuStatus("open")}
+                    aria-label={canWrite ? `Document options (${saveLabel})` : "Document options"}
+                    aria-haspopup="dialog"
                   >
-                    <X size={ICON_SIZE.lg} aria-hidden="true" />
+                    <Ellipsis size={ICON_SIZE.lg} aria-hidden="true" />
                   </Button>
                 </TooltipTargets>
               )}
@@ -686,6 +657,67 @@ export default function FullscreenEditorFrame({
         </div>,
         document.body,
       )}
+      {/* Mobile document menu — z-[90] sits above the z-[80] editor overlay. */}
+      {!isMdUp && menuStatus !== "unused" ? (
+        <ModalCard
+          open={menuStatus === "open"}
+          title={name}
+          size="sm"
+          overlayClassName={NESTED_OVERLAY_CLASS}
+          onClose={() => setMenuStatus("closed")}
+        >
+          {({ close }) => (
+            <div className="grid gap-2">
+              {canWrite ? (
+                <div
+                  data-slot="save-status"
+                  className="flex items-center justify-between gap-3 rounded-large-element surface-primary px-4 py-3 text-sm"
+                >
+                  <span>Status</span>
+                  <span className="min-w-0 text-right">{saveLabel}</span>
+                </div>
+              ) : null}
+              {canWrite && saveReady && hasUnsaved && !saving ? (
+                <CardButton
+                  icon={Save}
+                  align="start"
+                  className="mt-0"
+                  onClick={() => {
+                    close();
+                    void runSave();
+                  }}
+                >
+                  Save
+                </CardButton>
+              ) : null}
+              {onShare ? (
+                <CardButton
+                  icon={Share}
+                  align="start"
+                  className="mt-0"
+                  onClick={() => {
+                    close();
+                    onShare();
+                  }}
+                >
+                  Share
+                </CardButton>
+              ) : null}
+              <CardButton
+                icon={X}
+                align="start"
+                className="mt-0"
+                onClick={() => {
+                  close();
+                  requestClose();
+                }}
+              >
+                Close
+              </CardButton>
+            </div>
+          )}
+        </ModalCard>
+      ) : null}
       {/* Unsaved-changes guard — z-[90] sits above the z-[80] editor overlay. */}
       <ModalCard
         open={confirmClose}

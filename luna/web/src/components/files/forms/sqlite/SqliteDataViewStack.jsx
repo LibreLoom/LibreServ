@@ -51,13 +51,13 @@ export default function SqliteDataViewStack({
     return () => window.clearTimeout(timer);
   }, [exiting]);
   return (
-    <div className="grid min-h-0 flex-1 grid-rows-1 overflow-hidden px-4 pb-3">
+    <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-1 overflow-hidden px-4 pb-3">
       <div
         data-slot="sqlite-table-view"
         aria-hidden={showingResult || undefined}
         inert={showingResult || undefined}
         className={cn(
-          "col-start-1 row-start-1 flex min-h-0 flex-col surface-primary",
+          "col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col surface-primary",
           showingResult ? `${LEAVE} -translate-x-3` : ENTER,
         )}
       >
@@ -74,7 +74,7 @@ export default function SqliteDataViewStack({
             }
           }}
           className={cn(
-            "col-start-1 row-start-1 flex min-h-0 flex-col surface-primary",
+            "col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col surface-primary",
             showingResult ? ENTER : `${LEAVE} translate-x-3`,
           )}
         >

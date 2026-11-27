@@ -1079,22 +1079,25 @@ describe("FileViewer fullscreen office overlay", () => {
     expect(topbar).toBeInTheDocument();
     expect(within(/** @type {HTMLElement} */ (topbar)).getByText("report.docx")).toBeInTheDocument();
 
-    // The bar holds the status pill and one Close button — no options menu.
-    expect(screen.queryByRole("button", { name: "Editor options" })).not.toBeInTheDocument();
-    const status = document.querySelector('[data-slot="save-status"]');
-    expect(status).toBeInTheDocument();
-    expect(status).toHaveTextContent("Saved");
+    // The bar holds one three-dot menu button — no loose pill or Close.
+    const bar = within(/** @type {HTMLElement} */ (topbar));
+    expect(bar.queryByRole("button", { name: "Close editor" })).not.toBeInTheDocument();
+    const menuButton = bar.getByRole("button", { name: /^Document options/ });
+    expect(menuButton).toHaveAccessibleName("Document options (Saved)");
 
     // Once the session registers its save thunk and reports unsaved edits,
-    // the pill says so.
+    // the button's label says so, and the menu offers Save.
     act(() => officeMocks.editorProps.onRegisterSave(vi.fn(async () => {})));
     act(() => officeMocks.editorProps.onSaveStateChange(true));
-    expect(document.querySelector('[data-slot="save-status"]')).toHaveTextContent("Unsaved");
+    expect(menuButton).toHaveAccessibleName("Document options (Unsaved)");
 
-    // Close still funnels through the unsaved-changes guard.
-    fireEvent.click(within(/** @type {HTMLElement} */ (topbar)).getByRole("button", { name: "Close editor" }));
+    // Close, from the menu, still funnels through the unsaved-changes guard.
+    fireEvent.click(menuButton);
+    const menu = await screen.findByRole("dialog", { name: "report.docx" });
+    expect(within(menu).getByRole("button", { name: "Save" })).toBeInTheDocument();
+    fireEvent.click(within(menu).getByRole("button", { name: "Close" }));
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByText("Document unsaved")).toBeInTheDocument();
+    expect(await screen.findByText("Document unsaved")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
     expect(onClose).toHaveBeenCalledTimes(1);
