@@ -1096,6 +1096,14 @@ export default function PhotosPage() {
     !!albumView &&
     !search &&
     filterActiveCount === 0;
+  // Finding photos is quick; reading what they show and the text in them
+  // runs on after, so a search can miss photos for a while.
+  const searchReading = !!photosStatus.data?.search_reading;
+  const photosUnread = Number(photosStatus.data?.photos_unread) || 0;
+  const searchReadingText =
+    photosUnread > 0
+      ? `Still reading your photos for search · ${photosUnread.toLocaleString()} left`
+      : "Still reading your photos for search";
   const indexingProgress =
     indexing && foundCount > 0
       ? indexingDriveLabel
@@ -1969,6 +1977,12 @@ export default function PhotosPage() {
         </Card>
       )}
 
+      {searchReading && !indexing && activeSegment === "library" && (
+        <p className="mb-3 text-sm font-mono" role="status" aria-live="polite" data-slot="photo-search-reading">
+          {searchReadingText}
+        </p>
+      )}
+
       {indexing && photos.length > 0 && activeSegment === "library" && indexingProgress && (
         <p className="mb-3 text-sm font-mono" role="status" aria-live="polite">
           {indexingProgress}
@@ -2086,7 +2100,7 @@ export default function PhotosPage() {
         <EmptyState
           icon={ImageIcon}
           title="No matches"
-          description={`Nothing matched “${search}”${albumView ? " in this album" : ""}. Try another word or clear the search.`}
+          description={`Nothing matched “${search}”${albumView ? " in this album" : ""}. ${searchReading ? "Luna is still reading your photos, so try again in a bit." : "Try another word or clear the search."}`}
         />
       )}
 

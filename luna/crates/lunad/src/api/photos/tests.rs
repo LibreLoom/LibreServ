@@ -906,6 +906,14 @@ async fn status_hides_global_count_from_members() {
         v["found_count"].is_null(),
         "members must not learn the global photo count"
     );
+    assert!(
+        v["search_reading"].is_boolean(),
+        "members still learn whether search is catching up"
+    );
+    assert!(
+        v["photos_unread"].is_null() && v["files_unread"].is_null(),
+        "members must not learn how many files are waiting"
+    );
 }
 
 #[tokio::test]

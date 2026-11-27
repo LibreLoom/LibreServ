@@ -231,7 +231,7 @@ get("/api/v1/photos/status", ({ world }) => {
       if (g.scanFailsAtEnd) g.last_error = "Luna couldn't read one of your drives while looking for photos.";
     }
   }
-  return { busy: Boolean(g.busy), scanning: Boolean(g.busy), phase: g.phase ?? (g.busy ? "scanning" : "idle"), pending: g.pending ?? 0, drive_id: null, drive_label: g.drive_label || null, found_count: g.found_count || 0, last_error: g.last_error || null };
+  return { busy: Boolean(g.busy), scanning: Boolean(g.busy), phase: g.phase ?? (g.busy ? "scanning" : "idle"), pending: g.pending ?? 0, search_reading: Boolean(g.searchReading), photos_unread: g.searchReading ? (g.photosUnread ?? 120) : 0, files_unread: g.searchReading ? (g.filesUnread ?? 140) : 0, drive_id: null, drive_label: g.drive_label || null, found_count: g.found_count || 0, last_error: g.last_error || null };
 });
 
 post("/api/v1/photos/rescan", ({ world, user }) => {

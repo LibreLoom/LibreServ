@@ -897,10 +897,23 @@ async fn status(
     } else {
         serde_json::Value::Null
     };
+    // Searching photos by what they show (and by the text in them) needs a
+    // second pass after photos are found. Members get the yes/no; a raw
+    // count says how big everyone's drives are, so it is for Admins.
+    let content = state.search_index.content_status();
+    let shows_left = state
+        .db
+        .lock()
+        .map(|conn| crate::files::content::photos::pending_count(&conn))
+        .unwrap_or(0);
+    let admin = is_admin(&user);
     Json(json!({
         "scanning": st.scanning,
         "pending": st.pending,
         "busy": st.busy,
+        "search_reading": shows_left > 0 || content.reading,
+        "photos_unread": if admin { Some(shows_left) } else { None },
+        "files_unread": if admin { Some(content.files_left) } else { None },
         "phase": st.phase,
         "drive_id": drive_id,
         "drive_label": drive_label,
