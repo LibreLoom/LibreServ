@@ -195,6 +195,20 @@ export default function FullscreenEditorFrame({
   const [confirmClose, setConfirmClose] = useState(false);
   const confirmCloseRef = useRef(false);
   confirmCloseRef.current = confirmClose;
+  // Closing from a save can be reached twice (the saved-state report, then
+  // the save-and-close flow); this makes the second call a no-op.
+  const closeFired = useRef(false);
+  // Set the moment Cancel starts closing the guard, before its exit animation
+  // finishes and `confirmClose` flips, so a late save can't close the document.
+  const guardDismissed = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const closeAfterSave = useCallback(() => {
+    if (closeFired.current) return;
+    closeFired.current = true;
+    setConfirmClose(false);
+    onCloseRef.current();
+  }, []);
   // Desktop shows a left rail, mobile a thin bar — jsdom has no layout, so
   // the branch is chosen by matchMedia (see useIsMdUp).
   const isMdUp = useIsMdUp();
@@ -263,6 +277,8 @@ export default function FullscreenEditorFrame({
     if (isClosing) return;
     if (hasUnsaved) {
       setSaveError("");
+      closeFired.current = false;
+      guardDismissed.current = false;
       setConfirmClose(true);
     } else {
       onClose();
@@ -375,11 +391,11 @@ export default function FullscreenEditorFrame({
     } else {
       setHasUnsaved(false);
       setSaveError("");
-      // A conflict reload or a save can clear the dirty flag while the
-      // save-and-close guard is open; do not leave a stale modal behind.
-      setConfirmClose(false);
+      // A save (or a resolved conflict) can land while the save-and-close
+      // guard is open. The question is answered, so close the document.
+      if (confirmCloseRef.current && !guardDismissed.current) closeAfterSave();
     }
-  }, []);
+  }, [closeAfterSave]);
 
   const handleRegisterSave = useCallback((save, recovery = null) => {
     saveFnRef.current = save || null;
@@ -435,10 +451,7 @@ export default function FullscreenEditorFrame({
     const closing = failure?.closing ?? false;
     setFailure(null);
     const ok = await runSave({ closing });
-    if (ok && closing) {
-      setConfirmClose(false);
-      onClose();
-    }
+    if (ok && closing) closeAfterSave();
   }
 
   async function downloadFromFailure() {
@@ -471,8 +484,7 @@ export default function FullscreenEditorFrame({
     // respect that and keep editing instead of closing underneath them.
     if (closeIntent.current !== intent) return;
     // runSave already announced the save; closing needs no second toast.
-    setConfirmClose(false);
-    onClose();
+    closeAfterSave();
   }
 
   // The editor's element is built once per render, except while the frame
@@ -721,7 +733,10 @@ export default function FullscreenEditorFrame({
       {/* Unsaved-changes guard — z-[90] sits above the z-[80] editor overlay. */}
       <ModalCard
         open={confirmClose}
-        onCloseStart={() => { closeIntent.current++; }}
+        onCloseStart={() => {
+          closeIntent.current++;
+          guardDismissed.current = true;
+        }}
         onClose={() => setConfirmClose(false)}
         title="Document unsaved"
         showCloseButton={false}

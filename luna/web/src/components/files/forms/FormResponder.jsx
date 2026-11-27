@@ -537,7 +537,7 @@ function Responder({
                 </AnimatePresence>
               )}
 
-              {submitError && <InlineError>{submitError}</InlineError>}
+              {submitError && <InlineError surface="primary">{submitError}</InlineError>}
 
               {shown.length > 0 && (
                 <Motion.div layout="position" layoutDependency={layoutRevision} transition={SPRING} className="flex justify-end">
@@ -1174,7 +1174,7 @@ function QuestionField({
               Attached: {fileLabel || "your file"}
             </p>
           ) : null}
-          {uploadError && <p className="text-sm text-error">{uploadError}</p>}
+          {uploadError && <InlineError>{uploadError}</InlineError>}
         </div>
       ) : question.type === "long_text" ? (
         <textarea
@@ -1198,16 +1198,14 @@ function QuestionField({
       )}
       <AnimatePresence initial={false}>
         {error ? (
-          <Motion.p
+          <Motion.div
             key="error"
-            role="alert"
             initial={{ opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
-            className="text-sm text-error"
           >
-            {error}
-          </Motion.p>
+            <InlineError>{error}</InlineError>
+          </Motion.div>
         ) : null}
       </AnimatePresence>
     </div>

@@ -162,6 +162,19 @@ describe("FullscreenEditorFrame mobile save status", () => {
     ).toBeInTheDocument();
   });
 
+  it("closes the document when a save lands while the guard is open", async () => {
+    stubPhoneViewport();
+    const { api, onClose } = renderFrame();
+    act(() => api.onRegisterSave(vi.fn(async () => true)));
+    act(() => api.onSaveStateChange(true));
+
+    await closeFromMenu();
+    await screen.findByRole("button", { name: "Save and close" });
+    act(() => api.onSaveStateChange(false));
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("shows a failed save's message in the menu instead of the three states", async () => {
     stubPhoneViewport();
     const { api } = renderFrame();

@@ -211,7 +211,7 @@ export default function PhraseWriteDown({
             ))}
           </ol>
         </div>
-        {error && <InlineError>{error}</InlineError>}
+        {error && <InlineError surface={surface}>{error}</InlineError>}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" surface={surface} size="sm" onClick={printWords}>
             Print
@@ -258,7 +258,7 @@ export default function PhraseWriteDown({
           />
         ))}
       </ol>
-      {shownError && <InlineError>{shownError}</InlineError>}
+      {shownError && <InlineError surface={surface}>{shownError}</InlineError>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="outline" surface={surface} size="sm" disabled={working} onClick={() => goTo("show")}>
           Back to the phrase
