@@ -114,11 +114,16 @@ Run the checks before you push — `@fluffy-bunny-23`, lord of CI, does not acce
 excuses.
 
 ```bash
-./ci                              # interactive TUI; picks tests for your changes
+./ci check -r               # fast static checks for your diff (seconds)
+./ci                        # interactive TUI; picks tests for your changes
 ./ci run -p sol             # Sol release gate: backend + frontend, no Luna
 ./ci run -p luna            # Luna only (Rust, web, desktop, mobile)
 ./ci run -p full            # everything
 ```
+
+`./ci check -r` runs only the format, vet, lint, typecheck and colour checks your
+diff can affect; add `-f` to run every static check in the monorepo. Drop `-r`
+to see the selection first.
 
 `./ci` is a local Go runner that executes tests in Podman containers (no Docker,
 no GitHub Actions). It rebuilds itself when `infra/ci-source/*.go` changes.
