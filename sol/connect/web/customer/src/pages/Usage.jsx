@@ -67,7 +67,7 @@ export default function Usage() {
         ) : (
           <div className="space-y-8">
             {/* Summary strip */}
-            <dl className="grid grid-cols-3 gap-4">
+            <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <Stat label="Total cost" value={`$${(usage.total_cost_usd || 0).toFixed(4)}`} />
               <Stat label="Credits used" value={`$${((usage.credits_used || 0) / 100).toFixed(2)}`} />
               <Stat label="Credit balance" value={`$${((usage.credit_balance_cents || 0) / 100).toFixed(2)}`} />
@@ -175,7 +175,7 @@ function ServiceRow({ svcKey, svc, plan, currentDomain }) {
 function UsageSkeleton() {
   return (
     <div className="space-y-8 animate-pulse">
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         {[0, 1, 2].map((i) => <div key={i} className="h-20 rounded-large-element bg-accent" />)}
       </div>
       <div className="h-3 w-24 rounded bg-accent" />

@@ -652,7 +652,7 @@ export default function FilesPage() {
   if (user?.role === "user") {
     return (
       <Page title="Files" titleId="files-title" rightContent={<FileSearchButton />}>
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-2">
           {grants.map((grant) => {
             // A locked drive asks for its password right here; anyone with access may enter it.
             const locked = lockedDriveIds.has(grant.drive_id);
@@ -741,7 +741,7 @@ export default function FilesPage() {
       )}
 
       {(drives.data || []).length > 0 && (
-        <div className="grid gap-5 md:grid-cols-2 mb-6">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-5 md:grid-cols-2 mb-6">
           {drives.data.map((drive) => (
             <AdoptedCard
               key={drive.id}
@@ -768,7 +768,7 @@ export default function FilesPage() {
             <h2 className="font-mono text-sm text-secondary">Unrecognized drives</h2>
             <InfoHint surface="primary" content="Luna shows what's on a drive before adding it, and changes nothing until you confirm." />
           </div>
-          <div className="grid gap-5 md:grid-cols-2">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-5 md:grid-cols-2">
             {unknownDrives.map((drive) => (
               <DetectedCard
                 key={drive.name}
