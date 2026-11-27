@@ -185,7 +185,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
                   setTokenInput(e.target.value.toUpperCase());
                   setError(null);
                 }}
-                placeholder="7K4M-2Q9X-R8N3-6T5W-1PZH"
+                placeholder="****-****-****-****-****"
                 aria-invalid={Boolean(tokenInput.trim() && !isValidDeviceToken(tokenInput))}
               />
             </ShakeTarget>
