@@ -448,7 +448,7 @@ export const FaultPanel = memo(/** @param {any} props */ function FaultPanel({ s
             <li key={f.id} className="flex items-center justify-between gap-2">
               <label className="flex min-w-0 items-center gap-2">
                 <input type="checkbox" checked={f.on !== false} aria-label={`Rule ${f.match} is on`} onChange={(e) => c.setFaultOn(f.id, e.target.checked)} />
-                <span className="truncate">{f.match} → {f.mode}{f.once ? " (once)" : ""} · caught {f.hits}</span>
+                <span className="truncate">{f.match} to {f.mode}{f.once ? " (once)" : ""} · caught {f.hits}</span>
               </label>
               <button type="button" className="underline" onClick={() => c.removeFault(f.id)}>Remove</button>
             </li>

@@ -11,7 +11,7 @@ export const FORM_DOC_VERSION = 1;
 export const FORM_FILE_SUFFIX = ".lunaform";
 export const RESPONSES_SUFFIX = ".lunaform.responses.sqlite";
 
-/** `forms/rsvp.lunaform` → `forms/.rsvp.lunaform.responses.sqlite`. */
+/** `forms/rsvp.lunaform` -> `forms/.rsvp.lunaform.responses.sqlite`. */
 export function responsesSiblingPath(formPath) {
   const path = String(formPath || "");
   const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));

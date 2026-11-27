@@ -43,6 +43,7 @@ import {
   DEVICE_ONLINE_POLL_MS,
   fetchDeviceSetupReadiness,
 } from "../lib/deviceOnline.js";
+import PathTrail from "@libreloom/ui/components/common/PathTrail.jsx";
 import { listenForEmailVerifiedCrossTab } from "../lib/emailVerifiedSync.js";
 import { buildLunaSetupLink } from "../lib/lunaSetupLink.js";
 import {
@@ -1214,7 +1215,7 @@ export default function OnboardingPage() {
         <p className="text-muted-foreground text-sm leading-relaxed mb-5 text-pretty">
           {path === "diy"
             ? diyGenerated
-              ? "Copy this device token now, because Luna Connect cannot show it again. Enter it on Luna in Settings → Luna Connect → Device token, then select Pair Luna here."
+              ? <>Copy this device token now, because Luna Connect cannot show it again. Enter it on Luna in <PathTrail steps={["Settings", "Luna Connect", "Device token"]} />, then select Pair Luna here.</>
               : "Enter the device token you saved for this Luna."
             : "Enter the device token from the card in Luna's box."}
         </p>

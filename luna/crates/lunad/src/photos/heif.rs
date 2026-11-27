@@ -367,7 +367,7 @@ struct PropCtx {
     thumbs: Vec<(u32, u32)>,
     /// `ipco` children in order: `ispe` size or `irot` quarter turns.
     props: Vec<Prop>,
-    /// `ipma`: item → 1-based property indexes.
+    /// `ipma`: item -> 1-based property indexes.
     assoc: Vec<(u32, Vec<u16>)>,
 }
 

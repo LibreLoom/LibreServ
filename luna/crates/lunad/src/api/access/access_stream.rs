@@ -281,8 +281,8 @@ pub(super) async fn public_media(
     .await
 }
 
-/// `GET /s/{token}/zip` — folder link → folder zip; album link → album zip;
-/// file link → the file itself.
+/// `GET /s/{token}/zip` — folder link -> folder zip; album link -> album zip;
+/// file link -> the file itself.
 pub(super) async fn public_zip(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,

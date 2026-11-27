@@ -12,7 +12,7 @@ rustup target add x86_64-pc-windows-gnu
 
 cd luna
 ./desktop/packaging/windows/build-cross.sh
-# → desktop/release/Luna-Desktop-Setup-<desktop/VERSION>-x86_64.exe
+# -> desktop/release/Luna-Desktop-Setup-<desktop/VERSION>-x86_64.exe
 ```
 
 The version comes from `desktop/VERSION` (strict semver, also baked into the
@@ -33,7 +33,7 @@ The script:
 Install location: `%LocalAppData%\Programs\Luna Desktop\`
 
 SmartScreen will warn on unsigned builds. That is expected for prereleases
-until Authenticode signing is wired up. For testing, choose “More info → Run anyway”.
+until Authenticode signing is wired up. For testing, choose “More info -> Run anyway”.
 
 ## Native Windows build (optional)
 
@@ -47,7 +47,7 @@ Use a Windows machine with:
 
 ```
 packaging/windows/
-  build-cross.sh     # Linux → Windows cross + NSIS (release path)
+  build-cross.sh     # Linux -> Windows cross + NSIS (release path)
   README.md
 ```
 

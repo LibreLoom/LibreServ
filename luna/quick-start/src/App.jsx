@@ -50,10 +50,18 @@ function CoverPanel() {
         <h2 className="mb-[0.08in] font-mono text-[25pt] leading-none">Welcome.</h2>
         <p className="mb-[0.2in] text-[10.5pt]">Let&apos;s get Luna set up for you.</p>
         <div className="bg-ink px-[0.16in] py-[0.08in] font-mono text-[9pt] text-paper">
-          Open the flap <span aria-hidden="true">→</span>
+          Open the flap <ArrowRight />
         </div>
       </div>
     </section>
+  );
+}
+
+function ArrowRight() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" className="inline-block h-[1em] w-[1em] align-[-0.12em]" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2 8h12M9 3l5 5-5 5" />
+    </svg>
   );
 }
 
@@ -66,7 +74,7 @@ function IndexPanel() {
         <p className={`${chip} border-ink bg-ink text-paper`}>Option 1: Recommended</p>
         <h3 className={panelH3}>Set up with Luna Connect</h3>
         <p className="mb-[0.08in]">Remote access from anywhere, with optional cloud backup.</p>
-        <p className="bg-ink px-[0.06in] py-[0.04in] text-center font-mono text-[7.5pt] text-paper">Start on the panel beside this one →</p>
+        <p className="bg-ink px-[0.06in] py-[0.04in] text-center font-mono text-[7.5pt] text-paper">Start on the panel beside this one <ArrowRight /></p>
       </div>
       <p className="mt-[0.12in] flex items-center gap-[0.08in] font-mono text-[9pt] leading-none before:flex-1 before:border-t-[0.75pt] before:border-accent before:content-[''] after:flex-1 after:border-t-[0.75pt] after:border-accent after:content-['']">
         or
@@ -75,7 +83,7 @@ function IndexPanel() {
         <p className={`${chip} border-accent`}>Option 2: Local only</p>
         <h3 className={panelH3}>Set up on your local network</h3>
         <p className="mb-[0.08in]">Everything stays on your home network.</p>
-        <p className="border-[0.75pt] border-accent px-[0.06in] py-[0.04in] text-center font-mono text-[7.5pt]">Lift the flap on the right →</p>
+        <p className="border-[0.75pt] border-accent px-[0.06in] py-[0.04in] text-center font-mono text-[7.5pt]">Lift the flap on the right <ArrowRight /></p>
       </div>
       <p className="mt-auto">Need help? Troubleshooting is under the flap on the right.</p>
     </section>

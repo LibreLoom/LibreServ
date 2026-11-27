@@ -28,7 +28,7 @@ func (h AccountHandler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	if !st.WebhookReady() {
 		// Permanent misconfig — 400 stops Stripe retry storms (503 would retry for days).
-		slog.Error("stripe webhook rejected: webhook_secret missing; set whsec_… in Admin → Connections or stripe.webhook_secret in the config file")
+		slog.Error("stripe webhook rejected: webhook_secret missing; set whsec_… in Admin -> Connections or stripe.webhook_secret in the config file")
 		JSONError(w, http.StatusBadRequest, "Webhook signing secret is not set up on this Luna Connect site.")
 		return
 	}

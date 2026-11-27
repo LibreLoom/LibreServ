@@ -40,7 +40,7 @@ const THUMB_STAGE_CAP = "max-h-[45%] max-w-[45%]";
  * @param {{ photo: PhotosPhoto, src: string, downloadSrc?: string, autoPlay?: boolean, lite?: boolean, timed?: boolean }} props
  */
 function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = false, timed = false }) {
-  // "loading" (thumbnail only) → "primed" (media at thumbnail scale) → "grown".
+  // "loading" (thumbnail only) -> "primed" (media at thumbnail scale) -> "grown".
   const [phase, setPhase] = useState("loading");
   const [failed, setFailed] = useState(false);
   const [thumbFallback, setThumbFallback] = useState(false);

@@ -118,7 +118,7 @@ export default [
       w.sharing = { subjects: [], withMe: [{ id: "a", kind: "path", drive_id: "d1", drive_label: "Family photos", path: "Photos", album_id: "", name: "Photos", is_file: false, caps: "full", shared_by: "Max", exists: true }] };
     },
     faults: [{ match: "DELETE /api/v1/access/members/*", mode: "500" }],
-    check: ["Leave → confirm: the error shows inside the dialog in plain words", "The row is still there"],
+    check: ["Leave -> confirm: the error shows inside the dialog in plain words", "The row is still there"],
   },
   {
     id: "shared/load-fails",
@@ -136,7 +136,7 @@ export default [
     title: "Nobody else on this Luna",
     url: "/shared",
     seed: (w) => { subject(w, {}); },
-    check: ["Manage → People section says there is nobody else to add yet and points to Settings → Users", "Add a person is disabled or hidden, not broken", "Links can still be made"],
+    check: ["Manage -> People section says there is nobody else to add yet and points to Settings -> Users", "Add a person is disabled or hidden, not broken", "Links can still be made"],
   },
   {
     id: "share/add-person-flow",

@@ -109,7 +109,7 @@ tinyclip — TinyCLIP-ViT-8M-16-Text-3M-YFCC15M by the TinyCLIP authors
 EOF
 
 mkdir -p "$OUT"
-echo "Packing $STAGE → $TARBALL …"
+echo "Packing $STAGE -> $TARBALL …"
 tmp="$TARBALL.tmp"
 tar -C "$WORK/stage" -cf - models | zstd -19 -T0 -q -o "$tmp"
 mv "$tmp" "$TARBALL"

@@ -148,7 +148,7 @@ factory_prompt_device_token() {
 	printf '%s\n' \
 		"" \
 		"Enter the device token from your quick-start card." \
-		"You can also add or change it later in Settings → About → Advanced → Device token. Press Enter to set up without Luna Connect."
+		"You can also add or change it later in Settings -> About -> Advanced -> Device token. Press Enter to set up without Luna Connect."
 	while :; do
 		printf '%s' "Device token: "
 		if ! read -r _tok; then
@@ -157,7 +157,7 @@ factory_prompt_device_token() {
 		fi
 		_tok=$(printf '%s' "$_tok" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 		if [ -z "$_tok" ]; then
-			echo "Skipped. You can add a device token later in Settings → About → Advanced → Device token."
+			echo "Skipped. You can add a device token later in Settings -> About -> Advanced -> Device token."
 			return 0
 		fi
 		_tok=$(factory_normalize_device_token "$_tok")

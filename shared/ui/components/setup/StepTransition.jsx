@@ -3,7 +3,7 @@ import PropTypes from "prop-types";
 import { StepTransitionContext } from "./StepTransitionContext";
 
 // Provider wrapper used by SetupPage around the rendered step. `stepKey`
-// changes each step → consumers re-render with a fresh key so the keyed inner
+// changes each step -> consumers re-render with a fresh key so the keyed inner
 // div in SetupCard remounts and the slide animates. See StepTransitionContext.js
 // for the full design notes.
 export function StepTransitionProvider({ stepKey, direction, children }) {

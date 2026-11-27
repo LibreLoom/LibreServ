@@ -30,7 +30,7 @@ pub enum Decode {
 #[derive(Debug, Clone, Copy)]
 pub struct Format {
     pub ext: &'static str,
-    /// The name the format filter shows (`jpeg` → `jpg`, `tif` → `tiff`).
+    /// The name the format filter shows (`jpeg` -> `jpg`, `tif` -> `tiff`).
     pub canonical: &'static str,
     pub decode: Decode,
     /// Every browser Luna targets shows the original as is.

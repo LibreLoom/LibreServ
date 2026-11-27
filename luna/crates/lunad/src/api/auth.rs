@@ -710,7 +710,7 @@ mod tests {
             client_ip(&addr("127.0.0.1"), &h),
             "198.51.100.2".parse::<std::net::IpAddr>().unwrap()
         );
-        // Nothing forwarded → the peer itself.
+        // Nothing forwarded -> the peer itself.
         let h = HeaderMap::new();
         assert_eq!(
             client_ip(&addr("127.0.0.1"), &h),
@@ -730,10 +730,10 @@ mod tests {
         // Remote peer claiming a LAN-only Host name.
         let h = headers(&[("host", "luna.local")]);
         assert!(!is_lan_request(&addr("203.0.113.7"), &h));
-        // Tunnel peer forwarding a remote client → remote.
+        // Tunnel peer forwarding a remote client -> remote.
         let h = headers(&[("x-forwarded-for", "203.0.113.7")]);
         assert!(!is_lan_request(&addr("127.0.0.1"), &h));
-        // Tunnel peer forwarding a client on Luna's own network → LAN.
+        // Tunnel peer forwarding a client on Luna's own network -> LAN.
         let h = headers(&[("x-forwarded-for", "192.168.4.9")]);
         assert!(is_lan_request(&addr("127.0.0.1"), &h));
         // IPv6 link-local ethernet clients are LAN clients too.
@@ -859,7 +859,7 @@ mod tests {
     #[tokio::test]
     async fn first_user_from_internet_needs_the_device_token() {
         let (_dir, state) = state();
-        // No Connect set up at all → nothing off-LAN can open setup.
+        // No Connect set up at all -> nothing off-LAN can open setup.
         assert_eq!(
             register_status(&state, addr("203.0.113.7"), &[], FIRST_USER).await,
             StatusCode::FORBIDDEN

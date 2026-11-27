@@ -251,7 +251,7 @@ func (h DeviceHandler) Status(w http.ResponseWriter, r *http.Request) {
 		if sealed.Valid && sealed.String != "" {
 			opened, err := security.OpenString(sealed.String)
 			if err != nil {
-				// Hostname/DNS can exist while Luna has no usable token → Cloudflare Error 1033.
+				// Hostname/DNS can exist while Luna has no usable token -> Cloudflare Error 1033.
 				slog.Error("device status: tunnel token decrypt failed; regenerating tunnel",
 					"device_id", dev.ID, "subdomain", sub.String, "err", err)
 				if healed, st, msg := regenerateDeviceTunnel(h.Deps, dev.ID, dev); st == 200 {
@@ -345,7 +345,7 @@ func (h DeviceHandler) Unregister(w http.ResponseWriter, r *http.Request) {
 	// Luna-local disconnect uses the same atomic unbind as the account route.
 	dev, ok := DeviceFrom(r.Context())
 	if !ok {
-		JSONError(w, http.StatusUnauthorized, "This Luna is not linked to Luna Connect. Pair it again in Settings → Luna Connect.")
+		JSONError(w, http.StatusUnauthorized, "This Luna is not linked to Luna Connect. Pair it again in Settings -> Luna Connect.")
 		return
 	}
 	if dev.AccountID.Valid && dev.AccountID.String != "" {

@@ -219,7 +219,7 @@ async fn remove_owner(
             Ok(Ok(None)) => {
                 return Err(json_error(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "Connect this Luna to Luna Connect in Settings → About → Advanced. Luna can only delete the cloud copies through Luna Connect.",
+                    "Connect this Luna to Luna Connect in Settings -> About -> Advanced. Luna can only delete the cloud copies through Luna Connect.",
                 ));
             }
             // The engine's error can be a raw database or network fault, so it goes to the

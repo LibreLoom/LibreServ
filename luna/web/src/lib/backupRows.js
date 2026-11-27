@@ -83,7 +83,7 @@ export function backupWaitingReason({ kind, last_error: error, waiting_reason: r
   }
   if (error.startsWith("Cloud storage is full.")) return error;
   if (
-    error === "Connect this Luna to Luna Connect in Settings → About → Advanced to use cloud backups." ||
+    error === "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups." ||
     error.startsWith("Add a payment card at connect.luna.libreloom.org") ||
     error === "Add a payment card at Luna Connect (connect.luna.libreloom.org), then start the cloud backup."
   ) return error;

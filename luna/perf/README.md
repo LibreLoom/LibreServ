@@ -9,7 +9,7 @@ maps straight back to a budget.
   measure again. Commits that claim a speed-up carry before/after numbers.
 - **Data:** generated fixtures live in `perf/data/` and results in
   `perf/results/`; both are gitignored.
-- **Runs need the user's go-ahead** (see AGENTS.md → Running tests).
+- **Runs need the user's go-ahead** (see AGENTS.md -> Running tests).
 
 Where each product is measured is described in the sections below as the
 harness lands.

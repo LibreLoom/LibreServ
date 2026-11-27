@@ -15,7 +15,7 @@ client-side; lunad is a thin storage + collaboration relay.
    converters aren't in the shipped wasm — doc, csv, pdf, epub, vsdx, iWork,
    WPS and friends all fail or hang, so they're not classified as office at
    all; pdf/epub open in their own modal viewers, csv/tsv in a table preview).
-2. Luna mints an office session (`POST /api/v1/office/session` → doc key +
+2. Luna mints an office session (`POST /api/v1/office/session` -> doc key +
    office token; lunad gates on the same verified list) and loads DocsAPI.
 3. **If the pack is missing or the DocsAPI script fails to load:** the
    fullscreen shell shows a "This Luna can't open office files" card with
@@ -32,7 +32,7 @@ client-side; lunad is a thin storage + collaboration relay.
    tracks strict-mode block locks, runs the single-saver election, and replays
    the op log to late joiners. It never parses document content.
 6. **Saving:** any connected client serializes its live document
-   (`asc_nativeGetFile()`), converts `Editor.bin` → the original format with
+   (`asc_nativeGetFile()`), converts `Editor.bin` -> the original format with
    the same wasm, uploads through the normal files API, and refreshes the
    bundle. Only formats verified to round-trip through x2t are writable —
    `OFFICE_SAVE_EXT` (docx/dotx/docxf/oform, xlsx/xltx/xlsb, pptx/ppsx/potx,
@@ -43,14 +43,14 @@ client-side; lunad is a thin storage + collaboration relay.
    xls/xlt/ppt/pps (readers exist, writers don't). Autosave runs the
    same path on a debounced dirty-flag timer: ~2s after typing stops, and
    never more than 15s stale while edits continue.
-7. **Downloads:** the editor's File → Download menu is patched to use the
-   same browser pipeline (nativeGetFile → x2t → blob download) — but only
+7. **Downloads:** the editor's File -> Download menu is patched to use the
+   same browser pipeline (nativeGetFile -> x2t -> blob download) — but only
    for targets this wasm build can actually write (docx/dotx, xlsx/xltx,
    pptx/ppsx, odf, rtf, txt). Menu entries for doc/xls/ppt, csv, html, epub,
    md, the macro formats, and plain "Download" on a view-only source fall
    through to the stock path (no downloadas server exists, so they surface
    the editor's own error). PDF is not
-   writable either — File → Print → "Save as PDF" covers that case fully
+   writable either — File -> Print -> "Save as PDF" covers that case fully
    client-side.
 
 ## Installing the pack (required to edit)
@@ -120,7 +120,7 @@ nothing. See
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/v1/office/session` | Mint doc key + office token; register key → file binding |
+| `POST /api/v1/office/session` | Mint doc key + office token; register key -> file binding |
 | `GET/HEAD/PUT /s/office-bundle/{key}/{bundle_id}/{*name}` | Converted bundle files (Editor.bin, media/*, origin); scoped to the session's office token (the iframe's `luna_office` cookie on GET/HEAD, `X-Office-Token` on PUT) |
 | `GET /eurooffice/**` | Pack assets via one dispatcher — strips the `9.3.4-<hash>` version segment and upgrades `doc/{key}/c` sockets inside it |
 | `GET /sdkjs/**` | Root-level sdkjs alias — the editor iframe resolves `../../sdkjs/` against the root like Document Server's nginx layout |
@@ -134,10 +134,10 @@ replaced file gets a fresh key, bundle, and room automatically.
 
 The socket speaks the subset of `DocsCoServer` the pack needs:
 
-- EIO4 `open` → Socket.IO CONNECT (carries `{data:{docid, token, user…}}`) →
-  CONNECT-ack → `license` message (developer-mode, edit rights) → client sends
-  `auth` → `authChanges` replay + `auth` reply (`participants`, `locks`,
-  `settings`, `indexUser`) → `documentOpen` with the bundle url map.
+- EIO4 `open` -> Socket.IO CONNECT (carries `{data:{docid, token, user…}}`) ->
+  CONNECT-ack -> `license` message (developer-mode, edit rights) -> client sends
+  `auth` -> `authChanges` replay + `auth` reply (`participants`, `locks`,
+  `settings`, `indexUser`) -> `documentOpen` with the bundle url map.
 - `saveChanges` appends to the op log and relays wrapped change records;
   `isSaveLock` grants the save election (`saveLock:false` = granted — the
   field is inverted vs the name); `getLock`/`releaseLocks` manage the
@@ -182,7 +182,7 @@ The socket speaks the subset of `DocsCoServer` the pack needs:
 Formats the bundled x2t can't read (csv/tsv, epub, ics, vcf, ipynb, plain
 text, markdown, geo files) keep their own previews, but the viewer offers
 **Convert & open**: `web/src/lib/officeConvert.js` builds the adjacent OOXML
-file in the browser (csv/tsv → xlsx via `xlsxFromRows`; the rest → docx via
+file in the browser (csv/tsv -> xlsx via `xlsxFromRows`; the rest -> docx via
 `blankDocx`), uploads it next to the original under the first free name
 (`name.xlsx`, `name (2).xlsx`, …), and opens it in the editor. The original
 file is never touched. pdf and formats with no preview at all (doc, pages,
@@ -199,4 +199,4 @@ on the drive. Opening them still requires the EuroOffice pack.
 Distributors who ship EuroOffice/x2t assets must comply with AGPL-3.0 (source
 offer, license notice). See
 [`THIRD_PARTY_EUROOFFICE.md`](THIRD_PARTY_EUROOFFICE.md) and the
-**About → Open source licenses** card in Settings.
+**About -> Open source licenses** card in Settings.

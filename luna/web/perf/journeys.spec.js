@@ -5,7 +5,7 @@
 // (src/lib/perf.js), and writes p50/p95 against the budgets to
 // luna/perf/results/web-journeys-<run>.json (+ web-journeys-latest.json).
 // Over-budget journeys are reported, not failed. Settings are env vars; see
-// luna/perf/README.md → Web.
+// luna/perf/README.md -> Web.
 import { test } from "@playwright/test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -54,7 +54,7 @@ const LATE_START_MS = 100;
 const wanted = (...ids) => !ONLY || ids.some((id) => ONLY.has(id));
 
 /**
- * "driveId:path/in/drive" → parts. Empty when unset.
+ * "driveId:path/in/drive" -> parts. Empty when unset.
  * @param {string | undefined} value
  */
 function drivePath(value) {

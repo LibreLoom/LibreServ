@@ -484,7 +484,7 @@ impl AuthService {
             .lock()
             .map_err(|_| AuthError::Db(anyhow::anyhow!("db busy")))?;
         // The person's private folders stay on their drives, walled off from
-        // everyone. An Admin clears them later from Users → Private folders.
+        // everyone. An Admin clears them later from Users -> Private folders.
         db::delete_user(&conn, id).map_err(AuthError::Db)?;
         Ok(())
     }
@@ -1742,7 +1742,7 @@ pub fn has_write_on_drive(user: &CurrentUser, conn: &Connection, drive_id: &str)
 /// True if WebDAV (or a file browser) may list/walk `path` on this drive.
 ///
 /// Broader than [`can_access`]: a member row on `family/photos` lets the user
-/// walk `""` → `family` → `family/photos` so Finder can reach the granted
+/// walk `""` -> `family` -> `family/photos` so Finder can reach the granted
 /// folder. Sibling folders outside the member's scope stay hidden. Writes
 /// still use capability checks.
 pub fn can_browse_path(user: &CurrentUser, conn: &Connection, drive_id: &str, path: &str) -> bool {

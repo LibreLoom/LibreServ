@@ -18,7 +18,7 @@ function commonPrefix(a, b) {
 /**
  * The text typed out one letter at a time. When `text` changes, letters the
  * old and new text share stay put and only the rest is typed, so a status line
- * that grows ("Reading 2 of 3" → "Reading 3 of 3") doesn't start over.
+ * that grows ("Reading 2 of 3" -> "Reading 3 of 3") doesn't start over.
  * Everything appears at once for people who prefer reduced motion.
  *
  * @param {string} text

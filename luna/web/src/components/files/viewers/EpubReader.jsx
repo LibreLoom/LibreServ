@@ -25,7 +25,7 @@ const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
 /**
  * Paginated EPUB reader. foliate-js (<foliate-view>) owns rendering —
- * container.xml → OPF → spine order, blob-URL resources, NAV/NCX TOC, CFI
+ * container.xml -> OPF -> spine order, blob-URL resources, NAV/NCX TOC, CFI
  * positions. This component owns the chrome: title bar, contents drawer,
  * progress, tap zones, keys, swipe, and position memory.
  */

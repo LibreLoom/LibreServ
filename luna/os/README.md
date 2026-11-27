@@ -15,12 +15,12 @@ disk both boot in either firmware mode.
 # 2. Editor and search model packs, then the OS image (rootless Podman, no
 #    sudo). The packs are part of the image, so they must exist before the
 #    rootfs is built:
-make eurooffice-pack drawio-pack models-pack   # → os/dist/*-pack.tar.zst
+make eurooffice-pack drawio-pack models-pack   # -> os/dist/*-pack.tar.zst
 #    The rootfs lives in a podman volume; ownership is right inside the user
 #    namespace and nothing runs as root. build-rootfs.sh mounts os/dist (or
 #    LUNA_PACKS_DIR) at /in/packs and 05.frag unpacks the packs into it.
-./os/build-rootfs.sh                  # rootfs → volume luna-os-rootfs
-./os/make-image.sh                    # → os/dist/luna-os-x86_64.img.zst (+ .sha256)
+./os/build-rootfs.sh                  # rootfs -> volume luna-os-rootfs
+./os/make-image.sh                    # -> os/dist/luna-os-x86_64.img.zst (+ .sha256)
 #    The .img.zst is compressed once. The OTA update part, the installer ISO and
 #    the box's os-image.sha256 all use these exact bytes. Skipped when the OS
 #    inputs did not change (os/build/input-hash.sh) and no pack is newer than
@@ -40,9 +40,9 @@ make eurooffice-pack drawio-pack models-pack   # → os/dist/*-pack.tar.zst
 #    Debian live (mmdebstrap + squashfs + grub-mkrescue) boots the installer
 #    (keyboard, NVMe, firmware); it streams the .img.zst to both OS slots.
 #    One-shot (web UI + musl lunad + rootfs + image + ISO):
-./os/build-iso.sh                     # → os/dist/luna-rapidinstall-x86_64.iso
+./os/build-iso.sh                     # -> os/dist/luna-rapidinstall-x86_64.iso
 #    Or after the image already exists:
-./os/make-iso.sh                      # → os/dist/luna-rapidinstall-x86_64.iso
+./os/make-iso.sh                      # -> os/dist/luna-rapidinstall-x86_64.iso
 #    dd if=os/dist/luna-rapidinstall-x86_64.iso of=/dev/sdX bs=4M conv=fsync
 #    Boot the PC from that USB (BIOS or UEFI; turn Secure Boot off).
 #    GRUB should load Linux on its own. You should see "Luna rapidinstall"
@@ -62,7 +62,7 @@ make eurooffice-pack drawio-pack models-pack   # → os/dist/*-pack.tar.zst
 #    (mode 0600), and rewrites the magazine. Without a magazine, the
 #    installer asks for the device token; an empty answer skips Connect.
 #    Later factory assets (device photos, etc.) also belong on LUNAASSETS.
-#    Settings → About → Advanced → Device token can set or replace the token
+#    Settings -> About -> Advanced -> Device token can set or replace the token
 #    later.
 
 # Optional: flash a whole disk attached to this machine
@@ -203,7 +203,7 @@ by an OS update. A binary that never changes is not data.
 
 Env overrides `LUNA_UPDATES_FEED` and `LUNA_UPDATES_CHANNEL` seed the defaults.
 An admin can instead set the feed address, channel, and trusted minisign keys in
-Settings → About → Advanced; that choice is stored in Luna's database, survives
+Settings -> About -> Advanced; that choice is stored in Luna's database, survives
 reboots, and wins over the env vars. Changing the keys without a matching signer
 breaks updates — the updater refuses a feed that no longer verifies against the
 configured keys.

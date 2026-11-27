@@ -171,7 +171,7 @@ export function filterChipList(filters) {
   } else if (filters.dateFrom || filters.dateTo) {
     const a = filters.dateFrom || "…";
     const b = filters.dateTo || "…";
-    chips.push({ id: "dates", label: a === b ? a : `${a} → ${b}` });
+    chips.push({ id: "dates", label: a === b ? a : `${a} to ${b}` });
   }
   if (filters.monthDay) {
     chips.push({ id: "monthDay", label: monthDayLabel(filters.monthDay) });

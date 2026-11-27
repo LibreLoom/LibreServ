@@ -15,7 +15,7 @@
  *       v, id, type, required, image, passthrough
  *       label, help, imageAlt   Y.Text
  *       config        Y.Map: allowOther, min, max, passthrough,
- *                     options → Y.Array of Y.Map { id, label: Y.Text }
+ *                     options -> Y.Array of Y.Map { id, label: Y.Text }
  *       logic         Y.Map: questionId, equals
  *
  * Every piece of text people type is a Y.Text, so two people typing in the

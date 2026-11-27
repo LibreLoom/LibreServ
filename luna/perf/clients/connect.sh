@@ -2,7 +2,7 @@
 # Luna Connect journeys that run on one machine: C2 (device status pull) and
 # C5 (cloud backup pack upload). C3/C4 (pages) run from luna/connect/web with
 # perf/clients/connect-pages.mjs; this script's `start` prints its env.
-# See luna/perf/README.md → "Desktop and Connect".
+# See luna/perf/README.md -> "Desktop and Connect".
 #
 #   perf/clients/connect.sh start  <dir>    # build or use $CONNECT_BIN, run on $C_PORT, seed
 #   perf/clients/connect.sh c2     <dir>    # GET /api/v1/status p50/p95

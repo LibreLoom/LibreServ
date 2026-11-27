@@ -259,7 +259,7 @@ func (h *BillingHandler) handleDomainPurchase(w http.ResponseWriter, r *http.Req
 	}
 
 	// If a device is linked, cancel the old domain and let the single
-	// reconciler take over: DNS CNAME → tunnel, tunnel ingress, and the
+	// reconciler take over: DNS CNAME -> tunnel, tunnel ingress, and the
 	// device's domain credential are all re-applied for the new domain.
 	if deviceID != "" {
 		h.cancelOldDomain(deviceID, apiToken, cfAccountID)
@@ -381,7 +381,7 @@ func (h *BillingHandler) handleInvoicePaid(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Fallback: when the subscription row has a stale or missing stripe_subscription_id
-	// (e.g., after cancel→re-subscribe), look up via the invoice's customer email.
+	// (e.g., after cancel->re-subscribe), look up via the invoice's customer email.
 	if deviceID == "" && invoice.CustomerEmail != "" {
 		var accountID string
 		if h.billing.DB().QueryRow(

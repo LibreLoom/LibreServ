@@ -107,7 +107,7 @@ LicenseModal.propTypes = {
 
 /**
  * Collapsible registry of the open source components Luna serves, inside
- * the About → Luna card. Each row opens a modal with the full license text
+ * the About -> Luna card. Each row opens a modal with the full license text
  * (bundled under /licenses so it works offline) plus copyright and source.
  * New vendored components only need an entry in OPEN_SOURCE_LICENSES.
  */

@@ -1743,7 +1743,7 @@ async fn trashing_a_folder_that_held_a_trashed_file_keeps_both_in_trash() {
 
 /// A drive whose on-drive microdb went missing still shows its Trash. The
 /// trash directory is found by the `.luna-<uuid>` prefix that microdb names,
-/// so a plain "no marker → error" would answer with an empty trash and say the
+/// so a plain "no marker -> error" would answer with an empty trash and say the
 /// person's deleted files are gone. Luna rebuilds the microdb under the same
 /// id and prefix instead, and the entries come back — with no provenance, so
 /// each falls back to its on-disk name.

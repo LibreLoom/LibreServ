@@ -91,7 +91,7 @@ func (s *verifyScreen) update(msg tea.Msg) (screen, tea.Cmd) {
 }
 
 func (s *verifyScreen) view(w, h int) frame {
-	f := frame{title: "Verify " + s.units[s.idx], help: "←→ other unit · r check again · esc back"}
+	f := frame{title: "Verify " + s.units[s.idx], help: "left/right other unit · r check again · esc back"}
 	if s.running {
 		f.help = "esc/ctrl-c stop"
 		f.info = clock(s.sh.now().Sub(s.started))

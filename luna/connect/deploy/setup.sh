@@ -155,8 +155,8 @@ done
 
 echo ""
 echo -e "${GREEN}  Luna Connect installed — blue/green ZDU ready${NC}"
-echo "  luna-connect-a  →  127.0.0.1:8101"
-echo "  luna-connect-b  →  127.0.0.1:8102"
+echo "  luna-connect-a  ->  127.0.0.1:8101"
+echo "  luna-connect-b  ->  127.0.0.1:8102"
 echo "  Shared DB: $DATA_DIR/luna-connect.db"
 echo ""
 echo "  Next: merge luna/connect/deploy/Caddyfile.conf into /etc/caddy/Caddyfile"

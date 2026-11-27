@@ -17,11 +17,11 @@
  * pointer leaves the group long enough for the grace window to end.
  *
  * Never replace "router", "ethernet", "admin", or "read" with a metaphor.
- * Gloss the term. See AGENTS.md → PLAIN LANGUAGE / WALL OF SHAME.
+ * Gloss the term. See AGENTS.md -> PLAIN LANGUAGE / WALL OF SHAME.
  *
  * SURFACE PROP — names the BACKDROP the trigger sits on
- *    "primary"   page background → trigger uses text-secondary
- *    "secondary" card/modal      → trigger uses text-primary (default)
+ *    "primary"   page background -> trigger uses text-secondary
+ *    "secondary" card/modal      -> trigger uses text-primary (default)
  *
  * Open on hover (short delay) when the pointer is actively over THAT trigger,
  * keyboard focus (Tab — not mouse focus while already hovering), and click/tap
@@ -81,7 +81,7 @@ const TooltipGroupContext = createContext(null);
 
 // ── Input modality ──────────────────────────────────────────────────────────
 // Same idea as :focus-visible, but tracked ourselves so it also works for
-// programmatic focus (modal closes → focus restored). Keyboard focus shows a
+// programmatic focus (modal closes -> focus restored). Keyboard focus shows a
 // popup; focus that came from a mouse or finger never does.
 let keyboardModality = false;
 if (typeof document !== "undefined") {
@@ -206,9 +206,9 @@ function usePopupPosition({ open, triggerRef, popupRef, content, onLost }) {
  * trigger's own pointerleave, which browsers skip when the element re-renders,
  * gets covered, or is removed under the cursor.
  *
- *  - pointermove outside trigger+popup → onStray (consumer resets its state)
- *  - pointerdown outside               → onDismiss
- *  - window blur / tab hidden / pointer left the page → onDismiss
+ *  - pointermove outside trigger+popup -> onStray (consumer resets its state)
+ *  - pointerdown outside               -> onDismiss
+ *  - window blur / tab hidden / pointer left the page -> onDismiss
  *
  * @param {{
  *   open: boolean,

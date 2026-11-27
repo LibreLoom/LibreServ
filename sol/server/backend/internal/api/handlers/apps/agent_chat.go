@@ -149,7 +149,7 @@ func (h *AgentChatHandler) CreateConversation(w http.ResponseWriter, r *http.Req
 	}
 	cfg := config.Get()
 	if cfg == nil || !agent.AIConfigured(h.connectClient, h.connectChecker) {
-		JSONError(w, http.StatusServiceUnavailable, "AI support is not configured. Please go to Settings → AI Support to set up your AI provider.")
+		JSONError(w, http.StatusServiceUnavailable, "AI support is not configured. Please go to Settings -> AI Support to set up your AI provider.")
 		return
 	}
 
@@ -178,7 +178,7 @@ func (h *AgentChatHandler) CreateConversation(w http.ResponseWriter, r *http.Req
 		model = cfg.Support.Agent.MainModel
 	}
 	if model == "" {
-		JSONError(w, http.StatusServiceUnavailable, "No AI model is configured. Please go to Settings → AI Support and select an agent model.")
+		JSONError(w, http.StatusServiceUnavailable, "No AI model is configured. Please go to Settings -> AI Support and select an agent model.")
 		return
 	}
 
@@ -222,7 +222,7 @@ func (h *AgentChatHandler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := config.Get()
 	if cfg == nil || !agent.AIConfigured(h.connectClient, h.connectChecker) {
-		JSONError(w, http.StatusServiceUnavailable, "AI support is not configured. Please go to Settings → AI Support to set up your AI provider.")
+		JSONError(w, http.StatusServiceUnavailable, "AI support is not configured. Please go to Settings -> AI Support to set up your AI provider.")
 		return
 	}
 
@@ -424,7 +424,7 @@ func (h *AgentChatHandler) StreamConversation(w http.ResponseWriter, r *http.Req
 	}
 	cfg := config.Get()
 	if cfg == nil || !agent.AIConfigured(h.connectClient, h.connectChecker) {
-		JSONError(w, http.StatusServiceUnavailable, "AI support is not configured. Please go to Settings → AI Support to set up your AI provider.")
+		JSONError(w, http.StatusServiceUnavailable, "AI support is not configured. Please go to Settings -> AI Support to set up your AI provider.")
 		return
 	}
 
@@ -715,7 +715,7 @@ func (h *AgentChatHandler) StopConversation(w http.ResponseWriter, r *http.Reque
 func (h *AgentChatHandler) GetModels(w http.ResponseWriter, r *http.Request) {
 	cfg := config.Get()
 	if cfg == nil || !agent.AIConfigured(h.connectClient, h.connectChecker) {
-		JSONError(w, http.StatusServiceUnavailable, "AI support is not configured. Please go to Settings → AI Support to set up your AI provider.")
+		JSONError(w, http.StatusServiceUnavailable, "AI support is not configured. Please go to Settings -> AI Support to set up your AI provider.")
 		return
 	}
 	models, err := agent.ListAIModels(r.Context(), h.connectClient, h.connectChecker)

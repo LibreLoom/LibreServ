@@ -37,7 +37,7 @@ class LoginActivity : AppCompatActivity() {
     ) { granted ->
         if (granted) launchScanner()
         else status.text =
-            "Luna needs the camera to scan the QR code. Paste the access token instead, or allow the camera in this phone's Settings → Apps → Luna → Permissions."
+            "Luna needs the camera to scan the QR code. Paste the access token instead, or allow the camera in this phone's Settings -> Apps -> Luna -> Permissions."
     }
 
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
@@ -49,7 +49,7 @@ class LoginActivity : AppCompatActivity() {
             offerPairing(pairing)
         } else {
             status.text =
-                "That QR code is not a Luna sign-in code. In Luna, create an access token in Settings → Security, then tap Show as QR code."
+                "That QR code is not a Luna sign-in code. In Luna, create an access token in Settings -> Security, then tap Show as QR code."
         }
     }
 
@@ -105,8 +105,8 @@ class LoginActivity : AppCompatActivity() {
      * A scanned QR code or a `luna://pair` link can come from anything — it must
      * never fill this phone's sign-in fields without the person saying yes, and
      * while signed in it must not silently re-point this phone (and its photo
-     * backups) at another Luna. Same Luna → nothing to do; different Luna → ask
-     * about switching; signed out → ask before filling, naming the new address.
+     * backups) at another Luna. Same Luna -> nothing to do; different Luna -> ask
+     * about switching; signed out -> ask before filling, naming the new address.
      */
     private fun offerPairing(pairing: Pairing) {
         val current = BackupPrefs.baseUrl(this)
@@ -168,7 +168,7 @@ class LoginActivity : AppCompatActivity() {
     private fun launchScanner() {
         val options = ScanOptions()
             .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-            .setPrompt("Point the camera at the QR code from Luna → Settings → Security")
+            .setPrompt("Point the camera at the QR code from Luna -> Settings -> Security")
             .setBeepEnabled(false)
             .setOrientationLocked(false)
             .setCaptureActivity(PortraitCaptureActivity::class.java)
@@ -188,7 +188,7 @@ class LoginActivity : AppCompatActivity() {
         }
         val accessToken = token.text.toString().trim()
         if (accessToken.isEmpty()) {
-            status.text = "Paste an access token from Luna → Settings → Security."
+            status.text = "Paste an access token from Luna -> Settings -> Security."
             return
         }
         signIn.isEnabled = false

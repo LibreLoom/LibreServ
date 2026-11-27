@@ -88,7 +88,7 @@ function Card({
   //
   // Surface paint MUST live on this clip too. Height animates on the clip while
   // the fill snaps to the new content size; when the clip is taller than the
-  // fill, a transparent clip shows the page behind a square fill → 90° corners
+  // fill, a transparent clip shows the page behind a square fill -> 90° corners
   // until the heights match again. Painting the clip keeps the rounded card
   // continuous through the resize.
   //

@@ -29,9 +29,9 @@ export function resolvedMaxHeightPx(outer) {
  *
  * CSS `transition` cannot animate `height: auto`. This hook measures the inner
  * content with ResizeObserver and sets an explicit pixel height on the outer
- * container so the browser can transition px → px when content grows or shrinks.
+ * container so the browser can transition px -> px when content grows or shrinks.
  *
- * `isAnimating` is true while a px→px height change is in flight — ModalCard uses
+ * `isAnimating` is true while a px->px height change is in flight — ModalCard uses
  * this to keep overflow clipped so scrollbars do not flash during the resize.
  *
  * `needsVerticalScroll` is true only when content is taller than the outer's CSS
@@ -116,7 +116,7 @@ export function useAnimatedHeight(enabled = true) {
       outer.style.height = `${targetHeight}px`;
 
       // First paint (no prior px height) should not flag animating — pop-in / scrollReady
-      // already covers open. Later px→px changes are the scrollbar-flash case.
+      // already covers open. Later px->px changes are the scrollbar-flash case.
       if (!Number.isNaN(prevHeight) && Math.abs(prevHeight - targetHeight) > 0.5) {
         markAnimating();
       }

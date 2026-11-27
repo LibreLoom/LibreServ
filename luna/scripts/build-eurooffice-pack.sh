@@ -3,7 +3,7 @@
 # into the OS image. The rootfs step unpacks it to /usr/share/luna/eurooffice,
 # so office editing works on first boot with no runtime download.
 #
-# Source pack: $EUROOFFICE_DIR (default $LUNA_DATA_DIR/eurooffice → luna/dev).
+# Source pack: $EUROOFFICE_DIR (default $LUNA_DATA_DIR/eurooffice -> luna/dev).
 # When no pack exists, runs install-eurooffice-assets.sh into os/work first —
 # that path needs podman + network, same as the rootfs build.
 #
@@ -42,7 +42,7 @@ done
 python3 "$ROOT/scripts/dedupe-office-fonts.py" "$PACK_SRC"
 
 mkdir -p "$OUT"
-echo "Packing $PACK_SRC → $TARBALL (help dirs excluded)…"
+echo "Packing $PACK_SRC -> $TARBALL (help dirs excluded)…"
 tmp="$TARBALL.tmp"
 # Pack the eurooffice/ dir itself so the tarball is self-describing and
 # unpacks straight into the image's pack root (/usr/share/luna).

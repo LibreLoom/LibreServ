@@ -243,7 +243,7 @@ func ProvisionOIDCClient(db *database.DB, instanceID, appName string, redirectUR
 	// Generate client_id: <appname>-<randomHex(8)>
 	clientID = fmt.Sprintf("%s-%s", appName, randomHex(8))
 
-	// Generate client_secret: 32 random bytes → 64-char hex string
+	// Generate client_secret: 32 random bytes -> 64-char hex string
 	clientSecret = randomHex(32)
 
 	// Hash the secret with bcrypt

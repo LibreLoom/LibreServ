@@ -156,5 +156,5 @@ menu kinds, then opens it in the editor.
 
 draw.io is Apache-2.0 — no source-offer obligations like EuroOffice's AGPL,
 but keep the attribution (`NOTICE.luna.txt`, pack `LICENSE` files) intact
-when redistributing. See the **About → Open source licenses** card in
+when redistributing. See the **About -> Open source licenses** card in
 Settings.

@@ -274,7 +274,7 @@ fn disk_name(device: &str) -> String {
     parent_disk(name).unwrap_or_else(|| name.to_string())
 }
 
-/// Strip partition suffixes: `sda1` → `sda`, `nvme0n1p2` → `nvme0n1`.
+/// Strip partition suffixes: `sda1` -> `sda`, `nvme0n1p2` -> `nvme0n1`.
 fn parent_disk(name: &str) -> Option<String> {
     let mut end = name.len();
     while end > 0 && name.as_bytes()[end - 1].is_ascii_digit() {
@@ -838,8 +838,8 @@ ID# ATTRIBUTE_NAME          FLAG     VALUE WORST THRESH TYPE      UPDATED  WHEN_
 
     #[test]
     fn smartctl_drive_findings_keep_their_output() {
-        // Bits 0-1 = command failures → unusable. Bits 2-7 = drive findings
-        // (failing, past-fail, error logs) → stdout is still complete.
+        // Bits 0-1 = command failures -> unusable. Bits 2-7 = drive findings
+        // (failing, past-fail, error logs) -> stdout is still complete.
         assert!(smartctl_output_usable(0));
         for code in [0b100, 0b1000, 0b1_0000, 0b10_0000, 0b100_0000, 0b1111_1100] {
             assert!(smartctl_output_usable(code), "{code:#09b}");

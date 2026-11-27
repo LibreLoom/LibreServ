@@ -546,7 +546,7 @@ func (s *storeScreen) formKey(k tea.KeyMsg, st StoreAPI) (screen, tea.Cmd) {
 }
 
 func (s *storeScreen) view(w, h int) frame {
-	f := frame{title: "Where remembered values live", help: "↑↓ choose · enter switch · u unlock · p change passphrase · esc back"}
+	f := frame{title: "Where remembered values live", help: "up/down choose · enter switch · u unlock · p change passphrase · esc back"}
 	st := s.sh.be.Store()
 	if st == nil {
 		f.body = []string{"", "  Remembering values is not available in this session."}
@@ -560,7 +560,7 @@ func (s *storeScreen) view(w, h int) frame {
 	sysOK := sn.sysOK
 	active := func(m secrets.StoreMode) string {
 		if sn.mode == m {
-			return okStyle.Render("  ← in use")
+			return okStyle.Render("  <- in use")
 		}
 		return ""
 	}
@@ -726,7 +726,7 @@ func (s *protonScreen) update(msg tea.Msg) (screen, tea.Cmd) {
 }
 
 func (s *protonScreen) view(w, h int) frame {
-	f := frame{title: "Proton Pass", help: "↑↓ move · space/enter change · t test · esc back"}
+	f := frame{title: "Proton Pass", help: "up/down move · space/enter change · t test · esc back"}
 	lines := []string{"", marker(s.cur == 0) + checkbox(s.cfg.Enabled) + " Read secrets from Proton Pass " +
 		dimStyle.Render("(needs pass-cli signed in: run pass-cli login)"), "", "  " + dimStyle.Render("Where each value lives (a pass:// reference); empty means not used")}
 	for i, sl := range s.slots() {

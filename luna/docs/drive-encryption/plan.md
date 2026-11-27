@@ -16,7 +16,7 @@ Neither lock, unlock nor password change may create a filesystem or erase data.
 | `api/formatting.rs` | Admin-owned plans, review deadlines, durable operations and results |
 | `drives/format.rs`, `drives/fsprobe.rs` | Bounded disk preparation and exactly the requested filesystem |
 | `drives/format_lifecycle.rs` | Quiescence, registration, content invalidation and restart reconciliation |
-| `FormatDriveSheet` | One Choose → Review → Format → Result flow |
+| `FormatDriveSheet` | One Choose -> Review -> Format -> Result flow |
 | `DriveEncryptionSheet` | Protection state, unlocking, locking and password changes |
 
 A physical disk is not its partition, and neither is a mapper. Formatting returns

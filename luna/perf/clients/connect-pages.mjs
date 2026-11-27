@@ -1,6 +1,6 @@
 // Luna Connect page journeys C3 (onboarding cold load) and C4 (sign-in to the
 // Luna page) in headless Chromium, with CPU and network throttling.
-// See luna/perf/README.md → "Desktop and Connect".
+// See luna/perf/README.md -> "Desktop and Connect".
 //
 //   node perf/clients/connect-pages.mjs            (env below; prints JSON)
 //

@@ -4,8 +4,8 @@ Status: shipped 23 Oct 2026 (lunad `bc423af0`, web `2ce3ed70`). The check is reb
 
 ## 0. What's true today
 
-**How a Luna ends up with no phrase.** Setup is Welcome → System check → Account → Name → Done, and none of those steps makes a phrase. A phrase is made only from:
-- the Recovery phrase card (Settings → Cloud backup, Connect on only),
+**How a Luna ends up with no phrase.** Setup is Welcome -> System check -> Account -> Name -> Done, and none of those steps makes a phrase. A phrase is made only from:
+- the Recovery phrase card (Settings -> Cloud backup, Connect on only),
 - the inline setup in ProtectSheet, when someone first picks "Back up to the cloud",
 - `restoreFromPhrase` when no phrase is set yet.
 
@@ -50,8 +50,8 @@ Backups to local drives don't use it.
 
 **Taken in this spec (tell me if you want otherwise):**
 - ~~**The phrase is required at setup even with Connect off.**~~ Overruled 2 Nov 2026: it is not required at setup at all. The 90-day reminder already only shows when you can see a cloud backup (`buildPhraseItem`), so a Luna without Connect isn't nagged.
-- **Where the card lives:** Settings → Cloud backup, now shown to everyone all the time. With Connect off it shows the phrase card plus one line saying cloud backup needs Luna Connect.
-  - Max questioned the phrase being under Security. The phrase only opens cloud backups. And "Settings → Cloud backup" is already the copy in lunad (`NO_PHRASE`, the 409).
+- **Where the card lives:** Settings -> Cloud backup, now shown to everyone all the time. With Connect off it shows the phrase card plus one line saying cloud backup needs Luna Connect.
+  - Max questioned the phrase being under Security. The phrase only opens cloud backups. And "Settings -> Cloud backup" is already the copy in lunad (`NO_PHRASE`, the 409).
   - The other option is Security, next to the "You" card. Say so if you prefer it.
 - **The phrase length (12 or 24) is stored on Luna** (`phrase_words`). Then the check shows exactly the right number of boxes and needs no 12/24 switch. It shows only whether the phrase is 12 or 24 words, it stays in Luna's database, and Connect never gets it.
 
@@ -75,7 +75,7 @@ Backups to local drives don't use it.
 | Empty | nothing typed | plain |
 | Typing | focused, and some list word starts with it | plain, chips showing |
 | On the list | text is a list word | small `Check` icon at the end, `text-success`, fades in (`motion-safe:animate-in fade-in zoom-in-50 duration-150`) |
-| Not on the list | no list word starts with it, or it's not a whole list word and the box lost focus | `border-error`, `AlertCircle` `text-error`, `aria-invalid`, `aria-describedby` → the line below |
+| Not on the list | no list word starts with it, or it's not a whole list word and the box lost focus | `border-error`, `AlertCircle` `text-error`, `aria-invalid`, `aria-describedby` -> the line below |
 
 Problems with the whole phrase (checksum, refused by Luna) never point at one word. That would be guessing (AGENTS rule 1).
 
@@ -136,7 +136,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 > `PhraseStep` now runs inside `PhraseSetupModal`, opened from the Settings card's `Set up`
 > button and from "Back up to the cloud" when no phrase is saved yet.
 
-**Order:** Welcome → System check → Account → **Recovery phrase** → Name → Done, with dots `n / 6`.
+**Order:** Welcome -> System check -> Account -> **Recovery phrase** -> Name -> Done, with dots `n / 6`.
 - Step id `phrase`, label `Recovery phrase`.
 - It comes after Account because it needs the signed-in user.
 - The phrase is never put in `step_data`. Only `phrase_set: true` is saved after the save succeeds.
@@ -161,9 +161,9 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
    - Success moves to the next step. No toast: the step change is the result, as on the other setup steps.
 
 **Resume.**
-- Saved step `phrase` and `user.phrase_set` is true → go to Name.
-- Saved step `name` with `phrase_set` false → go back to `phrase`.
-- Signed out on `phrase` → the account sign-in form (the same rule as Name).
+- Saved step `phrase` and `user.phrase_set` is true -> go to Name.
+- Saved step `name` with `phrase_set` false -> go back to `phrase`.
+- Signed out on `phrase` -> the account sign-in form (the same rule as Name).
 
 **lunad refuses to finish setup without a phrase.**
 - `POST /api/v1/setup` with `setup_completed: true` returns 409, `code: "needs_phrase"`, unless the signed-in Admin has `user_keys`.
@@ -200,7 +200,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 1. **`setup.rs`**
    - Add `"phrase"` to `VALID_STEPS`.
    - In `save_setup`, after the existing remote-anonymous 403 block and before writing anything: if `body.setup_completed == Some(true)`:
-     - no users → `json_error_code(StatusCode::CONFLICT, "needs_phrase", "Create your Luna account and its recovery phrase before you finish setup.")`
+     - no users -> `json_error_code(StatusCode::CONFLICT, "needs_phrase", "Create your Luna account and its recovery phrase before you finish setup.")`
      - otherwise the signed-in Admin must have `db::get_user_keys(&conn, &user.id)?.is_some()`, else 409 `needs_phrase` `"Set up your recovery phrase before you finish setup."`
    - Extend `valid_steps_cover_wizard` with `"phrase"`.
    - In `anonymous_setup_writes_are_lan_only`, change the "LAN client writes freely" assertion: `setup_completed` from a LAN peer with no account is now `CONFLICT`. Add one assertion that a progress-only body (`{"current_step":"preflight"}`) from the LAN is still `OK`.
@@ -208,19 +208,19 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
    - Add a helper `seed_phrase(app, cookie, csrf)`. It calls `POST /api/v1/cloud/identity`, then `PUT /api/v1/cloud/phrase` with `seal_public` and `auth_public` from `crate::backup::cloud` `vectors.json`, hex decoded and base64 encoded, and `self_sealed: "AA=="`.
    - Use the helper before every `setup_completed: true` that expects 200 (around line 401).
    - Rewrite `completing_setup_clears_step_data`:
-     - (a) no account → 409 with `code == "needs_phrase"`;
-     - (b) register, sign in, seed the phrase, finish → 200 and `step_data` cleared.
+     - (a) no account -> 409 with `code == "needs_phrase"`;
+     - (b) register, sign in, seed the phrase, finish -> 200 and `step_data` cleared.
    - Add `finishing_setup_needs_the_admins_recovery_phrase`: a signed-in Admin without keys gets 409 `needs_phrase`; after `seed_phrase`, 200.
 3. **`cloud_phrase.rs`**
-   - `SetBody` gains `#[serde(default)] words: Option<u8>`. Anything other than `None`, 12 or 24 → 400 `"A recovery phrase has 12 or 24 words."`
-   - Save it as `phrase_words` (`None` → 0).
+   - `SetBody` gains `#[serde(default)] words: Option<u8>`. Anything other than `None`, 12 or 24 -> 400 `"A recovery phrase has 12 or 24 words."`
+   - Save it as `phrase_words` (`None` -> 0).
    - `check` keeps it (`..keys` already does).
    - `status` adds `"phrase_words": keys.map_or(0, |k| k.phrase_words)`.
    - Remove `admin_has_phrase` (the function, the status field, and the tests `member_sees_whether_an_admin_has_a_phrase_but_not_their_own_state` and `member_only_phrase_does_not_count_as_an_admin_phrase`).
    - In `check`, a signature that doesn't match returns `StatusCode::FORBIDDEN` with the same message. The expired challenge and "no phrase set" answers stay 400.
    - Update `check_accepts_right_and_refuses_wrong_words_and_expired_challenges` to match.
    - New tests:
-     - `words_is_stored_and_reported`: 24 in → status `phrase_words == 24`, and still 24 after a check.
+     - `words_is_stored_and_reported`: 24 in -> status `phrase_words == 24`, and still 24 after a check.
      - `words_other_than_12_or_24_are_refused`.
 4. **`db.rs`**
    - `user_keys` gets `phrase_words INTEGER NOT NULL DEFAULT 0`, in `CREATE TABLE` and through `ensure_column` where the other added columns are ensured.
@@ -240,8 +240,8 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
      - `an_identity_made_while_connect_was_unreachable_registers_on_the_next_load`: first load against `http://127.0.0.1:1`, then against `fake_connect`. The seen lines include one `POST …/signing-public`, and a third load sends none.
      - `no_device_token_means_no_registration_attempt`.
 7. **Copy**
-   - `cloud_backups.rs` NEEDS_PHRASE message → `"You need a recovery phrase first. Reload this page to set one up."`
-   - `private_run.rs` `NO_PHRASE` → `"This private item's owner hasn't set up a recovery phrase yet, so its cloud backup can't start."`
+   - `cloud_backups.rs` NEEDS_PHRASE message -> `"You need a recovery phrase first. Reload this page to set one up."`
+   - `private_run.rs` `NO_PHRASE` -> `"This private item's owner hasn't set up a recovery phrase yet, so its cloud backup can't start."`
 8. **`os/iso/e2e/run.py`**
    - Add `set_test_phrase(lu)`. It reads `luna/crates/lunad/src/backup/cloud/vectors.json`, turns the hex into base64, calls `lu.post("/api/v1/cloud/identity")`, then `lu.req("PUT", "/api/v1/cloud/phrase", {seal_public, auth_public, "self_sealed": "AA==", "words": 12})`, and checks for 200.
    - Call it right before every `setup_completed: True` POST (lines ~416, 906, 1253, 1505, 1603, 1737, 1768, 1837), after the Admin is signed in.
@@ -289,7 +289,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 - **`PhraseWordsInput.jsx`:** a controlled component, props `{ count, words, onChange(words), onCountChange?, lengthKnown, describedById }`. It holds every per-box state, keyboard rule, chip and paste rule from §2, and calls `haptic("selection")` when a chip is taken.
   - Also export a `WordBox` for a single box at a given position, used by the confirm step.
 - **`PhraseWriteDown.jsx`:** not a modal. Props `{ surface: "secondary", onSave(entropy): Promise, saveLabel, headingLevel, intro? }`.
-  - It owns making the phrase, the 12/24 switch, Print/Download/Copy (moved from `RecoveryPhraseSetup`), show → confirm with 3 `WordBox`es, shake and inline errors, and the `beforeunload` guard until `onSave` resolves.
+  - It owns making the phrase, the 12/24 switch, Print/Download/Copy (moved from `RecoveryPhraseSetup`), show -> confirm with 3 `WordBox`es, shake and inline errors, and the `beforeunload` guard until `onSave` resolves.
   - Copy exactly as in §3.
 - **`RecoveryPhraseCheck.jsx`:** rebuilt on `PhraseWordsInput`.
   - Props: `open`, `onClose`, `verify`, `onVerified`, `mode` (kept for compatibility), `error`, `title`, `submitLabel`, `words` (0, 12 or 24), `onLost`.
@@ -327,9 +327,9 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 - **`ProtectSheet.jsx`:** remove `openPhraseSetup`, the `phraseSetup` state and `RecoveryPhraseSetup`. A 409 `needs_phrase` shows Luna's message inline in the sheet.
 
 **F4. Copy and docs**
-- `cloudRestore.js`: "…Set it up again in Settings → Cloud backup." stays (it's true again).
-- `RestoreForm.jsx` placeholder → `Your recovery phrase, with a space between each word`.
-- `luna/AGENTS.md`: "The Cloud backup and Luna Connect categories show only when `connect_active`" → "Cloud backup always shows (the recovery phrase card lives there); Luna Connect shows only when `connect_active`".
+- `cloudRestore.js`: "…Set it up again in Settings -> Cloud backup." stays (it's true again).
+- `RestoreForm.jsx` placeholder -> `Your recovery phrase, with a space between each word`.
+- `luna/AGENTS.md`: "The Cloud backup and Luna Connect categories show only when `connect_active`" -> "Cloud backup always shows (the recovery phrase card lives there); Luna Connect shows only when `connect_active`".
 
 **Render tests to add or update.** Every new component gets one; the contrast check runs on whatever a test renders.
 - **`PhraseWordsInput.test.jsx`:**
@@ -346,10 +346,10 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
   - a bad checksum shows the checksum line without calling `verify`;
   - `verify` returning false shows the refusal line and `Lost your phrase?`, and keeps the words;
   - success calls `onVerified`.
-- **`PhraseWriteDown.test.jsx`:** rendered on a `surface-secondary` wrapper — show → confirm, a wrong position shakes with its line, the right words call `onSave`.
+- **`PhraseWriteDown.test.jsx`:** rendered on a `surface-secondary` wrapper — show -> confirm, a wrong position shakes with its line, the right words call `onSave`.
 - **`PhraseStep.test.jsx`:** the identity call failing shows the message and `Try again`.
 - **`PhraseSetupModal`** (replaced `PhraseGate.test.jsx`, 2 Nov 2026): opening it shows the phrase to write down; saving toasts and closes.
-- **`SetupPage.test.jsx`:** Account → Name with `4 / 5`; a saved `phrase` step resumes at naming; finishing never asks for a phrase.
+- **`SetupPage.test.jsx`:** Account -> Name with `4 / 5`; a saved `phrase` step resumes at naming; finishing never asks for a phrase.
 - **`RecoveryPhraseCard.test.jsx`:** `Not set up` with a `Set up` button, which opens the dialog; the length shows in the set line.
 - **`CloudBackupCategory.test.jsx` and `settingsCategories.test.jsx`:** the category shows with Connect off (card plus line, no list).
 - **`ProtectSheet.test.jsx`:** a 409 `needs_phrase` opens the phrase dialog, and nothing is created until it is saved.
@@ -396,14 +396,14 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 **Scenarios** (as shipped 23 Oct 2026; the setup ones were undone 2 Nov 2026 — see the note under §3):
 - **`setup.scenarios.js`:**
   - `fresh()` seeds the phrase as not set.
-  - `STEPS_CHECK` becomes "Welcome → System check → Account → Recovery phrase → Name → Done, with a step counter".
+  - `STEPS_CHECK` becomes "Welcome -> System check -> Account -> Recovery phrase -> Name -> Done, with a step counter".
   - `refresh-mid-name` and `finish-fails` seed `phrase.set: true`.
   - Add:
     - `setup/phrase-step`: signed in, `current_step: "phrase"`.
     - `setup/phrase-refresh`: same seed; checks that a refresh shows a new phrase and the line about leaving.
     - `setup/phrase-identity-fails`: fault `POST /api/v1/cloud/identity` 409 with Luna's message.
     - `setup/phrase-save-fails`: fault `PUT /api/v1/cloud/phrase` 500; the inline error keeps the confirm step.
-    - `setup/finish-without-phrase`: saved step `name`, phrase not set → resumes on the phrase step.
+    - `setup/finish-without-phrase`: saved step `name`, phrase not set -> resumes on the phrase step.
 - **`auth.scenarios.js`:** add `auth/member-needs-phrase`: a Member signed in with the phrase not set; the gate shows, Sign out works, and saving opens the dashboard.
 - **`settings.scenarios.js`:**
   - Remove `settings/phrase-not-set` and `settings/phrase-member-not-set`.

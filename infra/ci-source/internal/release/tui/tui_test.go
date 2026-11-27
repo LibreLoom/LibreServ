@@ -75,7 +75,7 @@ func TestPrompterInlineFlow(t *testing.T) {
 	allow := h.br.AllowAsk()
 	got := make(chan secrets.Answer, 1)
 	go func() {
-		a, _ := h.br.Ask(context.Background(), secrets.Question{Slot: secrets.SlotForgejoToken, Label: "Forgejo access token for gt.plainskill.net", Secret: true, Hint: "Forgejo → Settings → Applications."})
+		a, _ := h.br.Ask(context.Background(), secrets.Question{Slot: secrets.SlotForgejoToken, Label: "Forgejo access token for gt.plainskill.net", Secret: true, Hint: "Forgejo -> Settings -> Applications."})
 		got <- a
 	}()
 	var ask tea_msg
@@ -294,7 +294,7 @@ func TestStoreSwitchAndPassphraseScreen(t *testing.T) {
 	h.start()
 	h.key("s")
 	h.key("s")
-	v := h.wantView("Where remembered values live", "System keyring", "← in use", "Passphrase vault", "no vault yet")
+	v := h.wantView("Where remembered values live", "System keyring", "<- in use", "Passphrase vault", "no vault yet")
 	show(t, "store", v)
 	h.key("down")
 	h.key("enter")

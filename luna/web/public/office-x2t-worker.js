@@ -32,7 +32,7 @@ let fontsLoaded = false;
 async function loadFonts() {
   if (fontsLoaded) return;
   // The install script writes fonts-manifest.json next to the pack: a list of
-  // TTF paths relative to /eurooffice/. Missing manifest → conversion still
+  // TTF paths relative to /eurooffice/. Missing manifest -> conversion still
   // works for simple docx, so tolerate 404s.
   let list = [];
   try {

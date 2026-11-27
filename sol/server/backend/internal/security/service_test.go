@@ -330,7 +330,7 @@ func TestNotificationRecipientsProcessingThrottleAndHealth(t *testing.T) {
 	svc.processNotification(event)
 	if notifier.calls != 1 || len(notifier.recipients) != 2 ||
 		!strings.Contains(notifier.subject, "Failed Login") ||
-		!strings.Contains(notifier.body, "Settings → Security") {
+		!strings.Contains(notifier.body, "Settings -> Security") {
 		t.Fatalf("notification = %+v", notifier)
 	}
 	svc.processNotification(event)

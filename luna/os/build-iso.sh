@@ -1,6 +1,6 @@
 #!/bin/sh
-# Full rapidinstall ISO: web UI → musl lunad → Alpine rootfs → slot image
-# (.img.zst) → hybrid ISO. Dev wrapper; the release tool runs the in-container
+# Full rapidinstall ISO: web UI -> musl lunad -> Alpine rootfs -> slot image
+# (.img.zst) -> hybrid ISO. Dev wrapper; the release tool runs the in-container
 # steps under os/build/ directly.
 # Needs: rustup + musl target, npm, rootless Podman (no sudo), network.
 # When the OS inputs have not changed since the last image (see

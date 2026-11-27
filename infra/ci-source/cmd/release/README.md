@@ -71,8 +71,8 @@ Bots merge to `main` daily, and only the mirror may move commits to Forgejo:
 
 2. Bump commit, pushed to origin **immediately** (fetch + rebase + retry if
    `main` moved; nothing is built yet). This SHA is the release.
-3. Build that exact SHA → sums + sign → upload → re-download and check hashes.
-4. Feed commit on `feeds` → push to origin (fetch + retry).
+3. Build that exact SHA -> sums + sign -> upload -> re-download and check hashes.
+4. Feed commit on `feeds` -> push to origin (fetch + retry).
 5. Poll Forgejo until the mirror has both the bump SHA and the feed commit,
    then push the tag to Forgejo. Never push the tag earlier: it would carry the
    commit to Forgejo ahead of the mirror (dual-push race).
@@ -93,12 +93,12 @@ a failed cut on the same commit.
   never the checkout itself.
 - Scripts that call podman themselves can't run inside a job container; the
   engine runs those steps as their own jobs.
-- Parts form a graph (web → lunad → packs → rootfs → OS image → installer) and run in
+- Parts form a graph (web -> lunad -> packs -> rootfs -> OS image -> installer) and run in
   parallel up to `--jobs`, with memory-heavy jobs capped.
 
 ## Rootless notes
 
-- **ISO:** `mmdebstrap` → `mksquashfs` → `grub-mkrescue` (BIOS + UEFI hybrid,
+- **ISO:** `mmdebstrap` -> `mksquashfs` -> `grub-mkrescue` (BIOS + UEFI hybrid,
   volume ID `LUNAINST`, kernel line `boot=live text nomodeset console=tty0
   net.ifnames=0 biosdevname=0 init=/usr/lib/luna-installer/init.sh`, which
   `find-media.sh` and the installer rely on). The ISO carries the released
@@ -169,10 +169,10 @@ store and key passwords on standard input. Minisign signing happens in-process.
 
 ## Forgejo registry facts
 
-- `PUT /api/packages/LibreLoom/generic/<name>/<version>/<file>` → 201; the same
-  file again → 409, so re-publishing means delete then upload. A path needs
+- `PUT /api/packages/LibreLoom/generic/<name>/<version>/<file>` -> 201; the same
+  file again -> 409, so re-publishing means delete then upload. A path needs
   exactly name/version/file. Downloads are public.
-- `DELETE` on a file or on `…/<name>/<version>` → 204.
+- `DELETE` on a file or on `…/<name>/<version>` -> 204.
 - Uploads up to 2.2 GB work through Caddy.
 - F-Droid `checkupdates` matches `Tags <regex>` against the plain tag name,
   anchored at the start; only the newest 5 matching tags are checked, and

@@ -3,7 +3,7 @@ import lazyWithPreload from "../../lib/lazyWithPreload.js";
 
 const LunaConnectCategory = lazyWithPreload(() => import("./categories/LunaConnectCategory.jsx"));
 
-/** Category id → the component that draws it. Shared by the page and the settings search. */
+/** Category id -> the component that draws it. Shared by the page and the settings search. */
 export const CATEGORY_COMPONENTS = {
   appearance: AppearanceCategory,
   // Retired id: old links still land on the merged Luna Connect entry.

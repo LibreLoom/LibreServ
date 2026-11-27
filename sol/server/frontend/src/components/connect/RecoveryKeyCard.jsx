@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Key, Copy, Check, Download, Eye, EyeOff, AlertTriangle, Loader2 } from "lucide-react";
+import { Key, Copy, Check, Download, Eye, EyeOff, AlertTriangle, Loader2, ArrowRight } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import api from "../../lib/api.js";
@@ -99,8 +99,8 @@ export default function RecoveryKeyCard({ repo, repoId = "" }) {
         )}
 
         <div className="bg-primary/5 rounded-large-element p-4 space-y-3">
-          <p className="text-xs font-mono">
-            {repo?.repo_type || "s3"} → {repo?.repo_path || "Connect Storage"}
+          <p className="text-xs font-mono inline-flex items-center gap-1.5">
+            {repo?.repo_type || "s3"} <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" /> {repo?.repo_path || "Connect Storage"}
           </p>
           <div className="flex items-center gap-2">
             {clipboardOk || !revealed ? (

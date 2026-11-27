@@ -69,11 +69,12 @@ describe("PairingCard", () => {
     expect(screen.queryByRole("button", { name: /token/i })).not.toBeInTheDocument();
   });
 
-  it("sends an Admin to Settings → About → Advanced when no device token is set", async () => {
+  it("sends an Admin to Settings, About, Advanced when no device token is set", async () => {
     stubApi({ ...BASE_STATUS, device_token_set: false });
     renderCard();
 
-    expect(await screen.findByText("Set the device token in Settings → About → Advanced first.")).toBeInTheDocument();
+    expect(await screen.findByText(/Set the device token in/)).toBeInTheDocument();
+    expect(screen.getByText("Advanced", { selector: "[data-slot='path-trail'] span" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open Device token/i })).toHaveAttribute("href", "/settings#about");
     expect(screen.queryByRole("link", { name: /Open Luna Connect/i })).not.toBeInTheDocument();
   });

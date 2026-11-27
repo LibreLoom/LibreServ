@@ -35,8 +35,8 @@ export default [
       album(w, "al-kids", "Kids", {}, w.photos.slice(40, 52));
     },
     check: [
-      "Library → Albums: the albums page slides in from the right as the selector pill moves right",
-      "Albums → Library and Favorites → Library: the page comes back from the left and never turns around",
+      "Library -> Albums: the albums page slides in from the right as the selector pill moves right",
+      "Albums -> Library and Favorites -> Library: the page comes back from the left and never turns around",
       "Nothing above the pages jumps or pushes the leaving page down while it slides",
       "Scroll far down Library, then switch: the old page slides out where it was and the new one starts at its top",
       "Open an album: its page slides in from the right; Back slides it out to the right",
@@ -54,7 +54,7 @@ export default [
     },
     faults: [{ match: "GET /api/v1/photos", mode: "slow:400" }],
     check: [
-      "Library → Favorites → Library: each page slides all the way and never turns around while its photos arrive",
+      "Library -> Favorites -> Library: each page slides all the way and never turns around while its photos arrive",
       "The loading message slides with its page; nothing above the pages jumps",
       "Photos that arrive after a page has landed fade in; photos already shown don't fade in again",
     ],
@@ -146,7 +146,7 @@ export default [
     title: "Library full of videos",
     url: "/photos",
     seed: (w) => lib(w, 50, { videoEvery: 2 }),
-    check: ["Videos show a Video badge and length", "Filters → Videos only keeps only videos", "Opening a video in the large view shows a player or a clear message (the fake has no real video file)"],
+    check: ["Videos show a Video badge and length", "Filters -> Videos only keeps only videos", "Opening a video in the large view shows a player or a clear message (the fake has no real video file)"],
   },
   {
     id: "gallery/extreme-sizes",
@@ -289,7 +289,7 @@ export default [
       album(w, "al-b", "Second", {});
       w.photoScan = { busy: false, found_count: 0, drive_label: "", last_error: "", failAfter: 1 };
     },
-    check: ["Select 5 photos → Add to album → tick both albums → save", "One album is changed, then an error explains something went wrong", "Open the first album: it has the photos; the second does not", "Selection is kept so you can try again"],
+    check: ["Select 5 photos -> Add to album -> tick both albums -> save", "One album is changed, then an error explains something went wrong", "Open the first album: it has the photos; the second does not", "Selection is kept so you can try again"],
   },
 
   // ── Places ───────────────────────────────────────────────────────────────

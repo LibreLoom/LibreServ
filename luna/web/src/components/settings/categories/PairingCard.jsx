@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
+import PathTrail from "@libreloom/ui/components/common/PathTrail.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
@@ -35,7 +36,7 @@ const STATE_VARIANTS = {
   revoked: "error",
 };
 
-/** Pairing state for Luna Connect, how to pair, and Admin-only disconnect. The device token itself lives in Settings → About → Advanced. */
+/** Pairing state for Luna Connect, how to pair, and Admin-only disconnect. The device token itself lives in Settings -> About -> Advanced. */
 export default function PairingCard({ index = 0 }) {
   const queryClient = useQueryClient();
   const { addToast } = useToast();
@@ -114,7 +115,7 @@ export default function PairingCard({ index = 0 }) {
                 ? "An Admin can pair this Luna from Luna Connect."
                 : tokenSet
                   ? "Enter the device token in your Luna Connect account."
-                  : "Set the device token in Settings → About → Advanced first."}
+                  : <>Set the device token in <PathTrail steps={["Settings", "About", "Advanced"]} /> first.</>}
               hideDivider
             >
               {isAdmin ? (

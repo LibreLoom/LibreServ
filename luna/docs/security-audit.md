@@ -185,7 +185,7 @@ public file serving re-verifies the jail on every request, restricts to media
 types, forces `attachment` disposition where needed, and rate-limits public
 uploads by both IP and link. All SQL is parameterized. All external commands
 use arg arrays (no shell). Drive adopt/format/erase is admin-gated and refuses
-the system disk. Updates verify minisign signatures → `SHA256SUMS` → per-file
+the system disk. Updates verify minisign signatures -> `SHA256SUMS` -> per-file
 checksums with atomic swaps; cloudflared is a pinned release verified by
 SHA-256. `LUNA_CONNECT_URL` release builds reject non-HTTPS unless
 loopback/private. HIBP k-anonymity breach checks send only a 5-char hash

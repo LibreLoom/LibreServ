@@ -887,7 +887,7 @@ EnrollFlow.propTypes = {
   onSessionExpired: PropTypes.func,
 };
 
-// ─── Setup-wizard-only 3-phase MFA flow: choose → backup codes → setup ───────
+// ─── Setup-wizard-only 3-phase MFA flow: choose -> backup codes -> setup ───────
 // The setup wizard sequences MFA enrollment into distinct steps so the user
 // isn't confronted with the method picker and the enrollment form at once.
 //   1. Choose — pick a method (authenticator app / email / passkey / key)

@@ -162,8 +162,8 @@ describe("LightboxMedia progressive reveal", () => {
   it("shows the notice when the thumbnail fallback also fails", async () => {
     const { full, getByText } = renderMedia({ photo: { name: "beach.heic" } });
 
-    fireEvent.error(full); // full image fails → swaps to thumbnail src
-    fireEvent.error(full); // thumbnail fails too → notice
+    fireEvent.error(full); // full image fails -> swaps to thumbnail src
+    fireEvent.error(full); // thumbnail fails too -> notice
 
     await waitFor(() =>
       expect(getByText(/photo could not open here/)).toBeInTheDocument());

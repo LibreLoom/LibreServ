@@ -4,7 +4,7 @@ import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSecti
 import PillGauge from "../ui/PillGauge";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
-/** Stress level → semantic variant + plain-language label. */
+/** Stress level -> semantic variant + plain-language label. */
 function stressLevel(pct) {
   if (pct < 30) return { variant: "success", label: "Light load" };
   if (pct < 60) return { variant: "warning", label: "Moderate load" };

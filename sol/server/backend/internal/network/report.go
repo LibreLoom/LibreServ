@@ -84,7 +84,7 @@ func GenerateNetworkReport(ctx context.Context, upnp *UPnPClient, inputs ReportI
 		report.NAT.PublicIP = natRes.PublicIP.String()
 	}
 
-	// ── UPnP discovery + WAN IP → reliable CGNAT signal ──
+	// ── UPnP discovery + WAN IP -> reliable CGNAT signal ──
 	upnpStatus, err := upnp.Status(ctx)
 	if err == nil && upnpStatus != nil {
 		report.UPnP = *upnpStatus

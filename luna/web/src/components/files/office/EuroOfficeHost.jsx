@@ -98,7 +98,7 @@ export default function EuroOfficeHost({
   // land during the convert + upload are not in the file being written.
   const editSeqRef = useRef(0);
   // Undo-history position at the last save (or at open). The sdk only
-  // reports "modified" on a false → true flip, so a mismatch here marks edits
+  // reports "modified" on a false -> true flip, so a mismatch here marks edits
   // it didn't announce.
   const savedHistoryIdxRef = useRef(/** @type {number | null} */ (null));
   const lastEditRef = useRef(0);
@@ -365,7 +365,7 @@ export default function EuroOfficeHost({
             // A finished (or failed) save can leave the sdk's input disarmed
             // — parked save state, stale load mask, or a keyboard sink that
             // lost DOM focus. The stock app's only recovery for that is a
-            // window blur→focus; run the equivalent here so editing just
+            // window blur->focus; run the equivalent here so editing just
             // keeps working.
             restoreEuroOfficeEditing(iframe);
             savingRef.current = false;
@@ -494,7 +494,7 @@ export default function EuroOfficeHost({
             canCreateNew: false,
             // Must stay false: the app copies it into DocInfo
             // .SupportsOnSaveDocument, which routes every user save
-            // (toolbar button, File → Save, Ctrl+S) through the Document
+            // (toolbar button, File -> Save, Ctrl+S) through the Document
             // Server /downloadas endpoint we deliberately don't run —
             // that path ends in the "error while trying to work with the
             // document" toast. Real saves go through saveFnRef below.
@@ -553,7 +553,7 @@ export default function EuroOfficeHost({
               // browsing context and no real input inside owns DOM focus,
               // the keyboard sink holds it. Luna chrome clicks blur the
               // frame and the sdk never re-arms the sink on its own, so
-              // typing stayed dead until a window blur→focus.
+              // typing stayed dead until a window blur->focus.
               unsubFocus?.();
               unsubFocus = watchEuroOfficeFocus(hostIframe);
               // Attach Ctrl+S interception to the live document (attaching
@@ -601,7 +601,7 @@ export default function EuroOfficeHost({
               // failed three times. A single dropped request shouldn't kill a
               // live session — remount once so a transient miss self-heals
               // (the service worker makes the retry cheap). If it fails again
-              // within a minute the pack really is broken → show the card.
+              // within a minute the pack really is broken -> show the card.
               if (code === -26 && Date.now() - fontRetryAtRef.current > 60_000) {
                 fontRetryAtRef.current = Date.now();
                 requestReload();
@@ -630,7 +630,7 @@ export default function EuroOfficeHost({
           },
         });
         editorRef.current = editor;
-        // Route the editor's File → Download menu through our browser-side
+        // Route the editor's File -> Download menu through our browser-side
         // pipeline (the stock path needs a Document Server `downloadas`
         // endpoint that doesn't exist). Viewers may download too, so this is
         // not gated on canSave. Asc.editor can lag editor creation, so retry
@@ -681,7 +681,7 @@ export default function EuroOfficeHost({
             onSaveStateChangeRef.current?.(true);
           });
           // Coded server drops arrive as `error`/`drop` frames — the sdk
-          // routes both to _onDrop → disconnect() → onDisconnect(code) →
+          // routes both to _onDrop -> disconnect() -> onDisconnect(code) ->
           // setViewModeDisconnect, permanent view mode. lunad only emits
           // error:4010 today, but every drop frame means "your document view
           // is stale, reload" — remount on any of them rather than

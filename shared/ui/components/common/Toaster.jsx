@@ -421,7 +421,7 @@ export default function Toaster() {
       aria-label="Notifications"
     >
       {toasts.map((toast) => (
-        // Grid row collapses 1fr→0fr on exit so siblings glide up smoothly.
+        // Grid row collapses 1fr->0fr on exit so siblings glide up smoothly.
         <div
           key={toast.id}
           className={cn(

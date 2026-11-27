@@ -67,7 +67,7 @@ export default function UploadFilesPanel({
           setDragOver(true);
         }}
         onDragLeave={(e) => {
-          // Ignore leave events that stay within the zone (child→child).
+          // Ignore leave events that stay within the zone (child->child).
           if (e.currentTarget.contains(/** @type {Node|null} */ (e.relatedTarget))) return;
           setDragOver(false);
         }}

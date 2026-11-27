@@ -383,7 +383,7 @@ fn runtime_perf_numbers() {
         );
     }
 
-    // Upload coalesce: 8 × 256 KiB < 2 MiB flush threshold → 0 mid-flight DB
+    // Upload coalesce: 8 × 256 KiB < 2 MiB flush threshold -> 0 mid-flight DB
     // chunk rows until complete flushes. Sessions live in the drive `.luna-<uuid>` microdb.
     {
         let conn = db.lock().unwrap();

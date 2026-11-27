@@ -284,7 +284,7 @@ func (m *Manager) resolveForgejo(ctx context.Context) *resolved {
 	if !anyOK() {
 		if v := m.ask(ctx, Question{
 			Slot: SlotForgejoToken, Label: "Forgejo token", Secret: true,
-			Hint: "Create one on " + m.opt.ForgejoURL + " under Settings → Applications, with write access to repositories and packages.",
+			Hint: "Create one on " + m.opt.ForgejoURL + " under Settings -> Applications, with write access to repositories and packages.",
 		}); v != "" {
 			prove(tokenCand{"typed token", v})
 		}

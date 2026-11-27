@@ -468,7 +468,7 @@ impl Client {
     }
 }
 
-/// `total;dur=12.3` (lunad's perf middleware) → 12.3.
+/// `total;dur=12.3` (lunad's perf middleware) -> 12.3.
 fn parse_server_timing(v: &str) -> Option<f64> {
     v.split(',').find_map(|metric| {
         let mut parts = metric.split(';').map(str::trim);

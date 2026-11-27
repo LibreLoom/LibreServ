@@ -110,7 +110,7 @@ describe("useAnimatedHeight", () => {
     expect(getByTestId("outer").getAttribute("data-needs-scroll")).toBe("0");
   });
 
-  it("flags isAnimating during px→px height changes until settle timeout", async () => {
+  it("flags isAnimating during px->px height changes until settle timeout", async () => {
     vi.useFakeTimers();
     /** @type {ResizeObserverCallback[]} */
     const callbacks = [];

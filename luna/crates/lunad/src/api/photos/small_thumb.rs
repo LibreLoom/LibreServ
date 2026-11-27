@@ -52,7 +52,7 @@ const SOURCE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// next visit.
 const QUEUE_MAX: usize = 512;
 
-/// `{hash}.v2.jpg` → `{hash}.s.v2.webp`, in the same directory.
+/// `{hash}.v2.jpg` -> `{hash}.s.v2.webp`, in the same directory.
 pub(super) fn small_path(big: &Path) -> Option<PathBuf> {
     crate::photos::small_thumb_path(big)
 }

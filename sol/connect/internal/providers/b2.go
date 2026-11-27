@@ -168,7 +168,7 @@ func s3EndpointFor(storage b2StorageAPI) (string, error) {
 
 // b2S3Endpoint derives a legacy S3-compatible endpoint from a B2 API URL of the
 // form https://apiNNN.backblazeb2.com, mapping the datacenter number onto the
-// us-west region (e.g. api001 → s3.us-west-001.backblazeb2.com, matching
+// us-west region (e.g. api001 -> s3.us-west-001.backblazeb2.com, matching
 // Backblaze's own authorize response example). It is only a fallback for
 // responses that omit s3ApiUrl. It returns an error instead of guessing a
 // hostname when the URL has an unexpected shape.

@@ -102,7 +102,7 @@ drawio-pack:
 	LUNA_DATA_DIR="$(DATA_DIR)" sh scripts/build-drawio-pack.sh
 
 # Search models pack (MIT, never committed): Model2Vec for meaning search and
-# TinyCLIP for photo search, pinned by sha256 → os/dist/models-pack.tar.zst,
+# TinyCLIP for photo search, pinned by sha256 -> os/dist/models-pack.tar.zst,
 # unpacked into the OS image at /usr/share/luna/models (05.frag).
 models-pack:
 	sh scripts/build-models-pack.sh

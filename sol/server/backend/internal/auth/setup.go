@@ -65,7 +65,7 @@ func (s *Service) GetSetupStatus(ctx context.Context) (*SetupStatus, error) {
 	var adminID string
 	err = s.db.QueryRowContext(ctx, `SELECT id FROM users WHERE role = 'admin' LIMIT 1`).Scan(&adminID)
 	if err != nil {
-		// No admin row (e.g. only non-admin users exist) → setup can't be
+		// No admin row (e.g. only non-admin users exist) -> setup can't be
 		// finished; treat as not complete. A real DB error is surfaced as a 500.
 		if errors.Is(err, sql.ErrNoRows) {
 			return &SetupStatus{

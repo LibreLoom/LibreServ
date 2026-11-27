@@ -1,6 +1,6 @@
 import { defineConfig } from "@playwright/test";
 
-// Journey timings against a real Luna (see luna/perf/README.md → Web).
+// Journey timings against a real Luna (see luna/perf/README.md -> Web).
 // No webServer: the dev server boots the fake lunad and adds StrictMode and
 // unminified code, so the numbers would not mean anything. Point
 // LUNA_PERF_BASE_URL at a lunad serving the built web app.

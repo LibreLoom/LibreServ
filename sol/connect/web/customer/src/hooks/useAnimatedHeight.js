@@ -20,9 +20,9 @@ import { useEffect, useRef } from "react";
  *
  * Notes:
  * - `innerRef` must wrap ALL content inside the outer div.
- * - The initial height is set without animation (auto → px is not transitionable
+ * - The initial height is set without animation (auto -> px is not transitionable
  *   by the browser, so it snaps instantly — correct behaviour).
- * - All subsequent height changes (px → px) animate via the CSS transition.
+ * - All subsequent height changes (px -> px) animate via the CSS transition.
  */
 export function useAnimatedHeight() {
   const outerRef = useRef(null);

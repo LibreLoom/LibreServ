@@ -900,7 +900,7 @@ fn root_mount_device() -> Option<PathBuf> {
 }
 
 /// The disk a block device lives on: itself for a whole-disk device, else
-/// its parent (`sda3` → `sda`, `mmcblk0p3` → `mmcblk0`) via sysfs.
+/// its parent (`sda3` -> `sda`, `mmcblk0p3` -> `mmcblk0`) via sysfs.
 pub(crate) fn parent_disk_of(dev: &Path) -> Option<String> {
     let canon = std::fs::canonicalize(dev).ok()?;
     let name = canon.file_name()?.to_str()?;

@@ -74,8 +74,8 @@ type DeviceBucket struct {
 	Key        string // plaintext after OpenString
 }
 
-// ErrBackupNotConfigured means Admin → Connections has no enabled B2 provider.
-var ErrBackupNotConfigured = fmt.Errorf("off-site storage is not configured. Add an enabled Backblaze B2 connection in Admin → Connections, or contact support")
+// ErrBackupNotConfigured means Admin -> Connections has no enabled B2 provider.
+var ErrBackupNotConfigured = fmt.Errorf("off-site storage is not configured. Add an enabled Backblaze B2 connection in Admin -> Connections, or contact support")
 
 // BucketKey names the bucket of one Luna on one account. Two accounts never share a key, so they
 // never share a bucket, whatever Luna ID a client sends.

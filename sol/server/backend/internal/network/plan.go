@@ -34,7 +34,7 @@ type Plan struct {
 	CoverageV4  bool       `json:"coverage_v4"`     // IPv4 visitors reachable
 	CoverageV6  bool       `json:"coverage_v6"`     // IPv6 visitors reachable
 	Message     string     `json:"message"`         // plain-language, for the UI
-	AddonNeeded bool       `json:"addon_needed"`    // → upsell dedicated IP
+	AddonNeeded bool       `json:"addon_needed"`    // -> upsell dedicated IP
 	Ports       []PortNeed `json:"ports,omitempty"` // protocol-aware ports the plan opens/exposes
 }
 
@@ -76,7 +76,7 @@ type PortNeed struct {
 // history used for hysteresis — the engine never flips paths on a single
 // transient failure.
 func (e *Engine) Plan(req Requirement, report *NetworkReport, state map[Path]PathState) *Plan {
-	// Web-only apps: direct (verified) → cloudflared → LAN-only. Direct first:
+	// Web-only apps: direct (verified) -> cloudflared -> LAN-only. Direct first:
 	// routing verified-direct traffic through a tunnel bills users against
 	// their tunnel_gb quota for a worse path (CF ToS 2.8 for non-HTML).
 	if req.Web && len(req.Ports) == 0 {

@@ -11,7 +11,7 @@ import (
 // C is the loaded configuration.
 var C Config
 
-// settingsMu guards the two settings objects that Admin → Connections rewrites
+// settingsMu guards the two settings objects that Admin -> Connections rewrites
 // while requests are already reading them (Stripe on every webhook and
 // checkout, Cloudflare on every tunnel and DNS call). C is written at load
 // time only; after that these two are replaced through SetStripe and
@@ -19,7 +19,7 @@ var C Config
 var settingsMu sync.RWMutex
 
 // Stripe returns the current Stripe settings. Each caller gets its own copy,
-// so an Admin → Connections update can never show half of the old value and
+// so an Admin -> Connections update can never show half of the old value and
 // half of the new one.
 func Stripe() StripeConfig {
 	settingsMu.RLock()
@@ -113,7 +113,7 @@ type StripeConfig struct {
 }
 
 type BackupConfig struct {
-	// Driver selects object storage: "auto" (B2 when Admin → Connections has
+	// Driver selects object storage: "auto" (B2 when Admin -> Connections has
 	// an enabled backup provider, else local), "b2", or "local".
 	Driver          string `mapstructure:"driver"`
 	MaxObjectBytes  int64  `mapstructure:"max_object_bytes"`
@@ -164,7 +164,7 @@ func (c StripeConfig) Ready() bool {
 }
 
 // WebhookReady is true when Stripe is on and the signing secret for
-// POST /api/v1/billing/webhook is configured (Admin → Connections or yaml).
+// POST /api/v1/billing/webhook is configured (Admin -> Connections or yaml).
 func (c StripeConfig) WebhookReady() bool {
 	return c.Enabled && strings.TrimSpace(c.WebhookSecret) != ""
 }

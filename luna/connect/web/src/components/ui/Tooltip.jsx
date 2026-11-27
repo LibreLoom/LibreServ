@@ -17,11 +17,11 @@
  * pointer leaves the group long enough for the grace window to end.
  *
  * Never replace "router", "ethernet", "admin", or "read" with a metaphor.
- * Gloss the term. See AGENTS.md → PLAIN LANGUAGE / WALL OF SHAME.
+ * Gloss the term. See AGENTS.md -> PLAIN LANGUAGE / WALL OF SHAME.
  *
  * SURFACE PROP — names the BACKDROP the trigger sits on
- *    "primary"   page background → trigger uses text-secondary
- *    "secondary" card/modal      → trigger uses text-primary (default)
+ *    "primary"   page background -> trigger uses text-secondary
+ *    "secondary" card/modal      -> trigger uses text-primary (default)
  *
  * Open on hover (short delay), keyboard focus, and click/tap (phones).
  * Escape, outside tap, and leaving both trigger and popup close it.

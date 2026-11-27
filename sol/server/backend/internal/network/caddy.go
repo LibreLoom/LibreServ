@@ -138,7 +138,7 @@ func (cm *CaddyManager) SetMode(mode string) error {
 // When the default domain changes, every route that was created under the old
 // default domain is migrated to the new one (subdomain preserved), so apps
 // keep working without manual reconfiguration — e.g. a Connect subdomain move
-// (3a2b01ec.free.servers.libreloom.org → plainskill.servers.libreloom.org).
+// (3a2b01ec.free.servers.libreloom.org -> plainskill.servers.libreloom.org).
 func (cm *CaddyManager) UpdateDefaults(defaultDomain, email string, autoHTTPS bool) error {
 	cm.routesMu.Lock()
 	oldDomain := cm.config.DefaultDomain

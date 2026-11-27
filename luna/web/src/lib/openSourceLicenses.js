@@ -1,6 +1,6 @@
 /**
  * Registry of third-party components Luna serves or vendors, shown under
- * Settings → About → Luna → Open source licenses. Each entry needs a plain
+ * Settings -> About -> Luna -> Open source licenses. Each entry needs a plain
  * `what` line (users aren't lawyers), the license name, and either a
  * bundled `licenseFile` under web/public/licenses/ or a `licenseUrl` to
  * open. Add one entry per vendored component — not one per license; two

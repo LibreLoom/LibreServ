@@ -22,7 +22,7 @@ func TestMain(m *testing.M) {
 	config.C.Inference.BaseURL = "https://inference.neuralwatt.dev/v1"
 	config.C.Auth.AdminTokenSecret = "admin-test-token"
 
-	// Keep password-set tests offline: empty HIBP range → no breach matches.
+	// Keep password-set tests offline: empty HIBP range -> no breach matches.
 	hibpStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(""))
 	}))

@@ -1205,7 +1205,7 @@ async fn ws_connect(
     }
 }
 
-/// Read one unmasked server→client text frame. Skips pings. Supports
+/// Read one unmasked server->client text frame. Skips pings. Supports
 /// the 16-bit length form so a `welcome` with peer records fits.
 async fn ws_next_text(reply: &mut WsReply) -> Option<serde_json::Value> {
     use tokio::io::AsyncReadExt;
@@ -1249,7 +1249,7 @@ async fn ws_next_text(reply: &mut WsReply) -> Option<serde_json::Value> {
     }
 }
 
-/// Client→server text frame. Mask key is all zeros, which is a legal
+/// Client->server text frame. Mask key is all zeros, which is a legal
 /// mask and leaves the payload unchanged.
 async fn ws_send_text(reply: &mut WsReply, text: &str) {
     use tokio::io::AsyncWriteExt;
@@ -1420,7 +1420,7 @@ async fn guest_collab_ws_authenticates_password_links_by_header_or_proof() {
     let addr = spawn_app(app).await;
     let path = format!("/s/{token}/collab/ws");
 
-    // No credentials at all → password challenge, not an upgrade.
+    // No credentials at all -> password challenge, not an upgrade.
     let res = ws_connect(addr, &path, &[]).await;
     assert_eq!(res.status, 401, "{}", res.head);
 

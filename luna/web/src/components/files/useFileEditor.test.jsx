@@ -37,7 +37,7 @@ describe("useFileEditor", () => {
     expect(cmText()).toBe("# already here\n\nbody text");
   });
 
-  it("keeps the document across an unmount/remount (Read → Write flip)", () => {
+  it("keeps the document across an unmount/remount (Read -> Write flip)", () => {
     const sync = makeSync();
     const { unmount } = render(<Surface sync={sync} />);
     sync.ytext.insert(0, "persisted");

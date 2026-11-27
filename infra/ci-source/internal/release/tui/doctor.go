@@ -52,7 +52,7 @@ func (s *doctorScreen) update(msg tea.Msg) (screen, tea.Cmd) {
 }
 
 func (s *doctorScreen) view(w, h int) frame {
-	f := frame{title: "Doctor", help: "↑↓ scroll · r check again · esc back"}
+	f := frame{title: "Doctor", help: "up/down scroll · r check again · esc back"}
 	if s.rep == nil {
 		f.body = []string{dimStyle.Render("  Checking podman, caches, images and secrets…")}
 		return f

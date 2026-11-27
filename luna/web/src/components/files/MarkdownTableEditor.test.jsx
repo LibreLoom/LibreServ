@@ -73,8 +73,8 @@ describe("column menu (header cells)", () => {
       "Align left",
       "Align center",
       "Align right",
-      "Sort A → Z",
-      "Sort Z → A",
+      "Sort A -> Z",
+      "Sort Z -> A",
       "Add column left",
       "Add column right",
       "Delete this column",
@@ -88,7 +88,7 @@ describe("column menu (header cells)", () => {
     const view = mount(TABLE_DOC);
     await settled(view);
     await openMenu(view, "Column 2 options");
-    await choose("Sort Z → A");
+    await choose("Sort Z -> A");
     expect(table(view)).toBe("| A | B |\n| --- | --- |\n| 3 | 4 |\n| 1 | 2 |");
     view.destroy();
   });

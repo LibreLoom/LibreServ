@@ -64,7 +64,7 @@ export default function OtpInput({
       inputMode="numeric"
       // Per-slot placeholder: a dimmed hash (#) in each empty slot.
       // input-otp fills each slot with successive chars from `placeholder`,
-      // so we pad "#" to the full length → ### ### across the grouped slots.
+      // so we pad "#" to the full length -> ### ### across the grouped slots.
       // The accessible label lives on the parent <label htmlFor={id}>.
       placeholder={"#".repeat(maxLength)}
       // center so taps land on a sensible slot on mobile.

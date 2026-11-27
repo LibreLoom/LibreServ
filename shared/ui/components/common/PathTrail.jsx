@@ -10,7 +10,7 @@ import { cn } from "../../lib/utils";
  *
  * Use it in every sentence that sends a person somewhere ("Add your token in
  * <PathTrail steps={["Settings", "About", "Advanced"]} />."). Never type
- * `→`, `>` or `›` between steps. It inherits the surrounding text color, so
+ * `->`, `>` or `›` between steps. It inherits the surrounding text color, so
  * it works on any surface.
  *
  * @param {object} props

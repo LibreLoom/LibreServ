@@ -568,7 +568,7 @@ function BuilderSession({
       "Change the question type?",
       "People have already answered this question. Their answers stay in the results, but may not match the new type.",
       () => edit((ydoc) => ydoc.transact(() => {
-        // Choices ↔ checkboxes ↔ dropdown keep the options people wrote.
+        // Choices <-> checkboxes <-> dropdown keep the options people wrote.
         if (keepsOptions) {
           patchFormQuestion(ydoc, question.id, { type });
           return;

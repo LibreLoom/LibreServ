@@ -126,14 +126,14 @@ Signals are sorted failing first, then watch, then note, with the table order ke
      - `mount_point` empty: `"Luna can't open {label}."`, more: `"Unplug it and plug it back in."`
    - Replace the SMART block with `if let Some((status, msg, more)) = smart_check(&label, &health)`. Details: `{drive_id, drive_label, verdict, signals}`.
    - Add a pure `pub(crate) fn smart_check(label:&str, h:&DriveHealth) -> Option<(&'static str, String, Option<String>)>`. It returns `None` when `!available` or the verdict is `Unknown`. `top` = `signals[0]`; t = temp; max = `temperature_max_c`.
-     - **Ok** → PASSED `"{label} reported no hardware problems."`. More: `"It's {t}°C, which is normal for a hard drive."`, or for a temperature note `"It's {t}°C, close to the {max}°C it's made for."`, or `None` if there is no temperature.
-     - **Watch** → WARNING, by top kind:
+     - **Ok** -> PASSED `"{label} reported no hardware problems."`. More: `"It's {t}°C, which is normal for a hard drive."`, or for a temperature note `"It's {t}°C, close to the {max}°C it's made for."`, or `None` if there is no temperature.
+     - **Watch** -> WARNING, by top kind:
        - `reallocated_sectors` or `worn_in_past`: `"{label} is showing wear. Keep using it, and make sure it's backed up."`
        - `error_log`: `"{label} has logged read or write errors. Keep using it, and make sure it's backed up."`
        - `self_test_errors`: `"{label} failed a self-test. Keep using it, and make sure it's backed up."`
        - `temperature`: `"{label} is running hot ({t}°C). Move it somewhere cooler."`
        - More: `None`.
-     - **Failing** → FAILED `"{label} is failing. Copy your files to another drive now."`. More, by top kind:
+     - **Failing** -> FAILED `"{label} is failing. Copy your files to another drive now."`. More, by top kind:
        - `self_check_failed`: `"Its own self-check failed."`
        - `worn_past_limit`: `"It's past its maker's wear limit."`
        - `pending_sectors` or `uncorrectable_sectors`: `"It can't read {n} blocks on its disk."`
@@ -143,9 +143,9 @@ Signals are sorted failing first, then watch, then note, with the table order ke
 - In `smart.rs`, each with a realistic smartctl text block:
   - `parse_reads_pending_uncorrectable_and_airflow`, plus a case showing 194 wins over 190 in either order
   - `parse_reads_sct_recommended_max`; `0/0` and `-/-` are ignored
-  - `parse_normalizes_failed_text` (`FAILED!` → `"failed"`)
+  - `parse_normalizes_failed_text` (`FAILED!` -> `"failed"`)
   - `judge_ok_clean`
-  - `judge_watch_few_reallocated` (4 → watch, limit 100)
+  - `judge_watch_few_reallocated` (4 -> watch, limit 100)
   - `judge_failing_many_reallocated` (120)
   - `judge_failing_self_check`
   - `judge_failing_pending`
@@ -163,7 +163,7 @@ Signals are sorted failing first, then watch, then note, with the table order ke
 - In `api/drives.rs`:
   - `list_reports_dead_luna_mount_as_unmounted`: a drive whose `mount_point` is under `dir/mounts/drives/d1` gives `mounted: false`; after `mock.mount(..)` it gives `true`. Keep a handle to `shared_mock()`.
   - `summary_dead_mount_has_no_bytes`
-  - `fixture_paths_outside_luna_mounts_stay_mounted` (`/mnt/d1` → `true`)
+  - `fixture_paths_outside_luna_mounts_stay_mounted` (`/mnt/d1` -> `true`)
 
 **Acceptance:**
 - `/health` JSON matches the contract.
@@ -273,7 +273,7 @@ Signals are sorted failing first, then watch, then note, with the table order ke
    - Add `"warning"` to the tone typedef. Add `mounted?: boolean` to the drive typedef.
 5. **`NeedsYou.jsx`:** tone `"warning"` uses the `TriangleAlert` icon with `text-warning`. The icon carries the colour; the text doesn't.
 6. **`DriveStatusPill({ drive, health })`:**
-   - Pill order: `Unplugged`, `Ejected`, then unopenable → warning `Can't open`, then health pill if failing or watch (`copy.pill`), then `Read only` (TermHint as now), then `Ready`.
+   - Pill order: `Unplugged`, `Ejected`, then unopenable -> warning `Can't open`, then health pill if failing or watch (`copy.pill`), then `Read only` (TermHint as now), then `Ready`.
    - Remove `"failed"` / `"Problem"`.
 7. **`DriveHomeCard`:**
    - Admin cards use `useDriveHealth` and pass it to the pill.

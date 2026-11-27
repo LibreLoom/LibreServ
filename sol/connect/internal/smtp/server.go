@@ -421,7 +421,7 @@ func (sess *session) handleData() {
 	sess.sendLine("354 start mail input")
 
 	// Read until \r\n.\r\n. Lines land in sess.data (reset at the start of
-	// the transaction via handleMailFrom → reset, so that's the raw message).
+	// the transaction via handleMailFrom -> reset, so that's the raw message).
 	for {
 		line, err := sess.tp.ReadLine()
 		if err != nil {

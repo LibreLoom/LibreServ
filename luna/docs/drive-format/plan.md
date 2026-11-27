@@ -10,8 +10,8 @@ old code at `e29a2c2c`). Decisions below are the product owner's; defaults marke
    operation and one frontend component, `FormatDriveFlow`. Every screen that
    needs a drive formatted opens that component. Nothing else erases.
 2. **The person never chooses a filesystem.** Luna picks it:
-   - no encryption → one exFAT partition (readable on Windows, Mac, Linux);
-   - encryption → one LUKS2 container with ext4 inside.
+   - no encryption -> one exFAT partition (readable on Windows, Mac, Linux);
+   - encryption -> one LUKS2 container with ext4 inside.
 
 Encryption is a **separate system** (state, unlock, lock, change password). When
 it needs a drive erased it opens the format flow; it never formats on its own.
@@ -37,11 +37,11 @@ Adopt never erases; the encryption API has no "set up" endpoint.
 
 ### Format API (Admin only)
 
-- `POST /api/v1/drive-format/preview { device }` → contents preview, `empty: bool`,
+- `POST /api/v1/drive-format/preview { device }` -> contents preview, `empty: bool`,
   `ready_at` (now if empty, now + 30 s otherwise), and a `preview_id`.
-- `POST /api/v1/drive-format/start { preview_id, label, password? }` →
+- `POST /api/v1/drive-format/start { preview_id, label, password? }` ->
   `password` present means LUKS2 + ext4; absent means exFAT. Returns the format id.
-- `GET  /api/v1/drive-format/{id}` → named phase, done/failed, error, resulting drive id.
+- `GET  /api/v1/drive-format/{id}` -> named phase, done/failed, error, resulting drive id.
 
 The preview is held **in memory**, bound to the physical disk (serial/WWN, size,
 full partition layout) and expires after 15 minutes. A lunad restart drops it; the
@@ -145,7 +145,7 @@ looking. The drive keeps its name (registered name, else volume name, else model
 
 Steps: **Look** (what's on the drive, with the erase button underneath it,
 disabled with a countdown until `ready_at` when the drive isn't verified empty;
-"Luna can't read this drive" when it can't) → **Formatting** (named phases) →
+"Luna can't read this drive" when it can't) -> **Formatting** (named phases) ->
 **Done** (opens the drive) or **Failed** (what happened, whether anything was
 erased, what to try).
 
@@ -160,8 +160,8 @@ button anywhere; the flow only appears as a step inside a task that needs it.
 | Entry point | Opens the flow with |
 | --- | --- |
 | Add drive window, when the drive can't be used as it is (blank, damaged, foreign-format, installer stick) | no password; a "Protect with a password" link hands off to the encryption sheet first *(default)* so nobody erases twice |
-| Encryption sheet → Protect this drive | the password (collected twice, with the no-recovery warning) |
-| Encryption sheet → Remove protection | no password; the sheet says this erases the drive |
+| Encryption sheet -> Protect this drive | the password (collected twice, with the no-recovery warning) |
+| Encryption sheet -> Remove protection | no password; the sheet says this erases the drive |
 | Encrypted drive Luna can't open (forgotten password, foreign LUKS) | no password; "Erase and start over" |
 
 ### Encryption UI (separate)

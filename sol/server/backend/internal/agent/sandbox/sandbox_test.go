@@ -21,7 +21,7 @@ func TestNormalizeMode(t *testing.T) {
 		"off":        ModeOff,
 		"none":       ModeOff,
 		"disabled":   ModeOff,
-		"garbage":    ModeAuto, // unknown → auto
+		"garbage":    ModeAuto, // unknown -> auto
 	}
 	for in, want := range cases {
 		if got := normalizeMode(in); got != want {
@@ -33,7 +33,7 @@ func TestNormalizeMode(t *testing.T) {
 func TestNewSelectsBackend(t *testing.T) {
 	off := New(Config{Mode: "off"})
 	if off.Mode() != ModeOff {
-		t.Errorf("mode=off → Mode() = %q, want %q", off.Mode(), ModeOff)
+		t.Errorf("mode=off -> Mode() = %q, want %q", off.Mode(), ModeOff)
 	}
 	if !off.Available() {
 		t.Error("noneSandbox should always be available")
@@ -41,7 +41,7 @@ func TestNewSelectsBackend(t *testing.T) {
 
 	bwrap := New(Config{Mode: "bwrap"})
 	if bwrap.Mode() != ModeBwrap {
-		t.Errorf("mode=bwrap → Mode() = %q, want %q", bwrap.Mode(), ModeBwrap)
+		t.Errorf("mode=bwrap -> Mode() = %q, want %q", bwrap.Mode(), ModeBwrap)
 	}
 	// bwrap is installed in this dev environment; auto should pick it.
 	if bwrapAvail() && !bwrap.Available() {
@@ -51,11 +51,11 @@ func TestNewSelectsBackend(t *testing.T) {
 	auto := New(Config{Mode: "auto"})
 	if bwrapAvail() {
 		if auto.Mode() != ModeBwrap {
-			t.Errorf("auto with bwrap present → Mode() = %q, want %q", auto.Mode(), ModeBwrap)
+			t.Errorf("auto with bwrap present -> Mode() = %q, want %q", auto.Mode(), ModeBwrap)
 		}
 	} else {
 		if auto.Mode() != ModeOff {
-			t.Errorf("auto without bwrap → Mode() = %q, want %q (none fallback)", auto.Mode(), ModeOff)
+			t.Errorf("auto without bwrap -> Mode() = %q, want %q (none fallback)", auto.Mode(), ModeOff)
 		}
 	}
 }
@@ -107,7 +107,7 @@ func TestBuildBwrapArgs_CoreShape(t *testing.T) {
 	if !strings.Contains(joined, "PATH\x00"+defaultPath) {
 		t.Error("PATH env not set to defaultPath")
 	}
-	// Network shared → no --unshare-net.
+	// Network shared -> no --unshare-net.
 	if strings.Contains(joined, "--unshare-net") {
 		t.Error("Network=true should NOT add --unshare-net")
 	}
@@ -155,7 +155,7 @@ func TestBuildBwrapArgs_WorkdirsBoundAndDeduped(t *testing.T) {
 func TestResolveWorkdir_DefaultsAndValidation(t *testing.T) {
 	tmp := t.TempDir()
 
-	// Empty → first configured workdir.
+	// Empty -> first configured workdir.
 	got, err := resolveWorkdir(Config{Workdirs: []string{tmp}}, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -164,7 +164,7 @@ func TestResolveWorkdir_DefaultsAndValidation(t *testing.T) {
 		t.Errorf("empty workdir should default to first Workdir, got %q", got)
 	}
 
-	// Empty with no Workdirs → /tmp.
+	// Empty with no Workdirs -> /tmp.
 	got, err = resolveWorkdir(Config{}, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -173,17 +173,17 @@ func TestResolveWorkdir_DefaultsAndValidation(t *testing.T) {
 		t.Errorf("empty workdir with no Workdirs should default to /tmp, got %q", got)
 	}
 
-	// Relative → rejected.
+	// Relative -> rejected.
 	if _, err := resolveWorkdir(Config{}, "relative/path"); err == nil {
 		t.Error("relative workdir should be rejected")
 	}
 
-	// Nonexistent → rejected.
+	// Nonexistent -> rejected.
 	if _, err := resolveWorkdir(Config{}, "/no/such/dir/here"); err == nil {
 		t.Error("nonexistent workdir should be rejected")
 	}
 
-	// Existing dir → cleaned absolute path.
+	// Existing dir -> cleaned absolute path.
 	got, err = resolveWorkdir(Config{}, tmp+"/")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

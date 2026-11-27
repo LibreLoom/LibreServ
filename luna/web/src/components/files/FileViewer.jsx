@@ -176,7 +176,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
   // Snapshot of officeMissing for the exit animation — see below.
   const officeMissingViewRef = useRef(false);
   // Frozen identity of the mounted editor, for the same exit window: the
-  // open→false reset clears `path` to "", which would otherwise swap the
+  // open->false reset clears `path` to "", which would otherwise swap the
   // office editor for a TextFileEditor on an empty path — a bogus content
   // fetch and an error flash for the last 250ms.
   const frameViewRef = useRef({
@@ -228,7 +228,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
       const folder = parentPath(path) ?? "";
       const ext = fileExtension(name);
       const stem = ext ? name.slice(0, name.length - ext.length - 1) : name;
-      // `budget.csv` → `budget.xlsx`, then `budget (2).xlsx`, … — the upload
+      // `budget.csv` -> `budget.xlsx`, then `budget (2).xlsx`, … — the upload
       // refuses to overwrite (409), so a taken name just means try the next.
       let targetPath = null;
       for (let i = 0; i < 50 && !targetPath; i += 1) {
@@ -363,7 +363,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
   }, [cinemaPresent, fullViewActive]);
 
   // Freeze the missing-pack swap and the editor identity while exiting —
-  // the open→false reset clears officeMissing and `path` mid-animation,
+  // the open->false reset clears officeMissing and `path` mid-animation,
   // which would trade the mounted editor for a fresh one on an empty path.
   if (!editorOverlay.isClosing) {
     officeMissingViewRef.current = officeMissing;

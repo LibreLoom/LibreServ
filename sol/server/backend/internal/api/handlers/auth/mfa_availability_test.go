@@ -47,7 +47,7 @@ func TestAvailability_ReportsPerMethodCapabilities(t *testing.T) {
 		t.Fatalf("fresh handler: availability = %+v, want all false (no key/sender/verifier)", resp)
 	}
 
-	// Wire the TOTP key → totp true only.
+	// Wire the TOTP key -> totp true only.
 	svc.SetMFATOTPEncryptionKey("test-totp-encryption-key-32bytes!!")
 	rr2 := httptest.NewRecorder()
 	req2 := authedRequest(t, `{}`, userID, "alice")
@@ -61,7 +61,7 @@ func TestAvailability_ReportsPerMethodCapabilities(t *testing.T) {
 		t.Errorf("after wiring only TOTP key: email/passkey/security_key should stay false, got %+v", resp)
 	}
 
-	// Wire an email sender → email true (user has an email from newTestMFAHandler).
+	// Wire an email sender -> email true (user has an email from newTestMFAHandler).
 	h.SetEmailSender(func(email, code string) error { return nil })
 	rr3 := httptest.NewRecorder()
 	req3 := authedRequest(t, `{}`, userID, "alice")

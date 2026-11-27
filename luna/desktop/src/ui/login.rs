@@ -68,7 +68,7 @@ impl LoginView {
         title.set_halign(gtk::Align::Start);
 
         let subtitle = gtk::Label::new(Some(
-            "Sign in with an access token from Luna. To make one, open Luna in a browser and go to Settings → Security → New access token.",
+            "Sign in with an access token from Luna. To make one, open Luna in a browser and go to Settings -> Security -> New access token.",
         ));
         subtitle.set_wrap(true);
         subtitle.set_halign(gtk::Align::Start);

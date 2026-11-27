@@ -30,7 +30,7 @@ pub struct Instance {
     _lock: std::fs::File,
     /// `luna-desktop.port` — removed on clean exit so a later launch never
     /// reads a stale port. Crashes leave it behind; `signal_existing`
-    /// already tolerates that (connect fails → retries → exits).
+    /// already tolerates that (connect fails -> retries -> exits).
     port_path: Option<std::path::PathBuf>,
 }
 

@@ -132,7 +132,7 @@ export const editorBaseTheme = EditorView.theme({
  */
 export const previewTheme = EditorView.theme({
   // Only the reading face changes — size and line-height stay at the shared
-  // base (0.925rem / 1.75) so flipping Write ↔ Source never reflows lines.
+  // base (0.925rem / 1.75) so flipping Write <-> Source never reflows lines.
   ".cm-content": {
     fontFamily: "var(--font-sans)",
   },

@@ -29,7 +29,7 @@ var (
 )
 
 func deviceCredentialError(w http.ResponseWriter) {
-	JSONError(w, http.StatusUnauthorized, "This Luna is not linked to Luna Connect. Pair it again in Settings → Luna Connect.")
+	JSONError(w, http.StatusUnauthorized, "This Luna is not linked to Luna Connect. Pair it again in Settings -> Luna Connect.")
 }
 
 func deviceCredentialStateError(w http.ResponseWriter, code string) {

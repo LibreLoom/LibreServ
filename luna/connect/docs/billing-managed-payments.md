@@ -69,7 +69,7 @@ Answers to the open questions below (from the same run):
 - **Q2 can't be tested in a sandbox:** test purchases don't appear in the Link app. Handle both cases in
   the `customer.subscription.deleted` webhook.
 
-How it was run: `browser-harness-js` read the sandbox secret key from Developers → API keys, then curl.
+How it was run: `browser-harness-js` read the sandbox secret key from Developers -> API keys, then curl.
 The checkout form was filled through raw CDP (`Runtime.evaluate` focus + `Input.insertText`); the
 guarded locator API lost the tab on every click on checkout.stripe.com.
 
@@ -143,28 +143,28 @@ Passed:
   order and repeatedly, with exactly one $1 `paid` grant; forged signatures refused; another account's
   session refused.
 - Backup subscription: saved card offered after the $1 check (one click); period ends 1 Dec 00:00 UTC; two
-  checkouts paid → the second subscription cancelled at Stripe, account untouched by its deletion event.
+  checkouts paid -> the second subscription cancelled at Stripe, account untouched by its deletion event.
 - Turn off payment (DE, 3 TB, $1 credit): final invoice 3000 GB = $24.00 − $1.00 credit, VAT $4.37,
   **$27.37** charged on the deletion webhook; samples cleared; re-subscribe allowed; replayed
   `subscription.updated` during the window did not unlock; re-subscribe in the window refused.
 - $3 minimum: 100 GB billed as 375 GB = $3.00 − $1 credit, VAT $0.38 = $2.38 (Stripe finalized it itself).
 - Failed payment (`4000 0000 0000 0341`, FR): past_due, countdown, "didn't go through" mail, 409 on a
   second subscription; a real-shape `invoice.paid` (endive, subscription under `parent`) unlocks.
-- 3D Secure (`4000 0025 0000 3155`, NL): checkout challenge approved; renewal needing confirmation →
+- 3D Secure (`4000 0025 0000 3155`, NL): checkout challenge approved; renewal needing confirmation ->
   `invoice.payment_action_required` + `payment_failed`; the hosted invoice page confirmed it (paid €3.65);
   mail / Backups / 409 link that page.
 - Admin: credit list from Stripe, promotional grant with admin id, grant on an account with no customer
   yet (creates one); deleting an account with a live subscription schedules its end.
-- Web UI signed in: DIY signup → $1 on Stripe → back → device token; Backups → Add card → Stripe → back
-  ("Checking your payment…") → Payment on with $1 credit; Turn off → "Payment is being turned off".
+- Web UI signed in: DIY signup -> $1 on Stripe -> back -> device token; Backups -> Add card -> Stripe -> back
+  ("Checking your payment…") -> Payment on with $1 credit; Turn off -> "Payment is being turned off".
 
 Bugs found and fixed during the run:
 - **Turn off payment billed $0 since `a967af03`:** the final usage report skipped detached accounts, and
   Stripe hadn't processed the usage when the immediate cancel cut the invoice. Now `cancel_at` + 10 min.
-- Same-month re-subscribe would bill the month's earlier usage again → samples cleared after the final bill.
-- 3D Secure renewals were told to "update your card" → now linked to the bill's page.
+- Same-month re-subscribe would bill the month's earlier usage again -> samples cleared after the final bill.
+- 3D Secure renewals were told to "update your card" -> now linked to the bill's page.
 - Backups said "Payment didn't go through" right after turning payment off.
-- An account could stay "being turned off" forever if the deletion webhook never arrives → `/me` finishes it.
+- An account could stay "being turned off" forever if the deletion webhook never arrives -> `/me` finishes it.
 
 Not tested:
 - `cancel_at_period_end` when turning off within 10 minutes of the month's end (needs the real clock).
@@ -172,7 +172,7 @@ Not tested:
 - Real webhook delivery from Stripe to a public endpoint (events were replayed).
 - Signed out after returning from Stripe: the onboarding page resumes the saved step and only says "Sign
   in to continue." (webhook still finishes the payment).
-- `stripe_publishable_key` is still in `/me` and Admin → Connections but unused by the web.
+- `stripe_publishable_key` is still in `/me` and Admin -> Connections but unused by the web.
 
 ## Build plan (as built)
 
@@ -193,7 +193,7 @@ Not tested:
 5. **Cancel:** "Turn off payment" reports usage and schedules the end 10 minutes later
    (`ScheduleFinalCharge`); the account is `canceling` until `customer.subscription.deleted`, when
    `finishCanceling` charges the final invoice (`SettleFinalInvoice`) and clears the month's samples. A
-   cancel on link.com still goes through `customer.subscription.deleted` → 30-day countdown.
+   cancel on link.com still goes through `customer.subscription.deleted` -> 30-day countdown.
 6. **Copy:** "plus tax" on `MonthlyCostHighlight`, the pricing table, the turn-off confirm and the $1
    step; say the charge shows as `LINK.COM*` on the card statement.
 7. **Live Dashboard:** turn on Managed Payments in the live account (eligibility review) and check the
@@ -201,7 +201,7 @@ Not tested:
 
 ## Known problems found before the migration (status after the build)
 
-- FIXED (link.com, no second subscription) — **No way back after a failed payment.** `invoice.payment_failed` → `lockSubscription` keeps the
+- FIXED (link.com, no second subscription) — **No way back after a failed payment.** `invoice.payment_failed` -> `lockSubscription` keeps the
   subscription id, and `AttachCard` returns early whenever one is stored
   (`internal/api/handlers/account.go`), so "Add a payment card" on the "Payment didn't go through"
   screen does nothing.

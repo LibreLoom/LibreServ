@@ -39,7 +39,7 @@ func (d *DB) Migrate() error {
 		return err
 	}
 
-	// 1b. Reconcile legacy multi-file migration versions → single 001.
+	// 1b. Reconcile legacy multi-file migration versions -> single 001.
 	// Databases that already applied 002–009 must not try to re-run those
 	// (files are gone) and must not re-exec the consolidated 001 destructively.
 	if err := d.reconcileMigrationVersions(); err != nil {
@@ -491,12 +491,12 @@ func (d *DB) reconcileSchema() error {
 	}
 
 	// Migrate data from deprecated tables before dropping them.
-	// cloud_backup_config → backup_repositories (config data maps cleanly).
+	// cloud_backup_config -> backup_repositories (config data maps cleanly).
 	if existingTables["cloud_backup_config"] {
 		d.migrateCloudBackupConfig()
 	}
 
-	// cloud_backups tracked remote-upload metadata (backup_id → remote_path,
+	// cloud_backups tracked remote-upload metadata (backup_id -> remote_path,
 	// uploaded_at) — it was NOT a standalone backup record. The actual backup
 	// data already lives in the backups table, so there is nothing meaningful
 	// to migrate. We log the row count for visibility and drop the table.

@@ -20,9 +20,9 @@ The findings below describe the original audited checkout. Follow-up regression 
 
 ### 1. High — Disconnecting Luna starts a deletion deadline the confirmation does not disclose
 
-**Journey:** In Connect → Devices, choose **Unbind Luna** with cloud backups stored. The confirmation says: “Cloud backups stay on this account and stay billed until you turn off payment in Cloud backups.” The server instead marks the device's cloud identities for deletion after 30 days. The retention worker enforces that deadline independently of turning payment off.
+**Journey:** In Connect -> Devices, choose **Unbind Luna** with cloud backups stored. The confirmation says: “Cloud backups stay on this account and stay billed until you turn off payment in Cloud backups.” The server instead marks the device's cloud identities for deletion after 30 days. The retention worker enforces that deadline independently of turning payment off.
 
-The Luna-side route is even less explicit: Settings → About → Advanced → **Remove device token** executes immediately. Its only explanation is that it disables Luna Connect. This calls `deactivate`, which calls Connect's unregister endpoint and reaches the same unbind/deletion policy when Connect is reachable. If Connect is unreachable, local removal still succeeds, so remote unlinking and retention state can differ from what the user expects.
+The Luna-side route is even less explicit: Settings -> About -> Advanced -> **Remove device token** executes immediately. Its only explanation is that it disables Luna Connect. This calls `deactivate`, which calls Connect's unregister endpoint and reaches the same unbind/deletion policy when Connect is reachable. If Connect is unreachable, local removal still succeeds, so remote unlinking and retention state can differ from what the user expects.
 
 **Evidence:**
 
@@ -70,7 +70,7 @@ The worker only saves its progress marker after the entire image/video batch fin
 
 ### 4. High — Changing Android's destination silently excludes photos already copied elsewhere
 
-**Journey:** Finish uploading photos to drive A, then use Settings → Choose folder to select an empty folder on drive B. Run upload again.
+**Journey:** Finish uploading photos to drive A, then use Settings -> Choose folder to select an empty folder on drive B. Run upload again.
 
 **Evidence:**
 
@@ -84,7 +84,7 @@ The worker only saves its progress marker after the entire image/video batch fin
 
 ### 5. Medium — A failed cloud backup listing is displayed as an empty backup collection
 
-**Journey:** Open Luna → Settings → Luna Connect while the initial `/api/v1/cloud/backups` request fails.
+**Journey:** Open Luna -> Settings -> Luna Connect while the initial `/api/v1/cloud/backups` request fails.
 
 **Evidence:** `web/src/components/settings/categories/CloudBackupCategory.jsx:155-164,276-285` defaults absent query data to `[]`, then displays “Nothing is backed up to the cloud yet.” It does not branch on the listing query's loading or error state. Its separate `error` state covers mutations, not this request.
 

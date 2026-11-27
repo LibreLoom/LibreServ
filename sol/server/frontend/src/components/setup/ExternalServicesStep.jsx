@@ -27,7 +27,7 @@ const SERVICES = [
  *    tab, then shows a focused paste-your-key view. If the popup was blocked,
  *    a fallback link is shown.
  * 2. "Set up on your own" — skips to MFA. The user configures each service
- *    individually later in Settings → External services.
+ *    individually later in Settings -> External services.
  */
 export default function ExternalServicesStep({ onActivate, onSkip }) {
   const [mode, setMode] = useState(null); // null | "connect"

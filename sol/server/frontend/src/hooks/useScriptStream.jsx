@@ -27,7 +27,7 @@ export function useScriptStream() {
     setError(null);
 
     // Start after the current effect pass. React StrictMode immediately runs
-    // setup → cleanup → setup in development; deferring lets its first cleanup
+    // setup -> cleanup -> setup in development; deferring lets its first cleanup
     // cancel this pending connection before it can consume the one-use stream.
     pendingConnectRef.current = setTimeout(() => {
       pendingConnectRef.current = null;

@@ -63,12 +63,12 @@ func TestPlanWebMatrix(t *testing.T) {
 		rep  *NetworkReport
 		want Path
 	}{
-		{"web, tunnel only → tunnel", webReq().build(), rb().tunnel().build(), PathTunnel},
-		{"web, direct v4 verified → DIRECT (tunnel is fallback)", webReq().build(), rb().v4Open().tunnel().build(), PathDirectV4},
-		{"web, large uploads + tunnel → LAN-only (never cloudflared)", webReq().largeUploads().build(), rb().tunnel().build(), PathLANOnly},
-		{"web, direct v4 + large uploads → direct", webReq().largeUploads().build(), rb().v4Open().tunnel().build(), PathDirectV4},
-		{"web, nothing → LAN-only", webReq().build(), rb().build(), PathLANOnly},
-		{"web, v6 only verified → direct v6", webReq().build(), rb().v6Open().build(), PathDirectV6},
+		{"web, tunnel only -> tunnel", webReq().build(), rb().tunnel().build(), PathTunnel},
+		{"web, direct v4 verified -> DIRECT (tunnel is fallback)", webReq().build(), rb().v4Open().tunnel().build(), PathDirectV4},
+		{"web, large uploads + tunnel -> LAN-only (never cloudflared)", webReq().largeUploads().build(), rb().tunnel().build(), PathLANOnly},
+		{"web, direct v4 + large uploads -> direct", webReq().largeUploads().build(), rb().v4Open().tunnel().build(), PathDirectV4},
+		{"web, nothing -> LAN-only", webReq().build(), rb().build(), PathLANOnly},
+		{"web, v6 only verified -> direct v6", webReq().build(), rb().v6Open().build(), PathDirectV6},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,22 +89,22 @@ func TestPlanPortsMatrix(t *testing.T) {
 		rep  *NetworkReport
 		want Path
 	}{
-		// Register #1: CGNAT + public v6 → v6 direct, not relay
-		{"CGNAT + v6 open → direct v6", mcReq().build(), rb().cgnat().v6Open().build(), PathDirectV6},
-		// Register #4: ISP blocks 80/443 → verify-driven (report shows closed) → tunnel/guide
-		{"ports, no inbound, upnp on → upnp", mcReq().build(), rb().upnpOn().build(), PathUPnP},
-		// Register #5: UPnP off → guide
-		{"ports, upnp discovered off → guide", mcReq().build(), rb().upnpOff().build(), PathGuide},
-		// Register #6: UPnP behind CGNAT → skip mapping branch → LAN/relay
-		{"ports, cgnat + upnp on → NOT upnp (mapping useless)", mcReq().build(), rb().cgnat().upnpOn().build(), PathLANOnly},
-		// Register #2: no public v6, CGNAT → LAN-only (relay addon needed)
-		{"ports, cgnat no v6 → LAN-only + addon", mcReq().build(), rb().cgnat().build(), PathLANOnly},
+		// Register #1: CGNAT + public v6 -> v6 direct, not relay
+		{"CGNAT + v6 open -> direct v6", mcReq().build(), rb().cgnat().v6Open().build(), PathDirectV6},
+		// Register #4: ISP blocks 80/443 -> verify-driven (report shows closed) -> tunnel/guide
+		{"ports, no inbound, upnp on -> upnp", mcReq().build(), rb().upnpOn().build(), PathUPnP},
+		// Register #5: UPnP off -> guide
+		{"ports, upnp discovered off -> guide", mcReq().build(), rb().upnpOff().build(), PathGuide},
+		// Register #6: UPnP behind CGNAT -> skip mapping branch -> LAN/relay
+		{"ports, cgnat + upnp on -> NOT upnp (mapping useless)", mcReq().build(), rb().cgnat().upnpOn().build(), PathLANOnly},
+		// Register #2: no public v6, CGNAT -> LAN-only (relay addon needed)
+		{"ports, cgnat no v6 -> LAN-only + addon", mcReq().build(), rb().cgnat().build(), PathLANOnly},
 		// Direct beats UPnP when verified
-		{"ports, direct v4 + upnp → direct", mcReq().build(), rb().v4Open().upnpOn().build(), PathDirectV4},
+		{"ports, direct v4 + upnp -> direct", mcReq().build(), rb().v4Open().upnpOn().build(), PathDirectV4},
 		// Dedicated IP: relay when CGNAT and addon present
-		{"ports, cgnat + dedicated IP → relay", mcReq().build(), rb().cgnat().dedIP().build(), PathRelay},
-		// No direct, no UPnP, no addon → LAN-only
-		{"ports, nothing → LAN-only", mcReq().build(), rb().build(), PathLANOnly},
+		{"ports, cgnat + dedicated IP -> relay", mcReq().build(), rb().cgnat().dedIP().build(), PathRelay},
+		// No direct, no UPnP, no addon -> LAN-only
+		{"ports, nothing -> LAN-only", mcReq().build(), rb().build(), PathLANOnly},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -182,14 +182,14 @@ func TestPlanWebNeverTunnelForLargeUploads(t *testing.T) {
 func TestPlanLargeUploadsCGNAT(t *testing.T) {
 	eng := webEngine()
 
-	// CGNAT + dedicated IP + large uploads → relay (cloudflared is barred).
+	// CGNAT + dedicated IP + large uploads -> relay (cloudflared is barred).
 	rep := rb().cgnat().dedIP().build()
 	p := eng.Plan(webReq().largeUploads().build(), rep, nil)
 	if p.Path != PathRelay {
 		t.Fatalf("path = %s, want frp (large-uploads web on CGNAT with dedicated IP)", p.Path)
 	}
 
-	// CGNAT + large uploads + NO dedicated IP → LAN-only + upsell.
+	// CGNAT + large uploads + NO dedicated IP -> LAN-only + upsell.
 	p2 := eng.Plan(webReq().largeUploads().build(), rb().cgnat().build(), nil)
 	if p2.Path != PathLANOnly || !p2.AddonNeeded {
 		t.Fatalf("path = %s addon=%v, want lan_only addon=true", p2.Path, p2.AddonNeeded)

@@ -329,9 +329,9 @@ export function moonLitPath(phase, cx, cy, r) {
   const top = `${cx} ${cy - r}`;
   const bottom = `${cx} ${cy + r}`;
 
-  // Limb: top → bottom around the lit side (clockwise = right).
+  // Limb: top -> bottom around the lit side (clockwise = right).
   const limbSweep = waxing ? 1 : 0;
-  // Terminator: bottom → top. A crescent bulges toward the lit limb,
+  // Terminator: bottom -> top. A crescent bulges toward the lit limb,
   // a gibbous moon away from it.
   const crescent = terminatorX > 0;
   const termSweep = waxing ? (crescent ? 0 : 1) : crescent ? 1 : 0;

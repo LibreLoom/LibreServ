@@ -90,7 +90,7 @@ func TestCreateMappingValidation(t *testing.T) {
 	}{
 		{"port out of range", `{"protocol":"tcp","external_port":0,"internal_port":8080}`, http.StatusBadRequest},
 		{"bad protocol", `{"protocol":"sctp","external_port":8080,"internal_port":8080}`, http.StatusBadRequest},
-		{"valid payload accepted (router present → 201, else 503)", `{"protocol":"tcp","external_port":8080,"internal_port":8080}`, 0},
+		{"valid payload accepted (router present -> 201, else 503)", `{"protocol":"tcp","external_port":8080,"internal_port":8080}`, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

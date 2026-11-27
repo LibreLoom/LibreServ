@@ -696,7 +696,7 @@ async fn job_rechecks_capabilities_when_it_runs() {
 
 #[tokio::test]
 async fn copy_into_own_subtree_is_rejected() {
-    // `a` → `a` or `a` → `a/sub` would copy the destination into itself
+    // `a` -> `a` or `a` -> `a/sub` would copy the destination into itself
     // forever. Rejected at enqueue, on the same drive only.
     let (_dir, db, _a) = setup();
     {

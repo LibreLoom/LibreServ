@@ -21,7 +21,7 @@ func TestPathStateStoreRoundTrip(t *testing.T) {
 	store := NewPathStateStore(db)
 	ctx := context.Background()
 
-	// Empty state → zero value, no error.
+	// Empty state -> zero value, no error.
 	st, err := store.Get(ctx, "mc", PathDirectV4, "tcp", 25565)
 	if err != nil {
 		t.Fatalf("Get empty: %v", err)

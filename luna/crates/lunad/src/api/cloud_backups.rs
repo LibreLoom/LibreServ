@@ -198,7 +198,7 @@ pub(crate) async fn delete_cloud(state: &AppState, id: &str) -> ApiResult {
         // Its copies in the cloud can only be removed through Connect.
         Ok(None) => Err(json_error(
             StatusCode::CONFLICT,
-            "Connect this Luna to Luna Connect in Settings → About → Advanced. Luna can only delete the cloud copies through Luna Connect.",
+            "Connect this Luna to Luna Connect in Settings -> About -> Advanced. Luna can only delete the cloud copies through Luna Connect.",
         )),
         Err(_) => Err(json_error(
             StatusCode::INTERNAL_SERVER_ERROR,

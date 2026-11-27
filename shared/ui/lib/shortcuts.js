@@ -116,10 +116,10 @@ export function isMacPlatform() {
 const DISPLAY_NAMES = {
   Escape: "Esc",
   " ": "Space",
-  ArrowUp: "↑",
-  ArrowDown: "↓",
-  ArrowLeft: "←",
-  ArrowRight: "→",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
 };
 
 /**

@@ -25,7 +25,7 @@ pub const CONNECT_CREDENTIAL_FILE: &str = "connect-credential";
 pub const UNBIND_PENDING_FILE: &str = "connect-unbind-pending";
 pub const LAN_OVERRIDE_FILE: &str = "lan-override";
 
-pub const DEVICE_TOKEN_MALFORMED_MSG: &str = "This Luna's device token is not valid. Enter the device token from the quick-start guide in Settings → About → Advanced → Device token.";
+pub const DEVICE_TOKEN_MALFORMED_MSG: &str = "This Luna's device token is not valid. Enter the device token from the quick-start guide in Settings -> About -> Advanced -> Device token.";
 pub const DISCONNECT_FIRST_MSG: &str = "Disconnect Luna Connect first.";
 pub const CREDENTIAL_MALFORMED_MSG: &str =
     "This Luna's Luna Connect connection is damaged. Reconnect this Luna from Luna Connect.";
@@ -945,7 +945,7 @@ impl ConnectService {
             Err(ConnectError::PairingRejected) => {
                 self.clear_unreachable();
                 *self.auth.pairing_error.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some("Luna Connect did not accept this Luna's device token. Check it in Settings → About → Advanced → Device token.".into());
+                    Some("Luna Connect did not accept this Luna's device token. Check it in Settings -> About -> Advanced -> Device token.".into());
                 false
             }
             Err(err) => {

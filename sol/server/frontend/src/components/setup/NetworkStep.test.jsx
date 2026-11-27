@@ -53,7 +53,7 @@ describe("NetworkStep", () => {
     expect(await screen.findByRole("heading", { name: /get online/i })).toBeTruthy();
     // Board shows the cable as plugged in.
     expect(await screen.findByText("Plugged in")).toBeTruthy();
-    // Online → the single exit is Continue; Wi-Fi stays joinable as an option.
+    // Online -> the single exit is Continue; Wi-Fi stays joinable as an option.
     expect(screen.getByRole("button", { name: /also connect wi-fi \(optional\)/i })).toBeTruthy();
     const cont = await screen.findByRole("button", { name: /^continue/i });
     await userEvent.click(cont);

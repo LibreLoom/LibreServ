@@ -29,7 +29,7 @@ const HYDRATE_TIMEOUT_MS = 6_000;
 
 /**
  * The form whose answers live in this sidecar, or null for an ordinary
- * database. `./.rsvp.lunaform.responses.sqlite` → `./rsvp.lunaform`.
+ * database. `./.rsvp.lunaform.responses.sqlite` -> `./rsvp.lunaform`.
  *
  * @param {string} path
  * @returns {string | null}

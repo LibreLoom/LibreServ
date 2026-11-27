@@ -293,7 +293,7 @@ func (h AccountHandler) sendVerificationEmailSync(email, token, source string) e
 
 	prov, err := providers.NewService(h.DB).FindEnabled("smtp")
 	if err != nil || prov == nil {
-		return fmt.Errorf("%w: no email provider configured. Add Resend in Admin → Connections", errMailNotConfigured)
+		return fmt.Errorf("%w: no email provider configured. Add Resend in Admin -> Connections", errMailNotConfigured)
 	}
 	apiKey := prov.Credential("api_key", "")
 	if apiKey == "" {

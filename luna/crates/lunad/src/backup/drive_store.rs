@@ -53,7 +53,7 @@ pub struct Manifest {
     /// Saved at each successful run (plan §2).
     pub access: AccessList,
     pub last_ok_at: i64,
-    /// Files deleted from the source: rel path → deletion time on the
+    /// Files deleted from the source: rel path -> deletion time on the
     /// backup's own clock ([`Manifest::clock`]).
     pub deleted: BTreeMap<String, i64>,
     /// Total seconds the deleted-files clock has been frozen.

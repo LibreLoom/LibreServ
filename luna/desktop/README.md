@@ -5,7 +5,7 @@ Luna) and **Sync** (two-way keep a Luna folder and a local folder up to date).
 
 ## What it does
 
-1. **Sign in** once with an **access token** from Luna (Settings → Security → Create access token). Luna Desktop remembers it on this computer.
+1. **Sign in** once with an **access token** from Luna (Settings -> Security -> Create access token). Luna Desktop remembers it on this computer.
    Your Luna password is not stored.
 2. **Backup** — pick folders on this computer and a folder on Luna (create one
    if you need). You can run several backup jobs to different destinations.
@@ -32,7 +32,7 @@ Luna) and **Sync** (two-way keep a Luna folder and a local folder up to date).
   `CODESIGN_IDENTITY` for a Developer ID signature and `NOTARYTOOL_PROFILE` to
   notarize + staple the dmg.
 - Unsigned (ad-hoc) builds trip Gatekeeper on other machines: install by
-  dragging to `/Applications`, then right-click → **Open** once, or
+  dragging to `/Applications`, then right-click -> **Open** once, or
   `xattr -dr com.apple.quarantine "/Applications/Luna Desktop.app"`.
 - Platform bits: the tray is a native menu-bar status item (tray-icon crate,
   not ksni), start-on-sign-in writes `~/Library/LaunchAgents/org.libreloom.LunaDesktop.plist`,

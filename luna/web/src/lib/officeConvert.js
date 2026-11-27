@@ -182,7 +182,7 @@ const BY_KIND = {
   geo: { targetExt: "docx", targetLabel: "document", convert: geoToDocx },
   calendar: { targetExt: "docx", targetLabel: "document", convert: icsToDocx },
   contact: { targetExt: "docx", targetLabel: "document", convert: vcfToDocx },
-  // pdf→docx is a real conversion, but it needs a PDF text extractor we don't
+  // pdf->docx is a real conversion, but it needs a PDF text extractor we don't
   // ship — hint only, the Download button covers the manual path.
   pdf: { targetExt: "docx", targetLabel: "document" },
 };

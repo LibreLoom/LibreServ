@@ -4,7 +4,7 @@ const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 /**
  * Make a link to one person's backups ("user") or to one backup ("backup").
- * POST /api/v1/cloud/share-links → { id, token, expires_at }.
+ * POST /api/v1/cloud/share-links -> { id, token, expires_at }.
  * @param {string} lunaId
  * @param {{ kind: "user" | "backup", value: string }} scope
  */
@@ -15,7 +15,7 @@ export function createShareLink(lunaId, scope) {
   });
 }
 
-/** GET /api/v1/cloud/share-links → links array (active only). */
+/** GET /api/v1/cloud/share-links -> links array (active only). */
 export async function listShareLinks() {
   const data = await api("/api/v1/cloud/share-links");
   return data.links || [];

@@ -198,7 +198,7 @@ func (b *board) logLines(j *jobRow, w, h int) []string {
 		out = append(out, dimStyle.Render("  (no output yet)"))
 	}
 	if b.off > 0 {
-		out[0] = fit(head, w-14) + dimStyle.Render(fmt.Sprintf("  ↑ %d above", b.off))
+		out[0] = fit(head, w-14) + dimStyle.Render(fmt.Sprintf("  %d more above", b.off))
 	}
 	return fill(out, h)
 }

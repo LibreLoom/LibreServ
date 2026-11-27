@@ -42,7 +42,7 @@ Upstream project: https://github.com/Euro-Office (verify the release you use).
 
 ## x2t.wasm (browser-side document converter)
 
-The OOXML ↔ `Editor.bin` converter Luna serves at `/eurooffice/x2t/` is
+The OOXML <-> `Editor.bin` converter Luna serves at `/eurooffice/x2t/` is
 `x2t.wasm`, built by the CryptPad project from ONLYOFFICE core — AGPL-3.0.
 
 - Source: https://github.com/cryptpad/onlyoffice-x2t-wasm

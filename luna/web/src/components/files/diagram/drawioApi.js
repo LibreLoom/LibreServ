@@ -5,7 +5,7 @@
  * keeps a copy in `{data_dir}/drawio` (`scripts/install-drawio-assets.sh`).
  * lunad serves it at `/drawio`. The
  * editor runs in a same-origin iframe and speaks draw.io's embed protocol:
- * JSON `postMessage` events/actions — `init` → `load` → `autosave`/`save` →
+ * JSON `postMessage` events/actions — `init` -> `load` -> `autosave`/`save` ->
  * `status`. Nothing is sent to JGraph's servers: the pack is local and the
  * iframe URL carries `stealth=1`, which disables draw.io's own realtime
  * channel (that one phones home). Live edits are relayed by Luna's collab

@@ -27,7 +27,7 @@ const ROLE_HINTS = {
 
 /**
  * Edit one other person on this Luna, in the same modal shape as Add a user.
- * Your own account is edited in Settings → Security, so this is only mounted
+ * Your own account is edited in Settings -> Security, so this is only mounted
  * for someone else (the Users list opens it from the row).
  *
  * @param {{

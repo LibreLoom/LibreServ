@@ -416,7 +416,7 @@ fn add_core_checks(
                 "Luna's system disk is almost full, so Luna may stop working.",
                 details,
             )
-            .more("This disk holds Luna's accounts and settings, not your files. To clear temporary files, select Free up space in Settings → About → System checks."),
+            .more("This disk holds Luna's accounts and settings, not your files. To clear temporary files, select Free up space in Settings -> About -> System checks."),
         None => checks
             .add(
                 "disk_space",
@@ -519,7 +519,7 @@ fn add_update_checks(checks: &mut Checks, probes: &Probes) {
                 "Luna can't install updates.",
                 None,
             )
-            .more("Luna checks every update with a signing key to prove it comes from LibreLoom, and it has no usable key. To fix this, go to Settings → About → Advanced → Update source → Edit update source, choose Use defaults, then Save changes.");
+            .more("Luna checks every update with a signing key to prove it comes from LibreLoom, and it has no usable key. To fix this, go to Settings -> About -> Advanced -> Update source -> Edit update source, choose Use defaults, then Save changes.");
     }
 
     if !probes.default_update_keys {
@@ -530,7 +530,7 @@ fn add_update_checks(checks: &mut Checks, probes: &Probes) {
             "Luna checks updates with a different signing key than the built-in one.",
             None,
         )
-        .more("An Admin changed Settings → About → Advanced → Update source, so Luna checks updates only with the keys saved there. If this was not on purpose, choose Use defaults there, then Save changes.");
+        .more("An Admin changed Settings -> About -> Advanced -> Update source, so Luna checks updates only with the keys saved there. If this was not on purpose, choose Use defaults there, then Save changes.");
     }
 
     if probes.on_luna_os {
@@ -1377,7 +1377,7 @@ pub fn backup_checks(
             format!("{needs_look} of {name}'s private items need a look.")
         };
         let more = if deleted {
-            "An Admin can remove them on the dashboard: Backups → See all backups.".to_string()
+            "An Admin can remove them on the dashboard: Backups -> See all backups.".to_string()
         } else {
             format!("Only {name} can see which and why.")
         };

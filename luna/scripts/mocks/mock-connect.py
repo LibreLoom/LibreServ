@@ -997,7 +997,7 @@ class MockConnectHandler(BaseHTTPRequestHandler):
             self._send_credential_state(credential_state)
             return ""
         if credential_state != "current":
-            self._send_json(401, {"error": "This Luna is not linked to Luna Connect. Pair it again in Settings → Luna Connect."})
+            self._send_json(401, {"error": "This Luna is not linked to Luna Connect. Pair it again in Settings -> Luna Connect."})
             return ""
         self.state.observe(token, self._client_ip(), int(time.time()))
         return token

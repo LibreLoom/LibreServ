@@ -6,13 +6,13 @@
  * chained so a slow `export` can never overtake an `exec` that started first.
  *
  * Protocol:
- *   open { bytes }            → { tables }   (bytes is a Uint8Array/ArrayBuffer)
- *   exec { sql, params?, now? } → { columns, rows, rowCount, changes, truncated }
- *   apply { sql, params?, now? } → { changes }  (a shared edit from another
+ *   open { bytes }            -> { tables }   (bytes is a Uint8Array/ArrayBuffer)
+ *   exec { sql, params?, now? } -> { columns, rows, rowCount, changes, truncated }
+ *   apply { sql, params?, now? } -> { changes }  (a shared edit from another
  *                               person: runs even on a read-only copy)
- *   schema                    → { tables }
- *   export                    → { bytes }    (transferred)
- *   close                     → {}
+ *   schema                    -> { tables }
+ *   export                    -> { bytes }    (transferred)
+ *   close                     -> {}
  *
  * `tables` entries: { name, columns, primaryKey, rowCount }, where each
  * column is { name, type, notNull, defaultValue, pk, hidden, generated }.

@@ -55,7 +55,7 @@ pub struct ParsedQuery {
     /// "advent") and ambiguous numeric dates ("3/4") land here.
     pub any_ranges: Vec<(i64, i64)>,
     /// Month+day ranges from "between X and Y" — ((start month, day),
-    /// (end month, day)), OR'd. Wrapped ranges (nov → feb) are split when
+    /// (end month, day)), OR'd. Wrapped ranges (nov -> feb) are split when
     /// the SQL is built.
     pub md_ranges: Vec<((u32, u32), (u32, u32))>,
     /// Day-of-month set from bare ordinals ("the 19th", "on the 4th").

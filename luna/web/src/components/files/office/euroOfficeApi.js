@@ -395,19 +395,19 @@ export async function saveEuroOfficeDocument(
   return { bytes: conv.out.length };
 }
 
-// ---------- in-editor downloads (File → Download / Download As) ----------
+// ---------- in-editor downloads (File -> Download / Download As) ----------
 
 /**
  * The editor's download menu calls `asc_DownloadAs`, whose stock path posts
  * the document to a Document Server `downloadas` endpoint — which does not
  * exist here. We patch it to run the same browser pipeline as saving:
- * nativeGetFile → x2t → blob download.
+ * nativeGetFile -> x2t -> blob download.
  *
  * Keys are `Asc.c_oAscFileType` values; only formats this x2t build can
  * actually write are listed — doc/xls/ppt, csv, html, epub, and md all fail
  * in this wasm build (verified in x2tFormats.test.js), and docm/xlsm/pptm/
  * ppsm would silently strip macros, so they fall through to the stock path
- * like the PDF entries (513/521; users can still use Print → Save as PDF,
+ * like the PDF entries (513/521; users can still use Print -> Save as PDF,
  * which is fully client-side). A plain "Download" passes no options
  * (fileType 0) and falls back to the source format — but only when x2t can
  * actually write it; view-only sources (xlsm, fodt, …) defer to the stock
@@ -455,7 +455,7 @@ export async function downloadEuroOfficeDocument(iframe, fileName, outExt) {
 }
 
 /**
- * Patch `asc_DownloadAs` on the live editor instance so its File → Download /
+ * Patch `asc_DownloadAs` on the live editor instance so its File -> Download /
  * Download As menu entries produce real browser downloads. Unknown or absent
  * file types defer to the original implementation (which surfaces the
  * editor's own error). Installs once per editor instance.
@@ -507,7 +507,7 @@ export function patchEuroOfficeDownloadAs(iframe, fileName) {
  *
  * 1. `askSaveChanges` answers the callback itself ({saveLock:false}) — no
  *    `isSaveLock` frame, no `AskSaveChanges` window. The callback still
- *    runs `_onSaveChanges` → changes flush → `unSaveLock`, so co-editing
+ *    runs `_onSaveChanges` -> changes flush -> `unSaveLock`, so co-editing
  *    traffic is unchanged.
  * 2. `askLock` never buffers for a save state: lunad's `get_lock` is
  *    save-state independent, so mid-flush lock requests go straight out —
@@ -586,7 +586,7 @@ export function patchEuroOfficeSaveState(iframe) {
  * Re-arm editing after a Luna save finishes.
  *
  * The editor app only restores input state from its window-focus handler —
- * which is why a wedged editor used to recover on tab blur→focus. A save
+ * which is why a wedged editor used to recover on tab blur->focus. A save
  * can leave four kinds of stale input state behind, all covered here:
  *
  * 1. A parked sdk save transaction (`_state` = SaveChanges/AskSaveChanges)
@@ -673,7 +673,7 @@ export function restoreEuroOfficeEditing(iframe) {
  * Luna dialog — the browser resets the frame document's activeElement to
  * <body>. Clicking back in refocuses the *frame* but no element inside
  * (the sdk cancels the press's default action), so that listener never
- * runs and keystrokes land on <body> — dead until a window blur→focus.
+ * runs and keystrokes land on <body> — dead until a window blur->focus.
  *
  * Rather than patching every theft path, the frame owns one invariant,
  * enforced on a timer and on the two moments it can break:
@@ -789,14 +789,14 @@ export function watchEuroOfficeFocus(iframe) {
  * Transparent reconnect for the docstorage socket.
  *
  * The pack cannot recover a raw transport close on its own:
- * `socket.on("disconnect")` → `co.onDisconnect()` → the api tears down
+ * `socket.on("disconnect")` -> `co.onDisconnect()` -> the api tears down
  * editing (view mode + a blocking "connection lost" dialog) and calls
  * `socketio.disconnect()`, which marks the manager skipReconnect — the
  * session is dead until a manual reload.
  *
  * `co.onDisconnect` is called WITHOUT a code for raw drops, but always WITH
  * a code for server-initiated disconnects (`disconnectReason`, `disconnect`
- * messages). So: no code → rebuild the socket through `_initSocksJs()`
+ * messages). So: no code -> rebuild the socket through `_initSocksJs()`
  * before the teardown runs; the fresh manager re-auths (echoing the old
  * sessionId so lunad reclaims the zombie participant), queued ops flush,
  * and the editor never leaves edit mode. A real coded disconnect still
@@ -806,7 +806,7 @@ export function watchEuroOfficeFocus(iframe) {
  */
 /**
  * Announce on the docstorage socket that this client finished a real save
- * (serialize → x2t → upload). lunad relays `lunaSaved` to every peer so
+ * (serialize -> x2t -> upload). lunad relays `lunaSaved` to every peer so
  * their dirty flags and autosave timers reset — the saved marker is shared
  * state, not per-client.
  * @param {HTMLIFrameElement | null} iframe the DocsAPI frame (same-origin)
@@ -965,7 +965,7 @@ export function watchEuroOfficeChanges(iframe, cb) {
  * Re-arm the editor's own "document modified" event after a save.
  *
  * The sdk raises `onDocumentStateChange(true)` only when its modified flag
- * flips false → true, and a Luna save never flips it back (the stock save
+ * flips false -> true, and a Luna save never flips it back (the stock save
  * transaction that would is deliberately bypassed). So after the first edit
  * the flag stays true forever and every later edit is silent — the host would
  * think a freshly saved document is still saved. Clearing the flag here makes
@@ -1210,7 +1210,7 @@ export function patchEuroOfficeReconnect(iframe) {
   };
   // The entry point: `co.onDisconnect` is called WITHOUT a code for raw
   // transport drops, but always WITH a code for server-initiated
-  // disconnects. No code → suppress the teardown and rebuild; coded →
+  // disconnects. No code -> suppress the teardown and rebuild; coded ->
   // honest teardown. The original handler is captured fresh each re-wrap
   // because CDocsCoApi.init can clobber ours — keep the latest non-wrapped
   // one on `co` so retries never chain wrappers.
@@ -1245,7 +1245,7 @@ export function patchEuroOfficeReconnect(iframe) {
 }
 
 /**
- * Extension → DocsAPI `documentType`. The table itself lives in
+ * Extension -> DocsAPI `documentType`. The table itself lives in
  * fileKinds.js — every entry there is verified by a real x2t conversion in
  * x2tFormats.test.js, so this is a straight lookup.
  * @param {string} pathOrName

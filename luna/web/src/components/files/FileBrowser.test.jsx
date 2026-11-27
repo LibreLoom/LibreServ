@@ -203,7 +203,7 @@ describe("FileBrowser", () => {
     expect(await screen.findByText("beach.jpg")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Photos" })).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "album" }).length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole("button", { name: /↑ Up one folder/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Up one folder/i }));
     expect(await screen.findByText("album")).toBeInTheDocument();
   });
 
@@ -816,7 +816,7 @@ describe("FileBrowser", () => {
     });
   });
 
-  it("moves files to parent path when dropped onto '↑ Up one folder'", async () => {
+  it("moves files to parent path when dropped onto 'Up one folder'", async () => {
     stubListing({
       "sub/nested": [
         { name: "report.pdf", kind: "file", size: 50, hidden: false },
@@ -825,7 +825,7 @@ describe("FileBrowser", () => {
     const onInternalMove = vi.fn();
     renderBrowser({ path: "sub/nested", onInternalMove, multiSelect: true });
     expect(await screen.findByText("report.pdf")).toBeInTheDocument();
-    const upButton = screen.getByRole("button", { name: /↑ Up one folder/i });
+    const upButton = screen.getByRole("button", { name: /Up one folder/i });
 
     const dataTransfer = {
       types: ["application/x-luna-paths"],
@@ -1261,7 +1261,7 @@ describe("FileBrowser", () => {
       "/files/d1?path=.luna-trash",
     );
     // Up one folder returns to the drive root.
-    expect(screen.getByRole("link", { name: "↑ Up one folder" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Up one folder" })).toHaveAttribute(
       "href",
       "/files/d1",
     );
@@ -1428,7 +1428,7 @@ describe("FileBrowser", () => {
       .toHaveAttribute("href", "/files/d1?path=docs");
     expect(screen.getByRole("link", { name: "reports" }))
       .toHaveAttribute("href", "/files/d1?path=docs%2Freports");
-    expect(screen.getByRole("link", { name: /↑ Up one folder/i }))
+    expect(screen.getByRole("link", { name: /Up one folder/i }))
       .toHaveAttribute("href", "/files/d1?path=docs");
   });
 
@@ -1446,7 +1446,7 @@ describe("FileBrowser", () => {
     });
     expect(await screen.findByText("q1.txt")).toBeInTheDocument();
     // At the floor there is no Up and no crumb above the grant.
-    expect(screen.queryByRole("link", { name: /↑ Up one folder/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Up one folder/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Photos" })).not.toBeInTheDocument();
     const floorCrumb = screen.getByRole("link", { name: "docs" });
     expect(floorCrumb).toHaveAttribute("href", "/files/d1?path=docs");

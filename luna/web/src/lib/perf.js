@@ -41,7 +41,7 @@ const IMAGE_WATCH_TIMEOUT_MS = 30_000;
  * }} LunaPerfStore
  */
 
-/** @type {Map<string, number>} pending journey id → start time (ms since time origin) */
+/** @type {Map<string, number>} pending journey id -> start time (ms since time origin) */
 const pending = new Map();
 /** @type {Set<string>} pending starts set from outside (the spec): `keep` always honours them */
 const sticky = new Set();

@@ -54,7 +54,7 @@ pub fn plain_connect_error(err: &ureq::Error) -> String {
         // Every signed-in call uses an access token, so a 401 means Luna no
         // longer accepts it. Keep "didn't work": `is_auth_failure` keys off it.
         ureq::Error::StatusCode(401) => {
-            "That access token didn't work. Create a new one in Luna → Settings → Security.".into()
+            "That access token didn't work. Create a new one in Luna -> Settings -> Security.".into()
         }
         ureq::Error::StatusCode(403) => "You don't have permission to do that on Luna.".into(),
         ureq::Error::StatusCode(404) => {
@@ -235,7 +235,7 @@ pub fn auth_me(base_url: &str, token: &str) -> Result<(String, String), String> 
     let mut resp = auth_get(base_url, token, "/api/v1/auth/me")?;
     if resp.status() == 401 {
         return Err(
-            "That access token didn't work. Create a new one in Luna → Settings → Security.".into(),
+            "That access token didn't work. Create a new one in Luna -> Settings -> Security.".into(),
         );
     }
     if !resp.status().is_success() {
@@ -247,14 +247,14 @@ pub fn auth_me(base_url: &str, token: &str) -> Result<(String, String), String> 
         .map_err(|_| "Luna sent a sign-in reply this app can't read. Try again.".to_string())?;
     if value.is_null() {
         return Err(
-            "That access token didn't work. Create a new one in Luna → Settings → Security.".into(),
+            "That access token didn't work. Create a new one in Luna -> Settings -> Security.".into(),
         );
     }
     let username = value
         .get("username")
         .and_then(|v| v.as_str())
         .ok_or_else(|| {
-            "That access token didn't work. Create a new one in Luna → Settings → Security."
+            "That access token didn't work. Create a new one in Luna -> Settings -> Security."
                 .to_string()
         })?
         .to_string();
@@ -877,7 +877,7 @@ mod tests {
     fn is_auth_failure_recognizes_credential_errors() {
         assert!(is_auth_failure("unauthorized"));
         assert!(is_auth_failure(
-            "That access token didn't work. Create a new one in Luna → Settings → Security."
+            "That access token didn't work. Create a new one in Luna -> Settings -> Security."
         ));
         assert!(is_auth_failure(
             "That username or password didn't work. Check them and try again."

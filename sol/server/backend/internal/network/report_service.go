@@ -19,8 +19,8 @@ type Verifier interface {
 }
 
 // ReportService periodically generates NetworkReports and caches the latest
-// one. It runs the full plan §6 loop: diagnose → plan (via the engine, at the
-// API layer) → act → VERIFY FROM OUTSIDE → record → re-report. It is the
+// one. It runs the full plan §6 loop: diagnose -> plan (via the engine, at the
+// API layer) -> act -> VERIFY FROM OUTSIDE -> record -> re-report. It is the
 // single owner of report generation; DDNSService owns DNS writes (the report
 // reads its IP state, so the two never race).
 type ReportService struct {

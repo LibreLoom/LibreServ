@@ -317,7 +317,7 @@ async fn resume(
     {
         return Err(json_error(
             StatusCode::CONFLICT,
-            "This private item has no owner here yet. Give it to someone in Settings → Users, then resume its backup.",
+            "This private item has no owner here yet. Give it to someone in Settings -> Users, then resume its backup.",
         ));
     }
     let row = drive_backup::resume(&conn, &id, &user.id)

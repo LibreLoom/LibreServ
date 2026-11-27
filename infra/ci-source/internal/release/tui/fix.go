@@ -75,7 +75,7 @@ func (x *fixer) menu() []fixItem {
 			fixItem{label: "Add a file or folder to search", kind: "addpath"})
 	case secrets.ForgejoToken:
 		it = append(it, fixItem{label: "Paste an access token", kind: "value", slot: secrets.SlotForgejoToken,
-			hint: "Forgejo → Settings → Applications → new token, with write access to repositories and packages."})
+			hint: "Forgejo -> Settings -> Applications -> new token, with write access to repositories and packages."})
 	case secrets.AndroidKeystore:
 		it = append(it,
 			fixItem{label: "Paste the keystore (base64)", kind: "keystore", slot: secrets.SlotAndroidKeystore,
@@ -327,7 +327,7 @@ func (x *fixer) help() string {
 		}
 		return "enter save · esc back"
 	case fxPick:
-		return "↑↓ choose · enter do it · esc back"
+		return "up/down choose · enter do it · esc back"
 	}
-	return "↑↓ choose · enter go · esc close"
+	return "up/down choose · enter go · esc close"
 }

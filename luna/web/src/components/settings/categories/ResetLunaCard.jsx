@@ -23,7 +23,7 @@ const DISCONNECT = "disconnect";
  */
 export default function ResetLunaCard({ index = 0 }) {
   const [open, setOpen] = useState(false);
-  // "confirm" (password) → "connect" (keep/disconnect) → reset.
+  // "confirm" (password) -> "connect" (keep/disconnect) -> reset.
   const [step, setStep] = useState(/** @type {"confirm"|"connect"} */ ("confirm"));
   const [password, setPassword] = useState("");
   const [error, setError] = useState(/** @type {string|null} */ (null));

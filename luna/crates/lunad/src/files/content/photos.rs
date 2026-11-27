@@ -39,7 +39,7 @@ const DOC_MARGIN: f32 = 0.03;
 type Vector = [f32; DIM];
 /// (document prompts, plain-photo prompts).
 type Prompts = (Vec<Vector>, Vec<Vector>);
-/// Query text → (when embedded, vector).
+/// Query text -> (when embedded, vector).
 type QueryCache = Mutex<HashMap<String, (Instant, Vector)>>;
 
 const DOC_PROMPTS: &[&str] = &[

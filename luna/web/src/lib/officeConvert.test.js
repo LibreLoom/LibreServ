@@ -65,7 +65,7 @@ describe("canViewerOpen", () => {
 });
 
 describe("converters", () => {
-  it("csv → xlsx writes real rows with numeric cells", async () => {
+  it("csv -> xlsx writes real rows with numeric cells", async () => {
     const conv = officeConversionFor("budget.csv", "csv");
     const blob = await conv.convert(
       new TextEncoder().encode("Name,Qty\nApples,4\nPears,2\n").buffer,
@@ -74,7 +74,7 @@ describe("converters", () => {
     const sheet = await zipEntryText(blob, /xl\/worksheets\/sheet1\.xml$/);
     expect(sheet).toContain('<c r="A1"');
     expect(sheet).toContain("Apples");
-    // 4 is a plain number → numeric cell, not an inline string.
+    // 4 is a plain number -> numeric cell, not an inline string.
     expect(sheet).toContain('<c r="B2"><v>4</v></c>');
     expect(sheet).not.toContain("sharedStrings");
   });
@@ -90,7 +90,7 @@ describe("converters", () => {
     expect(sheet).not.toContain("<v>007</v>");
   });
 
-  it("text → docx writes each line as a paragraph", async () => {
+  it("text -> docx writes each line as a paragraph", async () => {
     const conv = officeConversionFor("notes.txt", "text");
     const blob = await conv.convert(
       new TextEncoder().encode("first\nsecond\n").buffer,
@@ -101,7 +101,7 @@ describe("converters", () => {
     expect(doc).toContain("second");
   });
 
-  it("epub → docx strips xhtml chapters to paragraphs", async () => {
+  it("epub -> docx strips xhtml chapters to paragraphs", async () => {
     const epub = buildStoreZip([
       ["OEBPS/ch1.xhtml", "<html><body><h1>Title</h1><p>Hello <b>world</b>.</p></body></html>"],
     ]);
@@ -113,7 +113,7 @@ describe("converters", () => {
     expect(doc).not.toContain("<b>");
   });
 
-  it("ics → docx lists events", async () => {
+  it("ics -> docx lists events", async () => {
     const ics = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Dentist\nDTSTART:20260101T090000\nLOCATION:Clinic\nEND:VEVENT\nEND:VCALENDAR\n";
     const conv = officeConversionFor("cal.ics", "calendar");
     const blob = await conv.convert(new TextEncoder().encode(ics).buffer, "ics");

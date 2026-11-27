@@ -66,7 +66,7 @@ Embedded release-style binary (frontend baked in):
 ```bash
 cd sol/server/backend
 make frontend-build
-BUILD_TAGS=embedfront make build     # → bin/sol
+BUILD_TAGS=embedfront make build     # -> bin/sol
 ```
 
 ### Luna
@@ -158,8 +158,8 @@ forge the consumer actually fetches.
 
 ## Contributing
 
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — the workflow (push access → `main`;
-  everyone else → fork, branch, PR).
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — the workflow (push access -> `main`;
+  everyone else -> fork, branch, PR).
 - [`AGENTS.md`](AGENTS.md) — conventions, design system, and the plain-language
   rules for anything a user reads.
 - [`sol/GOALS.md`](sol/GOALS.md) — what we are actually building.

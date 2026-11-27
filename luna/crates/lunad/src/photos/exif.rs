@@ -188,7 +188,7 @@ fn focal_mm_from_exif(exif: &exif::Exif) -> Option<f64> {
     }
 }
 
-/// Flash tag bit0 = fired. Missing tag → unknown.
+/// Flash tag bit0 = fired. Missing tag -> unknown.
 fn flash_from_exif(exif: &exif::Exif) -> Option<bool> {
     let field = exif
         .get_field(Tag::Flash, In::PRIMARY)

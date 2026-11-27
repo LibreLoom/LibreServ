@@ -140,7 +140,7 @@ export default [
     title: "Update available",
     seed: (w) => { w.updates = { update_available: true, current_version: "1.4.2", latest_version: "1.5.0", release_notes: "Faster photo scanning." }; },
     url: "/settings#about",
-    check: ["The dashboard shows the new version in plain words", "Settings → System updates → Install: the dialog closes, Luna goes quiet for a few seconds (as lunad restarts), then the page reloads on version 1.5.0", "After the restart you are still signed in"],
+    check: ["The dashboard shows the new version in plain words", "Settings -> System updates -> Install: the dialog closes, Luna goes quiet for a few seconds (as lunad restarts), then the page reloads on version 1.5.0", "After the restart you are still signed in"],
   },
   {
     id: "dashboard/update-failed",
@@ -170,7 +170,7 @@ export default [
     area: "Dashboard",
     title: "Needs you: Connect access revoked",
     seed: (w) => { w.connect = { state: "revoked", paired: false, connect_active: false, enabled: false, connect_error: "Luna Connect revoked this Luna. Reconnect it from your Connect account." }; w.connectActive = false; },
-    check: [NEEDS, "Button goes to Settings → About → Advanced → Device token", "The revoked state is explained without asking for a replacement token"],
+    check: [NEEDS, "Button goes to Settings -> About -> Advanced -> Device token", "The revoked state is explained without asking for a replacement token"],
   },
   {
     id: "dashboard/system-check-failed",
@@ -180,13 +180,13 @@ export default [
       w.systemChecks = {
         overall_pass: false,
         checks: {
-          disk_space: { status: "failed", message: "Luna's system disk is almost full, so Luna may stop working.", more: "This disk holds Luna's accounts and settings, not your files. To clear temporary files, select Free up space in Settings → About → System checks.", category: "system" },
+          disk_space: { status: "failed", message: "Luna's system disk is almost full, so Luna may stop working.", more: "This disk holds Luna's accounts and settings, not your files. To clear temporary files, select Free up space in Settings -> About -> System checks.", category: "system" },
           clock: { status: "warning", message: "The clock may be off.", more: "Luna sets its clock over the internet and hasn't managed to yet, so new and changed files may get wrong dates. Check that your router or modem is online, then check again in a minute.", category: "system" },
           video_tools: { status: "warning", message: "Videos get no preview pictures or length.", more: "Photos shows these for each video, made with video tools that are missing. Videos can still be played and downloaded.", category: "features" },
         },
       };
     },
-    check: ["No Needs you row: there is no row-level fix to offer", "The header pill says 1 problem and lists Luna's own storage plus both warnings", "Its link goes to Settings → About → System checks, where the storage breakdown is"],
+    check: ["No Needs you row: there is no row-level fix to offer", "The header pill says 1 problem and lists Luna's own storage plus both warnings", "Its link goes to Settings -> About -> System checks, where the storage breakdown is"],
   },
   {
     id: "dashboard/everything-wrong",
@@ -200,7 +200,7 @@ export default [
       w.network = { ethernet_connected: true, has_default_route: false };
       w.connect = { state: "revoked", paired: false, connect_active: false, enabled: false, connect_error: "Luna Connect revoked this Luna. Reconnect it from your Connect account." };
       w.connectActive = false;
-      w.systemChecks = { overall_pass: false, checks: { drive_d1_smart: { status: "failed", message: "Drive 1 is failing. Copy your files to another drive now.", category: "drives" }, disk_space: { status: "failed", message: "Luna's system disk is almost full, so Luna may stop working.", more: "This disk holds Luna's accounts and settings, not your files. To clear temporary files, select Free up space in Settings → About → System checks.", category: "system" } } };
+      w.systemChecks = { overall_pass: false, checks: { drive_d1_smart: { status: "failed", message: "Drive 1 is failing. Copy your files to another drive now.", category: "drives" }, disk_space: { status: "failed", message: "Luna's system disk is almost full, so Luna may stop working.", more: "This disk holds Luna's accounts and settings, not your files. To clear temporary files, select Free up space in Settings -> About -> System checks.", category: "system" } } };
       w.backups = [backup({ state: "failing", last_error: "Backup drive is full. Free up some space on it and try again." }), backup({ state: "stale", source_name: "Documents" })];
       w.cloudBackups = [cloudBackup({ state: "failing", last_error: "Cloud storage is full." })];
       w.phrase = { ...w.phrase, check_due: true };

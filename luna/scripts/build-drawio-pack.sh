@@ -3,7 +3,7 @@
 # OS image. The rootfs step unpacks it to /usr/share/luna/drawio, so diagram
 # editing works on first boot with no download.
 #
-# Source pack: $DRAWIO_DIR (default $LUNA_DATA_DIR/drawio → luna/dev).
+# Source pack: $DRAWIO_DIR (default $LUNA_DATA_DIR/drawio -> luna/dev).
 # When no pack exists, runs install-drawio-assets.sh into os/work first —
 # that path needs curl + network, same as the rootfs build.
 # PACK_OUT_DIR / PACK_WORK_DIR move the output and scratch dirs (the release
@@ -39,7 +39,7 @@ if [ "$(basename "$PACK_SRC")" != "drawio" ]; then
 fi
 
 mkdir -p "$OUT"
-echo "Packing $PACK_SRC → $TARBALL …"
+echo "Packing $PACK_SRC -> $TARBALL …"
 tmp="$TARBALL.tmp"
 # Source maps are for devtools only and are never requested at runtime.
 tar -C "$(dirname "$PACK_SRC")" --exclude='*.js.map' -cf - drawio |

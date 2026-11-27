@@ -179,7 +179,7 @@ pub fn help_lines(snap: &ConsoleSnapshot) -> Vec<String> {
     let token_problem = snap.problems.iter().any(|p| {
         let lower = p.to_ascii_lowercase();
         lower.contains("device token")
-            || lower.contains("settings → about")
+            || lower.contains("settings -> about")
             || lower.contains("no longer accepts")
             || lower.contains("reconnect")
             || lower.contains("disconnecting")

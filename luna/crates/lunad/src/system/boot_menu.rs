@@ -190,7 +190,7 @@ pub fn write_to_esp(esp: &Path, text: &str) -> Result<(), UpdateError> {
     Ok(())
 }
 
-/// `path` with `suffix` appended to its last component (`grub.cfg` → `grub.cfg.new`).
+/// `path` with `suffix` appended to its last component (`grub.cfg` -> `grub.cfg.new`).
 fn with_suffix(path: &Path, suffix: &str) -> std::path::PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(suffix);

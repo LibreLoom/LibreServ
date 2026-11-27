@@ -45,7 +45,7 @@ export default function Usage() {
         <p className="text-sm text-muted-foreground mb-8">
           This billing cycle
           {usage?.current_cycle_start && (
-            <> · {new Date(usage.current_cycle_start).toLocaleDateString()} →{" "}
+            <> · {new Date(usage.current_cycle_start).toLocaleDateString()} to{" "}
               {new Date(usage.current_cycle_end).toLocaleDateString()}</>
           )}
         </p>

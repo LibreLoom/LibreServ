@@ -184,7 +184,7 @@ func (h *DeviceHandler) Activate(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, statusResp)
 
 	// Claim any unassigned custom domain on the account and reconcile the
-	// device's domain state (custom domain → tunnel/DNS/credentials, or
+	// device's domain state (custom domain -> tunnel/DNS/credentials, or
 	// fall back to the subdomain). Best-effort; the scheduler re-runs it.
 	coord := services.NewDomainCoordinator(h.db)
 	if err := coord.Activation(deviceID); err != nil {

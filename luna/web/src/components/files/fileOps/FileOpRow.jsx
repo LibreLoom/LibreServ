@@ -68,7 +68,7 @@ function FileOpRow({ op }) {
     <div data-slot="file-op-row" className="rounded-large-element surface-primary p-3">
       <div className="flex items-start gap-2">
         {/* The status line swaps its words as the operation moves on. Keyed by
-            the words themselves, so "Uploading" → "Uploaded" is a swap and a
+            the words themselves, so "Uploading" -> "Uploaded" is a swap and a
             percentage ticking up is not. */}
         {/* overflow-hidden clips the slide to the line, so the outgoing words
             never overlap the line above while they leave. */}

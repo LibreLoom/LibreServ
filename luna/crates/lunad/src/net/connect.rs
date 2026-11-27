@@ -282,7 +282,7 @@ impl ConnectService {
         let hostname = state.get("hostname").and_then(|v| v.as_str()).unwrap_or("");
         if token.is_empty() {
             if !hostname.is_empty() {
-                // DNS can already point at a Cloudflare Tunnel while Luna has no token → Error 1033.
+                // DNS can already point at a Cloudflare Tunnel while Luna has no token -> Error 1033.
                 tracing::error!(
                     hostname,
                     "Connect assigned a hostname but no tunnel token is on disk — cloudflared cannot start"

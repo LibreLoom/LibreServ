@@ -7,8 +7,8 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
  *
  * Text takes the surface's own text token; the underline carries the accent
  * (accent is for outlines/dividers, never text). Picked from `surface`:
- *   - surface="primary"  (page bg)  → text-secondary
- *   - surface="secondary" (card bg) → text-primary
+ *   - surface="primary"  (page bg)  -> text-secondary
+ *   - surface="secondary" (card bg) -> text-primary
  *
  * Use `to` for router links and `href` for external/anchor links.
  *

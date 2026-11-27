@@ -212,7 +212,7 @@ describe("MfaSetupWizard", () => {
     // Pill shows where the code went.
     expect(await screen.findByText(/Code sent to max@plaiskill.net/i)).toBeInTheDocument();
 
-    // Change → modal → new address → save.
+    // Change -> modal -> new address -> save.
     fireEvent.click(screen.getByRole("button", { name: /Change email address/i }));
     const emailInput = within(screen.getByRole("dialog")).getByRole("textbox");
     fireEvent.change(emailInput, { target: { value: "new@example.com" } });

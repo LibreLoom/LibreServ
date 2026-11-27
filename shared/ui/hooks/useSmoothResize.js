@@ -27,7 +27,7 @@ function deferFirstProbe(probe) {
 
 /**
  * useSmoothResize — smoothly transitions an element's dimensions when its
- * content changes (e.g. "Copy" → "Copied", or a dropdown label swap).
+ * content changes (e.g. "Copy" -> "Copied", or a dropdown label swap).
  * Measures the natural size via `max-content` / `auto`, then transitions
  * from the previous dimensions to the new ones over 250ms.
  *

@@ -29,7 +29,7 @@ describe("RollingNumber", () => {
   });
 
   it("keeps the decimal's trailing zero", () => {
-    // 96.04 → "96.0", not "96": the digit string is what gets drawn.
+    // 96.04 -> "96.0", not "96": the digit string is what gets drawn.
     const { container } = render(<RollingNumber value={96.04} decimals={1} />);
     expect(spoken(container)).toBe("96.0");
   });

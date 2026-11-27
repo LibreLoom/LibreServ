@@ -1,6 +1,6 @@
 # Luna Batch 1 — 5-unit rehearsal
 
-The rehearsal proves the pipeline (order → flash → package → ship → support),
+The rehearsal proves the pipeline (order -> flash -> package -> ship -> support),
 not market demand. Do not skip a step to save time; a skipped step is a
 support call later.
 
@@ -18,7 +18,7 @@ support call later.
 - [ ] PC boots the USB (BIOS or UEFI; Secure Boot off)
 - [ ] Installer shows built-in storage (`/dev/sda`, `/dev/nvme0n1`, or `/dev/mmcblk0`)
 - [ ] Waited 5s (or pressed a number to pick another disk); typed INSTALL and pressed Enter; installer finished; USB removed; reboot from internal disk
-- [ ] Typed something other than INSTALL after disk selection → machine shut down (did not erase)
+- [ ] Typed something other than INSTALL after disk selection -> machine shut down (did not erase)
 - [ ] `e2fsck -f` on the Luna root partition (`…p3` / `sda3`) is clean if checked afterwards
 
 ## 2. First boot
@@ -26,7 +26,7 @@ support call later.
 - [ ] `ping luna.local` answers from the LAN
 - [ ] On the console, `cat /etc/resolv.conf` lists a `nameserver` and `ping -c1 example.com` answers (root is read-only; the file is a link to `/run/resolv.conf`)
 - [ ] `http://luna.local` opens the setup wizard (maybe)
-- [ ] HDMI shows the current IPv4 (or waiting-for-address); Settings → About → Advanced → Device token shows whether a device token is set (including after setup / Connect claim)
+- [ ] HDMI shows the current IPv4 (or waiting-for-address); Settings -> About -> Advanced -> Device token shows whether a device token is set (including after setup / Connect claim)
 
 ## 3. Setup wizard
 - [ ] Ethernet cable detected; no Luna Setup network; no Wi-Fi scan required
@@ -34,7 +34,7 @@ support call later.
 - [ ] Admin account created; name saved; wizard completes to drives
 
 ## 4. Storage safety
-- [ ] Unrecognized FAT32 drive → "Add drive" preview is read-only, contents listed
+- [ ] Unrecognized FAT32 drive -> "Add drive" preview is read-only, contents listed
 - [ ] Adoption adds only Luna's own hidden `.luna-…` items (one `.luna-….sqlite3` database and its `-thumbs` folder); nothing else changed (diff the drive before/after)
 - [ ] Eject says safe to remove; replug returns the drive
 
@@ -47,12 +47,12 @@ support call later.
 ## 6. Remote access
 - [ ] A verified Luna Connect account pairs with the device token; Luna claims the pairing and receives its hidden rolling credential
 - [ ] Luna Connect assigns {name}.luna.servers.libreloom.org and serves the device URL
-- [ ] Turn off → URL stops; turn on again → URL returns
+- [ ] Turn off -> URL stops; turn on again -> URL returns
 
 ## 7. Reliability
 - [ ] `GET /api/v1/drives/{id}/health` shows SMART data
-- [ ] Unplug one storage drive → calm "not connected" state, no hangs
-- [ ] Replug → state returns to ready
+- [ ] Unplug one storage drive -> calm "not connected" state, no hangs
+- [ ] Replug -> state returns to ready
 
 ## 8. Ship
 - [ ] QA checklist signed per unit

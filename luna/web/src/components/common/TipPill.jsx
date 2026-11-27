@@ -15,7 +15,7 @@ const DISMISS_OPTIONS = [
 /**
  * TipPill — one short Luna tip in the dashboard header, with an X that opens
  * "Hide this tip" / "Turn off all tips". Renders nothing when there is no tip
- * for this visit. Settings → Appearance turns tips back on.
+ * for this visit. Settings -> Appearance turns tips back on.
  */
 export default function TipPill() {
   const { addToast } = useToast();

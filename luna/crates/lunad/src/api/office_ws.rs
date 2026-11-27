@@ -104,7 +104,7 @@ pub async fn dispatch(
     Path(tail): Path<String>,
     mut req: axum::extract::Request,
 ) -> Response {
-    // `9.3.4-26e016e8…/doc/…` → `doc/…`; a plain first segment passes through.
+    // `9.3.4-26e016e8…/doc/…` -> `doc/…`; a plain first segment passes through.
     let tail = match tail.split_once('/') {
         Some((seg, rest)) if is_version_segment(seg) => rest,
         _ => tail.as_str(),
@@ -844,7 +844,7 @@ async fn handle_message(
                             }
                         }
                     }
-                    // openCmd → documentOpen with this key's bundle urls.
+                    // openCmd -> documentOpen with this key's bundle urls.
                     if msg.get("openCmd").is_some() {
                         // Every session token carries its key and bundle id;
                         // bundles are read through that open's /s endpoint.
@@ -1003,7 +1003,7 @@ async fn handle_message(
             )])
         }
         "close" => PacketOutcome::Close,
-        // One-way client → server notices and requests we don't serve:
+        // One-way client -> server notices and requests we don't serve:
         // authChangesAck paces DS's chunked replay (we send one chunk),
         // clientLog is a debug channel, extendSession answers DS's idle
         // close (we never send it), spellCheck needs the (empty) spell
@@ -1088,7 +1088,7 @@ async fn bundle_urls(state: &AppState, key: &str, base: &str) -> Value {
 /// Sessions (and their bindings) live in memory — a daemon restart or the
 /// idle-session sweep drops them while open editors still hold valid tokens.
 /// Rather than refusing those reconnects forever (`CONNECT unauthorized`
-/// loop → dead editor), recreate the room from the verified claims and mark
+/// loop -> dead editor), recreate the room from the verified claims and mark
 /// it `resurrected` so dead-era sessionId restores are refused at `auth`.
 async fn verify_token(state: &AppState, key: &str, token: &str) -> Option<(OfficeClaims, bool)> {
     let claims = state.auth.verify_office_token(token).ok()?;

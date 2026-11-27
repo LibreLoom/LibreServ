@@ -52,7 +52,7 @@ func TestEstimateMatchesMeteredCharge(t *testing.T) {
 		want  float64
 	}{
 		{0, 0},                 // nothing stored, nothing billed
-		{1, MinimumMonthlyUSD}, // any bytes → the minimum
+		{1, MinimumMonthlyUSD}, // any bytes -> the minimum
 		{BytesPerGB / 2, MinimumMonthlyUSD},
 		{3 * BytesPerGB, MinimumMonthlyUSD},
 		{MinBillableGB * BytesPerGB, MinimumMonthlyUSD},

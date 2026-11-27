@@ -6,15 +6,15 @@
  * ═══════════════════════════════════════════════════════════════════════
  *
  * 1. SOLID (color invert on hover) — the default. Use for actions.
- *    primary   — page-bg fill. Hover → secondary. Use on CARDS only.
+ *    primary   — page-bg fill. Hover -> secondary. Use on CARDS only.
  *                The single most important action on a card surface.
- *    secondary — card-bg fill. Hover → primary. Use on the PAGE only.
+ *    secondary — card-bg fill. Hover -> primary. Use on the PAGE only.
  *                The primary action when rendered directly on the page bg.
- *    accent    — CAUTION/DANGER fill. Hover → surface-aware invert. Use for
+ *    accent    — CAUTION/DANGER fill. Hover -> surface-aware invert. Use for
  *                actions that are destructive, hard to undo, or have
  *                significant side effects: "Remove", "Revoke",
  *                "Reset Password", "Force Update", "Deactivate", etc.
- *    danger    — error fill. Hover → primary text. SEVERE destructive
+ *    danger    — error fill. Hover -> primary text. SEVERE destructive
  *                actions ONLY: "Delete", "Uninstall", "Factory Reset", "Erase".
  *
  *    The only scale animation is the press-down to 95% while clicked

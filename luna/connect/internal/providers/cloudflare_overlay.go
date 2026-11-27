@@ -31,7 +31,7 @@ func CaptureCloudflareBase() {
 }
 
 // SetCloudflareRuntimeDB registers the shared DB used by RefreshCloudflare so every
-// blue/green instance reloads Admin → Connections Cloudflare keys before use.
+// blue/green instance reloads Admin -> Connections Cloudflare keys before use.
 func SetCloudflareRuntimeDB(db *database.DB) {
 	cloudflareRuntimeMu.Lock()
 	defer cloudflareRuntimeMu.Unlock()
@@ -40,7 +40,7 @@ func SetCloudflareRuntimeDB(db *database.DB) {
 
 // RefreshCloudflare reloads Cloudflare config from the database onto this process.
 // Call before tunnel/DNS operations so peers stay consistent after another
-// instance updates Admin → Connections.
+// instance updates Admin -> Connections.
 func RefreshCloudflare() {
 	cloudflareRuntimeMu.Lock()
 	db := cloudflareRuntimeDB

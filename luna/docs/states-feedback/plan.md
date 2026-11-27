@@ -7,7 +7,7 @@ review of the whole harness in `luna/web/src/dev/`. Every note is listed below e
 When a fix lands, mark the scenario *Fixed, retest* in the gallery. Don't edit `results.json`
 by hand.
 
-Order: **0 → 1 → 2/3/4 in parallel → 5 streams**. Phase 1 comes before any product fix that
+Order: **0 -> 1 -> 2/3/4 in parallel -> 5 streams**. Phase 1 comes before any product fix that
 depends on a "could be a mock bug" note, so we stop chasing fake bugs as if they were real ones.
 
 ---
@@ -25,7 +25,7 @@ The fake was built as "answer something for every path". It needs to be "answer 
 answers". These defects explain most of the "harness is broken / mock bug" notes:
 
 1. **Fault matching is substring.** `GET /api/v1/drives` also breaks `/drives/d1/summary`, `/files`, `/health`…
-   → `dashboard/drives-fail` ("just doesn't load"), likely `files/listing-error` (no retry: `/files/stat` also failed).
+   -> `dashboard/drives-fail` ("just doesn't load"), likely `files/listing-error` (no retry: `/files/stat` also failed).
    Fix: exact path match by default, `*` as an explicit wildcard, optional `?query` match. The gallery shows how many requests each rule caught.
 2. **Duplicate routes win silently** (the first one registered wins; `core.js` holds dead copies of `/backups`, `/backups/covered`,
    `/backups/:id/run`, `/private-backups/item`, `/users/:id/adopt-private`). Fix: `route()` throws on a duplicate
@@ -36,12 +36,12 @@ answers". These defects explain most of the "harness is broken / mock bug" notes
    helper-built URLs (or records real calls during a scripted walk of every scenario).
 4. **No access model.** The fake `GET /drives` returns every drive with no `writable`/`caps`. Real lunad filters by
    `has_drive_access` and hides `device`/`mount_point` from Members. Most handlers ignore `user`;
-   `settings.js` never checks the user at all. → `dashboard/member-calm`, `dashboard/member-with-problems`, read-only scenarios.
+   `settings.js` never checks the user at all. -> `dashboard/member-calm`, `dashboard/member-with-problems`, read-only scenarios.
    Fix: one `policy.js` that mirrors lunad (admin gate, drive access, caps on path, private owner), used by
    every handler. Handlers that are admin-only in lunad answer 403 to Members.
 5. **State that should persist doesn't.** POST `/me/recents` prepends without dedupe, while lunad upserts on
-   (user, drive, path) → `dashboard/recents-many`. Rename/move doesn't re-path recents (lunad does).
-   `files/resolve` 404s → `files/moved-link` lands on "Drive not found".
+   (user, drive, path) -> `dashboard/recents-many`. Rename/move doesn't re-path recents (lunad does).
+   `files/resolve` 404s -> `files/moved-link` lands on "Drive not found".
    The world resets on every full page load (sign-out redirect, update restart, `window.location`), so the session
    comes back, or a flow restarts mid-way. Fix: keep the world in `sessionStorage` per frame; only the
    gallery's *Reload (fresh data)* wipes it.
@@ -55,7 +55,7 @@ answers". These defects explain most of the "harness is broken / mock bug" notes
    real wait, fires both property and listener events, and honours abort. Then re-check `files/empty-drive`
    ("upload does not work").
 8. **Response shapes drift from lunad.** Examples found: backup `versions` (real: `at: null` for current, plus `mtime`;
-   fake: `current: true`) → `files/backups-browse` "no multiple versions"; fake backup rows never set
+   fake: `current: true`) -> `files/backups-browse` "no multiple versions"; fake backup rows never set
    `private`/`private_owner`, so `covered` never matches inside private items; `inspect` is missing `unreadable`,
    `mount_point`, `mounted_by_luna`; drive list is missing `writable`/`caps`. Fix: **contract tests**. lunad's API tests
    write the real JSON for every GET they exercise to `luna/web/src/dev/contract/*.json` (the same way the
@@ -91,8 +91,8 @@ After phase 1, retest every scenario whose note says "mock bug" / "harness": `ba
 | `auth/member` | Blocked card: "This page is only for Admins. Members can only change their own user settings." Check the other admin-only blocks too. |
 | `dashboard/backup-stale` | Use one wording for a stale backup everywhere: "Last backed up 2 days ago." (real age, with a period). Drop "in over a day" and "in a day". Needs-you row body text one size smaller. |
 | `dashboard/check-overdue` | Title "Check my phrase" (wall of shame). Grep the whole repo for the rest of the wall. Redesign: stream D. |
-| `dashboard/everything-wrong` | "Drive full." → name the drive: "Backup drive is full." in backup errors (lunad `last_error` and the web). |
-| `dashboard/system-check-failed` | "Storage space is nearly gone" → say whose storage: "Luna's own storage (the system disk) is nearly full", plus an InfoHint on what that is. **Done.** The row itself went away — see decision 1a below. |
+| `dashboard/everything-wrong` | "Drive full." -> name the drive: "Backup drive is full." in backup errors (lunad `last_error` and the web). |
+| `dashboard/system-check-failed` | "Storage space is nearly gone" -> say whose storage: "Luna's own storage (the system disk) is nearly full", plus an InfoHint on what that is. **Done.** The row itself went away — see decision 1a below. |
 | `files/create-collision` | Drop "Use a short name instead." |
 | `files/drive-database-missing` | Add "No data on the drive will be lost." |
 | `files/job-server-error` | "Luna couldn't start this copy or move. Try again." (lunad message). |
@@ -140,7 +140,7 @@ with no meaning given, and `warning` and `failed` look the same. Plan:
 `copy-job`, `copy-fails-drive-full`, `move-fails-partway` (the silent part).
 - One card for every running file operation, kept in an app-level store so it survives navigation within the tab.
 - Errors show in their own row, never only as a toast. Replace / Keep both / Skip in the row. With several problems, show
-  "14 more problems →". Other files keep going while a decision waits.
+  "14 more problems ->". Other files keep going while a decision waits.
 - Folder upload (drag a folder, pick a folder), continuing past bad files.
 - `beforeunload` guard while anything is running.
 - Needs: the 1.7 XHR shim, and lunad's jobs API (already there) for copy/move.
@@ -164,13 +164,13 @@ with subagents. The defaults below were taken because the questions were not ans
    so nothing may block the app on one. The setup step, the app-wide gate and lunad's `needs_phrase` on
    finishing setup are all gone; the phrase is asked for when someone turns on cloud backup, and the
    Settings card shows a `Not set up` state until then. See `recovery-phrase.md` §1, decisions A and B.
-2. Stream order: A (file operation card) → C → D → B. The perf frontend work lands after A, because both touch the file list.
+2. Stream order: A (file operation card) -> C -> D -> B. The perf frontend work lands after A, because both touch the file list.
    **Decision 1a, 2 Nov 2026 — `dashboard/system-check-failed`.** The note was "it's not possible for the user to do
    anything about this". It was right: a Needs you row promises an action, and a failed check with no fix only
    ever navigated to a second copy of the same sentence. So a failed check gets a row only when someone can act on
    it — a drive's save test (open Files) or the clock (check the router or modem). `disk_space`,
    `data_path_writable` and `database` get no row; the header pill carries them instead, so a failing Luna is
-   never silent. `disk_space` gained a real fix while we were there: Settings → About → System checks now shows
+   never silent. `disk_space` gained a real fix while we were there: Settings -> About -> System checks now shows
    what is using Luna's own disk, biggest first, and a **Free up space** button that clears the temporary copies
    of documents no editor has open (`GET /api/v1/system/storage`, `POST /api/v1/system/storage/cleanup`). The
    clock row also stands down when the no-route row is already on screen, since both said "check your router or

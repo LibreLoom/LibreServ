@@ -74,7 +74,7 @@ func TestDevModeAndCookieSecure(t *testing.T) {
 }
 
 // Requests read the Stripe and Cloudflare settings on every webhook, checkout,
-// tunnel and DNS call while Admin → Connections may rewrite them. A reader must
+// tunnel and DNS call while Admin -> Connections may rewrite them. A reader must
 // see one complete set, never a mixture of the old and the new one.
 func TestSettingsSnapshotsAreNeverTorn(t *testing.T) {
 	prevStripe, prevCloudflare := Stripe(), Cloudflare()

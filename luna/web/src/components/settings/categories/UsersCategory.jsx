@@ -49,7 +49,7 @@ export default function UsersCategory() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { user } = useAuth();
-  // You edit yourself in Settings → Security; everyone else opens the same
+  // You edit yourself in Settings -> Security; everyone else opens the same
   // kind of modal Add a user uses.
   const SELF_SECURITY = "/settings#security";
   const { addToast } = useToast();

@@ -1,6 +1,6 @@
 //! EuroOffice client-side editing bridge.
 //!
-//! The editor pack runs in the browser; x2t.wasm converts OOXML ↔ the editor's
+//! The editor pack runs in the browser; x2t.wasm converts OOXML <-> the editor's
 //! internal `Editor.bin` format on the client. Lunad only stores the converted
 //! bundle (Editor.bin + media) and relays co-authoring traffic over the
 //! docstorage socket — no Document Server, no server-side conversion.
@@ -65,7 +65,7 @@ pub fn router() -> Router<AppState> {
 }
 
 /// Open step 1: validate access, mint the doc key + office token the
-/// docstorage socket will verify, and register key → file binding.
+/// docstorage socket will verify, and register key -> file binding.
 async fn create_session(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
@@ -172,8 +172,8 @@ async fn guest_session(
     .await
 }
 
-/// Shared session assembly for member and guest opens: file metadata → doc
-/// key → scoped office token → session JSON. When `link` is present the
+/// Shared session assembly for member and guest opens: file metadata -> doc
+/// key -> scoped office token -> session JSON. When `link` is present the
 /// token is bound to the link's current password revision so a rotation or
 /// removal revokes open guest editors.
 #[allow(clippy::too_many_arguments)]
@@ -478,7 +478,7 @@ async fn bundle_write(
     tokio::fs::write(&temp, &body).await.map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't store the converted document in its own storage. An Admin can check that storage in Settings → About → System checks.",
+            "Luna couldn't store the converted document in its own storage. An Admin can check that storage in Settings -> About -> System checks.",
         )
     })?;
     if let Err(e) = tokio::fs::rename(&temp, &file).await {
@@ -1722,11 +1722,11 @@ mod http_tests {
             None,
         );
 
-        // No credential → needs password.
+        // No credential -> needs password.
         let res = guest_session_call(&app, "tok-g4", "{}", &[]).await;
         assert_eq!(res.status(), 401);
 
-        // Correct header → session + link proof cookie.
+        // Correct header -> session + link proof cookie.
         let res = guest_session_call(
             &app,
             "tok-g4",

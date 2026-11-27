@@ -905,7 +905,7 @@ MfaStep.propTypes = {
 // ─── Root: SetupPage ──────────────────────────────────────────────────────────
 
 // Linear order of the wizard's main steps, used to derive the slide direction
-// (forward → slide from right, back → slide from left) on step change. Steps
+// (forward -> slide from right, back -> slide from left) on step change. Steps
 // not on the forward path (error/setup_code/creating) are treated as neutral.
 const STEP_ORDER = [
   STEP.SETUP_CODE,

@@ -163,7 +163,7 @@ export default function SelectionActionBar({
                 onClick={onSelectAll}
                 disabled={busy}
                 aria-label="Select all"
-                // hidden at mobile widths → mounted display:none →
+                // hidden at mobile widths -> mounted display:none ->
                 // smoothResize would pin width:0px, so opt out.
                 smoothResize={false}
                 className="hidden sm:inline-flex"

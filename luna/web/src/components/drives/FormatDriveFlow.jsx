@@ -22,8 +22,8 @@ const felt = new Set();
  * The one way Luna erases a drive: look, confirm, erase, done. Nothing else in
  * the app erases anything.
  *
- * Steps: Look (what is on the drive, with the Erase button below it) →
- * Formatting (named steps, safe to close and come back to) → Done or Failed.
+ * Steps: Look (what is on the drive, with the Erase button below it) ->
+ * Formatting (named steps, safe to close and come back to) -> Done or Failed.
  *
  * The look step is the safeguard. When the server can't verify the drive is
  * empty, Erase stays disabled for the server's wait, and the only thing on

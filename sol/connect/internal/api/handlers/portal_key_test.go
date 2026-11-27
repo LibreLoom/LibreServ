@@ -336,7 +336,7 @@ func TestGenerateConnectKeyOtherAccountsSubdomainStillRejected(t *testing.T) {
 		t.Fatalf("other account activate failed: %d %s", w.Code, w.Body.String())
 	}
 
-	// accountID tries to claim the same subdomain → must be rejected.
+	// accountID tries to claim the same subdomain -> must be rejected.
 	code, resp := regenKey(t, db, accountID, `{"subdomain":"mypick"}`)
 	if code != http.StatusConflict {
 		t.Fatalf("cross-account claim: expected 409, got %d %v", code, resp)

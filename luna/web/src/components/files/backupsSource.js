@@ -10,7 +10,7 @@ export function downloadUrl(driveId, backupId, relPath, at) {
   return `${base(driveId, backupId)}/download?path=${encodeURIComponent(relPath)}${atPart}`;
 }
 
-/** "<backup id>/<folder inside it>" → the two parts. The empty path is the list of backups. */
+/** "<backup id>/<folder inside it>" -> the two parts. The empty path is the list of backups. */
 export function splitBackupPath(path) {
   const slash = path.indexOf("/");
   return slash < 0 ? { id: path, sub: "" } : { id: path.slice(0, slash), sub: path.slice(slash + 1) };

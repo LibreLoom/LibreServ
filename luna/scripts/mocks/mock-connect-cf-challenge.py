@@ -248,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_state_error(code)
             return
         if state != "current":
-            self._send_json(401, {"error": "This Luna is not linked to Luna Connect. Pair it again in Settings → Luna Connect."})
+            self._send_json(401, {"error": "This Luna is not linked to Luna Connect. Pair it again in Settings -> Luna Connect."})
             return
         payload = BOUND_SPAWN_JSON if self.credentials.mode == "bound_spawn" else BOUND_JSON
         self._send_json(200, payload)

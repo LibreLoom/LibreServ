@@ -240,7 +240,7 @@ impl PhotosIndexer {
             let mut guard = self.inner.lock().unwrap();
             guard.mounts.insert(drive_id.to_string(), mount.clone());
             // Drop the previous watcher before starting a new one so remount
-            // (eject→replug / kernel remount) always re-arms notify.
+            // (eject->replug / kernel remount) always re-arms notify.
             guard.watches.remove(drive_id);
         }
         self.start_watcher(drive_id, &mount);

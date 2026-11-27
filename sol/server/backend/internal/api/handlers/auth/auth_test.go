@@ -135,7 +135,7 @@ func TestMeUnauthenticated(t *testing.T) {
 }
 
 // isSecureRequest decides the cookie Secure flag from the transport: HTTPS
-// (direct TLS or trusted-proxy X-Forwarded-Proto) → Secure; plain HTTP → not
+// (direct TLS or trusted-proxy X-Forwarded-Proto) -> Secure; plain HTTP -> not
 // Secure. Browsers drop Secure cookies on http://, so the flag must follow the
 // real transport — the setup wizard and LAN access run over plain http://.
 func TestIsSecureRequest(t *testing.T) {

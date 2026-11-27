@@ -19,7 +19,7 @@ func TestHeadline(t *testing.T) {
 		want  string
 	}{
 		{
-			name: "tunnel active → reachable",
+			name: "tunnel active -> reachable",
 			build: func() *NetworkReport {
 				r := &NetworkReport{}
 				r.Connect.Active = true
@@ -29,7 +29,7 @@ func TestHeadline(t *testing.T) {
 			want: "Your apps are reachable from the internet.",
 		},
 		{
-			name: "both stacks verified → reachable on both",
+			name: "both stacks verified -> reachable on both",
 			build: func() *NetworkReport {
 				r := &NetworkReport{}
 				r.Stacks.V4.InboundOpen = true
@@ -39,7 +39,7 @@ func TestHeadline(t *testing.T) {
 			want: "Your apps are reachable from the internet on both network types.",
 		},
 		{
-			name: "v4 only verified with name → reachable",
+			name: "v4 only verified with name -> reachable",
 			build: func() *NetworkReport {
 				r := &NetworkReport{}
 				r.Stacks.V4.InboundOpen = true
@@ -49,7 +49,7 @@ func TestHeadline(t *testing.T) {
 			want: "Your apps are reachable from the internet.",
 		},
 		{
-			name: "CGNAT → shared address explanation",
+			name: "CGNAT -> shared address explanation",
 			build: func() *NetworkReport {
 				r := &NetworkReport{}
 				r.NAT.BehindDoubleNAT = true
@@ -58,7 +58,7 @@ func TestHeadline(t *testing.T) {
 			want: "Your network shares an internet address with others, so apps can't be reached directly from outside.",
 		},
 		{
-			name: "UPnP found but disabled → router setting hint",
+			name: "UPnP found but disabled -> router setting hint",
 			build: func() *NetworkReport {
 				r := &NetworkReport{}
 				r.UPnP.Discovered = true
@@ -68,7 +68,7 @@ func TestHeadline(t *testing.T) {
 			want: "Your router has the setting that lets apps be reached from the internet — it just needs to be turned on.",
 		},
 		{
-			name:  "nothing → LAN only",
+			name:  "nothing -> LAN only",
 			build: func() *NetworkReport { return &NetworkReport{} },
 			want:  "Only people on your home network can use your apps right now.",
 		},
@@ -116,7 +116,7 @@ func TestGenerateNetworkReportVerifyHooks(t *testing.T) {
 		}
 	})
 
-	t.Run("no hook → inbound not asserted", func(t *testing.T) {
+	t.Run("no hook -> inbound not asserted", func(t *testing.T) {
 		r, err := GenerateNetworkReport(ctx, upnp, ReportInputs{}, logger)
 		if err != nil {
 			t.Fatalf("GenerateNetworkReport: %v", err)

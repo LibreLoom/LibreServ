@@ -933,7 +933,7 @@ DoneStep.propTypes = {
 // ─── Root: SetupPage ──────────────────────────────────────────────────────────
 
 // Linear order of the wizard's main steps, used to derive the slide direction
-// (forward → slide from right, back → slide from left) on step change.
+// (forward -> slide from right, back -> slide from left) on step change.
 const STEP_ORDER = [
   STEP.WELCOME,
   STEP.PREFLIGHT,

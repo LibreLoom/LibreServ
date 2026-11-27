@@ -131,7 +131,7 @@ function useIsMdUp() {
  *   - `onSaveStateChange(hasUnsaved)` — report dirty state. `false` means
  *     "everything is saved" and clears any save error, so only call it on
  *     a real save, not on initial load.
- *   - `requestClose()` — the guarded close path (dirty → guard modal).
+ *   - `requestClose()` — the guarded close path (dirty -> guard modal).
  *
  * A child surface that handles Escape itself (an inline cell editor) marks
  * the element with `data-escape-own`; the frame leaves Escape to it.
@@ -261,7 +261,7 @@ export default function FullscreenEditorFrame({
   }
 
   // Unsaved-changes guard: every close path (X button, Escape) funnels
-  // through here. Dirty → open the "Document Unsaved" modal; clean → close
+  // through here. Dirty -> open the "Document Unsaved" modal; clean -> close
   // straight away.
   const requestClose = useCallback(() => {
     if (isClosing) return;

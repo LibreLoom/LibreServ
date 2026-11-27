@@ -121,7 +121,7 @@ func TestDatabaseIntegrityMissingFileMessage(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 			continue
 		}
-		if !strings.Contains(body, "database file is missing") || !strings.Contains(body, "Settings → Backups") {
+		if !strings.Contains(body, "database file is missing") || !strings.Contains(body, "Settings -> Backups") {
 			t.Fatalf("missing file should name the problem and next step, got: %s", body)
 		}
 		return

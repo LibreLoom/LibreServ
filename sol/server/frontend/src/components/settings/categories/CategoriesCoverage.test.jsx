@@ -978,7 +978,7 @@ describe("AboutCategory database integrity action", () => {
     const user = userEvent.setup();
     apiMock.mockImplementation(async (path) => ({
       json: async () => (path.endsWith("/status")
-        ? { status: "corrupt", corrupt: true, message: "Sol found a problem with the database file. Restore a database backup in Settings → Backups." }
+        ? { status: "corrupt", corrupt: true, message: "Sol found a problem with the database file. Restore a database backup in Settings -> Backups." }
         : { status: "running" }),
     }));
     renderAbout();
@@ -992,7 +992,7 @@ describe("AboutCategory database integrity action", () => {
     const user = userEvent.setup();
     apiMock.mockImplementation(async (path) => ({
       json: async () => (path.endsWith("/status")
-        ? { status: "unavailable", reason: "missing", corrupt: false, message: "The database file is missing. Restore a database backup in Settings → Backups." }
+        ? { status: "unavailable", reason: "missing", corrupt: false, message: "The database file is missing. Restore a database backup in Settings -> Backups." }
         : { status: "running" }),
     }));
     renderAbout();
@@ -1084,7 +1084,7 @@ describe("AboutCategory detected corruption shape", () => {
     };
     apiMock.mockImplementation(async (path) => ({
       json: async () => (path.endsWith("/status")
-        ? { status: "corrupt", reason: "corrupt", corrupt: true, message: "Sol found a problem with the database file. Restore a database backup in Settings → Backups." }
+        ? { status: "corrupt", reason: "corrupt", corrupt: true, message: "Sol found a problem with the database file. Restore a database backup in Settings -> Backups." }
         : { status: "running" }),
     }));
     render(<AboutCategory settings={{ updates: {} }} onUpdateSourceSave={vi.fn()} isAdmin />);
@@ -1194,7 +1194,7 @@ describe("AboutCategory corruption verdict persistence", () => {
     healthState.data = first;
     apiMock.mockImplementation(async (path) => ({
       json: async () => (path.endsWith("/status")
-        ? { status: "corrupt", reason: "corrupt", corrupt: true, message: "Sol found a problem with the database file. Restore a database backup in Settings → Backups." }
+        ? { status: "corrupt", reason: "corrupt", corrupt: true, message: "Sol found a problem with the database file. Restore a database backup in Settings -> Backups." }
         : { status: "running" }),
     }));
     const view = render(<AboutCategory settings={{ updates: {} }} onUpdateSourceSave={vi.fn()} isAdmin />);

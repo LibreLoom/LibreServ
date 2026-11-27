@@ -1,5 +1,5 @@
 // The fake drives' contents. A drive's tree lives in `world.fs[driveId]` as a flat map
-// of path → node plus a trash list, so a rename, delete or upload really changes what
+// of path -> node plus a trash list, so a rename, delete or upload really changes what
 // the next listing shows. Scenario seeds build trees with the helpers exported here;
 // handlers/files.js answers HTTP from it.
 import { TRASH, privateBoundary, pathContains } from "./policy.js";

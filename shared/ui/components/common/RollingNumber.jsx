@@ -29,7 +29,7 @@ function Digit({ digit }) {
  *
  * `decimals` gives it a fixed decimal part, for values like a file size
  * ("96.0 MB"): the point is static text between two runs of columns, so
- * "96.0" → "96.1" moves the tenths column and nothing else. Without it the
+ * "96.0" -> "96.1" moves the tenths column and nothing else. Without it the
  * counter is a whole number, which is what a count of files wants.
  *
  * @param {{ value: number, decimals?: number, className?: string }} props

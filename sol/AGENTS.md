@@ -34,7 +34,7 @@ sol/
 │   │   ├── jobqueue/         # Background jobs
 │   │   ├── wifi/             # Sol setup hotspot (hostapd+dnsmasq)
 │   │   └── jobs/             # Simple time-based scheduler
-│   ├── configs/              # YAML config (must copy .example → .yaml before run)
+│   ├── configs/              # YAML config (must copy .example -> .yaml before run)
 │   ├── apps/                 # App catalog (repo apps loaded from disk; currently empty — curated catalog will be a separate repo)
 │   ├── OS/dist/              # Frontend build output (gitignored)
 │   └── Makefile
@@ -66,7 +66,7 @@ sol/
 ```bash
 cd sol/server/backend
 cp configs/sol.yaml.example configs/sol.yaml   # Required first time
-make build                                    # → bin/sol
+make build                                    # -> bin/sol
 make run                                      # Build + run with SOL_INSECURE_DEV=true
 make test                                     # All unit tests
 make lint                                     # gofmt check + go vet
@@ -81,7 +81,7 @@ make restic-fetch                             # Download restic binary for backu
 cd sol/server/frontend
 npm install
 npm run dev                                   # Dev server on port 3000 (not default 5173)
-npm run build                                 # Production build → ../backend/OS/dist/
+npm run build                                 # Production build -> ../backend/OS/dist/
 npm run lint
 npm run typecheck                             # TypeScript checking (yes, on .jsx files)
 npm test                                      # Vitest (not Jest)
@@ -92,7 +92,7 @@ npm run scan:colors                           # Detect hardcoded colors in UI co
 ```bash
 cd sol/connect
 cp configs/connect.yaml.example configs/connect.yaml   # Required first time
-make build                                    # → bin/connect-server
+make build                                    # -> bin/connect-server
 make run                                      # Build + run
 make test                                     # Unit tests
 make lint                                     # gofmt + go vet
@@ -167,12 +167,12 @@ rm -rf sol/server/backend/dev/data sol/server/backend/dev/apps sol/server/backen
 ## Frontend Components
 
 - **`shared/ui` primitives** — the standardized building blocks. Pages and components must use these instead of hand-rolled equivalents, so one change propagates across the whole UI:
-  - **Button** (`@libreloom/ui` → `shared/ui/components/ui/Button.jsx`) — the canonical button. Read its doc comment before use: variants `primary` (main action on cards), `secondary` (main action on page bg), `accent` (form/modal submit), `danger` (destructive), `outline` (cancel/back), `ghost` (icon-only). The `surface` prop names the BACKDROP the button sits on (`"primary"` = page bg, `"secondary"` = card, the default); outline/ghost chrome contrasts automatically. Use `loading` for pending states, `fullWidth` instead of `w-full`, and `asChild` to style a `Link`/`<a>` as a button. Never hand-roll pill buttons or pill-styled links.
-  - **Page** (`@libreloom/ui` → `shared/ui/components/ui/Page.jsx`) — the standard page shell (`surface-primary`, skip-link target, optional HeaderCard title). Every routed content page uses it (full-screen flows like Login/Setup are the exception).
+  - **Button** (`@libreloom/ui` -> `shared/ui/components/ui/Button.jsx`) — the canonical button. Read its doc comment before use: variants `primary` (main action on cards), `secondary` (main action on page bg), `accent` (form/modal submit), `danger` (destructive), `outline` (cancel/back), `ghost` (icon-only). The `surface` prop names the BACKDROP the button sits on (`"primary"` = page bg, `"secondary"` = card, the default); outline/ghost chrome contrasts automatically. Use `loading` for pending states, `fullWidth` instead of `w-full`, and `asChild` to style a `Link`/`<a>` as a button. Never hand-roll pill buttons or pill-styled links.
+  - **Page** (`@libreloom/ui` -> `shared/ui/components/ui/Page.jsx`) — the standard page shell (`surface-primary`, skip-link target, optional HeaderCard title). Every routed content page uses it (full-screen flows like Login/Setup are the exception).
   - **Card / ModalCard / HeaderCard** (`shared/ui/components/cards/`) — surfaces. `surface-secondary` by default; `surface="primary"` inverts.
   - **HeaderCard auto-splits when chrome does not fit.** It prefers a single one-line pill; when `leftContent`/`rightContent` cannot fit beside the title, it measures overflow and stacks separate cards (title, then sides). Do not put navigation or back links in the header — use the bottom navbar (`Navbar` — desktop pill + mobile FAB/dialog; Luna mirrors Sol). Put taglines in Page `bottomContent` (renders below the header, not inside it). `HeaderCard`/`Page` are shared — edit them in `shared/ui`, not here.
-  - **Tooltip** (`@libreloom/ui` → `shared/ui/components/ui/Tooltip.jsx`) — `InfoHint` (ⓘ, longer aside) and `TermHint` (dotted underline on a word). Hover, focus, and tap. Do not use native `title=` for new glosses.
-- **Dropdown** — Always use the project's `Dropdown` component (`@libreloom/ui` → `shared/ui/components/common/Dropdown.jsx`) instead of a raw `<select>`. It accepts `options` as `Array<{value: string, label: string}>`, supports `fullWidth`, `bg` ( `"primary"` | `"secondary"`), and `onChange(value: string)`.
-- **Haptics** — `@libreloom/ui` `utils/haptics.js` (`haptic()` with presets `selection`, `light`, `medium`, `heavy`, `rigid`, `soft`, `success`, `warning`, `error`, `nudge`) is wired into Button/Toggle/SegmentedControl/Dropdown — do not sprinkle it through pages. The user toggle lives in Settings → Appearance.
+  - **Tooltip** (`@libreloom/ui` -> `shared/ui/components/ui/Tooltip.jsx`) — `InfoHint` (ⓘ, longer aside) and `TermHint` (dotted underline on a word). Hover, focus, and tap. Do not use native `title=` for new glosses.
+- **Dropdown** — Always use the project's `Dropdown` component (`@libreloom/ui` -> `shared/ui/components/common/Dropdown.jsx`) instead of a raw `<select>`. It accepts `options` as `Array<{value: string, label: string}>`, supports `fullWidth`, `bg` ( `"primary"` | `"secondary"`), and `onChange(value: string)`.
+- **Haptics** — `@libreloom/ui` `utils/haptics.js` (`haptic()` with presets `selection`, `light`, `medium`, `heavy`, `rigid`, `soft`, `success`, `warning`, `error`, `nudge`) is wired into Button/Toggle/SegmentedControl/Dropdown — do not sprinkle it through pages. The user toggle lives in Settings -> Appearance.
 - **Model fetch endpoint** — `POST /settings/ai-support/models` (admin-only) accepts `{ base_url, api_key }` and returns `{ models: [] }` fetched live from the provider. Use this to populate model Dropdowns in AI config modals.
 - **ChatHeader crash guard** — `ChatHeader`'s `ModelPill` must guard against empty `modelOptions` (e.g. `resolvedModelOptions[0]?.value || ""`), because `chat.models` starts empty before `loadModels` resolves.

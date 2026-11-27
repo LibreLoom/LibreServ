@@ -263,10 +263,10 @@ func (s *buildScreen) view(w, h int) frame {
 		if n := len(s.sh.run.notes); n > 0 && len(s.sh.run.jobs) == 0 {
 			top = append(top, dimStyle.Render("  "+fit(s.sh.run.notes[n-1], w-4)))
 		}
-		f.help = "↑↓ job · enter full log · f follow · esc/ctrl-c stop"
+		f.help = "up/down job · enter full log · f follow · esc/ctrl-c stop"
 	} else {
 		top = s.resultLines(w)
-		f.help = "↑↓ job · enter full log · r build again · esc back"
+		f.help = "up/down job · enter full log · r build again · esc back"
 	}
 	if s.b.full {
 		top = nil
@@ -300,7 +300,7 @@ func (s *buildScreen) resultLines(w int) []string {
 			for _, f := range u.Files {
 				size += f.Size
 			}
-			out = append(out, fmt.Sprintf("    %s %s: %s, %s → %s", u.Unit, u.Version, plural(len(u.Files), "file", "files"), humanSize(size), s.shortPath(u.Dir)))
+			out = append(out, fmt.Sprintf("    %s %s: %s, %s -> %s", u.Unit, u.Version, plural(len(u.Files), "file", "files"), humanSize(size), s.shortPath(u.Dir)))
 		}
 	}
 	return out
@@ -329,7 +329,7 @@ func humanSize(n int64) string {
 }
 
 func (s *buildScreen) setupView(w, h int) frame {
-	f := frame{title: "Build", help: "↑↓ move · space choose · enter build · esc back"}
+	f := frame{title: "Build", help: "up/down move · space choose · enter build · esc back"}
 	it := s.items()
 	s.cur = min(s.cur, len(it)-1)
 	var lines []string

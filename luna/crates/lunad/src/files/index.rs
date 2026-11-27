@@ -723,9 +723,9 @@ mod tests {
         scan_drive(&conn, "d1", &root).unwrap();
 
         let mut all = |_: &str| true;
-        // Never-indexed path → None (caller walks instead).
+        // Never-indexed path -> None (caller walks instead).
         assert!(folder_totals_indexed(&conn, &root, "d1", "missing", &mut all).is_none());
-        // A stale dir mtime anywhere in the subtree → None.
+        // A stale dir mtime anywhere in the subtree -> None.
         conn.execute(
             "UPDATE indexed_dirs SET dir_mtime = -1 WHERE path = 'a'",
             [],

@@ -31,7 +31,7 @@ fn answers_db_swaps_the_extension() {
 
 #[test]
 fn allow_edits_defaults_to_allowed() {
-    // Missing settings or flag → allowed (old forms predate it).
+    // Missing settings or flag -> allowed (old forms predate it).
     assert!(form_allows_edits(&Map::new()));
     let doc: Map<String, Value> =
         serde_json::from_value(json!({ "settings": { "collecting": true } })).unwrap();
@@ -71,19 +71,19 @@ fn doc() -> Map<String, Value> {
 #[test]
 fn validation_enforces_required_types_and_known_ids() {
     let doc = doc();
-    // Required question missing → refused.
+    // Required question missing -> refused.
     let answers = Map::new();
     assert!(validate_answers(&doc, &answers, None).is_err());
-    // Required answered + optional empty → fine.
+    // Required answered + optional empty -> fine.
     let answers: Map<String, Value> = serde_json::from_value(json!({ "q_1": "Yes" })).unwrap();
     assert!(validate_answers(&doc, &answers, None).is_ok());
-    // Unknown question id (removed mid-answer) → dropped, not refused.
+    // Unknown question id (removed mid-answer) -> dropped, not refused.
     let mut answers: Map<String, Value> =
         serde_json::from_value(json!({ "q_1": "Yes", "q_99": "x" })).unwrap();
     keep_known_answers(&doc, &mut answers);
     assert!(!answers.contains_key("q_99"));
     assert!(validate_answers(&doc, &answers, None).is_ok());
-    // An option nobody offered → refused.
+    // An option nobody offered -> refused.
     let answers: Map<String, Value> = serde_json::from_value(json!({ "q_1": "Maybe" })).unwrap();
     assert!(validate_answers(&doc, &answers, None).is_err());
     // multi_choice needs an array of offered strings.
@@ -106,7 +106,7 @@ fn validation_enforces_required_types_and_known_ids() {
     // A type this build doesn't know accepts any flat value.
     let answers: Map<String, Value> =
         serde_json::from_value(json!({ "q_1": "Yes", "q_5": {"anything": "goes-ish"} })).unwrap();
-    assert!(validate_answers(&doc, &answers, None).is_err()); // nested → no
+    assert!(validate_answers(&doc, &answers, None).is_err()); // nested -> no
     let answers: Map<String, Value> =
         serde_json::from_value(json!({ "q_1": "Yes", "q_5": 42 })).unwrap();
     assert!(validate_answers(&doc, &answers, None).is_ok());

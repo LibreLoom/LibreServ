@@ -14,11 +14,11 @@ Open `http://localhost:3001/__states` from `cd luna/web && npm run dev`. Each ro
 | Recovery phrase modal doesn’t close | `settings/phrase-not-set` | Save the phrase: the dialog closes and the card says Ready. |
 | `/recover` UI | `recovery/create`, `recovery/phone-dark` | The page is a compact card; account choices are a two-column list; token is a toggle; instructions collapse. |
 | Update source mess | `settings/update-source` | Updates is one collapsible section; the channel and the source each sit on their own pill row, Edit sits at the row's end, and the address only appears in the editor. |
-| Stable ↔ Beta blocked by private-network error | `settings/update-source`, `settings/update-source-lan-feed` | Switch channels; the feed address stays and no error appears. |
+| Stable <-> Beta blocked by private-network error | `settings/update-source`, `settings/update-source-lan-feed` | Switch channels; the feed address stays and no error appears. |
 | Caution triangle contrast | `settings/update-source` | Open Edit update source: the warning icon is primary-coloured on its tint. |
 | Add-user role padding | `settings/users-many` | Open Add user: the Role row has space above it. |
 | Non-self edit page | `settings/edit-user`, `settings/edit-user-save-fails`, `settings/edit-user-phone` | Open the pencil on Sam: the Edit modal matches Add a user; save closes it; a failure stays inside it. |
-| Edit yourself | `settings/edit-user-self` | Your own row opens Settings → Security instead of a modal. |
+| Edit yourself | `settings/edit-user-self` | Your own row opens Settings -> Security instead of a modal. |
 | Sharing users not mono | `share/many-people` | Names in the People rows are monospace. |
 | “Copy address” on links | `share/links-all-states` | A link row’s copy button says Copy link. |
 | Guest editors don’t show in markdown | `public/file-edit` (real lunad) | Two windows on one full link see each other in the Live peers row; the owner sees Guest. |
@@ -27,10 +27,10 @@ Open `http://localhost:3001/__states` from `cd luna/web && npm run dev`. Each ro
 | Link shares cannot save | `public/file-edit` (real lunad) | Edit a text file through a full link, save, reopen: the change is there under the same name. |
 | Member dashboard folder wording | `dashboard/member-calm` | Your files. |
 | Test scenarios moved on | `settings/users-orphans`, `settings/cloud-backups`, `files/upload-folder` | These no longer mention the retired edit page, the separate Cloud backup entry or the folder-menu second line. |
-| Photos pages don’t animate | `gallery/segment-motion` | Library → Albums slides in from the right; back comes from the left; an album slides in. Reduce Motion drops it. |
+| Photos pages don’t animate | `gallery/segment-motion` | Library -> Albums slides in from the right; back comes from the left; an album slides in. Reduce Motion drops it. |
 | Custom colours card | `settings/appearance` | Enable custom colours: presets and three compact colour rows; Reset to default at the bottom. |
 | Orphan private folders | `settings/users-orphans`, `files/private-ownerless` | The ownerless card lists each folder with its drive and its own Give control; giving one leaves the other. |
-| Cloud backup separate entry | `settings/cloud-backups` | Settings → Luna Connect holds both the address and cloud backup. |
+| Cloud backup separate entry | `settings/cloud-backups` | Settings -> Luna Connect holds both the address and cloud backup. |
 | File open/close lag | `files/open-close-speed` | With 5,000 files, opening and closing a file shows no pause and no growing delay over repeats. |
 
 **Not reachable in the fake:** saving through a full link and live presence (`public/file-edit`, `files/edit-form-collab`) need the real lunad collab/upload path; those scenarios are marked `realLunadOnly` and say so.

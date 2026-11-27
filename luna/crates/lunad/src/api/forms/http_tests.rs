@@ -144,7 +144,7 @@ async fn respond_stores_sqlite_and_edits_reuse_the_id() {
     let (_dir, app, state) = test_app(mount.path());
     let token = insert_link(&state, "rsvp.lunaform", crate::access::CAP_RESPOND);
 
-    // New answer → appended to the sibling file. A client-supplied
+    // New answer -> appended to the sibling file. A client-supplied
     // edit_token is ignored on new submissions — Luna mints the secret.
     let res = call(
         &app,

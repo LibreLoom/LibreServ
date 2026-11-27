@@ -1,4 +1,4 @@
-//! Drive lifecycle service: inspect → adopt → eject / remove.
+//! Drive lifecycle service: inspect -> adopt -> eject / remove.
 //!
 //! Invariants:
 //! - Inspection never writes to the drive except a brief writability probe
@@ -1225,11 +1225,11 @@ impl DriveManager {
                     // at a device that no longer exists.
                     self.detach_stale_mount(row);
                     let _ = self.ensure_mounted(&updated);
-                    // Always re-arm photos on Ready restore (eject→replug /
-                    // missing→as_is). Prior unwatch left the indexer cold.
+                    // Always re-arm photos on Ready restore (eject->replug /
+                    // missing->as_is). Prior unwatch left the indexer cold.
                     plan.remount_ids.push(updated.id.clone());
                 }
-                // ejected + still plugged in (same name) → stay ejected
+                // ejected + still plugged in (same name) -> stay ejected
                 _ => {}
             }
         }
@@ -2136,7 +2136,7 @@ mod tests {
         db::set_drive_state(&conn, &row.id, "readonly").unwrap();
         let marker = crate::drives::drive_db::find_db_file(&existing).unwrap();
         assert!(marker.is_file());
-        // Directory not writable → deleting the marker fails.
+        // Directory not writable -> deleting the marker fails.
         let mut perms = std::fs::metadata(&existing).unwrap().permissions();
         perms.set_readonly(true);
         std::fs::set_permissions(&existing, perms).unwrap();
@@ -2397,7 +2397,7 @@ mod tests {
             .expect("adopt writes .luna-<uuid>.sqlite3");
         assert_eq!(marker_on_adopt.id, row.id);
 
-        // Unplug → missing.
+        // Unplug -> missing.
         mgr.reconcile(&conn, &[]).unwrap();
         let after_unplug = db::get_drive(&conn, &row.id).unwrap().unwrap();
         assert_eq!(after_unplug.state, "missing");
@@ -2439,7 +2439,7 @@ mod tests {
             .collect();
         assert!(
             known_devices.contains("sdd"),
-            "sdd in known_devices → UI must not list it as Unknown"
+            "sdd in known_devices -> UI must not list it as Unknown"
         );
         assert!(
             !known_devices.contains("sdc"),

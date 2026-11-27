@@ -25,7 +25,7 @@ const addressLinkClass =
  *
  * Layout:
  *   Access <name> here:
- *   Everywhere:                         ← only when remote access is configured
+ *   Everywhere:                         <- only when remote access is configured
  *     whatever.luna.servers.libreloom.org
  *   On your local network:
  *     luna.local

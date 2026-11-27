@@ -6,8 +6,8 @@ import { cn } from "../../lib/utils";
  *
  * The pill fills from its text color and uses the accent token for its outline.
  * Its text color must match the surface this sits on:
- *   - surface="secondary" (default — inside a Card) → text-primary
- *   - surface="primary"   (on the page background)  → text-secondary
+ *   - surface="secondary" (default — inside a Card) -> text-primary
+ *   - surface="primary"   (on the page background)  -> text-secondary
  *
  * @param {object} props
  * @param {import("react").ReactNode} [props.label] If omitted, renders a bare value pill.

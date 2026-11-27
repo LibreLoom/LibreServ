@@ -46,7 +46,7 @@ fn hibp_range_url() -> String {
         .ok()
         .and_then(|g| if g.is_empty() { None } else { Some(g.clone()) })
         .unwrap_or_else(|| {
-            // Unit/integration tests stay hermetic: unreachable URL → no
+            // Unit/integration tests stay hermetic: unreachable URL -> no
             // answer unless a test installs a stub via set_hibp_range_url.
             if cfg!(test) {
                 "http://127.0.0.1:1/range/".to_string()

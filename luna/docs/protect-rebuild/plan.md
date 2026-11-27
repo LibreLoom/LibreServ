@@ -4,7 +4,7 @@ Status: draft, not started. Replaces today's Protect (local copies) and cloud ba
 
 ## 1. Principles
 - **Object-based, bound forever.** A backup belongs to one protected object (a folder or a drive) and stays listed until someone deletes the backup itself. No orphans.
-- **The shield stays the entry point.** Any folder or drive → shield → "Back up to the cloud" (only if Connect is set up) / "Back up to another drive" (only if another drive is attached).
+- **The shield stays the entry point.** Any folder or drive -> shield -> "Back up to the cloud" (only if Connect is set up) / "Back up to another drive" (only if another drive is attached).
 - **A backup never crosses into a private item.** Private items are backed up only by their owner, from their own shield. Items never change privacy state; only moves cross the boundary.
 - **Where you download from:** drive backups only from that drive's **Backups** folder in Luna. Cloud backups only from the **Connect web UI**. There is no "restore onto a new Luna".
 - **Reassurance is part of the feature:** every backup shows its state, and Luna proves copies are readable.
@@ -30,7 +30,7 @@ Who can do what:
 What's included:
 - Everything under the source except private items (at any depth) and Luna's own stores. Rules (from the code audit):
   - Judge only path segments **below** the source root (`is_internal_temp` checks every segment and would skip all of a private item's own backup, whose root is a `.luna-` name).
-  - A segment is Luna's when `luna_core::marker::extract_prefix` matches it, for any drive's UUID (a drive can carry several markers). Never a bare `starts_with(".luna-")` (drops a user's `.luna-notes`), never this drive's prefix only, never `is_protected_store` (first segment only). This also stops A→B / B→A backups of backups.
+  - A segment is Luna's when `luna_core::marker::extract_prefix` matches it, for any drive's UUID (a drive can carry several markers). Never a bare `starts_with(".luna-")` (drops a user's `.luna-notes`), never this drive's prefix only, never `is_protected_store` (first segment only). This also stops A->B / B->A backups of backups.
   - Skipped: trash (also needed for privacy: private-folder deletions land there under real names), thumbs, upload `.part` files, marker temp files, the drive DB file itself (live, carries the drive's identity).
   - **Carried with their form:** each form's `{p}-form-<hash>` files folder (attachments to answers) and SQLite answers sidecar, as `jobs.rs` does for copies (snapshot, not a raw open file). A private form's companions sit *beside* the private item, so they go only into the owner's backup, never a shared one.
   - Private items are identified by the `private_items` table, not by name shape.
@@ -102,7 +102,7 @@ Storage on the target drive, under Luna's namespace: `.luna-<uuid>-backups/<prot
 - **Signing key** is made only once the Luna id exists and every drive has been scanned for a copy, and is written to every adopted drive before its first signature.
 
 ### Per-user setup (required before anything of theirs uploads)
-1. The first time someone backs up to the cloud, or opens Settings → Cloud backup → "Get your recovery phrase".
+1. The first time someone backs up to the cloud, or opens Settings -> Cloud backup -> "Get your recovery phrase".
 2. The first phrase on a Luna must be an Admin's: a Member's first cloud backup waits with "Waiting for an Admin to set up cloud backup". This keeps every shared backup openable by an Admin.
 3. One screen states it plainly: "Your recovery phrase opens your cloud backups. Write it down: if you lose it, your private items in the cloud can't be opened by anyone, including us."
 4. Show the words. Offer **Print** and **Download**.

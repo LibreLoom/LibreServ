@@ -218,7 +218,7 @@ func (l *Loop) Run(ctx context.Context, userMessage string) {
 			continue
 		}
 
-		// No tool calls and has content → final response.
+		// No tool calls and has content -> final response.
 		if resp.Content != "" {
 			l.emitAgentResponse(resp.Content)
 			l.emitDone("complete")

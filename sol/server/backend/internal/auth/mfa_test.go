@@ -89,7 +89,7 @@ func TestMFAEnforcementAndLoginFlow(t *testing.T) {
 		t.Fatalf("ValidateMFAToken: err=%v user=%+v", err, mfaUser)
 	}
 
-	// VerifyMFA with a fresh code → issues a session (TokenPair).
+	// VerifyMFA with a fresh code -> issues a session (TokenPair).
 	code2 := totpCode(t, secret)
 	tokens, err := svc.VerifyMFA(ctx, user.ID, user.Username, user.Role, MFATypeTOTP,
 		[]byte(fmt.Sprintf(`{"code":"%s"}`, code2)), nil)
@@ -100,7 +100,7 @@ func TestMFAEnforcementAndLoginFlow(t *testing.T) {
 		t.Fatalf("VerifyMFA: no tokens")
 	}
 
-	// Wrong code → error (no session).
+	// Wrong code -> error (no session).
 	_, err = svc.VerifyMFA(ctx, user.ID, user.Username, user.Role, MFATypeTOTP,
 		[]byte(`{"code":"000000"}`), nil)
 	if err == nil {
@@ -135,7 +135,7 @@ func TestMFAEnforcementAndLoginFlow(t *testing.T) {
 }
 
 // TestMFARecoveryFlow verifies the full recover-from-mfa_token login path
-// (ValidateMFAToken → VerifyRecoveryCode → session).
+// (ValidateMFAToken -> VerifyRecoveryCode -> session).
 func TestMFARecoveryFlow(t *testing.T) {
 	ctx := context.Background()
 	svc := newMFAService(t)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Luna Desktop K1 (start to tray ready) and K2 (idle RSS) with the real GTK app
 # on a virtual display (Xvfb) and a private D-Bus session, signed in to a
-# running lunad. See luna/perf/README.md → "Desktop and Connect".
+# running lunad. See luna/perf/README.md -> "Desktop and Connect".
 #
 #   LUNA_URL=http://localhost:8098 LUNA_PASSWORD=… [LUNA_DRIVE=<id> K_PAIR=<remote folder>:<local parent>] \
 #     perf/clients/desktop-gui.sh <scratch dir> [runs] [idle seconds]

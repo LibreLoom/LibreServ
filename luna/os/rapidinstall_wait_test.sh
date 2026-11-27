@@ -51,7 +51,7 @@ if command -v dash >/dev/null 2>&1; then
 	assert_ok "dash read -n must fail (illegal option)" test "$_rc" -ne 0
 fi
 
-# timeout+dd with a silent fifo: no key → exit 124 after ~2s (not instant).
+# timeout+dd with a silent fifo: no key -> exit 124 after ~2s (not instant).
 _fifo="$(mktemp -u)"
 mkfifo "$_fifo"
 ( sleep 10 >"$_fifo" ) &

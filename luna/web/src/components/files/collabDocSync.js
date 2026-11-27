@@ -135,7 +135,7 @@ export class CollabDocSync {
     this.ydoc = new Y.Doc();
     this.ytext = this.ydoc.getText("file");
     this.awareness = new Awareness(this.ydoc);
-    /** @type {Map<number, PeerInfo>} peer_id → PeerInfo */
+    /** @type {Map<number, PeerInfo>} peer_id -> PeerInfo */
     this.peers = new Map();
     this.peerId = null;
     this._onPeers = onPeers;

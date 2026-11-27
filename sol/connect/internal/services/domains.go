@@ -13,7 +13,7 @@ import (
 	"gt.plainskill.net/LibreLoom/SolConnect/internal/security"
 )
 
-// DomainCoordinator is the single owner of custom-domain ↔ device state.
+// DomainCoordinator is the single owner of custom-domain <-> device state.
 //
 // Every custom-domain transition (purchase, change, cancel, downgrade,
 // use-subdomain, set-subdomain, device activation, scheduler expiry) goes
@@ -21,7 +21,7 @@ import (
 // applies it idempotently:
 //
 //   - Custom domain (status 'active') linked to the device becomes the
-//     serving domain: DNS CNAME → tunnel, tunnel ingress, and the device's
+//     serving domain: DNS CNAME -> tunnel, tunnel ingress, and the device's
 //     domain credential (so Caddy serves it) are all ensured.
 //   - Otherwise the device serves its plan subdomain: the previous custom
 //     domain credential is revoked and the subdomain is provisioned.
@@ -42,7 +42,7 @@ func NewDomainCoordinator(db *sql.DB) *DomainCoordinator {
 // The stamped subdomain is already set on devices.subdomain by Activate.
 func (s *DomainCoordinator) Activation(deviceID string) error {
 	// Claim the account's first unassigned (device_id NULL) custom domain.
-	// Bought during onboarding before the device existed → now link it so
+	// Bought during onboarding before the device existed -> now link it so
 	// it routes instead of renewing forever while serving nothing.
 	var accountID string
 	if err := s.db.QueryRow(`SELECT account_id FROM devices WHERE id = $1`, deviceID).Scan(&accountID); err != nil {
@@ -112,7 +112,7 @@ func (s *DomainCoordinator) Reconcile(deviceID string) error {
 }
 
 // applyCustomDomain ensures the device serves the given custom domain:
-// DNS CNAME → tunnel, tunnel ingress entry, and the device's domain
+// DNS CNAME -> tunnel, tunnel ingress entry, and the device's domain
 // credential (so Caddy serves it). Skips CF calls when no tunnel is
 // provisioned yet — scheduler reconciles once the tunnel comes up.
 func (s *DomainCoordinator) applyCustomDomain(deviceID, domain string) error {

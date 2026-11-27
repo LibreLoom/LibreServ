@@ -107,11 +107,11 @@ export default [
   // ── Making things and name collisions ─────────────────────────────────────
   {
     id: "files/create-collision", area: A, title: "New folder / file with a name already taken", url: "/files/d1?path=Documents",
-    check: ["New → Folder, type: Taxes  → clear message that it exists", "New → text file, type: notes.txt → same", "The dialog stays open with your text", "Blank name and a name with / are refused in plain words"],
+    check: ["New -> Folder, type: Taxes  -> clear message that it exists", "New -> text file, type: notes.txt -> same", "The dialog stays open with your text", "Blank name and a name with / are refused in plain words"],
   },
   {
     id: "files/rename-collision", area: A, title: "Rename onto an existing name", url: "/files/d1?path=Documents",
-    check: ["Rename notes.txt to readme.md → refused, original name kept", "Rename to a new name → list updates at once", "Changing the file ending warns first"],
+    check: ["Rename notes.txt to readme.md -> refused, original name kept", "Rename to a new name -> list updates at once", "Changing the file ending warns first"],
   },
   {
     id: "files/rename-while-open", area: A, title: "Rename a file, old link still works", url: "/files/d1?path=Documents&file=notes.txt",
@@ -143,7 +143,7 @@ export default [
   {
     id: "files/full-drive", area: A, title: "Drive with no space left", url: "/files/d1",
     seed: (w) => { demo(w); w.summaries.d1 = summary("d1", { free_bytes: 0, used_bytes: 64_000_000_000 }); },
-    check: ["Upload a file → says the drive is full, offers what to do", "Creating a folder still works", "Nothing half-uploaded is left in the list"],
+    check: ["Upload a file -> says the drive is full, offers what to do", "Creating a folder still works", "Nothing half-uploaded is left in the list"],
   },
   {
     id: "files/unplugged-at-start", area: A, title: "Drive is unplugged", url: "/files/d1",
@@ -153,7 +153,7 @@ export default [
   {
     id: "files/unplugged-mid-browse", area: A, title: "Drive pulled out while browsing", url: "/files/d1?path=Documents",
     faults: [{ match: "GET /api/v1/drives/d1/files", mode: "404", code: "unknown_drive", message: "Luna can't find this drive. Make sure it is plugged in, or unplug it and plug it in again.", on: false }],
-    check: ["In Break things, tick the prepared rule (GET /api/v1/drives/d1/files → 404), then open a folder", "The unplugged message shows, not a blank list", "Untick the rule and press Try again: the list returns"],
+    check: ["In Break things, tick the prepared rule (GET /api/v1/drives/d1/files -> 404), then open a folder", "The unplugged message shows, not a blank list", "Untick the rule and press Try again: the list returns"],
   },
   {
     id: "files/drive-database-missing", area: A, title: "Drive plugged in but Luna's database for it is gone", url: "/files/d1",
@@ -199,7 +199,7 @@ export default [
   {
     id: "files/trash-restore-conflict", area: A, title: "Restore when the name is taken again", url: "/files/d1?path=.luna-trash",
     seed: (w) => { demo(w); trashed(w, "notes.txt", "Documents"); },
-    check: ["Restore notes.txt → message that it already exists", "Change the name in the dialog → restore works"],
+    check: ["Restore notes.txt -> message that it already exists", "Change the name in the dialog -> restore works"],
   },
   {
     id: "files/trash-restore-folder-gone", area: A, title: "Restore into a folder that was deleted", url: "/files/d1?path=.luna-trash",
@@ -209,7 +209,7 @@ export default [
   {
     id: "files/trash-empty-all", area: A, title: "Empty the whole trash", url: "/files/d1?path=.luna-trash",
     seed: (w) => { demo(w); for (let i = 0; i < 12; i += 1) trashed(w, `junk ${i}.txt`); },
-    check: ["Empty trash asks first and counts the items", "After confirming the list is empty and the toast says so", "Fail it (fault on POST …/files/purge) → error stays visible"],
+    check: ["Empty trash asks first and counts the items", "After confirming the list is empty and the toast says so", "Fail it (fault on POST …/files/purge) -> error stays visible"],
   },
   {
     id: "files/trash-empty-slow", area: A, title: "Emptying a big trash takes a while", url: "/files/d1?path=.luna-trash",
@@ -219,7 +219,7 @@ export default [
   },
   {
     id: "files/delete-to-trash", area: A, title: "Delete a file, then find it in Trash", url: "/files/d1?path=Documents",
-    check: ["Delete notes.txt → toast says Moved to Trash", "It's gone from the list and present in Trash", "Delete a folder with files inside, restore it whole"],
+    check: ["Delete notes.txt -> toast says Moved to Trash", "It's gone from the list and present in Trash", "Delete a folder with files inside, restore it whole"],
   },
 
   // ── Uploads ───────────────────────────────────────────────────────────────
@@ -239,7 +239,7 @@ export default [
   },
   {
     id: "files/upload-duplicate", area: A, title: "Upload a file that already exists", url: "/files/d1?path=Documents",
-    check: ["Upload a file called notes.txt → Luna says it exists and offers Replace / Keep both / Skip (or a clear error)", "Choosing keeps the right one", "Folder drop with half duplicates behaves per file"],
+    check: ["Upload a file called notes.txt -> Luna says it exists and offers Replace / Keep both / Skip (or a clear error)", "Choosing keeps the right one", "Folder drop with half duplicates behaves per file"],
   },
   {
     id: "files/upload-huge", area: A, title: "Huge file (over 32 MB, goes in pieces)", url: "/files/d1?path=Documents",
@@ -253,36 +253,36 @@ export default [
   {
     id: "files/upload-no-space-huge", area: A, title: "Huge upload that can't fit", url: "/files/d1?path=Documents",
     seed: (w) => { demo(w); w.summaries.d1.free_bytes = 10_000_000; },
-    check: ["Pick a file larger than 32 MB → refused up front: \"This file is larger than the free space on this drive. Free up some space and try again.\"", "No endless retry"],
+    check: ["Pick a file larger than 32 MB -> refused up front: \"This file is larger than the free space on this drive. Free up some space and try again.\"", "No endless retry"],
   },
   {
     id: "files/upload-offline", area: A, title: "Go offline during an upload", url: "/files/d1?path=Documents",
-    check: ["Start an upload, then use Break things → Go offline", "Row says it can't reach Luna, not a raw error", "Back online + Retry works"],
+    check: ["Start an upload, then use Break things -> Go offline", "Row says it can't reach Luna, not a raw error", "Back online + Retry works"],
   },
   {
     id: "files/upload-into-readonly", area: A, title: "Upload into a read-only drive", url: "/files/d1",
     seed: (w) => { demo(w); w.drives[0].state = "readonly"; },
-    check: ["Drop a file anyway → the failure says the drive is read-only", "No row stuck at 100%"],
+    check: ["Drop a file anyway -> the failure says the drive is read-only", "No row stuck at 100%"],
   },
   {
     id: "files/upload-folder", area: A, title: "Upload a whole folder", url: "/files/d1?path=Documents",
     check: [
-      "Drag a folder with sub-folders onto the list → one row named after the folder, and the drive gets the same tree",
+      "Drag a folder with sub-folders onto the list -> one row named after the folder, and the drive gets the same tree",
       "An empty folder inside it is made on the drive too, at every level, and counts in the card (\"Made 2 folders in Documents\")",
       "A folder holding only empty folders still finishes and says what it made, never \"0 of 0 files\"",
-      "Pick a folder from the Upload menu → it has no 'skips empty folders' second line; an empty pick explains that the browser can't see empty folders and to drag the folder instead",
-      "Pick an empty folder, or one holding only empty folders → it says that folder has no files instead of doing nothing",
-      "Pick the same folder twice in a row → the second pick uploads again",
-      "Cancel during the walk → it stops, and the card says Cancelled rather than claiming the folder went up",
-      "Drop a folder on a single-file share link → refused with \"Choose one file to replace this file.\" and nothing is uploaded",
+      "Pick a folder from the Upload menu -> it has no 'skips empty folders' second line; an empty pick explains that the browser can't see empty folders and to drag the folder instead",
+      "Pick an empty folder, or one holding only empty folders -> it says that folder has no files instead of doing nothing",
+      "Pick the same folder twice in a row -> the second pick uploads again",
+      "Cancel during the walk -> it stops, and the card says Cancelled rather than claiming the folder went up",
+      "Drop a folder on a single-file share link -> refused with \"Choose one file to replace this file.\" and nothing is uploaded",
     ],
   },
   {
     id: "files/upload-many-clashes", area: A, title: "Upload 15 files whose names are taken", url: "/files/d1?path=Documents",
     seed: (w) => { demo(w); for (let i = 1; i <= 15; i += 1) addFile(w, "d1", `Documents/scan ${String(i).padStart(2, "0")}.pdf`, { sample: "pdf" }); },
     check: [
-      "Drop 15 files named scan 01.pdf to scan 15.pdf → each asks for a decision, not one at a time",
-      "Only one problem shows in the card, with \"14 more problems →\" to see the rest",
+      "Drop 15 files named scan 01.pdf to scan 15.pdf -> each asks for a decision, not one at a time",
+      "Only one problem shows in the card, with \"14 more problems ->\" to see the rest",
       "Keep both for all: each lands as \"scan 01 (1).pdf\" and so on, and the originals are untouched",
       "Checking the list again shows no duplicates or lost files",
     ],
@@ -303,12 +303,12 @@ export default [
   {
     id: "files/copy-job", area: A, title: "Copy a folder to another drive", url: "/files/d1?path=Photos",
     seed: (w) => { demo(w); withBackupDrive(w); fsOpts(w).jobMs = 8000; },
-    check: ["Copy → pick Backup drive → progress card appears with %", "Card disappears when done, copy exists on the other drive", "Cancel mid-way stops it"],
+    check: ["Copy -> pick Backup drive -> progress card appears with %", "Card disappears when done, copy exists on the other drive", "Cancel mid-way stops it"],
   },
   {
     id: "files/move-job", area: A, title: "Move a folder to another drive", url: "/files/d1?path=Photos",
     seed: (w) => { demo(w); withBackupDrive(w); fsOpts(w).jobMs = 5000; },
-    check: ["Move 2025 to Backup drive → the card shows progress while Luna copies", "When done it is on Backup drive and the original is in this drive's Trash", "A move inside one drive (drag notes.txt onto a folder) is a single rename: it finishes at once, with no progress"],
+    check: ["Move 2025 to Backup drive -> the card shows progress while Luna copies", "When done it is on Backup drive and the original is in this drive's Trash", "A move inside one drive (drag notes.txt onto a folder) is a single rename: it finishes at once, with no progress"],
   },
   {
     // A real failure: Backup drive fills up about halfway through copying Spain, so lunad
@@ -320,7 +320,7 @@ export default [
       w.summaries.d2.free_bytes = Math.floor(spain.reduce((t, [, n]) => t + (n.size || 0), 0) / 2);
     },
     check: [
-      "Move Spain to Backup drive → starts, then stops at about half",
+      "Move Spain to Backup drive -> starts, then stops at about half",
       "Row says it failed (not silent): \"Backup drive is full. Free up some space on it and try again. Nothing was moved.\"",
       "Spain is untouched in Photos/2024, and Backup drive has no partial copy",
     ],
@@ -328,20 +328,20 @@ export default [
   {
     id: "files/copy-fails-drive-full", area: A, title: "Copy runs out of space on the other drive", url: "/files/d1?path=Photos",
     seed: (w) => { demo(w); withBackupDrive(w); w.summaries.d2.free_bytes = 2_000_000; },
-    check: ["Copy Photos to Backup drive → starts, then fails when the drive fills (under half way)", "Message is \"Backup drive is full. Free up some space on it and try again.\"", "It says Luna removed the partial copy, and none is left on Backup drive"],
+    check: ["Copy Photos to Backup drive -> starts, then fails when the drive fills (under half way)", "Message is \"Backup drive is full. Free up some space on it and try again.\"", "It says Luna removed the partial copy, and none is left on Backup drive"],
   },
   {
     id: "files/copy-to-full-drive", area: A, title: "Copy to a drive with no room at all", url: "/files/d1?path=Photos",
     seed: (w) => { demo(w); withBackupDrive(w); w.summaries.d2.free_bytes = 1000; },
-    check: ["Copy Photos → Luna does not check room first: the job starts and fails almost at once", "Message names Backup drive as full and says the partial copy was removed"],
+    check: ["Copy Photos -> Luna does not check room first: the job starts and fails almost at once", "Message names Backup drive as full and says the partial copy was removed"],
   },
   {
     id: "files/move-into-itself", area: A, title: "Move a folder into itself", url: "/files/d1",
-    check: ["Move Photos into Photos/2024 → refused (\"Luna can't use that path.\"); better still, the app should not offer it", "Nothing changes"],
+    check: ["Move Photos into Photos/2024 -> refused (\"Luna can't use that path.\"); better still, the app should not offer it", "Nothing changes"],
   },
   {
     id: "files/move-name-clash", area: A, title: "Copy onto a name that exists", url: "/files/d1?path=Documents",
-    check: ["Copy notes.txt into the same folder → the copy offers Keep both / Skip, and Keep both lands notes (1).txt", "Without a decision Luna refuses with \"A file or folder with this name is already there. Choose a different destination.\" (code exists)", "Original untouched"],
+    check: ["Copy notes.txt into the same folder -> the copy offers Keep both / Skip, and Keep both lands notes (1).txt", "Without a decision Luna refuses with \"A file or folder with this name is already there. Choose a different destination.\" (code exists)", "Original untouched"],
   },
   {
     id: "files/move-readonly-dest", area: A, title: "Move to a read-only drive", url: "/files/d1?path=Photos",
@@ -387,7 +387,7 @@ export default [
   {
     id: "files/private-move-out", area: A, title: "Move something out of a private folder", url: "/files/d1?path=Diary",
     seed: (w) => { demo(w); addDir(w, "d1", "Diary", { private: true, owner: "u1" }); addFile(w, "d1", "Diary/day1.txt", { text: "Dear diary" }); fsOpts(w).jobMs = 3000; },
-    check: ["Move day1.txt to Documents → asks 'Move it out of the private folder?'", "Cancel leaves it; confirming moves it", "Same question for restore from Trash"],
+    check: ["Move day1.txt to Documents -> asks 'Move it out of the private folder?'", "Cancel leaves it; confirming moves it", "Same question for restore from Trash"],
   },
 
   // ── Protect (backups) ─────────────────────────────────────────────────────
@@ -398,7 +398,7 @@ export default [
   {
     id: "files/protect-new", area: A, title: "Protect a folder for the first time", url: "/files/d1",
     seed: (w) => { demo(w); withBackupDrive(w); w.connect = { paired: true, enabled: true, backup_unlocked: true }; w.connectActive = true; },
-    check: ["Pick Backup drive → Back up → toast, row appears as starting", "Back up now makes it 'up to date'", "Delete asks first"],
+    check: ["Pick Backup drive -> Back up -> toast, row appears as starting", "Back up now makes it 'up to date'", "Delete asks first"],
   },
   {
     id: "files/protect-problem", area: A, title: "A backup reports a problem", url: "/files/d1",
@@ -495,12 +495,12 @@ export default [
   },
   {
     id: "files/search-none", area: A, title: "Search finds nothing", url: "/files",
-    check: ["Type: zzzz → says nothing found, suggests what to try", "One letter says to type at least 2"],
+    check: ["Type: zzzz -> says nothing found, suggests what to try", "One letter says to type at least 2"],
   },
   {
     id: "files/search-many", area: A, title: "Search with thousands of matches", url: "/files",
     seed: (w) => { blank(w); addMany(w, "d1", "Reports", 1500, { name: (i) => `report ${i}.txt` }); fsOpts(w).search.limit = 100; },
-    check: ["Type: report → list is capped and says there are more", "Scrolling stays smooth", "Narrowing the query shrinks the list"],
+    check: ["Type: report -> list is capped and says there are more", "Scrolling stays smooth", "Narrowing the query shrinks the list"],
   },
   {
     id: "files/search-slow", area: A, title: "Search is slow", url: "/files",
@@ -520,7 +520,7 @@ export default [
   {
     id: "files/search-private", area: A, title: "Search and private folders", url: "/files",
     seed: (w) => { demo(w); w.users.push(user({ id: "u2", username: "sam", display_name: "Sam" })); addFile(w, "d1", "Diary/notes mine.txt", { text: "x" }); w.fs.d1.nodes.Diary.private = true; w.fs.d1.nodes.Diary.owner = "u1"; addFile(w, "d1", "Sam/notes sams.txt", { text: "x" }); w.fs.d1.nodes.Sam.private = true; w.fs.d1.nodes.Sam.owner = "u2"; },
-    check: ["Type: notes → my private file shows with a private badge", "Sam's private file never appears"],
+    check: ["Type: notes -> my private file shows with a private badge", "Sam's private file never appears"],
   },
   {
     id: "files/search-drive-unplugged", area: A, title: "Search with one drive unplugged", url: "/files",
@@ -563,21 +563,21 @@ export default [
   },
 
   // ── Editors ───────────────────────────────────────────────────────────────
-  { id: "files/edit-text-save", area: A, title: "Edit and save a text file", url: open("notes.txt"), seed: viewerSamples, check: ["Type something: 'unsaved' indicator shows", "Save (button and Ctrl+S) → 'Saved'", "Close and reopen: change is there", "Autosave kicks in after a pause"] },
+  { id: "files/edit-text-save", area: A, title: "Edit and save a text file", url: open("notes.txt"), seed: viewerSamples, check: ["Type something: 'unsaved' indicator shows", "Save (button and Ctrl+S) -> 'Saved'", "Close and reopen: change is there", "Autosave kicks in after a pause"] },
   {
     id: "files/edit-text-conflict", area: A, title: "Save conflict (file changed meanwhile)", url: open("notes.txt"), seed: viewerSamples,
     faults: [{ match: "POST /api/v1/drives/d1/files/upload", mode: "409", code: "exists", message: "A file with this name is already here. Rename it or choose another." }],
-    check: ["Edit and press Save → conflict explained in plain words", "Your text is NOT lost; you can copy it", "Closing asks before throwing away unsaved work"],
+    check: ["Edit and press Save -> conflict explained in plain words", "Your text is NOT lost; you can copy it", "Closing asks before throwing away unsaved work"],
   },
   {
     id: "files/edit-text-save-error", area: A, title: "Save fails (server error)", url: open("notes.txt"), seed: viewerSamples,
     faults: [{ match: "POST /api/v1/drives/d1/files/upload", mode: "500", message: "Luna couldn't save this file. Make sure the drive is plugged in and try again." }],
-    check: ["Edit, Save → error shown, still marked unsaved", "Autosave retries without a flood of messages", "Remove the fault, Save works"],
+    check: ["Edit, Save -> error shown, still marked unsaved", "Autosave retries without a flood of messages", "Remove the fault, Save works"],
   },
   {
     id: "files/edit-text-save-full", area: A, title: "Save on a full drive", url: open("notes.txt"),
     seed: (w) => { viewerSamples(w); w.summaries.d1 = summary("d1", { free_bytes: 0 }); },
-    check: ["Edit, Save → 'drive is full' in words", "Text stays in the editor"],
+    check: ["Edit, Save -> 'drive is full' in words", "Text stays in the editor"],
   },
   {
     id: "files/edit-text-readonly-drive", area: A, title: "Open a text file on a read-only drive", url: open("notes.txt"),

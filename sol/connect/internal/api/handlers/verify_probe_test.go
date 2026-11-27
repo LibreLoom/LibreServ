@@ -46,13 +46,13 @@ func TestVerifyProbeRejectsArbitraryTarget(t *testing.T) {
 	db := database.OpenTestDB(t)
 	deviceID := activateDevice(t, db, "free")
 
-	// Arbitrary IP not owned by the device → 403 (the abuse guard).
+	// Arbitrary IP not owned by the device -> 403 (the abuse guard).
 	w := probeWithDevice(t, db, deviceID, map[string]any{"host": "203.0.113.10", "port": 443})
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403 (arbitrary target blocked), body=%s", w.Code, w.Body.String())
 	}
 
-	// Arbitrary hostname → 403.
+	// Arbitrary hostname -> 403.
 	w = probeWithDevice(t, db, deviceID, map[string]any{"host": "example.com", "port": 443})
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403 (arbitrary hostname blocked)", w.Code)
@@ -68,7 +68,7 @@ func TestVerifyProbeOwnSubdomainAllowed(t *testing.T) {
 		t.Fatalf("set subdomain: %v", err)
 	}
 
-	// Own, publicly resolvable subdomain → allowed.
+	// Own, publicly resolvable subdomain -> allowed.
 	w := probeWithDevice(t, db, deviceID, map[string]any{"host": "example.com", "port": 443})
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (own domain allowed), body=%s", w.Code, w.Body.String())
@@ -95,7 +95,7 @@ func TestVerifyProbeRateLimit(t *testing.T) {
 		t.Fatalf("set subdomain: %v", err)
 	}
 
-	// First probe OK, immediate second → 429.
+	// First probe OK, immediate second -> 429.
 	h := NewVerifyProbeHandler(db)
 	w1 := probeWithHandler(t, h, deviceID, map[string]any{"host": "example.com", "port": 443})
 	if w1.Code != http.StatusOK {

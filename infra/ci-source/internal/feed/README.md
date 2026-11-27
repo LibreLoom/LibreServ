@@ -36,9 +36,9 @@ touches another.
 - Compatibility between units is an **API version**, not a product version.
   lunad returns `"api": {"version": N, "oldest_supported": M}` on
   `/api/v1/health`. Each client (Desktop, Android) has a built-in `CLIENT_API`:
-  - `CLIENT_API` > `api.version` (or `api` missing) → Luna is too old; tell the
+  - `CLIENT_API` > `api.version` (or `api` missing) -> Luna is too old; tell the
     person to update Luna.
-  - `CLIENT_API` < `api.oldest_supported` → this app is too old; tell them to
+  - `CLIENT_API` < `api.oldest_supported` -> this app is too old; tell them to
     update the app.
   - Otherwise compatible.
 
@@ -127,7 +127,7 @@ site files (`index.html` …) at the top for `luna-connect`
 1. Verify the `.minisig` over the exact feed bytes with the pinned key before
    parsing. Signatures are minisign's prehashed `ED` form (the CLI default;
    in Go, `aead.dev/minisign` `Reader.Sign`); receivers may refuse legacy `Ed`.
-2. `unit` and `channel` must match the request; unknown `format` → no update,
+2. `unit` and `channel` must match the request; unknown `format` -> no update,
    plain message. Unknown JSON fields are ignored.
 3. Never go backwards: reject a feed whose `published` is older than the newest
    seen (equal is fine). Receivers store the newest `published` **per unit +
@@ -136,7 +136,7 @@ site files (`index.html` …) at the top for `luna-connect`
    or `any`, and whose `arch` is the request's or `any`. Try `urls` in order;
    check `size` and `sha256` before using anything.
 5. Compare versions as strict semver, including `-beta.N`. Same or lower than
-   installed → no update.
+   installed -> no update.
 
 There is no `packs` part and no daemon part. The editor packs (EuroOffice,
 drawio), the search models and lunad itself are inside the OS image, so they

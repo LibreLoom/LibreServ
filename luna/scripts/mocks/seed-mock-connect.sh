@@ -9,7 +9,7 @@
 #   LUNA_DATA_DIR           (default: luna/dev)
 #   MOCK_CONNECT_HOST       (default: 127.0.0.1)
 #   MOCK_CONNECT_PORT       (default: 18765)
-#   LUNA_MOCK_SUBDOMAIN     (default: max) → max.luna.servers.libreloom.org
+#   LUNA_MOCK_SUBDOMAIN     (default: max) -> max.luna.servers.libreloom.org
 #   LUNA_MOCK_DOMAIN        (optional suffix override)
 set -euo pipefail
 

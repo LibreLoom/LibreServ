@@ -26,8 +26,8 @@ re-running must change nothing. `go test ./internal/feed` checks this.
 - `<name>.json` + `.json.minisig` — feeds. A case's `sig` may name another
   file (wrong key, or the signature of a different feed).
 - `files/` — payloads the parts point at, plus `SHA256SUMS.txt` (+ `.minisig`)
-  with decoy lines for the exact-file-name rule (`cases.json` → `sums`).
-- `cases.json` → `semver` — `ascending` must parse and sort in that order;
+  with decoy lines for the exact-file-name rule (`cases.json` -> `sums`).
+- `cases.json` -> `semver` — `ascending` must parse and sort in that order;
   every `invalid` entry must be rejected.
 
 ## Request fields

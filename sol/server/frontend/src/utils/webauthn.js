@@ -4,9 +4,9 @@
 // fields like `challenge`, `user.id`, and credential ids. JSON can't carry
 // ArrayBuffer, so the backend encodes these as base64url strings and the
 // frontend must decode them back to ArrayBuffer before calling the browser API.
-// The response (attestation/assertion) goes the other way: ArrayBuffer → b64.
+// The response (attestation/assertion) goes the other way: ArrayBuffer -> b64.
 
-/** ArrayBuffer / TypedArray → base64url string, no padding (for sending
+/** ArrayBuffer / TypedArray -> base64url string, no padding (for sending
  *  assertions/attestations to the backend — go-webauthn uses RawURLEncoding). */
 export function bufToB64url(buf) {
   const bytes = new Uint8Array(buf);
@@ -15,7 +15,7 @@ export function bufToB64url(buf) {
   return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** base64url string → ArrayBuffer (for decoding backend challenge/credential bytes). */
+/** base64url string -> ArrayBuffer (for decoding backend challenge/credential bytes). */
 function b64urlToBuf(b64url) {
   const b64 = String(b64url).replace(/-/g, "+").replace(/_/g, "/");
   const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);

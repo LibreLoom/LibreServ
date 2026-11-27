@@ -80,7 +80,7 @@ export default [
   },
   {
     id: "encryption/protect-plain-drive", area: A, title: "Protect a plain drive with a password", url: "/files",
-    check: [SHEET, "Protect with a password asks for a password twice, with the strength chips and one plain warning that there is no way to get it back", "Too short, or two different entries: an inline message and a shake, nothing sent", "Continue opens the erase window with the drive's real contents, a 30 second countdown, and the line about the password", "Erase drive → steps (including protecting with the password) → Drive is ready → Open drive", "The card turns to Ready, and the sheet now says Protected · Unlocked", "Lock it, then unlock with the new password (not correct-horse-1)"],
+    check: [SHEET, "Protect with a password asks for a password twice, with the strength chips and one plain warning that there is no way to get it back", "Too short, or two different entries: an inline message and a shake, nothing sent", "Continue opens the erase window with the drive's real contents, a 30 second countdown, and the line about the password", "Erase drive -> steps (including protecting with the password) -> Drive is ready -> Open drive", "The card turns to Ready, and the sheet now says Protected · Unlocked", "Lock it, then unlock with the new password (not correct-horse-1)"],
   },
   {
     id: "encryption/sheet-unlocked", area: A, title: "Sheet on a protected, unlocked drive", url: "/files",
@@ -160,7 +160,7 @@ export default [
   {
     id: "encryption/backup-to-plain-refused", area: A, title: "Back up a protected drive to a plain one", url: "/files",
     seed: (w) => { second(w); encryptDrive(w, "d1", { locked: false }); },
-    check: ["Open Back up on the protected drive and choose the plain Backup drive", "The sheet shows Luna's own message: back up an encrypted drive only to an encrypted drive", "No backup was created", "Protect the Backup drive first (Encryption → Protect), then the backup is accepted"],
+    check: ["Open Back up on the protected drive and choose the plain Backup drive", "The sheet shows Luna's own message: back up an encrypted drive only to an encrypted drive", "No backup was created", "Protect the Backup drive first (Encryption -> Protect), then the backup is accepted"],
   },
   {
     id: "encryption/backup-to-locked-refused", area: A, title: "Back up to a locked drive", url: "/files",

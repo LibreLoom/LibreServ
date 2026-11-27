@@ -26,7 +26,7 @@ cd luna/web && npm run dev          # then open http://localhost:3001/__states
   `f` write a problem, `r` reload.
 - Results save to `luna/web/testing/results.json` (commit it; it is the shared
   progress record). A problem also stores the faults and the last 15 requests.
-- Hot reload keeps working inside the frame, so fix → look → mark *Fixed, retest*.
+- Hot reload keeps working inside the frame, so fix -> look -> mark *Fixed, retest*.
 
 ## Add scenarios
 

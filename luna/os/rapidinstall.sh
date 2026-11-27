@@ -84,7 +84,7 @@ disk_sectors() {
 }
 
 # Smallest whole disk that is not USB, not the installer media, and not
-# a special eMMC boot chip. One non-USB → that disk. Several → smallest.
+# a special eMMC boot chip. One non-USB -> that disk. Several -> smallest.
 pick_builtin() {
 	_best=""
 	_best_sz=""

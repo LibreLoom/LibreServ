@@ -910,7 +910,7 @@ async fn status(
 }
 
 /// Enqueue a catch-up photos scan for every drive the caller can access.
-/// Used by Photos → Look again.
+/// Used by Photos -> Look again.
 async fn rescan(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
@@ -1306,7 +1306,7 @@ fn open_checked(abs: &FsPath) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-/// Browser-safe media path: HEIC, TIFF and RAW → JPEG preview; everything else → original.
+/// Browser-safe media path: HEIC, TIFF and RAW -> JPEG preview; everything else -> original.
 pub(crate) async fn resolve_browser_safe_file(
     mount: &FsPath,
     drive_id: &str,

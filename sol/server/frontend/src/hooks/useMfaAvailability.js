@@ -44,7 +44,7 @@ export default function useMfaAvailability() {
       const isAuth = err.name === "AuthError";
       setAuthError(isAuth);
       setError(err.message || "Couldn't load available methods.");
-      setAvailability(null); // null → caller falls back to showing all methods
+      setAvailability(null); // null -> caller falls back to showing all methods
     } finally {
       setLoading(false);
     }

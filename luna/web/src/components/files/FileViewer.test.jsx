@@ -1192,7 +1192,7 @@ describe("FileViewer conversion hints", () => {
     return calls;
   }
 
-  it("shows the convert hint and converts csv → xlsx on click", async () => {
+  it("shows the convert hint and converts csv -> xlsx on click", async () => {
     const calls = stubDriveFetch();
     const onOpenPath = vi.fn();
     const onSaved = vi.fn();
@@ -1288,7 +1288,7 @@ describe("FileViewer conversion hints", () => {
     expect(await screen.findByText("This drive is full.")).toBeInTheDocument();
   });
 
-  it("hints pdf → docx without a convert button", async () => {
+  it("hints pdf -> docx without a convert button", async () => {
     const realCreateObjectURL = URL.createObjectURL;
     URL.createObjectURL = vi.fn(() => "blob:mock-pdf");
     vi.stubGlobal(

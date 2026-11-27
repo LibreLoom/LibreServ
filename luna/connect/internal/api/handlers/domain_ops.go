@@ -86,7 +86,7 @@ func checkDomainFence(d boundDeviceDomain, expected []Device, bearerRequest bool
 			case errors.Is(err, errDeviceRevoked):
 				return http.StatusForbidden, "This Luna's connection to Luna Connect is no longer active."
 			default:
-				return http.StatusUnauthorized, "This Luna is not linked to Luna Connect. Pair it again in Settings → Luna Connect."
+				return http.StatusUnauthorized, "This Luna is not linked to Luna Connect. Pair it again in Settings -> Luna Connect."
 			}
 		}
 	}
@@ -589,11 +589,11 @@ func moveDeviceDomain(deps Deps, expected Device, sub string) (map[string]any, i
 		}
 	}()
 	if err := database.LockDevice(tx, expected.ID); err != nil {
-		return nil, http.StatusUnauthorized, "This Luna is not linked to Luna Connect. Pair it again in Settings → Luna Connect."
+		return nil, http.StatusUnauthorized, "This Luna is not linked to Luna Connect. Pair it again in Settings -> Luna Connect."
 	}
 	d, status, _ := loadBoundDeviceDomainTx(tx, expected.ID)
 	if status != 0 {
-		return nil, http.StatusUnauthorized, "This Luna is not linked to Luna Connect. Pair it again in Settings → Luna Connect."
+		return nil, http.StatusUnauthorized, "This Luna is not linked to Luna Connect. Pair it again in Settings -> Luna Connect."
 	}
 	if status, msg := checkDomainFence(d, []Device{expected}, true); status != 0 {
 		return nil, status, msg

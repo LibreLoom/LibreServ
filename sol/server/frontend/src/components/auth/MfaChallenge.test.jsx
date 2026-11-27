@@ -166,7 +166,7 @@ describe("MfaChallenge", () => {
     expect(mockChallenge).toHaveBeenCalledTimes(2);
   });
 
-  it("drives a passkey via WebAuthn (challenge → navigator.credentials.get → verify)", async () => {
+  it("drives a passkey via WebAuthn (challenge -> navigator.credentials.get -> verify)", async () => {
     mockChallenge.mockResolvedValueOnce({ options: { publicKey: { challenge: "AAAAAAAAAAAAAAAA", allowCredentials: [] } } });
     fakeCredentialsGet.mockResolvedValueOnce(fakeCredential());
     mockVerify.mockResolvedValueOnce(undefined);

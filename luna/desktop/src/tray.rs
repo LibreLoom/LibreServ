@@ -144,7 +144,7 @@ fn spawn_backend(tx: std::sync::mpsc::Sender<TrayCmd>) -> Option<TrayHandle> {
         Ok(h) => Some(TrayHandle { _handle: h }),
         Err(e) => {
             eprintln!(
-                "luna-desktop: system tray unavailable ({e}); window close hides — use Settings → Quit {} to stop",
+                "luna-desktop: system tray unavailable ({e}); window close hides — use Settings -> Quit {} to stop",
                 crate::product_name()
             );
             None

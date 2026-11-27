@@ -16,7 +16,7 @@ import { haptic } from "../../utils/haptics.js";
  * unless there's no space, then the whole pill expands to two lines.
  *
  * The trailing segment is ALWAYS mounted and animates its width in/out
- * (grid-template-columns 0fr → 1fr + opacity). When `actionLabel` is null the
+ * (grid-template-columns 0fr -> 1fr + opacity). When `actionLabel` is null the
  * segment collapses to zero width instead of unmounting, so content that
  * arrives later (usage figures, statuses fetched after mount) grows the pill
  * smoothly instead of snapping.
@@ -36,7 +36,7 @@ import { haptic } from "../../utils/haptics.js";
  *   icon?: React.ReactElement,
  *   children: React.ReactNode,
  *   actionIcon?: React.ReactElement,
- *   actionLabel?: React.ReactNode,  // null/undefined → collapsed trailing segment
+ *   actionLabel?: React.ReactNode,  // null/undefined -> collapsed trailing segment
  *   onAction?: () => void,
  *   actionDisabled?: boolean,
  *   actionAriaLabel?: string,
@@ -101,7 +101,7 @@ export default function LayeredPill({
         {chipIcon} {noWrap ? <span className="truncate">{children}</span> : children}
       </span>
       {/* Trailing segment — always mounted; collapses via the grid-track
-          trick (grid-template-columns 0fr → 1fr) so content arriving later
+          trick (grid-template-columns 0fr -> 1fr) so content arriving later
           grows the pill smoothly instead of snapping. shrink-0 preserves the
           wrap-to-two-lines behavior when the pill has no room. */}
       <span

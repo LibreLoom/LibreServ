@@ -135,7 +135,7 @@ func (h *ConnectHandler) Activate(w http.ResponseWriter, r *http.Request) {
 			case http.StatusForbidden:
 				// Key exists but was revoked on the portal.
 				JSONError(w, http.StatusBadRequest,
-					"That Connect key has been turned off. Get a fresh one from connect.serv.libreloom.org → Dashboard → Regenerate key.")
+					"That Connect key has been turned off. Get a fresh one from connect.serv.libreloom.org -> Dashboard -> Regenerate key.")
 				return
 			case http.StatusConflict:
 				// Key is already powering another device.

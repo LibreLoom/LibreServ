@@ -24,7 +24,7 @@ const FAIL = {
       ...PASS.checks.disk_space,
       status: "failed",
       message: "Luna's system disk is almost full, so Luna may stop working.",
-      more: "This disk holds Luna's accounts and settings, not your files. To clear temporary files, select Free up space in Settings → About → System checks.",
+      more: "This disk holds Luna's accounts and settings, not your files. To clear temporary files, select Free up space in Settings -> About -> System checks.",
       details: { free_bytes: 900_000_000, free_human: "0.9 GB" },
     },
     network: {
@@ -49,7 +49,7 @@ const fresh = (over = {}) => (w) => {
 };
 
 const STEPS_CHECK = [
-  "Welcome → System check → Account → Name → Done, with a step counter",
+  "Welcome -> System check -> Account -> Name -> Done, with a step counter",
   "Back works on every step and keeps what you typed",
   "No recovery phrase step: a phrase is only asked for when someone turns on cloud backup",
 ];

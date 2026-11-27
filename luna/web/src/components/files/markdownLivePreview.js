@@ -29,7 +29,7 @@ const hide = Decoration.replace({});
 const lineDeco = (cls) => Decoration.line({ attributes: { class: cls } });
 const markDeco = (cls) => Decoration.mark({ class: cls });
 
-/** Task-list checkbox — a real input so clicking toggles `[ ]` ↔ `[x]`. */
+/** Task-list checkbox — a real input so clicking toggles `[ ]` <-> `[x]`. */
 class CheckboxWidget extends WidgetType {
   /** @param {boolean} checked @param {number} pos TaskMarker.from */
   constructor(checked, pos) {

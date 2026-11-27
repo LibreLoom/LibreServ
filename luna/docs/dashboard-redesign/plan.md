@@ -11,7 +11,7 @@ The dashboard holds only what the person wants to know **now**: what needs them,
 ## 2. Layout, top to bottom
 1. **Header:** greeting (kept; personality) + `TipPill`. Admin only: `SoftwareUpdatePill` and `SystemHealthPill`, which now shows **warnings only** (see §5).
 2. **Needs you:** full width, ordered by urgency, compact rows with one action each.
-3. **Recents** | **Drives** (Admin) / **Your folders** (Member): side by side on desktop. On phones: Needs you → Recents → drives.
+3. **Recents** | **Drives** (Admin) / **Your folders** (Member): side by side on desktop. On phones: Needs you -> Recents -> drives.
 
 ## 3. Admin view
 
@@ -36,7 +36,7 @@ Recents                        │ Drives
 |---|---|---|---|
 | A drive has a problem | `drive.state === "failed"` | Open Files | "Needs a look" card |
 | Failed system health checks | `useSystemHealthCheck`, `status === "failed"` | per check | header pill |
-| Drive health warning or failure | `/api/v1/drives/{id}/health` → `describeDriveHealth` (`warning` / `error`) | Open Files | not on the dashboard |
+| Drive health warning or failure | `/api/v1/drives/{id}/health` -> `describeDriveHealth` (`warning` / `error`) | Open Files | not on the dashboard |
 | A backup failed or its source is missing | `needsALook` rows from `lib/backupRows.js` | Open (ProtectSheet) | inside BackupsCard |
 | Device token problem | `connect.device_token_error` | Change the device token (`/settings#about`) | inside ConnectionCard |
 | No internet route (only when true) | `network.has_default_route === false` | — / Settings | ConnectionCard headline |
@@ -79,7 +79,7 @@ Recents                        │ Your folders
 
 ## 6. Removed
 - `UptimeCard`, `formatUptime`, and the dashboard's `/api/v1/health` query (the dashboard is its only user).
-- `ConnectionCard`, `RemoteAccessLink` and its fit-or-stack measuring. Remote access stays in Settings → External services. Its action items move to Needs you (§3).
+- `ConnectionCard`, `RemoteAccessLink` and its fit-or-stack measuring. Remote access stays in Settings -> External services. Its action items move to Needs you (§3).
 - `BackupsCard` as a card: its problems and phrase reminder move to Needs you, the healthy summary becomes the quiet line. `AllBackupsModal`, `ProtectSheet` and `RecoveryPhraseCheck` are reused.
 - Root counts on drive cards (`countLine`).
 - The Member "Shared with you" card (§4).

@@ -7,14 +7,14 @@ Planning only. Nothing here is built yet.
 - **The card exists, but almost nobody can reach it.** `RecoveryPhraseCard.jsx` is the last card inside `CloudBackupCategory`, which sits in **External services**. That category shows only to an Admin, and only while `{data_dir}/device-token` holds a correctly formatted token (`connect_active`). Members never see it. A Luna with no device token shows it to nobody. (Checked in a browser against a real `lunad` on 2026-10-20: the category is missing without a token and appears with one.)
 - **External services was copied from Sol.** Cursor Agent built it in `5732977e` and `6391432c` (August 2026) to "match LibreServ". Nobody designed it for Luna.
 - **The state gallery couldn't show it either.** `Gallery.jsx:157` appends `?__mock=` after the URL's `#`, so every scenario whose URL has a hash (42 of them) loads without its seed. Fix separately.
-- **Copy points to a place that doesn't exist.** `private_run.rs` `NO_PHRASE` says "Set up your recovery phrase in Settings → Cloud backup". The gallery scenario `dashboard/no-phrase` checks for "Settings → Security / Devices", which is wrong too.
+- **Copy points to a place that doesn't exist.** `private_run.rs` `NO_PHRASE` says "Set up your recovery phrase in Settings -> Cloud backup". The gallery scenario `dashboard/no-phrase` checks for "Settings -> Security / Devices", which is wrong too.
 - **Cloud backup starts without a phrase.** `POST /api/v1/cloud/backups` and `ProtectSheet.jsx` never look at the phrase. The backup is created and then sits held: "Set up your recovery phrase…" for private items, "Waiting for an Admin…" for shared ones. The `dashboard/no-phrase` note says that state shouldn't be possible.
 - **"Change" and "Get a new phrase" do the same thing.** Both call `openSetup(true)`. The check-first `{kind: "change"}` dialog is wired up but nothing opens it.
 - **Replacing a phrase needs nothing but a live session.** `PUT /api/v1/cloud/phrase` asks for neither the old phrase nor a password. Anyone at an unlocked browser can swap someone's phrase.
 - **Replacing a phrase is expensive, and it happens automatically.** Two rules compare stored keys on every run:
   - `keys::ensure_key` compares the saved reader list (`cloud_recipients:<protection>:<version>` meta, public keys included) with today's. Any difference starts a new key version with a fresh dedup key (decision 2026-10-17), so every shared backup the person is on uploads again in full.
   - `private::ensure_scope` compares the active scope's `seal_public` with the owner's key. A difference retires the scope as `old_phrase` (removed after 30 days).
-- **After a replacement, only the newest shared version is sealed to the new phrase** (`run.rs` `publish_and_copy` → `keys::publish_key`). The person loses their own access to older versions, though Admins and others on the backup keep theirs.
+- **After a replacement, only the newest shared version is sealed to the new phrase** (`run.rs` `publish_and_copy` -> `keys::publish_key`). The person loses their own access to older versions, though Admins and others on the backup keep theirs.
 - **Luna keeps every shared key version.** `backup_keys` rows are never deleted (`db::list_backup_keys`), so Luna can re-seal older versions to someone's new key itself.
 - **No last-Admin guard on replacement.** Protect plan §5 step 7 says replacing the last Admin's phrase is blocked. `users.rs` guards only demote and remove; `set_phrase` has no check. That's now the intended rule (§6, decision 1).
 - **Already built, and the card can reuse it:** the 90-day `check_due`, old-phrase copies with their 30-day grace (`old_phrase_copies` on backup rows, `remove_old_copies` in `private_backups.rs`), the Member-before-Admin hold, and `RecoveryPhraseCheck` with `onVerified`.
@@ -105,8 +105,8 @@ Both flows ask it the same way, as two `CardButton`s: **"Could someone else have
 
 ### 4.3 Get a new phrase (you lost it)
 
-1. Collapsible row → `Get a new phrase` opens a ConfirmModal (`warning` haptic) that names what's lost: "Private items backed up with your old phrase can't be opened anymore." Plus, for shared backups: "Your shared cloud backups stay open to you with the new phrase."
-2. The question (§4.1). The private line follows the answer: "No" → "Luna keeps them for 30 days in case you find your phrase, then removes them." "Someone may have it" → "Luna removes them now."
+1. Collapsible row -> `Get a new phrase` opens a ConfirmModal (`warning` haptic) that names what's lost: "Private items backed up with your old phrase can't be opened anymore." Plus, for shared backups: "Your shared cloud backups stay open to you with the new phrase."
+2. The question (§4.1). The private line follows the answer: "No" -> "Luna keeps them for 30 days in case you find your phrase, then removes them." "Someone may have it" -> "Luna removes them now."
 3. Re-enter your Luna password, in a field in the same modal.
 4. Show and confirm the new phrase.
 5. Save (§4.5). Toast: `New recovery phrase saved.` With "No", the card then shows the old-phrase copies row.
@@ -115,7 +115,7 @@ Both flows ask it the same way, as two `CardButton`s: **"Could someone else have
 
 The leak closes over days instead of never, and no backup waits on it.
 
-**Right away.** The save marks the backup, and the run it queues starts key version N+1 with the dedup key of version N (§4.5). That run, and every one after it, works as it does today: every chunk is looked up in the backup's dedup scope (`run.rs` `CopyState::chunk` → `db::find_chunk`), which hasn't changed. Unchanged chunks stay in their version-N packs, and new and changed chunks go into new packs under N+1. The new snapshot is sealed under N+1 and points at packs from both versions.
+**Right away.** The save marks the backup, and the run it queues starts key version N+1 with the dedup key of version N (§4.5). That run, and every one after it, works as it does today: every chunk is looked up in the backup's dedup scope (`run.rs` `CopyState::chunk` -> `db::find_chunk`), which hasn't changed. Unchanged chunks stay in their version-N packs, and new and changed chunks go into new packs under N+1. The new snapshot is sealed under N+1 and points at packs from both versions.
 
 **Readers open each pack with the version that sealed it.** Today every reader opens all of a snapshot's packs with that snapshot's key version: Connect's `readerFor` (`connect/web/src/lib/cloudDownload.js`) passes one key to `makePackReader`, and Luna's run, check and restore do the same. Change them to try each version key they hold, newest first, until the wrapped pack key opens. AEAD fails fast on a wrong key, and a backup has only a few versions.
 - `shared/ui/lib/cloud/cloudFormat.js`: a `makePackReaderForVersions(getPack, keysByVersion)` built on the existing `makePackReaderWith`.
@@ -219,20 +219,20 @@ All decided 2026-10-20:
 - **Phrase before the first cloud backup.** In `ProtectSheet`, "Back up to the cloud" with no phrase opens the phrase setup in a dialog and creates the backup after the phrase is saved. Server side, `POST /api/v1/cloud/backups` refuses with 409 `needs_phrase` when the caller has none, so the held-without-phrase state can't be created. Shared backups started by a Member while no Admin has a phrase still wait, with today's copy.
   - **Built 2 Nov 2026** as `PhraseSetupModal`, which also backs the Settings card's `Set up` button. It is the only place a phrase is asked for; nothing in setup asks for one.
 - **Dashboard.** With the gate in place, `dashboard/no-phrase` can't happen for new backups. Drop the scenario. The `check-phrase` intent opens the redesigned check.
-- **Copy fixes.** `NO_PHRASE` stays "Settings → Cloud backup", which becomes true. Say "phrase", never "words", for the phrase itself (AGENTS.md wall of shame). Shipped copy to fix:
+- **Copy fixes.** `NO_PHRASE` stays "Settings -> Cloud backup", which becomes true. Say "phrase", never "words", for the phrase itself (AGENTS.md wall of shame). Shipped copy to fix:
   - `RecoveryPhraseCheck.jsx`: "Check my words", "Type your recovery words…", "Could not check your words…", "Your words match…"
   - `RecoveryPhraseCard.jsx`: "…locked with recovery words only you know…", "Lost your recovery words?", "Enter your current words", "Enter your current recovery words first…"
   - `RecoveryPhraseSetup.jsx`: "Select the words and copy them by hand", "Type these words from your list…" (name the positions instead: "Type words 3, 7 and 11 of your phrase")
   - `needsYouBackups.js`: "Make sure your recovery words still open…"
   - `RestoreForm.jsx` and Connect's `UnlockCard.jsx`: placeholder "Your recovery words, with spaces between them"
-  - `cloud_phrase.rs`: "Those words don't match the recovery phrase…" → "That doesn't match the recovery phrase set for your account."
+  - `cloud_phrase.rs`: "Those words don't match the recovery phrase…" -> "That doesn't match the recovery phrase set for your account."
   - Fine as they are: lengths and positions ("12 words", "Word 3", "has 18 words. It needs 12 or 24.", "Check each word.")
 - **Last-Admin guard.** No change: replacing a phrase stays allowed, and `users.rs` keeps blocking demote and remove (§6, decision 1).
 
 ## 7a. Before implementation
 
 - **Done 2026-10-20:** `docs/protect-rebuild/plan.md` points here, and the gallery `#` URL bug is fixed.
-- **Linking a Luna to Connect stays in About → Advanced** (`UpdateSourceCard` → `ConnectDeviceCodeForm`); decided 2026-10-20. The Luna Connect category shows only once a token exists.
+- **Linking a Luna to Connect stays in About -> Advanced** (`UpdateSourceCard` -> `ConnectDeviceCodeForm`); decided 2026-10-20. The Luna Connect category shows only once a token exists.
 
 ## 8. Phases
 

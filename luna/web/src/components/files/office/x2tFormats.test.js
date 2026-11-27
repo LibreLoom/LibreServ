@@ -44,7 +44,7 @@ function crc32(buf) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-/** @param {[string, string][]} entries name → utf8 content */
+/** @param {[string, string][]} entries name -> utf8 content */
 function zipStore(entries) {
   const enc = new TextEncoder();
   const parts = [];
@@ -407,7 +407,7 @@ async function x2t(inName, outName, input) {
   return out;
 }
 
-// Lazily built via x2t itself: xlsx → Editor.bin → out.xlsb gives a real
+// Lazily built via x2t itself: xlsx -> Editor.bin -> out.xlsb gives a real
 // binary-workbook fixture for the xlsb read check.
 let xlsbBytes = null;
 

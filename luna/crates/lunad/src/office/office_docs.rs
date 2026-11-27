@@ -30,7 +30,7 @@ const SAVE_LOCK_TTL: Duration = Duration::from_secs(60);
 /// covers a saver that vanished without any of those.
 const SAVE_ELECTION_TTL: Duration = Duration::from_secs(300);
 /// How long a session-create claim keeps a room matchable while the joiner's
-/// socket is still connecting — must cover create → DocsAPI boot → auth.
+/// socket is still connecting — must cover create -> DocsAPI boot -> auth.
 const CLAIM_TTL: Duration = Duration::from_secs(60);
 
 static SOCK_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -95,7 +95,7 @@ pub struct DocSession {
     /// the room forever.
     pub save_holder: Option<(u64, Instant)>,
     /// (sock, since) — Luna's own save election, held across the whole
-    /// client-side serialize → x2t → upload. Deliberately separate from
+    /// client-side serialize -> x2t -> upload. Deliberately separate from
     /// `save_holder`: driving `isSaveLock`/`unSaveLock` moves the client's
     /// connection state machine (its `askLock` calls buffer until the reply
     /// lands), so holding the protocol mutex for a multi-second save freezes
@@ -188,7 +188,7 @@ impl OfficeDocHub {
         }
     }
 
-    /// Session endpoint registers the key → file binding before any socket
+    /// Session endpoint registers the key -> file binding before any socket
     /// may auth against it. Re-registering is idempotent. A *new* session is
     /// refused past [`MAX_DOC_SESSIONS`] — view opens mint unique keys per
     /// request, so the count is attacker-controlled and each session carries
@@ -345,7 +345,7 @@ impl OfficeDocHub {
         SOCK_SEQ.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// `auth` message → auth reply + optional authChanges. Returns the
+    /// `auth` message -> auth reply + optional authChanges. Returns the
     /// participant's sock record, the frames to send back to this socket in
     /// order, and an optional broadcast to the other participants (a getLock
     /// refresh when a restore re-granted blocks the room had released).
@@ -609,7 +609,7 @@ impl OfficeDocHub {
         // DS runs `lockSave` at the top of saveChanges — the save mutex is
         // taken (or refreshed) by whoever is flushing. A flush arriving while
         // another participant's save lock is live is dropped, exactly like DS
-        // (`lockSave` failure → return, no ack, no relay).
+        // (`lockSave` failure -> return, no ack, no relay).
         match session.save_holder {
             Some((holder, since)) if holder != sock && since.elapsed() <= SAVE_LOCK_TTL => {
                 return Err(HubError::Forbidden);
@@ -853,7 +853,7 @@ impl OfficeDocHub {
         // `isSave` on unLockDocument = the sender's save finished; drop the
         // save hold and ack so its client can settle the save UI. DS
         // `unSaveLock` replies unless a *live* foreign hold exists (expired
-        // counts as Empty → still answered) — an unanswered `unSaveLock`
+        // counts as Empty -> still answered) — an unanswered `unSaveLock`
         // leaves the client's _state wedged and its askLock queue buffered.
         if msg.get("isSave").and_then(Value::as_bool).unwrap_or(false) {
             match session.save_holder {
@@ -1804,7 +1804,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Live foreign hold → silence (DS c_oAscUnlockRes.Locked).
+        // Live foreign hold -> silence (DS c_oAscUnlockRes.Locked).
         let _ = hub.is_save_lock("k", 1).await.unwrap();
         assert!(hub.un_save_lock("k", 2).await.unwrap().is_none());
         // An isSave unLockDocument under the same live hold is silent too.
@@ -1814,7 +1814,7 @@ mod tests {
             .unwrap();
         assert!(!replies.iter().any(|f| f["type"] == "unSaveLock"));
 
-        // Expired foreign hold → Empty: clear and reply, or the asker retries
+        // Expired foreign hold -> Empty: clear and reply, or the asker retries
         // the frame forever (and its askLock queue stays buffered).
         {
             let mut g = hub.inner.lock().await;
@@ -1824,7 +1824,7 @@ mod tests {
         let reply = hub.un_save_lock("k", 2).await.unwrap().unwrap();
         assert_eq!(reply["type"], "unSaveLock");
         assert_eq!(reply["index"], -1);
-        // Free hold → still answered.
+        // Free hold -> still answered.
         let reply = hub.un_save_lock("k", 2).await.unwrap().unwrap();
         assert_eq!(reply["type"], "unSaveLock");
     }
@@ -1833,7 +1833,7 @@ mod tests {
     async fn claim_live_key_matches_only_rooms_with_occupants() {
         let hub = OfficeDocHub::new();
         make_session(&hub, "k").await;
-        // Registered but nobody connected → not live.
+        // Registered but nobody connected -> not live.
         assert_eq!(hub.claim_live_key("drive-a", "docs/a.docx").await, None);
         // A bound session on a different file must not match.
         assert_eq!(hub.claim_live_key("drive-a", "docs/b.docx").await, None);
@@ -1883,7 +1883,7 @@ mod tests {
             Some(("drive-a".to_string(), "docs/a.docx".to_string()))
         );
 
-        // A pre-loss sessionId cannot prove continuity → Stale (client
+        // A pre-loss sessionId cannot prove continuity -> Stale (client
         // reloads the saved bundle instead of silently diverging).
         assert!(matches!(
             hub.auth("k", 1, &auth_msg("alice", Some("77")), true).await,

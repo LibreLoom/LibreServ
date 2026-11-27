@@ -389,7 +389,7 @@ fn prepare(
         ))
         .into());
     }
-    // `a` → `a` or `a` → `a/sub` would copy the destination into itself
+    // `a` -> `a` or `a` -> `a/sub` would copy the destination into itself
     // forever (the copy lands inside the tree being walked). Only possible
     // on the same drive — cross-drive destinations can't nest in the source.
     if from_drive == to_drive {

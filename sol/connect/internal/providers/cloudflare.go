@@ -110,7 +110,7 @@ func (c *CloudflareClient) CreateRecord(apiToken, _ /* secretKey unused */, zone
 }
 
 // CreateCNAME creates a proxied CNAME record pointing to a target (e.g. a tunnel).
-// Used to route a hostname to a Cloudflare Tunnel: hostname → {tunnelID}.cfargotunnel.com.
+// Used to route a hostname to a Cloudflare Tunnel: hostname -> {tunnelID}.cfargotunnel.com.
 // The record is proxied (orange cloud) so Cloudflare terminates TLS at the edge.
 func (c *CloudflareClient) CreateCNAME(apiToken, zone, hostname, target string) (bool, error) {
 	if apiToken == "" {

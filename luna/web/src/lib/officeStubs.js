@@ -247,7 +247,7 @@ export function xlsxFromRows(rows) {
   );
 }
 
-/** @param {number} index 0-based column → spreadsheet letters (0→A, 26→AA). */
+/** @param {number} index 0-based column -> spreadsheet letters (0->A, 26->AA). */
 function colName(index) {
   let n = index;
   let name = "";
@@ -274,7 +274,7 @@ function isPlainNumber(value) {
 export function blankPptx(text = "") {
   const title = String(text ?? "") || " ";
   // Includes slideMaster/slideLayout/theme: Document Server renderers
-  // (e.g. pptx→pdf) crash on presentations without a master.
+  // (e.g. pptx->pdf) crash on presentations without a master.
   const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>

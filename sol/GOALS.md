@@ -24,8 +24,8 @@ numbers, no ownership columns, no "in progress" hand-edits. Keep it honest and m
 The flow that matters above all else — if any step is broken, nothing else does:
 
 ```
-User gets hardware → powers on → opens browser → setup wizard →
-creates admin → installs an app → it works → creates a backup → done
+User gets hardware -> powers on -> opens browser -> setup wizard ->
+creates admin -> installs an app -> it works -> creates a backup -> done
 ```
 
 Every goal below exists to keep this path smooth and safe for a non-technical user.
@@ -84,7 +84,7 @@ Every goal below exists to keep this path smooth and safe for a non-technical us
 - [ ] `./ci run -profile full` gives a fast, trustworthy green/red signal (currently slow/unreliable)
 - [x] `make lint` (gofmt + go vet) passes clean on `main`
 - [x] Plain-language rule enforced across API error messages, not just the UI
-- [ ] End-to-end happy-path E2E covers the critical path (setup → login → install → backup → restore → uninstall)
+- [ ] End-to-end happy-path E2E covers the critical path (setup -> login -> install -> backup -> restore -> uninstall)
 
 ---
 

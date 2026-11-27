@@ -102,7 +102,7 @@ func main() {
 		if config.DevMode() {
 			slog.Warn("cloudflare not configured — tunnels and DNS use mock mode (dev only)")
 		} else {
-			slog.Warn("cloudflare not configured — remote Luna addresses will not work until Cloudflare keys are set in Admin → Connections or the config file")
+			slog.Warn("cloudflare not configured — remote Luna addresses will not work until Cloudflare keys are set in Admin -> Connections or the config file")
 		}
 	}
 

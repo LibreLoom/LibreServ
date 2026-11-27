@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Luna Desktop engine journeys (K3, K4, K5) against a running lunad, no GTK.
-# See luna/perf/README.md → "Desktop and Connect". Prints JSON lines; the
+# See luna/perf/README.md -> "Desktop and Connect". Prints JSON lines; the
 # engine's own per-pass timings (LUNA_DESKTOP_PERF=1) go to stderr.
 #
 #   LUNA_URL=http://localhost:8098 LUNA_PASSWORD=… LUNA_DRIVE=<drive id> \

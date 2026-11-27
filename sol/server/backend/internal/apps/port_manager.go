@@ -29,7 +29,7 @@ type PortManager struct {
 	mu         sync.RWMutex
 	db         *database.DB
 	catalog    *Catalog
-	usedPorts  map[int]string // port → instanceID
+	usedPorts  map[int]string // port -> instanceID
 	serverPort int            // Sol's own port (protected)
 	logger     *slog.Logger
 }

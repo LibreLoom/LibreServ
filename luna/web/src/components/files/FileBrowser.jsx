@@ -478,7 +478,7 @@ function useRowSlots() {
 }
 
 function createRowSlots() {
-  /** @type {Map<unknown, number>} row key → slot, this render */
+  /** @type {Map<unknown, number>} row key -> slot, this render */
   let byKey = new Map();
   /** @type {Map<unknown, number>} the same, last render (reused) */
   let spare = new Map();
@@ -489,7 +489,7 @@ function createRowSlots() {
   /** @type {number[]} */
   const takenAt = [];
   let round = 0;
-  /** @type {Map<string, { index: number, element: import("react").ReactNode }>} slot key → its last row element */
+  /** @type {Map<string, { index: number, element: import("react").ReactNode }>} slot key -> its last row element */
   const made = new Map();
   /** @type {unknown} */
   let madeBy = null;
@@ -1864,7 +1864,7 @@ export default function FileBrowser({
         setDropTarget("::current");
       }}
       onDragLeave={(e) => {
-        // Ignore leave events that stay within this browser (child→child).
+        // Ignore leave events that stay within this browser (child->child).
         if (e.currentTarget.contains(/** @type {Node|null} */ (e.relatedTarget))) return;
         setLunaDragActive(false);
         setDropTarget(null);

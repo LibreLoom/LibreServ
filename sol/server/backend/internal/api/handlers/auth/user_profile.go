@@ -124,7 +124,7 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 
 // meResponse is the /auth/me body: the sanitized user plus mfa_enabled (true
 // when the user has ≥1 enabled MFA method), so the frontend can gate an
-// admin-MFA blocker (admin without MFA → blocked from UI usage, not sign-in).
+// admin-MFA blocker (admin without MFA -> blocked from UI usage, not sign-in).
 type meResponse struct {
 	*models.User
 	MFAEnabled bool `json:"mfa_enabled"`

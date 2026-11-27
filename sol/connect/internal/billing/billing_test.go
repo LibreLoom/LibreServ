@@ -19,8 +19,8 @@ import (
 func TestAICheckQuotaLogic(t *testing.T) {
 	tests := []struct {
 		planID               string
-		wantCreditBased      bool // true if AICreditCents > 0 → no quota gate
-		wantDailyLimit       bool // true if AIMessagesPerDay > 0 → quota gate
+		wantCreditBased      bool // true if AICreditCents > 0 -> no quota gate
+		wantDailyLimit       bool // true if AIMessagesPerDay > 0 -> quota gate
 		wantAIMessagesPerDay int
 	}{
 		{

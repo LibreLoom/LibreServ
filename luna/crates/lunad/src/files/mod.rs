@@ -1979,7 +1979,7 @@ pub fn list_trash(
 }
 
 /// Every `trash_meta` row for the drive rooted at `drive_root`:
-/// trash entry name → its provenance.
+/// trash entry name -> its provenance.
 pub fn trash_meta_map(drive_root: &Path) -> std::collections::HashMap<String, TrashMeta> {
     let Ok(conn) = crate::drives::drive_db::open(drive_root) else {
         return Default::default();
@@ -2081,7 +2081,7 @@ pub fn trash_api_leaf(
     Ok(trash_display_name(&real))
 }
 
-/// `{nonce}-entry` → display leaf for every top-level trash entry. Copies
+/// `{nonce}-entry` -> display leaf for every top-level trash entry. Copies
 /// and archives out of the trash root rename their children so the
 /// storage prefix never leaves the drive.
 pub fn trash_top_level_names(
@@ -2136,7 +2136,7 @@ fn trash_entry_parts(trash_rel: &str) -> Option<(&str, Option<&str>)> {
 /// `trash_rel` must use the `.luna-trash` API alias — a raw
 /// `{prefix}-trash` name never answers — and may point inside a trashed
 /// folder: a nested path inherits its top-level entry's origin (`docs`
-/// trashed → `docs/sub/file` is the origin of `.luna-trash/{entry}/sub/file`).
+/// trashed -> `docs/sub/file` is the origin of `.luna-trash/{entry}/sub/file`).
 pub fn trash_original_path(
     conn: &rusqlite::Connection,
     drive_id: &str,

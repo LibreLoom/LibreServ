@@ -49,7 +49,7 @@ func TestGetSetupStatus_NotCompleteWhenAdminHasNoMFA(t *testing.T) {
 	ctx := context.Background()
 	svc := newSetupService(t)
 
-	// No users at all → not complete.
+	// No users at all -> not complete.
 	st, err := svc.GetSetupStatus(ctx)
 	if err != nil {
 		t.Fatalf("GetSetupStatus (empty): %v", err)
@@ -58,7 +58,7 @@ func TestGetSetupStatus_NotCompleteWhenAdminHasNoMFA(t *testing.T) {
 		t.Fatal("SetupComplete = true with no users, want false")
 	}
 
-	// Create the admin (ACCOUNT step done) but no MFA yet → still NOT complete.
+	// Create the admin (ACCOUNT step done) but no MFA yet -> still NOT complete.
 	if _, err := svc.CompleteSetup(ctx, &SetupRequest{
 		AdminUsername: "admin",
 		AdminPassword: "Superstrongpass123",
@@ -74,7 +74,7 @@ func TestGetSetupStatus_NotCompleteWhenAdminHasNoMFA(t *testing.T) {
 		t.Fatal("SetupComplete = true after admin created but before MFA, want false (mid-wizard)")
 	}
 
-	// Enroll MFA (MFA step done) → NOW complete.
+	// Enroll MFA (MFA step done) -> NOW complete.
 	admin, err := svc.GetUserByUsername(ctx, "admin")
 	if err != nil {
 		t.Fatalf("GetUserByUsername: %v", err)

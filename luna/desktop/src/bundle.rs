@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 fn resources_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    // Contents/MacOS/luna-desktop → Contents/Resources
+    // Contents/MacOS/luna-desktop -> Contents/Resources
     let res = exe.parent()?.parent()?.join("Resources");
     res.is_dir().then(|| res.canonicalize().unwrap_or(res))
 }

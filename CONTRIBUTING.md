@@ -5,9 +5,9 @@ production, and definitely not the security model.
 
 Two ways to get code in. Access decides which one you use:
 
-- **You have push access** (approved contributors / maintainers) → you may push
+- **You have push access** (approved contributors / maintainers) -> you may push
   to `main`. Branch anything that isn't trivial. No PR required.
-- **You don't** (everyone else) → fork, branch, open a Pull Request.
+- **You don't** (everyone else) -> fork, branch, open a Pull Request.
 
 That is the whole flow. The rest is how we keep the repo from turning into a
 group project that never ships.

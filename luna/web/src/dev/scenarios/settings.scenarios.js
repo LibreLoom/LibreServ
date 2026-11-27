@@ -87,7 +87,7 @@ export default [
     url: "/settings#users",
     check: [
       "Your own row has no Remove action",
-      "Clicking your own row goes to Settings → Security, not an edit modal",
+      "Clicking your own row goes to Settings -> Security, not an edit modal",
       "Members cannot open the Users category at all",
     ],
   },
@@ -129,7 +129,7 @@ export default [
     url: "/settings#users",
     seed: withPeople,
     check: [
-      "Clicking your own row opens Settings → Security, not an edit modal",
+      "Clicking your own row opens Settings -> Security, not an edit modal",
       "No remove action is offered for yourself",
     ],
   },
@@ -448,7 +448,7 @@ export default [
     title: "Remote access off",
     url: "/settings#luna_connect",
     seed: (w) => { w.connect = { state: "unbound", paired: false, device_token: "7K4M2Q9XR8N36T5W1PZH" }; },
-    check: ["Pairing says to enter the device token in Luna Connect, and offers Open Luna Connect", "Settings → About → Advanced → Device token shows Set, never the token itself", "An Admin can replace the token there, on Luna only"],
+    check: ["Pairing says to enter the device token in Luna Connect, and offers Open Luna Connect", "Settings -> About -> Advanced -> Device token shows Set, never the token itself", "An Admin can replace the token there, on Luna only"],
   },
   {
     id: "settings/remote-on",
@@ -475,7 +475,7 @@ export default [
     title: "Connect revoked this Luna",
     url: "/settings#luna_connect",
     seed: (w) => { w.connect = { state: "revoked", paired: false, connect_active: false, device_token: "7K4M2Q9XR8N36T5W1PZH" }; w.connectActive = false; },
-    check: ["Reconnect-required state is shown in plain words", "Cloud backup says to reconnect before turning it on", "Settings → About → Advanced → Device token still lets an Admin replace the token"],
+    check: ["Reconnect-required state is shown in plain words", "Cloud backup says to reconnect before turning it on", "Settings -> About -> Advanced -> Device token still lets an Admin replace the token"],
   },
   {
     id: "settings/about-versions",
@@ -488,7 +488,7 @@ export default [
         overall_pass: false,
         checks: {
           drive_d1_smart: { status: "failed", message: "Drive 1 is failing. Copy your files to another drive now.", category: "drives" },
-          disk_space: { status: "failed", message: "Luna's system disk is almost full, so Luna may stop working.", more: "This disk holds Luna's accounts and settings, not your files. To clear temporary files, select Free up space in Settings → About → System checks.", category: "system" },
+          disk_space: { status: "failed", message: "Luna's system disk is almost full, so Luna may stop working.", more: "This disk holds Luna's accounts and settings, not your files. To clear temporary files, select Free up space in Settings -> About -> System checks.", category: "system" },
           clock: { status: "warning", message: "The clock may be off.", more: "Luna sets its clock over the internet and hasn't managed to yet, so new and changed files may get wrong dates. Check that your router or modem is online, then check again in a minute.", category: "system" },
           database: { status: "passed", message: "Luna's database is working.", category: "system" },
         },
@@ -532,7 +532,7 @@ export default [
     title: "Update source",
     url: "/settings#about",
     check: [
-      "Changing Stable ↔ Beta keeps the feed address and says it saved",
+      "Changing Stable <-> Beta keeps the feed address and says it saved",
       "Updates opens as one section: the channel and the source each on their own pill row",
       "The source row shows Edit update source, not the address or a default/custom pill",
       "Edit update source opens with the warning and prefilled fields",
@@ -554,7 +554,7 @@ export default [
     },
     check: [
       "The editor opens on the network address",
-      "Switching Stable ↔ Beta saves without the private-network error",
+      "Switching Stable <-> Beta saves without the private-network error",
       "The feed address stays 192.168.1.10",
     ],
   },

@@ -33,7 +33,7 @@ func (s *Service) CreateInvite(ctx context.Context, inviterID, email, role strin
 	if role != "user" && role != "admin" {
 		return "", nil, errors.New("role must be user or admin")
 	}
-	// Reuse the password-reset token generator (32 random bytes → hex + SHA-256).
+	// Reuse the password-reset token generator (32 random bytes -> hex + SHA-256).
 	plaintext, hash, err := generateResetToken()
 	if err != nil {
 		return "", nil, err

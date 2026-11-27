@@ -1,6 +1,6 @@
 // @ts-nocheck -- stands in for the browser's XMLHttpRequest
 // A fake XMLHttpRequest for the fake lunad. It behaves like the real one where the
-// app can tell: readyState moves 1 → 2 → 3 → 4 with readystatechange, upload progress
+// app can tell: readyState moves 1 -> 2 -> 3 -> 4 with readystatechange, upload progress
 // streams across the whole wait (latency and "slow" faults included), load / loadend /
 // error / abort / timeout fire both on the on* properties and on addEventListener
 // listeners, `response`, `responseText` and getResponseHeader work, and an abort in the
@@ -44,7 +44,7 @@ const reportError = (err) => { if (typeof globalThis.reportError === "function")
 
 /**
  * @param {{ isFake: (path: string) => boolean, dispatch: Function }} deps
- *   dispatch(method, url, body, headers, { signal, onPlan, minWait }) → { status, text, bytes, headers }
+ *   dispatch(method, url, body, headers, { signal, onPlan, minWait }) -> { status, text, bytes, headers }
  */
 export function createXHR({ isFake, dispatch }) {
   class FakeUpload extends EventTarget {

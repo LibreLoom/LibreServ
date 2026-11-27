@@ -104,7 +104,7 @@ function FileSearchRow({
     tappedAction.current = -1;
     /** @type {HTMLElement | undefined} */ (actionsRef.current?.querySelectorAll("[data-slot=button]")[at])?.click();
   }, [live]);
-  // The row link is the row's one Tab stop; ←/→ (see FileSearch) reach the
+  // The row link is the row's one Tab stop; left/right (see FileSearch) reach the
   // actions, so a long list isn't six Tab presses per row.
   // The wide layout passes tabIndex to its buttons itself; the phone menu
   // has no prop for it.

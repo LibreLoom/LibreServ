@@ -14,7 +14,7 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
  * authenticated, they just can't use anything until two-factor is on.
  *
  * Gated in App.jsx RequireAuth on `me.role === "admin" && !me.mfa_enabled`.
- * Reuses the setup wizard's guided flow (choose → backup codes → enroll); on
+ * Reuses the setup wizard's guided flow (choose -> backup codes -> enroll); on
  * success it refreshes auth state so /auth/me is re-fetched and the blocker
  * clears. Sign-out stays available so nobody is trapped on this screen.
  */

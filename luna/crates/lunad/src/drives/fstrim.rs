@@ -69,7 +69,7 @@ fn find_mount_source(mount: &Path) -> anyhow::Result<PathBuf> {
 }
 
 fn discard_max_bytes(device: &Path) -> anyhow::Result<u64> {
-    // /dev/sda1 → sda; /dev/nvme0n1p2 → nvme0n1; /dev/mapper/x → skip sysfs
+    // /dev/sda1 -> sda; /dev/nvme0n1p2 -> nvme0n1; /dev/mapper/x -> skip sysfs
     let name = device
         .file_name()
         .and_then(|n| n.to_str())

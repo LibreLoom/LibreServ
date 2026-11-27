@@ -12,7 +12,7 @@ func TestAverageStoredBytes(t *testing.T) {
 	if got := AverageStoredBytes(0, 0); got != 0 {
 		t.Fatalf("empty=%d", got)
 	}
-	// 27 TB for 29 days + 0 for 1 day (daily samples) → ~26.1 TB
+	// 27 TB for 29 days + 0 for 1 day (daily samples) -> ~26.1 TB
 	const tb = int64(BytesPerTB)
 	sum := 27*tb*29 + 0
 	avg := AverageStoredBytes(sum, 30)
@@ -28,11 +28,11 @@ func TestAverageStoredBytes(t *testing.T) {
 
 func TestEgressOverageGB(t *testing.T) {
 	avg := int64(27 * BytesPerTB) // 27 TB average
-	// One full dump = 27 TB egress; free = 3×27 = 81 TB → overage 0
+	// One full dump = 27 TB egress; free = 3×27 = 81 TB -> overage 0
 	if got := EgressOverageGB(avg, 27*BytesPerTB); got != 0 {
 		t.Fatalf("one dump overage=%d want 0", got)
 	}
-	// Two full dumps = 54 TB; still under 81 → 0
+	// Two full dumps = 54 TB; still under 81 -> 0
 	if got := EgressOverageGB(avg, 54*BytesPerTB); got != 0 {
 		t.Fatalf("two dumps overage=%d want 0", got)
 	}
@@ -40,11 +40,11 @@ func TestEgressOverageGB(t *testing.T) {
 	if got := EgressOverageGB(avg, 108*BytesPerTB); got != 27_000 {
 		t.Fatalf("four dumps overage=%d want 27000", got)
 	}
-	// Exact boundary: egress == 3×avg → 0
+	// Exact boundary: egress == 3×avg -> 0
 	if got := EgressOverageGB(avg, 3*avg); got != 0 {
 		t.Fatalf("exact 3x=%d", got)
 	}
-	// 1 byte over → floor to 0 GB (under 1 GB free)
+	// 1 byte over -> floor to 0 GB (under 1 GB free)
 	if got := EgressOverageGB(avg, 3*avg+1); got != 0 {
 		t.Fatalf("1 byte over=%d", got)
 	}
@@ -61,8 +61,8 @@ func TestEgressOverageGB(t *testing.T) {
 }
 
 func TestEstimateMonthUSDIncludesEgress(t *testing.T) {
-	avg := int64(BytesPerTB) // 1 TB → $8 storage, already above the minimum
-	// 4 TB egress with 1 TB avg → free 3 TB, overage 1 TB = 1000 GB × $0.01 = $10
+	avg := int64(BytesPerTB) // 1 TB -> $8 storage, already above the minimum
+	// 4 TB egress with 1 TB avg -> free 3 TB, overage 1 TB = 1000 GB × $0.01 = $10
 	got := EstimateMonthUSD(avg, 4*BytesPerTB)
 	want := 8.0 + 10.0
 	if got != want {

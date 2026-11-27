@@ -26,10 +26,10 @@ The plain-language and length rules govern product UI copy and user-facing strin
 Our users are **not technical**, and **nobody should ever need a terminal**: everything happens in the UI. Write for a smart person who doesn't work in our field. This covers everything a user reads — labels, buttons, hints, onboarding, settings, empty states, notices, errors. When these pull against each other, the earlier one wins:
 
 1. **Be true.** Copy must match what the product actually does. Don't overstate, soften, or guess. If you're not sure, find out, or say less.
-2. **Be specific.** The ordinary word (`router`, `backup`, `Admin`, `Read`), the real place (`Settings → Email`), the actual file, drive, or value.
+2. **Be specific.** The ordinary word (`router`, `backup`, `Admin`, `Read`), the real place (`Settings -> Email`), the actual file, drive, or value.
 3. **Give what the person needs at that spot:** what this is, why it matters, where a value comes from, what happens next, or what they can do — whichever the moment calls for, not all of it everywhere.
-   - Not `"SMTP connection refused"` but `"Could not connect to your email provider. Check the server address and port in Settings → Email."`
-   - Not a bare "API Token" field but `"Your API token is on cloudflare.com → Profile → API Tokens → Create Token."`
+   - Not `"SMTP connection refused"` but `"Could not connect to your email provider. Check the server address and port in Settings -> Email."`
+   - Not a bare "API Token" field but `"Your API token is on cloudflare.com -> Profile -> API Tokens -> Create Token."`
 4. **Keep it short.** One sentence is easy; three is too much. Default to one short sentence per element.
 5. **Structure and leveled disclosure, not paragraphs.** Use the shapes the UI has — label and value, list, heading, status pill, table — and lead with the words that matter.
    - **Surface:** the name, its state, at most one sentence.
@@ -57,6 +57,15 @@ Not covered: code comments, logs, internal docs. Dashboard greetings (pigeons, s
 | recovery words / your words / old words / Check my words | `recovery phrase` / `your phrase` / `old phrase` / `Check my phrase` ("words" only for its length or one position: `12 words`, `word 3`) |
 | Couldn't do that | Name the action that failed |
 
+## No Unicode arrows (non-negotiable)
+
+Never type a Unicode arrow character (U+2190 to U+21FF, and the dingbat, long and block arrows: left, right, up, down, both-ways, double, and so on) anywhere: UI, docs, comments, tests, commit messages, or your own replies. They render in a fallback font and look broken.
+
+- **UI copy that points somewhere** (`Settings`, `About`, `Advanced`): `PathTrail` from `shared/ui/components/common/PathTrail.jsx`.
+- **UI that shows direction or "from X to Y"**: a drawn lucide icon (`ArrowRight`, `ArrowUp`, ...) or the word `to`. Keyboard keys are worded (`Up`, `Left`), not drawn as glyphs.
+- **Strings that cannot hold an icon** (server errors, comments, docs, logs, tests): ASCII `->`, `<-`, `<->`, or words.
+- `npm run scan:colors` rejects arrow characters in frontend source.
+
 ## Running tests
 
 - After an edit, `./ci check -r` is the whole loop: it runs the static checks (format, vet, lint, typecheck, colour scan) your diff can affect — seconds, not minutes — and stops. Plain `./ci check` only lists them. `-f` runs every static check in the whole monorepo (`./ci check -f -r`), not just your diff's — the slow sweep, so only when asked.
@@ -71,7 +80,7 @@ Not covered: code comments, logs, internal docs. Dashboard greetings (pigeons, s
 
 ## Frontend (all web UIs)
 
-- `.jsx`, not `.tsx` (`npm run typecheck` still checks JSDoc). Vitest + Testing Library. Imports: React → third-party → local, with `.jsx` extensions.
+- `.jsx`, not `.tsx` (`npm run typecheck` still checks JSDoc). Vitest + Testing Library. Imports: React -> third-party -> local, with `.jsx` extensions.
 - Shared components live in `shared/ui` (`@libreloom/ui`) — edit them there, never fork into an app. App-local copies (settings categories, pages) stay in sync until they migrate.
 - No manual cachebusters (`favicon.svg?v=6`): Vite hashes built assets. No `.gz` pre-compression either — Vite emits it.
 - **Keyboard shortcuts:** register with `useShortcut(keys, handler, { label, group })` from `shared/ui/context/ShortcutsContext.jsx`, never a raw `keydown` listener. It skips typing fields and open dialogs, and the `?` sheet lists whatever is registered, so `label` is user-facing copy (plain words). A page's own key beats a global one with `priority: 1`. Alt combos match the physical key. Nav is `Alt+Shift+<navbar position>`.

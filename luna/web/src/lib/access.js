@@ -73,7 +73,7 @@ export function capsBits(caps) {
 
 /**
  * Split a wire caps string into its content set and the share bit —
- * "full+share" → `{ content: "full", share: true }`.
+ * "full+share" -> `{ content: "full", share: true }`.
  * @param {string|number} caps
  */
 export function splitShareCaps(caps) {

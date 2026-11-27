@@ -11,7 +11,7 @@ import NotebookViewer, {
 } from "./DocumentMetaViewers.jsx";
 
 /**
- * Kind → viewer component. Image / video / text stay inline in FileViewer
+ * Kind -> viewer component. Image / video / text stay inline in FileViewer
  * (they own full-view / save chrome) and office opens in FileViewer's
  * fullscreen EuroOffice overlay. Everything else mounts from here.
  */

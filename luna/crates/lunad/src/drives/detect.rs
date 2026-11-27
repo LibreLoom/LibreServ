@@ -157,7 +157,7 @@ fn merge_mock_drives(
 }
 
 /// Names of the block devices backing the running OS root (`/`) — the exact
-/// device and its parent disk (so `sda1` → `sda` is covered).
+/// device and its parent disk (so `sda1` -> `sda` is covered).
 ///
 /// A root mounted by label or PARTLABEL (`root=PARTLABEL=LUNA_A`, what the
 /// Luna OS image ships) has no name for the kernel to report there: it reads

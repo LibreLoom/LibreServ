@@ -525,17 +525,17 @@ mod tests {
             crate::db::insert_access_member(&conn, &member_row("m1", "u1", crate::access::CAP_ALL))
                 .unwrap();
         }
-        // Full grant → writable.
+        // Full grant -> writable.
         assert_eq!(member_caps_now(&state, "u1", "d", "a.docx"), Some(true));
 
-        // Grant narrowed to view → session would downgrade in place.
+        // Grant narrowed to view -> session would downgrade in place.
         {
             let conn = state.db.lock().unwrap();
             crate::db::update_access_member_caps(&conn, "m1", crate::access::CAP_VIEW).unwrap();
         }
         assert_eq!(member_caps_now(&state, "u1", "d", "a.docx"), Some(false));
 
-        // Grant removed → `None`, the socket drops entirely.
+        // Grant removed -> `None`, the socket drops entirely.
         {
             let conn = state.db.lock().unwrap();
             crate::db::delete_access_member(&conn, "m1").unwrap();
@@ -592,13 +592,13 @@ mod tests {
             )
             .unwrap();
         }
-        // Live link → session survives with its write bit.
+        // Live link -> session survives with its write bit.
         assert_eq!(
             member_caps_now(&state, "guest:l1", "d", "a.drawio"),
             Some(true)
         );
 
-        // Link narrowed to view-only → write bit drops, session stays.
+        // Link narrowed to view-only -> write bit drops, session stays.
         {
             let conn = state.db.lock().unwrap();
             let row = link_row("l1", crate::access::CAP_VIEW, None);
@@ -609,7 +609,7 @@ mod tests {
             Some(false)
         );
 
-        // Link expired → `None`, the socket closes.
+        // Link expired -> `None`, the socket closes.
         {
             let conn = state.db.lock().unwrap();
             let mut row = link_row("l1", crate::access::CAP_VIEW, None);
@@ -618,7 +618,7 @@ mod tests {
         }
         assert_eq!(member_caps_now(&state, "guest:l1", "d", "a.drawio"), None);
 
-        // Link deleted (revoked) → `None`.
+        // Link deleted (revoked) -> `None`.
         {
             let conn = state.db.lock().unwrap();
             let mut row = link_row("l1", crate::access::CAP_VIEW, None);

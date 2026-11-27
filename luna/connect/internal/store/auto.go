@@ -37,7 +37,7 @@ func backupProviderReady(db *database.DB) bool {
 		strings.TrimSpace(prov.Credential("application_key", "")) != ""
 }
 
-// PreferredBackend is where new Puts should go given current Admin → Connections.
+// PreferredBackend is where new Puts should go given current Admin -> Connections.
 func PreferredBackend(db *database.DB) string {
 	if backupProviderReady(db) {
 		return BackendB2

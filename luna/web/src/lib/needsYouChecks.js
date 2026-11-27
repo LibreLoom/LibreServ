@@ -23,7 +23,7 @@ export const SYSTEM_DISK_HINT = "Luna keeps its own software and settings on a s
  * anyone can do is read them, and that belongs on the System checks card. They
  * still show in the dashboard's header pill so a failing Luna isn't silent.
  *
- * `disk_space` is here even though Settings → About → System checks can now
+ * `disk_space` is here even though Settings -> About -> System checks can now
  * clear temporary files: the fix lives there, not on the row.
  */
 export const NO_ACTION_CHECKS = new Set(["disk_space", "data_path_writable", "database"]);

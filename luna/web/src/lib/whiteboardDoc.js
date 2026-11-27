@@ -177,8 +177,8 @@ export function parseSceneText(content) {
 /**
  * Per-doc mirror of what the Y.Doc holds, so the per-frame onChange diff can
  * skip unchanged entries without stringifying them:
- *   elements  id → { version, versionNonce, json, local }
- *   files     id → { ref, json, local } — `ref` is the BinaryFileData
+ *   elements  id -> { version, versionNonce, json, local }
+ *   files     id -> { ref, json, local } — `ref` is the BinaryFileData
  *             object last written, so an unchanged image (often megabytes
  *             of dataURL) is never re-stringified
  * `local` marks entries this client wrote; only those may be deleted when

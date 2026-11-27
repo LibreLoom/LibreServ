@@ -326,7 +326,7 @@ func PrintSecurityBanner(result *ValidationResult) {
 		fmt.Fprintln(os.Stderr, InsecureConfigWarning)
 		for _, issue := range result.Issues {
 			fmt.Fprintf(os.Stderr, "║  [%s] %s: %s\n", issue.Severity, issue.Category, issue.Message)
-			fmt.Fprintf(os.Stderr, "║     → %s\n", issue.Recommendation)
+			fmt.Fprintf(os.Stderr, "║     -> %s\n", issue.Recommendation)
 		}
 		fmt.Fprintln(os.Stderr, "╚════════════════════════════════════════════════════════════════════════════════════════╝")
 	}

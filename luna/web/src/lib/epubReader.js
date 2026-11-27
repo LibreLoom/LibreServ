@@ -53,7 +53,7 @@ export function makeZipLoader(bytes) {
 }
 
 /**
- * Parse an EPUB: container.xml → OPF → manifest/spine/metadata, NAV (EPUB 3)
+ * Parse an EPUB: container.xml -> OPF -> manifest/spine/metadata, NAV (EPUB 3)
  * or NCX (EPUB 2) table of contents. Returns a foliate-js book object with
  * the content sanitizer already attached.
  * @param {ArrayBuffer} bytes

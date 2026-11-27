@@ -113,7 +113,7 @@ describe("shareTree", () => {
     expect(memberPathFloor(rows, "d1", "photos")).toBe("photos");
     // Drive root stays the root (the 403 notice handles the empty list).
     expect(memberPathFloor(rows, "d1", "")).toBe("");
-    // No rows at all → no floor.
+    // No rows at all -> no floor.
     expect(memberPathFloor([], "d1", "photos")).toBe("");
     expect(memberPathFloor(undefined, "d1", "photos")).toBe("");
   });

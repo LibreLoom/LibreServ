@@ -316,7 +316,7 @@ export default function ModalCard({
       : mobileFullscreen
         ? "max-h-[100dvh] sm:max-h-[calc(95vh-4rem)]"
         // Absolute viewport cap — not max-h-full. Unresolved `max-height: 100%`
-        // made parseFloat → 100 and useAnimatedHeight lock the dialog at 100px
+        // made parseFloat -> 100 and useAnimatedHeight lock the dialog at 100px
         // (Sharing and other sheets clipped to the title while measure stayed tall).
         // 2rem matches overlay p-4.
         : "max-h-[calc(100dvh-2rem)] sm:max-h-[calc(95vh-4rem)]";
@@ -386,7 +386,7 @@ export default function ModalCard({
         {/*
           Scroller carries viewport max-height + overflow. Measure target is a
           child without max-height so ResizeObserver sees content grow (loading
-          → form) and the outer height transition can run. Measuring the
+          -> form) and the outer height transition can run. Measuring the
           max-h-full scroller itself locked the first height forever.
         */}
         <div

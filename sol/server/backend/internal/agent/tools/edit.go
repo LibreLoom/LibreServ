@@ -96,5 +96,5 @@ func executeEdit(ctx context.Context, args json.RawMessage) (string, error) {
 		return "", fmt.Errorf("cannot write %s: %w", path, err)
 	}
 
-	return fmt.Sprintf("Applied edit to %s (%d bytes → %d bytes)", path, len(content), len(newContent)), nil
+	return fmt.Sprintf("Applied edit to %s (%d bytes -> %d bytes)", path, len(content), len(newContent)), nil
 }

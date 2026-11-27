@@ -44,7 +44,7 @@ if ! adb get-state >/dev/null 2>&1; then
   exit 1
 fi
 
-# Device URL: explicit env wins; emulator → 10.0.2.2; physical → host LAN IP.
+# Device URL: explicit env wins; emulator -> 10.0.2.2; physical -> host LAN IP.
 if [ -z "$DEVICE_URL" ]; then
   serial="$(adb get-serialno 2>/dev/null || true)"
   port_part="${HOST_URL##*:}"

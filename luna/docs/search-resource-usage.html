@@ -55,9 +55,9 @@
     <button class="nav-link" id="luna-resource-off-tab" type="button" role="tab" aria-controls="luna-resource-off" aria-selected="false">Disabled</button>
   </div>
   <div class="resource-lifecycle" id="luna-resource-indexing" role="tabpanel" aria-labelledby="luna-resource-indexing-tab">
-    <div class="resource-row"><span>Static text embedding</span><div><span>Small CPU work per passage</span><span class="text-small">Token lookup → average vectors. No transformer inference.</span></div></div>
-    <div class="resource-row"><span>OCR</span><div><span>Substantial, variable CPU work per page</span><span class="text-small">Decode → prepare image → locate and recognize text.</span></div></div>
-    <div class="resource-row"><span>Image embedding</span><div><span>Substantial CPU work per image</span><span class="text-small">Decode → resize → image encoder. No assumed speed ranking against OCR.</span></div></div>
+    <div class="resource-row"><span>Static text embedding</span><div><span>Small CPU work per passage</span><span class="text-small">Token lookup -> average vectors. No transformer inference.</span></div></div>
+    <div class="resource-row"><span>OCR</span><div><span>Substantial, variable CPU work per page</span><span class="text-small">Decode -> prepare image -> locate and recognize text.</span></div></div>
+    <div class="resource-row"><span>Image embedding</span><div><span>Substantial CPU work per image</span><span class="text-small">Decode -> resize -> image encoder. No assumed speed ranking against OCR.</span></div></div>
   </div>
   <div class="resource-lifecycle" id="luna-resource-query" role="tabpanel" aria-labelledby="luna-resource-query-tab" hidden>
     <div class="resource-row"><span>Static text embedding</span><div><span>Small query-encoding cost</span><span class="text-small">Then search the stored vectors; retrieval cost grows with the index.</span></div></div>

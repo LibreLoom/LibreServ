@@ -165,7 +165,7 @@ def create_mock_xlsx(path: Path, text: str) -> None:
 
 # Minimal valid .pptx — mirrors officeStubs.js blankPptx (text is the slide 1
 # title). Includes slideMaster/slideLayout/theme: Document Server's renderers
-# (e.g. pptx→pdf) crash on presentations without a master.
+# (e.g. pptx->pdf) crash on presentations without a master.
 def create_mock_pptx(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     title = _xml_escape(text) or " "
@@ -700,7 +700,7 @@ def _shape_image(img, shape: str):
 
 
 def _dms(value: float):
-    """Decimal degrees → EXIF (deg, min, sec) IFDRationals."""
+    """Decimal degrees -> EXIF (deg, min, sec) IFDRationals."""
     from PIL.TiffImagePlugin import IFDRational
     v = abs(value)
     d = int(v)

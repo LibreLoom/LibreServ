@@ -544,7 +544,7 @@ function EditorSession({
       // key order or whitespace differences must not open the file dirty.
       baselineRef.current = whiteboardSnapshot(text);
       session.adoptContent(text);
-      // Hydration: alone → the seed adopted; joining → wait for the room's
+      // Hydration: alone -> the seed adopted; joining -> wait for the room's
       // scene (CollabDocSync's own fallback seeds on timeout anyway). Solo
       // and dead-hub sessions never see a welcome, so gate on `hydrated`,
       // never on `session.ready`.
@@ -623,7 +623,7 @@ function EditorSession({
   }, [canWrite, refreshSceneCache]);
 
   /**
-   * Local canvas edits → shared doc. Remote applies echo back through
+   * Local canvas edits -> shared doc. Remote applies echo back through
    * onChange but are guarded by isApplyingSceneRef.
    *
    * Excalidraw calls onChange on every render — every pointer move of a

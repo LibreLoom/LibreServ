@@ -53,7 +53,7 @@ _install_media_dev() {
 	return 1
 }
 
-# Kernel console (console=tty0 → /dev/console), not tty1. Switching VTs hid
+# Kernel console (console=tty0 -> /dev/console), not tty1. Switching VTs hid
 # the 5s disk-override prompt when chvt lagged or failed.
 _attach_console() {
 	_dev=""

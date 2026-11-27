@@ -52,7 +52,7 @@ func (s *ProvisioningService) Provision(deviceID, serviceType, clientIP string) 
 			return nil, fmt.Errorf("could not check your plan quota. Please try again in a moment")
 		}
 		if !allowed {
-			return nil, fmt.Errorf("this service is not included in your current plan. Upgrade in Settings → Subscription to enable it")
+			return nil, fmt.Errorf("this service is not included in your current plan. Upgrade in Settings -> Subscription to enable it")
 		}
 	}
 
@@ -564,7 +564,7 @@ func (s *ProvisioningService) RegisterRoute(deviceID, hostname string) error {
 		return fmt.Errorf("DNS zone is not configured")
 	}
 
-	// Create DNS CNAME: hostname → {tunnelID}.cfargotunnel.com
+	// Create DNS CNAME: hostname -> {tunnelID}.cfargotunnel.com
 	cnameTarget := fmt.Sprintf("%s.cfargotunnel.com", tunnelID)
 	if _, err := s.dns.CreateCNAME(dnsToken, zone, hostname, cnameTarget); err != nil {
 		return fmt.Errorf("could not create DNS record for %s: %w", hostname, err)
@@ -632,7 +632,7 @@ func (s *ProvisioningService) UnregisterRoute(deviceID, hostname string) error {
 	// The same confinement as registration: a device only ever removes
 	// addresses its own plan controls. One exception: a route this device
 	// has already registered stays removable even after the plan moved the
-	// base hostname — otherwise a free→paid or paid→free move would strand
+	// base hostname — otherwise a free->paid or paid->free move would strand
 	// its device_routes rows in the tunnel ingress forever. The lookup is
 	// by this device's own rows, so another device's hostnames remain
 	// untouchable. The original argument stays untouched for the lookup:

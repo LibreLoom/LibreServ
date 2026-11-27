@@ -33,6 +33,9 @@ import path from "node:path";
 
 const BARE = /(?<![\w:/[-])bg-(primary|secondary)(?![\w/\]-])/g;
 const CAPS = /(?<![\w:/[-])uppercase(?![\w/\]-])/g;
+// Unicode arrow characters are banned in UI source: draw an icon (lucide ArrowRight),
+// use <PathTrail> to point at a place, or write "to".
+const ARROWS = /[\u2190-\u21ff\u27f5-\u27f7\u2b05-\u2b07\u2794-\u27bf]/g;
 const LITERAL = /"([^"\n]*)"|`([^`]*)`|'([^'\n]*)'/g;
 const DIRECTIVE = /surface-scan:\s*(ignore-next-line|ignore-line|ignore-file)/;
 // A press utility that moves or resizes instead of scaling: translate,
@@ -108,6 +111,7 @@ const problems = [];
 const caps = [];
 const nakedMono = [];
 const shifts = [];
+const arrows = [];
 for (const dir of dirs) {
   for (const file of files(dir)) {
     const lines = fs.readFileSync(file, "utf8").split("\n");
@@ -126,10 +130,11 @@ for (const dir of dirs) {
         ignoreNext = false;
         return;
       }
+      for (const m of line.matchAll(ARROWS)) arrows.push(`${file}:${i + 1}: ${m[0]}`);
       for (const lit of line.matchAll(LITERAL)) {
         const text = lit[1] ?? lit[2] ?? lit[3] ?? "";
         for (const m of text.matchAll(BARE)) {
-          problems.push(`${file}:${i + 1}: ${m[0]} → surface-${m[1]}`);
+          problems.push(`${file}:${i + 1}: ${m[0]} -> surface-${m[1]}`);
         }
         for (const m of text.matchAll(CAPS)) {
           caps.push(`${file}:${i + 1}: ${m[0]}`);
@@ -149,6 +154,12 @@ for (const dir of dirs) {
   }
 }
 
+if (arrows.length) {
+  console.error(
+    `Unicode arrow characters (${arrows.length}). Draw an icon (lucide ArrowRight), point at places with <PathTrail>, or write "to":\n`
+    + arrows.map((p) => `  ${p}`).join("\n"),
+  );
+}
 if (caps.length) {
   console.error(
     `All-caps text (${caps.length}). Remove \`uppercase\`: headings and labels use sentence case.\n\n`
@@ -175,5 +186,5 @@ if (shifts.length) {
     + shifts.map((p) => `  ${p}`).join("\n"),
   );
 }
-if (problems.length || caps.length || nakedMono.length || shifts.length) process.exit(1);
-console.log("No bare surface backgrounds, all-caps text, naked font-mono, or shifting press states.");
+if (problems.length || arrows.length || caps.length || nakedMono.length || shifts.length) process.exit(1);
+console.log("No bare surface backgrounds, arrow characters, all-caps text, naked font-mono, or shifting press states.");

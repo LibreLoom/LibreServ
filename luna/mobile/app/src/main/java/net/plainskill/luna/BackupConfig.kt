@@ -63,7 +63,7 @@ object BackupConfig {
 
     fun photosDeniedMessage(): String =
         "Luna needs access to the photos and videos on this phone. " +
-            "Allow it in this phone's Settings → Apps → Luna → Permissions."
+            "Allow it in this phone's Settings -> Apps -> Luna -> Permissions."
 
     fun testSaved(context: Context): Result {
         val url = BackupPrefs.baseUrl(context)
@@ -72,7 +72,7 @@ object BackupConfig {
         if (url.isNullOrBlank() || token.isNullOrBlank()) {
             return Result(
                 false,
-                "You are not signed in. Tap Sign out, then sign in with an access token from Luna → Settings → Security.",
+                "You are not signed in. Tap Sign out, then sign in with an access token from Luna -> Settings -> Security.",
             )
         }
         if (driveId.isNullOrBlank()) {

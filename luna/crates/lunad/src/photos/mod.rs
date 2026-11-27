@@ -375,7 +375,7 @@ fn photo_key_hash(drive_id: &str, separator: &[u8], rel: &str) -> blake3::Hash {
 }
 
 /// The grid-sized WebP variant kept beside a 640 px thumbnail:
-/// `{hash}.v3.jpg` → `{hash}.s.v3.webp`.
+/// `{hash}.v3.jpg` -> `{hash}.s.v3.webp`.
 pub(crate) fn small_thumb_path(big: &Path) -> Option<PathBuf> {
     let name = big.file_name()?.to_str()?;
     let (hash, rest) = name.split_once('.')?;
@@ -2886,8 +2886,8 @@ pub fn list_cameras(
     Ok(out)
 }
 
-/// `path_grants = None` → Admin (allow all).
-/// `path_grants = Some(map)` → Member: only paths under that drive's prefixes;
+/// `path_grants = None` -> Admin (allow all).
+/// `path_grants = Some(map)` -> Member: only paths under that drive's prefixes;
 /// a missing drive key denies every path on that drive (never “allow all”).
 fn path_allowed_by_grants(
     path_grants: Option<&std::collections::HashMap<String, Vec<String>>>,

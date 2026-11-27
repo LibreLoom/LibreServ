@@ -156,8 +156,8 @@ console.log(`Calls the app makes:      ${calls.size}`);
 console.log(`Answered by the fake:     ${calls.size - missing.length - wrongMethod.length}`);
 console.log(`Wrong method in the fake: ${wrongMethod.length}`);
 console.log(`No handler at all:        ${missing.length}`);
-for (const m of wrongMethod) console.log(`  ${m.method} ${m.path}  (the fake only has ${m.others.join(", ")})  ← ${m.where}`);
-for (const m of missing) console.log(`  ${m.method} ${m.path}  ← ${m.where}`);
+for (const m of wrongMethod) console.log(`  ${m.method} ${m.path}  (the fake only has ${m.others.join(", ")})  <- ${m.where}`);
+for (const m of missing) console.log(`  ${m.method} ${m.path}  <- ${m.where}`);
 if (unresolved.length) {
   console.log(`Couldn't work out the address of ${unresolved.length} call(s):`);
   for (const u of unresolved) console.log(`  ${u}`);

@@ -42,13 +42,13 @@ describe("FileOpRow", () => {
   });
 
   it("draws a real icon on the more-problems control", () => {
-    // It used to end in a literal "→" character, which renders in the body
+    // It used to end in a literal "->" character, which renders in the body
     // font at body weight and reads as stray punctuation.
     const items = Array.from({ length: 4 }, (_, i) => fileClash(`i${i}`, `f${i}.txt`));
     const { container } = row([{ ...base, state: "waiting", items }]);
     const more = screen.getByRole("button", { name: "3 more problems" });
     expect(more.querySelector("svg")).toBeTruthy();
-    expect(container.textContent).not.toContain("→");
+    expect(container.textContent).not.toContain("->");
   });
 
   it("offers no Replace for a folder clash", () => {

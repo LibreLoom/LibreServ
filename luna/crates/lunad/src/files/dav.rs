@@ -216,7 +216,7 @@ fn require_dav_user(
     }
     Err(json_error(
         StatusCode::UNAUTHORIZED,
-        "Your Luna password does not work here. Enter your Luna username, and enter an access token from Settings → Security as the password.",
+        "Your Luna password does not work here. Enter your Luna username, and enter an access token from Settings -> Security as the password.",
     ))
 }
 

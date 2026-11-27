@@ -150,12 +150,12 @@ func (h *HealthHandler) DatabaseIntegrity(w http.ResponseWriter, r *http.Request
 			slog.Warn("database integrity check could not run", "error", err)
 			corruptResult := map[string]any{
 				"status": "corrupt", "reason": "corrupt", "corrupt": true,
-				"message": "Sol found a problem with the database file. Restore a database backup in Settings → Backups.",
+				"message": "Sol found a problem with the database file. Restore a database backup in Settings -> Backups.",
 			}
 			if errors.Is(err, fs.ErrNotExist) {
 				result = map[string]any{
 					"status": "unavailable", "reason": "missing", "corrupt": false,
-					"message": "The database file is missing. Restore a database backup in Settings → Backups.",
+					"message": "The database file is missing. Restore a database backup in Settings -> Backups.",
 				}
 			} else if errors.Is(err, database.ErrDatabaseCorrupt) {
 				// Same shape as a completed walk that found damage.
@@ -174,7 +174,7 @@ func (h *HealthHandler) DatabaseIntegrity(w http.ResponseWriter, r *http.Request
 		} else if corrupt {
 			result = map[string]any{
 				"status": "corrupt", "reason": "corrupt", "corrupt": true,
-				"message": "Sol found a problem with the database file. Restore a database backup in Settings → Backups.",
+				"message": "Sol found a problem with the database file. Restore a database backup in Settings -> Backups.",
 			}
 		} else {
 			result = map[string]any{"status": "ok", "reason": "ok", "corrupt": false}

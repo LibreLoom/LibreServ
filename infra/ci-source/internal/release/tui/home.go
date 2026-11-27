@@ -297,7 +297,7 @@ func (s *helpScreen) update(msg tea.Msg) (screen, tea.Cmd) {
 }
 func (*helpScreen) view(w, h int) frame {
 	return frame{title: "Help", help: "esc back", body: []string{
-		"  Home       ↑↓ choose a unit · b build · c cut · r resume a stopped cut",
+		"  Home       up/down choose a unit · b build · c cut · r resume a stopped cut",
 		"             v verify a published feed · u serve-dev · s secrets · d doctor",
 		"             R check everything again · q quit",
 		"",

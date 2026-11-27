@@ -288,7 +288,7 @@ pub(super) async fn add_member(
         ));
     }
 
-    // Same-user row on this subject → just retune it.
+    // Same-user row on this subject -> just retune it.
     let existing = db::list_access_members_for_subject(
         &conn,
         subj.kind,

@@ -168,7 +168,7 @@ export function needsPhotoPreview(name) {
 export function isTextFile(name) {
   const ext = fileExtension(name);
   if (TEXT_EXT.has(ext)) return true;
-  // No extension → treat as plain text only for short common names.
+  // No extension -> treat as plain text only for short common names.
   if (!ext) {
     const base = String(name || "").split("/").pop() || "";
     return /^(readme|license|licence|changelog|todo|authors|copying)$/i.test(base);

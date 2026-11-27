@@ -131,7 +131,7 @@ function buildSource(lunaId, routes) {
   };
 }
 
-/** GET /api/v1/cloud/lunas → lunas array. */
+/** GET /api/v1/cloud/lunas -> lunas array. */
 export async function listLunas() {
   const body = await api("/api/v1/cloud/lunas");
   return body.lunas;
@@ -151,7 +151,7 @@ export function accountSource(lunaId) {
   });
 }
 
-/** GET /api/v1/share with header X-Share-Token → { luna_id, luna_name, sent_by, scope: { kind, value }, expires_at }. */
+/** GET /api/v1/share with header X-Share-Token -> { luna_id, luna_name, sent_by, scope: { kind, value }, expires_at }. */
 export async function getShareInfo(token) {
   return api("/api/v1/share", { headers: { "X-Share-Token": token } });
 }

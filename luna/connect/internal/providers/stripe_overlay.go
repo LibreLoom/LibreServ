@@ -31,7 +31,7 @@ func CaptureStripeBase() {
 }
 
 // SetStripeRuntimeDB registers the shared DB used by RefreshStripe so every
-// blue/green instance reloads Admin → Connections Stripe keys before use.
+// blue/green instance reloads Admin -> Connections Stripe keys before use.
 func SetStripeRuntimeDB(db *database.DB) {
 	stripeRuntimeMu.Lock()
 	defer stripeRuntimeMu.Unlock()
@@ -40,7 +40,7 @@ func SetStripeRuntimeDB(db *database.DB) {
 
 // RefreshStripe reloads Stripe config from the database onto this process.
 // Call before webhook verification and Stripe API use so peers stay consistent
-// after another instance updates Admin → Connections.
+// after another instance updates Admin -> Connections.
 func RefreshStripe() {
 	stripeRuntimeMu.Lock()
 	db := stripeRuntimeDB

@@ -83,7 +83,7 @@ func (h *InviteHandler) GetInvite(w http.ResponseWriter, r *http.Request) {
 // RedeemInvite handles POST /api/v1/auth/invite/{token}/redeem (public)
 // {username, password}. Creates the user (inviter's role), marks the invite
 // redeemed, and sets the session cookies. MFA enrollment is deferred to the
-// mfa_enabled blocker (admin-without-MFA → blocked from UI, forced to enroll).
+// mfa_enabled blocker (admin-without-MFA -> blocked from UI, forced to enroll).
 func (h *InviteHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 	token := chi.URLParam(r, "token")
 	if token == "" {

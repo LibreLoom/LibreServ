@@ -4,7 +4,7 @@
 //! move or rename would strand every bookmark, recent and copied URL that
 //! pointed at it. Every move Luna performs already funnels through
 //! `access::repath_subjects_move` (API rename/move, move jobs, WebDAV);
-//! that function records `old → new` here, and the
+//! that function records `old -> new` here, and the
 //! resolve endpoint follows the trail when a link lands on a missing path.
 //!
 //! Rules:
@@ -21,7 +21,7 @@ use crate::access::normalize_subject_path;
 /// How long a forwarding address is kept.
 pub const FORWARD_TTL_SECS: i64 = 365 * 24 * 60 * 60;
 
-/// Hops followed before giving up (guards against cycles like A→B→A).
+/// Hops followed before giving up (guards against cycles like A->B->A).
 const MAX_HOPS: usize = 16;
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

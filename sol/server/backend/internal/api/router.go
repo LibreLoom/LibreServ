@@ -428,7 +428,7 @@ func (s *Server) setupRoutes() {
 				})
 			}
 
-			// Wi-Fi management (admin only) — Settings → Network. Backed by
+			// Wi-Fi management (admin only) — Settings -> Network. Backed by
 			// wpa_cli on headless/devices, no-op when no radio exists.
 			r.Route("/network/wifi", func(r chi.Router) {
 				r.Use(middleware.RequireRole("admin"))

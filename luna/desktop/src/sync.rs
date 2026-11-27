@@ -754,7 +754,7 @@ fn sync_once(
                 }
             }
             (Some((path, size, lm)), Some(re), None) => {
-                // Both exist, no ledger — treat newer mtime as winner; equal → keep both if sizes differ.
+                // Both exist, no ledger — treat newer mtime as winner; equal -> keep both if sizes differ.
                 if *size == re.size && (*lm - re.modified).abs() <= 2 {
                     ledger.insert(
                         rel.clone(),
@@ -795,7 +795,7 @@ fn sync_once(
                 }
             }
             (Some((path, size, lm)), None, Some(_)) => {
-                // Remote deleted → set the local copy aside in the pair's
+                // Remote deleted -> set the local copy aside in the pair's
                 // trash, never hard-delete: a forged listing could claim
                 // every file is gone. On failure keep the ledger entry so
                 // the move is retried next pass rather than resurrected as
@@ -826,7 +826,7 @@ fn sync_once(
                 bump(progress, pair_id, true, false);
             }
             (None, Some(re), Some(_)) => {
-                // Local deleted → delete remote
+                // Local deleted -> delete remote
                 set_current(progress, pair_id, &rel);
                 let remote_abs = join_remote(&remote.path, &rel);
                 luna::delete_path(base_url, token, &remote.drive_id, &remote_abs)?;

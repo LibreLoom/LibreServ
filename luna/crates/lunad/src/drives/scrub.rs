@@ -356,7 +356,7 @@ pub fn scrub_all_drives(conn: &Connection) -> anyhow::Result<ScrubReport> {
 
 /// Like [`hash_drive`], but does not hold the central `luna.db` mutex while
 /// walking/hashing — hashes live in the drive `.luna-<uuid>.sqlite3` microdb. Any one-shot
-/// central→drive migration runs under a brief lock, then the walk is unlocked.
+/// central->drive migration runs under a brief lock, then the walk is unlocked.
 pub fn hash_drive_unlocked(
     db: &crate::Db,
     drive_id: &str,

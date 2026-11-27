@@ -20,7 +20,7 @@ func writeCatalogApp(t *testing.T, dir, id, yaml string) {
 func TestAccessSchemaParse(t *testing.T) {
 	dir := t.TempDir()
 
-	// Web-only app (no access declared → defaults to web-only)
+	// Web-only app (no access declared -> defaults to web-only)
 	writeCatalogApp(t, dir, "webapp", `id: webapp
 name: Web App
 description: Test

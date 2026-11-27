@@ -1245,7 +1245,7 @@ pub fn delete_access_link(conn: &Connection, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Every member and link row on one subject (subject deleted → all access dies).
+/// Every member and link row on one subject (subject deleted -> all access dies).
 pub fn delete_access_for_subject(
     conn: &Connection,
     subject_kind: &str,

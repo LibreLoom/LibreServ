@@ -257,7 +257,7 @@ describe("FilePage", () => {
     // and nothing links to the parent folder or the drive root.
     expect(screen.queryByRole("link", { name: "docs" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Photos Drive" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /↑ Up one folder/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Up one folder/i })).not.toBeInTheDocument();
     const rowLinks = screen.getAllByRole("link", { name: "report.txt" });
     expect(rowLinks.some((a) =>
       a.getAttribute("href") === "/files/d1?path=docs%2Freport.txt")).toBe(true);
@@ -280,7 +280,7 @@ describe("FilePage", () => {
       .toHaveAttribute("href", "/files/d1?path=docs");
     expect(screen.getByRole("link", { name: "reports" }))
       .toHaveAttribute("href", "/files/d1?path=docs%2Freports");
-    expect(screen.getByRole("link", { name: /↑ Up one folder/i }))
+    expect(screen.getByRole("link", { name: /Up one folder/i }))
       .toHaveAttribute("href", "/files/d1?path=docs");
   });
 
@@ -451,7 +451,7 @@ describe("FilePage", () => {
       "href",
       "/files/d1?path=album%2Fvacation",
     );
-    expect(screen.getByRole("link", { name: "↑ Up one folder" })).toHaveAttribute("href", "/files/d1");
+    expect(screen.getByRole("link", { name: "Up one folder" })).toHaveAttribute("href", "/files/d1");
     // Breadcrumb root link back to the drive's top level.
     const rootCrumb = screen.getByRole("link", { name: "Photos Drive" });
     expect(rootCrumb).toHaveAttribute("href", "/files/d1");
@@ -459,7 +459,7 @@ describe("FilePage", () => {
 
     fireEvent.click(screen.getByRole("link", { name: "vacation" }));
     expect(await screen.findByText("beach.jpg")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "↑ Up one folder" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Up one folder" })).toHaveAttribute(
       "href",
       "/files/d1?path=album",
     );
@@ -521,7 +521,7 @@ describe("FilePage", () => {
     expect(screen.queryByText("171-photo.jpg")).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Trash" })).toBeInTheDocument();
     // Up and the root crumb lead back to the drive, like any folder.
-    expect(screen.getByRole("link", { name: "↑ Up one folder" })).toHaveAttribute("href", "/files/d1");
+    expect(screen.getByRole("link", { name: "Up one folder" })).toHaveAttribute("href", "/files/d1");
     expect(screen.getByRole("link", { name: "Photos Drive" })).toHaveAttribute("href", "/files/d1");
     // Items inside trash keep the folder row minus share/protect/rename —
     // plus Restore and Delete permanently. Upload/create stay off (nothing

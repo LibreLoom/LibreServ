@@ -23,7 +23,7 @@ use crate::net::connect::ConnectService;
 
 /// Shown on every cloud backup while Luna Connect is not set up for this Luna.
 pub const NOT_SET_UP: &str =
-    "Connect this Luna to Luna Connect in Settings → About → Advanced to use cloud backups.";
+    "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups.";
 
 const REMOTE_DELETE_FAILED: &str =
     "Luna could not delete the cloud copies in Luna Connect. Try again.";
@@ -1352,7 +1352,7 @@ mod tests {
 
     #[test]
     fn the_not_set_up_message_points_to_about_advanced() {
-        assert!(NOT_SET_UP.contains("Settings → About → Advanced"));
+        assert!(NOT_SET_UP.contains("Settings -> About -> Advanced"));
     }
 
     #[test]

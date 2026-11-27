@@ -14,22 +14,22 @@ If 1.7 hasn't landed, `upload-slow` (a) stays open after this stream.
 
 ## 1. Inventory: file operations in `luna/web` today
 
-| # | Operation | Started by (file → function) | Wire | Progress today | Errors today | Completion today | In the card? |
+| # | Operation | Started by (file -> function) | Wire | Progress today | Errors today | Completion today | In the card? |
 |---|---|---|---|---|---|---|---|
-| 1 | Upload in the explorer (drive) | `components/files/DriveFileExplorer.jsx` → `uploadFiles` → `lib/fileSource.jsx` `driveSource.uploadFile` | ≤ 32 MB: `postFormProgress` → `POST /api/v1/drives/{id}/files/upload` (multipart). > 32 MB: `POST /api/v1/uploads`, then 8 MB `putBinaryProgress` chunks via `sendChunkWithRetry` (about 2 min of retries on 0/408/429/502/503/504), then `POST /api/v1/uploads/{id}/complete` | XHR progress, max 10 updates/s, kept in the explorer's own `useState` and drawn by `UploadProgressList`. **Lost when the explorer unmounts.** The upload loop keeps running unseen, and its toast still fires (what Max saw in `upload-slow`). | Only the first error per batch goes to `setActionError` → `useStrandedErrorToast` → error toast. The rest are dropped. A name clash is just an error (`409`, no `code`). On any error the chunked path calls `DELETE /api/v1/uploads/{id}`. | Row removed; one success toast per batch (`"N files uploaded."`). Each call to `uploadFiles` runs its own `mapPool(…, 2)`, so two drops mean 4 uploads at once. | **Yes**, always |
-| 2 | Drop / pick files | `components/files/FileBrowser.jsx` → `handleOsDrop`, `onFolderDrop`, the hidden `<input type="file" multiple>` at the Upload button, the `u` shortcut. `components/files/UploadFilesPanel.jsx` for folders where the person can upload but not view. Both use `lib/collectUploadFiles.js` `filesFromDataTransfer` | n/a | n/a | `readEntry` uses `Promise.all`, so **one unreadable entry rejects the whole drop**. Empty folders are dropped. **There's no folder picker** (no `webkitdirectory`). | n/a | **Yes** (input side) |
-| 3 | Upload on a share link | `pages/PublicSharePage.jsx` → `uploadOne` + its own batch loop → `shareSource.uploadFile` → `uploadBlob` (`/s/{token}/upload…`, chunked) | chunked | A second copy of the upload state, drawn with the imported `UploadProgressList` | `uploadError` PageNotice, first error only | Toast | **Yes** |
-| 4 | Gallery upload | `pages/GalleryPage.jsx` → `uploadFiles` mutation | One `postForm` after another into `Photos` on the first writable drive | **None** | `setError` banner. **Stops at the first failure**, so a clash ends the batch. | Toast, invalidates gallery, then `rescan` | **Yes** |
-| 5 | Copy / move from the picker | `DriveFileExplorer.jsx` → `transferMutation` → `submitBatch` → `POST /api/v1/jobs` once per path | Jobs | `pages/FilePage.jsx` polls `GET /api/v1/jobs` every 1 s while any job is `running`/`queued` and draws `activeJobs` cards with Cancel (`DELETE /api/v1/jobs/{id}`). For admins this list is **everyone's** jobs. | Enqueue errors → `actionError`. **A job that ends in `error` or `interrupted` is filtered out by `jobBusy` and vanishes: the silent swallow** (`copy-fails-drive-full`, `move-fails-partway`). `409` clash has no `code`. lunad allows `MAX_QUEUED_PER_USER = 4` running jobs, so **the 5th path answers `503` and the rest are never sent**. | Toast **at enqueue** (`"Luna is copying those files."`), which counts as progress under the AGENTS toast rules. `prevBusyJobIds` effect invalidates lists. No completion toast. | **Yes** |
-| 6 | Drag to move (rows, crumbs, header drive menu) | `hooks/useDriveMove.js` (used by `FileBrowser` drops and the `DriveMenu` drop in `FilePage.jsx`) | Jobs | Same as 5 | Same as 5. `broadens_access` → `ConfirmModal` (in both `DriveFileExplorer` and `FilePage`) | Enqueue toast | **Yes** |
-| 7 | Move to Trash | `DriveFileExplorer.jsx` → `removeMutation` (one `source.remove` after another) | `DELETE /api/v1/drives/{id}/files?path=` → `files::delete_to_trash`: a same-drive `rename_noreplace`, **instant even for huge folders** | None | Stops at the first failure → `actionError` | Toast | **Only for batches.** A long multi-select is noticeable; one item is not. Goes through the 600 ms rule (§2.6). |
-| 8 | Restore from Trash | `DriveFileExplorer.jsx` → `restoreMutation` (`submitBatch` → `POST …/files/restore`) | Rename, instant | None | First failure; a clash goes to the restore-name modal | Toast | Batches only (600 ms rule). The single-item modal flow stays. |
-| 9 | Delete permanently | `DriveFileExplorer.jsx` → `purgeMutation` (one `POST …/files/purge` after another) | `remove_dir_all` in `spawn_blocking`: **slow for big folders** | None | First failure | Toast | **Yes** |
-| 10 | Empty Trash | `DriveFileExplorer.jsx` → `emptyTrashMutation` → `POST …/files/purge {path: ".luna-trash"}` | One long blocking request | Button spinner in the ConfirmModal | `actionError` | Toast | **Yes** |
-| 11 | Restore a folder/file from a drive backup (row action) | `components/files/backupsView.jsx` → `BackupRowActions` `restore` mutation → `POST /api/v1/drives/{id}/backups/{bid}/restore` | `copy_tree` in `spawn_blocking`, no progress | Button `loading` | Error toast | Toast | **Yes** |
-| 12 | Restore a file version from a backup | `backupsView.jsx` → `VersionsModal` `restore` | Same endpoint | Button `loading` in the modal | PageNotice in the modal | Toast `"Restored as …"` | No. The open modal owns it (AGENTS toast rules). |
-| 13 | Folder download (zip) | `<a href={source.downloadHref(…)}>` in `DriveFileExplorer.jsx` `DownloadButton`, `FileRow.jsx`, `FileBrowser.jsx` (`d` shortcut, selection bar) | `GET …/files/content?download=1` → `serve_folder_zip` **builds the whole zip into a temp file before it sends headers** | **None.** The click seems to do nothing for a while. | An error such as `"That folder has too many files…"` arrives as a JSON body that the browser downloads or shows | Browser download bar | **Yes**, last and deferrable (R2 + F8) |
-| 14 | Gallery "download selected" | `GalleryPage.jsx` → `downloadSelected` → `POST /api/v1/gallery/download` → `saveDownloadResponse` | Streamed to a file the person picks (`showSaveFilePicker`); `res.blob()` only where the browser has no picker | None | Error toast naming the failure (no save location, no space, connection, server message); **no per-photo fallback**. Over 200 photos is refused up front. | Browser download or the chosen file | No, and not planned |
+| 1 | Upload in the explorer (drive) | `components/files/DriveFileExplorer.jsx` -> `uploadFiles` -> `lib/fileSource.jsx` `driveSource.uploadFile` | ≤ 32 MB: `postFormProgress` -> `POST /api/v1/drives/{id}/files/upload` (multipart). > 32 MB: `POST /api/v1/uploads`, then 8 MB `putBinaryProgress` chunks via `sendChunkWithRetry` (about 2 min of retries on 0/408/429/502/503/504), then `POST /api/v1/uploads/{id}/complete` | XHR progress, max 10 updates/s, kept in the explorer's own `useState` and drawn by `UploadProgressList`. **Lost when the explorer unmounts.** The upload loop keeps running unseen, and its toast still fires (what Max saw in `upload-slow`). | Only the first error per batch goes to `setActionError` -> `useStrandedErrorToast` -> error toast. The rest are dropped. A name clash is just an error (`409`, no `code`). On any error the chunked path calls `DELETE /api/v1/uploads/{id}`. | Row removed; one success toast per batch (`"N files uploaded."`). Each call to `uploadFiles` runs its own `mapPool(…, 2)`, so two drops mean 4 uploads at once. | **Yes**, always |
+| 2 | Drop / pick files | `components/files/FileBrowser.jsx` -> `handleOsDrop`, `onFolderDrop`, the hidden `<input type="file" multiple>` at the Upload button, the `u` shortcut. `components/files/UploadFilesPanel.jsx` for folders where the person can upload but not view. Both use `lib/collectUploadFiles.js` `filesFromDataTransfer` | n/a | n/a | `readEntry` uses `Promise.all`, so **one unreadable entry rejects the whole drop**. Empty folders are dropped. **There's no folder picker** (no `webkitdirectory`). | n/a | **Yes** (input side) |
+| 3 | Upload on a share link | `pages/PublicSharePage.jsx` -> `uploadOne` + its own batch loop -> `shareSource.uploadFile` -> `uploadBlob` (`/s/{token}/upload…`, chunked) | chunked | A second copy of the upload state, drawn with the imported `UploadProgressList` | `uploadError` PageNotice, first error only | Toast | **Yes** |
+| 4 | Gallery upload | `pages/GalleryPage.jsx` -> `uploadFiles` mutation | One `postForm` after another into `Photos` on the first writable drive | **None** | `setError` banner. **Stops at the first failure**, so a clash ends the batch. | Toast, invalidates gallery, then `rescan` | **Yes** |
+| 5 | Copy / move from the picker | `DriveFileExplorer.jsx` -> `transferMutation` -> `submitBatch` -> `POST /api/v1/jobs` once per path | Jobs | `pages/FilePage.jsx` polls `GET /api/v1/jobs` every 1 s while any job is `running`/`queued` and draws `activeJobs` cards with Cancel (`DELETE /api/v1/jobs/{id}`). For admins this list is **everyone's** jobs. | Enqueue errors -> `actionError`. **A job that ends in `error` or `interrupted` is filtered out by `jobBusy` and vanishes: the silent swallow** (`copy-fails-drive-full`, `move-fails-partway`). `409` clash has no `code`. lunad allows `MAX_QUEUED_PER_USER = 4` running jobs, so **the 5th path answers `503` and the rest are never sent**. | Toast **at enqueue** (`"Luna is copying those files."`), which counts as progress under the AGENTS toast rules. `prevBusyJobIds` effect invalidates lists. No completion toast. | **Yes** |
+| 6 | Drag to move (rows, crumbs, header drive menu) | `hooks/useDriveMove.js` (used by `FileBrowser` drops and the `DriveMenu` drop in `FilePage.jsx`) | Jobs | Same as 5 | Same as 5. `broadens_access` -> `ConfirmModal` (in both `DriveFileExplorer` and `FilePage`) | Enqueue toast | **Yes** |
+| 7 | Move to Trash | `DriveFileExplorer.jsx` -> `removeMutation` (one `source.remove` after another) | `DELETE /api/v1/drives/{id}/files?path=` -> `files::delete_to_trash`: a same-drive `rename_noreplace`, **instant even for huge folders** | None | Stops at the first failure -> `actionError` | Toast | **Only for batches.** A long multi-select is noticeable; one item is not. Goes through the 600 ms rule (§2.6). |
+| 8 | Restore from Trash | `DriveFileExplorer.jsx` -> `restoreMutation` (`submitBatch` -> `POST …/files/restore`) | Rename, instant | None | First failure; a clash goes to the restore-name modal | Toast | Batches only (600 ms rule). The single-item modal flow stays. |
+| 9 | Delete permanently | `DriveFileExplorer.jsx` -> `purgeMutation` (one `POST …/files/purge` after another) | `remove_dir_all` in `spawn_blocking`: **slow for big folders** | None | First failure | Toast | **Yes** |
+| 10 | Empty Trash | `DriveFileExplorer.jsx` -> `emptyTrashMutation` -> `POST …/files/purge {path: ".luna-trash"}` | One long blocking request | Button spinner in the ConfirmModal | `actionError` | Toast | **Yes** |
+| 11 | Restore a folder/file from a drive backup (row action) | `components/files/backupsView.jsx` -> `BackupRowActions` `restore` mutation -> `POST /api/v1/drives/{id}/backups/{bid}/restore` | `copy_tree` in `spawn_blocking`, no progress | Button `loading` | Error toast | Toast | **Yes** |
+| 12 | Restore a file version from a backup | `backupsView.jsx` -> `VersionsModal` `restore` | Same endpoint | Button `loading` in the modal | PageNotice in the modal | Toast `"Restored as …"` | No. The open modal owns it (AGENTS toast rules). |
+| 13 | Folder download (zip) | `<a href={source.downloadHref(…)}>` in `DriveFileExplorer.jsx` `DownloadButton`, `FileRow.jsx`, `FileBrowser.jsx` (`d` shortcut, selection bar) | `GET …/files/content?download=1` -> `serve_folder_zip` **builds the whole zip into a temp file before it sends headers** | **None.** The click seems to do nothing for a while. | An error such as `"That folder has too many files…"` arrives as a JSON body that the browser downloads or shows | Browser download bar | **Yes**, last and deferrable (R2 + F8) |
+| 14 | Gallery "download selected" | `GalleryPage.jsx` -> `downloadSelected` -> `POST /api/v1/gallery/download` -> `saveDownloadResponse` | Streamed to a file the person picks (`showSaveFilePicker`); `res.blob()` only where the browser has no picker | None | Error toast naming the failure (no save location, no space, connection, server message); **no per-photo fallback**. Over 200 photos is refused up front. | Browser download or the chosen file | No, and not planned |
 | 15 | Editor saves, form pictures, office sessions | `saveFile`, `uploadFormPicture`, … | n/a | Editors own their save state | n/a | n/a | No |
 | 16 | Cloud restore / private restore | `CloudRestoreCard.jsx`, `PrivateRestoreCard.jsx` | n/a | Their own stateful cards | n/a | n/a | No. Settings and recovery flows, not file explorer work. |
 
@@ -39,9 +39,9 @@ If 1.7 hasn't landed, `upload-slow` (a) stays open after this stream.
 - When a copy, or a cross-drive move, fails or is cancelled during the copy phase, `jobs.rs` removes the partial destination (`owned_dest`), and the **source is untouched**. A same-drive move is one rename and can't fail partway.
   - One exception: in a cross-drive move, if moving the originals to Trash fails after the copy, both copies remain.
   - On every end state, `update_job_progress(total, total)` runs, so **a failed job reports 100%**. R1 fixes this.
-- A job name clash is refused **at enqueue** (`JobError::Conflict` → `409`, no `code`). It is checked only on the top-level name, so it is a whole-file or whole-folder clash.
+- A job name clash is refused **at enqueue** (`JobError::Conflict` -> `409`, no `code`). It is checked only on the top-level name, so it is a whole-file or whole-folder clash.
 - An upload name clash is found only at `/complete`. `POST /api/v1/uploads` doesn't check names. `complete()` doesn't change the session state on a clash, so the session stays usable: the client can call `/complete?overwrite=1` again with no re-upload.
-- `uploads::complete` already has `rename_on_conflict` (`find_free_name` → `name (1).ext`), but only share drop boxes use it.
+- `uploads::complete` already has `rename_on_conflict` (`find_free_name` -> `name (1).ext`), but only share drop boxes use it.
 - Upload folders are created on demand (`dest_dir_create`), so lunad accepts nested paths for folder uploads. The fake rejects them (`needFolder`).
 - `sweep_orphans` removes upload sessions idle for 24 h (`ORPHAN_IDLE_SECS`).
 - Empty trash, permanent delete and backup restore run in `spawn_blocking` holding their guard. They **finish even if the tab goes away**.
@@ -153,12 +153,12 @@ Item = {
 ### 2.5 Running copy/move jobs
 
 - **Client queue:** at most 4 accepted jobs running for this tab (`MAX_QUEUED_PER_USER`). The next item is sent when one finishes.
-  - `503` with `code: "queue_full"` (R1) → item `submitting` with the line `Waiting for Luna to finish other copies…`.
+  - `503` with `code: "queue_full"` (R1) -> item `submitting` with the line `Waiting for Luna to finish other copies…`.
   - Retry after the next own job ends, or after 5 s.
 - **Polling:** `GET /api/v1/jobs?limit=200` every 1 s while any own job is `running`, **filtered to this tab's job ids**. If an id is missing, fall back to `GET /api/v1/jobs/{id}`.
-  - `done` → item done, invalidate `["files", from]`, `["files", to]`, `["trash", from]`, `["trash", to]` and `["jobs"]` (the same keys `prevBusyJobIds` uses today).
-  - `error` / `interrupted` → `failed`, with lunad's `error` text. It is never dropped.
-  - `cancelled` → `cancelled`.
+  - `done` -> item done, invalidate `["files", from]`, `["files", to]`, `["trash", from]`, `["trash", to]` and `["jobs"]` (the same keys `prevBusyJobIds` uses today).
+  - `error` / `interrupted` -> `failed`, with lunad's `error` text. It is never dropped.
+  - `cancelled` -> `cancelled`.
 - **Clash at enqueue** (`409 code: "exists"`, plus `existing_kind` from R1):
   - **Keep both:** submit again with `on_conflict: "keep_both"`. lunad picks `name (1)`.
   - **Replace** (only when `existing_kind === "file"` and it isn't a same-folder copy):
@@ -186,10 +186,10 @@ Item = {
 - Single trash and restore stay as they are.
 - Confirm modals now close on confirm and hand the work to the store. The error shows in its row, not in the modal and not as a toast.
 
-### 2.7 "N more problems →"
+### 2.7 "N more problems ->"
 
 - Each operation row shows **at most one** problem inline, the oldest, with its buttons.
-- Below it, a `Button variant="ghost" size="sm"` labelled `1 more problem →` / `14 more problems →`. It opens `FileOpProblemsModal`, a `ModalCard` titled for that operation, which lists every problem in that operation with its own buttons.
+- Below it, a `Button variant="ghost" size="sm"` labelled `1 more problem ->` / `14 more problems ->`. It opens `FileOpProblemsModal`, a `ModalCard` titled for that operation, which lists every problem in that operation with its own buttons.
 - Bulk buttons in the modal footer, shown only when they apply:
   - `Replace all`, `Keep both for all`, `Skip all` (name clashes). These set `op.policy`, so clashes found later in the same operation follow them. The footer note says so.
   - `Try all again` (retryable failures)
@@ -210,7 +210,7 @@ Item = {
   - Aborting (cancelling the operation) stops the walk where it is: a file already being read is dropped instead of queued, and no further folder is entered.
   - For picker input it uses `file.webkitRelativePath`. The picker hands over a **flat list of files**, so an empty folder inside the picked one leaves no trace: the picker cannot copy it. The code says so instead of pretending — the menu item reads `Skips empty folders`, the panel prints the same line under `Choose a folder`, and a pick that comes back with no files says `That folder has no files in it.` Dragging the folder does copy empty folders.
 - **Problem folders:** a bad file becomes a failed row. Every other file continues.
-- **A file in the way:** lunad answers `409` with the *folder* wording for a file of that name too, so the runner asks `stat` what is really there. A folder is success; a file fails the row with `couldn't be made: a file named {name} is already there.` Every file under it then gets lunad's `That destination is not a folder.` These are grouped through "N more problems →".
+- **A file in the way:** lunad answers `409` with the *folder* wording for a file of that name too, so the runner asks `stat` what is really there. A folder is success; a file fails the row with `couldn't be made: a file named {name} is already there.` Every file under it then gets lunad's `That destination is not a folder.` These are grouped through "N more problems ->".
 - **Folder-only drops:** a folder holding only empty folders uploads no bytes, so the card counts folders — `Made 2 folders in Documents`, meta `2 folders made`, a moving bar rather than one stuck at 0%, and the success toast `Made 2 folders.` It never says `0 of 0 files`.
 - **Cancel:** a folder being made stops before its next level. Folders already created stay (Luna has them and nothing here can take them back), and the row says `Cancelled`.
 - **Single-file share links:** a dropped folder is refused up front with `Choose one file to replace this file.` — the walk would otherwise find many files after the operation had already started.
@@ -273,7 +273,7 @@ failure nobody had read yet, and it could not be undone. A finished operation
 clears itself after 4 s; a failed one stays until it is retried or removed. A
 single row is still cleared with its own `Clear`.
 
-**Operation status line, while running → when done**
+**Operation status line, while running -> when done**
 
 | Kind | Running | Done | Partial |
 |---|---|---|---|
@@ -323,7 +323,7 @@ single row is still cleared with its own `Clear`.
 
 **Operation buttons:** `Cancel` (running), `Clear` (finished with problems).
 
-**Overflow:** `1 more problem →`, `{n} more problems →`
+**Overflow:** `1 more problem ->`, `{n} more problems ->`
 
 **Problems modal**
 - Title: `Problems with this upload` / `Problems with this copy` / `Problems with this move` / `Problems with this task`.
@@ -359,7 +359,7 @@ Toast text is plain: no pills.
 ```
 R1 (haiku, lunad) ─┐            ┌─ F2 (dock UI)
                    ├─ F7 (fake) │
-F1 (store/engine) ─┘            └─ F3 → F4 → F5 → F6 → [R2 → F8 optional]
+F1 (store/engine) ─┘            └─ F3 -> F4 -> F5 -> F6 -> [R2 -> F8 optional]
 ```
 
 - R1 and F1 share no files and can run in parallel.
@@ -405,12 +405,12 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
 6. `access_public.rs` `public_upload_complete`: accept `keep_both=1`. `rename_on_conflict = (link.caps & CAP_VIEW == 0) || keep_both == "1"`.
 7. **Job name clashes.** `jobs.rs`:
    - Add `JobError::NameTaken { existing_dir: bool }`, returned by `prepare`'s name check instead of `Conflict`. Keep `Conflict` for the private-prefix case.
-   - Add `on_conflict: OnConflict { Fail, KeepBoth }` to `enqueue` and `prepare`. `api/jobs.rs` `CreateJob` gets `#[serde(default)] on_conflict: Option<String>`; `"keep_both"` → `KeepBoth`, anything else → `Fail`.
+   - Add `on_conflict: OnConflict { Fail, KeepBoth }` to `enqueue` and `prepare`. `api/jobs.rs` `CreateJob` gets `#[serde(default)] on_conflict: Option<String>`; `"keep_both"` -> `KeepBoth`, anything else -> `Fail`.
    - With `KeepBoth` and a plain source (`src_item.is_none()`), set `name = find_free_name(&dest_dir, &name)` and recompute `dest` / `dest_rel`.
    - With a private source item, return `409` `code: "keep_both_unsupported"`, `"Luna can't keep two private items with the same name here. Choose Skip, or rename one first."`
-   - `map_job_err(NameTaken)` → the `409 exists` body with `existing_kind`.
+   - `map_job_err(NameTaken)` -> the `409 exists` body with `existing_kind`.
    - `plain_job_error(NameTaken)` = `"A file or folder with this name is already there."`
-8. `api/jobs.rs` `map_job_err(QueueFull)` → `json_error_code(503, "queue_full", <existing text>)`.
+8. `api/jobs.rs` `map_job_err(QueueFull)` -> `json_error_code(503, "queue_full", <existing text>)`.
 9. **Job end in `jobs.rs` (`(state, error)` block):**
    - Call `update_job_progress(total, total)` **only when `state == "done"`**.
    - For `error` where `st.owned_dest` cleanup runs, append `" Luna removed the partial copy."` (copy) or `" Nothing was moved. Your files are still where they were."` (move).
@@ -419,14 +419,14 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
    - For no-space errors, look up the destination drive label (`db::get_drive`) and write `"{label} is full. Free up some space on it and try again."`, plus the copy/move suffix.
    - Use `ErrorKind::StorageFull` / `QuotaExceeded` alongside the existing `"No space"` string match.
 10. **Tests** (added, not run):
-    - Upload create clash → `409 exists file`.
-    - Create with `on_conflict` → 200.
-    - `complete?keep_both=1` → `name (1).ext`.
+    - Upload create clash -> `409 exists file`.
+    - Create with `on_conflict` -> 200.
+    - `complete?keep_both=1` -> `name (1).ext`.
     - Multipart `keep_both=1`.
-    - Create when free space is short → 507.
-    - Job clash → `409 exists` with `existing_kind: "dir"` for a folder.
+    - Create when free space is short -> 507.
+    - Job clash -> `409 exists` with `existing_kind: "dir"` for a folder.
     - Job `on_conflict: "keep_both"` lands `name (1)`.
-    - Private source keep-both → `keep_both_unsupported`.
+    - Private source keep-both -> `keep_both_unsupported`.
     - Failed job keeps its real progress and gets the suffix.
     - `queue_full` code.
 
@@ -478,7 +478,7 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
 2. **`uploadRunner.js`:** the global pool (`UPLOAD_PARALLEL = 3`), the name check before upload (§2.4), the decision rules, online retry, `mkdir` for empty folders, and per-folder invalidation through `fileListKey(op.source, op.driveId, folder)`.
 3. **`jobRunner.js`:** the client queue (max 4), polling `/api/v1/jobs?limit=200` filtered to this tab's ids, `queue_full` waits, and the clash/broaden decisions. Replace = `source.remove`, then submit again (§2.5). Invalidation keys as in §2.5.
 4. **`requestRunner.js`:** runs items in order, continues past failures, indeterminate when there is no count.
-5. **`errors.js`:** `classifyError(err, kind)` → `{ message, retryable, decision? }`.
+5. **`errors.js`:** `classifyError(err, kind)` -> `{ message, retryable, decision? }`.
    - Keys off `err.status`, `err.code` (`exists` with `err.data.existing_kind`, `broadens_access`, `queue_full`, `keep_both_unsupported`).
    - Status 0 = retryable.
    - Uses `apiErrorMessage` with the fallbacks in §2.11.
@@ -486,7 +486,7 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
 7. **`FileOpsContext.jsx`:**
    - `FileOpsProvider` (creates the store once with `useRef`, injects `useQueryClient` / `useToast().addToast` / `haptic`), `useFileOps()`, `useFileOpsState(selector)` (`useSyncExternalStore`).
    - The `beforeunload` guard on `hasBrowserWork()`.
-   - The `pagehide` keepalive `DELETE` for open chunked sessions (drive and share URLs, using `withCsrfHeaders` and the share password header that the share source exposes; add `source.cancelUploadUrl(uploadId)` → `{ url, headers }` if needed).
+   - The `pagehide` keepalive `DELETE` for open chunked sessions (drive and share URLs, using `withCsrfHeaders` and the share password header that the share source exposes; add `source.cancelUploadUrl(uploadId)` -> `{ url, headers }` if needed).
 8. **`fileSource.jsx`:**
    - `uploadFile(driveId, file, destPath, name, { signal, onSession, onProgress, onConflict, onRetry })`. `onConflict` is `"replace"` or `"keep_both"`:
      - multipart: `&overwrite=1` / `&keep_both=1`
@@ -546,7 +546,7 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
 - The dock renders nothing with no visible operations.
 - Render tests use `createFileOpsStore({ initialOps })` fixtures for:
   - one running upload
-  - a folder upload with 15 clashes (shows the first clash plus `14 more problems →`, and the modal lists 15 with `Replace all` / `Keep both for all` / `Skip all`)
+  - a folder upload with 15 clashes (shows the first clash plus `14 more problems ->`, and the modal lists 15 with `Replace all` / `Keep both for all` / `Skip all`)
   - a folder clash (no Replace)
   - an offline-failed item (`Try again`)
   - a failed job showing lunad's text
@@ -572,7 +572,7 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
 **Changes:**
 1. **`DriveFileExplorer`:**
    - Delete the `uploads` / `uploadsRef` state, `patchUpload` / `removeUpload` / `cancelUpload`, `mapPool`, `UPLOAD_PARALLEL` and the `UploadProgressList` render.
-   - `uploadFiles(input, destFolder)` → `fileOps.startUpload({ source, driveId, destFolder, destLabel: <folder name or driveLabel>, dropped | files })`.
+   - `uploadFiles(input, destFolder)` -> `fileOps.startUpload({ source, driveId, destFolder, destLabel: <folder name or driveLabel>, dropped | files })`.
    - Keep the `source.isFile && >1 file` rule as an op-level error.
    - Keep `export function UploadProgressList` for now (F4 removes it).
 2. **`FileBrowser`:**
@@ -608,7 +608,7 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
 - **`PublicSharePage`:** remove its own `uploads` state, `uploadOne`, its batch loop and `UploadProgressList`. Use `startUpload({ source, driveId: token, … })`, and render `<FileOpsDock />` inside the page (it sits outside `AppShell`).
   - Drop-box links never get decisions (lunad renames).
   - `batchDone` UI reads from the store's operation state.
-- **`GalleryPage`:** `uploadFiles` → `startUpload({ kind: "gallery", destFolder: "Photos", invalidateKeys: [["gallery"], ["gallery-status"]], afterFinish: () => rescan })`. The same drive choice as today, so progress and clashes work.
+- **`GalleryPage`:** `uploadFiles` -> `startUpload({ kind: "gallery", destFolder: "Photos", invalidateKeys: [["gallery"], ["gallery-status"]], afterFinish: () => rescan })`. The same drive choice as today, so progress and clashes work.
 - Delete the `UploadProgressList` export from `DriveFileExplorer.jsx`.
 
 **Acceptance:**
@@ -632,7 +632,7 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
 - `luna/web/src/pages/FilePage.jsx` (+ `FilePage.test.jsx`)
 
 **Changes:**
-- Signed-in copy/move → `startJobs(...)`. The picker modal closes on choosing a destination. The guest same-link move (`source.move`) stays as it is, with its toast.
+- Signed-in copy/move -> `startJobs(...)`. The picker modal closes on choosing a destination. The guest same-link move (`source.move`) stays as it is, with its toast.
 - `useDriveMove` becomes a thin wrapper over `startJobs` (same call shape for its callers), with no `onBroaden` / `onError` for job failures.
 - **`FilePage`:** delete the `jobs` query, `cancelMutation`, the `activeJobs` cards, the broaden `ConfirmModal` and its state. Remove the explorer's `jobs` query and `prevBusyJobIds` effect (the store invalidates now).
 - Remove the enqueue toasts.
@@ -691,18 +691,18 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
 2. **Jobs in the fake:**
    - State `error` (not `failed`).
    - No `queued` state.
-   - Clash → `409 exists` with `existing_kind` unless `on_conflict: "keep_both"`.
+   - Clash -> `409 exists` with `existing_kind` unless `on_conflict: "keep_both"`.
    - `503 queue_full` past 4 running per user.
    - Failure messages and suffixes match R1.
    - Progress stays at the failure point.
    - (The job-atomicity fix is phase 1.6, already landed.)
 3. **Scenarios:**
-   - `move-fails-partway` → a **cross-drive** move to Backup (a same-drive move is a rename in lunad and can't fail halfway). Check text: `Row says it failed and "Nothing was moved. Your files are still where they were."`, `Spain is untouched; Backup has no partial copy`.
+   - `move-fails-partway` -> a **cross-drive** move to Backup (a same-drive move is a rename in lunad and can't fail halfway). Check text: `Row says it failed and "Nothing was moved. Your files are still where they were."`, `Spain is untouched; Backup has no partial copy`.
    - `move-name-clash` check: `the copy offers Keep both / Skip; Keep both lands notes (1).txt`.
    - `copy-to-full-drive` check: `refused straight away; the row says there isn't enough room and no bar keeps running`.
    - `upload-ok` check: `Three at a time, rest wait`.
    - `upload-slow` checks add: `Navigate to Dashboard and back: the same upload is still running in the card`.
-   - New: `files/upload-many-clashes` (seed 15 names that clash; check `14 more problems →`, `Keep both for all`).
+   - New: `files/upload-many-clashes` (seed 15 names that clash; check `14 more problems ->`, `Keep both for all`).
    - New: `files/upload-folder-mixed` (folder with clashes plus a name lunad refuses; the rest uploads).
    - New: `files/trash-empty-slow` (fault `slow:6000` on purge).
    - New: `files/restore-backup-slow`.
@@ -721,7 +721,7 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
 **R2 (haiku).** Owned files: `luna/crates/lunad/src/api/files.rs` (new routes only), `luna/crates/lunad/src/api/files/http_tests.rs`.
 - `POST /api/v1/drives/{id}/files/zip {path}`:
   - Builds the zip exactly as `serve_folder_zip` does, in `spawn_blocking`.
-  - Keeps the tempfile in an in-memory map: `token → (tempfile, name, user_id, expires = 10 min)`.
+  - Keeps the tempfile in an in-memory map: `token -> (tempfile, name, user_id, expires = 10 min)`.
   - Answers `{ token, name, size }`, with the same errors as today.
 - `GET /api/v1/zips/{token}`:
   - Same user only, used once.
@@ -738,7 +738,7 @@ Self-check rules for every brief: never run tests. Frontend agents may run only 
 
 ---
 
-## 5. Gallery scenarios → briefs
+## 5. Gallery scenarios -> briefs
 
 | Scenario | Closed by |
 |---|---|

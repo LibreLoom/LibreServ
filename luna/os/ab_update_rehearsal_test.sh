@@ -85,7 +85,7 @@ fi
 assert_file_has "$ROOT/web/src/components/settings/categories/SystemUpdatesCard.jsx" 'Install update' \
 	"Updates UI must keep a single Install update action"
 
-# Simulate hash-detect → apply decision (mirrors updates.rs logic).
+# Simulate hash-detect -> apply decision (mirrors updates.rs logic).
 _tmp="$(mktemp -d)"
 trap 'rm -rf "$_tmp"' EXIT INT
 printf 'aaa\n' >"$_tmp/os-image.sha256"
@@ -104,7 +104,7 @@ if [ "$_remote" != "$_local2" ]; then
 	fail=$((fail + 1))
 fi
 
-# GRUB tryboot rollback path is present (tries → 0 flips slot).
+# GRUB tryboot rollback path is present (tries -> 0 flips slot).
 assert_file_has "$OS/lib/flash-disk.sh" 'luna_tries" = "0"' \
 	"GRUB must flip slot when tries are exhausted"
 

@@ -31,7 +31,7 @@ optimistic. Raw results are in `perf/results/` (gitignored):
 ⚠ = still over budget. W10 "after" is from b721eb10's A/B run (n=30, first
 12 rows painted); the clean pass at 42a090ca had 706 LAN / 792 remote. Its
 150 ms LAN budget can't be met with the 120 ms typing debounce. W3 is 5 samples (sign-in rate limit), so p95 is
-the worst one; the round-3 A/B gave 656 → 453. W11 (meaning search) and
+the worst one; the round-3 A/B gave 656 -> 453. W11 (meaning search) and
 W12 (office) were not measurable: the stand-in has no models or office pack.
 
 ## lunad, server p95 (ms, luna-bench LAN)
@@ -101,7 +101,7 @@ Measured by interleaved A/B on separate stand-ins, HEAD before vs after,
 so machine load hits both sides equally. Not yet in a clean whole-suite
 pass: the pass at e8a9eeb9 ran while another session on the machine was
 compiling (load avg ~10; even untouched W1/W2 doubled and D1 start-up went
-1.5 → 6.4 s), so those numbers (`results/final-2/`) are not used here.
+1.5 -> 6.4 s), so those numbers (`results/final-2/`) are not used here.
 
 | Journey | Before | After | Budget |
 |---|---|---|---|
@@ -167,8 +167,8 @@ no other containers). Raw: `results/final-4/`, `web-journeys-final4-*.json`.
 | W15 share link | 1318 | 582 | 1500 ✅ | 2035 (2500) ✅ |
 | W16 page switch | 459 | 102 | 150 ✅ | 145 (150) ✅ |
 
-lunad (luna-bench LAN p95): W10 1468 → 70 ms, W11 480 → 46, W14 2035 →
-304, W13 1181 → 1064, W7 580 → 77, W5 136 → 75. D1 start-up 1.8 s. Idle
+lunad (luna-bench LAN p95): W10 1468 -> 70 ms, W11 480 -> 46, W14 2035 ->
+304, W13 1181 -> 1064, W7 580 -> 77, W5 136 -> 75. D1 start-up 1.8 s. Idle
 after start-up: ~19 MB RSS, 4–6 voluntary switches/min with the 30 s perf
 sampler itself running.
 
@@ -184,7 +184,7 @@ Round 6: file-row icons drawn as cached images instead of inline SVGs,
 quick name search without the 30 ms wait, no idle prefetch of every
 Places point (~11 MB JSON), pages preloaded one at a time, and the RAM
 cache sleeping to its expiry when kernel stall reports watch memory
-(D3 after use 5.0–5.2 → 2.4–2.6 switches/min, 3 pairs).
+(D3 after use 5.0–5.2 -> 2.4–2.6 switches/min, 3 pairs).
 
 Clean whole-suite pass (host load ≤ 1.6, nothing else running; raw in
 `results/final-5/`, `web-journeys-final5-*.json`):
@@ -212,8 +212,8 @@ are ~1.1 s).
 ## Round 7 (in 9fee6c16 "checkpoint") and passes at 3553b70d (2026-11-18)
 
 Round 7, interleaved A/B (n=9–20 per side): W6 LAN frames over 50 ms
-336 → 0, worst frame 83–200 → 33–50 ms; W8 remote p95 878 → 587 ms;
-W15 remote p95 1662 → 1273 ms; D3 after use 4.7–7.9 → 1.0–3.2
+336 -> 0, worst frame 83–200 -> 33–50 ms; W8 remote p95 878 -> 587 ms;
+W15 remote p95 1662 -> 1273 ms; D3 after use 4.7–7.9 -> 1.0–3.2
 switches/min. How: only visible rows re-render while scrolling; photo
 thumbnails load nearest-first instead of `loading="lazy"`; a share link
 fetches its listing while the page code loads; Connect, DHCP, console
@@ -263,7 +263,7 @@ console checks a lunad lock file with a 30-min heartbeat (a hung, still
 running lunad shows "not updating" after ~62 min); desktop draws with the
 CPU renderer so the GPU driver never loads, and builds pages on first
 open; Dashboard data starts at sign-in; the timeline reads its next page
-ahead; small grid thumbnails are WebP (16.5 → 7 KB on a 12 MP photo).
+ahead; small grid thumbnails are WebP (16.5 -> 7 KB on a 12 MP photo).
 ModalCard no longer drops a close that lands before its open effect
 (the PublicSharePage CI flake).
 
@@ -276,9 +276,9 @@ regressed them. Luna CI passed at 55c370ab.
 ## Rounds 11–13 and pass at 7f27d07c (2026-11-18)
 
 - W6: rows behind a moving scroll stay few, rows in place are reused
-  (fa96729e). W10: lighter search rows (7f27d07c), interleaved p95 247 →
+  (fa96729e). W10: lighter search rows (7f27d07c), interleaved p95 247 ->
   177 ms at load 2.4–3.8. W8: a requested timeline page draws its
-  on-screen photos first (f190a6ea), remote p95 507 → 328 ms.
+  on-screen photos first (f190a6ea), remote p95 507 -> 328 ms.
 - Fixes found by CI on the way: ModalCard dropped a close that landed
   before its open effect (55c370ab); the lightbox locked page scroll a
   frame late (4c1e19b2); Luna web tests ran with testing-library's 1 s
@@ -313,7 +313,7 @@ roughly twice the LAN one.
   Final-9's 150.4 was n=40 with one cold first visit to Files (380 ms).
 - Small timeline thumbnails at WebP quality 60, method 6 (2b0a544a): same
   look at grid size, ~20% smaller on real photos (synthetic library
-  14.3 → 10.3 KB average).
+  14.3 -> 10.3 KB average).
 - W8 remote, still over 300. HEAD through one quick tunnel, 10 rounds
   of 10 at load 2–3.7: n=100, p50 287, p90 346, p95 360, 61% of scrubs
   ≤ 300 ms. The same build served on both sides of an A/B differed by

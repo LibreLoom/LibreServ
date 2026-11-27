@@ -38,7 +38,7 @@ type PortalHandler struct {
 	resend      *providers.ResendClient
 	domainCoord *services.DomainCoordinator
 	// emailRateLimit tracks per-account email sends to prevent runaway loops.
-	emailRateLimit sync.Map // accountID → []time.Time
+	emailRateLimit sync.Map // accountID -> []time.Time
 }
 
 func NewPortalHandler(db *sql.DB) *PortalHandler {
@@ -452,7 +452,7 @@ func (h *PortalHandler) sendVerificationEmailSync(email, token, source string) e
 	// Send via Resend REST API (API key stored in service_providers table)
 	prov, err := h.providers.FindEnabled("smtp")
 	if err != nil || prov == nil {
-		return fmt.Errorf("no email provider configured. Add Resend in Settings → Service Providers")
+		return fmt.Errorf("no email provider configured. Add Resend in Settings -> Service Providers")
 	}
 	apiKey := prov.Credential("api_key", "")
 	if apiKey == "" {
@@ -772,7 +772,7 @@ func (h *PortalHandler) GenerateConnectKey(w http.ResponseWriter, r *http.Reques
 	_ = h.db.QueryRowContext(r.Context(),
 		"SELECT email_verified FROM customer_accounts WHERE id = $1", accountID).Scan(&emailVerified)
 	if !emailVerified {
-		JSONError(w, http.StatusForbidden, "Please verify your email address before generating a license key. Check your inbox for a verification link, or go to Settings → Security to resend it.")
+		JSONError(w, http.StatusForbidden, "Please verify your email address before generating a license key. Check your inbox for a verification link, or go to Settings -> Security to resend it.")
 		return
 	}
 
@@ -1385,7 +1385,7 @@ func (h *PortalHandler) ChangePlan(w http.ResponseWriter, r *http.Request) {
 		h.reprovisionSubdomainIfNoCustomDomain(r.Context(), deviceID)
 	}
 
-	// Reconcile the device's domain state (custom → tunnel/DNS/credentials,
+	// Reconcile the device's domain state (custom -> tunnel/DNS/credentials,
 	// or subdomain fallback). Best-effort; scheduler re-runs.
 	h.domainCoord.Reconcile(deviceID)
 

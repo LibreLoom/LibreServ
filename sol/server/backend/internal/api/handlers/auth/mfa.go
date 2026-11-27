@@ -24,12 +24,12 @@ type MFAHandler struct {
 	// sendEmailOTP sends a one-time code to the user's email; nil disables email.
 	sendEmailOTP func(email, code string) error
 	// emailRateLimit tracks per-user email-OTP sends to prevent runaway loops.
-	emailRateLimit sync.Map // userID → []time.Time
+	emailRateLimit sync.Map // userID -> []time.Time
 	// verifyRateLimit tracks MFA code attempts per mfa_token so a 6-digit code
 	// can't be brute-forced within the token's lifetime.
-	verifyRateLimit sync.Map // mfaToken → []time.Time
+	verifyRateLimit sync.Map // mfaToken -> []time.Time
 	// recoverRateLimit tracks recovery-code attempts per mfa_token.
-	recoverRateLimit sync.Map // mfaToken → []time.Time
+	recoverRateLimit sync.Map // mfaToken -> []time.Time
 }
 
 // NewMFAHandler creates an MFAHandler. sendEmailOTP may be nil (email methods

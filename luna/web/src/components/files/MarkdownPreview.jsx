@@ -5,7 +5,7 @@ import remarkGfm from "remark-gfm";
 import { cn } from "@libreloom/ui/lib/utils.js";
 
 /**
- * Markdown element → themed element. Mono headings (Simplex Mono identity),
+ * Markdown element -> themed element. Mono headings (Simplex Mono identity),
  * accent links, layered inverted code blocks. Container is expected to set
  * bg-primary/text-secondary, so body text inherits and only structure gets
  * classes.

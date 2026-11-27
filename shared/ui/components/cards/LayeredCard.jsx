@@ -13,7 +13,7 @@ import { ICON_SIZE } from "../../lib/ui-tokens.js";
  * icon and the name, nothing else. The panel below holds the card's contents on
  * the page surface, inset so its corners stay concentric with the tray's, with
  * its top-right corner kept for `panelActions` — the card's state, and whatever
- * acts on it. The band's right end is the card's one action, an "Open →" button:
+ * acts on it. The band's right end is the card's one action, an "Open ->" button:
  * same place, same size, on every card.
  *
  * The band is the drive, the panel is its contents. That is the strongest

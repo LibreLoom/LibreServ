@@ -10,7 +10,7 @@ import java.net.URL
 /**
  * Minimal Luna HTTP client for photo backup. Sign-in is a pasted (or scanned)
  * access token, same as Luna Desktop. Uploads use the chunked protocol:
- * create → PUT ranges → complete.
+ * create -> PUT ranges -> complete.
  */
 object LunaApi {
     // Luna accepts at least 8 MiB per chunk (lunad's MIN_UPLOAD_CHUNK_BYTES, same as the
@@ -339,7 +339,7 @@ object LunaApi {
     }
 
     private fun badTokenMessage() =
-        "That access token didn't work. Create a new one in Luna → Settings → Security."
+        "That access token didn't work. Create a new one in Luna -> Settings -> Security."
 
     /** Shown when Luna's reply has no plain `error` sentence to pass on. */
     private fun genericError(code: Int) = "Luna answered with an error (code $code). Try again."

@@ -26,7 +26,7 @@ vi.mock("../../../lib/api.js", () => ({
 /** Worker stub that detaches every transferred buffer, like real postMessage. */
 class MockWorker {
   static reply = { out: new Uint8Array([7, 7, 7]), media: {} };
-  /** Set to a string → every conversion replies ok:false with it. The
+  /** Set to a string -> every conversion replies ok:false with it. The
       module-level worker singleton is reused across tests, so the flag
       (not the constructor) carries the failure. */
   static fail = null;
@@ -168,7 +168,7 @@ describe("requestEuroOfficeSaveLock", () => {
       requestEuroOfficeSaveLock(/** @type {any} */ (makeIframe(co))),
     ).resolves.toBe(true);
 
-    // Denied election (peer mid-save) → false, so doSave leaves the doc dirty.
+    // Denied election (peer mid-save) -> false, so doSave leaves the doc dirty.
     handlers = [];
     co._send = () =>
       handlers.forEach((h) => h({ type: "lunaSaveLock", saveLock: true }));
@@ -211,7 +211,7 @@ describe("patchEuroOfficeReconnect", () => {
     const iframe = /** @type {any} */ (makeIframe(co));
     patchEuroOfficeReconnect(iframe);
 
-    // Uncoded transport drop → suppress teardown, start rebuild loop.
+    // Uncoded transport drop -> suppress teardown, start rebuild loop.
     co.onDisconnect();
     expect(original).not.toHaveBeenCalled();
     expect(co.__lunaRebuilding).toBe(true);

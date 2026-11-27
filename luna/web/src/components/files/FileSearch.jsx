@@ -348,7 +348,7 @@ export default function FileSearch({ initialRequest }) {
   }, [present, isClosing]);
 
   // Track the results' natural height so the panel glides between states
-  // (hint → loading → results) instead of jumping. Before paint, so the first
+  // (hint -> loading -> results) instead of jumping. Before paint, so the first
   // open frame already has this open's height (openOverlay clears the old one).
   useLayoutEffect(() => {
     const el = bodyInnerRef.current;
@@ -418,7 +418,7 @@ export default function FileSearch({ initialRequest }) {
   const handleListKeyDown = useCallback((/** @type {import("react").KeyboardEvent<HTMLUListElement>} */ event) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 
-    // ←/→ move between a row's link and its action buttons.
+    // left/right move between a row's link and its action buttons.
     if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
       const target = event.target instanceof HTMLElement ? event.target : null;
       const item = target?.closest?.('[data-slot="file-search-item"]');

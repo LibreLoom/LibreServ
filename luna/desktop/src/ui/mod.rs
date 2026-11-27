@@ -207,7 +207,7 @@ pub fn run() -> glib::ExitCode {
                 luna_desktop::perf_mark(if tray.is_some() { "tray" } else { "no-tray" });
                 if tray.is_none() {
                     eprintln!(
-                        "luna-desktop: no system tray host; closing the window minimizes it — use Settings → Quit {} to stop",
+                        "luna-desktop: no system tray host; closing the window minimizes it — use Settings -> Quit {} to stop",
                         luna_desktop::product_name()
                     );
                 }

@@ -212,7 +212,7 @@ async fn detected(
     })?;
     // Idempotent reconciliation on every poll: gone -> missing, returned -> as_is,
     // ejected stays ejected while still plugged in. Remounted Ready drives re-arm
-    // the photos watcher (eject→replug / kernel remount). The DB mutex only
+    // the photos watcher (eject->replug / kernel remount). The DB mutex only
     // covers row reads/writes — marker probes, mounts, and the dirty flush
     // run unlocked so a slow USB stick never stalls unrelated queries.
     let snapshot = crate::db::with_db(

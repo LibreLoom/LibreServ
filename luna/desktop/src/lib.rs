@@ -329,7 +329,7 @@ pub fn login(state: &AppState, base_url: &str, access_token: &str) -> Result<Ses
     let base_url = normalize_luna_base_url(base_url)?;
     let token = access_token.trim().to_string();
     if token.is_empty() {
-        return Err("Paste an access token from Luna → Settings → Security.".into());
+        return Err("Paste an access token from Luna -> Settings -> Security.".into());
     }
     let found = ask_compat(&base_url)?;
     if let Some(msg) = compat::message(found) {

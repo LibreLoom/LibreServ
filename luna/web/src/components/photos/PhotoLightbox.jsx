@@ -37,7 +37,7 @@ const FULLSCREEN_EXIT_MS = 250;
 /** Breathing room between panes so neighbors peek in like a carousel. */
 const PANE_GAP_PX = 12;
 /**
- * Critically-damped spring for settles (px/s², px/s). Damping ratio = 1 →
+ * Critically-damped spring for settles (px/s², px/s). Damping ratio = 1 ->
  * lands exactly on target with zero overshoot; release velocity carries in.
  */
 const SPRING_STIFFNESS = 220;

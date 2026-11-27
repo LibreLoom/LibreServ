@@ -3,7 +3,7 @@ the photos on your phone to your Luna automatically, in the background.
 
 How it works:
 
-1. On your Luna, open Settings → Security and create an access token.
+1. On your Luna, open Settings -> Security and create an access token.
 2. In this app, paste the token. Or tap "Show as QR code" on your Luna and
    scan the code here. The app does not ask for your password.
 3. Your photos upload to your Luna automatically. If an upload stops, the

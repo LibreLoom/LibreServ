@@ -254,7 +254,7 @@ func (s *Service) countEnabledMFA(ctx context.Context, userID string) (int, erro
 }
 
 // EnsureAdminMFA enforces that a user being granted (or holding) the admin role
-// has ≥1 enabled MFA method. Call this before any role→admin transition.
+// has ≥1 enabled MFA method. Call this before any role->admin transition.
 func (s *Service) EnsureAdminMFA(ctx context.Context, userID string) error {
 	has, err := s.HasMFA(ctx, userID)
 	if err != nil {
@@ -664,7 +664,7 @@ func (s *Service) CompleteWebAuthnRegistration(ctx context.Context, userID strin
 
 // webauthnData is the JSON stored in mfa_methods.data for webauthn methods.
 // Buffer fields use base64url no-pad (RawURLEncoding) — the same encoding the
-// go-webauthn library emits natively, so the frontend ↔ verifier seam is
+// go-webauthn library emits natively, so the frontend <-> verifier seam is
 // base64url end-to-end with no conversion at this layer.
 type webauthnData struct {
 	CredentialID string          `json:"credential_id"` // base64url no-pad
@@ -750,7 +750,7 @@ func (s *Service) BeginMFAChallenge(ctx context.Context, userID, mfaType string,
 
 // VerifyMFA verifies a challenge for the given mfaType. On success it issues a
 // real session token pair (the login completes). payload is method-specific:
-// totp/email → {code}; passkey/security_key → {assertion}.
+// totp/email -> {code}; passkey/security_key -> {assertion}.
 func (s *Service) VerifyMFA(ctx context.Context, userID, username, role, mfaType string, payload json.RawMessage, sendEmailOTP func(email, code string) error) (*TokenPair, error) {
 	switch mfaType {
 	case MFATypeTOTP:

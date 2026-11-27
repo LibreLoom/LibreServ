@@ -725,7 +725,7 @@ export default function PhotosPage() {
     return whenIdleAndStill(() => { queryClient.prefetchQuery(albumsQuery); });
   }, [activeSegment, queryClient]);
 
-  // Toolbar / filter sheet dates → unix range. A day click sets a single-day
+  // Toolbar / filter sheet dates -> unix range. A day click sets a single-day
   // range (`dateFrom === dateTo`), which deep-links back out as `#day/`.
   const rangeFromFilters = useMemo(() => {
     if (filters.undated) return null;
@@ -738,7 +738,7 @@ export default function PhotosPage() {
       to: toB?.to ?? fromB?.to,
       label:
         filters.dateFrom && filters.dateTo && filters.dateFrom !== filters.dateTo
-          ? `${filters.dateFrom} → ${filters.dateTo}`
+          ? `${filters.dateFrom} to ${filters.dateTo}`
           : fromB?.label || toB?.label,
     };
   }, [filters.dateFrom, filters.dateTo, filters.undated]);

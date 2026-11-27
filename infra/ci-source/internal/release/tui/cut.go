@@ -506,7 +506,7 @@ func (s *cutScreen) view(w, h int) frame {
 }
 
 func (s *cutScreen) setupView(f frame, w, h int) frame {
-	f.help = "↑↓ move · ←→ change · d dry run · enter next · esc back"
+	f.help = "up/down move · left/right change · d dry run · enter next · esc back"
 	row := func(i int, label, value string) string {
 		return marker(i == s.row) + pad(label, 10) + value
 	}
@@ -546,7 +546,7 @@ func (s *cutScreen) setupView(f frame, w, h int) frame {
 	case p.Err != "":
 		lines = append(lines, "  "+warnStyle.Render("! ")+fit(p.Err, w-6))
 	default:
-		lines = append(lines, "  "+okStyle.Render("→ ")+panelStyle.Render(p.Version)+dimStyle.Render(" on "+s.channel+" (now "+cur+")"))
+		lines = append(lines, "  "+okStyle.Render("-> ")+panelStyle.Render(p.Version)+dimStyle.Render(" on "+s.channel+" (now "+cur+")"))
 		if p.VersionCode > 0 {
 			lines = append(lines, "    Android versionCode "+fmt.Sprint(p.VersionCode))
 		}
@@ -631,7 +631,7 @@ func (s *cutScreen) preflightView(f frame, w, h int) frame {
 		f.help = "enter start the cut · r check again · esc back"
 		lines = append(lines, "", "  "+okStyle.Render("✓ ")+"Everything is ready. Press enter to start.")
 	} else {
-		f.help = "e fix this · a add a file or folder · r check again · ↑↓ choose · esc back"
+		f.help = "e fix this · a add a file or folder · r check again · up/down choose · esc back"
 		if len(lines) > h {
 			f.help = "PgUp/PgDn scroll · " + f.help
 		}
@@ -712,7 +712,7 @@ func (s *cutScreen) stepLines(w int) []string {
 }
 
 func (s *cutScreen) runView(f frame, w, h int) frame {
-	f.help = "↑↓ job · enter full log · esc/ctrl-c stop (a stopped cut can be resumed)"
+	f.help = "up/down job · enter full log · esc/ctrl-c stop (a stopped cut can be resumed)"
 	f.info = s.crumbs()
 	if !s.started.IsZero() {
 		f.info += dimStyle.Render("  " + clock(s.sh.now().Sub(s.started)))
@@ -759,7 +759,7 @@ func (s *cutScreen) doneView(f frame, w, h int) frame {
 		if s.sh.run.bumpDone {
 			lines = append(lines, "  The bump commit is already pushed. Nothing is done twice: press r to resume,",
 				"  or resume later from Home (r).")
-			f.help = "r resume · ↑↓ steps · esc back"
+			f.help = "r resume · up/down steps · esc back"
 		} else {
 			lines = append(lines, "  Nothing was pushed, so there is nothing to undo.")
 			f.help = "esc back"
@@ -788,9 +788,9 @@ func (s *cutScreen) doneView(f frame, w, h int) frame {
 		for _, u := range r.Files[off:min(off+room, len(r.Files))] {
 			lines = append(lines, "    "+fitTail(u, w-6))
 		}
-		f.help = "v verify the live feed · ↑↓ files · esc back"
+		f.help = "v verify the live feed · up/down files · esc back"
 		if r.Dry {
-			f.help = "↑↓ files · esc back"
+			f.help = "up/down files · esc back"
 		}
 	}
 	f.body = lines

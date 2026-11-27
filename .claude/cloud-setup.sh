@@ -2,7 +2,7 @@
 # Claude Code cloud environment setup script for LibreServ + Luna.
 #
 # This file is the reference copy of what goes in the environment's
-# "Setup script" box (claude.ai/code → environment menu → Edit). Keep them in
+# "Setup script" box (claude.ai/code -> environment menu -> Edit). Keep them in
 # sync. It runs as root on Ubuntu 24.04 before Claude Code starts, and the
 # resulting filesystem is snapshotted and reused by later sessions — but only
 # if it finishes in roughly five minutes. So it installs machine-level
