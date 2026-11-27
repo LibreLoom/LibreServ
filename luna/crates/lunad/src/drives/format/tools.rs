@@ -27,6 +27,10 @@ const EXT4_TIMEOUT: Duration = Duration::from_secs(900);
 const LIST_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a new partition's device node gets to appear after the table is written.
 const PARTITION_APPEAR: Duration = Duration::from_secs(20);
+/// How long a busy partition table re-read is retried.
+/// How long a listed partition may lack its device node before Luna makes it.
+const NODE_GRACE: Duration = Duration::from_secs(3);
+const REREAD_BUSY_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ToolError {
@@ -109,7 +113,9 @@ pub fn volume_label(label: &str, max_chars: usize) -> String {
     out.chars().take(max_chars).collect()
 }
 
-pub const EXFAT_LABEL_MAX: usize = 15;
+/// exFAT stores 11 UTF-16 characters; `mkfs.exfat` refuses anything longer
+/// ("input string is too long"), so a longer name would fail the whole erase.
+pub const EXFAT_LABEL_MAX: usize = 11;
 pub const EXT4_LABEL_MAX: usize = 16;
 
 /// The sfdisk script for one partition spanning the disk. The empty start and
@@ -138,26 +144,51 @@ fn run_tool(
     timeout: Duration,
     what: &str,
 ) -> Result<(), ToolError> {
-    let bin = sandbox::which(tool).ok_or(ToolError::Missing(tool))?;
+    run_tool_said(tool, args, input, timeout, what).map_err(|(e, _)| e)
+}
+
+/// Like `run_tool`, and on a failure also hands back what the tool printed,
+/// so a caller can tell a passing busy state from a real error.
+fn run_tool_said(
+    tool: &'static str,
+    args: &[String],
+    input: &[u8],
+    timeout: Duration,
+    what: &str,
+) -> Result<(), (ToolError, String)> {
+    let bin = sandbox::which(tool).ok_or((ToolError::Missing(tool), String::new()))?;
     let mut cmd = sandbox::hardened(&bin);
     cmd.args(args);
     let out = sandbox::output_with_input(&mut cmd, input, timeout).map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
-            ToolError::TimedOut(tool)
+            (ToolError::TimedOut(tool), String::new())
         } else {
             tracing::warn!(tool, error = %e, "a disk tool could not run");
-            ToolError::Failed(format!("{what} {TRY_AGAIN}"))
+            (
+                ToolError::Failed(format!("{what} {TRY_AGAIN}")),
+                String::new(),
+            )
         }
     })?;
     if out.status.success() {
         return Ok(());
     }
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
     tracing::warn!(tool, status = ?out.status, said = %first_line(&said), "a disk tool failed");
-    Err(ToolError::Failed(format!(
-        "{what} {}",
-        plain_tool_error(&said).unwrap_or(TRY_AGAIN)
-    )))
+    Err((
+        ToolError::Failed(format!(
+            "{what} {}",
+            plain_tool_error(&said).unwrap_or(TRY_AGAIN)
+        )),
+        said,
+    ))
+}
+
+/// Whether a tool's complaint is the kernel saying the device is held open
+/// for the moment (Linux words it "Device or resource busy" or "Resource busy").
+fn says_busy(said: &str) -> bool {
+    let lower = said.to_ascii_lowercase();
+    lower.contains("resource busy") || lower.contains("is busy") || lower.contains("in use")
 }
 
 /// cryptsetup and friends write for an operator. Only the cases a person can
@@ -165,6 +196,7 @@ fn run_tool(
 pub fn plain_tool_error(said: &str) -> Option<&'static str> {
     let lower = said.to_ascii_lowercase();
     if lower.contains("is busy")
+        || lower.contains("resource busy")
         || lower.contains("in use")
         || lower.contains("device or resource busy")
     {
@@ -198,6 +230,42 @@ fn partition_names(sys_block: &Path, disk: &str) -> Vec<String> {
     names
 }
 
+/// Re-create a block device node the kernel has but `/dev` lost, from the
+/// `major:minor` in sysfs. Does nothing if the node exists or sysfs has no `dev`.
+fn restore_node(sys_block: &Path, dev_dir: &Path, disk: &str, name: &str) {
+    use std::os::unix::ffi::OsStrExt;
+    let node = dev_dir.join(name);
+    if node.exists() {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(sys_block.join(disk).join(name).join("dev")) else {
+        return;
+    };
+    let Some((major, minor)) = text.trim().split_once(':') else {
+        return;
+    };
+    let (Ok(major), Ok(minor)) = (major.parse::<u32>(), minor.parse::<u32>()) else {
+        return;
+    };
+    let Ok(path) = std::ffi::CString::new(node.as_os_str().as_bytes()) else {
+        return;
+    };
+    // SAFETY: `path` is a valid NUL-terminated string that outlives the call.
+    let rc = unsafe {
+        libc::mknod(
+            path.as_ptr(),
+            libc::S_IFBLK | 0o600,
+            libc::makedev(major, minor),
+        )
+    };
+    if rc == 0 {
+        tracing::warn!(
+            partition = name,
+            "the device node was missing; made it from sysfs"
+        );
+    }
+}
+
 /// Wait for the one new partition to show up in sysfs and as a device node.
 /// `nvme0n1` and `mmcblk0` name it with a `p` (`nvme0n1p1`); `sdb` does not.
 pub(crate) fn wait_for_partition(
@@ -225,6 +293,13 @@ pub(crate) fn wait_for_partition(
                 return Ok(names[0].clone());
             }
             continue;
+        }
+        if names.len() == 1 && start.elapsed() > NODE_GRACE {
+            // The kernel lists the partition but its device node is missing:
+            // mdev can handle the old partition's "remove" after the new one's
+            // "add" and delete the node the kernel just made. Make it from the
+            // numbers sysfs gives, so the erase carries on.
+            restore_node(sys_block, dev_dir, disk, &names[0]);
         }
         if start.elapsed() > timeout {
             // The person gets one sentence; the log gets what the kernel showed,
@@ -328,13 +403,26 @@ impl DiskTools for CommandTools {
         // Invalid argument". Ask for the re-read ourselves and fail here if it
         // does not take, so the node below belongs to the new table instead of
         // being a stale one the kernel is about to remove.
-        run_tool(
-            "blockdev",
-            &["--rereadpt".into(), format!("/dev/{disk}")],
-            b"",
-            PARTITION_TIMEOUT,
-            "Luna couldn't refresh this drive's partition.",
-        )?;
+        //
+        // The kernel answers "Resource busy" while anything (Luna's own drive
+        // probe, the device manager) still has the fresh partition open. That
+        // passes in a moment, so ask again for a few seconds before giving up.
+        let reread_until = Instant::now() + REREAD_BUSY_WAIT;
+        loop {
+            match run_tool_said(
+                "blockdev",
+                &["--rereadpt".into(), format!("/dev/{disk}")],
+                b"",
+                PARTITION_TIMEOUT,
+                "Luna couldn't refresh this drive's partition.",
+            ) {
+                Ok(()) => break,
+                Err((_, said)) if says_busy(&said) && Instant::now() < reread_until => {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                Err((e, _)) => return Err(e),
+            }
+        }
         wait_for_partition(
             Path::new("/sys/block"),
             Path::new("/dev"),
@@ -483,7 +571,13 @@ mod tests {
     fn volume_labels_are_plain_and_short() {
         assert_eq!(
             volume_label("Family photos!", EXFAT_LABEL_MAX),
-            "Family photos"
+            "Family phot"
+        );
+        assert!(
+            volume_label("Erased exfat and more", EXFAT_LABEL_MAX)
+                .chars()
+                .count()
+                <= 11
         );
         assert_eq!(volume_label("   ", EXFAT_LABEL_MAX), "LUNA");
         assert_eq!(volume_label("Ünïcode", EXFAT_LABEL_MAX), "n code");
@@ -528,6 +622,17 @@ mod tests {
             plain_tool_error("wipefs: probing initialization failed: Device or resource busy"),
             Some("Something is still using this drive.")
         );
+        // blockdev's own wording for a partition something still holds open.
+        assert_eq!(
+            plain_tool_error("blockdev: ioctl error on BLKRRPART: Resource busy"),
+            Some("Something is still using this drive.")
+        );
+        assert!(says_busy(
+            "blockdev: ioctl error on BLKRRPART: Resource busy"
+        ));
+        assert!(!says_busy(
+            "blockdev: ioctl error on BLKRRPART: Invalid argument"
+        ));
         assert_eq!(
             first_line("\n\nwipefs: bad thing\nmore"),
             "wipefs: bad thing"

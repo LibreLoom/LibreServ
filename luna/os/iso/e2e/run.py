@@ -1772,6 +1772,57 @@ def stage_app():
     vm.quit()
 
 
+def stage_erase():
+    """Erase a real (emulated) USB stick from the API, plain and encrypted, as the Erase flow does."""
+    say("-- erase a USB stick: exFAT, then password-protected")
+    img = f"{WORK}/fx/erase.img"
+    os.makedirs(f"{WORK}/fx", exist_ok=True)
+    sh(f"rm -f {img}; truncate -s 512M {img}; mke2fs -q -t ext4 -m 0 -L OLDSTICK {img}")
+    # Run the lunad just built (the baked one may be older): a copy of the golden disk with it swapped into slot A.
+    disk = f"{WORK}/erase.raw"
+    sh(f"rm -f {disk}; cp --sparse=always --reflink=auto {WORK}/golden-sata.raw {disk}")
+    off = parts(disk)[3][0]
+    cmds = f"{WORK}/erase-swap.cmds"
+    open(cmds, "w").write(f"cd /usr/local/bin\nrm lunad\nwrite {LUNAD_BIN} lunad\nsif lunad mode 0100755\n")
+    sh(f"debugfs -w -f {cmds} '{disk}?offset={off}' >/dev/null 2>&1")
+    vm, lu = bring_up("erase", golden=disk)
+    check("web UI answers", lu.wait_up(240))
+    lu.post("/api/v1/auth/register", ADMIN)
+    check("admin signs in", login_admin(lu))
+    set_test_phrase(lu)
+    lu.post("/api/v1/setup", {"setup_completed": True, "current_step": "done"})
+    for mode, password in (("exfat", None), ("encrypted", "correct horse battery 42")):
+        d = plug(vm, lu, f"u-{mode}", img)
+        check(f"[{mode}] stick shows up", d is not None)
+        if not d:
+            continue
+        c, pv = lu.post("/api/v1/drive-format/preview", {"device": d["name"]})
+        check(f"[{mode}] preview works", c == 200, f"{c} {pv}")
+        if c != 200:
+            continue
+        time.sleep(max(0, pv.get("wait_seconds", 0)) + 2)
+        body = {"preview_id": pv["preview_id"], "label": f"Erased {mode}"}
+        if password:
+            body["password"] = password
+        c, st = lu.post("/api/v1/drive-format/start", body)
+        check(f"[{mode}] erase starts", c in (200, 202), f"{c} {st}")
+        if c not in (200, 202):
+            continue
+        end = time.time() + 240
+        while time.time() < end:
+            c, st = lu.get(f"/api/v1/drive-format/{st['id']}")
+            if c == 200 and (st.get("done") or st.get("failed")):
+                break
+            time.sleep(3)
+        say(f"    [{mode}] final status: {st}")
+        check(f"[{mode}] erase finishes", bool(st.get("done")), str(st.get("error")))
+        rc, o = vm.sh(f"for n in /sys/block/{d['name']}/*; do echo $n; done; ls -l /dev/{d['name']}*; dmesg | tail -25; tail -n 40 /var/lib/luna/logs/luna.log | cut -c1-400")
+        say(f"    [{mode}] guest view:\n{o}")
+        unplug(vm, lu, f"u-{mode}", d["name"])
+    vm.sh("sync")
+    vm.quit()
+
+
 def stage_eject_busy():
     """A drive full of files and photos, ejected right after it was added, while Luna is still indexing it."""
     say("-- eject while Luna is still indexing")
@@ -2529,6 +2580,7 @@ STAGES["boot"] = stage_boot
 STAGES["lab"] = stage_lab
 STAGES["update"] = stage_update
 STAGES["eject-busy"] = stage_eject_busy
+STAGES["erase"] = stage_erase
 STAGES["grub-fallback"] = stage_grub_fallback
 STAGES["update-powercut"] = stage_update_powercut
 STAGES["recovery"] = stage_recovery
