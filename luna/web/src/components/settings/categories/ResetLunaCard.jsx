@@ -73,6 +73,11 @@ export default function ResetLunaCard({ index = 0 }) {
   });
 
   const busy = reset.isPending || disconnect.isPending;
+  // Disconnect unbinds first and then resets, so its spinner covers both
+  // calls; Keep Connect only spins for its own reset.
+  const resettingWith = reset.isPending ? reset.variables : null;
+  const disconnecting = disconnect.isPending || resettingWith === DISCONNECT;
+  const keeping = resettingWith === KEEP;
   const confirming = step === "confirm";
 
   function startReset(/** @type {string} */ choice) {
@@ -121,7 +126,7 @@ export default function ResetLunaCard({ index = 0 }) {
             variant="accent"
             surface="secondary"
             onClick={() => startReset(DISCONNECT)}
-            loading={reset.isPending}
+            loading={resettingWith === DISCONNECT}
             disabled={busy}
             className="flex-1"
           >
@@ -144,7 +149,7 @@ export default function ResetLunaCard({ index = 0 }) {
           variant="outline"
           surface="secondary"
           onClick={() => startReset(KEEP)}
-          loading={reset.isPending}
+          loading={keeping}
           disabled={busy || alreadyPending}
           className="flex-1"
         >
@@ -153,7 +158,7 @@ export default function ResetLunaCard({ index = 0 }) {
         <Button
           variant="danger"
           onClick={tryDisconnect}
-          loading={disconnect.isPending}
+          loading={disconnecting}
           disabled={busy}
           className="flex-1"
         >
@@ -186,8 +191,8 @@ export default function ResetLunaCard({ index = 0 }) {
           : state === "pairing"
             ? "Keep Connect leaves this pairing attempt in place. Disconnect cancels it, and you can pair this Luna again later."
             : state === "revoked"
-              ? "Keep Connect leaves this Luna disconnected from remote access. Disconnect clears it from your Connect account, and you can pair it again later."
-              : "Keep Connect leaves this Luna's connection as it is. Disconnect stops remote access, and you can connect this Luna again later."}
+              ? "Keep Connect leaves this Luna disconnected from remote access. Disconnect clears it from your Connect account, and your cloud backups stay there."
+              : "Keep Connect leaves this Luna linked to your Connect account. Disconnect unlinks it and stops remote access, and your cloud backups stay in your account either way."}
         confirmLabel="Reset this Luna"
         actions={confirming ? undefined : connectActions}
         loading={busy}
@@ -221,7 +226,7 @@ export default function ResetLunaCard({ index = 0 }) {
                 before resetting.
               </>
             ) : (
-              <>You can also disconnect this Luna from the <a className="underline" href="https://connect.luna.libreloom.org" target="_blank" rel="noopener noreferrer">Luna Connect website</a>.</>
+              <>Linking and unlinking are managed on the <a className="underline" href="https://connect.luna.libreloom.org" target="_blank" rel="noopener noreferrer">Luna Connect website</a>.</>
             )}
           </p>
         ) : state === "pairing" && disconnectFailed ? (
@@ -234,7 +239,7 @@ export default function ResetLunaCard({ index = 0 }) {
               ? "Luna couldn't confirm the disconnect. Remote access and pairing stay off while Luna keeps trying."
               : alreadyPending
                 ? "Remote access and pairing are off until the previous disconnect finishes. Finish disconnecting before you can keep Connect."
-                : "You can also disconnect this Luna from the Luna Connect website."}
+                : "Linking and unlinking are managed on the Luna Connect website."}
           </p>
         )}
       </ConfirmModal>
