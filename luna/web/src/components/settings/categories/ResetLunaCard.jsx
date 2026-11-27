@@ -182,7 +182,7 @@ export default function ResetLunaCard({ index = 0 }) {
         icon={confirming ? RotateCcw : Unlink}
         title={confirming ? "Reset this Luna?" : "Keep or disconnect Luna Connect?"}
         message={confirming
-          ? "Everyone is signed out and backups stop. Files on your drives are not deleted, and getting cloud backups back later needs your recovery phrase."
+          ? "Everyone is signed out and backups stop. Files on your drives are not deleted, and cloud backups are left alone."
           : state === "pairing"
             ? "Keep Connect leaves this pairing attempt in place. Disconnect cancels it, and you can pair this Luna again later."
             : state === "revoked"
