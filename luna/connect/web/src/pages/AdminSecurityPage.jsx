@@ -160,7 +160,16 @@ export default function AdminSecurityPage() {
           </CardTitle>
           <CardDescription>Use at least 12 characters with a letter and a number.</CardDescription>
         </CardHeader>
-        <CardContent className="space-y-3 max-w-md">
+        <CardContent>
+         {/* A real form, so ShakeTarget shakes again when the same mistake is submitted twice. */}
+         <form
+          className="space-y-3 max-w-md"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (busy === "password") return;
+            changePassword();
+          }}
+         >
           <div>
             <Label htmlFor="current-password">Current password</Label>
             <ShakeTarget shake={pwdError}>
@@ -199,9 +208,10 @@ export default function AdminSecurityPage() {
           </div>
           {pwdError && <p className="text-sm text-error">{pwdError}</p>}
           {pwdSuccess && <p className="text-sm text-success">{pwdSuccess}</p>}
-          <Button loading={busy === "password"} onClick={changePassword}>
+          <Button type="submit" loading={busy === "password"}>
             Update password
           </Button>
+         </form>
         </CardContent>
       </Card>
 

@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import MarkdownPreview from "./MarkdownPreview.jsx";
 import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { useFileEditor, runMarkdownAction } from "./useFileEditor.js";
@@ -67,7 +66,6 @@ const HEADING_OPTIONS = Array.from({ length: 6 }, (_, i) => ({
  *   name: string,
  *   canWrite?: boolean,
  *   mode?: "write" | "source" | "read",
- *   error?: string | null,
  *   fill?: boolean,
  *   onStats?: (stats: { line: number, col: number, words: number }) => void,
  * }} props
@@ -79,7 +77,6 @@ export default function MarkdownEditor({
   name,
   canWrite = true,
   mode = "write",
-  error = null,
   fill = false,
   onStats,
 }) {
@@ -186,10 +183,7 @@ export default function MarkdownEditor({
           </div>
         </ActionTooltipGroup>
       )}
-      <ShakeTarget
-        shake={error}
-        className={cn("min-h-0", fill && "flex flex-1 flex-col")}
-      >
+      <div className={cn("min-h-0", fill && "flex flex-1 flex-col")}>
         {mode === "read" ? (
           <MarkdownPreview
             text={readText}
@@ -210,7 +204,7 @@ export default function MarkdownEditor({
             )}
           />
         )}
-      </ShakeTarget>
+      </div>
     </div>
   );
 }
@@ -222,7 +216,6 @@ MarkdownEditor.propTypes = {
   name: PropTypes.string.isRequired,
   canWrite: PropTypes.bool,
   mode: PropTypes.oneOf(["write", "source", "read"]),
-  error: PropTypes.string,
   fill: PropTypes.bool,
   onStats: PropTypes.func,
 };

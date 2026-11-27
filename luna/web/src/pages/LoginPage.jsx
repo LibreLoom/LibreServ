@@ -9,7 +9,6 @@ import { prefetchDashboard } from "../lib/dashboardData.js";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import StepTransition from "@libreloom/ui/components/common/StepTransition.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import { shakeElement } from "@libreloom/ui/utils/shake.js";
 import FormInput from "../components/common/forms/FormInput";
 import usePageTitle from "../hooks/usePageTitle.js";
 
@@ -110,18 +109,13 @@ export default function LoginPage() {
     if (!password) missing.password = "Enter your password.";
     if (missing.username || missing.password) {
       setErrorStatus(null);
-      // A field that already shows its error shakes on its own only when the
-      // error first appears, so shake again by hand on every repeat click.
-      for (const name of Object.keys(missing)) {
-        if (fieldErrors[name]) {
-          const input = e.currentTarget.querySelector(`#${name}`);
-          shakeElement(name === "password" ? input?.parentElement : input);
-        }
-      }
+      // FormInput shakes a field again on a repeat click while its error stays.
       setFieldErrors(missing);
       return;
     }
     setFieldErrors({});
+    // Drop the last failure so a retry that works doesn't look like it failed.
+    setErrorStatus(null);
     setLoading(true);
     // W3 (luna/perf): ends when the Dashboard is usable.
     perfStart("W3", { fromInput: true });

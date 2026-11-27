@@ -5,7 +5,6 @@ import MarkdownEditor from "./MarkdownEditor.jsx";
 import PlainTextSurface from "./PlainTextSurface.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
-import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import EditorLoadingScreen from "./EditorLoadingScreen.jsx";
 import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
@@ -343,12 +342,11 @@ function EditorSession({
             name={name}
             canWrite={canWrite}
             mode={mdMode}
-            error={error}
             onStats={setStats}
             fill
           />
         ) : (
-          <ShakeTarget shake={error} className="flex h-full min-h-0 flex-col">
+          <div className="flex h-full min-h-0 flex-col">
             <PlainTextSurface
               sync={sync}
               name={name}
@@ -356,7 +354,7 @@ function EditorSession({
               onStats={setStats}
               fill
             />
-          </ShakeTarget>
+          </div>
         )}
       </div>
       <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-t border-secondary/15 px-4 text-xs">

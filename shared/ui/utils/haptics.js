@@ -190,9 +190,15 @@ export function useHapticsEnabled() {
 export const isHapticsSupported =
   typeof navigator !== "undefined" && typeof navigator.vibrate === "function";
 
+// One failure often reaches the user several ways at once: a field shakes, a
+// toast opens, a handler buzzes by hand. They share a single error buzz.
+const ERROR_DEDUPE_MS = 200;
+let lastErrorAt = -Infinity;
+
 /**
  * Fire a haptic pattern. No-ops when haptics are disabled or the platform
- * has no vibration support (iOS, desktop Safari).
+ * has no vibration support (iOS, desktop Safari). Error buzzes within a
+ * moment of each other collapse into one.
  * @param {"selection"|"light"|"medium"|"heavy"|"rigid"|"soft"|"success"|"warning"|"error"|"nudge"} [pattern]
  */
 export function haptic(pattern = "light") {
@@ -200,5 +206,10 @@ export function haptic(pattern = "light") {
   if (!isHapticsSupported) return;
   const vibrations = PATTERNS[pattern];
   if (!vibrations) return;
+  if (pattern === "error") {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (now - lastErrorAt < ERROR_DEDUPE_MS) return;
+    lastErrorAt = now;
+  }
   navigator.vibrate(toVibratePattern(vibrations, 0.5));
 }

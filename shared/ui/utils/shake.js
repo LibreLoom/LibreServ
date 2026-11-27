@@ -2,6 +2,9 @@ import { haptic } from "./haptics.js";
 
 export const SHAKE_DURATION_MS = 500;
 
+/** @type {WeakMap<Element, Animation>} */
+const running = new WeakMap();
+
 const SHAKE_EASING = "cubic-bezier(0.36, 0.07, 0.19, 0.97)";
 
 const SHAKE_KEYFRAMES = [
@@ -26,13 +29,17 @@ export function shakeElement(el, durationMs = SHAKE_DURATION_MS) {
   if (!el || typeof el.animate !== "function") return undefined;
 
   haptic("error");
-  el.getAnimations().forEach((animation) => animation.cancel());
+  // Restart only this element's own previous shake. Cancelling every animation
+  // on it would also kill entrance animations and colour transitions mid-way.
+  running.get(el)?.cancel();
 
-  return el.animate(SHAKE_KEYFRAMES, {
+  const animation = el.animate(SHAKE_KEYFRAMES, {
     duration: durationMs,
     easing: SHAKE_EASING,
     fill: "none",
   });
+  running.set(el, animation);
+  return animation;
 }
 
 /**

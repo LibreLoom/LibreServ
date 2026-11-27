@@ -26,12 +26,14 @@ export default function Security() {
 
   const setupMut = useMutation({
     mutationFn: api.setup2FA,
+    onMutate: () => setStatus(null),
     onSuccess: (data) => { setSecret(data); setStatus(null); },
     onError: (err) => setStatus({ tone: "error", text: err.message }),
   });
 
   const verifyMut = useMutation({
     mutationFn: api.verify2FA,
+    onMutate: () => setStatus(null),
     onSuccess: () => {
       setSecret(null);
       setVerifyCode("");
@@ -43,6 +45,7 @@ export default function Security() {
 
   const disableMut = useMutation({
     mutationFn: api.disable2FA,
+    onMutate: () => setStatus(null),
     onSuccess: () => {
       setDisableCode("");
       setStatus({ tone: "success", text: "Two-factor authentication is off." });
@@ -53,14 +56,15 @@ export default function Security() {
 
   const resendMut = useMutation({
     mutationFn: api.resendVerification,
+    onMutate: () => setStatus(null),
     onSuccess: () => setStatus({ tone: "success", text: "Verification email sent — check your inbox and spam folder." }),
     onError: (err) => setStatus({ tone: "error", text: err.message }),
   });
 
-  const verifyShake =
-    status?.tone === "error" && secret ? status : null;
-  const disableShake =
-    status?.tone === "error" && account?.has_2fa ? status : null;
+  // Each field shakes for its own mutation's failure only. react-query clears a
+  // mutation's error when it runs again, so a repeat failure is a fresh signal.
+  const verifyShake = verifyMut.isError ? verifyMut.error?.message || "Verification failed" : null;
+  const disableShake = disableMut.isError ? disableMut.error?.message || "Could not turn off 2FA" : null;
 
   return (
     <Layout>

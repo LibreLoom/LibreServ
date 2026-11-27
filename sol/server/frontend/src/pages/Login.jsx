@@ -219,6 +219,8 @@ export default function Login({ embedded = false, returnTo = "/", onLoginSuccess
     e.preventDefault();
     if (!username || !password || loading) return;
     setLoading(true);
+    // Drop the last failure so a retry that works doesn't look like it failed.
+    setErrorStatus(null);
     try {
       const result = await login(username, password);
       if (result.status === "mfa_required") {

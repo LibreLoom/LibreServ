@@ -2,6 +2,7 @@ import { User, Lock, Mail, Eye, EyeOff } from "lucide-react";
 import { useRef, useState } from "react";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import useShakeOnError from "@libreloom/ui/hooks/useShakeOnError.js";
+import { serializeShakeTrigger } from "@libreloom/ui/utils/shake.js";
 import FieldLabel from "@libreloom/ui/components/common/forms/FieldLabel.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
@@ -12,7 +13,7 @@ const ICONS = {
 };
 
 /**
- * @param {{ label?: any, name: any, type?: string, value: any, onChange: any, placeholder?: any, error?: any, shake?: unknown, loading?: boolean, icon?: any, required?: boolean, disabled?: boolean, autoComplete?: any, minLength?: number, surface?: "primary"|"secondary" }} _
+ * @param {{ label?: any, name: any, type?: string, value: any, onChange: any, onBlur?: any, placeholder?: any, error?: any, shake?: unknown, loading?: boolean, icon?: any, required?: boolean, disabled?: boolean, autoComplete?: any, minLength?: number, surface?: "primary"|"secondary" }} _
  */
 export default function FormInput({
   label,
@@ -20,6 +21,7 @@ export default function FormInput({
   type = "text",
   value,
   onChange,
+  onBlur,
   placeholder,
   error,
   shake,
@@ -38,8 +40,8 @@ export default function FormInput({
 
   const shakeOptions = loading !== undefined ? { loading } : undefined;
 
-  useShakeOnError(error, fieldRef, shakeOptions);
-  useShakeOnError(shake, fieldRef, shakeOptions);
+  // One hook for both signals: two on the same field would shake and buzz twice.
+  useShakeOnError(serializeShakeTrigger(error) || serializeShakeTrigger(shake), fieldRef, shakeOptions);
 
   return (
     <div className="mb-4">
@@ -65,6 +67,7 @@ export default function FormInput({
             type={showPassword ? "text" : "password"}
             value={value}
             onChange={onChange}
+            onBlur={onBlur}
             placeholder={placeholder}
             disabled={disabled}
             autoComplete={autoComplete}
@@ -104,6 +107,7 @@ export default function FormInput({
             type={type}
             value={value}
             onChange={onChange}
+            onBlur={onBlur}
             placeholder={placeholder}
             disabled={disabled}
             autoComplete={autoComplete}

@@ -35,6 +35,28 @@ describe("haptics", () => {
     expect(navigator.vibrate).toHaveBeenCalledWith([10, 10, 5, 65, 40]);
   });
 
+  it("collapses error buzzes that arrive together into one", async () => {
+    const now = vi.spyOn(performance, "now");
+    const { haptic } = await import("./haptics.js");
+
+    now.mockReturnValue(5_000);
+    haptic("error");
+    haptic("error");
+    now.mockReturnValue(5_050);
+    haptic("error");
+    expect(navigator.vibrate).toHaveBeenCalledTimes(1);
+
+    now.mockReturnValue(5_400);
+    haptic("error");
+    expect(navigator.vibrate).toHaveBeenCalledTimes(2);
+
+    // Other patterns are never held back.
+    haptic("light");
+    haptic("light");
+    expect(navigator.vibrate).toHaveBeenCalledTimes(4);
+    now.mockRestore();
+  });
+
   it("does not vibrate when the preference is disabled", async () => {
     const { haptic, setHapticsEnabled } = await import("./haptics.js");
 

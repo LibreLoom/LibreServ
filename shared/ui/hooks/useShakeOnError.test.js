@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import useShakeOnError from "../hooks/useShakeOnError";
 
 function mockElement() {
@@ -9,6 +9,10 @@ function mockElement() {
   el.getAnimations = vi.fn(() => []);
   return { el, animate };
 }
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("useShakeOnError", () => {
   it("shakes when the trigger first appears", () => {
@@ -52,7 +56,35 @@ describe("useShakeOnError", () => {
     form.remove();
   });
 
-  it("shakes immediately on resubmit when loading is not wired", () => {
+  it("shakes right after a resubmit when loading is not wired and the failure is still there", () => {
+    vi.useFakeTimers();
+    const form = document.createElement("form");
+    const { el, animate } = mockElement();
+    form.appendChild(el);
+    document.body.appendChild(form);
+    const ref = { current: el };
+
+    renderHook(({ trigger }) => useShakeOnError(trigger, ref), {
+      initialProps: { trigger: "Required" },
+    });
+
+    expect(animate).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(animate).toHaveBeenCalledTimes(1);
+    act(() => {
+      vi.runAllTimers();
+    });
+
+    expect(animate).toHaveBeenCalledTimes(2);
+
+    form.remove();
+  });
+
+  it("does not shake on a resubmit that clears the failure", () => {
+    vi.useFakeTimers();
     const form = document.createElement("form");
     const { el, animate } = mockElement();
     form.appendChild(el);
@@ -62,13 +94,117 @@ describe("useShakeOnError", () => {
     const { rerender } = renderHook(({ trigger }) => useShakeOnError(trigger, ref), {
       initialProps: { trigger: "Required" },
     });
-
     expect(animate).toHaveBeenCalledTimes(1);
 
     act(() => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
-    rerender({ trigger: "Required" });
+    // The submit handler clears the error as it starts.
+    rerender({ trigger: "" });
+    act(() => {
+      vi.runAllTimers();
+    });
+
+    expect(animate).toHaveBeenCalledTimes(1);
+
+    form.remove();
+  });
+
+  it("does not shake when a loading resubmit succeeds and clears the failure", () => {
+    const form = document.createElement("form");
+    const { el, animate } = mockElement();
+    form.appendChild(el);
+    document.body.appendChild(form);
+    const ref = { current: el };
+
+    const { rerender } = renderHook(
+      ({ trigger, loading }) => useShakeOnError(trigger, ref, { loading }),
+      { initialProps: { trigger: "401", loading: false } },
+    );
+    expect(animate).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    rerender({ trigger: "", loading: true });
+    rerender({ trigger: "", loading: false });
+
+    expect(animate).toHaveBeenCalledTimes(1);
+
+    form.remove();
+  });
+
+  it("shakes once when a failing resubmit clears then re-raises the same error", () => {
+    const form = document.createElement("form");
+    const { el, animate } = mockElement();
+    form.appendChild(el);
+    document.body.appendChild(form);
+    const ref = { current: el };
+
+    const { rerender } = renderHook(
+      ({ trigger, loading }) => useShakeOnError(trigger, ref, { loading }),
+      { initialProps: { trigger: "401", loading: false } },
+    );
+    expect(animate).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    rerender({ trigger: "", loading: true });
+    rerender({ trigger: "401", loading: false });
+
+    expect(animate).toHaveBeenCalledTimes(2);
+
+    form.remove();
+  });
+
+  it("does not shake for loading that has nothing to do with a resubmit", () => {
+    const form = document.createElement("form");
+    const { el, animate } = mockElement();
+    form.appendChild(el);
+    document.body.appendChild(form);
+    const ref = { current: el };
+
+    const { rerender } = renderHook(
+      ({ trigger, loading }) => useShakeOnError(trigger, ref, { loading }),
+      { initialProps: { trigger: "401", loading: false } },
+    );
+
+    // First a real resubmit, shaken at the end of the attempt.
+    act(() => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    rerender({ trigger: "401", loading: true });
+    rerender({ trigger: "401", loading: false });
+    expect(animate).toHaveBeenCalledTimes(2);
+
+    // Then loading toggles for some other reason, with no submit.
+    rerender({ trigger: "401", loading: true });
+    rerender({ trigger: "401", loading: false });
+    expect(animate).toHaveBeenCalledTimes(2);
+
+    form.remove();
+  });
+
+  it("shakes on a loading form's resubmit that fails synchronously without loading", () => {
+    vi.useFakeTimers();
+    const form = document.createElement("form");
+    const { el, animate } = mockElement();
+    form.appendChild(el);
+    document.body.appendChild(form);
+    const ref = { current: el };
+
+    renderHook(({ trigger, loading }) => useShakeOnError(trigger, ref, { loading }), {
+      initialProps: { trigger: "Enter a name", loading: false },
+    });
+    expect(animate).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      vi.runAllTimers();
+    });
 
     expect(animate).toHaveBeenCalledTimes(2);
 

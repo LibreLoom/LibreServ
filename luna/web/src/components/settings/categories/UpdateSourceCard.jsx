@@ -228,7 +228,16 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
   return (
     <ModalCard open={open} title="Update source" onClose={onClose}>
       {({ close }) => (
-        <div className="space-y-4">
+        // A real form, so ShakeTarget can shake again when Save is pressed
+        // with the same mistake still in place.
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!dirty || save.isPending) return;
+            handleSave();
+          }}
+        >
           <div className="p-4 rounded-large-element bg-warning/20 border-2 border-warning/30">
             <div className="flex items-center gap-3">
               <AlertTriangle size={ICON_SIZE.lg} className="text-primary flex-shrink-0" aria-hidden="true" />
@@ -300,11 +309,10 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
 
           <div className="flex gap-2 pt-1">
             <Button
-              type="button"
+              type="submit"
               variant="primary"
               loading={save.isPending}
               disabled={!dirty}
-              onClick={handleSave}
               className="flex-1"
             >
               {save.isPending ? null : "Save changes"}
@@ -328,7 +336,7 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
               Cancel
             </Button>
           </div>
-        </div>
+        </form>
       )}
     </ModalCard>
   );

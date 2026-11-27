@@ -15,17 +15,23 @@ describe("shakeElement & haptics", () => {
 
   it("fires error haptic and runs element animation on valid element", () => {
     const cancelMock = vi.fn();
-    const animateMock = vi.fn().mockReturnValue({});
+    const animateMock = vi.fn().mockReturnValue({ cancel: cancelMock });
     const el = {
       animate: animateMock,
-      getAnimations: vi.fn().mockReturnValue([{ cancel: cancelMock }]),
+      getAnimations: vi.fn().mockReturnValue([]),
     };
 
     shakeElement(/** @type {any} */ (el));
 
     expect(hapticSpy).toHaveBeenCalledWith("error");
-    expect(cancelMock).toHaveBeenCalled();
-    expect(animateMock).toHaveBeenCalled();
+    expect(animateMock).toHaveBeenCalledTimes(1);
+    expect(cancelMock).not.toHaveBeenCalled();
+
+    // A second shake restarts its own previous one and leaves other animations alone.
+    shakeElement(/** @type {any} */ (el));
+    expect(cancelMock).toHaveBeenCalledTimes(1);
+    expect(animateMock).toHaveBeenCalledTimes(2);
+    expect(el.getAnimations).not.toHaveBeenCalled();
   });
 
   it("returns undefined and does not fire haptic if element is null or cannot animate", () => {
