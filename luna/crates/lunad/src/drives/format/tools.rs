@@ -227,6 +227,27 @@ pub(crate) fn wait_for_partition(
             continue;
         }
         if start.elapsed() > timeout {
+            // The person gets one sentence; the log gets what the kernel showed,
+            // which tells "never re-read the table" from "node never created".
+            let sysfs_entries: Vec<String> = std::fs::read_dir(sys_block.join(disk))
+                .map(|d| {
+                    d.flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let seen = partition_names(sys_block, disk);
+            let nodes: Vec<(String, bool)> = seen
+                .iter()
+                .map(|n| (n.clone(), dev_dir.join(n).exists()))
+                .collect();
+            tracing::warn!(
+                disk,
+                partitions_in_sysfs = ?seen,
+                nodes_in_dev = ?nodes,
+                sysfs_entries = ?sysfs_entries,
+                "the new partition never showed up"
+            );
             return Err(ToolError::Failed(
                 "The new partition didn't appear. Unplug the drive, plug it back in, and try again."
                     .into(),
