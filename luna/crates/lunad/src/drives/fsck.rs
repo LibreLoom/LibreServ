@@ -240,6 +240,9 @@ pub fn wait_idle(device: &str) {
 struct Note {
     outcome: Outcome,
     at: Instant,
+    /// An Admin dismissed the notice. The outcome still stands (an unrepaired
+    /// drive stays read-only); only the message is hidden, until a new check.
+    dismissed: bool,
 }
 
 static NOTES: std::sync::LazyLock<Mutex<HashMap<PathBuf, Note>>> =
@@ -258,9 +261,22 @@ pub fn record(target: &Path, outcome: Outcome) {
                 Note {
                     outcome,
                     at: Instant::now(),
+                    dismissed: false,
                 },
             );
         }
+    }
+}
+
+/// Hide the notice for the drive mounted at `target`. A later check that finds
+/// the drive dirty again records a fresh notice.
+pub fn dismiss(target: &Path) {
+    if let Some(note) = NOTES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(target)
+    {
+        note.dismissed = true;
     }
 }
 
@@ -284,6 +300,9 @@ pub struct Notice {
 pub fn notice_for(target: &Path, label: &str) -> Option<Notice> {
     let g = NOTES.lock().unwrap_or_else(|e| e.into_inner());
     let note = g.get(target)?;
+    if note.dismissed {
+        return None;
+    }
     match note.outcome {
         Outcome::Checked if note.at.elapsed() < NOTICE_TTL => Some(Notice {
             repaired: true,
@@ -483,5 +502,18 @@ mod tests {
         let n = notice_for(Path::new("/m/c"), "Photos").unwrap();
         assert!(!n.repaired);
         assert!(n.message.contains("read-only"));
+    }
+
+    #[test]
+    fn a_dismissed_notice_stays_hidden_but_the_drive_stays_read_only() {
+        let t = mock(Some(2), vec![FsckExit::Failed]);
+        before_rw_mount(&t, "/dev/sdz4", Path::new("/m/d"));
+        dismiss(Path::new("/m/d"));
+        assert!(notice_for(Path::new("/m/d"), "Photos").is_none());
+        assert!(is_unrepaired(Path::new("/m/d")));
+        // A new check that finds trouble again tells the person again.
+        let t = mock(Some(2), vec![FsckExit::Failed]);
+        before_rw_mount(&t, "/dev/sdz4", Path::new("/m/d"));
+        assert!(notice_for(Path::new("/m/d"), "Photos").is_some());
     }
 }

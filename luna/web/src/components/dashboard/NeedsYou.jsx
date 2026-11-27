@@ -20,7 +20,7 @@ import { cn } from "@libreloom/ui/lib/utils.js";
  *   title: Array<string | { name: string }>,
  *   detail?: string | Array<string | { name: string }>,
  *   hint?: string,
- *   action?: { label: string, ariaLabel?: string, href?: string, intent?: "open-backup" | "check-phrase", payload?: any },
+ *   action?: { label: string, ariaLabel?: string, href?: string, intent?: "open-backup" | "check-phrase" | "dismiss-repair-notice", payload?: any },
  * }} NeedsYouItem
  */
 

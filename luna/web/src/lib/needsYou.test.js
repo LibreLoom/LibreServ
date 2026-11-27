@@ -181,6 +181,28 @@ describe("drive rows (Admin)", () => {
     ]);
   });
 
+  it("gives a drive Luna checked after an unclean stop a row with a Dismiss button", () => {
+    const items = buildNeedsYouItems(emptyInput({
+      drives: [drive({ repair_notice: "Photos wasn't shut down properly, so Luna checked it and fixed what it found." })],
+    }));
+    expect(items).toStrictEqual([
+      {
+        id: "drive-repair:d1",
+        rank: 75,
+        tone: "warning",
+        title: [{ name: "Photos" }, " wasn't shut down properly, so Luna checked it and fixed what it found."],
+        action: { label: "Dismiss", intent: "dismiss-repair-notice", payload: "d1" },
+      },
+    ]);
+  });
+
+  it("makes a drive Luna couldn't fix a problem row", () => {
+    const items = buildNeedsYouItems(emptyInput({
+      drives: [drive({ repair_notice: "Luna found problems on Photos that it couldn't fix, so it opened the drive read-only." })],
+    }));
+    expect(items[0]).toMatchObject({ id: "drive-repair:d1", tone: "problem", rank: 16 });
+  });
+
   it("gives a read-only drive that can't be opened the same row", () => {
     const items = buildNeedsYouItems(emptyInput({ drives: [drive({ state: "readonly", mounted: false })] }));
     expect(ids(items)).toEqual(["drive-unopenable:d1"]);

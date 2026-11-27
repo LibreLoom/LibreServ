@@ -12,7 +12,7 @@ import { buildSystemCheckItems } from "./needsYouChecks.js";
  *   tone: "problem" | "warning" | "info",
  *   title: Array<string | { name: string }>,
  *   detail?: string | Array<string | { name: string }>,
- *   action?: { label: string, ariaLabel?: string, href?: string, intent?: "open-backup" | "check-phrase", payload?: any },
+ *   action?: { label: string, ariaLabel?: string, href?: string, intent?: "open-backup" | "check-phrase" | "dismiss-repair-notice", payload?: any },
  * }} NeedsYouItem
  */
 
@@ -20,7 +20,7 @@ import { buildSystemCheckItems } from "./needsYouChecks.js";
  * @typedef {{
  *   isAdmin: boolean,
  *   userId: string,
- *   drives: Array<{ id: string, label: string, state: string, mounted?: boolean }>,
+ *   drives: Array<{ id: string, label: string, state: string, mounted?: boolean, repair_notice?: string }>,
  *   drivesLoading: boolean,
  *   driveSummaries: Record<string, { mounted?: boolean, total_bytes?: number | null, free_bytes?: number | null } | undefined>,
  *   driveHealth: Record<string, object | null | undefined>,
@@ -118,6 +118,10 @@ function buildAdminItems(input) {
       continue;
     }
 
+    if (typeof drive.repair_notice === "string" && drive.repair_notice !== "") {
+      items.push(driveRepairItem(drive));
+    }
+
     const health = driveHealth[drive.id];
     if (health != null) {
       const copy = describeDriveHealth(/** @type {any} */ (health));
@@ -175,6 +179,32 @@ function driveUnopenableItem(drive) {
     title: [{ name: drive.label }, " can't be opened"],
     detail: "Its files and free space aren't available. Unplug it and plug it back in.",
     action: whatsWrongAction(drive),
+  };
+}
+
+/**
+ * The check Luna ran when it opened a drive that wasn't shut down properly. The sentence names
+ * the drive, so the name is split out to wear a pill. A drive Luna couldn't fix is a problem.
+ * @param {{ id: string, label: string, repair_notice?: string }} drive
+ * @returns {NeedsYouItem}
+ */
+function driveRepairItem(drive) {
+  const notice = drive.repair_notice ?? "";
+  const unfixed = notice.includes("couldn't fix");
+  const at = drive.label ? notice.indexOf(drive.label) : -1;
+  const title = at === -1
+    ? [notice]
+    : [
+        notice.slice(0, at),
+        { name: drive.label },
+        notice.slice(at + drive.label.length),
+      ].filter((part) => part !== "");
+  return {
+    id: `drive-repair:${drive.id}`,
+    rank: unfixed ? 16 : 75,
+    tone: unfixed ? "problem" : "warning",
+    title,
+    action: { label: "Dismiss", intent: "dismiss-repair-notice", payload: drive.id },
   };
 }
 

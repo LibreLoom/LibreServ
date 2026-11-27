@@ -141,6 +141,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/drives/{id}/eject", post(eject))
         .route("/api/v1/drives/{id}/remove", post(remove))
         .route("/api/v1/drives/{id}/health", get(drive_health))
+        .route(
+            "/api/v1/drives/{id}/repair-notice/dismiss",
+            post(dismiss_repair_notice),
+        )
         .route("/api/v1/drives/{id}/summary", get(drive_summary))
 }
 
@@ -678,6 +682,34 @@ fn flush_dirty_before_unmount(
             "Luna couldn't finish saving files on this drive. Wait a moment and try again.",
         )
     })
+}
+
+/// Hide the "Luna checked this drive" notice. The drive itself is untouched.
+async fn dismiss_repair_notice(
+    State(state): State<AppState>,
+    Extension(user): Extension<crate::auth::CurrentUser>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    require_admin(user)?;
+    let mount_point = {
+        let conn = state.db.lock().map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't reach your drives right now. Try again.",
+            )
+        })?;
+        crate::db::get_drive(&conn, &id)
+            .map_err(|_| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Luna couldn't read this drive's details. Try again.",
+                )
+            })?
+            .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna doesn't know this drive."))?
+            .mount_point
+    };
+    crate::drives::fsck::dismiss(std::path::Path::new(&mount_point));
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 async fn drive_health(

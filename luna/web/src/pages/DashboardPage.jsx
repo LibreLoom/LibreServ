@@ -20,7 +20,8 @@ import { memberAccessRoots } from "../lib/shareTree.js";
 import { checkPhraseWords, PHRASE_CHECKED_TOAST, PHRASE_QUERY_KEY } from "../lib/cloudPhrase.js";
 import { readRecentItems } from "../lib/recentItems.js";
 import { perfAppReady } from "../lib/perf.js";
-import { myAccessQuery, recentsQuery } from "../lib/dashboardData.js";
+import { drivesQuery, myAccessQuery, recentsQuery } from "../lib/dashboardData.js";
+import { dismissRepairNotice } from "../lib/drives.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 import useNeedsYou from "../hooks/useNeedsYou.js";
@@ -95,10 +96,19 @@ export default function DashboardPage() {
       case "check-phrase":
         setCheckingPhrase(true);
         break;
+      case "dismiss-repair-notice":
+        dismissRepairNotice({ id: item.action.payload })
+          .then(() => queryClient.invalidateQueries({ queryKey: drivesQuery.queryKey }))
+          .catch(() => addToast({
+            type: "error",
+            message: "Luna couldn't dismiss this notice.",
+            description: "Try again.",
+          }));
+        break;
       default:
         break;
     }
-  }, []);
+  }, [queryClient, addToast]);
 
   function closeCheck() {
     setCheckingPhrase(false);

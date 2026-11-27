@@ -58,3 +58,11 @@ export async function releaseInspectedDrive(drive) {
   if (!drive?.name || isMockUnknownDrive(drive.name)) return;
   await postJson(`/api/v1/drives/${encodeURIComponent(drive.name)}/release`, {});
 }
+
+/**
+ * Hide the "Luna checked this drive" notice. The drive itself is untouched.
+ * @param {{ id: string }} drive
+ */
+export async function dismissRepairNotice(drive) {
+  await postJson(`/api/v1/drives/${encodeURIComponent(drive.id)}/repair-notice/dismiss`, {});
+}
