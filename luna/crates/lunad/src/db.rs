@@ -52,6 +52,17 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS delete_receipts (
+            op_id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            drive_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            size INTEGER,
+            trash_path TEXT NOT NULL DEFAULT '',
+            completed INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS delete_receipts_user ON delete_receipts(user_id, drive_id);
         CREATE TABLE IF NOT EXISTS jobs (
             id TEXT PRIMARY KEY,
             kind TEXT NOT NULL,
@@ -2865,6 +2876,88 @@ pub fn share_auth_clear(conn: &Connection, key: &str) -> anyhow::Result<()> {
     conn.execute(
         "DELETE FROM rate_limit_buckets WHERE key = ?1",
         params![key],
+    )?;
+    Ok(())
+}
+
+/// A replayable record of one move to Trash. The client generates `op_id` when
+/// a batch starts and sends it with every DELETE; a lost answer can then be
+/// reconciled by asking for this row instead of touching the original path a
+/// second time — that path may be gone, its grant revoked, or reused by someone
+/// else in the meantime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteReceipt {
+    pub op_id: String,
+    pub user_id: String,
+    pub drive_id: String,
+    pub path: String,
+    pub size: Option<i64>,
+    pub trash_path: String,
+    pub completed: bool,
+}
+
+fn delete_receipt_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeleteReceipt> {
+    Ok(DeleteReceipt {
+        op_id: row.get(0)?,
+        user_id: row.get(1)?,
+        drive_id: row.get(2)?,
+        path: row.get(3)?,
+        size: row.get(4)?,
+        trash_path: row.get(5)?,
+        completed: row.get::<_, i64>(6)? != 0,
+    })
+}
+
+pub fn get_delete_receipt(conn: &Connection, op_id: &str) -> anyhow::Result<Option<DeleteReceipt>> {
+    let row = conn
+        .query_row(
+            "SELECT op_id, user_id, drive_id, path, size, trash_path, completed
+             FROM delete_receipts WHERE op_id = ?1",
+            params![op_id],
+            delete_receipt_from_row,
+        )
+        .optional()?;
+    Ok(row)
+}
+
+/// Receipts are a replay guard, not a history: keep one day's worth so a
+/// long-running Luna cannot accumulate a row for every delete forever. A day
+/// is far longer than a client needs to retry a lost response.
+const DELETE_RECEIPT_TTL_SECS: i64 = 24 * 3600;
+
+pub fn begin_delete_receipt(
+    conn: &Connection,
+    op_id: &str,
+    user_id: &str,
+    drive_id: &str,
+    path: &str,
+    size: Option<u64>,
+) -> anyhow::Result<()> {
+    conn.execute(
+        "DELETE FROM delete_receipts WHERE created_at < ?1",
+        params![now_unix() - DELETE_RECEIPT_TTL_SECS],
+    )?;
+    let size = size.and_then(|s| i64::try_from(s).ok());
+    conn.execute(
+        "INSERT INTO delete_receipts (op_id, user_id, drive_id, path, size, trash_path, completed, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, '', 0, ?6)
+         ON CONFLICT(op_id) DO UPDATE SET
+             user_id = excluded.user_id, drive_id = excluded.drive_id,
+             path = excluded.path, size = excluded.size,
+             trash_path = '', completed = 0, created_at = excluded.created_at",
+        params![op_id, user_id, drive_id, path, size, now_unix()],
+    )?;
+    Ok(())
+}
+
+pub fn finish_delete_receipt(
+    conn: &Connection,
+    op_id: &str,
+    trash_path: &str,
+) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE delete_receipts SET completed = 1, trash_path = ?2 WHERE op_id = ?1",
+        params![op_id, trash_path],
     )?;
     Ok(())
 }

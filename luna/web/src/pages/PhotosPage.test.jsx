@@ -2787,7 +2787,7 @@ describe("PhotosPage", () => {
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
       const u = String(url);
       if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         if (path === "two.jpg" && failTwo) {
           return new Response(JSON.stringify({ error: "Couldn't move it" }), {
             status: 500,
@@ -2860,7 +2860,7 @@ describe("PhotosPage", () => {
         }
       }
       if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         deleted.push(path);
         if (path === "two.jpg" && dropTwoResponse) {
           // Luna moved it, but the connection dropped before the answer arrived.
@@ -2930,7 +2930,7 @@ describe("PhotosPage", () => {
         }
       }
       if (method === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         deleted.push(path);
         if (path === "two.jpg") {
           if (trashEntries.length === 0) {
@@ -3008,7 +3008,7 @@ describe("PhotosPage", () => {
         }
       }
       if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         deleted.push(path);
         if (path === "two.jpg" && dropTwoResponse) throw new TypeError("Failed to fetch");
         return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
@@ -3072,7 +3072,7 @@ describe("PhotosPage", () => {
         }
       }
       if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         deleted.push(path);
         if (path === "two.jpg" && dropTwoResponse) {
           trashEntries.push({ name: "1710000000-two.jpg", original_path: "two.jpg", kind: "file" });
@@ -3148,7 +3148,7 @@ describe("PhotosPage", () => {
         }
       }
       if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         deleted.push(path);
         if (path === "two.jpg" && dropTwoResponse) {
           throw new TypeError("Failed to fetch");
@@ -3178,6 +3178,89 @@ describe("PhotosPage", () => {
     await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg", "two.jpg", "three.jpg"]));
   });
 
+  it("skips a second DELETE when the receipt proves a landed move at a reused path", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+        { drive_id: "a", path: "two.jpg", name: "two.jpg", size: 2300, taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+        { drive_id: "a", path: "three.jpg", name: "three.jpg", size: 3400, taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const deleted = [];
+    /** @type {string[]} */
+    const twoDeleteUrls = [];
+    /** @type {Set<string>} */
+    const completedOps = new Set();
+    let lostAnswer = true;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && u.includes("/files/delete-receipt?")) {
+        const op = new URL(u, "http://luna.local").searchParams.get("op");
+        if (op && completedOps.has(op)) {
+          return new Response(JSON.stringify({ completed: true, path: "two.jpg" }), {
+            status: 200, headers: jsonHeaders,
+          });
+        }
+        return new Response("{}", { status: 404, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes(".luna-trash")) {
+        // A lost answer must be reconciled by receipt, not by comparing a
+        // Trash entry whose name comes from another clock.
+        return new Response("[]", { status: 200, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes("/files/stat?")) {
+        // Another client reused the path after the original move landed.
+        return new Response(JSON.stringify({ name: "two.jpg", size: 9999, kind: "file" }), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (method === "DELETE" && u.includes("?path=")) {
+        const target = new URL(u, "http://luna.local");
+        const path = target.searchParams.get("path");
+        deleted.push(path);
+        if (path === "two.jpg") {
+          twoDeleteUrls.push(u);
+          const op = target.searchParams.get("op");
+          if (op && lostAnswer) {
+            // The move landed, its receipt was recorded, and another client
+            // reused the path before the answer got back to the client.
+            completedOps.add(op);
+            lostAnswer = false;
+            throw new TypeError("Failed to fetch");
+          }
+        }
+        return new Response("{}", { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client });
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByLabelText("two.jpg"));
+    fireEvent.click(screen.getByLabelText("three.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+
+    await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg"]));
+    expect(twoDeleteUrls).toHaveLength(1);
+    expect(twoDeleteUrls[0]).toContain("size=2300");
+    expect(new URL(twoDeleteUrls[0], "http://luna.local").searchParams.get("op")).toBeTruthy();
+
+    // The receipt, not the 200 stat at the reused path, ends two.jpg's story.
+    await waitFor(() =>
+      expect(screen.getByText(/Luna will move 1 items to Trash/)).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg", "three.jpg"]));
+    expect(twoDeleteUrls).toHaveLength(1);
+  });
+
   it("does not reopen a bulk trash dialog dismissed while a delete is pending", async () => {
     window.history.replaceState(null, "", "/photos#library");
     stubPhotosFetch();
@@ -3188,7 +3271,7 @@ describe("PhotosPage", () => {
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
       const u = String(url);
       if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         if (path === "two.jpg") {
           pendingStarted = true;
           await pendingHold;
@@ -3361,6 +3444,120 @@ describe("PhotosPage", () => {
     expect(await screen.findByLabelText("two.jpg")).toBeInTheDocument();
     await waitFor(() => expect(firstPageCalls).toBe(firstBeforeCompletion + 1));
   });
+
+  it("holds a queued scan refresh while a next page pauses offline", async () => {
+    vi.stubGlobal("IntersectionObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    let busy = true;
+    let failNextPage = true;
+    let releaseNextPage;
+    const nextPageHold = new Promise((resolve) => { releaseNextPage = resolve; });
+    let firstPageCalls = 0;
+    let laterPageCalls = 0;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      if (u.includes("/auth/me") || u.endsWith("/auth/status")) {
+        return new Response(
+          JSON.stringify({ id: "1", username: "max", role: "admin", has_admin: true }),
+          { status: 200, headers: jsonHeaders },
+        );
+      }
+      if (u.includes("/setup")) {
+        return new Response(JSON.stringify({ name: "Luna", setup_completed: true }), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (u.endsWith("/drives")) {
+        return new Response(JSON.stringify([{ id: "a", label: "Family" }]), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (u.includes("/photos/status")) {
+        return new Response(JSON.stringify({
+          scanning: busy, pending: busy ? 2 : 0, busy,
+          phase: busy ? "scanning" : "idle",
+          found_count: busy ? 1 : 2,
+          drive_id: busy ? "a" : null, drive_label: busy ? "Family" : null,
+          last_error: null,
+        }), { status: 200, headers: jsonHeaders });
+      }
+      if (u.startsWith("/api/v1/photos?")) {
+        const offset = Number(new URL(u, "http://luna.local").searchParams.get("offset"));
+        if (offset === 0) {
+          firstPageCalls += 1;
+          return new Response(JSON.stringify({
+            items: [{
+              drive_id: "a", path: "one.jpg", name: "one.jpg",
+              taken_at: 1_700_000_000, thumb: "/t1", kind: "image",
+            }],
+            next_offset: 1, has_more: true,
+          }), { status: 200, headers: jsonHeaders });
+        }
+        // The low-priority look-ahead is not the page the jump is waiting for.
+        if (init?.priority === "low") {
+          return new Response(JSON.stringify({ items: [], next_offset: offset, has_more: true }), {
+            status: 200, headers: jsonHeaders,
+          });
+        }
+        laterPageCalls += 1;
+        await nextPageHold;
+        if (failNextPage) throw new TypeError("Failed to fetch");
+        return new Response(JSON.stringify({
+          items: [{
+            drive_id: "a", path: "two.jpg", name: "two.jpg",
+            taken_at: 1_699_000_000, thumb: "/t2", kind: "image",
+          }],
+          next_offset: 2, has_more: false,
+        }), { status: 200, headers: jsonHeaders });
+      }
+      return new Response("[]", { status: 200, headers: jsonHeaders });
+    }));
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: 1, retryDelay: 0, refetchOnReconnect: false },
+      },
+    });
+    const user = userEvent.setup();
+    renderPhotos({ client });
+
+    expect(await screen.findByLabelText("one.jpg")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "More options" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Jump to a day" }));
+    fireEvent.change(screen.getByLabelText("Day to jump to"), { target: { value: "2020-01-01" } });
+    await waitFor(() => expect(laterPageCalls).toBe(1));
+    const beforeCompletion = firstPageCalls;
+
+    // The scan completes while page two is in flight, so its refresh is queued.
+    busy = false;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["photos-status"] }); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    // The connection drops and the page's one retry waits for the network.
+    onlineManager.setOnline(false);
+    try {
+      await act(async () => {
+        releaseNextPage();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(screen.queryByLabelText("two.jpg")).not.toBeInTheDocument();
+      // Consuming the queue here would reuse the paused request on reconnect
+      // and leave every earlier page unrefreshed.
+      expect(firstPageCalls).toBe(beforeCompletion);
+
+      failNextPage = false;
+      await act(async () => { onlineManager.setOnline(true); });
+      expect(await screen.findByLabelText("two.jpg")).toBeInTheDocument();
+      // The queued refresh survives the pause and runs once paging settles.
+      await waitFor(() => expect(firstPageCalls).toBeGreaterThan(beforeCompletion));
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
   it("keeps a photo whose original path disappeared without a new Trash entry", async () => {
     window.history.replaceState(null, "", "/photos#library");
     stubPhotosFetch({
@@ -3386,7 +3583,7 @@ describe("PhotosPage", () => {
         });
       }
       if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         deleted.push(path);
         if (path === "two.jpg" && failTwo) throw new TypeError("Failed to fetch");
         return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
@@ -3413,7 +3610,7 @@ describe("PhotosPage", () => {
     await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg", "two.jpg", "three.jpg"]));
   });
 
-  it("reconciles a lost delete when a Member's stat is refused after the grant is revoked", async () => {
+  it("reconciles a lost delete for a Member from the receipt after the grant is revoked", async () => {
     window.history.replaceState(null, "", "/photos#library");
     stubPhotosFetch({
       photosItems: [
@@ -3424,17 +3621,30 @@ describe("PhotosPage", () => {
     const baseFetch = globalThis.fetch;
     /** @type {string[]} */
     const deleted = [];
-    /** @type {{name: string, original_path: string, kind: string}[]} */
-    const trashEntries = [];
-    let dropTwoResponse = true;
+    /** @type {Set<string>} */
+    const completedOps = new Set();
+    let grantRevoked = false;
     const jsonHeaders = { "Content-Type": "application/json" };
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
       const u = String(url);
       const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && u.includes("/files/delete-receipt?")) {
+        // The receipt is readable without any grant on the original path.
+        const op = new URL(u, "http://luna.local").searchParams.get("op");
+        if (op && completedOps.has(op)) {
+          return new Response(JSON.stringify({
+            completed: true, path: "two.jpg", trash_path: ".luna-trash/1710000000-two.jpg",
+          }), { status: 200, headers: jsonHeaders });
+        }
+        return new Response("{}", { status: 404, headers: jsonHeaders });
+      }
       if (method === "GET" && u.includes(".luna-trash")) {
-        return new Response(JSON.stringify(trashEntries), {
-          status: 200, headers: jsonHeaders,
-        });
+        if (grantRevoked) {
+          // A Member cannot see the trashed entry's origin after the delete
+          // revoked the grant. Reconciliation must not depend on this listing.
+          throw new TypeError("Failed to fetch");
+        }
+        return new Response("[]", { status: 200, headers: jsonHeaders });
       }
       if (method === "GET" && u.includes("/files/stat?")) {
         const path = new URL(u, "http://luna.local").searchParams.get("path");
@@ -3447,10 +3657,15 @@ describe("PhotosPage", () => {
         }
       }
       if (method === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const target = new URL(u, "http://luna.local");
+        const path = target.searchParams.get("path");
         deleted.push(path);
-        if (path === "two.jpg" && dropTwoResponse) {
-          trashEntries.push({ name: "1710000000-two.jpg", original_path: "two.jpg", kind: "file" });
+        if (path === "two.jpg") {
+          // The move landed and its receipt was recorded; only the answer was
+          // lost. The Trash entry is no longer readable by this Member.
+          const op = target.searchParams.get("op");
+          if (op) completedOps.add(op);
+          grantRevoked = true;
           throw new TypeError("Failed to fetch");
         }
         return new Response("{}", { status: 200, headers: jsonHeaders });
@@ -3466,8 +3681,8 @@ describe("PhotosPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
 
     await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg"]));
-    // The 403 alone is not proof, but a NEW Trash entry for this path is: the
-    // batch finishes as a success with no retry list to strand the Member.
+    // The receipt proves the move even though stat is 403 and Trash is hidden:
+    // the batch finishes as a success with no retry list to strand the Member.
     expect(await screen.findByText("Moved 2 items to Trash.")).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Move selected to trash?" })).not.toBeInTheDocument(),
@@ -3505,7 +3720,7 @@ describe("PhotosPage", () => {
         }
       }
       if (method === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         deleted.push(path);
         if (path === "two.jpg" && failTwo) throw new TypeError("Failed to fetch");
         return new Response("{}", { status: 200, headers: jsonHeaders });
@@ -3547,7 +3762,7 @@ describe("PhotosPage", () => {
         });
       }
       if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
-        if (decodeURIComponent(u.split("?path=")[1]) === "two.jpg" && failTwo) {
+        if (new URL(u, "http://luna.local").searchParams.get("path") === "two.jpg" && failTwo) {
           return new Response(JSON.stringify({ error: "Couldn't move it" }), {
             status: 500,
             headers: { "Content-Type": "application/json" },
@@ -3675,7 +3890,7 @@ describe("PhotosPage", () => {
     let heldStarted = false;
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
       const u = String(url);
-      if ((init?.method || "GET").toUpperCase() === "DELETE" && decodeURIComponent(u.split("?path=")[1]) === "two.jpg") {
+      if ((init?.method || "GET").toUpperCase() === "DELETE" && new URL(u, "http://luna.local").searchParams.get("path") === "two.jpg") {
         heldStarted = true;
         await pendingHold;
       }
@@ -3813,7 +4028,7 @@ describe("PhotosPage", () => {
         });
       }
       if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         if (path === "two.jpg" && failTwo) {
           return new Response(JSON.stringify({ error: "Couldn't move it" }), {
             status: 500, headers: { "Content-Type": "application/json" },
@@ -3861,7 +4076,7 @@ describe("PhotosPage", () => {
         });
       }
       if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
-        deleted.push(decodeURIComponent(u.split("?path=")[1]));
+        deleted.push(new URL(u, "http://luna.local").searchParams.get("path"));
         return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
       }
       return baseFetch(url, init);
@@ -3957,7 +4172,7 @@ describe("PhotosPage", () => {
         });
       }
       if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         if (path === "two.jpg" && failTwo) {
           return new Response(JSON.stringify({ error: "Couldn't move it" }), {
             status: 500, headers: { "Content-Type": "application/json" },
@@ -4116,7 +4331,7 @@ describe("PhotosPage", () => {
         }), { status: 404, headers: jsonHeaders });
       }
       if (method === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         deleted.push(path);
         // The delete lands, but its answer never arrives.
         trashEntries.push({ name: "1710000000-one.jpg", original_path: "one.jpg", kind: "file" });
@@ -4177,7 +4392,7 @@ describe("PhotosPage", () => {
         });
       }
       if (method === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         deleted.push(path);
         if (path === "two.jpg") {
           if (!trashEntries.length) {
@@ -4257,7 +4472,7 @@ describe("PhotosPage", () => {
         });
       }
       if (method === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         deleted.push(path);
         if (path === "three.jpg" && failThree) {
           return new Response(JSON.stringify({ error: "Couldn't move it" }), {
@@ -4413,7 +4628,7 @@ describe("PhotosPage", () => {
         });
       }
       if (method === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
         deleted.push(path);
         if (!trashEntries.some((entry) => entry.original_path === path)) {
           trashEntries.push({

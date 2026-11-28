@@ -45,6 +45,21 @@ function needWritable(world, id) {
   if (driveRow(world, id)?.state === "readonly") throw readOnlyDrive();
 }
 
+/** Delete receipts mirror db.rs delete_receipts: keyed by the client's op id. */
+function receiptOp(query) {
+  return typeof query.op === "string" && query.op && query.op.length <= 128 ? query.op : null;
+}
+function receiptFor(world, op) {
+  return op ? world.deleteReceipts?.[op] ?? null : null;
+}
+function recordReceipt(world, op, user, driveId, path, size, trashPath) {
+  world.deleteReceipts ??= {};
+  world.deleteReceipts[op] = {
+    op_id: op, user_id: user?.id ?? "", drive_id: driveId, path,
+    size: typeof size === "number" ? size : null, trash_path: trashPath, completed: true,
+  };
+}
+
 const ILLEGAL = /^\.luna-[0-9a-f]{8}/;
 /** files::safe_name. */
 function safeName(name) {
@@ -433,9 +448,36 @@ post("/api/v1/drives/:id/files/rename", ({ world, user, params, body }) => {
   return { ok: true };
 });
 
+// A lost delete answer is reconciled here, never by touching the original
+// path again: a Member's grant is revoked by the move and the Trash listing
+// may no longer show the entry. The op id is unguessable and scoped to the
+// caller, so no grant on the path is required.
+get("/api/v1/drives/:id/files/delete-receipt", ({ world, user, params, query }) => {
+  const op = receiptOp(query);
+  if (!op) throw fail(400, "Luna couldn't check that move.");
+  const r = receiptFor(world, op);
+  if (!r || r.user_id !== (user?.id ?? "") || r.drive_id !== params.id) {
+    throw fail(404, "Luna can't find that move.");
+  }
+  return { completed: r.completed, path: r.path, trash_path: r.trash_path };
+});
+
 del("/api/v1/drives/:id/files", ({ world, user, params, query }) => {
   const driveId = params.id;
   const path = requestPath(query.path);
+  const op = receiptOp(query);
+  const recorded = receiptFor(world, op);
+  // A replay never deletes again: another client may have reused this path.
+  // This answer also needs no grant on the path — the first delete revoked it.
+  if (recorded?.completed) {
+    if (recorded.user_id !== (user?.id ?? "") || recorded.drive_id !== driveId || recorded.path !== path) {
+      throw fail(409, "That move belongs to a different file. Refresh Photos and try again.");
+    }
+    return { ok: true, trash_path: recorded.trash_path, receipt: "completed" };
+  }
+  if (recorded && (recorded.user_id !== (user?.id ?? "") || recorded.drive_id !== driveId || recorded.path !== path)) {
+    throw fail(409, "That move belongs to a different file. Refresh Photos and try again.");
+  }
   checkAccess(world, user, driveId, path, CAP_EDIT);
   checkNoForeignPrivate(world, user, driveId, path);
   needDrive(world, driveId);
@@ -451,7 +493,16 @@ del("/api/v1/drives/:id/files", ({ world, user, params, query }) => {
   const photo = (world.photos || []).find((p) => p.drive_id === driveId && p.path === path);
   if (!fs.nodes[path] && photo) addFile(world, driveId, path, { size: photo.size ?? 1200 });
   if (!fs.nodes[path]) throw notFound();
+  // Identity precondition: a path another client reused holds a different
+  // file now, so a stale delete must refuse instead of trashing it.
+  const expected = query.size == null ? null : Number(query.size);
+  if (expected != null && Number.isFinite(expected) && fs.nodes[path].size !== expected) {
+    throw fail(409, "This photo has changed since you opened it. Refresh Photos and try again.");
+  }
   const trashPath = moveToTrash(world, driveId, path);
+  // Recorded only once the move landed: a lost answer can be reconciled by
+  // op id without a second DELETE at a possibly reused path.
+  if (op) recordReceipt(world, op, user, driveId, path, expected, trashPath);
   if (photo) {
     // The library row is the only record a generated photo has, so keep it on
     // the trash entry: Restore must put it back or it stays out of Photos and Duplicates.

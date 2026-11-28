@@ -23,6 +23,37 @@ describe("files fake", () => {
     expect(list.map((e) => e.name)).toContain("notes.txt");
   });
 
+  it("replays a landed move by receipt without deleting a replacement at the reused path", async () => {
+    const world = createWorld((w) => { addFile(w, "d1", "Photos/one.jpg", { size: 1200 }); });
+    installFake({ world, scenario: {}, now: 0 });
+    const p = encodeURIComponent("Photos/one.jpg");
+    const first = await call("DELETE", `/api/v1/drives/d1/files?path=${p}&op=op-replay-1&size=1200`);
+    expect(first.status).toBe(200);
+    expect(first.data).toMatchObject({ ok: true });
+
+    const receipt = await call("GET", "/api/v1/drives/d1/files/delete-receipt?op=op-replay-1");
+    expect(receipt.status).toBe(200);
+    expect(receipt.data).toMatchObject({ completed: true, path: "Photos/one.jpg" });
+
+    // Another client reused the path. A replay must answer from the receipt,
+    // not trash the replacement that is there now.
+    addFile(world, "d1", "Photos/one.jpg", { size: 9999 });
+    const replay = await call("DELETE", `/api/v1/drives/d1/files?path=${p}&op=op-replay-1&size=9999`);
+    expect(replay.status).toBe(200);
+    expect(replay.data.receipt).toBe("completed");
+    expect(fsOf(world, "d1").nodes["Photos/one.jpg"]).toMatchObject({ size: 9999 });
+  });
+
+  it("refuses a delete whose path now holds a different file", async () => {
+    const world = createWorld((w) => { addFile(w, "d1", "Photos/one.jpg", { size: 1200 }); });
+    installFake({ world, scenario: {}, now: 0 });
+    const res = await call("DELETE", `/api/v1/drives/d1/files?path=${encodeURIComponent("Photos/one.jpg")}&size=9999`);
+    expect(res.status).toBe(409);
+    expect(fsOf(world, "d1").nodes["Photos/one.jpg"]).toMatchObject({ size: 1200 });
+    const missing = await call("GET", "/api/v1/drives/d1/files/delete-receipt?op=never-used");
+    expect(missing.status).toBe(404);
+  });
+
   it("stats a generated photo as a file until it is trashed", async () => {
     const photo = { drive_id: "d1", path: "Photos/IMG_0001.jpg", name: "IMG_0001.jpg", size: 2_100_000, taken_at: 1_700_000_000 };
     const world = createWorld((w) => { w.photos = [{ ...photo }]; });

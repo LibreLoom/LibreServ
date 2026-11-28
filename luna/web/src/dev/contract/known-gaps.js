@@ -3,6 +3,11 @@
 /** @type {{ key: string, path: string, reason: string }[]} */
 export const KNOWN_GAPS = [
   {
+    key: "GET /api/v1/drives/{}/files/delete-receipt",
+    path: "*",
+    reason: "The delete-receipt route is new and is not in the recorded lunad-responses.json fixture. The fake answers it from its in-memory receipt store so retry reconciliation can be tested without a live daemon.",
+  },
+  {
     key: "GET /api/v1/photos/albums",
     path: "$[].owner_user_id",
     reason: "lunad's list_albums uses album_json, which includes owner_user_id for managers; the recorded fixture was captured as a viewer and lacks the key. The fake keeps it so a member's own album is not mislabelled 'Shared with you' and owner controls stay available.",

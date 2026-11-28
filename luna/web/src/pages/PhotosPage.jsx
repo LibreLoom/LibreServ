@@ -316,19 +316,55 @@ async function trashHasNewEntry(photo, snapshot, retained) {
   }
 }
 
+/** @returns {string} a fresh id for one move, stable across its retries */
+function newOperationId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `move-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 /**
- * Reconcile a delete whose answer was lost: the original path must be gone and
- * Trash must hold a NEW entry for this photo. A Member who had a direct grant
- * gets 403, not 404, once lunad revokes that grant on deletion, so a 403 also
- * counts the path as gone — but only a new Trash entry, compared with the
- * photo's own retained baseline, proves it was this move and not an unrelated
- * refusal. Every other answer fails safe.
+ * Ask lunad whether this operation already landed. The receipt is keyed by the
+ * id the client made when the batch started, needs no grant on the original
+ * path, and survives a Member's grant being revoked by the delete. A missing
+ * receipt (an older daemon, or a lost request) is a miss: the caller falls back
+ * to the stat + Trash probe.
+ * @param {PhotosPhoto} photo
+ * @param {string|undefined} opId
+ * @returns {Promise<boolean>}
+ */
+async function deleteReceiptCompleted(photo, opId) {
+  if (!opId) return false;
+  try {
+    const res = await apiFetch(
+      `/api/v1/drives/${encodeURIComponent(photo.drive_id)}/files/delete-receipt?op=${encodeURIComponent(opId)}`,
+    );
+    if (!res.ok) return false;
+    const body = await res.json();
+    return body?.completed === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reconcile a delete whose answer was lost. A completed receipt is proof on
+ * its own — the original path may now hold someone else's replacement, and a
+ * Member cannot stat or list the original path after its grant was revoked.
+ * Without one, the path must be gone and Trash must hold a NEW entry for this
+ * photo. A Member who had a direct grant gets 403, not 404, once lunad revokes
+ * that grant on deletion, so a 403 also counts the path as gone — but only a
+ * new Trash entry, compared with the photo's own retained baseline, proves it
+ * was this move and not an unrelated refusal. Every other answer fails safe.
  * @param {PhotosPhoto} photo
  * @param {Record<string, Set<string>|null>|undefined} snapshot
  * @param {Map<string, Set<string>|null>} retained
+ * @param {string|undefined} [opId]
  * @returns {Promise<boolean>}
  */
-async function probeTrashMove(photo, snapshot, retained) {
+async function probeTrashMove(photo, snapshot, retained, opId) {
+  if (await deleteReceiptCompleted(photo, opId)) return true;
   let pathGone = false;
   try {
     const probe = await apiFetch(
@@ -638,10 +674,13 @@ export default function PhotosPage() {
   const [trashPhoto, setTrashPhoto] = useState(null);
   // `before` is the batch's original Trash snapshot, carried through retries
   // so an entry created by a lost delete still counts as new on the retry.
+  // `ops` holds one id per photo, made when the batch starts and sent with
+  // every DELETE so a lost answer can be reconciled by receipt, without
+  // touching a path another client may have reused.
   // `skipped` travels with it so the warning is still reported when the batch
   // only settles on a later attempt.
   const [trashBulk, setTrashBulk] = useState(
-    /** @type {{ items: PhotosPhoto[], before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[] }|null} */ (null),
+    /** @type {{ items: PhotosPhoto[], before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[], ops?: Map<string, string> }|null} */ (null),
   );
   // The bulk-trash dialog can be dismissed (Cancel, X, Escape) while its
   // deletes are still running, then opened again for a different selection.
@@ -1317,9 +1356,11 @@ export default function PhotosPage() {
   const jumpTargetRef = useRef(jumpTarget);
   jumpTargetRef.current = jumpTarget;
   const timelineFetchingRef = useRef(false);
-  // A next-page request is a listing fetch too: a scan completion must queue
-  // its reload instead of cancelling a date jump already in progress.
-  timelineFetchingRef.current = photoQuery.isFetching || photoQuery.isFetchingNextPage;
+  // A next-page request is a listing fetch too, and an offline-paused one still
+  // holds its slot: a scan completion must queue its reload instead of
+  // cancelling a date jump or being swallowed by the paused request.
+  timelineFetchingRef.current =
+    photoQuery.isFetching || photoQuery.isFetchingNextPage || photoQuery.isPaused;
   const timelineErrorRef = useRef(false);
   timelineErrorRef.current = photoQuery.isError || !!photoQuery.error;
   // Marking a paged timeline stale without refetching must not leave a restored
@@ -1529,6 +1570,11 @@ export default function PhotosPage() {
     // the restore effect runs, so keep the completion queued until restore is
     // done (restoreDoneTick re-checks this when the ref flips).
     if (!restoreRef.current.done) return;
+    // An offline-paused page fetch clears isFetching but keeps the request
+    // alive. `cancelRefetch: false` would reuse it on reconnect, so consuming
+    // the queued refresh here would drop it for every earlier page. Hold it
+    // until the fetch settles; the deps re-check when isPaused flips.
+    if (photoQuery.isPaused) return;
     if (jumpTarget || photoQuery.isFetching || photoQuery.isFetchingNextPage) return;
     pendingIdleRefreshRef.current = null;
     const now = Date.now();
@@ -1551,6 +1597,7 @@ export default function PhotosPage() {
     photoQuery.isFetchingNextPage,
     photoQuery.isFetchNextPageError,
     photoQuery.isError,
+    photoQuery.isPaused,
     queryClient,
   ]);
 
@@ -1928,7 +1975,9 @@ export default function PhotosPage() {
      * than inferred from the narrowed item counts, which can be equal when an
      * unreadable drive and a lost delete share a batch. The returned snapshot
      * goes to `onError` so the reconciliation probe can compare against it.
-     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], token?: number, before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[], allSkipped?: boolean }} args
+     * `ops` carries the per-photo operation ids through retries: the same id
+     * must reach lunad so a replay returns the recorded receipt.
+     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], token?: number, before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[], ops?: Map<string, string>, allSkipped?: boolean }} args
      * @returns {Promise<Record<string, Set<string>|null>>}
      */
     // Mutation callbacks receive `onMutate`'s result as their third argument;
@@ -1955,28 +2004,35 @@ export default function PhotosPage() {
       return snapshot;
     },
     mutationFn: async (args) => {
-      const { items, trashed, before } = args;
+      const { items, trashed, before, ops } = args;
       for (const photo of items) {
+        const key = photoSelectionKey(photo);
+        const op = ops?.get(key);
         // A photo whose first delete landed but whose answer was lost carries
         // its own pre-delete Trash baseline into this retry. Probe before
         // sending another DELETE: another client may have put a replacement at
         // the path in the meantime, and that DELETE would remove their file.
-        // A confirmed move counts as done and needs no second delete.
-        if (trashBaselineRef.current.has(photoSelectionKey(photo))) {
+        // The receipt answers this without needing the original path at all.
+        if (trashBaselineRef.current.has(key)) {
           const moved = await probeTrashMove(
             photo,
             /** @type {Record<string, Set<string>|null>|undefined} */ (before),
             trashBaselineRef.current,
+            op,
           );
           if (moved) {
             trashed.push(photo);
-            trashBaselineRef.current.delete(photoSelectionKey(photo));
+            trashBaselineRef.current.delete(key);
             continue;
           }
         }
-        await deleteJson(
-          `/api/v1/drives/${photo.drive_id}/files?path=${encodeURIComponent(photo.path)}`,
-        );
+        // Send the size from the photo row as an identity precondition: if a
+        // different file now sits at this path, lunad refuses instead of
+        // trashing the replacement.
+        let url = `/api/v1/drives/${photo.drive_id}/files?path=${encodeURIComponent(photo.path)}`;
+        if (op) url += `&op=${encodeURIComponent(op)}`;
+        if (typeof photo.size === "number") url += `&size=${photo.size}`;
+        await deleteJson(url);
         trashed.push(photo);
       }
     },
@@ -1985,7 +2041,7 @@ export default function PhotosPage() {
       finishTrashBatch(items, token, skipped);
     },
     onError: async (err, args, before) => {
-      const { items, trashed, token, skipped, allSkipped } = args;
+      const { items, trashed, token, skipped, ops, allSkipped } = args;
       // Nothing was deletable: keep the selection and report the failure where
       // it belongs instead of announcing a zero-item success. The explicit
       // flag matters because `items` has already been narrowed to eligible
@@ -1997,24 +2053,26 @@ export default function PhotosPage() {
         return;
       }
       // The delete that threw may have reached Luna before the connection
-      // dropped. Retrying it would get a 404 and strand every later photo
-      // behind it, so probe the original path. lunad answers 404 for a missing
-      // path (`not_found`) but also for a drive that isn't there
-      // (`unknown_drive`), and a concurrent rename makes the original path
-      // disappear without putting anything in Trash. Require both a
-      // `not_found` stat and a NEW Trash entry for this path, compared by
-      // identity to the batch's start snapshot — entry names are wall-clock
-      // stamps that say nothing about this attempt. A Member whose grant was
-      // revoked on deletion gets 403 instead; that path is gone too, but the
-      // new Trash entry must still match this photo. Any other answer, or an
-      // unreadable listing, keeps the item in the retry list: one harmless 404
-      // beats skipping a photo that never left the library.
+      // dropped. Ask for its receipt first: only the operation id can prove the
+      // move when another client has reused the path or a Member's grant has
+      // been revoked. Without a receipt, a stat + new Trash entry is the
+      // fallback. lunad answers 404 for a missing path (`not_found`) but also
+      // for a drive that isn't there (`unknown_drive`), and a concurrent rename
+      // makes the original path disappear without putting anything in Trash.
+      // Require both a `not_found` stat and a NEW Trash entry for this path,
+      // compared by identity to the batch's start snapshot — entry names are
+      // wall-clock stamps that say nothing about this attempt. A Member whose
+      // grant was revoked on deletion gets 403 instead; that path is gone too,
+      // but the new Trash entry must still match this photo. Any other answer
+      // keeps the item in the retry list: one harmless 404 beats skipping a
+      // photo that never left the library.
       const failed = items[trashed.length];
       const landedInTrash = failed
         ? await probeTrashMove(
           failed,
           /** @type {Record<string, Set<string>|null>} */ (before),
           trashBaselineRef.current,
+          args.ops?.get(photoSelectionKey(failed)),
         )
         : false;
       const retry = items.slice(trashed.length + (landedInTrash ? 1 : 0));
@@ -2053,9 +2111,10 @@ export default function PhotosPage() {
         trashBulkOpenRef.current = true;
         // Keep each surviving photo paired with the snapshot taken before the
         // first delete, so a landed-but-unconfirmed delete is not mistaken for
-        // an old Trash entry when the retry runs. Carry skipped photos too,
-        // so their warning is still reported when this retry finally settles.
-        setTrashBulk({ items: retry, before, skipped });
+        // an old Trash entry when the retry runs. Carry the operation ids so
+        // the retry asks for the same receipt. Carry skipped photos too, so
+        // their warning is still reported when this retry finally settles.
+        setTrashBulk({ items: retry, before, skipped, ops });
         setError(apiErrorMessage(err));
       } else {
         // The dialog is gone, so there is no inline home for this failure.
@@ -3624,7 +3683,12 @@ export default function PhotosPage() {
         onTrash={() => {
           trashBulkTokenRef.current += 1;
           trashBulkOpenRef.current = true;
-          setTrashBulk({ items: selection.selectedItems });
+          setTrashBulk({
+            items: selection.selectedItems,
+            ops: new Map(
+              selection.selectedItems.map((p) => [photoSelectionKey(p), newOperationId()]),
+            ),
+          });
         }}
       />
 
@@ -3702,6 +3766,7 @@ export default function PhotosPage() {
             token: trashBulkTokenRef.current,
             before: trashBulk.before,
             skipped: trashBulk.skipped,
+            ops: trashBulk.ops,
           });
         }}
         title="Move selected to trash?"

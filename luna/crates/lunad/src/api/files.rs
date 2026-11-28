@@ -60,6 +60,22 @@ struct ContentQuery {
 }
 
 #[derive(Deserialize)]
+struct DeleteQuery {
+    path: Option<String>,
+    /// Client-generated operation id. Replaying it after a lost answer returns
+    /// the recorded result instead of deleting again at a possibly reused path.
+    op: Option<String>,
+    /// Size from the photo row. A file of a different size at the path is a
+    /// replacement, not the photo this delete was started for.
+    size: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct ReceiptQuery {
+    op: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct UploadQuery {
     path: Option<String>,
     overwrite: Option<String>,
@@ -115,6 +131,10 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/drives/{id}/files", get(list).delete(delete_entry))
         .route("/api/v1/drives/{id}/files/stat", get(stat_entry))
+        .route(
+            "/api/v1/drives/{id}/files/delete-receipt",
+            get(delete_receipt),
+        )
         .route("/api/v1/drives/{id}/files/resolve", get(resolve_entry))
         .route("/api/v1/drives/{id}/files/mkdir", post(mkdir_entry))
         .route("/api/v1/drives/{id}/files/create", post(create_entry))
@@ -1416,24 +1436,109 @@ pub(crate) fn invalidate_parent_listing(state: &AppState, drive_id: &str, rel: &
     }
 }
 
+/// A completed receipt answers a replay before any permission check: the
+/// delete that created it may already have revoked the caller's grant on the
+/// original path, and the Trash entry may be hidden from them as well.
+async fn replayed_delete(
+    state: &AppState,
+    user: &crate::auth::CurrentUser,
+    drive_id: &str,
+    path: &str,
+    op_id: &str,
+) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    if op_id.is_empty() || op_id.len() > 128 {
+        return Ok(None);
+    }
+    let (op, user_id, drive, rel) = (
+        op_id.to_string(),
+        user.id.clone(),
+        drive_id.to_string(),
+        path.to_string(),
+    );
+    let receipt = with_db_blocking(state, move |conn| {
+        crate::db::get_delete_receipt(conn, &op).map_err(FilesError::Db)
+    })
+    .await
+    .map_err(map_files_err)?;
+    Ok(receipt.and_then(|r| {
+        if r.completed && r.user_id == user_id && r.drive_id == drive && r.path == rel {
+            Some(r.trash_path)
+        } else {
+            None
+        }
+    }))
+}
+
+/// `GET .../files/delete-receipt?op=<id>` — the safe home for a lost delete
+/// answer. No grant on the original path is needed: a Member's direct grant is
+/// revoked by the move, and the Trash listing may no longer show the entry.
+/// Receipts are scoped to the caller and the drive, so this leaks no paths.
+async fn delete_receipt(
+    State(state): State<AppState>,
+    Extension(user): Extension<crate::auth::CurrentUser>,
+    Path(id): Path<String>,
+    Query(query): Query<ReceiptQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(op) = query.op.filter(|s| !s.is_empty() && s.len() <= 128) else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Luna couldn't check that move.",
+        ));
+    };
+    let receipt = with_db_blocking(&state, move |conn| {
+        crate::db::get_delete_receipt(conn, &op).map_err(FilesError::Db)
+    })
+    .await
+    .map_err(map_files_err)?;
+    match receipt {
+        Some(r) if r.user_id == user.id && r.drive_id == id => Ok(Json(json!({
+            "completed": r.completed,
+            "path": r.path,
+            "trash_path": r.trash_path,
+        }))),
+        _ => Err(json_error(
+            StatusCode::NOT_FOUND,
+            "Luna can't find that move.",
+        )),
+    }
+}
+
 async fn delete_entry(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
     Path(id): Path<String>,
-    Query(query): Query<ListQuery>,
+    Query(query): Query<DeleteQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let rel = request_path(&query.path.unwrap_or_default())?;
+    let op = query.op.filter(|s| !s.is_empty() && s.len() <= 128);
+    // Replay first: a second DELETE at this path could remove a replacement
+    // another client put there after the first move landed.
+    if let Some(op_id) = op.as_deref()
+        && let Some(trash_path) = replayed_delete(&state, &user, &id, &rel, op_id).await?
+    {
+        return Ok(Json(json!({
+            "ok": true, "trash_path": trash_path, "receipt": "completed",
+        })));
+    }
     check_access(&state, &user, &id, &rel, crate::access::CAP_EDIT)?;
     // The "someone else's private items" guard runs inside the same drive
     // lock and DB lock as the delete itself: a private item created between
     // a separate check and the unlink can no longer be destroyed unseen.
     enum Deleted {
         Trashed(String),
+        /// A concurrent replay won the drive lock while this request waited.
+        Receipt(String),
+        /// The operation id belongs to another file or person.
+        WrongReceipt,
+        /// The path no longer holds the file this operation was started for.
+        Changed,
         HoldsPrivate,
     }
     let outcome = {
         let drive = id.clone();
         let path = rel.clone();
+        let op = op.clone();
+        let size = query.size;
         let user = user.clone();
         let guard = state.db.drive_lock(&drive).lock_owned().await;
         let state = state.clone();
@@ -1443,6 +1548,35 @@ async fn delete_entry(
                 &state.db,
                 || FilesError::UnknownDrive,
                 |conn| {
+                    if let Some(op_id) = op.as_deref() {
+                        match crate::db::get_delete_receipt(conn, op_id).map_err(FilesError::Db)? {
+                            Some(r)
+                                if r.completed
+                                    && r.user_id == user.id
+                                    && r.drive_id == drive
+                                    && r.path == path =>
+                            {
+                                return Ok(Deleted::Receipt(r.trash_path));
+                            }
+                            Some(r)
+                                if r.user_id != user.id
+                                    || r.drive_id != drive
+                                    || r.path != path =>
+                            {
+                                return Ok(Deleted::WrongReceipt);
+                            }
+                            _ => {}
+                        }
+                    }
+                    // Identity precondition: a reused path that now holds a
+                    // different file must not be trashed by a stale operation.
+                    if let Some(expected) = size {
+                        match files::stat(conn, &drive, &path) {
+                            Ok(stat) if stat.size == expected => {}
+                            Ok(_) => return Ok(Deleted::Changed),
+                            Err(e) => return Err(e),
+                        }
+                    }
                     let held = files::private_held(conn, &drive, &path);
                     if !held.is_empty() {
                         return Err(FilesError::HoldsPrivate(held));
@@ -1450,15 +1584,39 @@ async fn delete_entry(
                     if crate::auth::holds_unreachable_private(&user, conn, &drive, &path) {
                         return Ok(Deleted::HoldsPrivate);
                     }
-                    files::delete_to_trash(conn, &drive, &path).map(Deleted::Trashed)
+                    if let Some(op_id) = op.as_deref() {
+                        crate::db::begin_delete_receipt(conn, op_id, &user.id, &drive, &path, size)
+                            .map_err(FilesError::Db)?;
+                    }
+                    let trash_path = files::delete_to_trash(conn, &drive, &path)?;
+                    if let Some(op_id) = op.as_deref() {
+                        crate::db::finish_delete_receipt(conn, op_id, &trash_path)
+                            .map_err(FilesError::Db)?;
+                    }
+                    Ok(Deleted::Trashed(trash_path))
                 },
             )
         })
         .await
         .unwrap_or_else(|_| Err(FilesError::Io(std::io::Error::other("task failed"))))
     };
-    let trash_path = match outcome {
-        Ok(Deleted::Trashed(path)) => path,
+    let (trash_path, replayed) = match outcome {
+        Ok(Deleted::Trashed(path)) => (path, false),
+        // A concurrent replay must not run the post-delete cleanup again: a
+        // replacement photo may already be indexed at this path.
+        Ok(Deleted::Receipt(path)) => (path, true),
+        Ok(Deleted::WrongReceipt) => {
+            return Err(json_error(
+                StatusCode::CONFLICT,
+                "That move belongs to a different file. Refresh Photos and try again.",
+            ));
+        }
+        Ok(Deleted::Changed) => {
+            return Err(json_error(
+                StatusCode::CONFLICT,
+                "This photo has changed since you opened it. Refresh Photos and try again.",
+            ));
+        }
         Ok(Deleted::HoldsPrivate) => {
             return Err(json_error(
                 StatusCode::FORBIDDEN,
@@ -1470,23 +1628,29 @@ async fn delete_entry(
         }
         Err(e) => return Err(map_files_err(e)),
     };
-    state.photos.remove(&id, &rel);
-    // Eagerly drop album refs so shared albums update without waiting on the indexer.
-    if let Ok(conn) = state.db.lock()
-        && let Ok(drives) = crate::db::list_drives(&conn)
-    {
-        let mounts: Vec<(String, std::path::PathBuf)> = drives
-            .into_iter()
-            .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
-            .map(|d| (d.id, std::path::PathBuf::from(d.mount_point)))
-            .collect();
-        crate::photos::purge_album_item_refs_on_mounts(&mounts, &id, &rel);
+    if !replayed {
+        state.photos.remove(&id, &rel);
+        // Eagerly drop album refs so shared albums update without waiting on the indexer.
+        if let Ok(conn) = state.db.lock()
+            && let Ok(drives) = crate::db::list_drives(&conn)
+        {
+            let mounts: Vec<(String, std::path::PathBuf)> = drives
+                .into_iter()
+                .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
+                .map(|d| (d.id, std::path::PathBuf::from(d.mount_point)))
+                .collect();
+            crate::photos::purge_album_item_refs_on_mounts(&mounts, &id, &rel);
+        }
+        invalidate_parent_listing(&state, &id, &rel);
+        state.ram_cache.invalidate_thumb(&id, &rel);
+        state.ram_cache.remove_dirty(&id, &rel);
+        state.touch_io_activity();
     }
-    invalidate_parent_listing(&state, &id, &rel);
-    state.ram_cache.invalidate_thumb(&id, &rel);
-    state.ram_cache.remove_dirty(&id, &rel);
-    state.touch_io_activity();
-    Ok(Json(json!({ "ok": true, "trash_path": trash_path })))
+    let mut body = json!({ "ok": true, "trash_path": trash_path });
+    if replayed {
+        body["receipt"] = json!("completed");
+    }
+    Ok(Json(body))
 }
 
 /// The folder a path sits in ("" for the drive root).
