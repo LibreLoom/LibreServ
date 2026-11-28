@@ -132,35 +132,6 @@ function stubPhotosFetch({
   );
 }
 
-/**
- * Uploads go over XHR (progress), not fetch. A fake that records every open()
- * and answers success, so the drop only has to reach the upload queue.
- * @returns {Array<[string, string]>} the recorded [method, url] pairs
- */
-function stubUploadXhr() {
-  const opens = [];
-  class FakeXhr {
-    constructor() {
-      /** @type {any} */
-      this.upload = {};
-      this.onload = null;
-      this.onerror = null;
-      this.status = 200;
-      this.responseText = "{}";
-    }
-    /** @param {string} method @param {string} url */
-    open(method, url) {
-      opens.push([method, String(url)]);
-    }
-    setRequestHeader() {}
-    send() {
-      queueMicrotask(() => this.onload?.());
-    }
-  }
-  vi.stubGlobal("XMLHttpRequest", FakeXhr);
-  return opens;
-}
-
 function renderPhotos({ withShortcuts = false } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -183,25 +154,6 @@ function renderPhotos({ withShortcuts = false } = {}) {
     </ToastProvider>,
   );
 }
-
-describe("PhotosPage photo upload", () => {
-  it("sends a dropped photo through the file operation store", async () => {
-    stubPhotosFetch({ drives: [{ id: "a", label: "Family", state: "as_is", mount_point: "/mnt/a" }] });
-    const opens = stubUploadXhr();
-    renderPhotos();
-    await screen.findByRole("button", { name: /rescan/i }).catch(() => null);
-    const photo = new File(["x"], "beach.jpg", { type: "image/jpeg" });
-    const drop = new Event("drop", { bubbles: true, cancelable: true });
-    Object.defineProperty(drop, "dataTransfer", { value: { files: [photo] } });
-    await act(async () => {
-      // The page listens on its drop zone; dropping on a child bubbles up to it.
-      screen.getByLabelText("Search photos").dispatchEvent(drop);
-    });
-    await waitFor(() => {
-      expect(opens.some(([method, url]) => method !== "GET" && /upload/.test(String(url)))).toBe(true);
-    });
-  });
-});
 
 describe("photosUrl", () => {
   it("asks for favorites with true/false that lunad can parse", () => {

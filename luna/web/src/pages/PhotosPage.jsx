@@ -26,8 +26,6 @@ import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.j
 import useStrandedErrorToast from "../hooks/useStrandedErrorToast";
 import usePageTitle from "../hooks/usePageTitle.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
-import { useFileOps } from "../context/FileOpsContext.jsx";
-import { driveSource } from "../lib/fileSource.jsx";
 import { showPageLevelError } from "../lib/modalScopedError";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import PhotosToolbar from "../components/photos/PhotosToolbar.jsx";
@@ -460,7 +458,6 @@ export default function PhotosPage() {
   const segmentOrder = SEGMENT_IDS.indexOf(activeSegment);
   const [error, setError] = useState(null);
   const { addToast } = useToast();
-  const fileOps = useFileOps();
   const [search, setSearch] = useState("");
   const [queryCommand, setQueryCommand] = useState({ text: "", reset: 0 });
   const replaceSearch = useCallback((text) => {
@@ -516,7 +513,6 @@ export default function PhotosPage() {
     jumpFrameRef.current = 0;
   }, []);
   const [columns, setColumns] = useState(readGridCols);
-  const dropZoneRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const scrollPosRef = useRef(0);
   const restoreRef = useRef({
     y: initialHash.y || 0,
@@ -1346,38 +1342,6 @@ export default function PhotosPage() {
     onError: (err) => setError(apiErrorMessage(err)),
   });
 
-  /**
-   * Photos go through the file task card: progress, clashes and failures show
-   * there, and the toast says how many arrived.
-   * @param {File[]} files
-   */
-  const uploadFiles = useCallback(
-    (files) => {
-      const writable = (drives.data || []).find(
-        (d) => d.state === "as_is" && d.mount_point,
-      ) || (drives.data || [])[0];
-      if (!writable?.id) {
-        setError(
-          isAdmin
-            ? "Luna has no drive for photos yet. Add a drive in Files first."
-            : "Luna has no drive for photos yet. Ask an Admin to add one.",
-        );
-        return;
-      }
-      fileOps.startUpload({
-        source: driveSource,
-        driveId: writable.id,
-        files,
-        kind: "gallery",
-        destFolder: "Photos",
-        destLabel: writable.label,
-        invalidateKeys: [["photos"], ["photos-status"]],
-        afterFinish: () => rescanRef.current(),
-      });
-    },
-    [drives.data, fileOps, isAdmin],
-  );
-
   const [downloadingSelected, setDownloadingSelected] = useState(false);
 
   async function downloadSelected(items) {
@@ -1529,28 +1493,6 @@ export default function PhotosPage() {
     if (activeSegment === "places" && text.trim()) handleSegmentChange("library");
   }, [activeSegment, handleSegmentChange]);
   const handleQueryChange = useCallback((event) => setSearch(event.target.value.trim()), []);
-
-  // Page-level drag-drop upload on library.
-  useEffect(() => {
-    if (activeSegment !== "library" || albumView || filters.place) return undefined;
-    function onDragOver(e) {
-      e.preventDefault();
-    }
-    function onDrop(e) {
-      e.preventDefault();
-      const files = [...(e.dataTransfer?.files || [])].filter(
-        (f) => f.type.startsWith("image/") || f.type.startsWith("video/"),
-      );
-      if (files.length) uploadFiles(files);
-    }
-    const node = dropZoneRef.current || document.body;
-    node.addEventListener("dragover", onDragOver);
-    node.addEventListener("drop", onDrop);
-    return () => {
-      node.removeEventListener("dragover", onDragOver);
-      node.removeEventListener("drop", onDrop);
-    };
-  }, [activeSegment, albumView, filters.place, uploadFiles]);
 
   // Boolean() because the album/label terms are truthiness tests, not booleans.
   const showTimeline = Boolean(
@@ -1768,7 +1710,6 @@ export default function PhotosPage() {
       }
     >
       <div
-        ref={dropZoneRef}
         className={mapLayout ? "flex min-h-64 flex-1 flex-col" : "shrink-0"}
       >
       <PhotosToolbar
@@ -2042,7 +1983,7 @@ export default function PhotosPage() {
         <EmptyState
           icon={ImageIcon}
           title="No photos yet"
-          description="Add pictures to a drive, or drop them onto this page, and Luna will show them here."
+          description="Add pictures to a drive and Luna will show them here."
           action={
             <Button
               variant="primary"
