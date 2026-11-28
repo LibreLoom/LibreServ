@@ -36,6 +36,7 @@ Our users are **not technical**, and **nobody should ever need a terminal**: eve
    - **One step in:** the rest — InfoHint/TermHint, a row or section that expands, a details view.
    - Each level must make sense alone. Never hide what someone needs to decide or act safely (like what a delete removes).
 6. **Be easy to read.** Everyday words. No commands or developer steps. Not baby talk: never swap a real word for a euphemism or metaphor.
+7. **Use the user's own words.** When the user names a feature or says what a control should read ("exclude contents from photos"), use that wording for the label. Don't rephrase it into something softer. Our readers are intelligent adults who aren't technical: write plainly, never cutely or condescendingly.
 
 **Define terms; don't avoid them** — in the sentence (`RJ45 (ethernet) cable`), or with `InfoHint` (ⓘ aside) / `TermHint` (dotted underline) from `shared/ui/components/ui/Tooltip.jsx`. Usually needs a gloss: SMTP, SSH, DNS, TLS/HTTPS, port, subdomain, API, webhook, OIDC, DDNS, RJ45, ethernet.
 
@@ -56,6 +57,7 @@ Not covered: code comments, logs, internal docs. Dashboard greetings (pigeons, s
 | this box (for Luna) | `Luna` / `this Luna` |
 | recovery words / your words / old words / Check my words | `recovery phrase` / `your phrase` / `old phrase` / `Check my phrase` ("words" only for its length or one position: `12 words`, `word 3`) |
 | Couldn't do that | Name the action that failed |
+| Leave out of Photos / Pictures and videos in this folder won't show | `Exclude contents from Photos` / `Photos and videos in this folder and its subfolders won't appear in Photos.` |
 
 ## No Unicode arrows (non-negotiable)
 
