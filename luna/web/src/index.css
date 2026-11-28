@@ -5,6 +5,17 @@
 
 @custom-variant dark (&:is(.dark *));
 
+:root {
+  /* When the dock and photo selection toolbar are both visible, reserve their combined space. */
+  --page-bottom-clearance: var(--photo-selection-clearance, var(--file-ops-clearance, 0px));
+  scroll-padding-bottom: var(--page-bottom-clearance);
+}
+
+@utility settings-scroll-clearance {
+  padding-bottom: max(--spacing(24), var(--page-bottom-clearance));
+  scroll-padding-bottom: var(--page-bottom-clearance);
+}
+
 /* Press feedback: every button scales down where it sits and never moves.
    :where keeps the specificity at zero, so a component's own scale utility
    (Button's 95%, rows at 99%) still wins; the base transition only smooths

@@ -10,6 +10,7 @@ import Card from "../cards/Card";
  * (`id="main-content"` + `tabIndex={-1}` for focus restoration), and an
  * optional HeaderCard. Use this on every routed page so the base text color
  * is always correct and the boilerplate isn't hand-copied.
+ * Apps with fixed bottom overlays can set `--page-bottom-clearance`.
  *
  * HeaderCard auto-splits when left/right chrome cannot fit beside the title
  * on one pill. `bottomContent` (taglines, leads) renders BELOW the header —
@@ -47,7 +48,7 @@ export default function Page({
   return (
     <main
       data-slot="page"
-      className={cn("surface-primary pt-5 pb-32", padded && "px-8", className)}
+      className={cn("surface-primary pt-5 pb-[max(calc(var(--spacing)*32),var(--page-bottom-clearance,0px))]", padded && "px-8", className)}
       aria-labelledby={title ? id : undefined}
       id="main-content"
       tabIndex={-1}

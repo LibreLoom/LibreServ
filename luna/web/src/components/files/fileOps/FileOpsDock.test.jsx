@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import FileOpsDock from "./FileOpsDock.jsx";
 import { fileClash, renderWithOps } from "./fileOpsTestUtils.jsx";
@@ -31,6 +31,46 @@ describe("FileOpsDock", () => {
     // Collapsed means the rows are not up yet.
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     expect(screen.getByRole("button", { name: "Show details" })).toBeTruthy();
+  });
+
+  it("updates the page clearance when the dock resizes or its bottom offset changes", () => {
+    let resizeDock = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback) {
+        this.callback = callback;
+      }
+
+      observe(element) {
+        if (element.dataset.slot === "file-ops-dock") resizeDock = this.callback;
+      }
+
+      unobserve() {}
+      disconnect() {}
+    });
+    try {
+      const { unmount } = renderWithOps(<FileOpsDock />, [upload]);
+      const dock = screen.getByRole("region", { name: "File tasks" });
+      const root = document.documentElement.style;
+      const clearance = () => root.getPropertyValue("--file-ops-clearance");
+      let height = 60;
+      Object.defineProperty(dock, "offsetHeight", { get: () => height });
+      dock.style.bottom = "96px";
+      resizeDock();
+      expect(clearance()).toBe("calc(156px + 0.75rem)");
+
+      height = 220;
+      resizeDock();
+      expect(clearance()).toBe("calc(316px + 0.75rem)");
+
+      dock.style.bottom = "112px";
+      fireEvent.resize(window);
+      expect(clearance()).toBe("calc(332px + 0.75rem)");
+
+      unmount();
+      expect(clearance()).toBe("");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("expands to the rows and collapses again", async () => {
@@ -172,14 +212,17 @@ describe("FileOpsDock", () => {
     // say what it said while the card animates out.
     const { store } = renderWithOps(<FileOpsDock />, [upload]);
     expect(screen.getByText("Working on your files")).toBeTruthy();
+    const clearance = () => document.documentElement.style.getPropertyValue("--file-ops-clearance");
 
     store.dismiss("op1");
 
     // The card is still on screen, saying what it was saying.
     expect(screen.getByRole("region", { name: "File tasks" })).toBeTruthy();
     expect(screen.getByText("Working on your files")).toBeTruthy();
+    expect(clearance()).toBeTruthy();
     // And then it goes, without ever showing an empty header.
     await waitFor(() => expect(screen.queryByRole("region", { name: "File tasks" })).toBeNull());
+    expect(clearance()).toBe("");
   });
 
   it("outlines the card so it separates from the page behind it", () => {

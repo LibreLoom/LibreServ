@@ -23,6 +23,27 @@ import PercentPill from "./PercentPill.jsx";
 import RollingText from "./RollingText.jsx";
 import FileOpRow from "./FileOpRow.jsx";
 
+/** @param {HTMLDivElement | null} dock */
+function measureDock(dock) {
+  if (!dock) return;
+  const root = document.documentElement.style;
+  const update = () => {
+    // Follow the inner height animations without counting the dock's transform.
+    const bottom = Number.parseFloat(getComputedStyle(dock).bottom) || 0;
+    root.setProperty("--file-ops-clearance", `calc(${dock.offsetHeight + bottom}px + 0.75rem)`);
+  };
+  update();
+  const observer = new ResizeObserver(update);
+  observer.observe(dock);
+  // A breakpoint can change the bottom offset without resizing the card.
+  window.addEventListener("resize", update);
+  return () => {
+    observer.disconnect();
+    window.removeEventListener("resize", update);
+    root.removeProperty("--file-ops-clearance");
+  };
+}
+
 /**
  * The card always starts collapsed. It is a status surface over a page someone
  * is using, so it earns its space by being opened — and a finished operation
@@ -124,6 +145,7 @@ export default function FileOpsDock() {
         {info.visible && (
           <Motion.div
             key="file-ops-dock"
+            ref={measureDock}
             role="region"
             aria-label={labels.dockRegion}
             data-slot="file-ops-dock"
@@ -131,7 +153,7 @@ export default function FileOpsDock() {
             animate={DOCK_SHOWN}
             exit={DOCK_EXIT}
             transition={DOCK_SPRING}
-            className="fixed inset-x-3 bottom-24 z-40 xl:inset-x-auto xl:right-6 xl:bottom-28 xl:w-[400px]"
+            className="fixed inset-x-3 bottom-(--file-ops-bottom) z-40 [--file-ops-bottom:6rem] xl:inset-x-auto xl:right-6 xl:w-[400px] xl:[--file-ops-bottom:7rem]"
           >
             <Card padding={false} noPopIn noHeightAnim className="border-2 border-accent">
               <div className="flex items-center gap-2 p-3">
@@ -186,7 +208,7 @@ export default function FileOpsDock() {
                     transition={SPRING}
                     className="overflow-hidden"
                   >
-                    <div className="max-h-[60vh] overflow-y-auto px-3">
+                    <div className="max-h-[min(60dvh,max(0px,calc(100dvh-var(--file-ops-bottom)-8rem)))] overflow-y-auto px-3">
                       <AnimatePresence initial={false}>
                         {ops.map((op) => (
                           <Motion.div

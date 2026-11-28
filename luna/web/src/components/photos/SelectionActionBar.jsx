@@ -119,6 +119,25 @@ export default function SelectionActionBar({
     []
   );
 
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    if (!mounted || !bar) return;
+    const root = document.documentElement.style;
+    const update = () => {
+      root.setProperty(
+        "--photo-selection-clearance",
+        `calc(var(--file-ops-clearance) + ${bar.offsetHeight}px + 0.75rem)`,
+      );
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(bar);
+    return () => {
+      observer.disconnect();
+      root.removeProperty("--photo-selection-clearance");
+    };
+  }, [mounted]);
+
   // Everything except "Select all" acts on the current selection, so it
   // stays disabled until at least one photo is picked.
   const noneSelected = count <= 0;
@@ -142,7 +161,7 @@ export default function SelectionActionBar({
   return createPortal(
     <div
       data-slot="selection-action-bar"
-      className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center sm:bottom-24 sm:px-4"
+      className="pointer-events-none fixed inset-x-0 bottom-[var(--file-ops-clearance,0px)] z-40 flex justify-center sm:bottom-[max(6rem,var(--file-ops-clearance,0px))] sm:px-4"
     >
       <div
         ref={barRef}
@@ -216,7 +235,7 @@ export default function SelectionActionBar({
           }`}
           aria-hidden={!actionsOpen}
         >
-          <div className="min-h-0 overflow-hidden">
+          <div className="min-h-0 max-h-[max(0px,calc(100dvh-var(--file-ops-clearance,0px)-5rem))] overflow-y-auto">
             <div className="flex flex-col gap-0.5 py-1">
               {actions.map((a) => (
                 <button

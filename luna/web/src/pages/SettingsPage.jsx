@@ -193,7 +193,7 @@ export default function SettingsPage() {
     >
       {isDesktop ? (
         <div className="flex flex-1 gap-6 px-8 pt-5 overflow-hidden min-h-0">
-          <div className="w-[28%] min-w-[260px] max-w-[360px] flex-shrink-0 overflow-y-auto pb-24">
+          <div className="w-[28%] min-w-[260px] max-w-[360px] flex-shrink-0 overflow-y-auto settings-scroll-clearance">
             <div className="mb-3">{searchBox}</div>
             <SettingsSidebar
               user={user}
@@ -205,7 +205,7 @@ export default function SettingsPage() {
               onCategoryChange={selectCategory}
             />
           </div>
-          <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0 pl-10 pr-4 pb-24 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-right-1 duration-150">
+          <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0 pl-10 pr-4 settings-scroll-clearance motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-right-1 duration-150">
             <div ref={categoryRef} hidden={searching}>
               <SettingsContent category={activeCategory} />
             </div>
@@ -213,9 +213,9 @@ export default function SettingsPage() {
           </div>
         </div>
       ) : (
-        <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0">
+        <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0 settings-scroll-clearance">
           {!showMobileContent || searching ? (
-            <div className="p-4 pt-6 pb-24">
+            <div className="px-4 pt-6">
               <h1 className="text-xl font-mono font-normal text-secondary mb-4 motion-safe:animate-in motion-safe:fade-in duration-150">Settings</h1>
               <div className="mb-3">{searchBox}</div>
               {searching ? (
@@ -233,7 +233,7 @@ export default function SettingsPage() {
               )}
             </div>
           ) : (
-            <div className="p-4 pt-6 pb-24 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-right-2 duration-150">
+            <div className="px-4 pt-6 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-right-2 duration-150">
               <Button
                 variant="ghost"
                 surface="primary"

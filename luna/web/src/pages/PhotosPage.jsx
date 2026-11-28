@@ -1763,13 +1763,13 @@ export default function PhotosPage() {
       headerClassName="mb-8 shrink-0"
       className={
         mapLayout
-          ? "flex h-[100dvh] max-h-[100dvh] flex-col overflow-hidden pb-6 xl:pb-[108px]"
+          ? "flex h-[100dvh] max-h-[100dvh] flex-col overflow-y-auto pb-[max(var(--map-bottom-padding),var(--page-bottom-clearance,0px))] scroll-pb-[var(--page-bottom-clearance,0px)] [--map-bottom-padding:1.5rem] xl:[--map-bottom-padding:108px]"
           : undefined
       }
     >
       <div
         ref={dropZoneRef}
-        className={mapLayout ? "flex min-h-0 flex-1 flex-col" : "shrink-0"}
+        className={mapLayout ? "flex min-h-64 flex-1 flex-col" : "shrink-0"}
       >
       <PhotosToolbar
         segments={SEGMENTS}
@@ -2586,7 +2586,7 @@ export default function PhotosPage() {
       {jumpTarget && photoQuery.isFetchingNextPage && (
         <div
           role="status"
-          className="fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-pill surface-secondary px-4 py-2 font-mono text-xs shadow-xl ring-2 ring-accent"
+          className="fixed bottom-[max(1.5rem,var(--page-bottom-clearance,0px))] left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-pill surface-secondary px-4 py-2 font-mono text-xs shadow-xl ring-2 ring-accent"
         >
           <Spinner size="sm" decorative className="text-primary" />
           <span>Jumping to {jumpTarget.label}…</span>
