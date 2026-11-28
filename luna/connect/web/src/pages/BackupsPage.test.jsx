@@ -323,7 +323,7 @@ describe("BackupsPage", () => {
     const cost = screen.getByTestId("backup-monthly-cost");
     const group = screen.getByTestId("backup-group-l1");
     expect(cost.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const note = screen.getByText("We keep these backups and bill for them while payment is on.");
+    const note = screen.getByText("We keep these backups and bill for storing them while payment is on. Delete a past Luna's backups to stop storing them.");
     expect(cost.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // It is not repeated in the payment card below the groups.
     expect(within(screen.getByTestId("backups-open")).queryByTestId("backup-monthly-cost")).toBeNull();

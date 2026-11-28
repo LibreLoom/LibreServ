@@ -3,6 +3,10 @@
 Investigation for issue 1 of the Luna Connect simplification review: can the web UI delete a
 single backup, and what would that take?
 
+Decision (owner, 2026-11-28): not building per-backup delete for now. Whole-identity delete stays, and
+the Backups page tells people to download what they need before ending payment. This document is the
+reference if that changes.
+
 Status: phase 1 only. Nothing was built and no tests were run. This document records what the
 code actually does today, answers the four questions, proposes a design, and recommends stopping
 before any delete code is written. Section 5 lists every file read.

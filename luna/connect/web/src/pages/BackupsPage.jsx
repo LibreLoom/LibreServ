@@ -239,7 +239,7 @@ function BackupFilesCard({ me, paying, lunas, paired, focusLunaId, reloadLunas }
       <>
         {paying ? (
           <p className="text-sm leading-relaxed">
-            We keep these backups and bill for them while payment is on.
+            We keep these backups and bill for storing them while payment is on. Delete a past Luna's backups to stop storing them.
           </p>
         ) : null}
         <div className="space-y-3">
