@@ -214,6 +214,10 @@ VALUES (?, ?, ?, 0, ?, ?)`, pairingID, deviceID, accountID, now, now+int64(pairi
 	return pairingID, http.StatusOK, nil
 }
 
+// errFreshOnboardingPairing means a first-time pairing window is open on a
+// Luna that was never linked; reopening must not replace that window.
+var errFreshOnboardingPairing = errors.New("device is in first-time pairing")
+
 // ReopenPairing opens a pairing window for a Luna that is still on the account,
 // without unlinking it. It is for a Luna whose saved credential was lost or
 // wiped: the account link, name, address, tunnel, and local port stay, and only
@@ -238,6 +242,10 @@ func (h DeviceHandler) ReopenPairing(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pairingID, status, err := reopenDevicePairing(r.Context(), h.DB, chi.URLParam(r, "deviceID"), acct.ID, time.Now().Unix())
+	if errors.Is(err, errFreshOnboardingPairing) {
+		JSONError(w, http.StatusConflict, "This Luna is still pairing for the first time. Finish that pairing first.")
+		return
+	}
 	if err != nil {
 		JSONError(w, http.StatusInternalServerError, "Could not reopen pairing. Try again.")
 		return
@@ -269,7 +277,10 @@ func (h DeviceHandler) ReopenPairing(w http.ResponseWriter, r *http.Request) {
 // is cleared, so Connect can no longer produce that credential at all. The
 // pairing row's reopen marker records that the Luna was linked before the
 // window, so a window that lapses or is cancelled returns it to 'bound' with
-// its details instead of unlinking it (see closePairingWindow).
+// its details instead of unlinking it (see closePairingWindow). Only a 'bound'
+// Luna, or a 'pairing' Luna whose existing window already has reopen=1, may
+// reopen; a first-time onboarding pairing is refused with
+// errFreshOnboardingPairing before anything in the transaction changes.
 func reopenDevicePairing(ctx context.Context, db *database.DB, deviceID, accountID string, now int64) (string, int, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -307,6 +318,23 @@ FROM devices WHERE id = ?`, deviceID).Scan(&owner, &state, &tokenHash)
 	if state != "bound" && state != "pairing" {
 		return "", http.StatusNotFound, nil
 	}
+	// Reopening is only for a Luna that was linked before, or is already inside
+	// a reopen window this account opened (a second reopen refreshes it). A
+	// first-time onboarding pairing must not be replaced with a reopen window:
+	// that would turn a mid-onboarding Luna into a linked one with no details.
+	if state == "pairing" {
+		var reopened int
+		err := tx.QueryRow(`SELECT COALESCE(reopen,0) FROM device_pairings WHERE device_id = ?`, deviceID).Scan(&reopened)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", http.StatusConflict, errFreshOnboardingPairing
+		}
+		if err != nil {
+			return "", 0, err
+		}
+		if reopened != 1 {
+			return "", http.StatusConflict, errFreshOnboardingPairing
+		}
+	}
 	// Without a device token no Luna can claim the window, so opening one would
 	// only lock the account out of a working pairing.
 	if tokenHash == "" {
@@ -317,7 +345,13 @@ FROM devices WHERE id = ?`, deviceID).Scan(&owner, &state, &tokenHash)
   auth_token_sealed = NULL,
   previous_auth_token_hash = NULL, previous_auth_token_valid_until = NULL,
   last_seen_at = NULL, last_public_ip = NULL, last_public_ip_at = NULL
- WHERE id = ? AND account_id = ? AND state IN ('bound', 'pairing')`, deviceID, accountID)
+ WHERE id = ? AND account_id = ? AND (
+   state = 'bound' OR (
+     state = 'pairing' AND EXISTS (
+       SELECT 1 FROM device_pairings p WHERE p.device_id = ? AND COALESCE(p.reopen,0) = 1
+     )
+   )
+ )`, deviceID, accountID, deviceID)
 	if err != nil {
 		return "", 0, err
 	}

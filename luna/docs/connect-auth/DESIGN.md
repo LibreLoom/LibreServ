@@ -142,7 +142,7 @@ Account revoke sets the device to `revoked` and invalidates the auth token. Acco
 { "password": "..." }
 ```
 
-Password step-up like recovery. It keeps the account link, name, subdomain, tunnel, and local port, invalidates the current credential immediately, and opens a ten-minute window marked as a reopen. The old credential fails as an invalid credential (`401`, no machine code), not as `device_unbound` or `device_revoked`, so Luna does not treat it as an unbind. Luna claims the window with its device token and a Connect-managed Luna does so automatically. A device with no saved device token cannot be reopened, because no Luna could claim the window.
+Password step-up like recovery. It keeps the account link, name, subdomain, tunnel, and local port, invalidates the current credential immediately, and opens a ten-minute window marked as a reopen. The old credential fails as an invalid credential (`401`, no machine code), not as `device_unbound` or `device_revoked`, so Luna does not treat it as an unbind. Luna claims the window with its device token and a Connect-managed Luna does so automatically. A device with no saved device token cannot be reopened, because no Luna could claim the window. Only a Luna that is already linked (`bound`) or is already inside a reopened window (`pairing` with a reopen marker, which a second reopen refreshes, whether it is still running or has lapsed) qualifies; a first-time onboarding pairing (`pairing` without a reopen marker, or `pairing` with no window row) is refused with `409` and its original window is not replaced.
 
 ## Minting
 

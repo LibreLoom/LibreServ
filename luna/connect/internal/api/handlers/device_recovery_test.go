@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -185,6 +186,123 @@ func TestReopenPairingKeepsLinkAndRemoteDetails(t *testing.T) {
 	if err := d.DB.QueryRow(`SELECT id FROM device_pairings WHERE device_id = ?`, devID).Scan(&storedPairing); err != nil || storedPairing != pairingID {
 		t.Fatalf("pairing row=%q err=%v, want %q", storedPairing, err, pairingID)
 	}
+}
+
+// A first-time onboarding pairing must not be replaced by a reopen window: the
+// Luna was never linked, and a lapsed reopen would otherwise leave it bound
+// with no name, subdomain, or tunnel. The original window stays untouched.
+func TestReopenPairingRefusesFreshOnboardingPairing(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	const email = "reopen-fresh@b.co"
+	cookie := registerAccount(t, acctH, email)
+	verifyEmailFor(t, acctH, email)
+	devID, uid := mintDevice(t, d, "official")
+
+	rec := startPairRequest(t, acctH, devH, cookie, uid)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("start pair %d %s", rec.Code, rec.Body.String())
+	}
+	var started map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil {
+		t.Fatal(err)
+	}
+	pairingID, _ := started["pairing_id"].(string)
+	if pairingID == "" {
+		t.Fatalf("missing pairing id: %v", started)
+	}
+
+	deviceBefore := readDeviceSnapshot(t, d, devID)
+	if deviceBefore.state != "pairing" {
+		t.Fatalf("fresh attempt state=%q, want pairing", deviceBefore.state)
+	}
+	pairingBefore := readPairingSnapshot(t, d, devID)
+	if pairingBefore.id != pairingID {
+		t.Fatalf("pairing id=%q, want %q", pairingBefore.id, pairingID)
+	}
+	if pairingBefore.reopen != 0 {
+		t.Fatalf("fresh attempt reopen=%d, want 0", pairingBefore.reopen)
+	}
+
+	reopen := reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1")
+	if reopen.Code != http.StatusConflict {
+		t.Fatalf("fresh onboarding reopen %d %s", reopen.Code, reopen.Body.String())
+	}
+	if !strings.Contains(reopen.Body.String(), "This Luna is still pairing for the first time. Finish that pairing first.") {
+		t.Fatalf("fresh onboarding copy: %s", reopen.Body.String())
+	}
+
+	deviceAfter := readDeviceSnapshot(t, d, devID)
+	if deviceAfter != deviceBefore {
+		t.Fatalf("refused reopen changed the device:\nbefore=%+v\nafter=%+v", deviceBefore, deviceAfter)
+	}
+	if deviceAfter.state != "pairing" {
+		t.Fatalf("refused reopen changed state to %q", deviceAfter.state)
+	}
+	pairingAfter := readPairingSnapshot(t, d, devID)
+	if pairingAfter.id != pairingID {
+		t.Fatalf("pairing id=%q, want unchanged %q", pairingAfter.id, pairingID)
+	}
+	if pairingAfter != pairingBefore {
+		t.Fatalf("refused reopen changed the pairing row:\nbefore=%+v\nafter=%+v", pairingBefore, pairingAfter)
+	}
+	if pairingAfter.reopen != 0 {
+		t.Fatalf("reopen marker=%d, want 0", pairingAfter.reopen)
+	}
+}
+
+// deviceSnapshot captures every field a pairing or reopen write could clear,
+// so a refused attempt can be proven to have changed nothing.
+type deviceSnapshot struct {
+	state          string
+	accountID      sql.NullString
+	name           sql.NullString
+	subdomain      sql.NullString
+	tunnelID       sql.NullString
+	tunnelToken    sql.NullString
+	localPort      int
+	revoked        int
+	authHash       sql.NullString
+	authSealed     sql.NullString
+	prevHash       sql.NullString
+	prevValidUntil sql.NullInt64
+	lastSeenAt     sql.NullInt64
+	lastPublicIP   sql.NullString
+	lastPublicIPAt sql.NullInt64
+}
+
+func readDeviceSnapshot(t *testing.T, d Deps, deviceID string) deviceSnapshot {
+	t.Helper()
+	var s deviceSnapshot
+	if err := d.DB.QueryRow(`SELECT COALESCE(state,''), account_id, name, subdomain, tunnel_id, tunnel_token,
+  local_port, revoked, auth_token_hash, auth_token_sealed, previous_auth_token_hash,
+  previous_auth_token_valid_until, last_seen_at, last_public_ip, last_public_ip_at
+FROM devices WHERE id = ?`, deviceID).
+		Scan(&s.state, &s.accountID, &s.name, &s.subdomain, &s.tunnelID, &s.tunnelToken,
+			&s.localPort, &s.revoked, &s.authHash, &s.authSealed, &s.prevHash,
+			&s.prevValidUntil, &s.lastSeenAt, &s.lastPublicIP, &s.lastPublicIPAt); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+type pairingSnapshot struct {
+	id        string
+	accountID string
+	reopen    int
+	createdAt int64
+	expiresAt int64
+}
+
+func readPairingSnapshot(t *testing.T, d Deps, deviceID string) pairingSnapshot {
+	t.Helper()
+	var p pairingSnapshot
+	if err := d.DB.QueryRow(`SELECT id, account_id, reopen, created_at, expires_at FROM device_pairings WHERE device_id = ?`, deviceID).
+		Scan(&p.id, &p.accountID, &p.reopen, &p.createdAt, &p.expiresAt); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func TestReopenPairingRefreshesWindow(t *testing.T) {
