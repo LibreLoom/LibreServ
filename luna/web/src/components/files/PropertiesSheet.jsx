@@ -239,8 +239,8 @@ function PhotosExcludeRow({ driveId, path }) {
         label="Exclude contents from Photos"
         description={
           inherited
-            ? "A folder above this one is already excluded from Photos."
-            : "Photos and videos in this folder and its subfolders won't appear in Photos."
+            ? "A folder above is already excluded."
+            : "Includes subfolders."
         }
       />
       {change.isError ? (
