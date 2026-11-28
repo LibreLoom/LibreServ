@@ -220,14 +220,24 @@ get("/api/v1/drives/:id/files/stat", ({ world, user, params, query }) => {
     };
   }
   const node = fs.nodes[rel];
-  if (!node) throw notFound();
+  // Generated photos are library rows (fake/photos.js) with no node on the
+  // drive. DELETE already treats those rows as files so they can be trashed;
+  // stat must recognize the same rows. Otherwise a reconciliation probe after
+  // a lost Trash response sees 404 for a photo still in the library and drops
+  // it from the retry list. Once trashed, the row leaves world.photos and the
+  // original path honestly 404s again.
+  const photo = !node && (world.photos || []).find((p) => p.drive_id === driveId && p.path === rel);
+  // Lunad stats the real photo file, so answer with the same FileStat a file
+  // node gets: a file kind, the library size and a plausible mtime.
+  const target = node ?? (photo ? { kind: "file", size: photo.size ?? 1200, modified: photo.taken_at ?? nowS() - 3600 } : null);
+  if (!target) throw notFound();
   /** @type {any} */
   const out = {
-    name: base(rel), kind: node.kind, size: node.kind === "file" ? node.size || 0 : 0, modified: node.modified,
-    hidden: base(rel).startsWith("."), ...(node.saving ? { saving: true } : {}),
-    writable: hasCap(world, user, driveId, rel, CAP_EDIT), caps, ...privateFlags(world, driveId, rel, node),
+    name: base(rel), kind: target.kind, size: target.kind === "file" ? target.size || 0 : 0, modified: target.modified,
+    hidden: base(rel).startsWith("."), ...(target.saving ? { saving: true } : {}),
+    writable: hasCap(world, user, driveId, rel, CAP_EDIT), caps, ...privateFlags(world, driveId, rel, target),
   };
-  if (node.kind === "dir") {
+  if (target.kind === "dir") {
     const kids = Object.entries(fs.nodes).filter(([p]) => parentOf(p) === rel && canInspectPath(world, user, driveId, p));
     out.children = { dirs: kids.filter(([, n]) => n.kind === "dir").length, files: kids.filter(([, n]) => n.kind === "file").length, other: 0 };
     out.totals = totalsOf(fs, rel, (p) => hasCap(world, user, driveId, p, CAP_VIEW));

@@ -23,6 +23,22 @@ describe("files fake", () => {
     expect(list.map((e) => e.name)).toContain("notes.txt");
   });
 
+  it("stats a generated photo as a file until it is trashed", async () => {
+    const photo = { drive_id: "d1", path: "Photos/IMG_0001.jpg", name: "IMG_0001.jpg", size: 2_100_000, taken_at: 1_700_000_000 };
+    const world = createWorld((w) => { w.photos = [{ ...photo }]; });
+    installFake({ world, scenario: {}, now: 0 });
+    const path = encodeURIComponent(photo.path);
+    const live = await call("GET", `/api/v1/drives/d1/files/stat?path=${path}`);
+    expect(live.status).toBe(200);
+    expect(live.data).toMatchObject({ name: photo.name, kind: "file", size: photo.size, hidden: false });
+    expect(typeof live.data.modified).toBe("number");
+    expect(typeof live.data.writable).toBe("boolean");
+    expect((await call("DELETE", `/api/v1/drives/d1/files?path=${path}`)).status).toBe(200);
+    const gone = await call("GET", `/api/v1/drives/d1/files/stat?path=${path}`);
+    expect(gone.status).toBe(404);
+    expect(gone.data.code).toBe("not_found");
+  });
+
   it("refuses to delete a folder that holds private items, naming owners to an Admin only", async () => {
     const world = createWorld((w) => { addDir(w, "d1", "Documents/Vault", { private: true, owner: "u1" }); });
     installFake({ world, scenario: {}, now: 0 });
