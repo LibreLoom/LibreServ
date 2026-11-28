@@ -68,16 +68,41 @@ func cloudLunaOnAccount(d Deps, accountID, lunaID string) bool {
 	return err == nil
 }
 
-// ListLunas answers the Lunas on the signed-in account, with the name of the device each one is on.
+// ListLunas answers the Lunas on the signed-in account with their name, dates,
+// stored size and last backup time. An unlinked Luna keeps the name and date it
+// had, because its backups stay on the account.
 func (h CloudReadHandler) ListLunas(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := cloudAccountID(w, r)
 	if !ok {
 		return
 	}
-	rows, err := h.DB.Query(`SELECT l.luna_id, COALESCE(d.name, ''),
-CASE WHEN d.id IS NULL THEN 0 ELSE 1 END, l.purge_after, l.device_id
-FROM luna_ids l LEFT JOIN devices d ON d.id = l.device_id AND d.account_id = l.account_id
-WHERE l.account_id = ? ORDER BY l.created_at`, accountID)
+	// Size and last backup time come from rows Connect already holds, so nothing
+	// is decrypted. Both grouped joins filter by account, so each one reads only
+	// this account's rows through their (account_id, luna_id) keys.
+	rows, err := h.DB.Query(`SELECT l.luna_id, l.name, d.name,
+CASE WHEN d.id IS NULL THEN 0 ELSE 1 END, l.purge_after, l.device_id, l.created_at, l.unlinked_at,
+COALESCE(sz.bytes, 0), COALESCE(lb.last_at, 0)
+FROM luna_ids l
+LEFT JOIN devices d ON d.id = l.device_id AND d.account_id = l.account_id
+LEFT JOIN (
+  SELECT luna_id, SUM(size) AS bytes FROM (
+    SELECT luna_id, size FROM storage_packs WHERE account_id = ?
+    UNION ALL
+    SELECT luna_id, bytes FROM storage_records WHERE account_id = ?
+    UNION ALL
+    SELECT luna_id, size FROM storage_pending_deletes WHERE account_id = ?
+  ) parts GROUP BY luna_id
+) sz ON sz.luna_id = l.luna_id
+LEFT JOIN (
+  SELECT luna_id, MAX(last_at) AS last_at FROM (
+    SELECT luna_id, created_at AS last_at FROM storage_packs WHERE account_id = ?
+    UNION ALL
+    SELECT luna_id, updated_at AS last_at FROM storage_records
+    WHERE account_id = ? AND kind IN ('snapshots', 'psnapshots')
+  ) stamps GROUP BY luna_id
+) lb ON lb.luna_id = l.luna_id
+WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
+		accountID, accountID, accountID, accountID, accountID, accountID)
 	if err != nil {
 		JSONError(w, http.StatusInternalServerError, "Cloud storage could not list your Lunas. Try again.")
 		return
@@ -90,16 +115,25 @@ WHERE l.account_id = ? ORDER BY l.created_at`, accountID)
 		PurgeAfter int64  `json:"purge_after"`
 		// BeforeReset is true for a cloud identity this Luna used before a factory reset
 		// minted a newer one on the same device. Its backups stay, openable and billed to that Luna.
-		BeforeReset bool `json:"before_reset"`
+		BeforeReset  bool  `json:"before_reset"`
+		CreatedAt    int64 `json:"created_at"`
+		UnlinkedAt   int64 `json:"unlinked_at"`
+		Size         int64 `json:"size"`
+		LastBackupAt int64 `json:"last_backup_at"`
 	}
 	out := make([]lunaItem, 0)
 	deviceOf := make([]string, 0)
+	storedNames := make([]string, 0)
+	deviceNames := make([]string, 0)
 	newest := map[string]int{}
 	for rows.Next() {
 		var it lunaItem
+		var storedName string
+		var deviceName sql.NullString
 		var linked int
 		var deviceID string
-		if err := rows.Scan(&it.LunaID, &it.Name, &linked, &it.PurgeAfter, &deviceID); err != nil {
+		if err := rows.Scan(&it.LunaID, &storedName, &deviceName, &linked, &it.PurgeAfter, &deviceID,
+			&it.CreatedAt, &it.UnlinkedAt, &it.Size, &it.LastBackupAt); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Cloud storage could not list your Lunas. Try again.")
 			return
 		}
@@ -111,6 +145,8 @@ WHERE l.account_id = ? ORDER BY l.created_at`, accountID)
 		// Rows come oldest first, so the last one seen per device is its current identity.
 		newest[deviceID] = len(out)
 		deviceOf = append(deviceOf, deviceID)
+		storedNames = append(storedNames, storedName)
+		deviceNames = append(deviceNames, deviceName.String)
 		out = append(out, it)
 	}
 	if err := rows.Err(); err != nil {
@@ -119,6 +155,16 @@ WHERE l.account_id = ? ORDER BY l.created_at`, accountID)
 	}
 	for i := range out {
 		out[i].BeforeReset = newest[deviceOf[i]] != i
+		// A linked Luna shows the name it has now. An earlier identity, or one that
+		// left the account, keeps the name stored back then: a later rename must not
+		// rewrite the history of a past Luna. A blank stored name uses the device's.
+		out[i].Name = storedNames[i]
+		if out[i].Linked && !out[i].BeforeReset {
+			out[i].Name = deviceNames[i]
+		}
+		if out[i].Name == "" {
+			out[i].Name = deviceNames[i]
+		}
 	}
 	JSON(w, http.StatusOK, map[string]any{"lunas": out})
 }

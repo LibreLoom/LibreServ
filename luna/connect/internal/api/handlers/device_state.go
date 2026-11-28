@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"database/sql"
+	"errors"
+	"time"
 
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/providers"
@@ -54,6 +56,39 @@ func accountDeviceUpdateFence(d Device, accountID string) (string, []any) {
 	return query, args
 }
 
+// stampLunaUnlink records that a device left an account. Every identity of the
+// device is unlinked together, and each keeps the name it had; a blank one takes
+// the device's current name. The newest identity is the Luna as it was unlinked,
+// so it takes the device's current name when there is one. The order matches
+// ListLunas (created_at, then luna_id), so both pick the same identity.
+func stampLunaUnlink(exec storageQueryExec, accountID, deviceID string, now int64) error {
+	var deviceName string
+	if err := exec.QueryRow(`SELECT COALESCE(name, '') FROM devices WHERE id = ?`, deviceID).Scan(&deviceName); err != nil {
+		return err
+	}
+	var newestLunaID string
+	err := exec.QueryRow(`SELECT luna_id FROM luna_ids WHERE account_id = ? AND device_id = ?
+ORDER BY created_at DESC, luna_id DESC LIMIT 1`, accountID, deviceID).Scan(&newestLunaID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// A past Luna keeps its stored name, but never stays nameless when the device has one.
+	if _, err := exec.Exec(`UPDATE luna_ids SET unlinked_at = ?,
+  name = CASE WHEN name = '' THEN ? ELSE name END
+WHERE account_id = ? AND device_id = ?`, now, deviceName, accountID, deviceID); err != nil {
+		return err
+	}
+	if deviceName == "" {
+		return nil
+	}
+	_, err = exec.Exec(`UPDATE luna_ids SET name = ? WHERE account_id = ? AND luna_id = ?`,
+		deviceName, accountID, newestLunaID)
+	return err
+}
+
 // unbindDevice invalidates the rolling credential before tearing down remote
 // access. The device token's hash stays on the device row, so the Luna can pair again.
 func unbindDevice(deps Deps, d Device, accountID string) error {
@@ -73,6 +108,11 @@ func unbindDevice(deps Deps, d Device, accountID string) error {
 		return err
 	}
 	if err := reserveDeviceDomains(tx, d.ID, accountID, current.subdomain); err != nil {
+		return err
+	}
+	// Keep the name and unlink date on each identity before the device row loses
+	// its name. The backups stay, so past Lunas keep the names they had.
+	if err := stampLunaUnlink(tx, accountID, d.ID, time.Now().Unix()); err != nil {
 		return err
 	}
 	// Keep the latest token hashes as non-authenticating tombstones so a retry

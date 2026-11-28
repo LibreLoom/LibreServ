@@ -306,8 +306,9 @@ func startDevicePairing(ctx context.Context, db *database.DB, accountID string, 
 	}
 
 	var state string
-	err = tx.QueryRow(`SELECT COALESCE(state,'unbound')
-FROM devices WHERE id = ?`, deviceID).Scan(&state)
+	var currentAccount sql.NullString
+	err = tx.QueryRow(`SELECT COALESCE(state,'unbound'), account_id
+FROM devices WHERE id = ?`, deviceID).Scan(&state, &currentAccount)
 	if err != nil {
 		return "", err
 	}
@@ -361,6 +362,13 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state)
 	}
 
 	pairingID := security.NewID("pair")
+	// A device that pairs from another account takes its identities off that
+	// account first, keeping the names and unlink date they had.
+	if currentAccount.Valid && currentAccount.String != "" && currentAccount.String != accountID {
+		if err := stampLunaUnlink(tx, currentAccount.String, deviceID, now); err != nil {
+			return "", err
+		}
+	}
 	res, err := tx.Exec(`UPDATE devices SET state = 'pairing', revoked = 0, account_id = ?,
   auth_token_hash = NULL, auth_token_sealed = NULL,
   previous_auth_token_hash = NULL, previous_auth_token_valid_until = NULL,

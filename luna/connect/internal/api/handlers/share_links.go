@@ -212,7 +212,7 @@ func (h ShareLinkHandler) Info(w http.ResponseWriter, r *http.Request) {
 	}
 	var lunaName, sentBy string
 	var expiresAt int64
-	if err := h.DB.QueryRow(`SELECT COALESCE(d.name, ''), a.email, s.expires_at
+	if err := h.DB.QueryRow(`SELECT COALESCE(NULLIF(l.name, ''), d.name, ''), a.email, s.expires_at
 FROM share_links s
 JOIN accounts a ON a.id = s.account_id
 LEFT JOIN luna_ids l ON l.account_id = s.account_id AND l.luna_id = s.luna_id

@@ -155,10 +155,11 @@ func bindLuna(exec storageQueryExec, accountID, lunaID, deviceID string) (boundD
 	err = exec.QueryRow(query, accountID, lunaID).Scan(&boundDevice)
 	if errors.Is(err, sql.ErrNoRows) {
 		// One statement counts and inserts, so parallel claims cannot pass the cap together.
-		if _, err = exec.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, signing_public, created_at)
-SELECT ?, ?, ?, '', ?
+		// The Luna keeps the device's name at this point so it still has one after unlinking.
+		if _, err = exec.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, signing_public, name, created_at)
+SELECT ?, ?, ?, '', COALESCE((SELECT name FROM devices WHERE id = ?), ''), ?
 WHERE (SELECT COUNT(*) FROM luna_ids WHERE account_id = ?) < ?
-ON CONFLICT(account_id, luna_id) DO NOTHING`, accountID, lunaID, deviceID, time.Now().Unix(),
+ON CONFLICT(account_id, luna_id) DO NOTHING`, accountID, lunaID, deviceID, deviceID, time.Now().Unix(),
 			accountID, maxLunasPerAccount); err != nil {
 			return "", err
 		}
@@ -216,17 +217,25 @@ func authorizeLuna(exec storageQueryExec, w http.ResponseWriter, accountID, luna
 		return false
 	}
 	keepLunaWith(exec, accountID, lunaID)
+	// The owning device is linked and using this Luna's storage again, so its
+	// identity is not unlinked.
+	_, _ = exec.Exec(`UPDATE luna_ids SET unlinked_at = 0
+WHERE account_id = ? AND luna_id = ? AND unlinked_at <> 0`, accountID, lunaID)
 	return true
 }
+
+// keepLunaQuery cancels a pending purge.
+const keepLunaQuery = `UPDATE luna_ids SET purge_after = 0
+WHERE luna_ids.account_id = ? AND luna_ids.luna_id = ? AND (luna_ids.purge_after > 0 OR luna_ids.purge_after = -1)`
 
 // keepLuna cancels a pending purge, or one that was claimed and never finished: the Luna is
 // linked and using its storage again.
 func keepLuna(d Deps, accountID, lunaID string) {
-	_, _ = d.DB.Exec(`UPDATE luna_ids SET purge_after = 0 WHERE account_id = ? AND luna_id = ? AND (purge_after > 0 OR purge_after = -1)`, accountID, lunaID)
+	_, _ = d.DB.Exec(keepLunaQuery, accountID, lunaID)
 }
 
 func keepLunaWith(exec storageQueryExec, accountID, lunaID string) {
-	_, _ = exec.Exec(`UPDATE luna_ids SET purge_after = 0 WHERE account_id = ? AND luna_id = ? AND (purge_after > 0 OR purge_after = -1)`, accountID, lunaID)
+	_, _ = exec.Exec(keepLunaQuery, accountID, lunaID)
 }
 
 // setSigningPublic pins the Luna's signing key and accepts retries by the owning device.

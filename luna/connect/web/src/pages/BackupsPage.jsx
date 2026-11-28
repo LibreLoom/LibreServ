@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { HardDrive, Lock, LockOpen } from "lucide-react";
 import { Layout } from "../components/Layout.jsx";
+import { BackupIdentityGroup } from "../components/BackupIdentityGroup.jsx";
 import { Button } from "../components/ui/button.jsx";
 import { Badge } from "../components/ui/badge.jsx";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card.jsx";
@@ -24,6 +25,16 @@ function daysUntil(unixSeconds) {
   return Math.max(0, Math.ceil((unixSeconds * 1000 - Date.now()) / 86400000));
 }
 
+/** Current identities first, then before a reset, then unlinked. Order inside each stays as served. */
+function identityRank(luna) {
+  if (luna.before_reset) return 1;
+  if (!luna.linked) return 2;
+  return 0;
+}
+
+function orderedLunas(lunas) {
+  return [...lunas].sort((a, b) => identityRank(a) - identityRank(b));
+}
 
 /** Von Restorff — current cost stands out from pricing details. */
 function MonthlyCostHighlight({ amount, creditCents = 0 }) {
@@ -120,45 +131,7 @@ function CancelPaymentSection({ confirmCancel, setConfirmCancel, busy, onCancel,
   );
 }
 
-function LunaPicker({ lunas, chosenId, onChoose }) {
-  const button = (luna) => {
-    const selected = luna.luna_id === chosenId;
-    return (
-      <Button
-        key={luna.luna_id}
-        type="button"
-        size="sm"
-        variant={selected ? "default" : "outline"}
-        aria-pressed={selected}
-        onClick={() => onChoose(luna.luna_id)}
-      >
-        {luna.name || "Luna"}
-      </Button>
-    );
-  };
-  const current = lunas.filter((luna) => !luna.before_reset);
-  const earlier = lunas.filter((luna) => luna.before_reset);
-  return (
-    <div className="space-y-3">
-      {current.length > 0 ? (
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Choose a Luna">
-          {current.map(button)}
-        </div>
-      ) : null}
-      {earlier.length > 0 ? (
-        <div className="space-y-2 rounded-large-element bg-secondary px-4 py-3">
-          <h3 className="font-mono text-sm">Before reset</h3>
-          <p className="text-sm">Backups from before a factory reset. Open them with your phrase.</p>
-          <div className="flex flex-wrap gap-2" role="group" aria-label="Before reset">
-            {earlier.map(button)}
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function BackupFilesCard({ lunas, paired }) {
+function BackupFilesCard({ me, paying, lunas, paired }) {
   const [chosenId, setChosenId] = useState("");
   // Decrypted backups for one Luna. Only shown while that Luna is still the chosen one.
   const [unlocked, setUnlocked] = useState(null);
@@ -166,13 +139,16 @@ function BackupFilesCard({ lunas, paired }) {
   const [linkRefresh, setLinkRefresh] = useState(0);
   const bump = () => setLinkRefresh((n) => n + 1);
 
+  // A live Luna first: an unlinked identity has no files to open.
   const chosen = lunas?.find((luna) => luna.luna_id === chosenId) ||
+    lunas?.find((luna) => luna.linked && !luna.before_reset) ||
     lunas?.find((luna) => !luna.before_reset) ||
     lunas?.[0] ||
     null;
   const lunaId = chosen?.luna_id || "";
   const source = useMemo(() => (lunaId ? accountSource(lunaId) : null), [lunaId]);
   const backups = unlocked && unlocked.lunaId === lunaId ? unlocked.backups : null;
+  const groups = useMemo(() => orderedLunas(lunas || []), [lunas]);
 
   function choose(id) {
     setUnlocked(null);
@@ -189,59 +165,70 @@ function BackupFilesCard({ lunas, paired }) {
   if (lunas && lunas.length === 0) {
     body = <EmptyStorageState paired={paired} />;
   } else if (lunas) {
-    const unpairedNote = chosen && chosen.linked === false ? (
-      <p className="text-sm leading-relaxed rounded-large-element border border-warning/30 bg-warning/20 text-foreground px-4 py-3">
-        These files are from a Luna that is no longer linked to this account. Your cloud copies stay while payment is on.
-      </p>
-    ) : null;
+    const shownFiles = backups ? (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-large-element bg-secondary px-4 py-2">
+          <span className="inline-flex items-center gap-2 text-sm">
+            <LockOpen className="size-4" aria-hidden="true" />
+            Unlocked in this browser
+          </span>
+          <Button variant="outline" size="sm" onClick={() => setUnlocked(null)}>
+            <Lock className="size-4" aria-hidden="true" />
+            Lock
+          </Button>
+        </div>
+        <CloudBrowser
+          source={source}
+          backups={backups}
+          showPrivateArea
+          groupActions={(g) =>
+            g.startedBy ? (
+              <ShareLinkButton
+                lunaId={lunaId}
+                scope={{ kind: "user", value: userRecordPart(g.startedBy) }}
+                label={g.name}
+                onCreated={bump}
+              />
+            ) : null
+          }
+          backupActions={(b) => (
+            <ShareLinkButton
+              lunaId={lunaId}
+              scope={{ kind: "backup", value: b.protectionId }}
+              label={b.name}
+              onCreated={bump}
+            />
+          )}
+        />
+        <ShareLinksCard lunaId={lunaId} backups={backups} refreshKey={linkRefresh} />
+      </div>
+    ) : (
+      <UnlockCard
+        description="Luna encrypts your backups, so names and files stay hidden until you type your recovery phrase. One phrase opens every backup you can open on this Luna."
+        onUnlock={unlock}
+      />
+    );
 
     body = (
       <>
-        {lunas.length > 1 ? <LunaPicker lunas={lunas} chosenId={lunaId} onChoose={choose} /> : null}
-        {unpairedNote}
-        {backups ? (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-large-element bg-secondary px-4 py-2">
-              <span className="inline-flex items-center gap-2 text-sm">
-                <LockOpen className="size-4" aria-hidden="true" />
-                Unlocked in this browser
-              </span>
-              <Button variant="outline" size="sm" onClick={() => setUnlocked(null)}>
-                <Lock className="size-4" aria-hidden="true" />
-                Lock
-              </Button>
-            </div>
-            <CloudBrowser
-              source={source}
-              backups={backups}
-              showPrivateArea
-              groupActions={(g) =>
-                g.startedBy ? (
-                  <ShareLinkButton
-                    lunaId={lunaId}
-                    scope={{ kind: "user", value: userRecordPart(g.startedBy) }}
-                    label={g.name}
-                    onCreated={bump}
-                  />
-                ) : null
-              }
-              backupActions={(b) => (
-                <ShareLinkButton
-                  lunaId={lunaId}
-                  scope={{ kind: "backup", value: b.protectionId }}
-                  label={b.name}
-                  onCreated={bump}
-                />
+        {paying ? (
+          <p className="text-sm leading-relaxed">
+            We keep these backups and bill for them while payment is on.
+          </p>
+        ) : null}
+        <div className="space-y-3">
+          {groups.map((luna) => (
+            <BackupIdentityGroup key={luna.luna_id} luna={luna}>
+              {luna.luna_id === lunaId ? (
+                shownFiles
+              ) : (
+                <Button variant="outline" size="sm" onClick={() => choose(luna.luna_id)}>
+                  Show files
+                </Button>
               )}
-            />
-            <ShareLinksCard lunaId={lunaId} backups={backups} refreshKey={linkRefresh} />
-          </div>
-        ) : (
-          <UnlockCard
-            description="Luna encrypts your backups, so names and files stay hidden until you type your recovery phrase. One phrase opens every backup you can open on this Luna."
-            onUnlock={unlock}
-          />
-        )}
+            </BackupIdentityGroup>
+          ))}
+        </div>
       </>
     );
   }
@@ -259,7 +246,12 @@ function BackupFilesCard({ lunas, paired }) {
           />
         </CardTitle>
       </CardHeader>
-      <CardContent className="space-y-4">{body}</CardContent>
+      <CardContent className="space-y-4">
+        {paying ? (
+          <MonthlyCostHighlight amount={me.estimated_month} creditCents={me.credit_balance_cents} />
+        ) : null}
+        {body}
+      </CardContent>
     </Card>
   );
 }
@@ -270,6 +262,8 @@ export function BackupsTab({ me, lunas, paired, onRefresh, setError, error }) {
   const purgeAfter = Number(me?.backup_purge_after || 0);
   const daysLeft = daysUntil(purgeAfter);
   const purging = purgeAfter > 0;
+  // The "Payment on" state: a card pays and no deletion countdown is running.
+  const paying = Boolean(me.has_card) && !purging && me.billing_status !== "canceling";
 
   async function cancelPayment() {
     setError("");
@@ -320,8 +314,7 @@ export function BackupsTab({ me, lunas, paired, onRefresh, setError, error }) {
     </div>
   );
 
-
-  const filesCard = <BackupFilesCard lunas={lunas} paired={paired} />;
+  const filesCard = <BackupFilesCard me={me} paying={paying} lunas={lunas} paired={paired} />;
 
   let billingCard;
 
@@ -402,7 +395,6 @@ export function BackupsTab({ me, lunas, paired, onRefresh, setError, error }) {
           </div>
         </CardHeader>
         <CardContent className="space-y-5">
-          <MonthlyCostHighlight amount={me.estimated_month} creditCents={me.credit_balance_cents} />
           <BackupPricingTable />
           <Separator />
           <CancelPaymentSection

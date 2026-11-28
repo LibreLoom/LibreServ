@@ -20,6 +20,11 @@ func Migrate(db *DB) error {
 	if _, err := db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate %s schema: %w", name, err)
 	}
+	// Checked after the schema runs: a fresh database now has the columns, while
+	// CREATE TABLE IF NOT EXISTS leaves an older luna_ids table exactly as it was.
+	if err := rejectOldLunaIdentities(db); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -39,6 +44,28 @@ WHERE table_schema = current_schema() AND table_name = 'devices' AND column_name
 	}
 	if n > 0 {
 		return fmt.Errorf("migrate: this database uses the old device model; start with a fresh database")
+	}
+	return nil
+}
+
+// rejectOldLunaIdentities refuses a database whose luna_ids table came from
+// before each cloud identity kept its own name and unlink date: Migrate only
+// creates missing tables, so those columns would stay absent and every listing
+// or bind would fail at runtime.
+func rejectOldLunaIdentities(db *DB) error {
+	var n int
+	var err error
+	if db.driver == DriverPostgres {
+		err = db.QueryRow(`SELECT COUNT(DISTINCT column_name) FROM information_schema.columns
+WHERE table_schema = current_schema() AND table_name = 'luna_ids' AND column_name IN ('name', 'unlinked_at')`).Scan(&n)
+	} else {
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('luna_ids') WHERE name IN ('name', 'unlinked_at')`).Scan(&n)
+	}
+	if err != nil {
+		return fmt.Errorf("migrate: check Luna identity columns: %w", err)
+	}
+	if n < 2 {
+		return fmt.Errorf("migrate: this database has an old luna_ids table; start with a fresh database")
 	}
 	return nil
 }

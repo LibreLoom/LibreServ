@@ -186,8 +186,11 @@ CREATE TABLE IF NOT EXISTS luna_ids (
   luna_id TEXT NOT NULL,
   device_id TEXT NOT NULL,
   signing_public TEXT NOT NULL DEFAULT '',
+  -- name: the Luna's display name, kept after its device is unlinked.
+  name TEXT NOT NULL DEFAULT '',
   purge_after INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
+  unlinked_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(account_id, luna_id)
 );
 -- Share backup links: the token is never stored, only its SHA-256 (hex).
@@ -406,8 +409,11 @@ CREATE TABLE IF NOT EXISTS luna_ids (
   luna_id TEXT NOT NULL,
   device_id TEXT NOT NULL,
   signing_public TEXT NOT NULL DEFAULT '',
+  -- name: the Luna's display name, kept after its device is unlinked.
+  name TEXT NOT NULL DEFAULT '',
   purge_after BIGINT NOT NULL DEFAULT 0,
   created_at BIGINT NOT NULL,
+  unlinked_at BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY(account_id, luna_id)
 );
 -- Share backup links: the token is never stored, only its SHA-256 (hex).

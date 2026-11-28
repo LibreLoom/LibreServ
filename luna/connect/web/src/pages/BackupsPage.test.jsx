@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { BackupsTab } from "./BackupsPage.jsx";
 import { accountSource } from "../lib/cloudSource.js";
 import { loadTree, unlockBackups } from "../lib/cloudUnlock.js";
@@ -26,8 +26,28 @@ vi.mock("../lib/shareLinks.js", async (importOriginal) => ({
   revokeShareLink: vi.fn(),
 }));
 
-const HOME = { luna_id: "l1", name: "Home", linked: true };
-const CABIN = { luna_id: "l2", name: "Cabin", linked: true };
+const HOME = {
+  luna_id: "l1",
+  name: "Home",
+  linked: true,
+  before_reset: false,
+  purge_after: 0,
+  created_at: 1700000000,
+  unlinked_at: 0,
+  size: 3_400_000_000,
+  last_backup_at: 1700000000,
+};
+const CABIN = {
+  luna_id: "l2",
+  name: "Cabin",
+  linked: true,
+  before_reset: false,
+  purge_after: 0,
+  created_at: 1700100000,
+  unlinked_at: 0,
+  size: 12_000_000,
+  last_backup_at: 1700200000,
+};
 
 function makeBackup(overrides = {}) {
   return {
@@ -58,6 +78,7 @@ function renderTab(props) {
 describe("BackupsPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    sessionStorage.clear();
     accountSource.mockImplementation(() => ({ getPack: vi.fn() }));
     loadTree.mockResolvedValue([]);
   });
@@ -137,7 +158,13 @@ describe("BackupsPage", () => {
     expect(screen.getByTestId("backups-files")).toBeTruthy();
     expect(screen.getByText(/10 more days/i)).toBeTruthy();
     expect(screen.getByText(/Download anything you need/i)).toBeTruthy();
+    // The unlinked note stays visible while the group is collapsed, and nothing
+    // is billed in this state.
+    const toggle = within(screen.getByTestId("backup-group-l1")).getByRole("button", { name: /Home/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByText(/no longer linked/i)).toBeTruthy();
+    expect(screen.queryByText(/We keep these backups/)).toBeNull();
+    expect(screen.queryByTestId("backup-monthly-cost")).toBeNull();
     expect(screen.getByRole("button", { name: /Add a payment card/i })).toBeTruthy();
   });
 
@@ -207,30 +234,129 @@ describe("BackupsPage", () => {
     expect(screen.queryByText(/They are deleted on/)).toBeNull();
   });
 
-  it("groups backups from before a factory reset under their own heading", () => {
+  it("labels each identity and orders current, before reset, then unlinked", () => {
     renderTab({
       lunas: [
-        { luna_id: "l0", name: "Home", linked: true, before_reset: true },
-        { luna_id: "l1", name: "Home", linked: true, before_reset: false },
+        { ...HOME, luna_id: "l3", name: "Old box", linked: false, size: 0, last_backup_at: 0 },
+        { ...HOME, luna_id: "l0", name: "Attic", before_reset: true, size: 1000 },
+        HOME,
+        CABIN,
       ],
     });
-    expect(screen.getByRole("heading", { name: "Before reset" })).toBeTruthy();
-    const group = screen.getByRole("group", { name: "Before reset" });
-    expect(group.querySelectorAll("button")).toHaveLength(1);
-    const current = screen.getByRole("group", { name: "Choose a Luna" });
-    expect(current.querySelector("button").getAttribute("aria-pressed")).toBe("true");
+    const groups = screen.getAllByTestId(/^backup-group-/);
+    expect(groups.map((group) => group.getAttribute("data-testid"))).toEqual([
+      "backup-group-l1",
+      "backup-group-l2",
+      "backup-group-l0",
+      "backup-group-l3",
+    ]);
+    expect(within(groups[0]).getByText("Current")).toBeTruthy();
+    expect(within(groups[1]).getByText("Current")).toBeTruthy();
+    expect(within(groups[2]).getByText("Before reset")).toBeTruthy();
+    expect(within(groups[3]).getByText("Unlinked")).toBeTruthy();
+    expect(within(groups[1]).getByText("12 MB")).toBeTruthy();
+    expect(within(groups[3]).getByText("0 B")).toBeTruthy();
+    // The live Luna is chosen even though an unlinked identity is served first,
+    // so its phrase prompt is open and the other current Luna offers Show files.
+    expect(within(groups[0]).getByLabelText("Recovery phrase")).toBeTruthy();
+    expect(within(groups[1]).queryByLabelText("Recovery phrase")).toBeNull();
+    expect(within(groups[1]).getByRole("button", { name: "Show files" })).toBeTruthy();
+    // Before reset and unlinked start closed; the unlinked note shows anyway.
+    expect(within(groups[2]).getByRole("button", { name: /Attic/ }).getAttribute("aria-expanded")).toBe("false");
+    expect(within(groups[3]).getByRole("button", { name: /Old box/ }).getAttribute("aria-expanded")).toBe("false");
+    expect(within(groups[3]).getByText(/no longer linked to this account/)).toBeTruthy();
+  });
+
+  it("chooses the live Luna by default when an unlinked identity comes first", () => {
+    renderTab({
+      lunas: [{ ...HOME, luna_id: "l3", name: "Old box", linked: false }, HOME],
+      paired: false,
+    });
+    const groups = screen.getAllByTestId(/^backup-group-/);
+    expect(groups.map((group) => group.getAttribute("data-testid"))).toEqual([
+      "backup-group-l1",
+      "backup-group-l3",
+    ]);
+    expect(within(groups[0]).getByLabelText("Recovery phrase")).toBeTruthy();
+    expect(within(groups[0]).getByRole("button", { name: /Home/ }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(groups[1]).queryByLabelText("Recovery phrase")).toBeNull();
+  });
+
+  it("falls back to the first identity when no Luna is linked", () => {
+    renderTab({
+      lunas: [
+        { ...HOME, luna_id: "l3", name: "Old box", linked: false },
+        { ...HOME, luna_id: "l4", name: "Attic box", linked: false },
+      ],
+      paired: false,
+    });
+    const first = screen.getByTestId("backup-group-l3");
+    fireEvent.click(within(first).getByRole("button", { name: /Old box/ }));
+    expect(within(first).getByLabelText("Recovery phrase")).toBeTruthy();
+  });
+
+  it("puts the account total cost above the groups, with one billing line", () => {
+    renderTab({ lunas: [HOME], me: { has_card: true, estimated_month: 3.5, credit_balance_cents: 0 } });
+    expect(screen.getAllByTestId("backup-monthly-cost")).toHaveLength(1);
+    const cost = screen.getByTestId("backup-monthly-cost");
+    const group = screen.getByTestId("backup-group-l1");
+    expect(cost.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const note = screen.getByText("We keep these backups and bill for them while payment is on.");
+    expect(cost.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // It is not repeated in the payment card below the groups.
+    expect(within(screen.getByTestId("backups-open")).queryByTestId("backup-monthly-cost")).toBeNull();
+  });
+
+  it("leaves out the billing line and the cost when payment is off", () => {
+    const later = Math.floor(Date.now() / 1000) + 10 * 86400;
+    renderTab({ me: { has_card: false, backup_purge_after: later }, lunas: [HOME], paired: false });
+    expect(screen.queryByText(/We keep these backups/)).toBeNull();
+    expect(screen.queryByTestId("backup-monthly-cost")).toBeNull();
+  });
+
+  it("leaves out the billing line when there is no card", () => {
+    renderTab({ me: { has_card: false }, lunas: [HOME] });
+    expect(screen.queryByText(/We keep these backups/)).toBeNull();
+    expect(screen.queryByTestId("backup-monthly-cost")).toBeNull();
+  });
+
+  it("keeps a group open or closed for the browser session", () => {
+    const first = renderTab({ lunas: [HOME] });
+    const toggle = within(screen.getByTestId("backup-group-l1")).getByRole("button", { name: /Home/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    first.unmount();
+
+    const second = renderTab({ lunas: [HOME] });
+    const kept = within(screen.getByTestId("backup-group-l1")).getByRole("button", { name: /Home/ });
+    expect(kept.getAttribute("aria-expanded")).toBe("false");
+    second.unmount();
+
+    sessionStorage.clear();
+    renderTab({ lunas: [HOME] });
+    const fresh = within(screen.getByTestId("backup-group-l1")).getByRole("button", { name: /Home/ });
+    expect(fresh.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("shows the empty state when no Luna is linked", () => {
     renderTab({ lunas: [] });
     expect(screen.getByTestId("backup-empty-state")).toBeTruthy();
     expect(screen.queryByLabelText("Recovery phrase")).toBeNull();
+    expect(screen.queryByText(/We keep these backups/)).toBeNull();
+    expect(screen.queryAllByTestId(/^backup-group-/)).toHaveLength(0);
   });
 
-  it("shows the unlock card for a single Luna and no pills", () => {
+  it("shows one expanded card for a single Luna, with its name, status, size and last backup", () => {
     renderTab({ lunas: [HOME] });
     expect(screen.getByLabelText("Recovery phrase")).toBeTruthy();
-    expect(screen.queryByRole("group", { name: "Choose a Luna" })).toBeNull();
+    const group = screen.getByTestId("backup-group-l1");
+    expect(within(group).getByText("Home")).toBeTruthy();
+    expect(within(group).getByText("Current")).toBeTruthy();
+    expect(within(group).getByText("Stored")).toBeTruthy();
+    expect(within(group).getByText("3.4 GB")).toBeTruthy();
+    expect(within(group).getByText("Last backup")).toBeTruthy();
+    expect(within(group).queryByText("Unlinked")).toBeNull();
   });
 
   it("shows the browser after a successful unlock, and Lock goes back", async () => {
@@ -267,24 +393,32 @@ describe("BackupsPage", () => {
     expect(listShareLinks).toHaveBeenCalled();
   });
 
-  it("shows one pill per Luna and locks when switching Luna", async () => {
+  it("shows another identity's files only after Show files, and locks the first", async () => {
     unlockBackups.mockResolvedValue({ userIds: [], backups: [makeBackup()] });
     renderTab({ lunas: [HOME, CABIN] });
-    const group = screen.getByRole("group", { name: "Choose a Luna" });
-    expect(group.querySelectorAll("button").length).toBe(2);
-    expect(screen.getByRole("button", { name: "Home" }).getAttribute("aria-pressed")).toBe("true");
+    const homeGroup = screen.getByTestId("backup-group-l1");
+    const cabinGroup = screen.getByTestId("backup-group-l2");
+    expect(within(homeGroup).getByLabelText("Recovery phrase")).toBeTruthy();
+    expect(within(cabinGroup).queryByLabelText("Recovery phrase")).toBeNull();
     fireEvent.change(screen.getByLabelText("Recovery phrase"), { target: { value: "one two three" } });
     fireEvent.click(screen.getByRole("button", { name: "Unlock backups" }));
     expect(await screen.findByRole("button", { name: "Lock" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Cabin" }));
-    expect(screen.getByRole("button", { name: "Cabin" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(cabinGroup).getByRole("button", { name: "Show files" }));
+    expect(within(cabinGroup).getByLabelText("Recovery phrase")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Lock" })).toBeNull();
-    expect(screen.getByLabelText("Recovery phrase")).toBeTruthy();
+    expect(within(homeGroup).queryByLabelText("Recovery phrase")).toBeNull();
+    expect(within(homeGroup).getByRole("button", { name: "Show files" })).toBeTruthy();
   });
 
-  it("shows the unpaired note for a Luna that is no longer linked", () => {
+  it("shows the unlinked note without opening the group", () => {
     renderTab({ lunas: [{ ...HOME, linked: false }], paired: false });
-    expect(screen.getByText(/no longer linked to this account/i)).toBeTruthy();
+    const group = screen.getByTestId("backup-group-l1");
+    const toggle = within(group).getByRole("button", { name: /Home/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(group).getByText(/no longer linked to this account/i)).toBeTruthy();
+    expect(within(group).getByText(/stay while payment is on/i)).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(within(group).getByText(/no longer linked to this account/i)).toBeTruthy();
   });
 
   it("does not show the unpaired note for a linked Luna", () => {
