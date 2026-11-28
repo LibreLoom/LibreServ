@@ -2894,6 +2894,17 @@ pub struct DeleteReceipt {
     pub size: Option<i64>,
     pub trash_path: String,
     pub completed: bool,
+    pub created_at: i64,
+}
+
+impl DeleteReceipt {
+    /// Past the client's retry window, an operation id must never authorise a
+    /// delete: the receipt that guarded it is gone and a replacement may now
+    /// sit at the original path. Callers answer such a replay with a refusal,
+    /// not with a fresh delete.
+    pub fn expired(&self) -> bool {
+        now_unix().saturating_sub(self.created_at) >= DELETE_RECEIPT_TTL_SECS
+    }
 }
 
 fn delete_receipt_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeleteReceipt> {
@@ -2905,13 +2916,14 @@ fn delete_receipt_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeleteRe
         size: row.get(4)?,
         trash_path: row.get(5)?,
         completed: row.get::<_, i64>(6)? != 0,
+        created_at: row.get(7)?,
     })
 }
 
 pub fn get_delete_receipt(conn: &Connection, op_id: &str) -> anyhow::Result<Option<DeleteReceipt>> {
     let row = conn
         .query_row(
-            "SELECT op_id, user_id, drive_id, path, size, trash_path, completed
+            "SELECT op_id, user_id, drive_id, path, size, trash_path, completed, created_at
              FROM delete_receipts WHERE op_id = ?1",
             params![op_id],
             delete_receipt_from_row,
@@ -2920,10 +2932,13 @@ pub fn get_delete_receipt(conn: &Connection, op_id: &str) -> anyhow::Result<Opti
     Ok(row)
 }
 
-/// Receipts are a replay guard, not a history: keep one day's worth so a
-/// long-running Luna cannot accumulate a row for every delete forever. A day
-/// is far longer than a client needs to retry a lost response.
+/// Receipts are a replay guard, not a history: after a day the payload is
+/// cleared but the op id stays as a tombstone, so a tab that kept the id past
+/// the retry window gets a refusal instead of a second delete at a possibly
+/// reused path. Tombstones themselves are dropped after 30 days; by then no
+/// client should still be carrying the id.
 const DELETE_RECEIPT_TTL_SECS: i64 = 24 * 3600;
+const DELETE_RECEIPT_TOMBSTONE_TTL_SECS: i64 = 30 * DELETE_RECEIPT_TTL_SECS;
 
 /// Start a receipt before the rename, recording the destination it will land
 /// at. `trash_path` must be written here, not only in `finish_delete_receipt`:
@@ -2939,9 +2954,16 @@ pub fn begin_delete_receipt(
     size: Option<u64>,
     trash_path: &str,
 ) -> anyhow::Result<()> {
+    let now = now_unix();
     conn.execute(
         "DELETE FROM delete_receipts WHERE created_at < ?1",
-        params![now_unix() - DELETE_RECEIPT_TTL_SECS],
+        params![now - DELETE_RECEIPT_TOMBSTONE_TTL_SECS],
+    )?;
+    conn.execute(
+        "UPDATE delete_receipts
+         SET user_id = '', drive_id = '', path = '', size = NULL, trash_path = '', completed = 0
+         WHERE created_at < ?1",
+        params![now - DELETE_RECEIPT_TTL_SECS],
     )?;
     let size = size.and_then(|s| i64::try_from(s).ok());
     conn.execute(
@@ -2952,7 +2974,23 @@ pub fn begin_delete_receipt(
              path = excluded.path, size = excluded.size,
              trash_path = excluded.trash_path, completed = 0,
              created_at = excluded.created_at",
-        params![op_id, user_id, drive_id, path, size, trash_path, now_unix()],
+        params![op_id, user_id, drive_id, path, size, trash_path, now],
+    )?;
+    Ok(())
+}
+
+/// Point an in-flight receipt at the destination a rename is about to write.
+/// Called once per candidate entry name: a collision makes the move choose a
+/// suffixed name, and a crash after that rename must leave the receipt on the
+/// entry that was actually written, not on the first candidate.
+pub fn set_delete_receipt_path(
+    conn: &Connection,
+    op_id: &str,
+    trash_path: &str,
+) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE delete_receipts SET trash_path = ?2 WHERE op_id = ?1",
+        params![op_id, trash_path],
     )?;
     Ok(())
 }
@@ -3053,13 +3091,63 @@ mod tests {
             .unwrap()
             .expect("receipt exists before the move");
         assert!(!begun.completed);
+        assert!(!begun.expired());
         assert_eq!(begun.trash_path, ".luna-trash/1710000000-42-photo.jpg");
         assert_eq!(begun.size, Some(1200));
 
-        finish_delete_receipt(&conn, "op-crash", ".luna-trash/1710000000-42-photo.jpg").unwrap();
+        // A naming collision changes the destination before the rename. The
+        // receipt follows it so a crash points at the entry that landed.
+        set_delete_receipt_path(&conn, "op-crash", ".luna-trash/1710000000-42-1-photo.jpg")
+            .unwrap();
+        assert_eq!(
+            get_delete_receipt(&conn, "op-crash")
+                .unwrap()
+                .unwrap()
+                .trash_path,
+            ".luna-trash/1710000000-42-1-photo.jpg"
+        );
+
+        finish_delete_receipt(&conn, "op-crash", ".luna-trash/1710000000-42-1-photo.jpg").unwrap();
         let done = get_delete_receipt(&conn, "op-crash").unwrap().unwrap();
         assert!(done.completed);
-        assert_eq!(done.trash_path, begun.trash_path);
+        assert_eq!(done.trash_path, ".luna-trash/1710000000-42-1-photo.jpg");
+    }
+
+    #[test]
+    fn a_receipt_past_the_retry_window_is_expired_and_kept_as_a_tombstone() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(&dir.path().join("luna.db")).unwrap();
+        begin_delete_receipt(
+            &conn,
+            "op-old",
+            "u1",
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            "t",
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE delete_receipts SET created_at = ?1 WHERE op_id = 'op-old'",
+            params![now_unix() - DELETE_RECEIPT_TTL_SECS - 1],
+        )
+        .unwrap();
+        let old = get_delete_receipt(&conn, "op-old").unwrap().unwrap();
+        assert!(old.expired());
+
+        // Starting a new operation tombstones the old row instead of losing
+        // the op id: a late replay can still be refused.
+        begin_delete_receipt(&conn, "op-new", "u1", "photos", "next.jpg", None, "t2").unwrap();
+        let tombstone = get_delete_receipt(&conn, "op-old").unwrap().unwrap();
+        assert!(tombstone.expired());
+        assert_eq!(tombstone.path, "");
+        assert_eq!(tombstone.trash_path, "");
+        assert!(
+            !get_delete_receipt(&conn, "op-new")
+                .unwrap()
+                .unwrap()
+                .expired()
+        );
     }
 
     #[test]

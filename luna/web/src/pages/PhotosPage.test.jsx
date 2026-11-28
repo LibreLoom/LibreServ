@@ -3349,6 +3349,80 @@ describe("PhotosPage", () => {
     expect(await screen.findByText("Moved 2 items to Trash.")).toBeInTheDocument();
   });
 
+  it("refuses to delete again once the receipt window has closed", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        { drive_id: "a", path: "two.jpg", name: "two.jpg", size: 2300, taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+        { drive_id: "a", path: "three.jpg", name: "three.jpg", size: 3400, taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const deleted = [];
+    /** @type {string[]} */
+    const receiptOps = [];
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    let landed = false;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && u.includes("/files/delete-receipt?")) {
+        receiptOps.push(new URL(u, "http://luna.local").searchParams.get("op"));
+        // The receipt was pruned after a day: no proof either way.
+        return new Response("{}", { status: 404, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes(".luna-trash")) {
+        return new Response(JSON.stringify(landed
+          ? [{ name: "1710000100-two.jpg", original_path: "two.jpg" }]
+          : []), { status: 200, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes("/files/stat?")) {
+        return new Response(JSON.stringify({ name: "two.jpg", size: 2300, kind: "file" }), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (method === "DELETE" && u.includes("?path=")) {
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
+        deleted.push(path);
+        if (path === "two.jpg" && !landed) {
+          landed = true;
+          // The move landed, its answer was lost, and another client then put
+          // a same-size replacement at the original path.
+          throw new TypeError("Failed to fetch");
+        }
+        return new Response("{}", { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client });
+    fireEvent.contextMenu(await screen.findByLabelText("two.jpg"));
+    fireEvent.click(screen.getByLabelText("three.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deleted).toEqual(["two.jpg"]));
+    await waitFor(() =>
+      expect(screen.getByText(/Luna will move 2 items to Trash/)).toBeInTheDocument(),
+    );
+
+    // A day passes while the tab stays open. Retry must ask no receipt and
+    // send no DELETE: with the receipt gone, the path may hold someone else's
+    // replacement.
+    now += 24 * 60 * 60 * 1000 + 1;
+    const before = receiptOps.length;
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Luna can't check that move anymore/)).toBeInTheDocument(),
+    );
+    expect(deleted).toEqual(["two.jpg"]);
+    expect(receiptOps).toHaveLength(before);
+    nowSpy.mockRestore();
+  });
+
   it("does not reopen a bulk trash dialog dismissed while a delete is pending", async () => {
     window.history.replaceState(null, "", "/photos#library");
     stubPhotosFetch();

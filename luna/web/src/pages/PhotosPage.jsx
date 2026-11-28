@@ -316,12 +316,26 @@ async function trashHasNewEntry(photo, snapshot, retained) {
   }
 }
 
+// lunad keeps a delete receipt for one day. An id older than that can no
+// longer prove a landed move, so reusing it would turn a retry into a fresh
+// delete of whatever now sits at the path. The timestamp travels in the id so
+// every tab agrees on when that window closed.
+const DELETE_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
+
 /** @returns {string} a fresh id for one move, stable across its retries */
 function newOperationId() {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `move-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const suffix =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : Math.random().toString(36).slice(2);
+  return `${Date.now()}-${suffix}`;
+}
+
+/** @param {string|undefined} opId @returns {boolean} */
+function operationIdExpired(opId) {
+  if (!opId) return true;
+  const at = Number(opId.slice(0, opId.indexOf("-")));
+  return !Number.isFinite(at) || Date.now() - at >= DELETE_RECEIPT_TTL_MS;
 }
 
 /**
@@ -329,13 +343,13 @@ function newOperationId() {
  * id the client made when the batch started, needs no grant on the original
  * path, and survives a Member's grant being revoked by the delete. A missing
  * receipt (an older daemon, or a lost request) is a miss: the caller falls back
- * to the stat + Trash probe.
+ * to the stat + Trash probe. An id past lunad's receipt window is a miss too.
  * @param {PhotosPhoto} photo
  * @param {string|undefined} opId
  * @returns {Promise<boolean>}
  */
 async function deleteReceiptCompleted(photo, opId) {
-  if (!opId) return false;
+  if (operationIdExpired(opId)) return false;
   try {
     const res = await apiFetch(
       `/api/v1/drives/${encodeURIComponent(photo.drive_id)}/files/delete-receipt?op=${encodeURIComponent(opId)}`,
@@ -2022,6 +2036,12 @@ export default function PhotosPage() {
       for (const photo of items) {
         const key = photoSelectionKey(photo);
         const op = ops?.get(key);
+        // Past lunad's one-day receipt window the id cannot prove whether the
+        // move landed. Deleting again could remove a replacement another
+        // client put at this path, so stop and ask for a refresh instead.
+        if (operationIdExpired(op)) {
+          throw new Error("Luna can't check that move anymore. Refresh Photos and try again.");
+        }
         // A photo whose first delete landed but whose answer was lost carries
         // its own pre-delete Trash baseline into this retry. Probe before
         // sending another DELETE: another client may have put a replacement at
@@ -3703,7 +3723,9 @@ export default function PhotosPage() {
             const key = photoSelectionKey(photo);
             // An unresolved move from an earlier dialog keeps its receipt id.
             // A fresh id here would make lunad treat the replay as a new delete
-            // and could trash a replacement occupying the original path.
+            // and could trash a replacement occupying the original path. An
+            // id past the receipt window stays too: the retry then refuses to
+            // touch the path instead of silently deleting again.
             const op = trashOpRef.current.get(key) || newOperationId();
             ops.set(key, op);
             trashOpRef.current.set(key, op);

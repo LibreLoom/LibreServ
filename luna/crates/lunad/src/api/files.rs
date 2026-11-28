@@ -1436,12 +1436,38 @@ pub(crate) fn invalidate_parent_listing(state: &AppState, drive_id: &str, rel: &
     }
 }
 
+/// A move older than the client's retry window cannot be replayed safely: its
+/// receipt may have been pruned to a tombstone, and a replacement may now sit
+/// at the original path. Refuse instead of turning the retry into a new delete.
+const EXPIRED_RECEIPT_MESSAGE: &str =
+    "Luna can't check that move anymore. Refresh Photos and try again.";
+
+/// Reconcile a receipt whose move may have landed. The metadata work after the
+/// rename (private row, provenance, grants, previews) must finish before the
+/// receipt is marked complete, or a later replay would treat the repair as
+/// done when a crash skipped it.
+fn reconcile_delete_receipt(
+    conn: &rusqlite::Connection,
+    receipt: &crate::db::DeleteReceipt,
+) -> Result<Option<String>, FilesError> {
+    if !receipt.completed
+        && !receipt.trash_path.is_empty()
+        && files::trash_entry_exists(conn, &receipt.drive_id, &receipt.path, &receipt.trash_path)?
+    {
+        files::finish_trash_move(conn, &receipt.drive_id, &receipt.path, &receipt.trash_path)?;
+        crate::db::finish_delete_receipt(conn, &receipt.op_id, &receipt.trash_path)
+            .map_err(FilesError::Db)?;
+        return Ok(Some(receipt.trash_path.clone()));
+    }
+    Ok(receipt.completed.then_some(receipt.trash_path.clone()))
+}
+
 /// A receipt answers a replay before any permission check: the delete that
 /// created it may already have revoked the caller's grant on the original path,
 /// and the Trash entry may be hidden from them as well. An incomplete receipt
 /// whose planned destination now holds an entry means the daemon stopped after
-/// the rename and before the completion; finish it here instead of deleting a
-/// replacement that may since occupy the original path.
+/// the rename and before the completion; repair and finish it here instead of
+/// deleting a replacement that may since occupy the original path.
 async fn replayed_delete(
     state: &AppState,
     user: &crate::auth::CurrentUser,
@@ -1458,26 +1484,24 @@ async fn replayed_delete(
         drive_id.to_string(),
         path.to_string(),
     );
-    let replayed = with_db_blocking(state, move |conn| {
+    let (replayed, expired) = with_db_blocking(state, move |conn| {
         let receipt = crate::db::get_delete_receipt(conn, &op).map_err(FilesError::Db)?;
         let Some(receipt) = receipt else {
-            return Ok(None);
+            return Ok((None, false));
         };
+        if receipt.expired() {
+            return Ok((None, true));
+        }
         if receipt.user_id != user_id || receipt.drive_id != drive || receipt.path != rel {
-            return Ok(None);
+            return Ok((None, false));
         }
-        if !receipt.completed
-            && !receipt.trash_path.is_empty()
-            && files::trash_entry_exists(conn, &drive, &receipt.trash_path)?
-        {
-            crate::db::finish_delete_receipt(conn, &op, &receipt.trash_path)
-                .map_err(FilesError::Db)?;
-            return Ok(Some(receipt.trash_path));
-        }
-        Ok(receipt.completed.then_some(receipt.trash_path))
+        Ok((reconcile_delete_receipt(conn, &receipt)?, false))
     })
     .await
     .map_err(map_files_err)?;
+    if expired {
+        return Err(json_error(StatusCode::CONFLICT, EXPIRED_RECEIPT_MESSAGE));
+    }
     Ok(replayed)
 }
 
@@ -1497,18 +1521,35 @@ async fn delete_receipt(
             "Luna couldn't check that move.",
         ));
     };
-    let receipt = with_db_blocking(&state, move |conn| {
-        crate::db::get_delete_receipt(conn, &op).map_err(FilesError::Db)
+    let (user_id, drive) = (user.id.clone(), id.clone());
+    let found = with_db_blocking(&state, move |conn| {
+        let receipt = crate::db::get_delete_receipt(conn, &op).map_err(FilesError::Db)?;
+        let Some(receipt) = receipt else {
+            return Ok(None);
+        };
+        if receipt.expired() || receipt.user_id != user_id || receipt.drive_id != drive {
+            return Ok(None);
+        }
+        // Use the same reconciliation as a replay: a move whose answer was
+        // lost may be on disk already, and a Member who lost the grant cannot
+        // see the Trash entry to settle it themselves. The first probe must
+        // report the completed outcome.
+        let landed = reconcile_delete_receipt(conn, &receipt)?;
+        Ok(Some((
+            receipt.path.clone(),
+            receipt.trash_path.clone(),
+            landed.is_some(),
+        )))
     })
     .await
     .map_err(map_files_err)?;
-    match receipt {
-        Some(r) if r.user_id == user.id && r.drive_id == id => Ok(Json(json!({
-            "completed": r.completed,
-            "path": r.path,
-            "trash_path": r.trash_path,
+    match found {
+        Some((path, trash_path, completed)) => Ok(Json(json!({
+            "completed": completed,
+            "path": path,
+            "trash_path": trash_path,
         }))),
-        _ => Err(json_error(
+        None => Err(json_error(
             StatusCode::NOT_FOUND,
             "Luna can't find that move.",
         )),
@@ -1542,6 +1583,8 @@ async fn delete_entry(
         Receipt(String),
         /// The operation id belongs to another file or person.
         WrongReceipt,
+        /// The operation id outlived its receipt; a retry must not delete.
+        ExpiredReceipt,
         /// The path no longer holds the file this operation was started for.
         Changed,
         HoldsPrivate,
@@ -1562,6 +1605,9 @@ async fn delete_entry(
                 |conn| {
                     if let Some(op_id) = op.as_deref() {
                         match crate::db::get_delete_receipt(conn, op_id).map_err(FilesError::Db)? {
+                            Some(r) if r.expired() => {
+                                return Ok(Deleted::ExpiredReceipt);
+                            }
                             Some(r)
                                 if r.user_id != user.id
                                     || r.drive_id != drive
@@ -1569,22 +1615,17 @@ async fn delete_entry(
                             {
                                 return Ok(Deleted::WrongReceipt);
                             }
-                            Some(r) if r.completed => {
-                                return Ok(Deleted::Receipt(r.trash_path));
-                            }
                             // A replay won the drive lock while this request
                             // waited, or the daemon stopped after the rename
-                            // with the receipt still incomplete. In both cases
-                            // the destination recorded before the move tells
-                            // us the file is already in Trash.
-                            Some(r) if !r.trash_path.is_empty() => {
-                                if files::trash_entry_exists(conn, &drive, &r.trash_path)? {
-                                    crate::db::finish_delete_receipt(conn, op_id, &r.trash_path)
-                                        .map_err(FilesError::Db)?;
-                                    return Ok(Deleted::Receipt(r.trash_path));
+                            // with the receipt still incomplete. Reconcile
+                            // through the same repair as every other replay,
+                            // and only then mark the move complete.
+                            Some(r) => {
+                                if let Some(trash_path) = reconcile_delete_receipt(conn, &r)? {
+                                    return Ok(Deleted::Receipt(trash_path));
                                 }
                             }
-                            _ => {}
+                            None => {}
                         }
                     }
                     // Identity precondition: a reused path that now holds a
@@ -1615,8 +1656,16 @@ async fn delete_entry(
                             conn, op_id, &user.id, &drive, &path, size, &planned,
                         )
                         .map_err(FilesError::Db)?;
-                        let trash_path =
-                            files::delete_to_trash_prefixed(conn, &drive, &path, Some(&prefix))?;
+                        let trash_path = files::delete_to_trash_with_destination(
+                            conn,
+                            &drive,
+                            &path,
+                            Some(&prefix),
+                            |planned| {
+                                crate::db::set_delete_receipt_path(conn, op_id, planned)
+                                    .map_err(FilesError::Db)
+                            },
+                        )?;
                         crate::db::finish_delete_receipt(conn, op_id, &trash_path)
                             .map_err(FilesError::Db)?;
                         return Ok(Deleted::Trashed(trash_path));
@@ -1639,6 +1688,9 @@ async fn delete_entry(
                 StatusCode::CONFLICT,
                 "That move belongs to a different file. Refresh Photos and try again.",
             ));
+        }
+        Ok(Deleted::ExpiredReceipt) => {
+            return Err(json_error(StatusCode::CONFLICT, EXPIRED_RECEIPT_MESSAGE));
         }
         Ok(Deleted::Changed) => {
             return Err(json_error(

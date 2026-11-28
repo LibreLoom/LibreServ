@@ -3191,11 +3191,91 @@ async fn a_receipt_with_a_landed_entry_replays_without_a_second_delete() {
     std::fs::write(mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
     let (_dir, app, state) = test_app_with_state(mount.path());
     let (cookie, csrf) = admin_cookie(&app).await;
-    let uri = "/api/v1/drives/photos/files?path=photo.jpg&op=op-crash-window&size=1200";
+    let op = "op-crash-window";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    let prefix = files::trash_entry_prefix(op);
 
+    // Seed the receipt the way the first DELETE does, then move the file
+    // without completing it: the daemon stopped between the rename and the
+    // completion, so a replay must not delete a replacement at the old path.
+    let planned = {
+        let conn = state.db.lock().unwrap();
+        let user = crate::db::get_user_by_username(&conn, "max")
+            .unwrap()
+            .unwrap();
+        let planned = files::planned_trash_path(&conn, "photos", "photo.jpg", &prefix).unwrap();
+        crate::db::begin_delete_receipt(
+            &conn,
+            op,
+            &user.id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            &planned,
+        )
+        .unwrap();
+        let receipt = crate::db::get_delete_receipt(&conn, op).unwrap().unwrap();
+        assert!(!receipt.completed);
+        assert_eq!(receipt.trash_path, planned);
+        files::delete_to_trash_prefixed(&conn, "photos", "photo.jpg", Some(&prefix)).unwrap();
+        planned
+    };
+    assert!(
+        files::trash_entry_exists(&state.db.lock().unwrap(), "photos", "photo.jpg", &planned)
+            .unwrap(),
+        "the rename landed before the crash"
+    );
+
+    // Another client puts a replacement of the same size at the original path.
+    std::fs::write(mount.path().join("photo.jpg"), vec![b'b'; 1200]).unwrap();
+
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), 200);
+    let bytes = axum::body::to_bytes(replay.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer["receipt"], "completed");
+    assert_eq!(answer["trash_path"], planned);
+    assert!(
+        mount.path().join("photo.jpg").exists(),
+        "the replacement must survive the replay"
+    );
+    let receipt = crate::db::get_delete_receipt(&state.db.lock().unwrap(), op)
+        .unwrap()
+        .unwrap();
+    assert!(receipt.completed);
+}
+
+/// A destination already taken by an earlier delete makes the rename choose a
+/// suffixed entry. The receipt must follow that exact name: if the daemon stops
+/// before completing, replay has to find the entry this move wrote, not the
+/// unrelated one at the first candidate.
+#[tokio::test]
+async fn a_collision_lands_on_the_entry_the_receipt_records() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let op = "op-collision";
+    let prefix = files::trash_entry_prefix(op);
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let trash = layout.trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    std::fs::write(
+        trash.join(format!("{prefix}-photo.jpg")),
+        b"someone else's entry",
+    )
+    .unwrap();
+
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
     let first = call(
         &app,
-        json_req(Method::DELETE, uri, "", Some(&cookie), Some(&csrf)),
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
     )
     .await;
     assert_eq!(first.status(), 200);
@@ -3204,28 +3284,24 @@ async fn a_receipt_with_a_landed_entry_replays_without_a_second_delete() {
         .unwrap();
     let moved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let trash_path = moved["trash_path"].as_str().unwrap().to_string();
+    assert_eq!(trash_path, format!(".luna-trash/{prefix}-1-photo.jpg"));
 
-    // Cut the daemon off after the rename: the destination is already on the
-    // receipt, but the row still says the move is unfinished.
+    // The receipt points at the suffixed entry even before completion.
     {
         let conn = state.db.lock().unwrap();
-        let receipt = crate::db::get_delete_receipt(&conn, "op-crash-window")
-            .unwrap()
-            .expect("the receipt begins before the move");
-        assert!(!receipt.completed);
+        let receipt = crate::db::get_delete_receipt(&conn, op).unwrap().unwrap();
         assert_eq!(receipt.trash_path, trash_path);
         conn.execute(
-            "UPDATE delete_receipts SET completed = 0 WHERE op_id = 'op-crash-window'",
-            [],
+            "UPDATE delete_receipts SET completed = 0 WHERE op_id = ?1",
+            rusqlite::params![op],
         )
         .unwrap();
     }
-    // Another client puts a replacement of the same size at the original path.
     std::fs::write(mount.path().join("photo.jpg"), vec![b'b'; 1200]).unwrap();
 
     let replay = call(
         &app,
-        json_req(Method::DELETE, uri, "", Some(&cookie), Some(&csrf)),
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
     )
     .await;
     assert_eq!(replay.status(), 200);
@@ -3235,14 +3311,210 @@ async fn a_receipt_with_a_landed_entry_replays_without_a_second_delete() {
     let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(answer["receipt"], "completed");
     assert_eq!(answer["trash_path"], trash_path);
-    assert!(
-        mount.path().join("photo.jpg").exists(),
-        "the replacement must survive the replay"
-    );
-    let receipt = crate::db::get_delete_receipt(&state.db.lock().unwrap(), "op-crash-window")
-        .unwrap()
+    assert!(mount.path().join("photo.jpg").exists());
+}
+
+/// The GET a client uses to reconcile a lost answer must not report a stale
+/// `completed: false` when the entry is already in Trash. A Member who lost the
+/// grant on the original path cannot settle it with a stat or a Trash listing.
+#[tokio::test]
+async fn a_receipt_get_settles_a_landed_move_on_the_first_probe() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let op = "op-get-crash";
+    let prefix = files::trash_entry_prefix(op);
+    let planned = {
+        let conn = state.db.lock().unwrap();
+        let user = crate::db::get_user_by_username(&conn, "max")
+            .unwrap()
+            .unwrap();
+        let planned = files::planned_trash_path(&conn, "photos", "photo.jpg", &prefix).unwrap();
+        crate::db::begin_delete_receipt(
+            &conn,
+            op,
+            &user.id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            &planned,
+        )
         .unwrap();
-    assert!(receipt.completed);
+        files::delete_to_trash_prefixed(&conn, "photos", "photo.jpg", Some(&prefix)).unwrap();
+        planned
+    };
+    // The row was never marked complete, as after a crash following the rename.
+    {
+        let conn = state.db.lock().unwrap();
+        assert!(
+            !crate::db::get_delete_receipt(&conn, op)
+                .unwrap()
+                .unwrap()
+                .completed
+        );
+    }
+
+    let res = call(
+        &app,
+        json_req(
+            Method::GET,
+            &format!("/api/v1/drives/photos/files/delete-receipt?op={op}"),
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let receipt: serde_json::Value = body_json(res).await;
+    assert_eq!(receipt["completed"], true);
+    assert_eq!(receipt["path"], "photo.jpg");
+    assert_eq!(receipt["trash_path"], planned);
+    assert!(
+        crate::db::get_delete_receipt(&state.db.lock().unwrap(), op)
+            .unwrap()
+            .unwrap()
+            .completed
+    );
+}
+
+/// A private item that lands under its opaque disk name before its row is
+/// repathed must be repaired by replay, and only then may the receipt be
+/// completed. Otherwise the row stays at the old path and the trash provenance
+/// is missing, making the entry visible to an Admin.
+#[tokio::test]
+async fn replay_repairs_a_private_item_before_completing_the_receipt() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("family")).unwrap();
+    let (_dir, app) = test_app(mount.path());
+    let (sam_cookie, sam_csrf, sam_id) = admin_and_sam(&app).await;
+    grant_path(&_dir, &sam_id, "family", crate::access::CAP_ALL);
+    assert_eq!(
+        call(
+            &app,
+            json_req(
+                Method::POST,
+                "/api/v1/drives/photos/files/mkdir",
+                r#"{"path":"family/Vault","private":true}"#,
+                Some(&sam_cookie),
+                Some(&sam_csrf),
+            ),
+        )
+        .await
+        .status(),
+        200
+    );
+
+    let op = "op-private-crash";
+    let prefix = files::trash_entry_prefix(op);
+    let planned = {
+        let conn = crate::db::open(&_dir.path().join("luna.db")).unwrap();
+        let planned = files::planned_trash_path(&conn, "photos", "family/Vault", &prefix).unwrap();
+        crate::db::begin_delete_receipt(
+            &conn,
+            op,
+            &sam_id,
+            "photos",
+            "family/Vault",
+            None,
+            &planned,
+        )
+        .unwrap();
+        planned
+    };
+    // Crash immediately after the rename: the folder is on disk under its
+    // opaque name, but its private row and trash metadata are untouched.
+    let entry = planned.strip_prefix(".luna-trash/").unwrap().to_string();
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let trash = layout.trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let leaf = crate::private::disk_leaf(mount.path(), "family/Vault").unwrap();
+    files::rename_noreplace(&mount.path().join("family").join(&leaf), &trash.join(&leaf)).unwrap();
+    assert!(crate::private::item_at(mount.path(), "family/Vault").is_some());
+
+    // The replay probe must see the landed private entry, repair it, and only
+    // then mark the receipt complete.
+    let res = call(
+        &app,
+        json_req(
+            Method::GET,
+            &format!("/api/v1/drives/photos/files/delete-receipt?op={op}"),
+            "",
+            Some(&sam_cookie),
+            Some(&sam_csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let receipt: serde_json::Value = body_json(res).await;
+    assert_eq!(receipt["completed"], true);
+    let conn = crate::db::open(&_dir.path().join("luna.db")).unwrap();
+    assert!(
+        crate::db::get_delete_receipt(&conn, op)
+            .unwrap()
+            .unwrap()
+            .completed
+    );
+    assert!(crate::private::item_at(mount.path(), "family/Vault").is_none());
+    let new_rel = format!("{}/{entry}", layout.trash_name());
+    assert_eq!(
+        crate::private::item_at(mount.path(), &new_rel)
+            .unwrap()
+            .unwrap()
+            .owner,
+        sam_id
+    );
+    let metas = files::trash_meta_map(mount.path());
+    assert_eq!(metas.get(&entry).unwrap().private_owner, sam_id);
+    assert_eq!(metas.get(&entry).unwrap().private_path, "family/Vault");
+    assert_eq!(metas.get(&entry).unwrap().original_path, "family/Vault");
+}
+
+/// A retry carrying an operation id past the receipt window must be refused
+/// rather than turning into a fresh delete of a same-size replacement.
+#[tokio::test]
+async fn an_expired_receipt_refuses_the_delete_instead_of_reusing_the_path() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let op = "op-expired";
+    {
+        let conn = state.db.lock().unwrap();
+        let user = crate::db::get_user_by_username(&conn, "max")
+            .unwrap()
+            .unwrap();
+        crate::db::begin_delete_receipt(
+            &conn,
+            op,
+            &user.id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            ".luna-trash/op-expired-photo.jpg",
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE delete_receipts SET created_at = ?1 WHERE op_id = ?2",
+            rusqlite::params![crate::db::now_unix() - 25 * 3600, op],
+        )
+        .unwrap();
+    }
+
+    let res = call(
+        &app,
+        json_req(
+            Method::DELETE,
+            &format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200"),
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(mount.path().join("photo.jpg").exists());
 }
 
 /// Records the successful `GET .../files/delete-receipt` shape for the web
