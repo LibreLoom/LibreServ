@@ -116,6 +116,22 @@ There is no separate pack update: a new pack is a new OS image, which
 nothing. See
 [the feed contract](../../infra/ci-source/internal/feed/README.md).
 
+## Load speed
+
+Every editor type (documents, spreadsheets, presentations) shares one load
+path, tuned for slow links:
+
+- `scripts/precompress-pack.sh` writes `.gz` (and `.br` when `brotli` is
+  installed) next to the pack's js/css/wasm/json files; lunad serves them with
+  no on-request compression. `x2t.wasm` goes from 36 MB to 9.6 MB (gzip) or
+  6.8 MB (brotli, HTTPS only).
+- Versioned `/eurooffice/<ver>-<hash>/...` URLs are `immutable`, so repeat
+  opens download nothing.
+- The converter worker no longer downloads the ~100 MB core fonts before each
+  conversion; it only loads them as a retry if a conversion fails.
+- The worker boots (wasm download) while the file downloads, and bundle
+  uploads run in parallel.
+
 ## Endpoints (all cookie-authed except where noted)
 
 | Endpoint | Purpose |

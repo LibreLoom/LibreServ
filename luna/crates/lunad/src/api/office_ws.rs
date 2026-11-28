@@ -105,8 +105,12 @@ pub async fn dispatch(
     mut req: axum::extract::Request,
 ) -> Response {
     // `9.3.4-26e016e8…/doc/…` -> `doc/…`; a plain first segment passes through.
+    let mut versioned = false;
     let tail = match tail.split_once('/') {
-        Some((seg, rest)) if is_version_segment(seg) => rest,
+        Some((seg, rest)) if is_version_segment(seg) => {
+            versioned = true;
+            rest
+        }
         _ => tail.as_str(),
     };
 
@@ -160,10 +164,29 @@ pub async fn dispatch(
     if let Ok(uri) = format!("/{tail}").parse::<axum::http::Uri>() {
         *req.uri_mut() = uri;
     }
-    match ServeDir::new(dir).precompressed_gzip().oneshot(req).await {
-        Ok(res) => res.into_response(),
+    match pack_dir(dir).oneshot(req).await {
+        Ok(res) => {
+            let mut res = res.into_response();
+            // The version segment carries the pack's content hash, so a
+            // versioned URL never changes meaning: cache it for good.
+            if versioned && res.status().is_success() {
+                res.headers_mut().insert(
+                    axum::http::header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("public, max-age=31536000, immutable"),
+                );
+            }
+            res
+        }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// Static file server for the pack. Serves the `.br` / `.gz` copies the pack
+/// build writes next to each text and wasm file (brotli only reaches browsers
+/// on HTTPS; gzip covers plain-HTTP LAN use), so nothing is compressed at
+/// request time on Luna's small CPU.
+pub fn pack_dir(dir: std::path::PathBuf) -> ServeDir {
+    ServeDir::new(dir).precompressed_br().precompressed_gzip()
 }
 
 /// The editor iframe resolves `../../sdkjs/…` against the site root, matching
@@ -177,7 +200,7 @@ pub async fn sdkjs_dispatch(
     if let Ok(uri) = format!("/{tail}").parse::<axum::http::Uri>() {
         *req.uri_mut() = uri;
     }
-    match ServeDir::new(dir).precompressed_gzip().oneshot(req).await {
+    match pack_dir(dir).oneshot(req).await {
         Ok(res) => res.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }

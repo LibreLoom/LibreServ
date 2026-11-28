@@ -120,8 +120,21 @@ self.onmessage = async (e) => {
     await readyP;
     ensureDirs();
     if (op !== "convert") throw new Error("bad op");
-    await loadFonts();
-    const { out, media } = convert(new Uint8Array(input), inName, outName);
+    // Fonts are ~100 MB over the network and none of the verified formats
+    // need them to convert (x2tFormats.test.js runs without any), so they
+    // are only fetched as a retry if a conversion fails.
+    let res;
+    try {
+      res = convert(new Uint8Array(input), inName, outName);
+    } catch (firstErr) {
+      await loadFonts();
+      try {
+        res = convert(new Uint8Array(input), inName, outName);
+      } catch {
+        throw firstErr;
+      }
+    }
+    const { out, media } = res;
     const transfer = [out.buffer, ...Object.values(media).map((m) => m.buffer)];
     self.postMessage({ id, ok: true, out, media }, transfer);
   } catch (err) {

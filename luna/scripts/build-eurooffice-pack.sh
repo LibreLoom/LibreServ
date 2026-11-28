@@ -41,6 +41,11 @@ done
 # pack that reintroduces fonts/NNN alongside an older aliases.json.
 python3 "$ROOT/scripts/dedupe-office-fonts.py" "$PACK_SRC"
 
+# Precompress the load-path files (gzip, plus brotli when installed) so the
+# first office open on a slow link downloads ~4x less. Run on the source
+# pack so the dev copy benefits too.
+sh "$ROOT/scripts/precompress-pack.sh" "$PACK_SRC"
+
 mkdir -p "$OUT"
 echo "Packing $PACK_SRC -> $TARBALL (help dirs excluded)…"
 tmp="$TARBALL.tmp"
@@ -49,7 +54,7 @@ tmp="$TARBALL.tmp"
 # *.js.map files are debug-only (browser devtools); ServeDir never serves a
 # source map to the editor, so they are pure image weight (~23 MiB unpacked).
 tar -C "$(dirname "$PACK_SRC")" --exclude='*/resources/help' --exclude='*.js.map' \
-    --exclude='*/x2t/*.br' -cf - eurooffice |
+    -cf - eurooffice |
 	zstd -19 -T0 -o "$tmp"
 mv "$tmp" "$TARBALL"
 

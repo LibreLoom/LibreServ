@@ -166,6 +166,18 @@ function x2tWorker() {
 }
 
 /**
+ * Start the converter's worker now so its wasm download and compile overlap
+ * with other work. Safe to call repeatedly; every editor type shares it.
+ */
+export function prewarmOfficeConverter() {
+  try {
+    x2tWorker();
+  } catch {
+    // No Worker support: the first conversion reports it.
+  }
+}
+
+/**
  * Convert via x2t.wasm in the worker.
  * @param {string} inName  e.g. "in.docx" or "Editor.bin"
  * @param {string} outName e.g. "Editor.bin" or "out.docx"
@@ -275,6 +287,9 @@ async function putBundle(session, name, bytes, coverage) {
 export async function ensureOfficeBundle(driveId, path, session, source = driveSource) {
   if (await bundleHas(session, "Editor.bin")) return { converted: false };
 
+  // Boot the converter (x2t.wasm download + compile) while the file itself
+  // downloads — they used to run one after the other.
+  prewarmOfficeConverter();
   const bytes = await source.fetchBytes(driveId, path);
   const src = new Uint8Array(bytes);
   let conv;
@@ -305,11 +320,13 @@ export async function ensureOfficeBundle(driveId, path, session, source = driveS
       "Luna couldn't convert this file for editing. It may be damaged or password-protected.",
     );
   }
-  await putBundle(session, "Editor.bin", conv.out);
-  await putBundle(session, `origin.${session.file_type}`, src);
-  for (const [name, bytes] of Object.entries(conv.media)) {
-    await putBundle(session, `media/${name}`, bytes);
-  }
+  // Uploads go up side by side: on a slow link the round trips, not the
+  // bytes, were what made a document with many images crawl.
+  await Promise.all([
+    putBundle(session, "Editor.bin", conv.out),
+    putBundle(session, `origin.${session.file_type}`, src),
+    ...Object.entries(conv.media).map(([name, b]) => putBundle(session, `media/${name}`, b)),
+  ]);
   return { converted: true };
 }
 

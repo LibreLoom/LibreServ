@@ -184,9 +184,7 @@ mkdir -p "$DEST/x2t"
 unzip -o "$tmp_zip" -d "$DEST/x2t" >/dev/null
 # The zip ships x2t.js + x2t.wasm (+ .br variants). Flatten if nested.
 if [[ -d "$DEST/x2t/x2t" ]]; then mv "$DEST/x2t/x2t"/* "$DEST/x2t/"; rmdir "$DEST/x2t/x2t"; fi
-# lunad serves this pack with ServeDir, which never negotiates Content-Encoding:
-# the .br files are never requested, so shipping them only inflates the OS image.
-rm -f "$DEST"/x2t/*.br
+# The zip's own .br files are kept: lunad serves precompressed copies.
 if [[ ! -f "$DEST/x2t/x2t.js" || ! -f "$DEST/x2t/x2t.wasm" ]]; then
   echo "ERROR: x2t.js/x2t.wasm missing after unzip" >&2
   exit 1
@@ -204,6 +202,9 @@ echo "Writing fonts-manifest.json …"
 ( cd "$DEST" && find core-fonts -name '*.ttf' | sort | \
   awk 'BEGIN{printf "["} {printf "%s\"%s\"", NR>1?",":"", $0} END{print "]"}' \
   > fonts-manifest.json )
+
+echo "Compressing the pack's load-path files …"
+sh "$ROOT/scripts/precompress-pack.sh" "$DEST"
 
 echo "OK: $API"
 echo "OK: $DEST/x2t/x2t.wasm (browser-side converter)"

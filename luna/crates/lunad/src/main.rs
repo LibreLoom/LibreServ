@@ -923,7 +923,7 @@ async fn drawio_dispatch(
     if let Ok(uri) = format!("/{tail}").parse::<axum::http::Uri>() {
         *req.uri_mut() = uri;
     }
-    match tower_http::services::ServeDir::new(dir).oneshot(req).await {
+    match lunad::api::office_ws::pack_dir(dir).oneshot(req).await {
         Ok(res) => res.into_response(),
         Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
