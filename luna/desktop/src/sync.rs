@@ -400,6 +400,12 @@ fn bump(progress: &Arc<Mutex<HashMap<String, SyncProgress>>>, id: &str, up: bool
 /// `walk_local` never syncs the trash back up to Luna.
 const TRASH_DIR_NAME: &str = ".luna-desktop-trash";
 
+/// The pair's trash folder, once something has been set aside in it.
+pub fn trash_dir(pair: &SyncPair) -> Option<PathBuf> {
+    let dir = Path::new(&pair.local_path).join(TRASH_DIR_NAME);
+    dir.is_dir().then_some(dir)
+}
+
 /// Local path for a sync-relative `rel`, or a user-facing error when it
 /// would land outside the sync folder. The remote walk already rejects
 /// unsafe names; this is the last check before anything touches the disk.

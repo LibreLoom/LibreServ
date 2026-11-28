@@ -271,6 +271,25 @@ fn build_row(
     });
     row.add_suffix(&edit);
 
+    // Files deleted on Luna are set aside on this computer, not erased.
+    if let Some(trash) = luna_desktop::sync::trash_dir(&pair) {
+        let removed = touch_icon_button("folder-open-symbolic", "Open removed files");
+        removed.set_tooltip_text(Some(
+            "Files deleted on Luna are kept here instead of being erased.",
+        ));
+        removed.connect_clicked({
+            let toast = toast.clone();
+            move |_| {
+                let uri = gio::File::for_path(&trash).uri();
+                if gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE).is_err()
+                {
+                    toast_error(&toast, "Couldn't open the removed files folder.".to_string());
+                }
+            }
+        });
+        row.add_suffix(&removed);
+    }
+
     let delete = touch_icon_button("user-trash-symbolic", "Delete");
     let id = pair.id.clone();
     delete.connect_clicked({
