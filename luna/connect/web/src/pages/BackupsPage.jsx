@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { HardDrive, Lock, LockOpen } from "lucide-react";
 import { Layout } from "../components/Layout.jsx";
 import { BackupIdentityGroup } from "../components/BackupIdentityGroup.jsx";
@@ -131,7 +132,7 @@ function CancelPaymentSection({ confirmCancel, setConfirmCancel, busy, onCancel,
   );
 }
 
-function BackupFilesCard({ me, paying, lunas, paired }) {
+function BackupFilesCard({ me, paying, lunas, paired, focusLunaId }) {
   const [chosenId, setChosenId] = useState("");
   // Decrypted backups for one Luna. Only shown while that Luna is still the chosen one.
   const [unlocked, setUnlocked] = useState(null);
@@ -139,8 +140,12 @@ function BackupFilesCard({ me, paying, lunas, paired }) {
   const [linkRefresh, setLinkRefresh] = useState(0);
   const bump = () => setLinkRefresh((n) => n + 1);
 
-  // A live Luna first: an unlinked identity has no files to open.
+  // The identity named by a "Past Lunas" link opens first.
+  const focused = focusLunaId ? lunas?.find((luna) => luna.luna_id === focusLunaId) : null;
+  // Otherwise a live Luna, which is still sending backups, comes before an
+  // unlinked identity that only keeps them.
   const chosen = lunas?.find((luna) => luna.luna_id === chosenId) ||
+    focused ||
     lunas?.find((luna) => luna.linked && !luna.before_reset) ||
     lunas?.find((luna) => !luna.before_reset) ||
     lunas?.[0] ||
@@ -218,7 +223,11 @@ function BackupFilesCard({ me, paying, lunas, paired }) {
         ) : null}
         <div className="space-y-3">
           {groups.map((luna) => (
-            <BackupIdentityGroup key={luna.luna_id} luna={luna}>
+            <BackupIdentityGroup
+              key={luna.luna_id}
+              luna={luna}
+              forceOpen={luna.luna_id === focusLunaId}
+            >
               {luna.luna_id === lunaId ? (
                 shownFiles
               ) : (
@@ -256,7 +265,7 @@ function BackupFilesCard({ me, paying, lunas, paired }) {
   );
 }
 
-export function BackupsTab({ me, lunas, paired, onRefresh, setError, error }) {
+export function BackupsTab({ me, lunas, paired, onRefresh, setError, error, focusLunaId = "" }) {
   const [busy, setBusy] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const purgeAfter = Number(me?.backup_purge_after || 0);
@@ -314,7 +323,7 @@ export function BackupsTab({ me, lunas, paired, onRefresh, setError, error }) {
     </div>
   );
 
-  const filesCard = <BackupFilesCard me={me} paying={paying} lunas={lunas} paired={paired} />;
+  const filesCard = <BackupFilesCard me={me} paying={paying} lunas={lunas} paired={paired} focusLunaId={focusLunaId} />;
 
   let billingCard;
 
@@ -421,6 +430,9 @@ export function BackupsTab({ me, lunas, paired, onRefresh, setError, error }) {
 
 export default function BackupsPage() {
   const { me, refresh } = useAuth();
+  const [searchParams] = useSearchParams();
+  // "View backups" on the dashboard names the identity to open.
+  const focusLunaId = searchParams.get("luna") || "";
   const [lunas, setLunas] = useState(null);
   const [paired, setPaired] = useState(true);
   const [error, setError] = useState("");
@@ -450,7 +462,7 @@ export default function BackupsPage() {
           {checkout.error}
         </p>
       )}
-      <BackupsTab me={me} lunas={lunas} paired={paired} onRefresh={refresh} setError={setError} error={error} />
+      <BackupsTab me={me} lunas={lunas} paired={paired} onRefresh={refresh} setError={setError} error={error} focusLunaId={focusLunaId} />
     </Layout>
   );
 }

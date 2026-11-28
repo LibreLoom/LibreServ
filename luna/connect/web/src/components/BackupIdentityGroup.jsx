@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Badge } from "./ui/badge.jsx";
 import { Card } from "./ui/card.jsx";
@@ -34,17 +34,25 @@ function statusOf(luna) {
 /**
  * One cloud backup identity: its name and state on a header, its files inside when open.
  * @param {{ luna: { luna_id: string, name?: string, linked?: boolean, before_reset?: boolean,
- *   size?: number, last_backup_at?: number, unlinked_at?: number }, children: import("react").ReactNode }} props
+ *   size?: number, last_backup_at?: number, unlinked_at?: number }, forceOpen?: boolean,
+ *   children: import("react").ReactNode }} props forceOpen: a link to this group opened it.
  */
-export function BackupIdentityGroup({ luna, children }) {
+export function BackupIdentityGroup({ luna, forceOpen = false, children }) {
   const bodyId = useId();
   const current = Boolean(luna.linked) && !luna.before_reset;
   const [open, setOpen] = useState(() => {
+    if (forceOpen) return true;
     const saved = savedOpen(luna.luna_id);
     if (saved === "open") return true;
     if (saved === "closed") return false;
     return current;
   });
+
+  // A ?luna= link can arrive without a remount. Forcing open never overwrites
+  // the stored choice, so the toggle and a later visit without the link still win.
+  useEffect(() => {
+    if (forceOpen) setOpen(true);
+  }, [forceOpen]);
 
   const status = statusOf(luna);
   const size = Number(luna.size || 0);

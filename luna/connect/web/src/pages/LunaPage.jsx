@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, Check, Copy, ExternalLink } from "lucide-react";
+import { useCallback, useEffect, useId, useState } from "react";
+import { AlertCircle, Check, ChevronDown, Copy, ExternalLink } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import { api } from "../api.js";
 import { Layout } from "../components/Layout.jsx";
+import { Badge } from "../components/ui/badge.jsx";
 import { Button } from "../components/ui/button.jsx";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../components/ui/card.jsx";
 import { Input } from "../components/ui/input.jsx";
 import ShakeTarget from "../components/ui/shake-target.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
+import { listLunas } from "../lib/cloudSource.js";
+import { formatWhen } from "../lib/cloudTree.js";
 
 const PUBLIC_ZONE = "luna.servers.libreloom.org";
 const DEVICE_STATES = new Set(["unbound", "pairing", "bound", "revoked"]);
@@ -179,6 +182,68 @@ function DeviceToolbar({ hostname, action, onChangeAddress }) {
   );
 }
 
+/** One row per cloud backup identity, so a factory reset can list a past Luna more than once. */
+function PastLunasCard({ lunas }) {
+  const bodyId = useId();
+  const [open, setOpen] = useState(false);
+
+  return (
+    <Card className="mt-6 animate-fade-in-up p-0" data-testid="past-lunas">
+      <h3 className="font-mono text-lg">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={() => setOpen((value) => !value)}
+          className="flex w-full flex-wrap items-center justify-between gap-3 px-6 py-4 text-left motion-safe:transition-colors hover:bg-border active:scale-[0.99]"
+        >
+          <span className="flex flex-wrap items-center gap-2">
+            <span>Past Lunas</span>
+            <Badge variant="outline">{lunas.length}</Badge>
+          </span>
+          <ChevronDown
+            className={`size-4 shrink-0 text-muted-foreground motion-safe:transition-transform ${open ? "rotate-180" : ""}`}
+            aria-hidden="true"
+          />
+        </button>
+      </h3>
+      <p className="px-6 pb-4 text-sm leading-relaxed text-muted-foreground">
+        Lunas that are no longer linked to this account. Their cloud backups stay while payment is on.
+      </p>
+      <div id={bodyId} hidden={!open} className="space-y-3 border-t border-border px-6 py-4">
+        {lunas.map((luna) => {
+          const unlinkedAt = Number(luna.unlinked_at || 0);
+          return (
+            <div
+              key={luna.luna_id}
+              className="flex flex-wrap items-center justify-between gap-3"
+              data-testid={`past-luna-${luna.luna_id}`}
+            >
+              <span className="min-w-0 space-y-1">
+                <span className="block font-mono text-sm break-all">{luna.name || "Luna"}</span>
+                {luna.before_reset || unlinkedAt > 0 ? (
+                  <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                    {luna.before_reset ? <Badge variant="warning">Before reset</Badge> : null}
+                    {unlinkedAt > 0 ? (
+                      <span className="inline-flex flex-wrap items-center gap-x-1.5">
+                        <span className="text-muted-foreground">Unlinked</span>
+                        <span className="font-mono text-sm">{formatWhen(unlinkedAt)}</span>
+                      </span>
+                    ) : null}
+                  </span>
+                ) : null}
+              </span>
+              <Button variant="outline" size="sm" asChild>
+                <Link to={`/backups?luna=${encodeURIComponent(luna.luna_id)}`}>View backups</Link>
+              </Button>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
 export default function LunaPage() {
   const { me, refreshMe } = useAuth();
   const [devices, setDevices] = useState([]);
@@ -193,6 +258,7 @@ export default function LunaPage() {
   const [copied, setCopied] = useState(null);
   const [changingAddress, setChangingAddress] = useState(false);
   const [addressNotice, setAddressNotice] = useState("");
+  const [pastLunas, setPastLunas] = useState([]);
 
   const load = useCallback(() => {
     return api("/api/v1/account/devices")
@@ -206,13 +272,24 @@ export default function LunaPage() {
       .catch((err) => setLoadError(err.message));
   }, []);
 
+  // An unlinked identity keeps its backups, so it stays listed here.
+  const loadPast = useCallback(() => {
+    return listLunas()
+      .then((list) => setPastLunas((list || []).filter((luna) => !luna.linked)))
+      .catch(() => {
+        /* The main card already explains an unreadable account. */
+      });
+  }, []);
+
   useEffect(() => {
     load().finally(() => setLoading(false));
+    loadPast();
     const t = setInterval(() => {
       load().catch(() => {});
+      loadPast();
     }, 30000);
     return () => clearInterval(t);
-  }, [load]);
+  }, [load, loadPast]);
 
   const luna = devices[0] || null;
   const state = luna && DEVICE_STATES.has(luna.state) ? luna.state : null;
@@ -253,6 +330,7 @@ export default function LunaPage() {
       setChangingAddress(false);
       setAddressNotice("");
       await refreshMe?.();
+      await loadPast();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -279,6 +357,7 @@ export default function LunaPage() {
       setAddressNotice("Reconnect started. Luna needs to finish pairing on your home network.");
       await load();
       await refreshMe?.();
+      await loadPast();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -518,6 +597,8 @@ export default function LunaPage() {
           )}
         </CardContent>
       </Card>
+
+      {pastLunas.length > 0 ? <PastLunasCard lunas={pastLunas} /> : null}
     </Layout>
   );
 }

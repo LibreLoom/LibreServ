@@ -17,9 +17,9 @@ const CURRENT = {
 
 const UNLINKED_AT = 1700100000;
 
-function renderGroup(luna) {
+function renderGroup(luna, { forceOpen = false } = {}) {
   return render(
-    <BackupIdentityGroup luna={luna}>
+    <BackupIdentityGroup luna={luna} forceOpen={forceOpen}>
       <p>Files for this Luna</p>
     </BackupIdentityGroup>,
   );
@@ -104,5 +104,34 @@ describe("BackupIdentityGroup", () => {
     renderGroup({ ...CURRENT, unlinked_at: UNLINKED_AT });
     const group = screen.getByTestId("backup-group-l1");
     expect(within(group).queryByText(formatWhen(UNLINKED_AT))).toBeNull();
+  });
+
+  it("opens for a link without overwriting the stored choice", () => {
+    sessionStorage.setItem("luna-connect.backup-group.l1", "closed");
+    renderGroup({ ...CURRENT, linked: false }, { forceOpen: true });
+    const group = screen.getByTestId("backup-group-l1");
+    expect(within(group).getByRole("button", { name: /Home/ }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(group).getByText("Files for this Luna")).toBeTruthy();
+    // The stored choice still governs a visit that has no link.
+    expect(sessionStorage.getItem("luna-connect.backup-group.l1")).toBe("closed");
+  });
+
+  it("opens when a link arrives without remounting the group", () => {
+    sessionStorage.setItem("luna-connect.backup-group.l1", "closed");
+    const { rerender } = renderGroup({ ...CURRENT, linked: false });
+    expect(
+      within(screen.getByTestId("backup-group-l1")).getByRole("button", { name: /Home/ }).getAttribute("aria-expanded"),
+    ).toBe("false");
+
+    rerender(
+      <BackupIdentityGroup luna={{ ...CURRENT, linked: false }} forceOpen>
+        <p>Files for this Luna</p>
+      </BackupIdentityGroup>,
+    );
+
+    const group = screen.getByTestId("backup-group-l1");
+    expect(within(group).getByRole("button", { name: /Home/ }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(group).getByText("Files for this Luna")).toBeTruthy();
+    expect(sessionStorage.getItem("luna-connect.backup-group.l1")).toBe("closed");
   });
 });

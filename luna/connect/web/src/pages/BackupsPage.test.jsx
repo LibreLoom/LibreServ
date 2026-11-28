@@ -1,9 +1,29 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { BackupsTab } from "./BackupsPage.jsx";
-import { accountSource } from "../lib/cloudSource.js";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import BackupsPage, { BackupsTab } from "./BackupsPage.jsx";
+import { api } from "../api.js";
+import { accountSource, listLunas } from "../lib/cloudSource.js";
 import { loadTree, unlockBackups } from "../lib/cloudUnlock.js";
 import { listShareLinks } from "../lib/shareLinks.js";
+
+const pageState = vi.hoisted(() => ({ me: null }));
+
+vi.mock("../api.js", () => ({
+  api: vi.fn(),
+}));
+
+vi.mock("../context/AuthContext.jsx", () => ({
+  useAuth: () => ({
+    me: pageState.me,
+    refresh: vi.fn(),
+    logout: vi.fn(),
+  }),
+}));
+
+vi.mock("../context/ThemeContext.jsx", () => ({
+  useTheme: () => ({ theme: "light", toggle: vi.fn() }),
+}));
 
 vi.mock("../lib/cloudSource.js", () => ({
   listLunas: vi.fn(),
@@ -424,5 +444,101 @@ describe("BackupsPage", () => {
   it("does not show the unpaired note for a linked Luna", () => {
     renderTab({ lunas: [HOME] });
     expect(screen.queryByText(/no longer linked to this account/i)).toBeNull();
+  });
+});
+
+describe("BackupsPage opened from a Past Lunas link", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionStorage.clear();
+    pageState.me = {
+      id: "acct_1",
+      email: "owner@example.com",
+      has_card: true,
+      billing_status: "active",
+      estimated_month: 0,
+    };
+    api.mockResolvedValue({ devices: [] });
+    accountSource.mockImplementation(() => ({ getPack: vi.fn() }));
+    loadTree.mockResolvedValue([]);
+  });
+
+  function LocationProbe() {
+    const location = useLocation();
+    return <p data-testid="location">{location.pathname + location.search}</p>;
+  }
+
+  function mountPage(path) {
+    return render(
+      <MemoryRouter initialEntries={[path]}>
+        <BackupsPage />
+        <LocationProbe />
+      </MemoryRouter>,
+    );
+  }
+
+  it("selects and opens the identity named by ?luna=, even an unlinked one stored as closed", async () => {
+    sessionStorage.setItem("luna-connect.backup-group.l3", "closed");
+    listLunas.mockResolvedValue([
+      HOME,
+      { ...HOME, luna_id: "l3", name: "Old box", linked: false, unlinked_at: 1700300000 },
+    ]);
+    mountPage("/backups?luna=l3");
+
+    const group = await screen.findByTestId("backup-group-l3");
+    const toggle = within(group).getByRole("button", { name: /Old box/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(group).getByLabelText("Recovery phrase")).toBeTruthy();
+    expect(within(screen.getByTestId("backup-group-l1")).queryByLabelText("Recovery phrase")).toBeNull();
+    // Opening a group never rewrites the address that named it.
+    expect(screen.getByTestId("location")).toHaveTextContent("/backups?luna=l3");
+
+    // The link opened it; the person can still close it.
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByTestId("location")).toHaveTextContent("/backups?luna=l3");
+  });
+
+  it("keeps the stored choice when a link forces a group open", async () => {
+    sessionStorage.setItem("luna-connect.backup-group.l3", "closed");
+    listLunas.mockResolvedValue([
+      HOME,
+      { ...HOME, luna_id: "l3", name: "Old box", linked: false },
+    ]);
+    const first = mountPage("/backups?luna=l3");
+
+    const group = await screen.findByTestId("backup-group-l3");
+    expect(within(group).getByRole("button", { name: /Old box/ }).getAttribute("aria-expanded")).toBe("true");
+    // Forcing the group open is not a choice the person made.
+    expect(sessionStorage.getItem("luna-connect.backup-group.l3")).toBe("closed");
+    first.unmount();
+
+    mountPage("/backups");
+    const later = await screen.findByTestId("backup-group-l3");
+    expect(within(later).getByRole("button", { name: /Old box/ }).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps the default choice when ?luna= names no identity on the account", async () => {
+    sessionStorage.setItem("luna-connect.backup-group.l3", "closed");
+    listLunas.mockResolvedValue([
+      { ...HOME, luna_id: "l3", name: "Old box", linked: false },
+      HOME,
+    ]);
+    mountPage("/backups?luna=nope");
+
+    const old = await screen.findByTestId("backup-group-l3");
+    expect(within(old).getByRole("button", { name: /Old box/ }).getAttribute("aria-expanded")).toBe("false");
+    const home = screen.getByTestId("backup-group-l1");
+    expect(within(home).getByRole("button", { name: /Home/ }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(home).getByLabelText("Recovery phrase")).toBeTruthy();
+  });
+
+  it("keeps the default choice when there is no ?luna= at all", async () => {
+    listLunas.mockResolvedValue([HOME, CABIN]);
+    mountPage("/backups");
+
+    const home = await screen.findByTestId("backup-group-l1");
+    expect(within(home).getByRole("button", { name: /Home/ }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(screen.getByTestId("backup-group-l2")).getByRole("button", { name: /Cabin/ }).getAttribute("aria-expanded")).toBe("true");
   });
 });

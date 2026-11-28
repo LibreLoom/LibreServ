@@ -636,3 +636,101 @@ VALUES (?, 'new-luna', ?, '', 0, ?)`, owner, devID, time.Now().Unix()); err != n
 		}
 	}
 }
+
+func TestListLunasKeepsPastLunasAfterUnbind(t *testing.T) {
+	d := testDeps(t)
+	owner := cloudAccount(t, d, "past@example.com")
+	cloudLuna(t, d, owner, "old-luna", "Living room drive")
+	var devID string
+	if err := d.DB.QueryRow(`SELECT device_id FROM luna_ids WHERE luna_id = 'old-luna'`).Scan(&devID); err != nil {
+		t.Fatal(err)
+	}
+	// A factory reset minted a newer identity on the same device, and the device
+	// was renamed before it left the account. Each identity keeps its own name;
+	// the newest one takes the device's current name.
+	if _, err := d.DB.Exec(`UPDATE luna_ids SET name = 'Living room drive', created_at = created_at - 100 WHERE luna_id = 'old-luna'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.DB.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, signing_public, name, purge_after, created_at)
+VALUES (?, 'new-luna', ?, '', 'Spare drive', 0, ?)`, owner, devID, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.DB.Exec(`UPDATE devices SET name = 'Hallway drive' WHERE id = ?`, devID); err != nil {
+		t.Fatal(err)
+	}
+	cloudPack(t, d, owner, "old-luna", hexPack('a'), "", []byte("old pack"))
+	cloudRecord(t, d, owner, "old-luna", "snapshots", "snap-old.json", snapshotJSON(cloudProtA, hexPack('a')))
+	cloudPack(t, d, owner, "new-luna", hexPack('b'), "", []byte("new pack"))
+	cloudRecord(t, d, owner, "new-luna", "snapshots", "snap-new.json", snapshotJSON(cloudProtB, hexPack('b')))
+
+	if err := unbindDevice(d, Device{ID: devID}, owner); err != nil {
+		t.Fatal(err)
+	}
+
+	var lunas, packs, records int
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM luna_ids WHERE account_id = ?`, owner).Scan(&lunas); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM storage_packs WHERE account_id = ?`, owner).Scan(&packs); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM storage_records WHERE account_id = ?`, owner).Scan(&records); err != nil {
+		t.Fatal(err)
+	}
+	if lunas != 2 || packs != 2 || records != 2 {
+		t.Fatalf("after unbind: %d luna_ids, %d packs, %d records; want 2 each", lunas, packs, records)
+	}
+
+	rec := httptest.NewRecorder()
+	CloudReadHandler{Deps: d}.ListLunas(rec, cloudReq(owner, http.MethodGet, "/cloud/lunas", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Lunas []struct {
+			LunaID      string `json:"luna_id"`
+			Name        string `json:"name"`
+			Linked      bool   `json:"linked"`
+			BeforeReset bool   `json:"before_reset"`
+			UnlinkedAt  int64  `json:"unlinked_at"`
+			PurgeAfter  int64  `json:"purge_after"`
+			Size        int64  `json:"size"`
+		} `json:"lunas"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Lunas) != 2 {
+		t.Fatalf("lunas %+v, want both identities", got.Lunas)
+	}
+	byID := map[string]int{}
+	for i, l := range got.Lunas {
+		byID[l.LunaID] = i
+	}
+	wantNames := map[string]string{"old-luna": "Living room drive", "new-luna": "Hallway drive"}
+	for id, name := range wantNames {
+		i, ok := byID[id]
+		if !ok {
+			t.Fatalf("%s missing from %+v", id, got.Lunas)
+		}
+		l := got.Lunas[i]
+		if l.Name != name {
+			t.Errorf("%s name = %q, want %q", id, l.Name, name)
+		}
+		if l.Linked {
+			t.Errorf("%s still linked after unbind", id)
+		}
+		if l.UnlinkedAt == 0 {
+			t.Errorf("%s unlinked_at = 0, want the unbind date", id)
+		}
+		if l.PurgeAfter != 0 {
+			t.Errorf("%s purge_after = %d, want 0: unbinding schedules no purge", id, l.PurgeAfter)
+		}
+		if l.Size == 0 {
+			t.Errorf("%s size = 0, want its stored packs and records", id)
+		}
+	}
+	if !got.Lunas[byID["old-luna"]].BeforeReset {
+		t.Error("old-luna should still be marked before_reset")
+	}
+}

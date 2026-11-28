@@ -1,8 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import LunaPage from "./LunaPage.jsx";
 import { api } from "../api.js";
+import { formatWhen } from "../lib/cloudTree.js";
 
 const refreshMe = vi.fn();
 const authState = vi.hoisted(() => ({ me: { email: "owner@example.com", email_verified: true } }));
@@ -306,5 +307,107 @@ describe("LunaPage one Luna", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toMatch(/already taken/i);
     expect(alert.querySelector("p")).toHaveClass("text-foreground");
+  });
+
+  it("hides Past Lunas when every identity is still linked", async () => {
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/account/devices") return { devices: [boundDevice()] };
+      if (path === "/api/v1/cloud/lunas") {
+        return {
+          lunas: [
+            { luna_id: "l1", name: "Home", linked: true },
+            // A before-reset identity of a linked Luna is not a past Luna.
+            { luna_id: "l0", name: "Attic", linked: true, before_reset: true },
+          ],
+        };
+      }
+      return {};
+    });
+    mount();
+    await screen.findByTestId("luna-device-status");
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/cloud/lunas"));
+    await act(async () => {});
+    expect(screen.queryByTestId("past-lunas")).toBeNull();
+  });
+
+  it("lists unlinked identities in a collapsed Past Lunas section that links to their backups", async () => {
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/account/devices") return { devices: [] };
+      if (path === "/api/v1/cloud/lunas") {
+        return {
+          lunas: [
+            { luna_id: "l1", name: "Home", linked: true },
+            { luna_id: "l3", name: "Old box", linked: false, unlinked_at: 1700000000 },
+            { luna_id: "l4", name: "", linked: false },
+            // An unlinked identity from before a reset is listed too: rows are
+            // identities, so one past Luna can appear more than once.
+            { luna_id: "l5", name: "Attic box", linked: false, before_reset: true, unlinked_at: 1700300000 },
+          ],
+        };
+      }
+      return {};
+    });
+    mount();
+
+    const section = await screen.findByTestId("past-lunas");
+    const toggle = within(section).getByRole("button", { name: /Past Lunas/ });
+    expect(within(section).getByText("3")).toBeTruthy();
+    expect(section).toHaveTextContent(
+      "Lunas that are no longer linked to this account. Their cloud backups stay while payment is on.",
+    );
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    // The body always exists for aria-controls; hidden rows stay out of the accessibility tree.
+    expect(toggle.getAttribute("aria-controls")).toBeTruthy();
+    expect(document.getElementById(toggle.getAttribute("aria-controls"))).toBeTruthy();
+    expect(within(section).getByText("Home")).not.toBeVisible();
+    expect(within(section).queryByRole("link", { name: "View backups" })).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(section).getByText("Old box")).toBeVisible();
+    expect(within(section).getByText("Attic box")).toBeVisible();
+    expect(within(section).getByText("Luna")).toBeVisible();
+    expect(within(section).getByText("Before reset")).toBeVisible();
+    expect(within(section).getByText(formatWhen(1700000000))).toBeVisible();
+    expect(within(section).getByText(formatWhen(1700300000))).toBeVisible();
+    // A blank name with no dates keeps a single short row.
+    expect(within(screen.getByTestId("past-luna-l4")).queryByText("Unlinked")).toBeNull();
+    const links = within(section).getAllByRole("link", { name: "View backups" });
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      "/backups?luna=l3",
+      "/backups?luna=l4",
+      "/backups?luna=l5",
+    ]);
+  });
+
+  it("lists an unlinked identity from before a reset on its own", async () => {
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/account/devices") return { devices: [] };
+      if (path === "/api/v1/cloud/lunas") {
+        return { lunas: [{ luna_id: "l0", name: "Attic", linked: false, before_reset: true }] };
+      }
+      return {};
+    });
+    mount();
+
+    const section = await screen.findByTestId("past-lunas");
+    fireEvent.click(within(section).getByRole("button", { name: /Past Lunas/ }));
+    expect(within(section).getByText("Attic")).toBeVisible();
+    expect(within(section).getByText("Before reset")).toBeVisible();
+  });
+
+  it("keeps a failed Past Lunas request quiet and the section hidden", async () => {
+    api.mockImplementation(async (path) => {
+      if (path === "/api/v1/account/devices") return { devices: [boundDevice()] };
+      if (path === "/api/v1/cloud/lunas") throw new Error("Cloud storage could not list your Lunas.");
+      return {};
+    });
+    mount();
+
+    await screen.findByTestId("luna-device-status");
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/cloud/lunas"));
+    await act(async () => {});
+    expect(screen.queryByTestId("past-lunas")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

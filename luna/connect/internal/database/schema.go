@@ -180,7 +180,7 @@ CREATE TABLE IF NOT EXISTS storage_record_versions (
   version INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(account_id, luna_id)
 );
--- purge_after: unix time when this Luna's storage is deleted (30 days after its device was unlinked), 0 = never.
+-- purge_after: unix time when this Luna's storage is due to be purged; no code sets a date here (unlinking keeps backups, and the account's own backup_purge_after governs deletion), 0 = never.
 CREATE TABLE IF NOT EXISTS luna_ids (
   account_id TEXT NOT NULL,
   luna_id TEXT NOT NULL,
@@ -403,7 +403,7 @@ CREATE TABLE IF NOT EXISTS storage_record_versions (
   version BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY(account_id, luna_id)
 );
--- purge_after: unix time when this Luna's storage is deleted (30 days after its device was unlinked), 0 = never.
+-- purge_after: unix time when this Luna's storage is due to be purged; no code sets a date here (unlinking keeps backups, and the account's own backup_purge_after governs deletion), 0 = never.
 CREATE TABLE IF NOT EXISTS luna_ids (
   account_id TEXT NOT NULL,
   luna_id TEXT NOT NULL,
