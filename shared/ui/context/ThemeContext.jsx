@@ -111,22 +111,42 @@ export function ThemeProvider({ children }) {
       root.dataset.noThemeTransition = "";
     }
 
-    // Toggle .dark class for shadcn semantic tokens (instant, non-animated)
-    root.classList.toggle("dark", isDark);
+    const apply = () => {
+      // Toggle .dark class for shadcn semantic tokens (instant, non-animated)
+      root.classList.toggle("dark", isDark);
 
+      root.style.colorScheme = isDark ? "dark" : "light";
+      root.style.setProperty("--primary", target.primary);
+      root.style.setProperty("--secondary", target.secondary);
+      root.style.setProperty("--accent", target.accent);
+
+      // Set shadcn semantic tokens inline (instant swap, not animated by @property)
+      root.style.setProperty("--background", target.primary);
+      root.style.setProperty("--foreground", target.secondary);
+      root.style.setProperty("--card", target.secondary);
+      root.style.setProperty("--card-foreground", target.primary);
+      root.style.setProperty("--popover", target.secondary);
+      root.style.setProperty("--popover-foreground", target.primary);
+
+    };
+
+    // A scheme switch crossfades a snapshot of the page. Animating the color
+    // variables instead restyled every element on every frame for 1.5 s.
+    // Live edits (the color picker sets data-no-theme-transition) apply directly.
+    const animate =
+      !first &&
+      !("noThemeTransition" in root.dataset) &&
+      typeof document.startViewTransition === "function" &&
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (animate) {
+      root.dataset.noThemeTransition = "";
+      const done = () => delete root.dataset.noThemeTransition;
+      const vt = document.startViewTransition(apply);
+      vt.finished.then(done, done);
+      return;
+    }
     root.dataset.themeTransitioning = "";
-    root.style.colorScheme = isDark ? "dark" : "light";
-    root.style.setProperty("--primary", target.primary);
-    root.style.setProperty("--secondary", target.secondary);
-    root.style.setProperty("--accent", target.accent);
-
-    // Set shadcn semantic tokens inline (instant swap, not animated by @property)
-    root.style.setProperty("--background", target.primary);
-    root.style.setProperty("--foreground", target.secondary);
-    root.style.setProperty("--card", target.secondary);
-    root.style.setProperty("--card-foreground", target.primary);
-    root.style.setProperty("--popover", target.secondary);
-    root.style.setProperty("--popover-foreground", target.primary);
+    apply();
 
     let rafId;
     if ("noThemeTransition" in root.dataset) {
