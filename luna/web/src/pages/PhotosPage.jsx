@@ -676,7 +676,9 @@ export default function PhotosPage() {
   // so an entry created by a lost delete still counts as new on the retry.
   // `ops` holds one id per photo, made when the batch starts and sent with
   // every DELETE so a lost answer can be reconciled by receipt, without
-  // touching a path another client may have reused.
+  // touching a path another client may have reused. An unresolved move keeps
+  // its id in `trashOpRef`, so reopening the dialog reuses that receipt instead
+  // of making a fresh id that would let a replacement at the path be trashed.
   // `skipped` travels with it so the warning is still reported when the batch
   // only settles on a later attempt.
   const [trashBulk, setTrashBulk] = useState(
@@ -695,6 +697,10 @@ export default function PhotosPage() {
   // one drive can land in separate batches, and a shared drive baseline would
   // already hold the first photo's entry when its own probe runs.
   const trashBaselineRef = useRef(/** @type {Map<string, Set<string>|null>} */ (new Map()));
+  // Paired with `trashBaselineRef`: an op id lives here until its move is
+  // confirmed, so a dialog dismissed with a lost answer and then reopened
+  // asks lunad for the original receipt. Only genuinely new items get a new id.
+  const trashOpRef = useRef(/** @type {Map<string, string>} */ (new Map()));
   const [trashAlbum, setTrashAlbum] = useState(null);
   const [shareAlbum, setShareAlbum] = useState(null);
   const [albumPick, setAlbumPick] = useState(/** @type {object[]|null} */ (null));
@@ -1931,6 +1937,14 @@ export default function PhotosPage() {
     });
   };
 
+  /** Forget a photo once its move is confirmed: neither its baseline nor its
+   * receipt id may outlive the delete, or a later batch could reuse the id. */
+  const forgetTrashMove = (photo) => {
+    const key = photoSelectionKey(photo);
+    trashBaselineRef.current.delete(key);
+    trashOpRef.current.delete(key);
+  };
+
   /**
    * Finish the photos a batch confirmed moved, whether their deletes answered
    * or a probe reconciled a lost response. Close only the dialog that started
@@ -1958,7 +1972,7 @@ export default function PhotosPage() {
       ),
     });
     reportSkippedTrashPhotos(skipped);
-    for (const photo of moved) trashBaselineRef.current.delete(photoSelectionKey(photo));
+    for (const photo of moved) forgetTrashMove(photo);
     queryClient.invalidateQueries({ queryKey: ["photos"] });
     queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
     queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
@@ -2022,7 +2036,7 @@ export default function PhotosPage() {
           );
           if (moved) {
             trashed.push(photo);
-            trashBaselineRef.current.delete(key);
+            forgetTrashMove(photo);
             continue;
           }
         }
@@ -2078,7 +2092,7 @@ export default function PhotosPage() {
       const retry = items.slice(trashed.length + (landedInTrash ? 1 : 0));
       // The uncertain one counts as moved only when the probe confirmed it.
       const confirmed = failed && landedInTrash ? [...trashed, failed] : trashed;
-      for (const photo of confirmed) trashBaselineRef.current.delete(photoSelectionKey(photo));
+      for (const photo of confirmed) forgetTrashMove(photo);
       if (failed && !landedInTrash) {
         // The photo goes back into the retry list with its outcome unresolved.
         // Keep the baseline that predates its own delete: if this dialog is
@@ -3683,12 +3697,18 @@ export default function PhotosPage() {
         onTrash={() => {
           trashBulkTokenRef.current += 1;
           trashBulkOpenRef.current = true;
-          setTrashBulk({
-            items: selection.selectedItems,
-            ops: new Map(
-              selection.selectedItems.map((p) => [photoSelectionKey(p), newOperationId()]),
-            ),
-          });
+          /** @type {Map<string, string>} */
+          const ops = new Map();
+          for (const photo of selection.selectedItems) {
+            const key = photoSelectionKey(photo);
+            // An unresolved move from an earlier dialog keeps its receipt id.
+            // A fresh id here would make lunad treat the replay as a new delete
+            // and could trash a replacement occupying the original path.
+            const op = trashOpRef.current.get(key) || newOperationId();
+            ops.set(key, op);
+            trashOpRef.current.set(key, op);
+          }
+          setTrashBulk({ items: selection.selectedItems, ops });
         }}
       />
 

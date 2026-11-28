@@ -1636,14 +1636,39 @@ fn install_by_exclusive_rename(temp: &Path, dest: &Path) -> Result<(), FilesErro
     }
 }
 
-/// Move a file or folder to the drive's `{prefix}-trash` dir on the same
-/// drive (atomic rename, same filesystem). Returns the `.luna-trash/...`
-/// API-alias path.
-pub fn delete_to_trash(
+/// A numeric tag derived from the client's operation id. Trash entry names
+/// start with numeric segments (`{nonce}-{tag}-{name}`) so the original name
+/// stays readable; a receipt can derive its destination from the op id alone.
+fn trash_op_tag(op_id: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    op_id.hash(&mut hash);
+    hash.finish() % 1_000_000_000
+}
+
+fn trash_nonce() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// The entry prefix an operation's delete will use. The caller records the
+/// destination before the rename and passes this same prefix to the move, so a
+/// second that ticks over in between cannot make a replay miss the landed entry.
+pub fn trash_entry_prefix(op_id: &str) -> String {
+    format!("{}-{}", trash_nonce(), trash_op_tag(op_id))
+}
+
+/// Resolve the parts of a move to Trash. A caller-supplied prefix keeps the
+/// destination recorded on a delete receipt identical to the entry the rename
+/// actually uses.
+fn trash_move_parts(
     conn: &rusqlite::Connection,
     drive_id: &str,
     rel: &str,
-) -> Result<String, FilesError> {
+    prefix: Option<&str>,
+) -> Result<(PathBuf, PathBuf, String, String, String, bool), FilesError> {
     let drive = drive_root(conn, drive_id)?;
     let root = PathBuf::from(&drive.mount_point);
     let rel = real_rel(&root, &canonical_rel(rel)?).into_owned();
@@ -1671,13 +1696,80 @@ pub fn delete_to_trash(
             return Err(FilesError::HoldsPrivate(held));
         }
     }
-    let Some(name) = path.file_name().map(|s| s.to_string_lossy().into_owned()) else {
+    let Some(file_name) = path.file_name().map(|s| s.to_string_lossy().into_owned()) else {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "invalid path",
         )));
     };
+    let trash_rel = rel.trim().trim_matches('/').to_string();
+    // A private item goes in under its `.luna-` disk name; the entry name is
+    // its real name in the trash, as for any other item.
+    let private_leaf = crate::private::disk_leaf(&root, &trash_rel);
+    let name = if private_leaf.is_some() {
+        trash_rel
+            .rsplit('/')
+            .next()
+            .unwrap_or(&file_name)
+            .to_string()
+    } else {
+        file_name
+    };
+    let prefix = prefix
+        .map(str::to_string)
+        .unwrap_or_else(|| trash_nonce().to_string());
+    Ok((root, path, trash_rel, prefix, name, was_dir))
+}
 
+/// The `.luna-trash/...` path this operation will land at. Callers write it to
+/// the delete receipt before the rename; a replay that finds the entry there
+/// knows the move happened even if the receipt was never marked complete.
+pub fn planned_trash_path(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+    prefix: &str,
+) -> Result<String, FilesError> {
+    let (_, _, _, _, name, _) = trash_move_parts(conn, drive_id, rel, Some(prefix))?;
+    Ok(format!("{TRASH_API_ALIAS}/{prefix}-{name}"))
+}
+
+/// Whether a receipt's planned trash destination now holds an entry. Private
+/// entries are addressed by their logical path, like every other trash API
+/// path; the on-disk `.luna-` name stays hidden here.
+pub fn trash_entry_exists(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    trash_path: &str,
+) -> Result<bool, FilesError> {
+    let drive = drive_root(conn, drive_id)?;
+    let root = PathBuf::from(&drive.mount_point);
+    let real = real_rel(&root, &canonical_rel(trash_path)?);
+    Ok(crate::private::item_at(&root, real.as_ref()).is_some()
+        || root.join(real.as_ref()).symlink_metadata().is_ok())
+}
+
+/// Move a file or folder to the drive's `{prefix}-trash` dir on the same
+/// drive (atomic rename, same filesystem). Returns the `.luna-trash/...`
+/// API-alias path.
+pub fn delete_to_trash(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+) -> Result<String, FilesError> {
+    delete_to_trash_prefixed(conn, drive_id, rel, None)
+}
+
+/// As [`delete_to_trash`], with the entry prefix a delete receipt recorded
+/// before the rename. Ordinary callers pass `None` and get a fresh nonce.
+pub fn delete_to_trash_prefixed(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+    prefix: Option<&str>,
+) -> Result<String, FilesError> {
+    let (root, path, trash_rel, prefix, name, was_dir) =
+        trash_move_parts(conn, drive_id, rel, prefix)?;
     let layout = crate::drives::layout::Layout::detect(&root).ok_or_else(|| {
         FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -1686,23 +1778,11 @@ pub fn delete_to_trash(
     })?;
     let trash = layout.trash_dir(&root);
     std::fs::create_dir_all(&trash).map_err(FilesError::Io)?;
-    let trash_rel = rel.trim().trim_matches('/').to_string();
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    // A private item goes in under its `.luna-` disk name; the `{nonce}-`
-    // entry name is its real name in the trash, as for any other item.
     let private_leaf = crate::private::disk_leaf(&root, &trash_rel);
-    let name = if private_leaf.is_some() {
-        trash_rel.rsplit('/').next().unwrap_or(&name).to_string()
-    } else {
-        name
-    };
-    let mut entry = format!("{nonce}-{name}");
+    let mut entry = format!("{prefix}-{name}");
     let mut n = 1;
     // No-replace moves into the trash: two concurrent deletes within the same
-    // second each land on their own nonce suffix instead of racing on an
+    // second each land on their own entry prefix instead of racing on an
     // exists() check and having rename(2) clobber the first entry.
     let dest = loop {
         let dest = trash.join(private_leaf.as_deref().unwrap_or(&entry));
@@ -1717,7 +1797,7 @@ pub fn delete_to_trash(
                 Err(e) => return Err(FilesError::Io(e)),
             }
         }
-        entry = format!("{nonce}-{n}-{name}");
+        entry = format!("{prefix}-{n}-{name}");
         n += 1;
     };
     // The private boundary this item sat under (or was) BEFORE its row

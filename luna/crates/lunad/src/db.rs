@@ -2925,6 +2925,11 @@ pub fn get_delete_receipt(conn: &Connection, op_id: &str) -> anyhow::Result<Opti
 /// is far longer than a client needs to retry a lost response.
 const DELETE_RECEIPT_TTL_SECS: i64 = 24 * 3600;
 
+/// Start a receipt before the rename, recording the destination it will land
+/// at. `trash_path` must be written here, not only in `finish_delete_receipt`:
+/// a daemon that stops after the rename has no other way to tell a replay that
+/// the move already happened and that it must not delete a replacement at the
+/// original path.
 pub fn begin_delete_receipt(
     conn: &Connection,
     op_id: &str,
@@ -2932,6 +2937,7 @@ pub fn begin_delete_receipt(
     drive_id: &str,
     path: &str,
     size: Option<u64>,
+    trash_path: &str,
 ) -> anyhow::Result<()> {
     conn.execute(
         "DELETE FROM delete_receipts WHERE created_at < ?1",
@@ -2940,12 +2946,13 @@ pub fn begin_delete_receipt(
     let size = size.and_then(|s| i64::try_from(s).ok());
     conn.execute(
         "INSERT INTO delete_receipts (op_id, user_id, drive_id, path, size, trash_path, completed, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, '', 0, ?6)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)
          ON CONFLICT(op_id) DO UPDATE SET
              user_id = excluded.user_id, drive_id = excluded.drive_id,
              path = excluded.path, size = excluded.size,
-             trash_path = '', completed = 0, created_at = excluded.created_at",
-        params![op_id, user_id, drive_id, path, size, now_unix()],
+             trash_path = excluded.trash_path, completed = 0,
+             created_at = excluded.created_at",
+        params![op_id, user_id, drive_id, path, size, trash_path, now_unix()],
     )?;
     Ok(())
 }
@@ -3024,6 +3031,35 @@ mod tests {
             Some("test-id")
         );
         assert!(list_drives(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_receipt_keeps_its_destination_before_and_after_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(&dir.path().join("luna.db")).unwrap();
+        begin_delete_receipt(
+            &conn,
+            "op-crash",
+            "u1",
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            ".luna-trash/1710000000-42-photo.jpg",
+        )
+        .unwrap();
+        // A daemon that stops between the rename and the completion leaves the
+        // destination behind: a replay can tell the move already landed.
+        let begun = get_delete_receipt(&conn, "op-crash")
+            .unwrap()
+            .expect("receipt exists before the move");
+        assert!(!begun.completed);
+        assert_eq!(begun.trash_path, ".luna-trash/1710000000-42-photo.jpg");
+        assert_eq!(begun.size, Some(1200));
+
+        finish_delete_receipt(&conn, "op-crash", ".luna-trash/1710000000-42-photo.jpg").unwrap();
+        let done = get_delete_receipt(&conn, "op-crash").unwrap().unwrap();
+        assert!(done.completed);
+        assert_eq!(done.trash_path, begun.trash_path);
     }
 
     #[test]

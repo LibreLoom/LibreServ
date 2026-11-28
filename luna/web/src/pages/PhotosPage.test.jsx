@@ -3261,6 +3261,94 @@ describe("PhotosPage", () => {
     expect(twoDeleteUrls).toHaveLength(1);
   });
 
+  it("reuses a lost move's receipt id when its dialog is dismissed and reopened", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        { drive_id: "a", path: "two.jpg", name: "two.jpg", size: 2300, taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+        { drive_id: "a", path: "three.jpg", name: "three.jpg", size: 3400, taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const deleted = [];
+    /** @type {(string|null)[]} */
+    const twoOps = [];
+    /** @type {Set<string>} */
+    const completedOps = new Set();
+    let receiptProbes = 0;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && u.includes("/files/delete-receipt?")) {
+        const op = new URL(u, "http://luna.local").searchParams.get("op");
+        receiptProbes += 1;
+        // The first reconciliation answer is lost too, so the landed move
+        // stays unresolved when this dialog is dismissed.
+        if (receiptProbes === 1) return new Response("{}", { status: 500, headers: jsonHeaders });
+        if (op && completedOps.has(op)) {
+          return new Response(JSON.stringify({ completed: true, path: "two.jpg" }), {
+            status: 200, headers: jsonHeaders,
+          });
+        }
+        return new Response("{}", { status: 404, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes(".luna-trash")) {
+        return new Response("[]", { status: 200, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes("/files/stat?")) {
+        // A same-size replacement occupies the path after the first move.
+        return new Response(JSON.stringify({ name: "two.jpg", size: 2300, kind: "file" }), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (method === "DELETE" && u.includes("?path=")) {
+        const target = new URL(u, "http://luna.local");
+        const path = target.searchParams.get("path");
+        deleted.push(path);
+        if (path === "two.jpg") {
+          const op = target.searchParams.get("op");
+          twoOps.push(op);
+          if (op && twoOps.length === 1) {
+            // The move landed and its receipt was recorded, but the answer
+            // never arrived — the crash window this regression covers.
+            completedOps.add(op);
+            throw new TypeError("Failed to fetch");
+          }
+        }
+        return new Response("{}", { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+    fireEvent.contextMenu(await screen.findByLabelText("two.jpg"));
+    fireEvent.click(screen.getByLabelText("three.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+
+    await waitFor(() => expect(deleted).toEqual(["two.jpg"]));
+    await waitFor(() =>
+      expect(screen.getByText(/Luna will move 2 items to Trash/)).toBeInTheDocument(),
+    );
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Move selected to trash?" })).not.toBeInTheDocument(),
+    );
+    // The reopened batch must ask for the FIRST op id. A fresh one would miss
+    // the receipt and send a second DELETE that trashes the replacement.
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+
+    await waitFor(() => expect(deleted).toEqual(["two.jpg", "three.jpg"]));
+    expect(twoOps).toHaveLength(1);
+    expect(twoOps[0]).toBeTruthy();
+    expect(await screen.findByText("Moved 2 items to Trash.")).toBeInTheDocument();
+  });
+
   it("does not reopen a bulk trash dialog dismissed while a delete is pending", async () => {
     window.history.replaceState(null, "", "/photos#library");
     stubPhotosFetch();

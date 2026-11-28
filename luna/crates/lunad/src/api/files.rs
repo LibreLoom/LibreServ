@@ -1436,9 +1436,12 @@ pub(crate) fn invalidate_parent_listing(state: &AppState, drive_id: &str, rel: &
     }
 }
 
-/// A completed receipt answers a replay before any permission check: the
-/// delete that created it may already have revoked the caller's grant on the
-/// original path, and the Trash entry may be hidden from them as well.
+/// A receipt answers a replay before any permission check: the delete that
+/// created it may already have revoked the caller's grant on the original path,
+/// and the Trash entry may be hidden from them as well. An incomplete receipt
+/// whose planned destination now holds an entry means the daemon stopped after
+/// the rename and before the completion; finish it here instead of deleting a
+/// replacement that may since occupy the original path.
 async fn replayed_delete(
     state: &AppState,
     user: &crate::auth::CurrentUser,
@@ -1455,18 +1458,27 @@ async fn replayed_delete(
         drive_id.to_string(),
         path.to_string(),
     );
-    let receipt = with_db_blocking(state, move |conn| {
-        crate::db::get_delete_receipt(conn, &op).map_err(FilesError::Db)
+    let replayed = with_db_blocking(state, move |conn| {
+        let receipt = crate::db::get_delete_receipt(conn, &op).map_err(FilesError::Db)?;
+        let Some(receipt) = receipt else {
+            return Ok(None);
+        };
+        if receipt.user_id != user_id || receipt.drive_id != drive || receipt.path != rel {
+            return Ok(None);
+        }
+        if !receipt.completed
+            && !receipt.trash_path.is_empty()
+            && files::trash_entry_exists(conn, &drive, &receipt.trash_path)?
+        {
+            crate::db::finish_delete_receipt(conn, &op, &receipt.trash_path)
+                .map_err(FilesError::Db)?;
+            return Ok(Some(receipt.trash_path));
+        }
+        Ok(receipt.completed.then_some(receipt.trash_path))
     })
     .await
     .map_err(map_files_err)?;
-    Ok(receipt.and_then(|r| {
-        if r.completed && r.user_id == user_id && r.drive_id == drive && r.path == rel {
-            Some(r.trash_path)
-        } else {
-            None
-        }
-    }))
+    Ok(replayed)
 }
 
 /// `GET .../files/delete-receipt?op=<id>` — the safe home for a lost delete
@@ -1551,19 +1563,26 @@ async fn delete_entry(
                     if let Some(op_id) = op.as_deref() {
                         match crate::db::get_delete_receipt(conn, op_id).map_err(FilesError::Db)? {
                             Some(r)
-                                if r.completed
-                                    && r.user_id == user.id
-                                    && r.drive_id == drive
-                                    && r.path == path =>
-                            {
-                                return Ok(Deleted::Receipt(r.trash_path));
-                            }
-                            Some(r)
                                 if r.user_id != user.id
                                     || r.drive_id != drive
                                     || r.path != path =>
                             {
                                 return Ok(Deleted::WrongReceipt);
+                            }
+                            Some(r) if r.completed => {
+                                return Ok(Deleted::Receipt(r.trash_path));
+                            }
+                            // A replay won the drive lock while this request
+                            // waited, or the daemon stopped after the rename
+                            // with the receipt still incomplete. In both cases
+                            // the destination recorded before the move tells
+                            // us the file is already in Trash.
+                            Some(r) if !r.trash_path.is_empty() => {
+                                if files::trash_entry_exists(conn, &drive, &r.trash_path)? {
+                                    crate::db::finish_delete_receipt(conn, op_id, &r.trash_path)
+                                        .map_err(FilesError::Db)?;
+                                    return Ok(Deleted::Receipt(r.trash_path));
+                                }
                             }
                             _ => {}
                         }
@@ -1585,14 +1604,24 @@ async fn delete_entry(
                         return Ok(Deleted::HoldsPrivate);
                     }
                     if let Some(op_id) = op.as_deref() {
-                        crate::db::begin_delete_receipt(conn, op_id, &user.id, &drive, &path, size)
-                            .map_err(FilesError::Db)?;
-                    }
-                    let trash_path = files::delete_to_trash(conn, &drive, &path)?;
-                    if let Some(op_id) = op.as_deref() {
+                        // Name the destination before the rename, so a crash
+                        // after the move still leaves a receipt a replay can
+                        // recognise instead of deleting a replacement here.
+                        // The same prefix goes into the rename: a second
+                        // ticking over in between must not change the entry.
+                        let prefix = files::trash_entry_prefix(op_id);
+                        let planned = files::planned_trash_path(conn, &drive, &path, &prefix)?;
+                        crate::db::begin_delete_receipt(
+                            conn, op_id, &user.id, &drive, &path, size, &planned,
+                        )
+                        .map_err(FilesError::Db)?;
+                        let trash_path =
+                            files::delete_to_trash_prefixed(conn, &drive, &path, Some(&prefix))?;
                         crate::db::finish_delete_receipt(conn, op_id, &trash_path)
                             .map_err(FilesError::Db)?;
+                        return Ok(Deleted::Trashed(trash_path));
                     }
+                    let trash_path = files::delete_to_trash(conn, &drive, &path)?;
                     Ok(Deleted::Trashed(trash_path))
                 },
             )

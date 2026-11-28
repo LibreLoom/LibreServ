@@ -28,6 +28,14 @@ const onDrive = (build) => ({ url: (w) => { const d = driveId(w); return d ? bui
 /** @param {string} path */
 const plain = (path) => ({ url: () => path });
 
+// A receipt only answers 200 once its move is complete. Seed one in the world
+// so the contract test compares a real success shape, not the 404 a missing op
+// gets. The fake stores receipts by op id, just like db.rs delete_receipts.
+// lunad records that shape in api/files/http_tests.rs (a_completed_delete_receipt_answers_a_get);
+// a full `./ci run -p luna` writes it into lunad-responses.json, so this route
+// needs no known gap.
+const contractReceiptOp = "contract-completed-receipt";
+
 /** @type {Record<string, Case>} */
 export const CASES = {
   // Sign-in and setup
@@ -71,7 +79,25 @@ export const CASES = {
   // Files
   "GET /api/v1/drives/:id/files": onDrive((w, d) => `/api/v1/drives/${q(d)}/files?path=`),
   "GET /api/v1/drives/:id/files/stat": onDrive((w, d) => `/api/v1/drives/${q(d)}/files/stat?path=`),
-  "GET /api/v1/drives/:id/files/delete-receipt": onDrive((w, d) => `/api/v1/drives/${q(d)}/files/delete-receipt?op=missing`),
+  "GET /api/v1/drives/:id/files/delete-receipt": {
+    prepare: (w) => {
+      const d = driveId(w);
+      if (!d) return;
+      (w.deleteReceipts ??= {})[contractReceiptOp] = {
+        op_id: contractReceiptOp,
+        user_id: w.sessionUserId || "u1",
+        drive_id: d,
+        path: "Documents/notes.txt",
+        size: 1200,
+        trash_path: ".luna-trash/1710000000-notes.txt",
+        completed: true,
+      };
+    },
+    url: (w) => {
+      const d = driveId(w);
+      return d ? `/api/v1/drives/${q(d)}/files/delete-receipt?op=${q(contractReceiptOp)}` : null;
+    },
+  },
   "GET /api/v1/drives/:id/files/resolve": {
     // Needs a remembered move; the fake only has one after something was renamed.
     prepare: (w) => { const d = driveId(w); if (d) { (w.moves ??= []).push({ drive_id: d, old_path: "old-name.txt", new_drive: d, new_path: "Documents" }); } },

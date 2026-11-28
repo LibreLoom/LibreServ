@@ -3181,3 +3181,115 @@ async fn a_purge_waits_for_the_drive_lock_while_reads_carry_on() {
         .unwrap();
     assert_eq!(res.status(), 200);
 }
+
+/// A daemon can stop after the rename but before `finish_delete_receipt`. The
+/// replay must read the destination recorded before the move and recognise the
+/// landed entry, rather than trashing a same-size replacement at the old path.
+#[tokio::test]
+async fn a_receipt_with_a_landed_entry_replays_without_a_second_delete() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let uri = "/api/v1/drives/photos/files?path=photo.jpg&op=op-crash-window&size=1200";
+
+    let first = call(
+        &app,
+        json_req(Method::DELETE, uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(first.status(), 200);
+    let bytes = axum::body::to_bytes(first.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let moved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let trash_path = moved["trash_path"].as_str().unwrap().to_string();
+
+    // Cut the daemon off after the rename: the destination is already on the
+    // receipt, but the row still says the move is unfinished.
+    {
+        let conn = state.db.lock().unwrap();
+        let receipt = crate::db::get_delete_receipt(&conn, "op-crash-window")
+            .unwrap()
+            .expect("the receipt begins before the move");
+        assert!(!receipt.completed);
+        assert_eq!(receipt.trash_path, trash_path);
+        conn.execute(
+            "UPDATE delete_receipts SET completed = 0 WHERE op_id = 'op-crash-window'",
+            [],
+        )
+        .unwrap();
+    }
+    // Another client puts a replacement of the same size at the original path.
+    std::fs::write(mount.path().join("photo.jpg"), vec![b'b'; 1200]).unwrap();
+
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), 200);
+    let bytes = axum::body::to_bytes(replay.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer["receipt"], "completed");
+    assert_eq!(answer["trash_path"], trash_path);
+    assert!(
+        mount.path().join("photo.jpg").exists(),
+        "the replacement must survive the replay"
+    );
+    let receipt = crate::db::get_delete_receipt(&state.db.lock().unwrap(), "op-crash-window")
+        .unwrap()
+        .unwrap();
+    assert!(receipt.completed);
+}
+
+/// Records the successful `GET .../files/delete-receipt` shape for the web
+/// contract fixture. A full `./ci run -p luna` writes that fixture; this test
+/// also pins the response a client uses to reconcile a lost delete answer.
+#[tokio::test]
+async fn a_completed_delete_receipt_answers_a_get() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("receipt.txt"), b"hi").unwrap();
+    let (_dir, app) = test_app(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+
+    let deleted = call(
+        &app,
+        json_req(
+            Method::DELETE,
+            "/api/v1/drives/photos/files?path=receipt.txt&op=op-contract-receipt",
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(deleted.status(), 200);
+    let bytes = axum::body::to_bytes(deleted.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let moved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let trash_path = moved["trash_path"].as_str().unwrap().to_string();
+
+    let res = call(
+        &app,
+        json_req(
+            Method::GET,
+            "/api/v1/drives/photos/files/delete-receipt?op=op-contract-receipt",
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(receipt["completed"], true);
+    assert_eq!(receipt["path"], "receipt.txt");
+    assert_eq!(receipt["trash_path"], trash_path);
+}
