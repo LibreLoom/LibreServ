@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
+import { createContext, useState, useEffect, useLayoutEffect, useCallback } from "react";
 
 export const ThemeContext = createContext(undefined);
 
@@ -90,8 +90,6 @@ export function ThemeProvider({ children }) {
     getStoredValue("theme-separate-dark", false)
   );
 
-  const initializedRef = useRef(false);
-
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
     const mql = window.matchMedia("(prefers-color-scheme: dark)");
@@ -105,77 +103,39 @@ export function ThemeProvider({ children }) {
     const isDark = resolvedTheme === "dark";
     const target = resolveColors(isDark, customColors, darkColors, useSeparateDarkColors);
 
-    const first = !initializedRef.current;
-    if (first) {
-      initializedRef.current = true;
-      root.dataset.noThemeTransition = "";
-    }
+    // A scheme change swaps instantly. Fading the color variables restyled
+    // the whole page every frame and made the chip and panel resizes stutter.
+    root.dataset.noThemeTransition = "";
 
-    const apply = () => {
-      // Toggle .dark class for shadcn semantic tokens (instant, non-animated)
-      root.classList.toggle("dark", isDark);
+    // Toggle .dark class for shadcn semantic tokens (instant, non-animated)
+    root.classList.toggle("dark", isDark);
 
-      root.style.colorScheme = isDark ? "dark" : "light";
-      root.style.setProperty("--primary", target.primary);
-      root.style.setProperty("--secondary", target.secondary);
-      root.style.setProperty("--accent", target.accent);
-
-      // Set shadcn semantic tokens inline (instant swap, not animated by @property)
-      root.style.setProperty("--background", target.primary);
-      root.style.setProperty("--foreground", target.secondary);
-      root.style.setProperty("--card", target.secondary);
-      root.style.setProperty("--card-foreground", target.primary);
-      root.style.setProperty("--popover", target.secondary);
-      root.style.setProperty("--popover-foreground", target.primary);
-
-    };
-
-    // A scheme switch crossfades a snapshot of the page. Animating the color
-    // variables instead restyled every element on every frame for 1.5 s.
-    // Live edits (the color picker sets data-no-theme-transition) apply directly.
-    const animate =
-      !first &&
-      !("noThemeTransition" in root.dataset) &&
-      typeof document.startViewTransition === "function" &&
-      !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (animate) {
-      root.dataset.noThemeTransition = "";
-      const done = () => delete root.dataset.noThemeTransition;
-      const vt = document.startViewTransition(apply);
-      vt.finished.then(done, done);
-      return;
-    }
     root.dataset.themeTransitioning = "";
-    apply();
+    root.style.colorScheme = isDark ? "dark" : "light";
+    root.style.setProperty("--primary", target.primary);
+    root.style.setProperty("--secondary", target.secondary);
+    root.style.setProperty("--accent", target.accent);
 
-    let rafId;
-    if ("noThemeTransition" in root.dataset) {
-      rafId = requestAnimationFrame(() => {
-        delete root.dataset.noThemeTransition;
-      });
-    }
+    // Set shadcn semantic tokens inline (instant swap, not animated by @property)
+    root.style.setProperty("--background", target.primary);
+    root.style.setProperty("--foreground", target.secondary);
+    root.style.setProperty("--card", target.secondary);
+    root.style.setProperty("--card-foreground", target.primary);
+    root.style.setProperty("--popover", target.secondary);
+    root.style.setProperty("--popover-foreground", target.primary);
 
-    // Dropping the attribute restyles every element on the page. On first
-    // load nothing animates, so it goes once the first frame has painted,
-    // before a long page fills in; 1.5 s later it froze a scroll for ~60 ms.
-    let doneRaf;
-    let timerId;
-    if (first) {
+    // Both attributes come off once the swapped frame has painted, so the
+    // color change itself never animates (and never restyles mid-animation).
+    let doneRaf = requestAnimationFrame(() => {
       doneRaf = requestAnimationFrame(() => {
-        doneRaf = requestAnimationFrame(() => {
-          delete root.dataset.themeTransitioning;
-        });
-      });
-    } else {
-      timerId = setTimeout(() => {
+        delete root.dataset.noThemeTransition;
         delete root.dataset.themeTransitioning;
-      }, 1500);
-    }
+      });
+    });
 
     return () => {
-      if (rafId) cancelAnimationFrame(rafId);
-      if (doneRaf) cancelAnimationFrame(doneRaf);
-      clearTimeout(timerId);
+      cancelAnimationFrame(doneRaf);
+      delete root.dataset.noThemeTransition;
       delete root.dataset.themeTransitioning;
     };
   }, [resolvedTheme, customColors, darkColors, useSeparateDarkColors]);
