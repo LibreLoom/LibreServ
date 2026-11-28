@@ -1,9 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import BackupsPage, { BackupsTab } from "./BackupsPage.jsx";
 import { api } from "../api.js";
-import { accountSource, listLunas } from "../lib/cloudSource.js";
+import { accountSource, deleteLunaBackups, listLunas } from "../lib/cloudSource.js";
 import { loadTree, unlockBackups } from "../lib/cloudUnlock.js";
 import { listShareLinks } from "../lib/shareLinks.js";
 
@@ -27,6 +27,7 @@ vi.mock("../context/ThemeContext.jsx", () => ({
 
 vi.mock("../lib/cloudSource.js", () => ({
   listLunas: vi.fn(),
+  deleteLunaBackups: vi.fn(),
   accountSource: vi.fn(() => ({ getPack: vi.fn() })),
 }));
 
@@ -88,6 +89,7 @@ function renderTab(props) {
       lunas={[HOME]}
       paired
       onRefresh={vi.fn()}
+      reloadLunas={vi.fn()}
       setError={vi.fn()}
       error=""
       {...props}
@@ -445,6 +447,169 @@ describe("BackupsPage", () => {
     renderTab({ lunas: [HOME] });
     expect(screen.queryByText(/no longer linked to this account/i)).toBeNull();
   });
+
+  it("offers deleting a whole group only on past identities", () => {
+    renderTab({
+      lunas: [
+        HOME,
+        { ...HOME, luna_id: "l0", name: "Attic", before_reset: true },
+        { ...HOME, luna_id: "l3", name: "Old box", linked: false },
+      ],
+    });
+    const home = screen.getByTestId("backup-group-l1");
+    expect(within(home).queryByRole("button", { name: "Delete these backups" })).toBeNull();
+
+    const beforeReset = screen.getByTestId("backup-group-l0");
+    fireEvent.click(within(beforeReset).getByRole("button", { name: /Attic/ }));
+    expect(within(beforeReset).getByRole("button", { name: "Delete these backups" })).toBeTruthy();
+
+    const unlinked = screen.getByTestId("backup-group-l3");
+    fireEvent.click(within(unlinked).getByRole("button", { name: /Old box/ }));
+    expect(within(unlinked).getByRole("button", { name: "Delete these backups" })).toBeTruthy();
+  });
+
+  it("asks for the account password before deleting a past group", () => {
+    const reloadLunas = vi.fn();
+    renderTab({ lunas: [{ ...HOME, luna_id: "l3", name: "Old box", linked: false }], paired: false, reloadLunas });
+    const group = screen.getByTestId("backup-group-l3");
+    fireEvent.click(within(group).getByRole("button", { name: /Old box/ }));
+    fireEvent.click(within(group).getByRole("button", { name: "Delete these backups" }));
+    const submit = within(group).getByRole("button", { name: "Delete backups" });
+    expect(submit.disabled).toBe(true);
+    fireEvent.submit(within(group).getByTestId("backup-delete-form"));
+    expect(deleteLunaBackups).not.toHaveBeenCalled();
+    expect(reloadLunas).not.toHaveBeenCalled();
+  });
+
+  it("keeps a wrong-password answer inside the group", async () => {
+    deleteLunaBackups.mockRejectedValueOnce(new Error("That password is wrong. Nothing was deleted."));
+    renderTab({ lunas: [{ ...HOME, luna_id: "l3", name: "Old box", linked: false }], paired: false });
+    const group = screen.getByTestId("backup-group-l3");
+    fireEvent.click(within(group).getByRole("button", { name: /Old box/ }));
+    fireEvent.click(within(group).getByRole("button", { name: "Delete these backups" }));
+    fireEvent.change(within(group).getByLabelText("Luna Connect password"), { target: { value: "nope" } });
+    fireEvent.click(within(group).getByRole("button", { name: "Delete backups" }));
+    await waitFor(() =>
+      expect(within(group).getByRole("alert")).toHaveTextContent("That password is wrong. Nothing was deleted."),
+    );
+    expect(deleteLunaBackups).toHaveBeenCalledWith("l3", "nope");
+    expect(screen.queryByTestId("backup-delete-notice")).toBeNull();
+  });
+
+  it("keeps a still-on-this-account answer inside the group", async () => {
+    deleteLunaBackups.mockRejectedValueOnce(
+      new Error("A Luna that is still on this account keeps its backups. Unlink it on the Luna Connect website first."),
+    );
+    renderTab({ lunas: [{ ...HOME, luna_id: "l3", name: "Old box", linked: false }], paired: false });
+    const group = screen.getByTestId("backup-group-l3");
+    fireEvent.click(within(group).getByRole("button", { name: /Old box/ }));
+    fireEvent.click(within(group).getByRole("button", { name: "Delete these backups" }));
+    fireEvent.change(within(group).getByLabelText("Luna Connect password"), { target: { value: "secret" } });
+    fireEvent.click(within(group).getByRole("button", { name: "Delete backups" }));
+    await waitFor(() =>
+      expect(within(group).getByRole("alert")).toHaveTextContent(
+        "A Luna that is still on this account keeps its backups.",
+      ),
+    );
+    expect(screen.queryByTestId("backup-delete-notice")).toBeNull();
+  });
+
+  it("cancels the delete without a request", () => {
+    renderTab({ lunas: [{ ...HOME, luna_id: "l3", name: "Old box", linked: false }], paired: false });
+    const group = screen.getByTestId("backup-group-l3");
+    fireEvent.click(within(group).getByRole("button", { name: /Old box/ }));
+    fireEvent.click(within(group).getByRole("button", { name: "Delete these backups" }));
+    fireEvent.click(within(group).getByRole("button", { name: "Cancel" }));
+    expect(within(group).queryByTestId("backup-delete-form")).toBeNull();
+    expect(deleteLunaBackups).not.toHaveBeenCalled();
+  });
+
+  it("clears the unlocked and chosen identity's state when its backups are deleted", async () => {
+    unlockBackups.mockResolvedValue({ userIds: [], backups: [makeBackup()] });
+    const reloadLunas = vi.fn();
+    renderTab({
+      lunas: [HOME, { ...HOME, luna_id: "l3", name: "Old box", linked: false }],
+      paired: false,
+      reloadLunas,
+    });
+    const home = screen.getByTestId("backup-group-l1");
+    const old = screen.getByTestId("backup-group-l3");
+
+    // Choose the old identity, then unlock it, so both live states point at it.
+    fireEvent.click(within(old).getByRole("button", { name: /Old box/ }));
+    fireEvent.click(within(old).getByRole("button", { name: "Show files" }));
+    fireEvent.change(within(old).getByLabelText("Recovery phrase"), { target: { value: "one two three" } });
+    fireEvent.click(within(old).getByRole("button", { name: "Unlock backups" }));
+    expect(await within(old).findByRole("button", { name: "Lock" })).toBeTruthy();
+    expect(within(old).getByText("Unlocked in this browser")).toBeTruthy();
+
+    fireEvent.click(within(old).getByRole("button", { name: "Delete these backups" }));
+    fireEvent.change(within(old).getByLabelText("Luna Connect password"), { target: { value: "secret" } });
+    fireEvent.click(within(old).getByRole("button", { name: "Delete backups" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted."),
+    );
+    expect(reloadLunas).toHaveBeenCalled();
+    // The deleted identity is no longer chosen or unlocked, so the live Luna is back.
+    expect(within(old).queryByText("Unlocked in this browser")).toBeNull();
+    expect(within(old).getByRole("button", { name: "Show files" })).toBeTruthy();
+    expect(within(home).getByLabelText("Recovery phrase")).toBeTruthy();
+  });
+
+  it("treats a 404 from the delete as already done and refetches", async () => {
+    const reloadLunas = vi.fn();
+    const gone = Object.assign(new Error("These backups are gone."), { status: 404 });
+    deleteLunaBackups.mockRejectedValueOnce(gone);
+    renderTab({
+      lunas: [{ ...HOME, luna_id: "l3", name: "Old box", linked: false }],
+      paired: false,
+      reloadLunas,
+    });
+    const group = screen.getByTestId("backup-group-l3");
+    fireEvent.click(within(group).getByRole("button", { name: /Old box/ }));
+    fireEvent.click(within(group).getByRole("button", { name: "Delete these backups" }));
+    fireEvent.change(within(group).getByLabelText("Luna Connect password"), { target: { value: "secret" } });
+    fireEvent.click(within(group).getByRole("button", { name: "Delete backups" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted."),
+    );
+    expect(reloadLunas).toHaveBeenCalled();
+    expect(within(group).queryByTestId("backup-delete-form")).toBeNull();
+    expect(within(group).queryByRole("alert")).toBeNull();
+  });
+
+  it("clears the success notice when a later delete fails", async () => {
+    deleteLunaBackups
+      .mockResolvedValueOnce({ deleted: true })
+      .mockRejectedValueOnce(new Error("That password is wrong. Nothing was deleted."));
+    renderTab({
+      lunas: [
+        { ...HOME, luna_id: "l3", name: "Old box", linked: false },
+        { ...HOME, luna_id: "l4", name: "Attic box", linked: false },
+      ],
+      paired: false,
+    });
+    const first = screen.getByTestId("backup-group-l3");
+    fireEvent.click(within(first).getByRole("button", { name: /Old box/ }));
+    fireEvent.click(within(first).getByRole("button", { name: "Delete these backups" }));
+    fireEvent.change(within(first).getByLabelText("Luna Connect password"), { target: { value: "secret" } });
+    fireEvent.click(within(first).getByRole("button", { name: "Delete backups" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted."),
+    );
+
+    const second = screen.getByTestId("backup-group-l4");
+    fireEvent.click(within(second).getByRole("button", { name: /Attic box/ }));
+    fireEvent.click(within(second).getByRole("button", { name: "Delete these backups" }));
+    fireEvent.change(within(second).getByLabelText("Luna Connect password"), { target: { value: "nope" } });
+    fireEvent.click(within(second).getByRole("button", { name: "Delete backups" }));
+    await waitFor(() =>
+      expect(within(second).getByRole("alert")).toHaveTextContent("That password is wrong. Nothing was deleted."),
+    );
+    expect(screen.queryByTestId("backup-delete-notice")).toBeNull();
+  });
 });
 
 describe("BackupsPage opened from a Past Lunas link", () => {
@@ -540,5 +705,49 @@ describe("BackupsPage opened from a Past Lunas link", () => {
     const home = await screen.findByTestId("backup-group-l1");
     expect(within(home).getByRole("button", { name: /Home/ }).getAttribute("aria-expanded")).toBe("true");
     expect(within(screen.getByTestId("backup-group-l2")).getByRole("button", { name: /Cabin/ }).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("deletes a past identity's backups, reloads the list, and keeps the cost as it was", async () => {
+    pageState.me = { ...pageState.me, estimated_month: 3.5 };
+    listLunas
+      .mockResolvedValueOnce([HOME, { ...HOME, luna_id: "l3", name: "Old box", linked: false }])
+      .mockResolvedValueOnce([HOME]);
+    deleteLunaBackups.mockResolvedValueOnce({ deleted: true });
+    mountPage("/backups?luna=l3");
+
+    const group = await screen.findByTestId("backup-group-l3");
+    fireEvent.click(within(group).getByRole("button", { name: "Delete these backups" }));
+    fireEvent.change(within(group).getByLabelText("Luna Connect password"), {
+      target: { value: "secret" },
+    });
+    fireEvent.click(within(group).getByRole("button", { name: "Delete backups" }));
+
+    await waitFor(() => expect(screen.queryByTestId("backup-group-l3")).toBeNull());
+    expect(deleteLunaBackups).toHaveBeenCalledWith("l3", "secret");
+    expect(listLunas).toHaveBeenCalledTimes(2);
+    // A calm, inline confirmation; the total is a month-to-date average, so it
+    // stays as it was until a later sample begins to lower it.
+    expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted.");
+    expect(screen.getByTestId("backup-monthly-cost")).toHaveTextContent("$3.50");
+    expect(screen.getByTestId("backup-group-l1")).toBeTruthy();
+  });
+
+  it("shows the empty state and the delete notice when the last identity is deleted", async () => {
+    listLunas
+      .mockResolvedValueOnce([{ ...HOME, luna_id: "l3", name: "Old box", linked: false }])
+      .mockResolvedValueOnce([]);
+    deleteLunaBackups.mockResolvedValueOnce({ deleted: true });
+    mountPage("/backups?luna=l3");
+
+    const group = await screen.findByTestId("backup-group-l3");
+    fireEvent.click(within(group).getByRole("button", { name: "Delete these backups" }));
+    fireEvent.change(within(group).getByLabelText("Luna Connect password"), {
+      target: { value: "secret" },
+    });
+    fireEvent.click(within(group).getByRole("button", { name: "Delete backups" }));
+
+    await waitFor(() => expect(screen.queryByTestId("backup-group-l3")).toBeNull());
+    expect(screen.getByTestId("backup-empty-state")).toBeTruthy();
+    expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted.");
   });
 });

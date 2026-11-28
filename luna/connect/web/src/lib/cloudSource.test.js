@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { accountSource, getShareInfo, listLunas, shareSource } from "./cloudSource.js";
+import { accountSource, deleteLunaBackups, getShareInfo, listLunas, shareSource } from "./cloudSource.js";
 
 const RECORDS_FAILED = "Could not load your cloud backups. Try again in a few minutes.";
 const PACK_FAILED = "Could not download part of this backup. Try again in a few minutes.";
@@ -41,6 +41,27 @@ describe("listLunas", () => {
       "/api/v1/cloud/lunas",
       expect.objectContaining({ credentials: "include" }),
     );
+  });
+});
+
+describe("deleteLunaBackups", () => {
+  it("posts the account password to the Luna's delete route", async () => {
+    globalThis.fetch.mockResolvedValue(jsonReply({ deleted: true }));
+    expect(await deleteLunaBackups("L1", "hunter2")).toEqual({ deleted: true });
+
+    const [url, opts] = globalThis.fetch.mock.calls[0];
+    expect(url).toBe("/api/v1/cloud/lunas/L1/delete");
+    expect(opts.method).toBe("POST");
+    expect(opts.cache).toBe("no-store");
+    expect(opts.credentials).toBe("include");
+    expect(JSON.parse(opts.body)).toEqual({ password: "hunter2" });
+  });
+
+  it("keeps the server's sentence and status when the password is refused", async () => {
+    globalThis.fetch.mockResolvedValue(jsonReply({ error: "That password is wrong." }, 403));
+    const err = await deleteLunaBackups("L1", "nope").catch((e) => e);
+    expect(err.message).toBe("That password is wrong.");
+    expect(err.status).toBe(403);
   });
 });
 

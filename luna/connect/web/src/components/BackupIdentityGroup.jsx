@@ -1,7 +1,9 @@
 import { useEffect, useId, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { AlertCircle, ChevronDown, Trash2 } from "lucide-react";
 import { Badge } from "./ui/badge.jsx";
+import { Button } from "./ui/button.jsx";
 import { Card } from "./ui/card.jsx";
+import { Input } from "./ui/input.jsx";
 import { cn } from "../lib/utils.js";
 import { formatSize, formatWhen } from "../lib/cloudTree.js";
 
@@ -35,10 +37,15 @@ function statusOf(luna) {
  * One cloud backup identity: its name and state on a header, its files inside when open.
  * @param {{ luna: { luna_id: string, name?: string, linked?: boolean, before_reset?: boolean,
  *   size?: number, last_backup_at?: number, unlinked_at?: number }, forceOpen?: boolean,
- *   children: import("react").ReactNode }} props forceOpen: a link to this group opened it.
+ *   onDelete?: (password: string) => Promise<void>, children: import("react").ReactNode }} props
+ * forceOpen: a link to this group opened it. onDelete: deletes this identity's backups;
+ * only identities that are not current offer it.
  */
-export function BackupIdentityGroup({ luna, forceOpen = false, children }) {
+export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, children }) {
   const bodyId = useId();
+  const passwordId = useId();
+  const confirmHeadingId = useId();
+  const warningId = useId();
   const current = Boolean(luna.linked) && !luna.before_reset;
   const [open, setOpen] = useState(() => {
     if (forceOpen) return true;
@@ -47,6 +54,12 @@ export function BackupIdentityGroup({ luna, forceOpen = false, children }) {
     if (saved === "closed") return false;
     return current;
   });
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [password, setPassword] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  // The current identity is still receiving backups, so it is never deleted here.
+  const canDelete = !current && typeof onDelete === "function";
 
   // A ?luna= link can arrive without a remount. Forcing open never overwrites
   // the stored choice, so the toggle and a later visit without the link still win.
@@ -65,6 +78,28 @@ export function BackupIdentityGroup({ luna, forceOpen = false, children }) {
     const next = !open;
     setOpen(next);
     rememberOpen(luna.luna_id, next);
+    if (!next) closeDelete();
+  }
+
+  function closeDelete() {
+    setConfirmDelete(false);
+    setPassword("");
+    setDeleteError("");
+  }
+
+  async function remove(event) {
+    event.preventDefault();
+    if (!canDelete || !password) return;
+    setDeleteError("");
+    setDeleting(true);
+    try {
+      await onDelete(password);
+      closeDelete();
+    } catch (err) {
+      setDeleteError(err.message);
+    } finally {
+      setDeleting(false);
+    }
   }
 
   return (
@@ -124,6 +159,66 @@ export function BackupIdentityGroup({ luna, forceOpen = false, children }) {
             <p className="text-sm leading-relaxed">These backups are from before the last factory reset.</p>
           ) : null}
           {children}
+          {canDelete ? (
+            <div className="border-t border-border pt-3">
+              {confirmDelete ? (
+                <form
+                  className="space-y-3 rounded-large-element border border-error/30 bg-error/10 px-4 py-4 text-foreground"
+                  data-testid="backup-delete-form"
+                  aria-labelledby={confirmHeadingId}
+                  onSubmit={remove}
+                >
+                  <h4 id={confirmHeadingId} className="font-mono text-sm">
+                    Delete these backups?
+                  </h4>
+                  <p id={warningId} className="text-sm leading-relaxed">
+                    This deletes every backup in this group, its files and its share links. It cannot be undone.
+                  </p>
+                  <div>
+                    <label htmlFor={passwordId} className="mb-1.5 block text-sm">
+                      Luna Connect password
+                    </label>
+                    <Input
+                      id={passwordId}
+                      type="password"
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                      required
+                      disabled={deleting}
+                      autoFocus
+                      aria-describedby={warningId}
+                    />
+                  </div>
+                  {deleteError ? (
+                    <p className="flex items-start gap-2 text-sm leading-relaxed" role="alert">
+                      <AlertCircle className="mt-0.5 size-4 shrink-0 text-error" aria-hidden="true" />
+                      <span>{deleteError}</span>
+                    </p>
+                  ) : null}
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <Button type="submit" variant="destructive" loading={deleting} disabled={!password}>
+                      Delete backups
+                    </Button>
+                    <Button type="button" variant="outline" disabled={deleting} onClick={closeDelete}>
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-foreground"
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <Trash2 className="size-4" aria-hidden="true" />
+                  Delete these backups
+                </Button>
+              )}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </Card>

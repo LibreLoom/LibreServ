@@ -23,14 +23,14 @@ import (
 // cloud, so the rows are kept and a retry can find them. Any blob error stops the
 // purge before rows are removed.
 func PurgeStorage(ctx context.Context, db *database.DB, st store.Store, accountID string) error {
-	return purgeStorage(ctx, db, st, accountID, "", nil)
+	return purgeStorage(ctx, db, st, accountID, "", nil, false)
 }
 
 // PurgeStorageAnd runs finalize in the same transaction that removes the account's
 // storage. Account-deletion callers use it so no new storage write can slip between
 // storage cleanup and deleting the account row.
 func PurgeStorageAnd(ctx context.Context, db *database.DB, st store.Store, accountID string, finalize func(*database.Tx) error) error {
-	return purgeStorage(ctx, db, st, accountID, "", finalize)
+	return purgeStorage(ctx, db, st, accountID, "", finalize, false)
 }
 
 // PurgeLunaStorage deletes one Luna's cloud storage on an account: its pack and
@@ -41,16 +41,41 @@ func PurgeLunaStorage(ctx context.Context, db *database.DB, st store.Store, acco
 	if lunaID == "" {
 		return nil
 	}
-	return purgeStorage(ctx, db, st, accountID, lunaID, nil)
+	return purgeStorage(ctx, db, st, accountID, lunaID, nil, false)
+}
+
+// ErrLunaStillLinked means the identity is still the current one of a Luna that
+// is linked on the account, so its backups are still in use and must not be
+// deleted. Only an identity whose Luna left the account, or an earlier identity
+// from before a factory reset, may go.
+var ErrLunaStillLinked = errors.New("this Luna is still linked and using its storage")
+
+// PurgeLunaStorageNow deletes one Luna's cloud storage right away, whether or
+// not its purge_after says it is due. The account's delete action uses it. It
+// takes the same claim as the retention purge, and a failed delete puts the
+// identity back with the purge_after it had, so the person can try again. An
+// identity that is still the current one of a linked Luna is refused with
+// ErrLunaStillLinked; that check runs after the account storage lock is held, so
+// a Luna re-paired just before the delete cannot lose its backups. An empty
+// lunaID deletes nothing.
+func PurgeLunaStorageNow(ctx context.Context, db *database.DB, st store.Store, accountID, lunaID string) error {
+	if lunaID == "" {
+		return nil
+	}
+	return purgeStorage(ctx, db, st, accountID, lunaID, nil, true)
 }
 
 // purgeStorage does the work for PurgeStorage and PurgeLunaStorage. An empty
-// lunaID means every Luna on the account.
+// lunaID means every Luna on the account. force claims one Luna even when it is
+// not due, for an immediate delete.
 //
-// For one Luna, the purge first claims it: purge_after moves to -1 only while it is still due,
-// so a second run or a relink cannot overlap it. If the purge fails, the old purge_after comes
-// back so the next retention run tries again.
-func purgeStorage(ctx context.Context, db *database.DB, st store.Store, accountID, lunaID string, finalize func(*database.Tx) error) (err error) {
+// For one Luna, the purge first claims it: purge_after moves to -1 while it is
+// still due (or, with force, whatever it held), so a second run or a relink
+// cannot overlap it. With force it also refuses an identity that is still the
+// current one of a linked Luna. If the purge fails, the old purge_after comes
+// back so the next attempt can try again; a claim left at -1 by a crashed run
+// comes back as 0, which is just as retryable.
+func purgeStorage(ctx context.Context, db *database.DB, st store.Store, accountID, lunaID string, finalize func(*database.Tx) error, force bool) (err error) {
 	if db == nil || accountID == "" {
 		return nil
 	}
@@ -62,9 +87,28 @@ func purgeStorage(ctx context.Context, db *database.DB, st store.Store, accountI
 	if err := database.LockStorageAccount(tx, accountID); err != nil {
 		return err
 	}
+	// The authoritative link check runs here, under the account storage lock, so
+	// a Luna that was re-paired after a caller's own check cannot lose its current
+	// identity's backups.
+	if force && lunaID != "" {
+		linked, err := lunaStillLinked(tx, accountID, lunaID)
+		if err != nil {
+			return err
+		}
+		if linked {
+			return ErrLunaStillLinked
+		}
+	}
 	var claimedPurgeAfter int64
 	if lunaID != "" {
-		old, claimed, claimErr := claimLunaForPurgeExec(tx, accountID, lunaID, time.Now().Unix())
+		var old int64
+		var claimed bool
+		var claimErr error
+		if force {
+			old, claimed, claimErr = claimLunaForcedPurgeExec(tx, accountID, lunaID)
+		} else {
+			old, claimed, claimErr = claimLunaForPurgeExec(tx, accountID, lunaID, time.Now().Unix())
+		}
 		if claimErr != nil {
 			return claimErr
 		}
@@ -234,7 +278,10 @@ func purgeStorage(ctx context.Context, db *database.DB, st store.Store, accountI
 		case err == nil, errors.Is(err, fs.ErrNotExist):
 		case errors.Is(err, providers.ErrBackupNotConfigured) && b.backend == "local":
 		default:
-			if recordDeleteStarted {
+			// Give a per-Luna claim back and commit even when no record bytes were
+			// touched, so a failed delete leaves a plain, retryable purge_after
+			// instead of the -1 marker from an earlier crashed run.
+			if recordDeleteStarted || lunaID != "" {
 				releaseClaim()
 				if commitErr := tx.Commit(); commitErr != nil {
 					return errors.Join(err, commitErr)
@@ -349,6 +396,88 @@ func claimLunaForPurgeExec(exec storagePurgeQueryExec, accountID, lunaID string,
 		return 0, false, err
 	}
 	return old, n == 1, nil
+}
+
+// claimLunaForcedPurgeExec claims a Luna even when it is not due, for a delete
+// the account asked for now. A purge cannot overlap this one: every purge holds
+// the account storage lock for its whole transaction. A purge_after of -1 is
+// therefore only a claim left behind by a purge that crashed, so it is claimed
+// like any other value. The restore value comes back as 0 for it, so a failed
+// delete leaves the identity retryable instead of looking forever in progress.
+func claimLunaForcedPurgeExec(exec storagePurgeQueryExec, accountID, lunaID string) (int64, bool, error) {
+	var old int64
+	err := exec.QueryRow(`SELECT purge_after FROM luna_ids WHERE account_id = ? AND luna_id = ?`,
+		accountID, lunaID).Scan(&old)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	restore := old
+	if old == -1 {
+		restore = 0
+	}
+	res, err := exec.Exec(`UPDATE luna_ids SET purge_after = -1 WHERE account_id = ? AND luna_id = ? AND purge_after = ?`,
+		accountID, lunaID, old)
+	if err != nil {
+		return 0, false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, false, err
+	}
+	if n != 1 {
+		// The identity changed under us; the delete did not start. Nothing that
+		// keeps the account lock can write purge_after here, so this is a real
+		// anomaly and the person can simply try again.
+		return 0, false, errors.New("the Luna's identity changed before its delete started")
+	}
+	return restore, true, nil
+}
+
+// lunaStillLinked reports whether lunaID is the current identity of a Luna that
+// is still linked on the account, so its backups are in use. It reads identities
+// the way ListLunas does: rows in created_at then luna_id order, the newest per
+// device, and a device only counts when it is joined on the same account. The
+// caller holds the account storage lock, so a Luna cannot be paired or unlinked
+// between this check and the rows the purge then removes. The delete handler
+// keeps its own copy of this predicate for a fast 404 or 409 answer; this one is
+// the one that decides.
+func lunaStillLinked(tx *database.Tx, accountID, lunaID string) (bool, error) {
+	rows, err := tx.Query(`SELECT l.luna_id, l.device_id, CASE WHEN d.id IS NULL THEN 0 ELSE 1 END
+FROM luna_ids l
+LEFT JOIN devices d ON d.id = l.device_id AND d.account_id = l.account_id
+WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`, accountID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	type identity struct {
+		lunaID, deviceID string
+		linked           bool
+	}
+	var identities []identity
+	newest := map[string]int{}
+	for rows.Next() {
+		var it identity
+		var linked int
+		if err := rows.Scan(&it.lunaID, &it.deviceID, &linked); err != nil {
+			return false, err
+		}
+		it.linked = linked == 1
+		newest[it.deviceID] = len(identities)
+		identities = append(identities, it)
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for i, it := range identities {
+		if it.lunaID == lunaID {
+			return it.linked && newest[it.deviceID] == i, nil
+		}
+	}
+	return false, nil
 }
 
 // deleteBlob removes a blob from the backend that recorded it, when the store can

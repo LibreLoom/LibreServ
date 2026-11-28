@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { HardDrive, Lock, LockOpen } from "lucide-react";
 import { Layout } from "../components/Layout.jsx";
@@ -17,7 +17,7 @@ import { ShareLinksCard } from "../components/cloud/ShareLinksCard.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { api } from "../api.js";
 import { LINK_MANAGE_URL, useCheckoutReturn } from "../billing/checkout.js";
-import { accountSource, listLunas } from "../lib/cloudSource.js";
+import { accountSource, deleteLunaBackups, listLunas } from "../lib/cloudSource.js";
 import { unlockBackups } from "../lib/cloudUnlock.js";
 import { userRecordPart } from "@libreloom/ui/lib/cloud/cloudKeys.js";
 
@@ -132,13 +132,16 @@ function CancelPaymentSection({ confirmCancel, setConfirmCancel, busy, onCancel,
   );
 }
 
-function BackupFilesCard({ me, paying, lunas, paired, focusLunaId }) {
+function BackupFilesCard({ me, paying, lunas, paired, focusLunaId, reloadLunas }) {
   const [chosenId, setChosenId] = useState("");
   // Decrypted backups for one Luna. Only shown while that Luna is still the chosen one.
   const [unlocked, setUnlocked] = useState(null);
   // Bumped after a link is created so the links list reloads.
   const [linkRefresh, setLinkRefresh] = useState(0);
   const bump = () => setLinkRefresh((n) => n + 1);
+  // Calm, inline confirmation of a completed delete. The total is left alone on
+  // purpose: it is a month-to-date average, and only a later sample starts to lower it.
+  const [notice, setNotice] = useState("");
 
   // The identity named by a "Past Lunas" link opens first.
   const focused = focusLunaId ? lunas?.find((luna) => luna.luna_id === focusLunaId) : null;
@@ -163,6 +166,24 @@ function BackupFilesCard({ me, paying, lunas, paired, focusLunaId }) {
   async function unlock(words) {
     const result = await unlockBackups(source, words);
     setUnlocked({ lunaId, backups: result.backups });
+  }
+
+  async function removeIdentity(id, password) {
+    // A delete that fails later must not leave the last success notice standing.
+    setNotice("");
+    try {
+      await deleteLunaBackups(id, password);
+    } catch (err) {
+      // A lost answer can hide a delete that already happened: 404 means they are gone.
+      if (err?.status !== 404) throw err;
+    }
+    setNotice("These backups are deleted.");
+    // A decrypted list in memory belongs to the identity just deleted.
+    setUnlocked((current) => (current?.lunaId === id ? null : current));
+    setChosenId((current) => (current === id ? "" : current));
+    // The account total stays as it is on purpose: it is a month-to-date average,
+    // so a later sample begins to lower it.
+    await reloadLunas();
   }
 
   let body = null;
@@ -227,6 +248,7 @@ function BackupFilesCard({ me, paying, lunas, paired, focusLunaId }) {
               key={luna.luna_id}
               luna={luna}
               forceOpen={luna.luna_id === focusLunaId}
+              onDelete={(password) => removeIdentity(luna.luna_id, password)}
             >
               {luna.luna_id === lunaId ? (
                 shownFiles
@@ -259,13 +281,18 @@ function BackupFilesCard({ me, paying, lunas, paired, focusLunaId }) {
         {paying ? (
           <MonthlyCostHighlight amount={me.estimated_month} creditCents={me.credit_balance_cents} />
         ) : null}
+        {notice ? (
+          <p className="text-sm" role="status" data-testid="backup-delete-notice">
+            {notice}
+          </p>
+        ) : null}
         {body}
       </CardContent>
     </Card>
   );
 }
 
-export function BackupsTab({ me, lunas, paired, onRefresh, setError, error, focusLunaId = "" }) {
+export function BackupsTab({ me, lunas, paired, onRefresh, reloadLunas, setError, error, focusLunaId = "" }) {
   const [busy, setBusy] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const purgeAfter = Number(me?.backup_purge_after || 0);
@@ -323,7 +350,7 @@ export function BackupsTab({ me, lunas, paired, onRefresh, setError, error, focu
     </div>
   );
 
-  const filesCard = <BackupFilesCard me={me} paying={paying} lunas={lunas} paired={paired} focusLunaId={focusLunaId} />;
+  const filesCard = <BackupFilesCard me={me} paying={paying} lunas={lunas} paired={paired} focusLunaId={focusLunaId} reloadLunas={reloadLunas} />;
 
   let billingCard;
 
@@ -438,15 +465,23 @@ export default function BackupsPage() {
   const [error, setError] = useState("");
   const checkout = useCheckoutReturn(refresh);
 
+  // Reloading after a delete leaves the account total alone on purpose: it is a
+  // month-to-date average, so a later sample begins to lower it.
+  const reloadLunas = useCallback(
+    () =>
+      listLunas()
+        .then((list) => setLunas(list || []))
+        .catch((err) => setError(err.message)),
+    [],
+  );
+
   useEffect(() => {
     if (!me) return;
-    listLunas()
-      .then((list) => setLunas(list || []))
-      .catch((err) => setError(err.message));
+    reloadLunas();
     api("/api/v1/account/devices")
       .then((d) => setPaired((d.devices || []).length > 0))
       .catch(() => {});
-  }, [me?.id, me?.has_card, me?.backup_purge_after]);
+  }, [me?.id, me?.has_card, me?.backup_purge_after, reloadLunas]);
 
   return (
     <Layout>
@@ -462,7 +497,7 @@ export default function BackupsPage() {
           {checkout.error}
         </p>
       )}
-      <BackupsTab me={me} lunas={lunas} paired={paired} onRefresh={refresh} setError={setError} error={error} focusLunaId={focusLunaId} />
+      <BackupsTab me={me} lunas={lunas} paired={paired} onRefresh={refresh} reloadLunas={reloadLunas} setError={setError} error={error} focusLunaId={focusLunaId} />
     </Layout>
   );
 }

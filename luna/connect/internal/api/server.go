@@ -128,6 +128,7 @@ func (s *Server) routes() {
 						r.Get("/cloud/lunas", cloud.ListLunas)
 						r.Get("/cloud/lunas/{lunaID}/records/{kind}", cloud.ListRecords)
 						r.Get("/cloud/lunas/{lunaID}/packs/{id}", cloud.GetPack)
+						r.Post("/cloud/lunas/{lunaID}/delete", cloud.DeleteLuna)
 						r.Post("/cloud/lunas/{lunaID}/private/challenge", priv.Challenge)
 						r.Post("/cloud/lunas/{lunaID}/private/open", priv.Open)
 						r.Get("/cloud/share-links", share.List)

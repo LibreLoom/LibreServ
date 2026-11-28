@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -477,5 +478,304 @@ func TestDropLiveRecordRowBumpsInventoryVersionAtomically(t *testing.T) {
 	}
 	if records != 0 || version != 5 {
 		t.Fatalf("records=%d inventory version=%d, want 0 and 5", records, version)
+	}
+}
+
+func storageObjectMissing(t *testing.T, st store.Store, accountID, lunaID, path string) {
+	t.Helper()
+	rc, err := st.Get(accountID, store.StorageSlot(lunaID), path)
+	if err == nil {
+		rc.Close()
+		t.Fatalf("object %s is still in the store", path)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("object %s: %v", path, err)
+	}
+}
+
+func TestPurgeLunaStorageNowDeletesAnIdentityThatIsNotDue(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	insertStorageAccount(t, db, "acct_now")
+	st, err := store.NewLocal(filepath.Join(t.TempDir(), "obj"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	packA, packB, pendingA := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	for _, q := range []string{
+		`INSERT INTO luna_ids (account_id, luna_id, device_id, created_at) VALUES ('acct_now', 'luna-a', 'dev_1', 1)`,
+		`INSERT INTO luna_ids (account_id, luna_id, device_id, created_at) VALUES ('acct_now', 'luna-b', 'dev_2', 2)`,
+		`INSERT INTO storage_packs (account_id, luna_id, id, size, created_at) VALUES ('acct_now', 'luna-a', '` + packA + `', 4, 1)`,
+		`INSERT INTO storage_packs (account_id, luna_id, id, size, created_at) VALUES ('acct_now', 'luna-b', '` + packB + `', 4, 1)`,
+		`INSERT INTO storage_records (account_id, luna_id, kind, name, bytes, updated_at) VALUES ('acct_now', 'luna-a', 'snapshots', 'snapshot-1', 4, 1)`,
+		`INSERT INTO storage_pending_deletes (account_id, luna_id, path, storage_backend, size, delete_after) VALUES ('acct_now', 'luna-a', 'packs/` + pendingA + `', 'local', 4, 1)`,
+		`INSERT INTO share_links (id, account_id, luna_id, token_hash, scope_kind, scope_value, created_at, expires_at) VALUES ('sl_now', 'acct_now', 'luna-a', 'hash_now', 'pack', 'p', 1, 2)`,
+		`INSERT INTO storage_record_versions (account_id, luna_id, version) VALUES ('acct_now', 'luna-a', 4)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, b := range []struct{ luna, path string }{
+		{"luna-a", store.StoragePackPath(packA)},
+		{"luna-b", store.StoragePackPath(packB)},
+		{"luna-a", store.StorageRecordPath("snapshots", "snapshot-1")},
+		{"luna-a", store.StoragePackPath(pendingA)},
+	} {
+		if _, _, err := st.Put("acct_now", store.StorageSlot(b.luna), b.path, strings.NewReader("bytes")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// purge_after is 0 on both identities: the forced path still claims luna-a.
+	if err := PurgeLunaStorageNow(context.Background(), db, st, "acct_now", "luna-a"); err != nil {
+		t.Fatal(err)
+	}
+
+	count := func(table, lunaID string) int {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE account_id = 'acct_now' AND luna_id = ?`, lunaID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, table := range []string{"storage_packs", "storage_records", "storage_pending_deletes", "share_links"} {
+		if n := count(table, "luna-a"); n != 0 {
+			t.Errorf("%s for luna-a = %d, want none", table, n)
+		}
+	}
+	if n := count("storage_packs", "luna-b"); n != 1 {
+		t.Errorf("luna-b packs = %d, want 1", n)
+	}
+	var ids int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM luna_ids WHERE account_id = 'acct_now'`).Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	if ids != 1 {
+		t.Fatalf("luna_ids rows = %d, want 1 (luna-b only)", ids)
+	}
+	var purgeAfter, version int64
+	if err := db.QueryRow(`SELECT purge_after FROM luna_ids WHERE account_id = 'acct_now' AND luna_id = 'luna-b'`).Scan(&purgeAfter); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT version FROM storage_record_versions WHERE account_id = 'acct_now' AND luna_id = 'luna-a'`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if purgeAfter != 0 || version != 5 {
+		t.Fatalf("luna-b purge_after=%d, luna-a version=%d; want 0 and 5", purgeAfter, version)
+	}
+	for _, path := range []string{
+		store.StoragePackPath(packA),
+		store.StorageRecordPath("snapshots", "snapshot-1"),
+		store.StoragePackPath(pendingA),
+	} {
+		storageObjectMissing(t, st, "acct_now", "luna-a", path)
+	}
+	rc, err := st.Get("acct_now", store.StorageSlot("luna-b"), store.StoragePackPath(packB))
+	if err != nil {
+		t.Fatalf("luna-b pack was deleted: %v", err)
+	}
+	rc.Close()
+}
+
+// A purge_after of -1 is only ever left behind by a purge that crashed: a live
+// purge holds the account storage lock for its whole transaction, so a delete
+// cannot overlap one. The forced delete therefore claims it like any other
+// value, and a failed attempt leaves it at 0, which is just as retryable.
+func TestPurgeLunaStorageNowClaimsAClaimLeftByACrashedPurge(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	insertStorageAccount(t, db, "acct_stale")
+	packA := strings.Repeat("a", 64)
+	for _, q := range []string{
+		`INSERT INTO luna_ids (account_id, luna_id, device_id, purge_after, created_at) VALUES ('acct_stale', 'luna-a', 'dev_1', -1, 1)`,
+		`INSERT INTO storage_packs (account_id, luna_id, id, size, created_at) VALUES ('acct_stale', 'luna-a', '` + packA + `', 4, 1)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err = PurgeLunaStorageNow(context.Background(), db, &recordingStore{fail: true}, "acct_stale", "luna-a")
+	if err == nil {
+		t.Fatal("delete with a failing store unexpectedly succeeded")
+	}
+	var purgeAfter int64
+	var packs int
+	if err := db.QueryRow(`SELECT purge_after FROM luna_ids WHERE account_id = 'acct_stale' AND luna_id = 'luna-a'`).Scan(&purgeAfter); err != nil {
+		t.Fatalf("failed delete removed the identity: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM storage_packs WHERE account_id = 'acct_stale' AND luna_id = 'luna-a'`).Scan(&packs); err != nil {
+		t.Fatal(err)
+	}
+	if purgeAfter != 0 || packs != 1 {
+		t.Fatalf("after a failed delete purge_after=%d packs=%d; want 0 and 1 so it can be retried", purgeAfter, packs)
+	}
+
+	// The person can try again; the stale claim was taken like any other value.
+	st := &recordingStore{}
+	if err := PurgeLunaStorageNow(context.Background(), db, st, "acct_stale", "luna-a"); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if len(st.deleted) != 1 || st.deleted[0] != store.StoragePackPath(packA) {
+		t.Fatalf("retry deleted %v", st.deleted)
+	}
+	var ids int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM luna_ids WHERE account_id = 'acct_stale'`).Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	if ids != 0 {
+		t.Fatalf("luna_ids rows after the retry = %d, want none", ids)
+	}
+}
+
+// The link check that decides runs inside the purge, after the account storage
+// lock, and finds the current identity the way ListLunas does.
+func TestPurgeLunaStorageNowRefusesTheCurrentIdentityOfALinkedLuna(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	insertStorageAccount(t, db, "acct_guard")
+	insertStorageAccount(t, db, "acct_else")
+	packA, packB := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for _, q := range []string{
+		`INSERT INTO devices (id, code_hash, state, account_id, name, created_at) VALUES ('dev_1', 'hash_1', 'bound', 'acct_guard', 'Living room drive', 1)`,
+		`INSERT INTO luna_ids (account_id, luna_id, device_id, created_at) VALUES ('acct_guard', 'luna-a', 'dev_1', 1)`,
+		`INSERT INTO storage_packs (account_id, luna_id, id, size, created_at) VALUES ('acct_guard', 'luna-a', '` + packA + `', 4, 1)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	st := &recordingStore{}
+	err = PurgeLunaStorageNow(context.Background(), db, st, "acct_guard", "luna-a")
+	if !errors.Is(err, ErrLunaStillLinked) {
+		t.Fatalf("delete of a linked Luna's current identity = %v, want ErrLunaStillLinked", err)
+	}
+	if len(st.deleted) != 0 {
+		t.Fatalf("a refused purge deleted %v", st.deleted)
+	}
+	var purgeAfter int64
+	var packs int
+	if err := db.QueryRow(`SELECT purge_after FROM luna_ids WHERE account_id = 'acct_guard' AND luna_id = 'luna-a'`).Scan(&purgeAfter); err != nil {
+		t.Fatalf("refused purge removed the identity: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM storage_packs WHERE account_id = 'acct_guard' AND luna_id = 'luna-a'`).Scan(&packs); err != nil {
+		t.Fatal(err)
+	}
+	if purgeAfter != 0 || packs != 1 {
+		t.Fatalf("after a refusal purge_after=%d packs=%d; want 0 and 1", purgeAfter, packs)
+	}
+
+	// A newer identity on the same device makes luna-a one from before a reset,
+	// so it may go even though the device is still linked.
+	for _, q := range []string{
+		`INSERT INTO luna_ids (account_id, luna_id, device_id, created_at) VALUES ('acct_guard', 'luna-b', 'dev_1', 2)`,
+		`INSERT INTO storage_packs (account_id, luna_id, id, size, created_at) VALUES ('acct_guard', 'luna-b', '` + packB + `', 4, 1)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := PurgeLunaStorageNow(context.Background(), db, st, "acct_guard", "luna-a"); err != nil {
+		t.Fatalf("before-reset identity: %v", err)
+	}
+	if n := len(st.deleted); n != 1 {
+		t.Fatalf("before-reset delete removed %d blobs, want 1", n)
+	}
+
+	// luna-b is now the current identity of the linked device and still refused.
+	err = PurgeLunaStorageNow(context.Background(), db, st, "acct_guard", "luna-b")
+	if !errors.Is(err, ErrLunaStillLinked) {
+		t.Fatalf("delete of the newer current identity = %v, want ErrLunaStillLinked", err)
+	}
+
+	// A device row that belongs to another account is not a link, as in ListLunas.
+	if _, err := db.Exec(`UPDATE devices SET account_id = 'acct_else' WHERE id = 'dev_1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := PurgeLunaStorageNow(context.Background(), db, st, "acct_guard", "luna-b"); err != nil {
+		t.Fatalf("identity whose Luna left the account: %v", err)
+	}
+	var ids int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM luna_ids WHERE account_id = 'acct_guard'`).Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	if ids != 0 {
+		t.Fatalf("luna_ids rows = %d, want none", ids)
+	}
+}
+
+func TestPurgeLunaStorageNowLeavesTheIdentityToRetryAfterAFailedDelete(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	insertStorageAccount(t, db, "acct_now_retry")
+	for _, q := range []string{
+		`INSERT INTO luna_ids (account_id, luna_id, device_id, created_at) VALUES ('acct_now_retry', 'luna-a', 'dev_1', 1)`,
+		`INSERT INTO storage_records (account_id, luna_id, kind, name, bytes, updated_at) VALUES ('acct_now_retry', 'luna-a', 'snapshots', 'snapshot-1', 1, 1)`,
+		`INSERT INTO storage_record_versions (account_id, luna_id, version) VALUES ('acct_now_retry', 'luna-a', 4)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failing := &recordingStore{fail: true}
+	err = PurgeLunaStorageNow(context.Background(), db, failing, "acct_now_retry", "luna-a")
+	if err == nil {
+		t.Fatal("delete with a failing store unexpectedly succeeded")
+	}
+	var purgeAfter, version int64
+	var records int
+	if err := db.QueryRow(`SELECT purge_after FROM luna_ids WHERE account_id = 'acct_now_retry' AND luna_id = 'luna-a'`).Scan(&purgeAfter); err != nil {
+		t.Fatalf("failed delete removed the identity: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM storage_records WHERE account_id = 'acct_now_retry' AND luna_id = 'luna-a'`).Scan(&records); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT version FROM storage_record_versions WHERE account_id = 'acct_now_retry' AND luna_id = 'luna-a'`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if purgeAfter != 0 || records != 1 || version != 5 {
+		t.Fatalf("after a failed delete purge_after=%d records=%d version=%d; want 0, 1 and 5", purgeAfter, records, version)
+	}
+
+	// The person can simply try again; the claim is free and the rows are still there.
+	working := &recordingStore{}
+	if err := PurgeLunaStorageNow(context.Background(), db, working, "acct_now_retry", "luna-a"); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	var ids int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM luna_ids WHERE account_id = 'acct_now_retry'`).Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	if ids != 0 {
+		t.Fatalf("luna_ids rows after the retry = %d, want none", ids)
+	}
+	if len(working.deleted) != 1 || working.deleted[0] != store.StorageRecordPath("snapshots", "snapshot-1") {
+		t.Fatalf("retry deleted %v", working.deleted)
 	}
 }

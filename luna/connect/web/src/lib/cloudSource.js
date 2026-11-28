@@ -138,6 +138,20 @@ export async function listLunas() {
 }
 
 /**
+ * Delete every backup of one identity: POST /api/v1/cloud/lunas/{lunaId}/delete with the account password.
+ * @param {string} lunaId
+ * @param {string} password the signed-in account's Luna Connect password
+ * @returns {Promise<{ deleted?: boolean }>}
+ */
+export async function deleteLunaBackups(lunaId, password) {
+  return api(`/api/v1/cloud/lunas/${encodeURIComponent(lunaId)}/delete`, {
+    method: "POST",
+    body: JSON.stringify({ password }),
+    cache: "no-store",
+  });
+}
+
+/**
  * Data of one Luna on the signed-in account: GET /api/v1/cloud/lunas/{lunaId}/records/{kind} and /packs/{id},
  * and POST /private/challenge and /private/open.
  */
