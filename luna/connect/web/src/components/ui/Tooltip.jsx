@@ -154,7 +154,8 @@ function HintShell({
 
   const updatePosition = useCallback(() => {
     if (triggerRef.current && popupRef.current) {
-      setPosition(placePopup(triggerRef.current, popupRef.current));
+      const next = placePopup(triggerRef.current, popupRef.current);
+      setPosition((prev) => (prev.top === next.top && prev.left === next.left ? prev : next));
     }
   }, []);
 
@@ -178,13 +179,23 @@ function HintShell({
     }
     document.addEventListener("keydown", onKey);
     document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
+    // One position update per frame, however many scroll events arrive.
+    let frame = 0;
+    const schedule = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        updatePosition();
+      });
+    };
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, { capture: true, passive: true });
     return () => {
+      if (frame) window.cancelAnimationFrame(frame);
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
     };
   }, [open, hide, updatePosition]);
 
@@ -497,7 +508,8 @@ export function Tooltip({ content, children, surface: _surface = "secondary", de
 
   const updatePosition = useCallback(() => {
     if (triggerRef.current && popupRef.current) {
-      setPosition(placePopup(triggerRef.current, popupRef.current));
+      const next = placePopup(triggerRef.current, popupRef.current);
+      setPosition((prev) => (prev.top === next.top && prev.left === next.left ? prev : next));
     }
   }, []);
 
@@ -518,13 +530,23 @@ export function Tooltip({ content, children, surface: _surface = "secondary", de
     }
     document.addEventListener("keydown", onKey);
     document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
+    // One position update per frame, however many scroll events arrive.
+    let frame = 0;
+    const schedule = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        updatePosition();
+      });
+    };
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, { capture: true, passive: true });
     return () => {
+      if (frame) window.cancelAnimationFrame(frame);
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
     };
   }, [open, hideNow, updatePosition]);
 

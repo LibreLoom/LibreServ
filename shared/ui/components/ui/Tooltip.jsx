@@ -190,7 +190,7 @@ function usePopupPosition({ open, triggerRef, popupRef, content, onLost }) {
       });
     };
     window.addEventListener("resize", schedule);
-    window.addEventListener("scroll", schedule, true);
+    window.addEventListener("scroll", schedule, { capture: true, passive: true });
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
       window.removeEventListener("resize", schedule);

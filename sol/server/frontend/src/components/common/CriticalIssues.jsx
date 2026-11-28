@@ -46,7 +46,8 @@ export default function CriticalIssues() {
       // Right-align the dropdown with the trigger button
       let left = rect.right + window.scrollX - menuWidth;
       if (left < 8) left = 8;
-      setPosition({ top: rect.bottom + window.scrollY + 4, left });
+      const top = rect.bottom + window.scrollY + 4;
+      setPosition((prev) => (prev.top === top && prev.left === left ? prev : { top, left }));
     }
   }, []);
 
@@ -74,14 +75,21 @@ export default function CriticalIssues() {
         buttonRef.current?.focus();
       }
     }
+    // One position update per frame, however many scroll events arrive.
+    let frame = 0;
     function handleScroll() {
-      updatePosition();
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        updatePosition();
+      });
     }
     document.addEventListener("mousedown", handleClickOutside);
     document.addEventListener("keydown", handleEscape);
-    window.addEventListener("scroll", handleScroll, true);
+    window.addEventListener("scroll", handleScroll, { capture: true, passive: true });
     window.addEventListener("resize", handleScroll);
     return () => {
+      if (frame) window.cancelAnimationFrame(frame);
       document.removeEventListener("mousedown", handleClickOutside);
       document.removeEventListener("keydown", handleEscape);
       window.removeEventListener("scroll", handleScroll, true);
