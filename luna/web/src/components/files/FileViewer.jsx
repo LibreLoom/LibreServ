@@ -482,7 +482,6 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
         title={name}
         size="lg"
         onClose={onClose}
-        overlayClassName={cinemaPresent ? "invisible pointer-events-none" : ""}
       >
         {({ close }) => (
           <>
