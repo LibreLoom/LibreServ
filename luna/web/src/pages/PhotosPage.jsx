@@ -588,9 +588,6 @@ export default function PhotosPage() {
   // an earlier open.
   const trashBulkTokenRef = useRef(0);
   const trashBulkOpenRef = useRef(false);
-  // The full original selection of the batch, kept across partial retries so
-  // its eventual success can clear the right selection.
-  const trashBatchItemsRef = useRef(/** @type {PhotosPhoto[]} */ ([]));
   const [trashAlbum, setTrashAlbum] = useState(null);
   const [shareAlbum, setShareAlbum] = useState(null);
   const [albumPick, setAlbumPick] = useState(/** @type {object[]|null} */ (null));
@@ -636,6 +633,9 @@ export default function PhotosPage() {
   // Bumped when a hashchange re-arms the restore above, so the restore
   // effect re-runs even when no query data moved.
   const [restoreTick, setRestoreTick] = useState(0);
+  // `restoreRef.done` is a ref flip, so the queued-refresh effect needs a state
+  // change to re-check its hold when a deep link finishes paging.
+  const [restoreDoneTick, setRestoreDoneTick] = useState(0);
   // `#albums/<home>/<id>` names an album, not an object — the hash can only
   // open the album once the albums query has delivered it.
   const pendingAlbumRef = useRef(
@@ -1415,13 +1415,13 @@ export default function PhotosPage() {
   // A queued refresh runs only once pagination is quiet. Restarting page one
   // mid-page would throw away the pages already on screen, and doing it in a
   // settled gap of a multi-page jump would be cancelled by its next request —
-  // so hold it until the jump is gone too. A later identical tick cannot
-  // replace a queued completion, and the throttle collapses only those ticks
-  // into at most one reload per IDLE_SCAN_DEDUPE_MS: a distinct scan completion
-  // earns its own reload however recently one ran. A failed page keeps the
-  // refresh queued: a refetch would clear that error, drop Try again and let a
-  // pending jump or deep link retry the page that just failed without the
-  // person asking.
+  // so hold it until the jump and any deep-link restore are gone too. A later
+  // identical tick cannot replace a queued completion, and the throttle
+  // collapses only those ticks into at most one reload per IDLE_SCAN_DEDUPE_MS:
+  // a distinct scan completion earns its own reload however recently one ran.
+  // A failed page keeps the refresh queued: a refetch would clear that error,
+  // drop Try again and let a pending jump or deep link retry the page that just
+  // failed without the person asking.
   useEffect(() => {
     const pending = pendingIdleRefreshRef.current;
     if (!pending) return;
@@ -1431,6 +1431,11 @@ export default function PhotosPage() {
       pendingIdleRefreshRef.current = null;
       return;
     }
+    // A deep link is still paging to a saved photo or scroll depth. Its next
+    // `fetchNextPage` would cancel a refetch started in the settled gap before
+    // the restore effect runs, so keep the completion queued until restore is
+    // done (restoreDoneTick re-checks this when the ref flips).
+    if (!restoreRef.current.done) return;
     if (jumpTarget || photoQuery.isFetching || photoQuery.isFetchingNextPage) return;
     pendingIdleRefreshRef.current = null;
     const now = Date.now();
@@ -1447,6 +1452,8 @@ export default function PhotosPage() {
   }, [
     completionRevision,
     jumpTarget,
+    restoreDoneTick,
+    restoreTick,
     photoQuery.isFetching,
     photoQuery.isFetchingNextPage,
     photoQuery.isFetchNextPageError,
@@ -1748,36 +1755,60 @@ export default function PhotosPage() {
   });
 
   /**
-   * All of a batch's photos are confirmed moved, whether their deletes answered
+   * Remove only the photos this batch confirmed moved from the live selection.
+   * Keys matter: a refresh drops moved photos from `selectedItems` while their
+   * keys can still be selected. Photos skipped because their Trash listing was
+   * unreadable stay selected, so the person can still act on them.
+   * @param {PhotosPhoto[]} moved
+   */
+  const deselectMovedPhotos = (moved) => {
+    const live = selectionRef.current;
+    const movedKeys = new Set(moved.map(photoSelectionKey));
+    const owned = [...live.selected].filter((key) => movedKeys.has(key));
+    if (!owned.length) return;
+    // Leave selection mode only when this batch took the last selected photo;
+    // a skipped or failed photo keeps the action bar visible.
+    if (owned.length === live.selected.size) {
+      live.exit();
+      setAddToAlbumTarget(null);
+    } else {
+      live.deselectItems(moved);
+    }
+  };
+
+  /**
+   * Announce unreadable drives once the deletes have settled, not while they
+   * are still running. A retry only carries the readable drives, so this
+   * warning belongs to the attempt that actually skipped them.
+   * @param {{ skipped?: PhotosPhoto[] }} args
+   */
+  const reportSkippedTrashPhotos = ({ skipped }) => {
+    if (!skipped?.length) return;
+    addToast({
+      type: "warning",
+      message: "Some photos weren't moved.",
+      description: "Luna can't change everything on that drive. The other photos were moved.",
+    });
+  };
+
+  /**
+   * Finish the photos a batch confirmed moved, whether their deletes answered
    * or a probe reconciled a lost response. Close only the dialog that started
-   * the batch, clear the selection, and refresh the changed views once.
-   * @param {number} count
+   * the batch, deselect only those photos, and refresh the changed views once.
+   * @param {PhotosPhoto[]} moved
    * @param {number | undefined} token
    */
-  const finishTrashBatch = (count, token) => {
+  const finishTrashBatch = (moved, token) => {
     // A batch that finishes after its dialog was dismissed must not close a
     // newer confirmation that happens to be open now.
     if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) {
       trashBulkOpenRef.current = false;
       setTrashBulk(null);
     }
-    // A late completion must not clear a selection the person made after
-    // dismissing this batch, or an album target they opened in the meantime.
-    // Compare keys, not `selectedItems`: after a partial success the grid
-    // refresh drops moved photos from `selectedItems` while their keys remain
-    // selected, so an item comparison would fail and leave a stale count.
-    const liveKeys = selectionRef.current.selected;
-    const originalKeys = trashBatchItemsRef.current.map(photoSelectionKey);
-    const ownsSelection =
-      liveKeys.size === originalKeys.length
-      && originalKeys.every((key) => liveKeys.has(key));
-    if (ownsSelection) {
-      selection.exit();
-      setAddToAlbumTarget(null);
-    }
+    deselectMovedPhotos(moved);
     addToast({
       type: "success",
-      message: count === 1 ? "Moved to Trash." : `Moved ${count} items to Trash.`,
+      message: moved.length === 1 ? "Moved to Trash." : `Moved ${moved.length} items to Trash.`,
       description: (
         <>
           You can restore them from <PathTrail steps={["Files", "Trash"]} />.
@@ -1797,7 +1828,7 @@ export default function PhotosPage() {
      * carried by the retry list so a lost delete's Trash entry still counts as
      * new on the next attempt. The returned snapshot goes to `onError` so the
      * reconciliation probe can compare against it.
-     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], token?: number, before?: Record<string, Set<string>|null> }} args
+     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], token?: number, before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[] }} args
      * @returns {Promise<Record<string, Set<string>|null>>}
      */
     // Mutation callbacks receive `onMutate`'s result as their third argument;
@@ -1812,13 +1843,7 @@ export default function PhotosPage() {
       // and strand the batch. A Member can only read some drives, so skip
       // those photos instead of blocking the ones Luna can move.
       const eligible = items.filter((photo) => snapshot[photo.drive_id]);
-      if (eligible.length < items.length) {
-        addToast({
-          type: "warning",
-          message: "Some photos weren't moved.",
-          description: "Luna can't change everything on that drive. The other photos were moved.",
-        });
-      }
+      args.skipped = items.filter((photo) => !snapshot[photo.drive_id]);
       if (!eligible.length) {
         throw new Error("Luna couldn't check Trash. Try moving these photos again.");
       }
@@ -1836,8 +1861,21 @@ export default function PhotosPage() {
         trashed.push(photo);
       }
     },
-    onSuccess: (_d, { items, token }) => finishTrashBatch(items.length, token),
-    onError: async (err, { items, trashed, token }, before) => {
+    onSuccess: (_d, args) => {
+      const { items, token } = args;
+      reportSkippedTrashPhotos(args);
+      finishTrashBatch(items, token);
+    },
+    onError: async (err, args, before) => {
+      const { items, trashed, token, skipped } = args;
+      // Nothing was deletable: keep the selection and report the failure where
+      // it belongs instead of announcing a zero-item success.
+      if (skipped?.length === items.length) {
+        const message = "Luna couldn't check Trash. Try moving these photos again.";
+        if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) setError(message);
+        else addToast({ type: "error", message });
+        return;
+      }
       // The delete that threw may have reached Luna before the connection
       // dropped. Retrying it would get a 404 and strand every later photo
       // behind it, so probe the original path. lunad answers 404 for a missing
@@ -1872,16 +1910,22 @@ export default function PhotosPage() {
         }
       }
       const retry = items.slice(trashed.length + (landedInTrash ? 1 : 0));
+      // The uncertain one counts as moved only when the probe confirmed it.
+      const confirmed = failed && landedInTrash ? [...trashed, failed] : trashed;
+      reportSkippedTrashPhotos(args);
       if (retry.length === 0) {
         // The final delete landed but its response was lost. Treat the batch
         // like an all-success one so it gets a toast, selection cleanup and a
         // single refresh instead of finishing silently with an empty list.
-        finishTrashBatch(items.length, token);
+        finishTrashBatch(confirmed, token);
         return;
       }
-      // Confirmably moved photos (and the uncertain one, if it landed) changed
-      // the grid and album covers whether or not the dialog is still open.
-      if (trashed.length > 0 || landedInTrash) {
+      // Confirmably moved photos changed the grid and album covers whether or
+      // not the dialog is still open. Drop their keys from the selection now:
+      // if this dialog is dismissed and reopened, its batch holds only the
+      // photos still in the grid and the live selection must agree with it.
+      if (confirmed.length) deselectMovedPhotos(confirmed);
+      if (confirmed.length) {
         queryClient.invalidateQueries({ queryKey: ["photos"] });
         queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
         queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
@@ -2539,11 +2583,15 @@ export default function PhotosPage() {
     if ((needY || needPhoto) && photoQuery.hasNextPage && r.pages < 60) {
       if (!photoQuery.isFetchingNextPage) {
         r.pages += 1;
-        photoQuery.fetchNextPage();
+        // A scan completion may have started a refetch in the gap between
+        // effects. Page from the cached pages without cancelling it.
+        photoQuery.fetchNextPage({ cancelRefetch: false });
       }
       return;
     }
     r.done = true;
+    // Let a queued scan refresh re-check its hold now that paging is over.
+    setRestoreDoneTick((t) => t + 1);
     if (r.y > 0) {
       const max = Math.max(
         0,
@@ -3439,7 +3487,6 @@ export default function PhotosPage() {
         onTrash={() => {
           trashBulkTokenRef.current += 1;
           trashBulkOpenRef.current = true;
-          trashBatchItemsRef.current = selection.selectedItems;
           setTrashBulk({ items: selection.selectedItems });
         }}
       />

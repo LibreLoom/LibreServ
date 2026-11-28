@@ -317,6 +317,33 @@ describe("AuthProvider setup gating", () => {
     );
     expect(await screen.findByText("SETUP WIZARD")).toBeInTheDocument();
   });
+
+  it("still sends a fresh Luna to setup when /auth/me cleanly reports nobody signed in", async () => {
+    // A 200 with a null body is a real answer about the session, not about
+    // setup. The wizard must still win once /setup and /auth/status answer
+    // that no Admin exists — that is the genuine first run.
+    window.history.pushState({}, "", "/");
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      const u = String(url);
+      const json = (body) =>
+        new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (u.endsWith("/api/v1/auth/me")) return json(null);
+      if (u.endsWith("/api/v1/auth/status")) return json({ has_admin: false });
+      if (u.endsWith("/api/v1/setup")) return json({ name: "Luna", setup_completed: false });
+      return json({});
+    }));
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AuthProvider>
+          <Routes>
+            <Route path="/" element={<div>LUNA HOME</div>} />
+            <Route path="/setup" element={<div>SETUP WIZARD</div>} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    );
+    expect(await screen.findByText("SETUP WIZARD")).toBeInTheDocument();
+  });
 });
 
 describe("AuthProvider session survival", () => {
@@ -1089,6 +1116,151 @@ describe("AuthProvider recovery poll", () => {
     expect(staleSignal?.aborted).toBe(true); // login aborted it, not the deadline
     expect(screen.getByText("USER newuser")).toBeTruthy();
     expect(screen.getByText("AT /")).toBeTruthy();
+    expect(screen.queryByText("SETUP WIZARD")).not.toBeTruthy();
+  });
+
+  it("keeps polling when only /auth/me answers signed out, and does not send a configured Luna to setup", async () => {
+    // Regression: a clean 200 + null body from /auth/me with /setup and
+    // /auth/status still down was read as "no Admin" once Luna came back. The
+    // poll stopped and replaced the current URL with /setup on a configured
+    // Luna that was still starting up.
+    vi.useFakeTimers();
+    window.history.pushState({}, "", "/");
+    let meOnline = false;
+    let setupStatusOnline = false;
+    let statusAttempts = 0;
+    let setupAttempts = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url, options = {}) => {
+      const u = String(url);
+      if (u.endsWith("/api/v1/auth/me")) {
+        if (!meOnline) throw new TypeError("Failed to fetch");
+        // The poll's probe accepts any HTTP answer; refresh() gets the clean
+        // signed-out body.
+        if (options?.cache === "no-store") return new Response("null", { status: 401 });
+        return json(null);
+      }
+      if (u.endsWith("/api/v1/auth/status")) {
+        statusAttempts += 1;
+        if (!setupStatusOnline) throw new TypeError("Failed to fetch");
+        return json({ has_admin: true });
+      }
+      if (u.endsWith("/api/v1/setup")) {
+        setupAttempts += 1;
+        if (!setupStatusOnline) throw new TypeError("Failed to fetch");
+        return json({ name: "Luna", setup_completed: true });
+      }
+      throw new TypeError("Failed to fetch");
+    }));
+
+    function Probe() {
+      const { loading, unreachable, setup, hasAdmin } = useAuth();
+      const { pathname } = useLocation();
+      return (
+        <div>
+          <span>{loading ? "LOADING" : unreachable ? "UNREACHABLE" : "REACHABLE"}</span>
+          <span>{`AT ${pathname}`}</span>
+          <span>{`SETUP ${setup ? setup.setup_completed : "UNKNOWN"}`}</span>
+          <span>{`ADMIN ${hasAdmin === null ? "UNKNOWN" : hasAdmin}`}</span>
+        </div>
+      );
+    }
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AuthProvider>
+          <Probe />
+          <Routes>
+            <Route path="/" element={<div>LUNA HOME</div>} />
+            <Route path="/setup" element={<div>SETUP WIZARD</div>} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText("UNREACHABLE")).toBeTruthy();
+
+    // /auth/me comes back signed out, but nothing has answered about setup.
+    meOnline = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText("UNREACHABLE")).toBeTruthy();
+    expect(screen.getByText("AT /")).toBeTruthy();
+    expect(screen.queryByText("SETUP WIZARD")).not.toBeTruthy();
+    expect(screen.getByText("SETUP UNKNOWN")).toBeTruthy();
+    expect(screen.getByText("ADMIN UNKNOWN")).toBeTruthy();
+    const attemptsAfterFirstTick = statusAttempts + setupAttempts;
+    expect(attemptsAfterFirstTick).toBeGreaterThan(0);
+
+    // A second tick must still poll: the setup state is still unknown.
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText("UNREACHABLE")).toBeTruthy();
+    expect(screen.queryByText("SETUP WIZARD")).not.toBeTruthy();
+    expect(statusAttempts + setupAttempts).toBeGreaterThan(attemptsAfterFirstTick);
+
+    // Once /auth/status and /setup answer, recovery commits and the tab stays put.
+    setupStatusOnline = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText("REACHABLE")).toBeTruthy();
+    expect(screen.getByText("AT /")).toBeTruthy();
+    expect(screen.getByText("SETUP true")).toBeTruthy();
+    expect(screen.getByText("ADMIN true")).toBeTruthy();
+    expect(screen.queryByText("SETUP WIZARD")).not.toBeTruthy();
+    const attemptsAfterRecovery = statusAttempts + setupAttempts;
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(statusAttempts + setupAttempts).toBe(attemptsAfterRecovery);
+  });
+
+  it("keeps polling instead of routing to setup when startup only gets a signed-out /auth/me", async () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, "", "/");
+    let setupStatusOnline = false;
+    vi.stubGlobal("fetch", vi.fn(async (url, options = {}) => {
+      const u = String(url);
+      if (u.endsWith("/api/v1/auth/me")) {
+        if (options?.cache === "no-store") return new Response("null", { status: 401 });
+        return json(null);
+      }
+      if (u.endsWith("/api/v1/auth/status")) {
+        if (!setupStatusOnline) throw new TypeError("Failed to fetch");
+        return json({ has_admin: true });
+      }
+      if (u.endsWith("/api/v1/setup")) {
+        if (!setupStatusOnline) throw new TypeError("Failed to fetch");
+        return json({ name: "Luna", setup_completed: true });
+      }
+      throw new TypeError("Failed to fetch");
+    }));
+
+    function Probe() {
+      const { loading, unreachable, hasAdmin } = useAuth();
+      const { pathname } = useLocation();
+      return (
+        <div>
+          <span>{loading ? "LOADING" : unreachable ? "UNREACHABLE" : "REACHABLE"}</span>
+          <span>{`AT ${pathname}`}</span>
+          <span>{`ADMIN ${hasAdmin === null ? "UNKNOWN" : hasAdmin}`}</span>
+        </div>
+      );
+    }
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AuthProvider>
+          <Probe />
+          <Routes>
+            <Route path="/" element={<div>LUNA HOME</div>} />
+            <Route path="/setup" element={<div>SETUP WIZARD</div>} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText("UNREACHABLE")).toBeTruthy();
+    expect(screen.getByText("AT /")).toBeTruthy();
+    expect(screen.queryByText("SETUP WIZARD")).not.toBeTruthy();
+
+    setupStatusOnline = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText("REACHABLE")).toBeTruthy();
+    expect(screen.getByText("AT /")).toBeTruthy();
+    expect(screen.getByText("ADMIN true")).toBeTruthy();
     expect(screen.queryByText("SETUP WIZARD")).not.toBeTruthy();
   });
 });

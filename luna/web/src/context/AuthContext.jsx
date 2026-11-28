@@ -72,6 +72,12 @@ export function AuthProvider({ children }) {
   // learned then: the previous state is kept and the other fields are null, so
   // callers must never read them as "no admin, no setup".
   //
+  // `setupKnown: false` means no answer established whether this Luna has an
+  // Admin: a clean `null` from /auth/me (nobody signed in) while /setup and
+  // /auth/status are still down is NOT a fresh Luna. Nothing about setup or
+  // admin was learned then, so no state is written and callers keep polling
+  // instead of routing to the wizard.
+  //
   // Pass `{ signal }` to cancel a refresh (the startup and recovery deadlines
   // do). A cancelled refresh still returns what it learned so a caller can
   // validate freshness, but it writes no provider state: by then a newer
@@ -99,8 +105,14 @@ export function AuthProvider({ children }) {
     // send the user to the setup wizard and make a restart look like lost
     // setup. Keep the state we already have and say nothing was learned.
     if (meFailed && setupFailed && statusFailed) {
-      return { me: null, setup: null, hasAdmin: null, unreachable: true };
+      return { me: null, setup: null, hasAdmin: null, unreachable: true, setupKnown: false };
     }
+
+    // Only an answer about setup (or a signed-in user) can say whether this
+    // Luna has an Admin. A signed-out /auth/me means nobody is signed in, not
+    // that nobody has an account: with /setup and /auth/status still down,
+    // treating it as "no Admin" would send a configured Luna to the wizard.
+    const setupKnown = Boolean(me) || setupState != null || authStatus != null;
 
     // If authStatus succeeded, use has_admin.
     // If authStatus was unreachable or unmocked, infer from me or setupState:
@@ -108,17 +120,25 @@ export function AuthProvider({ children }) {
     const adminExists = authStatus != null
       ? Boolean(authStatus.has_admin)
       : Boolean(me || setupState?.setup_completed);
-    const effectiveSetup = setupState || (!adminExists ? { setup_completed: false } : null);
+    const effectiveSetup = setupState || (!adminExists && setupKnown ? { setup_completed: false } : null);
 
     // An attempt whose deadline passed, or which began before a login, must
     // not commit: its signal is aborted or a newer session owns the state.
     // Returning the data lets callers that check freshness still use it.
     if (!signal?.aborted && generation === authGenerationRef.current) {
       if (!meFailed) setUser(me || null);
-      setHasAdmin(adminExists);
-      if (effectiveSetup) setSetup(effectiveSetup);
+      if (setupKnown) {
+        setHasAdmin(adminExists);
+        if (effectiveSetup) setSetup(effectiveSetup);
+      }
     }
-    return { me: me || null, setup: effectiveSetup, hasAdmin: adminExists, unreachable: false };
+    return {
+      me: me || null,
+      setup: effectiveSetup,
+      hasAdmin: setupKnown ? adminExists : null,
+      unreachable: false,
+      setupKnown,
+    };
   }, []);
 
   // Startup-only: restore the session (or send a fresh Luna to the wizard)
@@ -218,9 +238,12 @@ export function AuthProvider({ children }) {
             const next = await Promise.race([attempt, timedOut]);
             // A deadline, a newer attempt, a login, or unmount made this
             // result stale. It must not clear the poll, clear unreachable,
-            // route, or read as a fresh Luna.
+            // route, or read as a fresh Luna. A response that cannot establish
+            // the setup state is not recovery either: keep polling until
+            // /setup or /auth/status answers.
             if (!alive || signal.aborted || thisAttempt !== attemptId
-              || generation !== authGenerationRef.current || next.unreachable) return;
+              || generation !== authGenerationRef.current || next.unreachable
+              || !next.setupKnown) return;
             if (pollTimer) window.clearInterval(pollTimer);
             pollTimer = 0;
             // Abort on success too: cancel any leftover request from this
@@ -270,8 +293,11 @@ export function AuthProvider({ children }) {
           return;
         }
         setUnreachable(result.unreachable);
-        const { me, setup: setupState, hasAdmin: adminExists, unreachable } = result;
-        if (unreachable) {
+        const { me, setup: setupState, hasAdmin: adminExists, unreachable, setupKnown } = result;
+        if (unreachable || !setupKnown) {
+          // Nothing established the setup state — a signed-out /auth/me with
+          // /setup and /auth/status still down is not a fresh Luna. Keep
+          // polling until one of them answers instead of routing to setup.
           startRecoveryPoll();
           return;
         }
