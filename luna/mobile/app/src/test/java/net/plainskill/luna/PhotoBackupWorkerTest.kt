@@ -75,6 +75,8 @@ class PhotoBackupWorkerTest {
     private val installed = ConcurrentHashMap<String, Boolean>()
     private var currentUpload = ""
     @Volatile private var failComplete = 0
+    /** Names starting with this are refused with 400 `bad_name`, as lunad does for exFAT. */
+    @Volatile private var refuseStem: String? = null
     private var completeCount = 0
     private lateinit var server: ServerSocket
     private val requests = CopyOnWriteArrayList<String>()
@@ -132,7 +134,12 @@ class PhotoBackupWorkerTest {
                             currentUpload = data.getString("name")
                             uploadNames += currentUpload
                             destinations += data.getString("drive_id") + "/" + data.getString("path")
-                            200 to "{\"upload_id\":\"u1\"}"
+                            val refused = refuseStem
+                            if (refused != null && currentUpload.startsWith(refused)) {
+                                400 to "{\"error\":\"This drive can't store that name. Rename it and try again.\",\"code\":\"bad_name\"}"
+                            } else {
+                                200 to "{\"upload_id\":\"u1\"}"
+                            }
                         }
                         request.startsWith("PUT /api/v1/uploads/u1 ") -> 200 to "{}"
                         request.startsWith("POST /api/v1/uploads/u1/complete?overwrite=1 ") -> {
@@ -200,6 +207,37 @@ class PhotoBackupWorkerTest {
         assertEquals(3, uploadNames.distinct().size)
         assertEquals(ListenableWorker.Result.success(), run())
         assertEquals("all completed items skipped", 4, uploadNames.size)
+    }
+
+    @Test
+    fun aPhotoLunaRefusesIsSkippedWithoutBlockingTheRestOrRetryingForever() {
+        signInReady()
+        grantPhotos()
+        addPhoto(1, name = "refused.jpg", date = 100L)
+        addPhoto(2, name = "fine.jpg", date = 200L)
+        refuseStem = "refused"
+        assertEquals(ListenableWorker.Result.success(), run())
+        // The photo after the refused one still went up.
+        assertEquals(1, installed.size)
+        assertTrue(uploadNames.any { it.startsWith("fine-") })
+        val note = BackupProgress.snapshot.lastError
+        assertTrue(note, note.contains("1 photo or video couldn't be saved to Luna and was skipped."))
+        assertTrue(note, note.contains("This drive can't store that name"))
+        // The next run leaves it alone instead of asking Luna again.
+        val asked = uploadNames.size
+        assertEquals(ListenableWorker.Result.success(), run())
+        assertEquals(asked, uploadNames.size)
+    }
+
+    @Test
+    fun charactersAnExfatDriveRefusesAreCleanedFromTheStoredName() {
+        signInReady()
+        grantPhotos()
+        addPhoto(1, name = "IMG:1?.jpg")
+        assertEquals(ListenableWorker.Result.success(), run())
+        val stored = uploadNames.single()
+        assertTrue(stored, stored.startsWith("IMG_1_-"))
+        assertTrue(stored, stored.none { it in ":*?\"<>|\\/" })
     }
 
     @Test

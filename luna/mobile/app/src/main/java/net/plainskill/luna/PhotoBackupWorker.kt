@@ -51,6 +51,10 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             // History belongs to the destination, not a global media timestamp.
             val destination = "$baseUrl/$driveId/$folder"
             val since = 0L
+            // Files Luna can never store on this drive (a refused name, a file bigger
+            // than the drive allows) are set aside so one of them cannot block the rest.
+            var refused = 0
+            var refusedWhy = ""
             // One read of the upload record per run, then in-memory checks.
             val done = BackupPrefs.uploadedItems(context, destination)
 
@@ -106,10 +110,17 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
                             val digest = java.security.MessageDigest.getInstance("SHA-256")
                             sourceDigest(context, uri, digest)
                             val hash = digest.digest().joinToString("") { "%02x".format(it) }
-                            val stem = name.substringBeforeLast('.', name).take(24)
-                            val ext = name.substringAfterLast('.', "").take(12)
+                            val stem = LunaApi.safeNamePart(name.substringBeforeLast('.', name).take(24))
+                            val ext = LunaApi.safeNamePart(name.substringAfterLast('.', "").take(12))
                             val remoteName = "$stem-$hash" + if (ext.isEmpty()) "" else ".$ext"
-                            LunaApi.uploadStream(baseUrl, token, driveId, LunaApi.joinPath(folder, month), remoteName, size, stream)
+                            try {
+                                LunaApi.uploadStream(baseUrl, token, driveId, LunaApi.joinPath(folder, month), remoteName, size, stream)
+                            } catch (e: LunaApi.ApiException) {
+                                if (!e.fileRefused) throw e
+                                refused++
+                                if (refusedWhy.isEmpty()) refusedWhy = e.message.orEmpty()
+                            }
+                            // Handled either way: a refused file is not retried on every run.
                             BackupPrefs.markUploaded(context, destination, item)
                             done.add(item)
                         }
@@ -148,7 +159,13 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             )?.let { return it }
 
             notifier.clearProgress()
-            BackupProgress.idle()
+            if (refused > 0) {
+                val message = LunaApi.refusedSummary(refused, refusedWhy)
+                BackupProgress.idle(lastError = message)
+                notifier.showFailure(message)
+            } else {
+                BackupProgress.idle()
+            }
             Result.success()
         } catch (e: LunaApi.IncompatibleException) {
             // Retrying won't help; the person has to update Luna or this app.

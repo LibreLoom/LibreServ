@@ -17,6 +17,12 @@ internal object JsonFields {
         return pattern.find(json)?.groupValues?.get(1)?.toIntOrNull()
     }
 
+    /** A true/false field, or null if absent or not a boolean. */
+    fun bool(json: String, key: String): Boolean? {
+        val pattern = Regex("\"${Regex.escape(key)}\"\\s*:\\s*(true|false)\\b")
+        return pattern.find(json)?.groupValues?.get(1)?.toBooleanStrictOrNull()
+    }
+
     fun objects(arrayJson: String): List<String> {
         val out = ArrayList<String>()
         val s = arrayJson

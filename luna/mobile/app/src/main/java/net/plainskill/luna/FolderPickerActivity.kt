@@ -300,8 +300,9 @@ class FolderPickerActivity : AppCompatActivity() {
         drives.forEach { drive ->
             val row = layoutInflater.inflate(R.layout.item_choice_row, driveChoices, false) as RadioButton
             row.id = View.generateViewId()
-            row.text = drive.label
+            row.text = drive.displayName
             row.tag = drive.id
+            row.isEnabled = drive.unavailable == null
             row.isChecked = drive.id == driveId
             driveChoices.addView(row)
         }

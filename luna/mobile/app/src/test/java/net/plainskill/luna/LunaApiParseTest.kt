@@ -33,6 +33,47 @@ class LunaApiParseTest {
     }
 
     @Test
+    fun parseDrivesNamesWhyADriveCannotHoldFiles() {
+        val drives = LunaApi.parseDrives(
+            """[{"id":"a","label":"Photos","mounted":true,"locked":false,"formatting":false,"writable":true},
+               {"id":"b","label":"Vault","mounted":true,"locked":true,"writable":true},
+               {"id":"c","label":"Spare","mounted":false,"locked":false,"writable":true},
+               {"id":"d","label":"Shared","mounted":true,"locked":false,"writable":false},
+               {"id":"e","label":"Wiping","mounted":true,"locked":false,"formatting":true,"writable":true},
+               {"id":"f","label":"Old Luna"}]"""
+        )
+        assertEquals(listOf(null, "locked", "not plugged in", "read only for you", "being erased", null), drives.map { it.unavailable })
+        assertEquals("Vault (locked)", drives[1].displayName)
+        assertEquals("Photos", drives[0].displayName)
+    }
+
+    @Test
+    fun theFirstUsableDriveIsNotLockedOrUnplugged() {
+        val drives = LunaApi.parseDrives(
+            """[{"id":"a","label":"Vault","locked":true},{"id":"b","label":"Photos","mounted":true}]"""
+        )
+        assertEquals("b", drives.first { it.unavailable == null }.id)
+    }
+
+    @Test
+    fun namePartsLoseOnlyTheCharactersADriveRefuses() {
+        assertEquals("a_b_c_d_e_f_g_h_i", LunaApi.safeNamePart("a:b*c?d\"e<f>g|h\\i"))
+        assertEquals("IMG_2024 (1)-é.x", LunaApi.safeNamePart("IMG_2024 (1)-é.x"))
+    }
+
+    @Test
+    fun refusedFilesAreSummedUpInPlainWords() {
+        assertEquals(
+            "1 photo or video couldn't be saved to Luna and was skipped. Rename it.",
+            LunaApi.refusedSummary(1, "Rename it."),
+        )
+        assertEquals(
+            "3 photos and videos couldn't be saved to Luna and were skipped.",
+            LunaApi.refusedSummary(3, ""),
+        )
+    }
+
+    @Test
     fun parseFilesKeepsDirsAndFiles() {
         val entries = LunaApi.parseFiles(
             """[{"name":"Family","kind":"dir"},{"name":"pic.jpg","kind":"file"},{"name":"","kind":"dir"}]"""

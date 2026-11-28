@@ -132,6 +132,29 @@ class LunaApiWriteTest {
     }
 
     @Test
+    fun aDriveBeingErasedIsNotReportedAsATakenFolderName() {
+        replies["POST /api/v1/drives/d1/files/mkdir"] =
+            409 to "{\"error\":\"This drive is being erased. Wait for it to finish.\",\"code\":\"drive_erasing\"}"
+        val e = apiError { LunaApi.mkdir(base, "tok", "d1", "x") }
+        assertEquals(409, e.code)
+        assertEquals("This drive is being erased. Wait for it to finish.", e.message)
+    }
+
+    @Test
+    fun aRefusedNameCarriesLunasReasonSoTheCallerCanSkipTheFile() {
+        replies["POST /api/v1/uploads"] =
+            400 to "{\"error\":\"This drive can't store a name with a colon.\",\"code\":\"bad_name\"}"
+        val e = apiError { LunaApi.createUpload(base, "tok", "d1", "", "a:b.jpg", 1) }
+        assertEquals(400, e.code)
+        assertEquals("bad_name", e.reason)
+        assertTrue(e.fileRefused)
+        assertEquals("This drive can't store a name with a colon.", e.message)
+        // A 400 without one of Luna's refusal codes is not "skip this file".
+        replies["POST /api/v1/uploads"] = 400 to "{\"error\":\"Luna can't use that destination.\"}"
+        assertTrue(!apiError { LunaApi.createUpload(base, "tok", "d1", "", "a.jpg", 1) }.fileRefused)
+    }
+
+    @Test
     fun uploadStreamSendsCreateThenEachChunkWithItsRangeThenComplete() {
         val size = LunaApi.CHUNK_SIZE + 500 // two chunks: one full, one short
         val data = ByteArray(size) { (it % 251).toByte() }

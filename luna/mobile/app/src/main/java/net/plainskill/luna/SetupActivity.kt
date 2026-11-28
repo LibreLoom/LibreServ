@@ -166,9 +166,11 @@ class SetupActivity : AppCompatActivity() {
         drives.forEach { drive ->
             val row = layoutInflater.inflate(R.layout.item_choice_row, driveList, false) as RadioButton
             row.id = View.generateViewId()
-            row.text = drive.label
+            row.text = drive.displayName
             row.tag = drive.id
-            row.isChecked = selected?.id == drive.id
+            // A locked, unplugged or read-only drive can't hold the backup.
+            row.isEnabled = drive.unavailable == null
+            row.isChecked = selected?.id == drive.id && drive.unavailable == null
             driveList.addView(row)
         }
         if (drives.isEmpty()) {

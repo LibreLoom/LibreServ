@@ -37,12 +37,30 @@ object LunaApi {
         return left.toInt().coerceAtMost(fallback).coerceAtLeast(250)
     }
 
-    class ApiException(val code: Int, message: String) : Exception(message) {
+    class ApiException(
+        val code: Int,
+        message: String,
+        /** Luna's machine-readable reason (`"bad_name"`, `"drive_locked"`), when it sent one. */
+        val reason: String? = null,
+    ) : Exception(message) {
         val unauthorized get() = code == 401
+
+        /** Luna can never store this one file on this drive, so retrying it is pointless. */
+        val fileRefused get() = code == 400 && reason in REFUSED_FILE_REASONS
     }
 
+    private val REFUSED_FILE_REASONS = setOf("bad_name", "name_case_clash", "file_too_big_for_drive")
+
     data class UserInfo(val id: String, val username: String)
-    data class Drive(val id: String, val label: String)
+    /**
+     * [unavailable] says in a few words why Luna can't use this drive for files
+     * right now (null when it can). An older Luna sends no flags, and a missing
+     * flag never counts against a drive.
+     */
+    data class Drive(val id: String, val label: String, val unavailable: String? = null) {
+        /** The name to show in a list: the label, plus why it can't be used. */
+        val displayName: String get() = if (unavailable == null) label else "$label ($unavailable)"
+    }
     data class FileEntry(val name: String, val kind: String) {
         val isDir: Boolean get() = kind == "dir"
     }
@@ -109,7 +127,8 @@ object LunaApi {
                 "Luna no longer shows the drive you picked. Make sure it is plugged in, or ask an Admin for access to it.",
             )
         }
-        return drives[0].id
+        // Start on a drive Luna can use right now, not one that is locked or unplugged.
+        return (drives.firstOrNull { it.unavailable == null } ?: drives[0]).id
     }
 
     fun parseUser(body: String): UserInfo {
@@ -122,13 +141,22 @@ object LunaApi {
         return UserInfo(JsonFields.string(trimmed, "id").orEmpty(), username)
     }
 
+    /** Why a drive can't hold files right now, from the flags on `GET /api/v1/drives`. */
+    internal fun unavailableReason(drive: String): String? = when {
+        JsonFields.bool(drive, "locked") == true -> "locked"
+        JsonFields.bool(drive, "formatting") == true -> "being erased"
+        JsonFields.bool(drive, "mounted") == false -> "not plugged in"
+        JsonFields.bool(drive, "writable") == false -> "read only for you"
+        else -> null
+    }
+
     fun parseDrives(body: String): List<Drive> {
         val out = ArrayList<Drive>()
         for (obj in JsonFields.objects(body)) {
             val id = JsonFields.string(obj, "id").orEmpty()
             if (id.isEmpty()) continue
             val label = JsonFields.string(obj, "label").orEmpty().ifEmpty { id }
-            out.add(Drive(id, label))
+            out.add(Drive(id, label, unavailableReason(obj)))
         }
         return out
     }
@@ -171,7 +199,12 @@ object LunaApi {
                     403,
                     "Your Luna account can't create a folder here. Ask an Admin for Write on this folder.",
                 )
-                409 -> ApiException(409, "A folder with this name is already here. Choose another name.")
+                // A 409 is a taken name, or a drive that is being erased: Luna's code says which.
+                409 -> if (e.reason == "drive_erasing" && !e.message.isNullOrBlank()) {
+                    ApiException(409, e.message!!, e.reason)
+                } else {
+                    ApiException(409, "A folder with this name is already here. Choose another name.")
+                }
                 404 -> ApiException(404, "Luna can't find the parent folder. Tap Up one folder, then try again.")
                 else -> ApiException(
                     e.code,
@@ -179,6 +212,26 @@ object LunaApi {
                 )
             }
         }
+    }
+
+    /**
+     * A file name part with the characters exFAT and FAT drives refuse
+     * (`: * ? " < > | \`, plus control characters) swapped for `_`. Only those, so a
+     * name that already worked keeps its letters.
+     */
+    fun safeNamePart(part: String): String =
+        part.map { if (it in RESERVED_NAME_CHARS || it.isISOControl()) '_' else it }.joinToString("")
+
+    private const val RESERVED_NAME_CHARS = ":*?\"<>|\\/"
+
+    /** What to tell the person when [count] files were set aside, in Luna's own words. */
+    fun refusedSummary(count: Int, why: String): String {
+        val lead = if (count == 1) {
+            "1 photo or video couldn't be saved to Luna and was skipped."
+        } else {
+            "$count photos and videos couldn't be saved to Luna and were skipped."
+        }
+        return "$lead $why".trim()
     }
 
     fun joinPath(vararg parts: String): String =
@@ -288,6 +341,7 @@ object LunaApi {
                     e.code,
                     e.message?.takeIf { it.isNotBlank() && it != genericError(e.code) }
                         ?: "Luna couldn't start the photo upload. Try again.",
+                    e.reason,
                 )
             }
         }
@@ -302,7 +356,7 @@ object LunaApi {
             "Content-Range" to "bytes $start-${start + data.size - 1}/$total",
         )
         val result = exchange(baseUrl, "/api/v1/uploads/$uploadId", "PUT", token, data, extra)
-        if (result.code !in 200..299) throw ApiException(result.code, result.errorText())
+        if (result.code !in 200..299) throw ApiException(result.code, result.errorText(), result.errorReason())
     }
 
     fun completeUpload(baseUrl: String, token: String, uploadId: String) {
@@ -351,6 +405,10 @@ object LunaApi {
             val error = try { JSONObject(text).optString("error") } catch (_: Exception) { "" }
             return error.ifBlank { LunaApi.genericError(code) }
         }
+
+        /** Luna's `code` for the failure, when the body is Luna's own JSON. */
+        fun errorReason(): String? =
+            JsonFields.string(String(body, Charsets.UTF_8), "code")?.takeIf { it.isNotBlank() }
     }
 
     private fun exchange(
@@ -437,7 +495,7 @@ object LunaApi {
         val bytes = if (body.isEmpty()) null else body.toByteArray(Charsets.UTF_8)
         val extra = mapOf("Content-Type" to "application/json")
         val result = exchange(baseUrl, path, "POST", bearer, bytes, extra, cookie)
-        if (result.code !in 200..299) throw ApiException(result.code, result.errorText())
+        if (result.code !in 200..299) throw ApiException(result.code, result.errorText(), result.errorReason())
         val text = String(result.body, Charsets.UTF_8)
         return if (text.isBlank()) JSONObject() else JSONObject(text)
     }
