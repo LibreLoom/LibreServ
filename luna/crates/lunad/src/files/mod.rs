@@ -1773,6 +1773,33 @@ pub fn entry_identity(meta: &std::fs::Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+/// BLAKE3 of a regular file's bytes plus its length. Filesystems can hand a
+/// replacement the same device/inode pair once the original was unlinked, and
+/// an in-place rewrite keeps the pair even while the bytes change; neither
+/// trick can reproduce this fingerprint. Folders and unreadable entries have
+/// no fingerprint and must fall back to filesystem identity alone.
+fn source_fingerprint(path: &Path) -> Result<(Option<String>, Option<u64>), FilesError> {
+    use std::io::Read;
+    let meta = std::fs::symlink_metadata(path).map_err(FilesError::Io)?;
+    if !meta.is_file() {
+        return Ok((None, None));
+    }
+    let mut file = std::fs::File::open(path).map_err(FilesError::Io)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(FilesError::Io)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok((
+        Some(hasher.finalize().to_hex().to_string()),
+        Some(meta.len()),
+    ))
+}
+
 /// Where a receipt's planned destination actually lives on disk. Private
 /// entries keep an opaque `.luna-` name there, and a daemon that stopped just
 /// after the rename may still have their row at the original path, so both
@@ -1827,15 +1854,15 @@ pub fn trash_entry_exists(
 /// candidate occupied by an unrelated entry of the same name (and even of the
 /// same size); completing it there would rewrite that entry's provenance.
 /// Identity is checked on the actual on-disk entry, including a private item
-/// under its opaque name. Size is deliberately not a fallback: two files can
-/// share a size, and private entries never had a size to compare.
+/// under its opaque name, and the bytes are compared with the snapshot taken
+/// before the rename: an inode number can be reused, its contents cannot.
 pub fn trash_entry_matches(
     conn: &rusqlite::Connection,
     drive_id: &str,
     original_rel: &str,
     trash_path: &str,
     op_id: &str,
-    expected_identity: Option<(u64, u64)>,
+    snapshot: &db::DeleteSnapshot,
 ) -> Result<bool, FilesError> {
     let Some(entry) = trash_path.strip_prefix(&format!("{TRASH_API_ALIAS}/")) else {
         return Ok(false);
@@ -1846,15 +1873,28 @@ pub fn trash_entry_matches(
     if entry.split('-').nth(1) != Some(tag.as_str()) {
         return Ok(false);
     }
-    let Some(expected) = expected_identity else {
+    let Some(expected) = snapshot.source_identity() else {
         return Ok(false);
     };
     let Some(path) = trash_entry_disk_path(conn, drive_id, original_rel, trash_path)? else {
         return Ok(false);
     };
-    Ok(std::fs::symlink_metadata(path)
-        .map(|meta| entry_identity(&meta) == expected)
-        .unwrap_or(false))
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        return Ok(false);
+    };
+    if entry_identity(&meta) != expected {
+        return Ok(false);
+    }
+    match snapshot.source_content() {
+        Some((hash, size)) => Ok(source_fingerprint(&path)
+            .map(|(actual_hash, actual_size)| {
+                actual_hash.as_deref() == Some(hash) && actual_size == Some(size)
+            })
+            .unwrap_or(false)),
+        // Folders (and entries that could not be hashed when the receipt was
+        // written) have only their filesystem identity to go on.
+        None => Ok(true),
+    }
 }
 
 /// Path grants at or under `path`, captured before a receipt's rename so a
@@ -1922,13 +1962,18 @@ pub fn trash_move_snapshot(
     let canonical = canonical_rel(rel)?;
     let real = real_rel(&root, &canonical);
     let original = real.as_ref().trim().trim_matches('/').to_string();
-    let source = root.join(crate::private::disk_rel(&root, &original));
+    // The disk path is captured before anything moves: a private form's
+    // answers sidecar sits beside this spelling, and a later repath of the
+    // private row makes it impossible to translate from the logical path.
+    let disk_path = crate::private::disk_rel(&root, &original);
+    let source = root.join(&disk_path);
     let (source_dev, source_ino) = std::fs::symlink_metadata(&source)
         .map(|meta| {
             let (dev, ino) = entry_identity(&meta);
             (Some(dev), Some(ino))
         })
         .unwrap_or((None, None));
+    let (source_hash, source_size) = source_fingerprint(&source).unwrap_or((None, None));
     let item = crate::private::item_at(&root, &original);
     let boundary = crate::private::boundary_for(&root, &original);
     let private_id = item.as_ref().map(|i| i.id.clone()).unwrap_or_default();
@@ -1945,18 +1990,21 @@ pub fn trash_move_snapshot(
     Ok(db::DeleteSnapshot {
         source_dev,
         source_ino,
+        source_hash,
+        source_size,
         private_id,
         original_path: original.clone(),
+        source_disk_path: disk_path,
         private_owner,
         private_path,
         grant_ids: subject_ids_under(conn, drive_id, &original)?,
     })
 }
 
-/// Does the entry currently at `rel` still have the filesystem identity the
-/// receipt captured before its rename? A replay that found no landed entry
-/// may only resume against that same entry: a replacement can reuse the name
-/// and even the size, but never the device and inode.
+/// Does the entry currently at `rel` still have the identity the receipt
+/// captured before its rename? A replay that found no landed entry may only
+/// resume against that same entry: a replacement can reuse the name, the size
+/// and even the device/inode pair after an unlink, but not the original bytes.
 pub fn source_identity_matches(
     conn: &rusqlite::Connection,
     drive_id: &str,
@@ -1966,9 +2014,16 @@ pub fn source_identity_matches(
     let Some(expected) = snapshot.source_identity() else {
         return Ok(false);
     };
-    Ok(trash_move_snapshot(conn, drive_id, rel)?
-        .source_identity()
-        .is_some_and(|actual| actual == expected))
+    let actual = trash_move_snapshot(conn, drive_id, rel)?;
+    if actual.source_identity() != Some(expected) {
+        return Ok(false);
+    }
+    match snapshot.source_content() {
+        Some((hash, size)) => Ok(actual.source_content() == Some((hash, size))),
+        // Folders and entries that could not be hashed before the rename have
+        // no stronger identity than their device and inode.
+        None => Ok(true),
+    }
 }
 
 /// Move a file or folder to the drive's `{prefix}-trash` dir on the same
@@ -2209,7 +2264,15 @@ pub fn repair_trash_move(
             "the receipt has no source identity",
         ))
     })?;
-    if entry_identity(&meta) != expected {
+    if entry_identity(&meta) != expected
+        || snapshot.source_content().is_some_and(|(hash, size)| {
+            !source_fingerprint(&dest)
+                .map(|(actual_hash, actual_size)| {
+                    actual_hash.as_deref() == Some(hash) && actual_size == Some(size)
+                })
+                .unwrap_or(false)
+        })
+    {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "the trash entry belongs to another file",
@@ -2217,12 +2280,16 @@ pub fn repair_trash_move(
     }
     let was_dir = meta.is_dir();
 
-    // Resolve the source's on-disk path BEFORE its private row moves. A
-    // private form's answers sidecar is named after the opaque disk name at
-    // the original path; once the row is repathed, that path no longer
-    // translates and the repair would look for the answers where they never
-    // were, leaving them behind in the old place.
-    let from = root.join(crate::private::disk_rel(&root, &trash_rel));
+    // Use the disk path recorded before any rename, not the logical path's
+    // current translation. An earlier attempt may already have repathed the
+    // private row, so resolving `trash_rel` now can point at the replacement
+    // (or nowhere) and leave a private form's answers sidecar orphaned.
+    let current_disk = crate::private::disk_rel(&root, &trash_rel);
+    let from = if snapshot.source_disk_path.is_empty() {
+        root.join(&current_disk)
+    } else {
+        root.join(&snapshot.source_disk_path)
+    };
 
     // Only the exact private row the receipt saw may be repathed. A different
     // row now at the original path belongs to a replacement and stays put.
@@ -2234,9 +2301,11 @@ pub fn repair_trash_move(
     }
 
     // Path-keyed bookkeeping must not reach a replacement that now occupies
-    // the original path. An empty path means no such replacement exists.
-    let original_free =
-        std::fs::symlink_metadata(&from).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    // the original path. Check the CURRENT translation of that path, not the
+    // recorded sidecar source: a replacement gets a new opaque name of its
+    // own, so the recorded path is already free even when one exists.
+    let original_free = std::fs::symlink_metadata(root.join(&current_disk))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     if original_free {
         let name = trash_rel
             .rsplit('/')

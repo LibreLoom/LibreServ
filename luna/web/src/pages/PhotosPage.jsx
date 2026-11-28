@@ -344,6 +344,32 @@ function operationIdExpired(opId) {
 }
 
 /**
+ * The identity a refresh must change before a blocked path may be tried
+ * again. A confirmation can still hold the row from a stale grid after a
+ * failed refresh; size, name and taken-at are the row's own facts.
+ * @param {PhotosPhoto} photo
+ * @returns {string}
+ */
+function photoFingerprint(photo) {
+  return [photo.name, photo.size, photo.taken_at].join("\0");
+}
+
+/**
+ * lunad answers an expired op at DELETE time too: the check at the start of a
+ * batch cannot see a receipt that ages out while a probe or delete is in
+ * flight. The reply carries a stable code; older daemons only send the
+ * matching plain-language message.
+ * @param {any} err
+ * @returns {boolean}
+ */
+function isExpiredReceiptError(err) {
+  return (
+    err?.status === 409 &&
+    (err?.code === "expired_receipt" || err?.message === EXPIRED_MOVE_MESSAGE)
+  );
+}
+
+/**
  * Ask lunad whether this operation already landed. The receipt is keyed by the
  * id the client made when the batch started, needs no grant on the original
  * path, and survives a Member's grant being revoked by the delete. A missing
@@ -728,6 +754,12 @@ export default function PhotosPage() {
   // Cancelling before the attempt stores nothing; a later confirmation gets a
   // new id instead of one that may have aged past the receipt window.
   const trashOpRef = useRef(/** @type {Map<string, string>} */ (new Map()));
+  // A path whose receipt can no longer prove a move stays blocked until a
+  // successful refresh supplies a row for it with a NEW identity. Cancelling
+  // a dialog or waiting out a timer must not release it: the stale row can
+  // still be selected, and a fresh id would then trash a same-size
+  // replacement at the same path.
+  const blockedTrashPathsRef = useRef(/** @type {Map<string, string>} */ (new Map()));
   const [trashAlbum, setTrashAlbum] = useState(null);
   const [shareAlbum, setShareAlbum] = useState(null);
   const [albumPick, setAlbumPick] = useState(/** @type {object[]|null} */ (null));
@@ -1294,6 +1326,21 @@ export default function PhotosPage() {
         : (photoQuery.data?.pages || []).flatMap((p) => p.items || []),
     [duplicatesView, duplicatePhotos, photoQuery.data],
   );
+
+  // Only a successfully refreshed row with different facts releases a block.
+  // A failed or slow refresh leaves the stale row in the cache, whose
+  // fingerprint still matches the one we blocked.
+  useEffect(() => {
+    const blocked = blockedTrashPathsRef.current;
+    if (!blocked.size) return;
+    for (const photo of photos) {
+      const key = photoSelectionKey(photo);
+      const stale = blocked.get(key);
+      if (stale !== undefined && photoFingerprint(photo) !== stale) {
+        blocked.delete(key);
+      }
+    }
+  }, [photos]);
 
   // Newest/oldest loaded day keys (YYYY-MM-DD). Pages load contiguously from
   // the top (taken_at DESC, undated last), so once `oldest` reaches the jump
@@ -1936,9 +1983,9 @@ export default function PhotosPage() {
      */
     mutationFn: async ({ photo, op }) => {
       if (operationIdExpired(op)) {
-        // Drop the stale id so the only way to try again is a fresh
-        // confirmation from a refreshed grid, with a brand new id.
-        forgetTrashMove(photo);
+        // Drop the stale id and keep the path blocked: the only way to try
+        // again is a fresh confirmation from a refreshed grid.
+        blockTrashPath(photo);
         throw new Error(EXPIRED_MOVE_MESSAGE);
       }
       const key = photoSelectionKey(photo);
@@ -1959,10 +2006,11 @@ export default function PhotosPage() {
     },
     onSuccess: (_reconciled, { photo }) => finishSingleTrash(photo),
     onError: async (err, { photo, op }, before) => {
-      if (err.message === EXPIRED_MOVE_MESSAGE) {
+      if (err.message === EXPIRED_MOVE_MESSAGE || isExpiredReceiptError(err)) {
         // The photo may already be in Trash and the path may now hold someone
-        // else's file. Close both dialogs so no stale confirmation can send a
-        // fresh DELETE at that path, and point to a refresh instead.
+        // else's file. Close both dialogs and keep the path blocked so no
+        // stale confirmation can send a fresh DELETE at that path.
+        blockTrashPath(photo);
         setTrashPhoto(null);
         setLightbox(null);
         setError(null);
@@ -2047,6 +2095,22 @@ export default function PhotosPage() {
     const key = photoSelectionKey(photo);
     trashBaselineRef.current.delete(key);
     trashOpRef.current.delete(key);
+  };
+
+  /** @param {PhotosPhoto} photo */
+  const isTrashPathBlocked = (photo) =>
+    blockedTrashPathsRef.current.has(photoSelectionKey(photo));
+
+  /**
+   * Block a path whose move can no longer be proved. Drop the retained id and
+   * the stale selection, but keep the path on the blocked list: only a
+   * refreshed row with a new identity may release it.
+   * @param {PhotosPhoto} photo
+   */
+  const blockTrashPath = (photo) => {
+    blockedTrashPathsRef.current.set(photoSelectionKey(photo), photoFingerprint(photo));
+    forgetTrashMove(photo);
+    deselectMovedPhotos([photo]);
   };
 
   /**
@@ -2140,17 +2204,14 @@ export default function PhotosPage() {
       for (const photo of items) {
         const key = photoSelectionKey(photo);
         const op = ops?.get(key);
-        // Past lunad's one-day receipt window the id cannot prove whether the
-        // move landed. This photo is a per-item failure: skip it, keep
-        // deleting the rest, and drop its retained id so only a fresh
+        // A path blocked earlier, or an id past lunad's one-day receipt
+        // window, is one photo's failure: skip it and keep deleting the rest.
+        // Both drop the retained id and keep the path blocked so only a fresh
         // confirmation from a refreshed grid can try that path again.
-        if (operationIdExpired(op)) {
-          forgetTrashMove(photo);
+        if (isTrashPathBlocked(photo) || operationIdExpired(op)) {
+          blockTrashPath(photo);
           ops?.delete(key);
           blocked.push(photo);
-          // Leave the live selection now too: a dismissed dialog must not
-          // let a stale selection confirm a replacement at this path.
-          deselectMovedPhotos([photo]);
           continue;
         }
         // A photo whose first delete landed but whose answer was lost carries
@@ -2180,7 +2241,19 @@ export default function PhotosPage() {
         // Retain the attempted id for a retry after a lost answer. A photo
         // that was never deleted has no id waiting to expire in `trashOpRef`.
         if (op) trashOpRef.current.set(key, op);
-        await deleteJson(url);
+        try {
+          await deleteJson(url);
+        } catch (err) {
+          // lunad can age the receipt out while this request is in flight.
+          // Its 409 is one photo's block, not a failure of the whole batch.
+          if (isExpiredReceiptError(err)) {
+            blockTrashPath(photo);
+            ops?.delete(key);
+            blocked.push(photo);
+            continue;
+          }
+          throw err;
+        }
         trashed.push(photo);
       }
     },
@@ -3841,12 +3914,21 @@ export default function PhotosPage() {
         }}
         onDownload={() => downloadSelected(selection.selectedItems)}
         onTrash={() => {
+          // A stale row from a failed refresh can still be selected. Keep
+          // blocked paths out of the confirmation entirely.
+          const blocked = selection.selectedItems.filter(isTrashPathBlocked);
+          const eligible = selection.selectedItems.filter((p) => !isTrashPathBlocked(p));
+          if (blocked.length) {
+            deselectMovedPhotos(blocked);
+            reportBlockedTrashPhotos(blocked);
+          }
+          if (!eligible.length) return;
           trashBulkTokenRef.current += 1;
           trashBulkOpenRef.current = true;
           // No operation id until the person confirms. Allocating on open
           // would let a cancelled batch leave an id that expires while the
           // photo stays in the library, blocking the next confirmation.
-          setTrashBulk({ items: selection.selectedItems });
+          setTrashBulk({ items: eligible });
         }}
       />
 
@@ -3873,7 +3955,13 @@ export default function PhotosPage() {
           onFavorite={(p) => favorite.mutate(p)}
           onShare={setSharePhoto}
           onAlbum={(p) => setAlbumPick([p])}
-          onTrash={(photo) => setTrashPhoto({ photo })}
+          onTrash={(photo) => {
+            if (isTrashPathBlocked(photo)) {
+              reportBlockedTrashPhotos([photo]);
+              return;
+            }
+            setTrashPhoto({ photo });
+          }}
           onSetCover={albumView ? (p) => setAlbumCover.mutate(p) : undefined}
           slideshow={slideshow}
           onSlideshowChange={setSlideshow}
@@ -3898,6 +3986,13 @@ export default function PhotosPage() {
         onConfirm={() => {
           if (!trashPhoto) return;
           const { photo } = trashPhoto;
+          // A receipt may have expired while the dialog was open.
+          if (isTrashPathBlocked(photo)) {
+            blockTrashPath(photo);
+            reportBlockedTrashPhotos([photo]);
+            setTrashPhoto(null);
+            return;
+          }
           // Allocate on confirmation, not when the dialog opened. An id from
           // a cancelled confirmation could age past the receipt window while
           // the photo was never deleted, and then block a real delete. An
@@ -3927,9 +4022,21 @@ export default function PhotosPage() {
           // this succeeds, closing the dialog would strand it as an error
           // toast next to the success one.
           setError(null);
+          // A path can become blocked while this dialog is open. Keep it out
+          // of the delete and report it instead of minting a fresh id for a
+          // row that may name a same-size replacement.
+          const blockedNow = trashBulk.items.filter(isTrashPathBlocked);
+          const items = trashBulk.items.filter((p) => !isTrashPathBlocked(p));
+          for (const photo of blockedNow) blockTrashPath(photo);
+          if (!items.length) {
+            reportBlockedTrashPhotos(blockedNow);
+            trashBulkOpenRef.current = false;
+            setTrashBulk(null);
+            return;
+          }
           /** @type {Map<string, string>} */
           const ops = new Map();
-          for (const photo of trashBulk.items) {
+          for (const photo of items) {
             const key = photoSelectionKey(photo);
             // Reuse the id of a move already attempted, so a retry settles
             // from its receipt instead of deleting a replacement at the path.
@@ -3939,12 +4046,12 @@ export default function PhotosPage() {
             ops.set(key, trashOpRef.current.get(key) || newOperationId());
           }
           trashMany.mutate({
-            items: trashBulk.items,
+            items,
             trashed: [],
             token: trashBulkTokenRef.current,
             before: trashBulk.before,
             skipped: trashBulk.skipped,
-            blocked: trashBulk.blocked || [],
+            blocked: [...(trashBulk.blocked || []), ...blockedNow],
             ops,
           });
         }}

@@ -1441,6 +1441,17 @@ pub(crate) fn invalidate_parent_listing(state: &AppState, drive_id: &str, rel: &
 /// at the original path. Refuse instead of turning the retry into a new delete.
 const EXPIRED_RECEIPT_MESSAGE: &str =
     "Luna can't check that move anymore. Refresh Photos and try again.";
+/// Stable code so a client can treat an expiry that arrives mid-batch as one
+/// blocked photo instead of a failure of the whole batch.
+const EXPIRED_RECEIPT_CODE: &str = "expired_receipt";
+
+fn expired_receipt_error() -> ApiError {
+    json_error_code(
+        StatusCode::CONFLICT,
+        EXPIRED_RECEIPT_CODE,
+        EXPIRED_RECEIPT_MESSAGE,
+    )
+}
 
 /// Reconcile a receipt whose move may have landed. The metadata work after the
 /// rename (private row, provenance, grants, previews) must finish before the
@@ -1458,7 +1469,7 @@ fn reconcile_delete_receipt(
             &receipt.path,
             &receipt.trash_path,
             &receipt.op_id,
-            receipt.snapshot.source_identity(),
+            &receipt.snapshot,
         )?
     {
         // Repair the records of the item this receipt moved, never whatever
@@ -1519,7 +1530,7 @@ async fn replayed_delete(
     .await
     .map_err(map_files_err)?;
     if expired {
-        return Err(json_error(StatusCode::CONFLICT, EXPIRED_RECEIPT_MESSAGE));
+        return Err(expired_receipt_error());
     }
     Ok(replayed)
 }
@@ -1736,9 +1747,7 @@ async fn delete_entry(
                 "That move belongs to a different file. Refresh Photos and try again.",
             ));
         }
-        Ok(Deleted::ExpiredReceipt) => {
-            return Err(json_error(StatusCode::CONFLICT, EXPIRED_RECEIPT_MESSAGE));
-        }
+        Ok(Deleted::ExpiredReceipt) => return Err(expired_receipt_error()),
         Ok(Deleted::Changed) => {
             return Err(json_error(
                 StatusCode::CONFLICT,

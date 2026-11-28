@@ -2903,17 +2903,30 @@ pub struct DeleteReceipt {
 }
 
 /// The pre-rename facts a replay needs. `source_dev`/`source_ino` are the
-/// source entry's filesystem identity; `private_id` is the private row that
-/// belonged to it; `original_path`/`private_*` are the trash provenance as it
-/// stood before the move; `grant_ids` are the exact path grants this move
-/// revokes. Capturing them before the rename stops a replay from treating a
-/// replacement at the original path as the deleted item.
+/// source entry's filesystem identity, and `source_hash`/`source_size` are its
+/// bytes: a filesystem may reuse a device/inode pair after unlink, but a
+/// replacement cannot also inherit the original's contents. `private_id` is
+/// the private row that belonged to it; `original_path` is the logical path,
+/// `source_disk_path` the on-disk one with private names still in place, and
+/// `private_*` the trash provenance as it stood before the move; `grant_ids`
+/// are the exact path grants this move revokes. Capturing them before the
+/// rename stops a replay from treating a replacement at the original path as
+/// the deleted item.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeleteSnapshot {
     pub source_dev: Option<u64>,
     pub source_ino: Option<u64>,
+    /// BLAKE3 of the source file's bytes before the rename (hex). Absent for
+    /// folders and for entries that could not be read.
+    pub source_hash: Option<String>,
+    /// Length of the source file before the rename. Absent for folders.
+    pub source_size: Option<u64>,
     pub private_id: String,
     pub original_path: String,
+    /// Drive-relative disk path before any rename or private-row repath. A
+    /// private form's answers sidecar lives beside this spelling, which no
+    /// longer translates once the row has moved into Trash.
+    pub source_disk_path: String,
     pub private_owner: String,
     pub private_path: String,
     pub grant_ids: Vec<String>,
@@ -2924,6 +2937,16 @@ impl DeleteSnapshot {
     pub fn source_identity(&self) -> Option<(u64, u64)> {
         match (self.source_dev, self.source_ino) {
             (Some(dev), Some(ino)) => Some((dev, ino)),
+            _ => None,
+        }
+    }
+
+    /// Content identity of a regular source, when it could be hashed. Both
+    /// halves are needed: a size alone is shared by unrelated files, and a
+    /// hash alone says nothing about which entry the bytes came from.
+    pub fn source_content(&self) -> Option<(&str, u64)> {
+        match (&self.source_hash, self.source_size) {
+            (Some(hash), Some(size)) => Some((hash, size)),
             _ => None,
         }
     }

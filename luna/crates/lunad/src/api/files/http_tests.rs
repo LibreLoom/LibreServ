@@ -3320,6 +3320,73 @@ async fn an_incomplete_receipt_never_adopts_a_replacement_at_the_original_path()
     assert!(!files::trash_entry_exists(&conn, "photos", "photo.jpg", &planned).unwrap());
 }
 
+/// A same-size replacement written into the original inode can keep the very
+/// same device/inode pair — an in-place rewrite does, and a filesystem may
+/// reuse the number after an unlink. Only the bytes captured in the receipt
+/// can tell the two apart, so a replay must refuse this one instead of
+/// resuming a delete against the replacement.
+#[tokio::test]
+async fn an_incomplete_receipt_refuses_a_same_inode_replacement_with_new_bytes() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    // Hold the original inode open through the write below. The replacement
+    // therefore cannot hide the bug by picking up a different inode number:
+    // dev+ino match, and only the content fingerprint can reject it.
+    let held = std::fs::File::open(&source).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let op = "op-same-inode-replacement";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    let prefix = files::trash_entry_prefix(op);
+
+    let (planned, original) = {
+        let conn = state.db.lock().unwrap();
+        let user = crate::db::get_user_by_username(&conn, "max")
+            .unwrap()
+            .unwrap();
+        let planned = files::planned_trash_path(&conn, "photos", "photo.jpg", &prefix).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        let identity = snapshot.source_identity().unwrap();
+        let hash = snapshot.source_hash.clone().unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &user.id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        assert_eq!(snapshot.source_size, Some(1200));
+        (planned, (identity, hash))
+    };
+
+    // Truncate in place: no unlink, so the inode number cannot change. The
+    // bytes change, which is the only remaining proof this is a replacement.
+    std::fs::write(&source, vec![b'b'; 1200]).unwrap();
+    let now = files::trash_move_snapshot(&state.db.lock().unwrap(), "photos", "photo.jpg").unwrap();
+    assert_eq!(now.source_identity(), Some(original.0));
+    assert_ne!(now.source_hash.as_deref(), Some(original.1.as_str()));
+
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::CONFLICT);
+    assert_eq!(std::fs::read(&source).unwrap(), vec![b'b'; 1200]);
+
+    let conn = state.db.lock().unwrap();
+    let receipt = crate::db::get_delete_receipt(&conn, op).unwrap().unwrap();
+    assert!(!receipt.completed, "the receipt is left untouched");
+    assert_eq!(receipt.trash_path, planned);
+    assert!(!files::trash_entry_exists(&conn, "photos", "photo.jpg", &planned).unwrap());
+    drop(held);
+}
+
 /// A destination already taken by an earlier delete makes the rename choose a
 /// suffixed entry. An incomplete receipt seeded with the first candidate must
 /// not treat that unrelated entry as proof of this move: replay verifies the
@@ -3372,15 +3439,8 @@ async fn a_collision_lands_on_the_entry_the_receipt_records() {
         // The occupancy probe alone is not enough: identity must reject it.
         assert!(files::trash_entry_exists(&conn, "photos", "photo.jpg", &planned).unwrap());
         assert!(
-            !files::trash_entry_matches(
-                &conn,
-                "photos",
-                "photo.jpg",
-                &planned,
-                op,
-                snapshot.source_identity(),
-            )
-            .unwrap(),
+            !files::trash_entry_matches(&conn, "photos", "photo.jpg", &planned, op, &snapshot,)
+                .unwrap(),
             "the occupied first candidate is a different file, even at the same size"
         );
     }
@@ -3656,6 +3716,93 @@ async fn replay_moves_a_private_forms_answers_with_the_repaired_item() {
         item.id
     );
     let moved = trash.join(format!("{leaf}.responses.sqlite"));
+    assert!(moved.exists(), "the answers followed the repaired item");
+    assert!(!answers.exists(), "the old opaque sidecar is gone");
+}
+
+/// A crash can land after the private row was repathed but before the form's
+/// answers sidecar followed it. The old logical path no longer translates to
+/// the opaque disk name then, so replay must relocate the sidecar from the
+/// disk path the receipt captured before the rename.
+#[tokio::test]
+async fn replay_moves_answers_after_the_private_row_was_already_repathed() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("family")).unwrap();
+    let (dir, app) = test_app(mount.path());
+    let (sam_cookie, sam_csrf, sam_id) = admin_and_sam(&app).await;
+
+    let item = crate::private::create(mount.path(), "family/rsvp.lunaform", &sam_id).unwrap();
+    let recorded_disk_path = crate::private::disk_rel(mount.path(), "family/rsvp.lunaform");
+    assert!(recorded_disk_path.contains(".luna-"));
+    let form = mount.path().join(&recorded_disk_path);
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"answers").unwrap();
+
+    let op = "op-answers-after-repath";
+    let prefix = files::trash_entry_prefix(op);
+    let planned = {
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        let planned =
+            files::planned_trash_path(&conn, "photos", "family/rsvp.lunaform", &prefix).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "family/rsvp.lunaform").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &sam_id,
+            "photos",
+            "family/rsvp.lunaform",
+            None,
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        planned
+    };
+    let entry = planned.strip_prefix(".luna-trash/").unwrap().to_string();
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let trash = layout.trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let leaf = crate::private::disk_leaf(mount.path(), "family/rsvp.lunaform").unwrap();
+    files::rename_noreplace(&form, &trash.join(&leaf)).unwrap();
+
+    // Crash point: only the private row moved. The receipt is still incomplete
+    // and its old logical path has lost the opaque mapping to this form.
+    let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+    assert_eq!(
+        crate::db::get_delete_receipt(&conn, op)
+            .unwrap()
+            .unwrap()
+            .snapshot
+            .source_disk_path,
+        recorded_disk_path
+    );
+    let new_rel = format!("{}/{entry}", layout.trash_name());
+    crate::private::repath(mount.path(), "family/rsvp.lunaform", &new_rel).unwrap();
+    assert!(crate::private::item_at(mount.path(), "family/rsvp.lunaform").is_none());
+    assert!(answers.exists());
+    let moved = trash.join(format!("{leaf}.responses.sqlite"));
+    assert!(!moved.exists());
+
+    let res = call(
+        &app,
+        json_req(
+            Method::GET,
+            &format!("/api/v1/drives/photos/files/delete-receipt?op={op}"),
+            "",
+            Some(&sam_cookie),
+            Some(&sam_csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let receipt: serde_json::Value = body_json(res).await;
+    assert_eq!(receipt["completed"], true);
+
+    assert_eq!(
+        crate::private::item_at(mount.path(), &new_rel).unwrap().id,
+        item.id
+    );
     assert!(moved.exists(), "the answers followed the repaired item");
     assert!(!answers.exists(), "the old opaque sidecar is gone");
 }

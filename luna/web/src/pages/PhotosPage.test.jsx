@@ -3430,13 +3430,26 @@ describe("PhotosPage", () => {
     expect(receiptOps).toHaveLength(before);
     expect(screen.queryByText("2 selected")).not.toBeInTheDocument();
 
-    // After a refresh the grid shows the replacement. Choosing it again must
-    // allocate a new id: the expired one was dropped with the blocked photo.
+    // The stale row is still in the grid after a failed or slow refresh.
+    // Selecting it again must NOT send a fresh DELETE with a new id.
+    fireEvent.click(await screen.findByLabelText("two.jpg"));
+    expect(
+      screen.queryByRole("dialog", { name: "Move selected to trash?" }),
+    ).not.toBeInTheDocument();
+    expect(deleted).toEqual(["two.jpg", "three.jpg"]);
+
+    // A successful refresh that supplies a row with new facts releases the
+    // path. Choosing that row allocates a new id and can delete the file.
     photos.splice(0, photos.length, {
       drive_id: "a", path: "two.jpg", name: "two.jpg", size: 9999,
       taken_at: 1_700_000_300, thumb: "/t2b", kind: "image",
     });
-    fireEvent.click(await screen.findByLabelText("two.jpg"));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["photos"] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Clear selection/i }));
+    fireEvent.contextMenu(await screen.findByLabelText("two.jpg"));
     fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
     fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
     await waitFor(() => expect(deleted).toEqual(["two.jpg", "three.jpg", "two.jpg"]));
@@ -3543,11 +3556,10 @@ describe("PhotosPage", () => {
 
   it("blocks a single expired receipt instead of reusing its id on a replacement", async () => {
     window.history.replaceState(null, "", "/photos#library");
-    stubPhotosFetch({
-      photosItems: [
-        { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
-      ],
-    });
+    const photos = [
+      { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+    ];
+    stubPhotosFetch({ photosItems: photos });
     const baseFetch = globalThis.fetch;
     /** @type {{ op: string|null, size: string|null }[]} */
     const deletes = [];
@@ -3584,7 +3596,7 @@ describe("PhotosPage", () => {
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderPhotos({ client, withToaster: true });
-    fireEvent.click(await screen.findByLabelText("one.jpg"));
+    fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
     fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Move to trash?" }))
       .getByRole("button", { name: "Move to trash" }));
@@ -3609,16 +3621,88 @@ describe("PhotosPage", () => {
       screen.getByText("Refresh Photos, then select the photo again to try. It may already be in Trash."),
     ).toBeInTheDocument();
 
-    // A fresh confirmation from the refreshed grid allocates a new id.
+    // Until a refresh supplies a row with new facts, the stale selection is
+    // still blocked: reopening the lightbox must not offer another delete.
     fireEvent.click(await screen.findByLabelText("one.jpg"));
+    expect(
+      screen.queryByRole("dialog", { name: "Move to trash?" }),
+    ).not.toBeInTheDocument();
+    expect(deletes).toHaveLength(1);
+
+    // A successful refresh with a new identity releases the path, and a
+    // fresh confirmation gets a new id.
+    photos.splice(0, photos.length, {
+      drive_id: "a", path: "one.jpg", name: "one.jpg", size: 9999,
+      taken_at: 1_700_000_300, thumb: "/t1b", kind: "image",
+    });
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["photos"] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
     fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Move to trash?" }))
       .getByRole("button", { name: "Move to trash" }));
     await waitFor(() => expect(deletes).toHaveLength(2));
     expect(deletes[1].op).toBeTruthy();
     expect(deletes[1].op).not.toBe(deletes[0].op);
-    expect(deletes[1].size).toBe("1200");
+    expect(deletes[1].size).toBe("9999");
     nowSpy.mockRestore();
+  });
+
+  it("blocks only the photo whose receipt expires mid-batch and moves the rest", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    const photos = [
+      { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+      { drive_id: "a", path: "two.jpg", name: "two.jpg", size: 2300, taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+    ];
+    stubPhotosFetch({ photosItems: photos });
+    const baseFetch = globalThis.fetch;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    /** @type {string[]} */
+    const deleted = [];
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "DELETE" && u.includes("?path=")) {
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
+        deleted.push(path);
+        if (path === "one.jpg") {
+          // The id passed the client's own expiry check, but lunad's receipt
+          // aged out while the request was in flight: a 409, not a network
+          // error. The client clock is untouched, so the next photo in the
+          // batch must not be swept up by the same failure.
+          return new Response(JSON.stringify({
+            error: "Luna can't check that move anymore. Refresh Photos and try again.",
+            code: "expired_receipt",
+          }), { status: 409, headers: jsonHeaders });
+        }
+        return new Response("{}", { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByLabelText("two.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+
+    // The 409 is one photo's block, not the end of the batch.
+    await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg"]));
+    expect(await screen.findByText("Moved to Trash.")).toBeInTheDocument();
+    expect(screen.getByText("Luna couldn't check that move.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Refresh Photos, then select the photo again to try. It may already be in Trash."),
+    ).toBeInTheDocument();
+
+    // The stale row stays blocked until a refresh supplies a new identity.
+    fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Move selected to trash?" })).not.toBeInTheDocument(),
+    );
+    expect(deleted).toEqual(["one.jpg", "two.jpg"]);
   });
 
   it("a cancelled bulk confirmation leaves no id to expire before the next try", async () => {
