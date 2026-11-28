@@ -247,11 +247,24 @@ async function snapshotTrashEntries(items) {
 }
 
 /**
+ * The pre-delete Trash baseline for one photo. A photo whose earlier delete
+ * landed but whose probe failed keeps its own baseline across dialogs; using a
+ * sibling's would already contain this photo's entry and turn its lost delete
+ * response into a retry that can never be reconciled.
+ * @param {PhotosPhoto} photo
+ * @param {Record<string, Set<string>|null>|undefined} snapshot the batch's drive-keyed snapshot
+ * @param {Map<string, Set<string>|null>|undefined} [retained] per-photo baselines
+ */
+function trashBaselineFor(photo, snapshot, retained) {
+  return retained?.get(photoSelectionKey(photo)) || snapshot?.[photo.drive_id];
+}
+
+/**
  * Carry a batch's original snapshot into its retries. Re-listing Trash before
  * a retry would record an entry left by a landed-but-unconfirmed delete as
  * preexisting, so that photo's own 404 could never be reconciled and it would
- * strand every later photo on every retry. Only drives with no carried
- * snapshot need a fresh listing.
+ * strand every later photo on every retry. Only photos with neither a carried
+ * drive snapshot nor their own retained baseline need a fresh listing.
  * @param {PhotosPhoto[]} items
  * @param {Record<string, Set<string>|null>|undefined} carried
  * @param {Map<string, Set<string>|null>} [retained]
@@ -263,17 +276,14 @@ async function snapshotForTrashBatch(items, carried, retained) {
   // A drive whose first listing failed has no evidence to carry: recapture it
   // on retry, or a delete that lands later can never be reconciled.
   for (const key of Object.keys(snapshot)) if (snapshot[key] === null) delete snapshot[key];
-  // A photo whose delete landed but whose probe failed keeps the baseline from
-  // before that delete, even across dialog instances. Listing Trash again here
-  // would already show the entry it created, so its next 404 could never be
-  // confirmed and it would strand every photo behind it.
-  if (retained) {
-    for (const photo of items) {
-      const baseline = retained.get(photoSelectionKey(photo));
-      if (baseline) snapshot[photo.drive_id] = baseline;
-    }
-  }
-  const fresh = items.filter((p) => !Object.prototype.hasOwnProperty.call(snapshot, p.drive_id));
+  // Kept out of the drive-keyed snapshot on purpose: two photos on one drive
+  // can hold different baselines, and the last write would hide the first
+  // photo's own entry from its probe. Each photo reads its own via
+  // trashBaselineFor instead.
+  const fresh = items.filter((p) =>
+    !Object.prototype.hasOwnProperty.call(snapshot, p.drive_id)
+    && !retained?.get(photoSelectionKey(p)),
+  );
   if (fresh.length) Object.assign(snapshot, await snapshotTrashEntries(fresh));
   return snapshot;
 }
@@ -286,9 +296,10 @@ async function snapshotForTrashBatch(items, carried, retained) {
  * An unreadable listing fails safe and keeps the photo in the retry list.
  * @param {PhotosPhoto} photo
  * @param {Record<string, Set<string>|null>} snapshot
+ * @param {Map<string, Set<string>|null>} [retained]
  */
-async function trashHasNewEntry(photo, snapshot) {
-  const before = snapshot[photo.drive_id];
+async function trashHasNewEntry(photo, snapshot, retained) {
+  const before = trashBaselineFor(photo, snapshot, retained);
   if (!before) return false;
   try {
     const res = await apiFetch(
@@ -602,8 +613,9 @@ export default function PhotosPage() {
   const trashBulkTokenRef = useRef(0);
   const trashBulkOpenRef = useRef(false);
   // A landed delete whose reconciliation probe failed stays in the retry list.
-  // Keep its pre-delete Trash snapshot keyed by photo identity so a later
-  // dialog cannot recapture a listing that already holds the moved photo.
+  // Keep its pre-delete Trash snapshot keyed by photo identity: two photos on
+  // one drive can land in separate batches, and a shared drive baseline would
+  // already hold the first photo's entry when its own probe runs.
   const trashBaselineRef = useRef(/** @type {Map<string, Set<string>|null>} */ (new Map()));
   const [trashAlbum, setTrashAlbum] = useState(null);
   const [shareAlbum, setShareAlbum] = useState(null);
@@ -653,6 +665,12 @@ export default function PhotosPage() {
   // `restoreRef.done` is a ref flip, so the queued-refresh effect needs a state
   // change to re-check its hold when a deep link finishes paging.
   const [restoreDoneTick, setRestoreDoneTick] = useState(0);
+  // A scan that finishes mid-restore can queue its refresh while the old
+  // listing is still paging. The refresh may be the only thing that reveals a
+  // photo indexing just added to a cached page, so hold `p=` through that one
+  // refresh rather than declaring the photo missing. The flag bounds the hold
+  // to a single refresh per restore; a genuinely missing photo must not stick.
+  const restoreRefreshHandoffRef = useRef(false);
   // `#albums/<home>/<id>` names an album, not an object — the hash can only
   // open the album once the albums query has delivered it.
   const pendingAlbumRef = useRef(
@@ -829,6 +847,8 @@ export default function PhotosPage() {
       if (parsed.photo || parsed.y) {
         // Back/forward onto a `?y=`/`?p=` entry restores scroll and reopens
         // the photo through the same page-until-found restore a load runs.
+        // A new target gets its own single queued-refresh hold.
+        restoreRefreshHandoffRef.current = false;
         restoreRef.current = {
           y: parsed.y || 0,
           photo: parsed.photo || null,
@@ -1300,7 +1320,11 @@ export default function PhotosPage() {
         // A failed page owns the screen until the person retries. Queueing a
         // completion here would reload loaded pages right after Try again.
         pendingIdleRefreshRef.current = null;
-      } else if (timelineFetchingRef.current) {
+      } else if (timelineFetchingRef.current || !restoreRef.current.done) {
+        // A deep-link restore can be waiting for the timeline to draw with no
+        // listing request active. A full reload here would reload every cached
+        // page and delay the restore's next one, so hold it for the same
+        // restore-done tick the idle status handler uses to drain its queue.
         queueIdleRefresh(`indexing:${foundCountRef.current}`, true);
       } else {
         queryClient.invalidateQueries(
@@ -1873,8 +1897,8 @@ export default function PhotosPage() {
       // landed-but-unconfirmed delete could become its own baseline on retry
       // and strand the batch. A Member can only read some drives, so skip
       // those photos instead of blocking the ones Luna can move.
-      const eligible = items.filter((photo) => snapshot[photo.drive_id]);
-      const skipped = items.filter((photo) => !snapshot[photo.drive_id]);
+      const eligible = items.filter((photo) => trashBaselineFor(photo, snapshot, trashBaselineRef.current));
+      const skipped = items.filter((photo) => !trashBaselineFor(photo, snapshot, trashBaselineRef.current));
       args.skipped = [...(carriedSkipped || []), ...skipped];
       args.allSkipped = !eligible.length;
       if (!eligible.length) {
@@ -1936,6 +1960,7 @@ export default function PhotosPage() {
               landedInTrash = await trashHasNewEntry(
                 failed,
                 /** @type {Record<string, Set<string>|null>} */ (before),
+                trashBaselineRef.current,
               );
             }
           }
@@ -1947,12 +1972,13 @@ export default function PhotosPage() {
       // The uncertain one counts as moved only when the probe confirmed it.
       const confirmed = failed && landedInTrash ? [...trashed, failed] : trashed;
       for (const photo of confirmed) trashBaselineRef.current.delete(photoSelectionKey(photo));
-      if (failed && !landedInTrash && before?.[failed.drive_id]) {
+      if (failed && !landedInTrash) {
         // The photo goes back into the retry list with its outcome unresolved.
-        // Keep the snapshot that predates its delete: if this dialog is
+        // Keep the baseline that predates its own delete: if this dialog is
         // dismissed, a fresh listing would already contain the landed entry
         // and the photo would block every later one forever.
-        trashBaselineRef.current.set(photoSelectionKey(failed), before[failed.drive_id]);
+        const baseline = trashBaselineFor(failed, before, trashBaselineRef.current);
+        if (baseline) trashBaselineRef.current.set(photoSelectionKey(failed), baseline);
       }
       if (retry.length === 0) {
         // The final delete landed but its response was lost. Treat the batch
@@ -2622,6 +2648,8 @@ export default function PhotosPage() {
       r.y > 0
       && document.documentElement.scrollHeight < r.y + window.innerHeight;
     const needPhoto = !!r.photo && photoHit < 0;
+    // The fetching guard above holds us through the refresh handed off below:
+    // reaching here means it settled, so coverage is re-checked with its data.
     if ((needY || needPhoto) && photoQuery.hasNextPage && r.pages < 60) {
       if (!photoQuery.isFetchingNextPage) {
         r.pages += 1;
@@ -2629,6 +2657,24 @@ export default function PhotosPage() {
         // effects. Page from the cached pages without cancelling it.
         photoQuery.fetchNextPage({ cancelRefetch: false });
       }
+      return;
+    }
+    // The listing ran out before the photo turned up. Indexing can add it to a
+    // page we already cached, but that scan's refresh is still queued here
+    // (the status and indexing handlers defer it while restore is pending).
+    // Run that one refresh now and hold the target until its data arrives,
+    // then re-check coverage below. Without this, finalizing here would strip
+    // `p=` before the refreshed page can show the photo.
+    if (needPhoto && !restoreRefreshHandoffRef.current && pendingIdleRefreshRef.current) {
+      pendingIdleRefreshRef.current = null;
+      restoreRefreshHandoffRef.current = true;
+      lastIdleRefreshAtRef.current = Date.now();
+      queryClient.invalidateQueries(
+        { queryKey: ["photos"] },
+        { cancelRefetch: false },
+      );
+      queryClient.invalidateQueries({ queryKey: ["photos-places"] });
+      queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
       return;
     }
     r.done = true;
@@ -2645,7 +2691,7 @@ export default function PhotosPage() {
     if (r.photo && photoHit >= 0) setLightbox({ key: r.photo });
     else if (!r.photo) setLightbox(null);
     writeHash();
-  }, [photos, photoQuery, writeHash, restoreTick, albumView, timelineMounted, drawTick, mapPage.lingers]);
+  }, [photos, photoQuery, writeHash, restoreTick, albumView, timelineMounted, drawTick, mapPage.lingers, queryClient]);
 
   // A switch scrolls the new page to the top; the deep-link `?y=` must not
   // carry the old page's depth to it.
