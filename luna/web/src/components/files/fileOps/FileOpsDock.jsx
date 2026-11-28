@@ -37,8 +37,12 @@ function measureDock(dock) {
   observer.observe(dock);
   // A breakpoint can change the bottom offset without resizing the card.
   window.addEventListener("resize", update);
+  // The card slides up when another bar needs its spot (CSS transition on
+  // `bottom`); re-measure once it lands.
+  dock.addEventListener("transitionend", update);
   return () => {
     observer.disconnect();
+    dock.removeEventListener("transitionend", update);
     window.removeEventListener("resize", update);
     root.removeProperty("--file-ops-clearance");
   };
@@ -153,7 +157,7 @@ export default function FileOpsDock() {
             animate={DOCK_SHOWN}
             exit={DOCK_EXIT}
             transition={DOCK_SPRING}
-            className="fixed inset-x-3 bottom-(--file-ops-bottom) z-40 [--file-ops-bottom:6rem] xl:inset-x-auto xl:right-6 xl:w-[400px] xl:[--file-ops-bottom:7rem]"
+            className="fixed inset-x-3 bottom-[calc(var(--file-ops-bottom)+var(--file-ops-lift,0px))] transition-[bottom] duration-(--motion-duration-medium1) ease-(--motion-easing-emphasized) motion-reduce:transition-none z-40 [--file-ops-bottom:6rem] xl:inset-x-auto xl:right-6 xl:w-[400px] xl:[--file-ops-bottom:7rem]"
           >
             <Card padding={false} noHeightAnim className="border-2 border-accent">
               <div className="flex items-center gap-2 p-3">

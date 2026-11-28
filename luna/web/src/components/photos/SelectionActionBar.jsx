@@ -123,18 +123,34 @@ export default function SelectionActionBar({
     const bar = barRef.current;
     if (!mounted || !bar) return;
     const root = document.documentElement.style;
+    const wide = typeof window.matchMedia === "function" ? window.matchMedia("(min-width: 640px)") : null;
     const update = () => {
-      root.setProperty(
-        "--photo-selection-clearance",
-        `calc(var(--file-ops-clearance) + ${bar.offsetHeight}px + 0.75rem)`,
-      );
+      const height = `${bar.offsetHeight}px + 0.75rem`;
+      if (wide?.matches) {
+        // The pill keeps its own spot; the file task card lifts above it.
+        root.setProperty("--file-ops-lift", `calc(${height})`);
+        root.setProperty(
+          "--photo-selection-clearance",
+          `max(var(--file-ops-clearance, 0px), calc(6rem + ${height}))`,
+        );
+      } else {
+        // The mobile bar sits on top of the card instead.
+        root.removeProperty("--file-ops-lift");
+        root.setProperty(
+          "--photo-selection-clearance",
+          `calc(var(--file-ops-clearance, 0px) + ${height})`,
+        );
+      }
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(bar);
+    wide?.addEventListener?.("change", update);
     return () => {
       observer.disconnect();
+      wide?.removeEventListener?.("change", update);
       root.removeProperty("--photo-selection-clearance");
+      root.removeProperty("--file-ops-lift");
     };
   }, [mounted]);
 
@@ -161,7 +177,7 @@ export default function SelectionActionBar({
   return createPortal(
     <div
       data-slot="selection-action-bar"
-      className="pointer-events-none fixed inset-x-0 bottom-[var(--file-ops-clearance,0px)] z-40 flex justify-center sm:bottom-[max(6rem,var(--file-ops-clearance,0px))] sm:px-4"
+      className="pointer-events-none fixed inset-x-0 bottom-[var(--file-ops-clearance,0px)] z-40 flex justify-center sm:bottom-24 sm:px-4"
     >
       <div
         ref={barRef}

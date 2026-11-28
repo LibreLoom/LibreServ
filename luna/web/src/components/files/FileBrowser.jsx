@@ -1961,16 +1961,6 @@ export default function FileBrowser({
               <div className="min-w-0 flex-1">
                 <p className={`text-xs font-mono ${fg} mb-1`}>
                   Current folder
-                  {segments.length > floorSegs.length ? (
-                    <>
-                      {" "}
-                      <InfoHint
-                        surface={surface}
-                        label="About the folder path"
-                        content="Select a folder in the path to go back to it. Drop files on one to move them there."
-                      />
-                    </>
-                  ) : null}
                 </p>
                 <div
                   className={`flex flex-wrap items-center gap-2 font-mono text-sm ${fg}`}
@@ -2057,6 +2047,13 @@ export default function FileBrowser({
                       </span>
                     );
                   })}
+                  {segments.length > floorSegs.length ? (
+                    <InfoHint
+                      surface={surface}
+                      label="About the folder path"
+                      content="Select a folder in the path to go back to it. Drop files on one to move them there."
+                    />
+                  ) : null}
                   {listBusy ? (
                     <Spinner size="sm" label="Loading folder" className={fg} />
                   ) : null}
