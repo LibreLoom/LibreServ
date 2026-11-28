@@ -644,9 +644,14 @@ textarea::placeholder {
        compositing layer and desynced parent box-shadows (the login card's
        ring-2 frame lagging behind the card on resize). With `backwards`
        the element returns to its natural style when the animation ends. */
-    /* EXPERIMENT: pop-in is off everywhere. Restore the line below to bring it back.
-       animation: pop-in 300ms var(--motion-easing-emphasized-decelerate) backwards; */
-    animation: none;
+    /* EXPERIMENT: pop-in is a quick fade only (no rise or scale). The original
+       was: animation: pop-in 300ms var(--motion-easing-emphasized-decelerate) backwards; */
+    animation: pop-in-fade 140ms var(--motion-easing-standard) backwards;
+}
+
+@keyframes pop-in-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
 }
 
 /* Staggered card grid entrance — rise up + subtle scale, cascading wave */
