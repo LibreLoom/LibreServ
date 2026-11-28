@@ -205,7 +205,7 @@ export default function SettingsPage() {
               onCategoryChange={selectCategory}
             />
           </div>
-          <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0 pl-10 pr-4 settings-scroll-clearance motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-right-1 duration-150">
+          <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0 pl-10 pr-4 settings-scroll-clearance">
             <div ref={categoryRef} hidden={searching}>
               <SettingsContent category={activeCategory} />
             </div>
@@ -216,7 +216,7 @@ export default function SettingsPage() {
         <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0 settings-scroll-clearance">
           {!showMobileContent || searching ? (
             <div className="px-4 pt-6">
-              <h1 className="text-xl font-mono font-normal text-secondary mb-4 motion-safe:animate-in motion-safe:fade-in duration-150">Settings</h1>
+              <h1 className="text-xl font-mono font-normal text-secondary mb-4">Settings</h1>
               <div className="mb-3">{searchBox}</div>
               {searching ? (
                 searchResults

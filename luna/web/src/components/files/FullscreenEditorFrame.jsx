@@ -526,11 +526,10 @@ export default function FullscreenEditorFrame({
           value: "save",
           label: "Save",
           icon: Save,
-          sub: canSaveNow ? "Keep your changes" : saving ? "Saving now" : "No changes to save",
           disabled: !canSaveNow,
         }]
       : []),
-    ...(onShare ? [{ value: "share", label: "Share", icon: Share, sub: "Send this file to someone" }] : []),
+    ...(onShare ? [{ value: "share", label: "Share", icon: Share }] : []),
     { value: "close", label: "Close", icon: X, note: "Esc" },
   ];
   const onMenuPick = (choice) => {

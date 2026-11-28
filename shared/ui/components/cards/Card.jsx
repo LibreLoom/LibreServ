@@ -8,7 +8,7 @@ import { ICON_SIZE } from "../../lib/ui-tokens";
  * @typedef {object} CardProps
  * @property {import('react').ReactNode} [children]
  * @property {string} [className]
- * @property {boolean} [noPopIn]
+ * @property {boolean} [late] Content that arrives after the page is already on screen: fades in quickly. Cards on first paint stay still.
  * @property {boolean} [noHeightAnim]
  * @property {import('react').ElementType} [icon]
  * @property {import('react').ReactNode} [title]
@@ -24,7 +24,8 @@ import { ICON_SIZE } from "../../lib/ui-tokens";
 function Card({
   children,
   className = "",
-  noPopIn = false,
+  late = false,
+  = false,
   noHeightAnim = false,
   icon: Icon,
   title,
@@ -37,7 +38,7 @@ function Card({
 }) {
   const { outerRef, innerRef } = useAnimatedHeight(!noHeightAnim);
 
-  const animationClass = noPopIn ? "" : "pop-in";
+  const animationClass = late ? "pop-in" : "";
 
   const surfaceClasses =
     surface === "primary"
@@ -92,7 +93,7 @@ function Card({
   // until the heights match again. Painting the clip keeps the rounded card
   // continuous through the resize.
   //
-  // pop-in MUST live on this clip, not the fill. The fill is a square; if it
+  // The late-content fade MUST live on this clip, not the fill. The fill is a square; if it
   // scales inside a rounded overflow box, corners look 90° until the
   // animation ends and the clip radius shows through.
   return (
@@ -106,7 +107,7 @@ function Card({
         animationClass,
         className,
       )}
-      style={{ transitionDuration: "var(--motion-duration-medium2)" }}
+      style={{ transitionDuration: "var(--motion-duration-short4)" }}
       onAnimationEnd={onAnimationEnd}
     >
       <As
@@ -134,7 +135,6 @@ function Card({
 Card.propTypes = {
   children: PropTypes.node,
   className: PropTypes.string,
-  noPopIn: PropTypes.bool,
   noHeightAnim: PropTypes.bool,
   icon: PropTypes.elementType,
   title: PropTypes.node,

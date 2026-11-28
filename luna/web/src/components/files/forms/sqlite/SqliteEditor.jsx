@@ -1390,7 +1390,6 @@ export function SqliteEditorSession({
               <Card
                 as="nav"
                 noHeightAnim
-                noPopIn
                 padding={false}
                 aria-label="Tables"
                 className="flex min-h-0 flex-col gap-2 p-2 md:m-2 md:min-w-[14rem] md:flex-1"
@@ -1664,7 +1663,7 @@ export function SqliteEditorSession({
                 {panel === "query" && query ? (
                   <h2
                     key="query-title"
-                    className="min-w-0 animate-[fade-in_var(--motion-duration-medium1)_var(--motion-easing-standard)_both] truncate font-mono text-sm text-secondary motion-reduce:animate-none"
+                    className="min-w-0 animate-[fade-in_var(--motion-duration-short3)_var(--motion-easing-standard)_both] truncate font-mono text-sm text-secondary motion-reduce:animate-none"
                   >
                     Query result
                   </h2>
@@ -1672,7 +1671,7 @@ export function SqliteEditorSession({
                   <h2
                     key="table-title"
                     data-tooltip={selected.name}
-                    className="min-w-0 animate-[fade-in_var(--motion-duration-medium1)_var(--motion-easing-standard)_both] truncate font-mono text-sm text-secondary motion-reduce:animate-none"
+                    className="min-w-0 animate-[fade-in_var(--motion-duration-short3)_var(--motion-easing-standard)_both] truncate font-mono text-sm text-secondary motion-reduce:animate-none"
                   >
                     {selected.name}
                   </h2>

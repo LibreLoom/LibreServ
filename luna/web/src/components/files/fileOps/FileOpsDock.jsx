@@ -155,7 +155,7 @@ export default function FileOpsDock() {
             transition={DOCK_SPRING}
             className="fixed inset-x-3 bottom-(--file-ops-bottom) z-40 [--file-ops-bottom:6rem] xl:inset-x-auto xl:right-6 xl:w-[400px] xl:[--file-ops-bottom:7rem]"
           >
-            <Card padding={false} noPopIn noHeightAnim className="border-2 border-accent">
+            <Card padding={false} noHeightAnim className="border-2 border-accent">
               <div className="flex items-center gap-2 p-3">
                 <div className="min-w-0 flex-1">
                   {/* The title swaps its words rather than snapping. `block`

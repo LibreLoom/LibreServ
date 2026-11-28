@@ -137,17 +137,6 @@ function DriveHomeCard({
     // The drive itself is fine; only its details failed. A member with a grant
     // can still open it, and an Admin gets no button rather than a guess.
     if (!isAdmin && entryGrant) shelf = { label: openLabel, to: openHref };
-  } else if (summary.isLoading) {
-    // Holds the height of the space reading that is about to arrive, so the card does not grow
-    // under the person's pointer.
-    body = (
-      <div className="min-h-24 space-y-3 motion-safe:animate-pulse" aria-hidden="true">
-        <div className="h-4 w-1/3 rounded-pill surface-secondary" />
-        <div className="h-8 w-1/2 rounded-pill surface-secondary" />
-        <div className="h-3 w-full rounded-pill surface-secondary" />
-      </div>
-    );
-    shelf = { label: openLabel, to: openHref };
   } else {
     body = (
       <div className="space-y-4">

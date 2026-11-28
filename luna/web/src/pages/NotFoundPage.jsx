@@ -323,8 +323,6 @@ function FindFile({ initialTerm, user, className }) {
               return (
                 <li
                   key={`${item.drive_id}:${item.path}`}
-                  className="motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:fill-mode-both"
-                  style={{ animationDelay: `${index * 50}ms` }}
                 >
                   <Link
                     to={href}

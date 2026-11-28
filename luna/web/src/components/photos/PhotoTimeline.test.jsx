@@ -3,14 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import PhotoThumb from "./PhotoThumb.jsx";
 import PhotoTimeline, { groupByDay } from "./PhotoTimeline.jsx";
 
-describe("PhotoThumb cascading animation", () => {
-  it("renders with cascade animation and reduced-motion accessibility classes", () => {
+describe("PhotoThumb animation", () => {
+  it("is still on first paint and keeps its reduced-motion classes", () => {
     const photo = { name: "beach.jpg", path: "beach.jpg", drive_id: "d1", thumb: "/t.jpg" };
     render(<PhotoThumb photo={photo} index={2} />);
 
     const button = screen.getByRole("button", { name: "beach.jpg" });
-    expect(button.className).toContain("animate-cascade-in");
-    expect(button.className).toContain("motion-reduce:animate-none");
+    expect(button.className).not.toContain("animate-cascade-in");
     expect(button.className).toContain("motion-reduce:transition-none");
   });
 
@@ -264,9 +263,3 @@ describe("PhotoTimeline next page", () => {
   });
 });
 
-describe("album cascade class", () => {
-  it("album cards use cascade-in animation class name", () => {
-    // Lightweight class contract used by AlbumsPanel.
-    expect("animate-cascade-in").toContain("cascade-in");
-  });
-});

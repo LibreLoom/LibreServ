@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
-/** Matches `--motion-duration-medium2` plus a little slack for transitionend miss. */
-export const HEIGHT_SETTLE_MS = 350;
+/** Matches `--motion-duration-short4` plus a little slack for transitionend miss. */
+export const HEIGHT_SETTLE_MS = 250;
 
 function prefersReducedMotion() {
   return typeof window !== "undefined"

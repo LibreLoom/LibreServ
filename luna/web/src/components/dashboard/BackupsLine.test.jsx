@@ -179,9 +179,9 @@ describe("BackupsLine", () => {
     expect(screen.queryByText("All backups")).not.toBeInTheDocument();
   });
 
-  it("pops in like the other dashboard cards", () => {
+  it("does not animate on its own; the dashboard fades its sections in", () => {
     const { container } = renderLine(rowsOf([backup()]), [{ id: "u1", username: "max", display_name: "Max" }]);
-    expect(container.querySelector(".pop-in")).not.toBeNull();
+    expect(container.querySelector(".pop-in")).toBeNull();
   });
 
   it("opens the all backups modal", async () => {

@@ -21,7 +21,7 @@ const SPRING = { type: "spring", duration: 0.24, bounce: 0.06 };
 const INSTANT = { duration: 0 };
 // The entrances a page's own pieces would play on mount (index.css). A page
 // sliding in already moves, so they wait until it lands.
-const ENTRANCES = ".animate-nav-slide-in, .animate-cascade-in";
+const ENTRANCES = ".pop-in";
 
 /** @param {import("react").ComponentProps<typeof Motion.div>} props */
 function SlideCell(props) {

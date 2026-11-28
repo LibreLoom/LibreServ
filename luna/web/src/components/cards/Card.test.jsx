@@ -4,6 +4,11 @@ import Card from "@libreloom/ui/components/cards/Card.jsx";
 import HeaderCard from "@libreloom/ui/components/cards/HeaderCard.jsx";
 
 describe("Card", () => {
+  it("fades in quickly only when it is late content", () => {
+    const { container } = render(<Card late>body</Card>);
+    expect(container.querySelector("[data-slot=card-clip]").className).toMatch(/\bpop-in\b/);
+  });
+
   it("puts layout className on the overflow clip and does not double-radius the fill", () => {
     const { container } = render(
       <Card className="mt-10 mb-4">body</Card>,
@@ -15,7 +20,8 @@ describe("Card", () => {
     expect(clip.className).toMatch(/mb-4/);
     expect(clip.className).toMatch(/overflow-hidden/);
     expect(clip.className).toMatch(/rounded-large-element/);
-    expect(clip.className).toMatch(/pop-in/);
+    // First paint is still: a card only fades in when it is `late`.
+    expect(clip.className).not.toMatch(/pop-in/);
     // Surface paint stays on the clip so height resize never flashes square
     // corners through a transparent wrapper.
     expect(clip.className).toMatch(/surface-secondary/);

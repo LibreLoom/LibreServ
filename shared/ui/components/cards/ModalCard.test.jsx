@@ -380,7 +380,7 @@ describe("ModalCard", () => {
       </ModalCard>,
     );
     const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveClass("pop-in");
+    expect(dialog).toHaveClass("modal-pop-in");
     // One animation on the dialog's own layer; nothing nested re-animates it.
     expect(dialog.querySelector("[data-slot=card]")).not.toHaveClass("pop-in");
     const overlay = dialog.closest("[data-slot=dialog-overlay]");

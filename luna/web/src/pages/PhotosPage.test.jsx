@@ -519,7 +519,7 @@ describe("PhotosPage", () => {
     const chrome = document.querySelector("[data-slot=photos-detail-chrome]");
     expect(chrome).toBeTruthy();
     expect(within(/** @type {HTMLElement} */ (chrome)).getByText("test")).toBeInTheDocument();
-    expect(chrome?.className).toContain("animate-nav-slide-in");
+    expect(chrome?.className).not.toContain("animate-nav-slide-in");
     expect(chrome?.className).toContain("mb-4");
     expect(chrome?.className).toContain("flex");
   });
@@ -613,7 +613,7 @@ describe("PhotosPage", () => {
     expect(mapCard?.className).toMatch(/\bmin-h-0\b/);
   });
 
-  it("shows a pop-in card while Luna is still finding photos", async () => {
+  it("shows a still card while Luna is still finding photos", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url) => {
@@ -659,7 +659,7 @@ describe("PhotosPage", () => {
     expect(await screen.findByText(/Found 4 photos on Family/i)).toBeInTheDocument();
     expect(screen.queryByText(/Previews stay on your drive/i)).not.toBeInTheDocument();
     const card = screen.getByText(/Looking through your drives/i).closest("[data-slot=card-clip]");
-    expect(card?.className).toMatch(/pop-in/);
+    expect(card?.className).not.toMatch(/pop-in/);
   });
 
   it("shows Places empty state entering like the other segments when there are no geotagged photos", async () => {
@@ -670,8 +670,7 @@ describe("PhotosPage", () => {
     const empty = document.querySelector("[data-slot=empty-state]");
     expect(empty).toBeTruthy();
     const clip = empty?.closest("[data-slot=card-clip]") || empty?.closest("[data-slot=card]");
-    // Mounts after the segment slide, so it cascades in like the rest, not Card's pop-in.
-    expect(clip?.className).toMatch(/animate-cascade-in/);
+    // First paint is still: no entrance class.
     expect(clip?.className).not.toMatch(/\bpop-in\b/);
   });
 

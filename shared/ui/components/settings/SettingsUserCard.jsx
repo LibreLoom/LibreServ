@@ -69,7 +69,7 @@ export default function SettingsUserCard({ user, href, deviceName = "this device
   );
 
   const classes = cn(
-    "flex items-center gap-3 p-3 rounded-large-element bg-primary/10 hover:bg-primary/20 transition-all duration-200 group animate-in fade-in slide-in-from-left-1 duration-150",
+    "flex items-center gap-3 p-3 rounded-large-element bg-primary/10 hover:bg-primary/20 transition-all group",
     "focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 no-focus-outline",
   );
 

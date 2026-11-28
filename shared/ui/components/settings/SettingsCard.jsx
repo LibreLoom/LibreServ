@@ -35,10 +35,10 @@ function SettingsCard({ index = 0, ...props }) {
     // the settings content panel scrolls past the card into blank space.
     <div
       data-settings-item="card"
-      className="animate-in fade-in slide-in-from-bottom-1 duration-150 overflow-hidden rounded-large-element motion-safe:transition-shadow"
+      className=" overflow-hidden rounded-large-element motion-safe:transition-shadow"
       style={{ animationDelay: `${delay}ms` }}
     >
-      <Card noPopIn {...props} />
+      <Card {...props} />
     </div>
   );
 }

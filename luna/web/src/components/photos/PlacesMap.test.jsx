@@ -114,13 +114,11 @@ describe("PlacesMap", () => {
     expect(screen.getByText(/location from the phone or camera/i)).toBeInTheDocument();
     const empty = document.querySelector("[data-slot=empty-state]");
     expect(empty).toBeTruthy();
-    // Mounts after the segment slide, so it cascades in like the rest, not Card's pop-in.
     const clip = empty?.closest("[data-slot=card-clip]") || empty?.closest("[data-slot=card]");
-    expect(clip?.className).toMatch(/animate-cascade-in/);
     expect(clip?.className).not.toMatch(/\bpop-in\b/);
   });
 
-  it("wraps the map in a Card that cascades in like other photos panels", () => {
+  it("wraps the map in a Card that is still on first paint", () => {
     render(
       <PlacesMap
         places={[{ key: "home", label: "Home", count: 2, lat: 37.7, lon: -122.4 }]}
@@ -129,7 +127,6 @@ describe("PlacesMap", () => {
     );
     expect(screen.getByTestId("map-container")).toBeInTheDocument();
     const card = document.querySelector("[data-slot=card]");
-    expect(card?.className).toMatch(/animate-cascade-in/);
     expect(card?.className).not.toMatch(/\bpop-in\b/);
     // Fills the Photos Places flex parent instead of a capped vh/px height.
     expect(card?.className).toMatch(/\bflex-1\b/);

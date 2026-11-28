@@ -1806,7 +1806,7 @@ export default function PhotosPage() {
       {filterChips.length > 0 && (
         <div
           key={filterChips.map((c) => c.id).join(",")}
-          className="mb-4 flex flex-wrap gap-2 animate-nav-slide-in"
+          className="mb-4 flex flex-wrap gap-2"
           data-slot="photos-filter-chips"
         >
           {filterChips.map((chip) => (
@@ -1863,7 +1863,7 @@ export default function PhotosPage() {
             || "filter"
           }
           data-slot="photos-detail-chrome"
-          className="mb-4 flex flex-wrap items-center justify-between gap-3 animate-nav-slide-in"
+          className="mb-4 flex flex-wrap items-center justify-between gap-3"
         >
           <div className="flex items-center gap-3 min-w-0">
             <Button
@@ -1990,7 +1990,7 @@ export default function PhotosPage() {
       )}
 
       {showOnThisDayPeek && memoriesCount > 0 && (
-        <div className="mb-4 animate-nav-slide-in" data-slot="memories-pill">
+        <div className="mb-4" data-slot="memories-pill">
           <div className="inline-flex items-center rounded-pill border-2 border-primary/20 surface-secondary transition-colors hover:border-accent">
             <button
               type="button"
@@ -2661,7 +2661,7 @@ function AlbumsPanel({
   return (
     <div className="space-y-4">
       <div
-        className="flex flex-wrap items-center gap-x-3 gap-y-2 animate-nav-slide-in"
+        className="flex flex-wrap items-center gap-x-3 gap-y-2"
         data-slot="albums-toolbar"
       >
         <Dropdown
@@ -2725,12 +2725,10 @@ function AlbumsPanel({
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
           {sorted.map((album, index) => {
             const manage = canManageAlbum(album, currentUser);
-            const animateEntrance = index < 12;
             return (
             <div
               key={`${album.home_drive_id}-${album.id}`}
-              className={`rounded-large-element surface-secondary overflow-hidden motion-reduce:animate-none ${animateEntrance ? "animate-cascade-in" : ""}`}
-              style={animateEntrance ? { animationDelay: `${index * 8}ms` } : undefined}
+              className={`rounded-large-element surface-secondary overflow-hidden`}
               data-slot="album-card"
             >
               <button

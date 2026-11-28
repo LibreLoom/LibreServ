@@ -7,7 +7,7 @@ function Digit({ digit }) {
   return (
     <span
       aria-hidden="true"
-      className="inline-block overflow-hidden align-bottom animate-in fade-in duration-200"
+      className="inline-block overflow-hidden align-bottom animate-in fade-in duration-150"
       style={{ height: STEP, lineHeight: STEP }}
     >
       <span

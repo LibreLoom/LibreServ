@@ -213,7 +213,7 @@ export default function UsersCategory() {
 
   return (
     <>
-      <div data-slot="users-category" className={userToDelete ? "pop-out" : "pop-in"}>
+      <div data-slot="users-category" >
         {users.isError && (
           <PageNotice variant="error" className="mb-4">
             {String(users.error?.message || "Couldn't load users. Try again.")}

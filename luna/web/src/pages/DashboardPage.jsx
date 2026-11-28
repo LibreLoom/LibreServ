@@ -35,7 +35,6 @@ import DriveHomeCard from "../components/dashboard/DriveHomeCard.jsx";
 import NewDriveCard from "../components/dashboard/NewDriveCard.jsx";
 import SharedAlbumsCard from "../components/dashboard/SharedAlbumsCard.jsx";
 import BackupsLine from "../components/dashboard/BackupsLine.jsx";
-import DashboardSkeleton from "../components/dashboard/DashboardSkeleton.jsx";
 
 const ProtectSheet = lazyWithPreload(() => import("../components/files/ProtectSheet.jsx"));
 const RecoveryPhraseCheck = lazyWithPreload(() => import("../components/cloud/RecoveryPhraseCheck.jsx"));
@@ -67,13 +66,8 @@ function getGreeting() {
 
 const NO_GRANTS = [];
 
-/** Gap between one section's entrance and the next, top to bottom. */
-const ENTRANCE_STEP_MS = 70;
-
-/** @param {number} index the section's place from the top */
-function entrance(index) {
-  return { className: "pop-in", style: { animationDelay: `${index * ENTRANCE_STEP_MS}ms` } };
-}
+/** Sections load in after the skeleton, so they fade in together. */
+const entrance = { className: "pop-in" };
 
 export default function DashboardPage() {
   const queryClient = useQueryClient();
@@ -172,7 +166,7 @@ export default function DashboardPage() {
     if (dashboardSettled) perfAppReady();
   }, [dashboardSettled]);
   // The sections wait for their first reads and arrive together, instead of pushing each other
-  // down one by one. A slow read cannot hold the page behind the placeholder for long.
+  // down one by one. A slow read cannot hold the page back for long.
   const { ready, waited } = useRevealWhenSettled(!initialLoading && dashboardSettled);
   const memberHasNothingShared =
     !isAdmin &&
@@ -247,12 +241,10 @@ export default function DashboardPage() {
       leftContent={<TipPill />}
       rightContent={headerPills}
     >
-      {!ready ? (
-        <DashboardSkeleton />
-      ) : (
+      {ready && (
       <div className="flex flex-col gap-8">
         {showConnectPaused && (
-          <div className="px-8" {...entrance(0)}>
+          <div className="px-8" {...entrance}>
             <PageNotice>
               {isAdmin
                 ? "Cloud backups are paused because this Luna is not connected to Luna Connect. Reconnect or remove this Luna on the Luna Connect website."
@@ -262,13 +254,13 @@ export default function DashboardPage() {
         )}
 
         {items.length > 0 && (
-          <div className="px-8" {...entrance(1)}>
+          <div className="px-8" {...entrance}>
             <NeedsYouCard items={items} onAction={handleAction} />
           </div>
         )}
 
         {rows.length > 0 && (
-          <div className="px-8" {...entrance(2)}>
+          <div className="px-8" {...entrance}>
             <DashboardBackups rows={rows} />
           </div>
         )}
@@ -279,7 +271,6 @@ export default function DashboardPage() {
               "grid grid-cols-1 gap-8 px-8 items-start pop-in",
               hasRecents && showDrivesColumn && "md:grid-cols-2",
             )}
-            style={entrance(3).style}
           >
             {hasRecents && (
               <div className="min-w-0">

@@ -382,8 +382,7 @@ export default function PlacesMap({
   if (!markers.length && !filtered) {
     return (
       <EmptyState
-        noPopIn
-        className="animate-cascade-in motion-reduce:animate-none"
+        className=""
         icon={MapPin}
         title="No places yet"
         description="Photos with a location from the phone or camera show here on the map."
@@ -397,9 +396,8 @@ export default function PlacesMap({
   return (
     <Card
       noHeightAnim
-      noPopIn
       padding={false}
-      className="animate-cascade-in motion-reduce:animate-none @container relative isolate flex min-h-0 flex-1 flex-col overflow-hidden border-2 border-secondary/30"
+      className="@container relative isolate flex min-h-0 flex-1 flex-col overflow-hidden border-2 border-secondary/30"
     >
       {/* Draw control — one corner pill that resizes to fit its content. */}
       <div

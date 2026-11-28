@@ -82,12 +82,12 @@ function Summary({ verdict, title, detail, categories, busy }) {
         <div className="min-w-0">
           <p
             key={title}
-            className="font-mono text-lg text-primary animate-in fade-in slide-in-from-bottom-1 duration-300"
+            className="font-mono text-lg text-primary pop-in"
           >
             {title}
           </p>
           {detail && (
-            <p key={detail} className="text-sm text-primary mt-0.5 animate-in fade-in duration-300">
+            <p key={detail} className="text-sm text-primary mt-0.5 pop-in">
               {detail}
             </p>
           )}
@@ -98,7 +98,7 @@ function Summary({ verdict, title, detail, categories, busy }) {
         {categories.map(({ id, status }, i) => (
           <li
             key={id}
-            className="flex items-center gap-1.5 pl-1 pr-3 py-1 rounded-chip border border-primary/15 text-xs text-primary animate-in fade-in slide-in-from-bottom-1 duration-300"
+            className="flex items-center gap-1.5 pl-1 pr-3 py-1 rounded-chip border border-primary/15 text-xs text-primary pop-in"
             style={{ animationDelay: `${i * 50}ms`, animationFillMode: "backwards" }}
           >
             <CheckStatusIcon status={busy ? "pending" : status} size="sm" />
@@ -124,7 +124,7 @@ Summary.propTypes = {
 function IssueRow({ name, check, delay }) {
   return (
     <li
-      className="flex items-start gap-3.5 p-4 rounded-large-element border border-primary/15 animate-in fade-in slide-in-from-bottom-2 duration-400"
+      className="flex items-start gap-3.5 p-4 rounded-large-element border border-primary/15 pop-in"
       style={{ animationDelay: `${delay}ms`, animationFillMode: "backwards" }}
     >
       <CheckStatusIcon status={check.status} />
@@ -335,7 +335,7 @@ export default function PreflightStep({ onPass, advancing = false }) {
             fullWidth
             onClick={onPass}
             loading={advancing}
-            className="group py-4 font-mono hover:scale-[1.02] animate-in fade-in slide-in-from-bottom-2 duration-300"
+            className="group py-4 font-mono hover:scale-[1.02] pop-in"
           >
             Continue
             <ArrowRight className="w-4 h-4 motion-safe:transition-transform motion-safe:duration-200 group-hover:translate-x-0.5" aria-hidden="true" />
@@ -349,7 +349,7 @@ export default function PreflightStep({ onPass, advancing = false }) {
             onClick={rerun}
             loading={running}
             disabled={advancing}
-            className="py-3.5 font-mono animate-in fade-in slide-in-from-bottom-2 duration-300"
+            className="py-3.5 font-mono pop-in"
           >
             Re-run checks
           </Button>

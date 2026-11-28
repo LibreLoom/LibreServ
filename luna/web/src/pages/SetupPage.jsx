@@ -74,7 +74,7 @@ SetupShell.propTypes = { children: PropTypes.node.isRequired };
 // recalculation while animation-name is still set, so we drop the animate-in /
 // slide-in-from-*-pop classes after the entrance finishes. Remount via `key`
 // (step or substep) to play again on the next transition.
-const ONE_SHOT_SLIDE_MS = 300;
+const ONE_SHOT_SLIDE_MS = 150;
 
 function OneShotSlide({ children, className = "", direction = "right", enabled = true }) {
   const [done, setDone] = useState(false);
@@ -94,7 +94,7 @@ function OneShotSlide({ children, className = "", direction = "right", enabled =
       data-slot="one-shot-slide"
       className={cn(
         className,
-        animating && "animate-in duration-300",
+        animating && "animate-in duration-150",
         animating && (direction === "left" ? "slide-in-from-left-pop" : "slide-in-from-right-pop"),
       )}
       // backwards (not both): drop the transform after the slide so focused
@@ -221,7 +221,7 @@ function StepDots({ current }) {
           aria-label={s.label}
         />
       ))}
-      <span className="ml-auto text-[11px] font-mono text-primary animate-in fade-in duration-300">
+      <span className="ml-auto text-[11px] font-mono text-primary pop-in">
         {idx + 1} / {VISIBLE_STEPS.length}
       </span>
     </div>
@@ -248,7 +248,7 @@ const CASCADE_STEP_MS = 90;
 function cascadeProps(cascade, index) {
   if (!cascade) return { className: "", style: undefined };
   return {
-    className: "animate-in fade-in slide-in-from-bottom-2 duration-500",
+    className: "",
     style: { animationDelay: `${index * CASCADE_STEP_MS}ms`, animationFillMode: "backwards" },
   };
 }
@@ -559,19 +559,19 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
       const isAdmin = user.role === "admin";
       return (
         <div className="flex flex-col items-center text-center">
-          <div className="mb-7 w-16 h-16 rounded-full border border-primary/20 flex items-center justify-center animate-in fade-in duration-300">
+          <div className="mb-7 w-16 h-16 rounded-full border border-primary/20 flex items-center justify-center">
             <Check className="w-7 h-7 text-primary" strokeWidth={1.5} />
           </div>
-          <h2 className="font-mono text-3xl font-normal text-primary mb-3 animate-in fade-in slide-in-from-bottom-2 duration-300 delay-100">
+          <h2 className="font-mono text-3xl font-normal text-primary mb-3">
             You&rsquo;re signed in
           </h2>
-          <p className="text-primary text-sm leading-relaxed animate-in fade-in slide-in-from-bottom-2 duration-300 delay-200">
+          <p className="text-primary text-sm leading-relaxed">
             Signed in as <InlinePill>{user.username}</InlinePill>
             {isAdmin
               ? ". You're an Admin on this Luna."
               : ". You're a Member. An Admin finishes setup and shares folders with you."}
           </p>
-          <div className="mt-8 animate-in fade-in duration-300 delay-300">
+          <div className="mt-8">
             <Button
               variant="primary"
               onClick={() => {
@@ -589,14 +589,14 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
     }
     return (
       <div className="flex flex-col items-center text-center">
-        <div className="mb-7 w-16 h-16 rounded-full border border-primary/20 flex items-center justify-center animate-in fade-in duration-300">
+        <div className="mb-7 w-16 h-16 rounded-full border border-primary/20 flex items-center justify-center">
           <Lock className="w-7 h-7 text-primary" strokeWidth={1.5} />
         </div>
-        <h2 className="font-mono text-3xl font-normal text-primary mb-3 animate-in fade-in slide-in-from-bottom-2 duration-300 delay-100">Sign in to continue</h2>
-        <p className="text-primary text-sm leading-relaxed animate-in fade-in slide-in-from-bottom-2 duration-300 delay-200">
+        <h2 className="font-mono text-3xl font-normal text-primary mb-3">Sign in to continue</h2>
+        <p className="text-primary text-sm leading-relaxed">
           This Luna already has an account. Sign in with it to finish setup.
         </p>
-        <div className="mt-8 animate-in fade-in duration-300 delay-300">
+        <div className="mt-8">
           <TextLink
             to="/login"
             surface="secondary"
@@ -748,7 +748,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
         </ShakeTarget>
 
         {fieldError && fieldError !== currentAuthField.inlineError && (
-          <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 mt-6 animate-in fade-in slide-in-from-bottom-1 duration-200">
+          <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 mt-6 pop-in">
             <AlertCircle className="w-4 h-4 text-error flex-shrink-0 mt-0.5" />
             <p className="text-sm text-primary">{fieldError}</p>
           </div>
@@ -834,7 +834,7 @@ function NameStep({ initialName, onFinish }) {
 
         <form onSubmit={handleSubmit} className="space-y-5">
           <ShakeTarget shake={error}>
-            <div className="animate-in fade-in slide-in-from-bottom-2 duration-300 delay-75">
+            <div className="">
               <FormField id="luna_name" label="Name" hint="1-40 characters">
                 <input
                   ref={nameInputRef}
@@ -856,14 +856,14 @@ function NameStep({ initialName, onFinish }) {
 
           {/* Inline error */}
           {error && (
-            <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 animate-in fade-in slide-in-from-bottom-1 duration-200">
+            <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 pop-in">
               <AlertCircle className="w-4 h-4 text-error flex-shrink-0 mt-0.5" />
               <p className="text-sm text-primary">{error}</p>
             </div>
           )}
 
           {/* Submit */}
-          <div className="pt-2 animate-in fade-in slide-in-from-bottom-2 duration-300 delay-150">
+          <div className="pt-2">
             <Button
               type="submit"
               variant="primary"
@@ -908,21 +908,21 @@ function DoneStep({ name, onGoDashboard }) {
   return (
     <div className="flex flex-col items-center text-center">
       {/* Check circle */}
-      <div className="mb-7 w-16 h-16 rounded-full border border-primary/20 flex items-center justify-center animate-in fade-in duration-300">
+      <div className="mb-7 w-16 h-16 rounded-full border border-primary/20 flex items-center justify-center">
         <Check className="w-7 h-7 text-primary" strokeWidth={1.5} />
       </div>
 
-      <h2 className="font-mono text-3xl font-normal text-primary mb-3 animate-in fade-in slide-in-from-bottom-2 duration-300 delay-100">
+      <h2 className="font-mono text-3xl font-normal text-primary mb-3">
         {label} is ready.
       </h2>
-      <p className="text-primary text-sm leading-relaxed animate-in fade-in slide-in-from-bottom-2 duration-300 delay-200">
+      <p className="text-primary text-sm leading-relaxed">
         Now plug in a USB drive. Luna does not change the drive until you tell it to.
       </p>
 
       {/* Discovery paths — where to find Luna after setup */}
       <DiscoveryPaths name={label} />
 
-      <div className="mt-8 animate-in fade-in duration-300 delay-400">
+      <div className="mt-8">
         <Button
           ref={buttonRef}
           autoFocus

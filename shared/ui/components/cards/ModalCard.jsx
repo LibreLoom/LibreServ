@@ -29,7 +29,7 @@ export const EXIT_ANIMATION_MS = 200;
 const EXIT_DURATION_MS = 160;
 
 /** Dialog `.pop-in` duration in `index.css` (fallback if `animationend` is skipped). */
-export const POP_IN_ANIMATION_MS = 300;
+export const POP_IN_ANIMATION_MS = 200;
 
 /** Raise a second ModalCard above the default `z-50` overlay (same layer as lightbox-over dialogs). */
 export const NESTED_OVERLAY_CLASS = "z-[90]";
@@ -374,12 +374,12 @@ export default function ModalCard({
           // and everything on it fade, rise and scale together. `pop-in` ends at
           // `transform: none`, so no compositing layer is left behind; the
           // backdrop blur lives outside this element and never moves.
-          isClosing ? "pop-out" : "pop-in",
+          isClosing ? "pop-out" : "modal-pop-in",
           "transition-[height,max-width,max-height,width] ease-[var(--motion-easing-emphasized-decelerate)] motion-reduce:transition-none",
           widthClasses,
           maxHeightClasses
         )}
-        style={{ transitionDuration: "var(--motion-duration-medium2)", ...exitTiming }}
+        style={{ transitionDuration: "var(--motion-duration-short4)", ...exitTiming }}
         onClick={(event) => event.stopPropagation()}
         onAnimationEnd={handlePopInEnd}
       >
@@ -406,7 +406,6 @@ export default function ModalCard({
             <ModalCloseContext.Provider value={handleClose}>
               <Card
                 noHeightAnim
-                noPopIn
                 className={cn("relative overflow-hidden", className)}
               >
                 {showCloseButton && (

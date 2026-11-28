@@ -29,9 +29,9 @@ export default function StepTransition({ step, order, children, className = "" }
 
   const slideClass =
     direction > 0
-      ? "animate-in slide-in-from-right-4 duration-300"
+      ? "animate-in slide-in-from-right-4 duration-150"
       : direction < 0
-        ? "animate-in slide-in-from-left-4 duration-300"
+        ? "animate-in slide-in-from-left-4 duration-150"
         : "";
 
   return (

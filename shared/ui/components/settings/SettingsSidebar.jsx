@@ -53,10 +53,6 @@ export default function SettingsSidebar({
             return (
               <li
                 key={id}
-                className="animate-nav-slide-in"
-                style={{
-                  animationDelay: `${index * 50}ms`,
-                }}
               >
                 <CardButton
                   id={id}

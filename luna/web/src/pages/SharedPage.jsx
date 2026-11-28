@@ -90,7 +90,6 @@ const SharedItems = memo(/**
           <Card
             surface="primary"
             padding={false}
-            noPopIn
             noHeightAnim
             className="overflow-hidden border-0 md:border-2 bg-transparent md:bg-primary"
           >
@@ -191,7 +190,6 @@ const SharedItems = memo(/**
           <Card
             surface="primary"
             padding={false}
-            noPopIn
             noHeightAnim
             className="overflow-hidden border-0 md:border-2 bg-transparent md:bg-primary"
           >

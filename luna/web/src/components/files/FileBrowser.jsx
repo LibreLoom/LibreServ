@@ -2111,7 +2111,7 @@ export default function FileBrowser({
                         "border-dotted border-accent",
                         hereDropClosing
                           ? "slide-out-to-left-pop animate-out"
-                          : "slide-in-from-left-pop animate-in duration-300",
+                          : "slide-in-from-left-pop animate-in duration-150",
                         isHereDrop && "border-transparent ring-2 ring-accent",
                       )}
                       // backwards (not both) while open: drop the transform

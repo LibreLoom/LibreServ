@@ -230,7 +230,7 @@ export default function HeaderCard({
         data-slot="header-card-split"
       >
         {probe}
-        <Card noPopIn className={titleCardClass}>
+        <Card className={titleCardClass}>
           <div className="flex items-center justify-center min-h-10">
             <h1 ref={titleRef} id={id} className={titleClasses}>
               {title}
@@ -238,14 +238,14 @@ export default function HeaderCard({
           </div>
         </Card>
         {hasLeft && !leftEmpty ? (
-          <Card noPopIn className={baseCardClass}>
+          <Card className={baseCardClass}>
             <div className="flex items-center justify-center text-center min-h-10">
               {leftContent}
             </div>
           </Card>
         ) : null}
         {hasRight && !rightEmpty ? (
-          <Card noPopIn className={baseCardClass}>
+          <Card className={baseCardClass}>
             <div
               className={cn(
                 "flex items-center justify-center gap-3 text-center min-h-10",
@@ -268,7 +268,7 @@ export default function HeaderCard({
       data-slot="header-card-combined"
     >
       {probe}
-      <Card noPopIn className={titleCardClass}>
+      <Card className={titleCardClass}>
         <div
           className={cn(
             "flex items-center gap-3 min-h-10",

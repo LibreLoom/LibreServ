@@ -578,7 +578,7 @@ textarea::placeholder {
 }
 
 .animate-alert-enter {
-    animation: alert-enter 220ms var(--motion-easing-emphasized-decelerate) both;
+    animation: alert-enter var(--motion-duration-short3) var(--motion-easing-emphasized-decelerate) both;
 }
 
 /* PillGauge — per-segment fill-up on mount */
@@ -598,88 +598,35 @@ textarea::placeholder {
     transform-origin: left center;
 }
 
-/* Settings sidebar nav — staggered slide-in from left */
-@keyframes nav-slide-in {
-    from {
-        opacity: 0;
-        transform: translateX(-8px);
-    }
-    to {
-        opacity: 1;
-        transform: translateX(0);
-    }
-}
-
-.animate-nav-slide-in {
-    animation: nav-slide-in 200ms var(--motion-easing-emphasized-decelerate) both;
-}
-
-/* A page sliding in (SlidePages) already moves; its rows, cards and
-   thumbnails don't add their own entrance on top. */
-[data-slide-page][data-entering] .animate-nav-slide-in,
-[data-slide-page][data-entering] .animate-cascade-in {
-    animation: none;
-}
-
-/* Pop-out animation for modal/dialog exits */
-@keyframes pop-out {
-    from {
-        opacity: 1;
-        transform: translateY(0) scale(1);
-    }
-    to {
-        opacity: 0;
-        transform: translateY(14px) scale(0.94);
-    }
-}
 
 .pop-out {
     animation: pop-out 220ms var(--motion-easing-emphasized-accelerate) both;
 }
 
-.pop-in {
-    /* `backwards`, not `both`: hold only the FROM state during any delay.
-       `both` (= backwards + forwards) also holds the TO state after the
-       animation, keeping a transform applied forever — that forced a
-       compositing layer and desynced parent box-shadows (the login card's
-       ring-2 frame lagging behind the card on resize). With `backwards`
-       the element returns to its natural style when the animation ends. */
-    /* EXPERIMENT: pop-in is off everywhere. Restore the line below to bring it back.
-       animation: pop-in 300ms var(--motion-easing-emphasized-decelerate) backwards; */
-    animation: none;
-}
-
-/* Staggered card grid entrance — rise up + subtle scale, cascading wave */
-@keyframes card-stagger {
+/* Content that arrives after the page is already on screen (results, async
+   cards, notices): a quick fade with a small rise. First-paint content never
+   animates. `backwards` holds only the FROM state, so no transform lingers. */
+@keyframes late-in {
     from {
         opacity: 0;
-        transform: translateY(16px) scale(0.97);
+        transform: translateY(4px);
     }
     to {
         opacity: 1;
-        transform: translateY(0) scale(1);
+        transform: none;
     }
 }
 
-.animate-card-stagger {
-    animation: card-stagger var(--motion-duration-medium4) var(--motion-easing-emphasized-decelerate) both;
+.pop-in {
+    animation: late-in var(--motion-duration-short3) var(--motion-easing-standard) backwards;
 }
 
-/* Cascading photo grid entrance — subtle lift + scale */
-@keyframes cascade-in {
-    from {
-        opacity: 0.6;
-        transform: translateY(4px) scale(0.98);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0) scale(1);
-    }
+/* Dialogs and other interactive surfaces rise and scale in. Same `backwards`
+   rule: nothing held after the animation. */
+.modal-pop-in {
+    animation: pop-in var(--motion-duration-short4) var(--motion-easing-emphasized-decelerate) backwards;
 }
 
-.animate-cascade-in {
-    animation: cascade-in var(--motion-duration-short3) var(--motion-easing-emphasized-decelerate) backwards;
-}
 
 /* Material Design 3 Indeterminate Linear Progress Animations */
 @keyframes md-indeterminate-bar-1 {
@@ -824,7 +771,7 @@ textarea::placeholder {
 }
 
 .animate-fade-in-up {
-    animation: fade-in-up 0.5s cubic-bezier(0.05, 0.7, 0.1, 1) forwards;
+    animation: fade-in-up var(--motion-duration-short3) cubic-bezier(0.05, 0.7, 0.1, 1) forwards;
 }
 
 /* Loading bar */
@@ -1173,6 +1120,7 @@ textarea::placeholder {
 /* Reduced motion accessibility - WCAG 2.1 Level AA */
 @media (prefers-reduced-motion: reduce) {
     .pop-in,
+    .modal-pop-in,
     .pop-out,
     .animate-in,
     .animate-out,
@@ -1219,10 +1167,7 @@ textarea::placeholder {
     .animate-toggle-settle,
     .animate-segmented-settle,
     .animate-alert-enter,
-    .animate-nav-slide-in,
-    .animate-card-stagger,
-    .animate-pill-gauge-fill,
-    .animate-cascade-in {
+    .animate-pill-gauge-fill {
         animation: none !important;
         opacity: 1;
         transform: none;
@@ -1270,21 +1215,6 @@ textarea::placeholder {
     .delay-75, .delay-100, .delay-150, .delay-200,
     .delay-300, .delay-400, .delay-500, .delay-600, .delay-700 {
         animation-delay: 0ms;
-    }
-}
-
-/* Start after the routed content mounts, with enough opacity to read right away. */
-@keyframes route-enter {
-    from { opacity: 0.75; }
-    to { opacity: 1; }
-}
-
-/* The page header (its title card) never animates in; everything else on the
-   page fades in. `:where` keeps this at zero specificity so a card's own
-   pop-in or any other entrance class still wins. */
-@media (prefers-reduced-motion: no-preference) {
-    :where([data-slot="page"] > :not(header)) {
-        animation: route-enter var(--motion-duration-short3) var(--motion-easing-standard);
     }
 }
 

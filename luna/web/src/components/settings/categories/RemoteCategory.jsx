@@ -56,7 +56,7 @@ export default function RemoteCategory() {
       >
         <div className="space-y-4 px-4 pb-4">
           <div
-            className="surface-primary rounded-large-element px-4 py-4 space-y-2 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-200"
+            className="surface-primary rounded-large-element px-4 py-4 space-y-2 pop-in"
             aria-labelledby="luna-connect-public-address-label"
           >
             <p
@@ -165,7 +165,7 @@ export default function RemoteCategory() {
               variant="primary"
               fullWidth
               asChild
-              className="justify-between motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-200"
+              className="justify-between pop-in"
             >
               <a href={LUNA_CONNECT_URL} target="_blank" rel="noopener noreferrer">
                 <span>Open Luna Connect</span>

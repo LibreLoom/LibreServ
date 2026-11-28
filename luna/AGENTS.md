@@ -94,7 +94,7 @@ Motion explains a change; it never decorates an arrival.
    - Content that arrives late (results, async cards, notices) fades in quickly.
    - Anything that grows, shrinks, appears, disappears or moves slides to its new size or place. Nothing snaps, and layout shifts are always smooth.
    - Interactive surfaces (modals, menus, toasts, drawers) animate in and out.
-   - Motion that does a job is quick: about 150ms (`--motion-duration-short3`). Only plain decoration (greetings, pigeons) may run longer.
+   - Motion that does a job is quick: about 150ms (`--motion-duration-short3`; resizes and dialogs 200ms). Only plain decoration (greetings, pigeons) may run longer.
 
 ## Key Notes
 
