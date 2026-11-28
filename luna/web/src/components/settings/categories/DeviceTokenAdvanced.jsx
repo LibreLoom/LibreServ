@@ -9,7 +9,6 @@ import CollapsibleSection from "@libreloom/ui/components/common/CollapsibleSecti
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
-import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, deleteJson, getJson, putJson } from "../../../lib/api";
@@ -27,6 +26,25 @@ const PAIRING_COPY =
   "Luna stops contacting Luna Connect. This pairing window will lapse, and you can pair again later.";
 
 const NEUTRAL_COPY = "Saved on Luna only. Connect and remote access do not change.";
+
+/** One row on the page-colored pill, matching the Updates rows above it. */
+function PillRow({ label, description, children }) {
+  return (
+    <div className="surface-primary rounded-chip px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      <div className="min-w-0 flex-1">
+        <div className="text-secondary text-sm">{label}</div>
+        {description ? <div className="text-secondary text-xs mt-0.5">{description}</div> : null}
+      </div>
+      <div className="flex-shrink-0">{children}</div>
+    </div>
+  );
+}
+
+PillRow.propTypes = {
+  label: PropTypes.node.isRequired,
+  description: PropTypes.node,
+  children: PropTypes.node,
+};
 
 /** The device token inside Settings -> About -> Advanced: its state for everyone, set and replace for Admins. */
 export default function DeviceTokenAdvanced({ className = "" }) {
@@ -106,23 +124,23 @@ export default function DeviceTokenAdvanced({ className = "" }) {
           </PageNotice>
         ) : null}
         {problem ? <PageNotice variant="error" className="mb-3">{problem}</PageNotice> : null}
-        <SettingsRow
+        <div className="space-y-3 mb-1">
+        <PillRow
           label="Device token"
           description="Identifies this Luna to Luna Connect. It stays on Luna after a reset."
-          hideDivider={!isAdmin || state === "revoked"}
         >
           <InlinePill>{tokenSet ? "Set" : "Not set"}</InlinePill>
-        </SettingsRow>
+        </PillRow>
         {isAdmin && state !== "revoked" ? (
-          <SettingsRow
+          <PillRow
             label={tokenSet ? "Replace device token" : "Set device token"}
             description={connected && tokenSet
               ? "Changing it disconnects this Luna from Luna Connect."
               : "Saved on Luna only. Connect and remote access do not change."}
-            hideDivider={!tokenSet}
           >
             <Button
               variant="outline"
+              surface="primary"
               onClick={() => {
                 setError(null);
                 saveToken.reset();
@@ -132,16 +150,16 @@ export default function DeviceTokenAdvanced({ className = "" }) {
             >
               {tokenSet ? "Replace token" : "Set token"}
             </Button>
-          </SettingsRow>
+          </PillRow>
         ) : null}
         {isAdmin && tokenSet && state !== "revoked" ? (
-          <SettingsRow
+          <PillRow
             label="Remove device token"
             description={removeCopy}
-            hideDivider
           >
             <Button
               variant="danger"
+              surface="primary"
               onClick={() => {
                 setRemoveError(null);
                 removeToken.reset();
@@ -150,8 +168,9 @@ export default function DeviceTokenAdvanced({ className = "" }) {
             >
               Remove device token
             </Button>
-          </SettingsRow>
+          </PillRow>
         ) : null}
+        </div>
       </CollapsibleSection>
 
       <ConfirmModal
