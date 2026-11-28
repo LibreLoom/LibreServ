@@ -1763,13 +1763,14 @@ export default function PhotosPage() {
     }
     // A late completion must not clear a selection the person made after
     // dismissing this batch, or an album target they opened in the meantime.
-    const current = selectionRef.current.selectedItems;
-    const original = trashBatchItemsRef.current;
+    // Compare keys, not `selectedItems`: after a partial success the grid
+    // refresh drops moved photos from `selectedItems` while their keys remain
+    // selected, so an item comparison would fail and leave a stale count.
+    const liveKeys = selectionRef.current.selected;
+    const originalKeys = trashBatchItemsRef.current.map(photoSelectionKey);
     const ownsSelection =
-      current.length === original.length
-      && original.every((photo) => current.some(
-        (s) => s.drive_id === photo.drive_id && s.path === photo.path,
-      ));
+      liveKeys.size === originalKeys.length
+      && originalKeys.every((key) => liveKeys.has(key));
     if (ownsSelection) {
       selection.exit();
       setAddToAlbumTarget(null);
@@ -1803,14 +1804,27 @@ export default function PhotosPage() {
     // a value returned by mutationFn is not passed to onError. Capture the
     // pre-delete Trash snapshot here so the reconciliation probe can compare
     // against it.
-    onMutate: async ({ items, before }) => {
+    onMutate: async (args) => {
+      const { items, before } = args;
       const snapshot = await snapshotForTrashBatch(items, before);
-      // Reconciliation needs a baseline for every drive before any delete:
-      // without one, a landed-but-unconfirmed delete would become its own
-      // baseline on retry and strand the batch at the same photo forever.
-      if (items.some((photo) => snapshot[photo.drive_id] === null)) {
+      // Reconciliation needs a baseline for each drive: without one, a
+      // landed-but-unconfirmed delete could become its own baseline on retry
+      // and strand the batch. A Member can only read some drives, so skip
+      // those photos instead of blocking the ones Luna can move.
+      const eligible = items.filter((photo) => snapshot[photo.drive_id]);
+      if (eligible.length < items.length) {
+        addToast({
+          type: "warning",
+          message: "Some photos weren't moved.",
+          description: "Luna can't change everything on that drive. The other photos were moved.",
+        });
+      }
+      if (!eligible.length) {
         throw new Error("Luna couldn't check Trash. Try moving these photos again.");
       }
+      // TanStack passes this same variables object to mutationFn; narrow its
+      // items so only eligible drives are deleted.
+      args.items = eligible;
       return snapshot;
     },
     mutationFn: async (args) => {
@@ -2186,9 +2200,12 @@ export default function PhotosPage() {
       photoQuery.hasNextPage
       && !photoQuery.isFetchingNextPage
       && !firstPageRefreshing
+      // A paused offline refetch keeps isFetching false while it waits to
+      // resume; paging now would replace it.
+      && !photoQuery.isPaused
       && !photoQuery.isFetchNextPageError
     ) {
-      photoQuery.fetchNextPage();
+      photoQuery.fetchNextPage({ cancelRefetch: false });
     }
   }, [photoQuery]);
 
@@ -2230,7 +2247,7 @@ export default function PhotosPage() {
       const firstPageRefreshing = photoQuery.isFetching && !photoQuery.isFetchingNextPage;
       if (!photoQuery.isFetchingNextPage && !firstPageRefreshing) {
         jumpPagesRef.current += 1;
-        photoQuery.fetchNextPage();
+        photoQuery.fetchNextPage({ cancelRefetch: false });
       }
       return;
     }
