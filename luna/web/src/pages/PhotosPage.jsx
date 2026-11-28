@@ -489,10 +489,12 @@ export default function PhotosPage() {
   const [trashBulk, setTrashBulk] = useState(/** @type {object[]|null} */ (null));
   // The bulk-trash dialog can be dismissed (Cancel, X, Escape) while its
   // deletes are still running, then opened again for a different selection.
-  // Each open gets its own token (0 = closed), and every mutation carries the
-  // token it started from, so a late result from the old batch cannot close
-  // or overwrite the newer dialog.
+  // The token comes from a counter that never resets; a separate flag says
+  // whether a dialog is open. A late result from the old batch then cannot
+  // close or overwrite the newer dialog even if the counter had that value on
+  // an earlier open.
   const trashBulkTokenRef = useRef(0);
+  const trashBulkOpenRef = useRef(false);
   const [trashAlbum, setTrashAlbum] = useState(null);
   const [shareAlbum, setShareAlbum] = useState(null);
   const [albumPick, setAlbumPick] = useState(/** @type {object[]|null} */ (null));
@@ -1171,6 +1173,12 @@ export default function PhotosPage() {
   const lastCompletionRef = useRef(/** @type {string | null} */ (null));
   const lastStatusRevisionRef = useRef(/** @type {string | null} */ (null));
   const lastScanRefreshAtRef = useRef(0);
+  // Marking a paged timeline stale without refetching must not leave a restored
+  // photo missing forever. Remember the tick that asked for a refresh and run
+  // it once when pagination settles; `lastIdleRefreshAtRef` keeps a run of
+  // identical ticks from becoming a full reload on every poll.
+  const pendingIdleRefreshRef = useRef(/** @type {string | null} */ (null));
+  const lastIdleRefreshAtRef = useRef(0);
   useEffect(() => {
     if (!completionRevision) return;
     const previousCompletion = lastCompletionRef.current;
@@ -1183,12 +1191,18 @@ export default function PhotosPage() {
       lastScanRefreshAtRef.current = Date.now();
       return;
     }
-    if (statusRevision?.startsWith("busy:")) return;
+    if (statusRevision?.startsWith("busy:")) {
+      // Still indexing: the indexing refresh owns the timeline; a queued idle
+      // tick must not turn into a reload in the middle of a scan.
+      pendingIdleRefreshRef.current = null;
+      return;
+    }
 
     const statusChanged = previousStatus !== statusRevision;
     if (statusChanged) {
       // A real busy → idle completion earns a full reload: every cached page
       // must be revisited because new photos landed.
+      pendingIdleRefreshRef.current = null;
       queryClient.invalidateQueries({ queryKey: ["photos"] });
       queryClient.invalidateQueries({ queryKey: ["photos-places"] });
       queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
@@ -1201,13 +1215,13 @@ export default function PhotosPage() {
       // the timeline is idle the invalidation still starts a sequential
       // reload of every cached page — every eight seconds on a big library,
       // starving date jumps and deep-link restore. Mark such timelines stale
-      // without a refetch instead; a genuine status change above still
-      // refreshes them at once, and the next page or observer fetch reads the
-      // new index. A single cached page is cheap, so keep the restore
-      // visibility the tick used to provide when there is nothing to page
-      // through and no listing request running.
+      // without a refetch instead, and queue one refresh for when pagination
+      // settles so a restored photo still turns up. A single cached page is
+      // cheap, so keep the restore visibility the tick used to provide when
+      // there is nothing to page through and no listing request running.
       const cachedPages = loadedPagesRef.current;
       const skipRefetch = cachedPages > 1 || (cachedPages > 0 && timelineFetchingRef.current);
+      if (skipRefetch) pendingIdleRefreshRef.current = completionRevision;
       const keepFetching = { cancelRefetch: false };
       queryClient.invalidateQueries(
         { queryKey: ["photos"], refetchType: skipRefetch ? "none" : undefined },
@@ -1234,6 +1248,22 @@ export default function PhotosPage() {
       queryClient.invalidateQueries({ queryKey: ["photos-memories"] });
     }
   }, [completionRevision, statusRevision, queryClient]);
+
+  // A queued tick-only refresh runs only once pagination is quiet. Restarting
+  // page one mid-page would throw away the pages already on screen; a later
+  // poll only replaces the pending key, and the throttle collapses a run of
+  // identical ticks into at most one reload per IDLE_SCAN_DEDUPE_MS.
+  useEffect(() => {
+    if (!pendingIdleRefreshRef.current) return;
+    if (photoQuery.isFetching || photoQuery.isFetchingNextPage) return;
+    pendingIdleRefreshRef.current = null;
+    const now = Date.now();
+    if (now - lastIdleRefreshAtRef.current < IDLE_SCAN_DEDUPE_MS) return;
+    lastIdleRefreshAtRef.current = now;
+    queryClient.invalidateQueries({ queryKey: ["photos"] });
+    queryClient.invalidateQueries({ queryKey: ["photos-places"] });
+    queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
+  }, [completionRevision, photoQuery.isFetching, photoQuery.isFetchingNextPage, queryClient]);
 
   const rescan = useMutation({
     mutationFn: () => postJson("/api/v1/photos/rescan", {}),
@@ -1531,16 +1561,13 @@ export default function PhotosPage() {
   const trashMany = useMutation({
     /**
      * `trashed` is filled as each delete succeeds, so a partial failure can
-     * retry only the items that are still there. `attemptedAt` is when the
-     * current delete left: a Trash entry's `{unix-seconds}-` name prefix proves
-     * it came from this request rather than an older item at the same path.
-     * `token` is the dialog this batch was started from.
-     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], attemptedAt?: number|null, token?: number }} args
+     * retry only the items that are still there. `token` is the dialog this
+     * batch was started from.
+     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], token?: number }} args
      */
     mutationFn: async (args) => {
       const { items, trashed } = args;
       for (const photo of items) {
-        args.attemptedAt = Date.now();
         await deleteJson(
           `/api/v1/drives/${photo.drive_id}/files?path=${encodeURIComponent(photo.path)}`,
         );
@@ -1550,8 +1577,8 @@ export default function PhotosPage() {
     onSuccess: (_d, { items, token }) => {
       // A batch that finishes after its dialog was dismissed must not close a
       // newer confirmation that happens to be open now.
-      if (token && trashBulkTokenRef.current === token) {
-        trashBulkTokenRef.current = 0;
+      if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) {
+        trashBulkOpenRef.current = false;
         setTrashBulk(null);
       }
       selection.exit();
@@ -1569,34 +1596,26 @@ export default function PhotosPage() {
       queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
       queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
     },
-    onError: async (err, { items, trashed, attemptedAt, token }) => {
+    onError: async (err, { items, trashed, token }) => {
       // The delete that threw may have reached Luna before the connection
       // dropped. Retrying it would get a 404 and strand every later photo
-      // behind it, so ask Trash before calling it unfinished. A same-path
-      // entry from an earlier deletion is not evidence: require a trash time
-      // at or after this request, and keep the item when either is unknown.
+      // behind it, so ask the drive whether the original path is still there.
+      // The delete API has no operation id and Trash entry names are wall-clock
+      // timestamps that can't be tied to this attempt (browser and Luna clocks
+      // may disagree), so a stat of the original path is the only evidence:
+      // 404 means Luna moved it, 200 means it stayed. Any other answer, or a
+      // probe that fails, keeps the item in the retry list — one harmless 404
+      // beats skipping a photo that never left the library.
       const failed = items[trashed.length];
       let landedInTrash = false;
       if (failed) {
         try {
-          const entries = await getJson(
-            `/api/v1/drives/${encodeURIComponent(failed.drive_id)}/files?path=${encodeURIComponent(".luna-trash")}`,
+          const probe = await apiFetch(
+            `/api/v1/drives/${encodeURIComponent(failed.drive_id)}/files/stat?path=${encodeURIComponent(failed.path)}`,
           );
-          const since = attemptedAt == null ? null : Math.floor(attemptedAt / 1000);
-          landedInTrash = Array.isArray(entries) && since !== null && entries.some((entry) => {
-            if (entry?.original_path !== failed.path) return false;
-            // The listing's `modified` is the photo's old mtime, not the time
-            // it was trashed. Names are `{unix-seconds}-{name}` (with a `{n}-`
-            // suffix on collisions), so the numeric prefix is the only trash
-            // timestamp this payload carries. seconds are floored at both
-            // ends: a delete that landed after `attemptedAt` cannot have a
-            // smaller prefix.
-            const secs = Number(String(entry?.name || "").match(/^(\d+)-/)?.[1]);
-            return Number.isFinite(secs) && secs >= since;
-          });
+          landedInTrash = probe.status === 404;
         } catch {
-          // If Trash can't be read, keep the item in the retry list: one
-          // harmless 404 beats skipping a photo that never left the library.
+          // Ambiguous: keep the item for the retry list.
         }
       }
       // Confirmably moved photos (and the uncertain one, if it landed) changed
@@ -1606,14 +1625,21 @@ export default function PhotosPage() {
         queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
         queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
       }
+      const retry = items.slice(trashed.length + (landedInTrash ? 1 : 0));
       // Only the dialog that started this batch may get its retry list. A
       // later failure must not revive one the person dismissed, or replace a
       // newer confirmation's selection with this batch's leftovers.
-      if (token && trashBulkTokenRef.current === token) {
-        const retry = items.slice(trashed.length + (landedInTrash ? 1 : 0));
-        trashBulkTokenRef.current = retry.length ? token : 0;
+      if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) {
+        trashBulkOpenRef.current = retry.length > 0;
         setTrashBulk(retry.length ? retry : null);
         if (retry.length) setError(apiErrorMessage(err));
+      } else if (retry.length) {
+        // The dialog is gone, so there is no inline home for this failure.
+        addToast({
+          type: "error",
+          message: "Some photos could not be moved to Trash.",
+          description: "Select the photos that are still in your library and try again.",
+        });
       }
     },
   });
@@ -3134,6 +3160,7 @@ export default function PhotosPage() {
         onDownload={() => downloadSelected(selection.selectedItems)}
         onTrash={() => {
           trashBulkTokenRef.current += 1;
+          trashBulkOpenRef.current = true;
           setTrashBulk(selection.selectedItems);
         }}
       />
@@ -3196,7 +3223,7 @@ export default function PhotosPage() {
       <ConfirmModal
         open={!!trashBulk}
         onClose={() => {
-          trashBulkTokenRef.current = 0;
+          trashBulkOpenRef.current = false;
           setTrashBulk(null);
           setError(null);
         }}
@@ -3205,7 +3232,6 @@ export default function PhotosPage() {
           trashMany.mutate({
             items: trashBulk,
             trashed: [],
-            attemptedAt: null,
             token: trashBulkTokenRef.current,
           });
         }}

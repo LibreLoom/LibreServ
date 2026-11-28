@@ -16,6 +16,7 @@ import PhotosPage, {
   cancelDownloadResponse,
 } from "./PhotosPage";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
+import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
 import { ShortcutsProvider } from "@libreloom/ui/context/ShortcutsContext.jsx";
 
 const STATUS_OK = { scanning: false, pending: 0, busy: false };
@@ -161,11 +162,12 @@ function stubUploadXhr() {
   return opens;
 }
 
-/** @param {{ withShortcuts?: boolean, client?: QueryClient }} [options] */
-function renderPhotos({ withShortcuts = false, client } = {}) {
+/** @param {{ withShortcuts?: boolean, withToaster?: boolean, client?: QueryClient }} [options] */
+function renderPhotos({ withShortcuts = false, withToaster = false, client } = {}) {
   client ??= new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <ToastProvider>
+    {withToaster && <Toaster />}
     <QueryClientProvider client={client}>
       <FileOpsProvider>
       <MemoryRouter>
@@ -2584,7 +2586,7 @@ describe("PhotosPage", () => {
     await waitFor(() => expect(timelineCalls).toBeGreaterThan(before));
   });
 
-  it("does not restart page one when an idle status poll ticks during a next-page fetch", async () => {
+  it("refreshes a paged timeline once after an idle poll, then ignores the next idle poll", async () => {
     // The sentinel must not page on its own: this test holds the later page
     // until a date jump asks for it, with page one already cached.
     vi.stubGlobal("IntersectionObserver", class {
@@ -2643,6 +2645,8 @@ describe("PhotosPage", () => {
     expect(await screen.findByText("Loading more…")).toBeInTheDocument();
     const firstBeforeTick = firstPageCalls;
 
+    // A tick during the next-page fetch only marks the pages stale. It must
+    // not restart page one while page two is still on its way.
     await act(async () => {
       await client.invalidateQueries({ queryKey: ["photos-status"] });
     });
@@ -2650,7 +2654,16 @@ describe("PhotosPage", () => {
 
     await act(async () => { releaseNextPage(); });
     expect(await screen.findByLabelText("two.jpg")).toBeInTheDocument();
-    expect(firstPageCalls).toBe(firstBeforeTick);
+    // Once both pages are here, the queued tick earns exactly one refresh, so
+    // a restore that landed between polls can appear in the loaded timeline.
+    await waitFor(() => expect(firstPageCalls).toBe(firstBeforeTick + 1));
+    const afterRefresh = firstPageCalls;
+
+    // A second, identical idle poll must not start another full reload.
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["photos-status"] });
+    });
+    expect(firstPageCalls).toBe(afterRefresh);
   });
 
   it("does not rescan duplicates on repeated identical idle polls", async () => {
@@ -2741,12 +2754,16 @@ describe("PhotosPage", () => {
     let dropTwoResponse = true;
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
       const u = String(url);
-      if ((init?.method || "GET").toUpperCase() === "GET" && u.includes(".luna-trash")) {
-        return new Response(JSON.stringify([
-          // Trash names are `{unix-seconds}-{name}`: the entry must postdate
-          // the delete that lost its response, not just share its path.
-          { name: `${Math.floor(Date.now() / 1000)}-two.jpg`, original_path: "two.jpg", kind: "file" },
-        ]), { status: 200, headers: { "Content-Type": "application/json" } });
+      if ((init?.method || "GET").toUpperCase() === "GET" && u.includes("/files/stat?")) {
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
+        if (path === "two.jpg") {
+          // The lost delete did land: the original path no longer exists on
+          // the drive, so two.jpg must not come back in the retry list.
+          return new Response(JSON.stringify({ error: "missing" }), {
+            status: 404,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
       }
       if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
         const path = decodeURIComponent(u.split("?path=")[1]);
@@ -2778,7 +2795,7 @@ describe("PhotosPage", () => {
     await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg", "three.jpg"]));
   });
 
-  it("retries a replacement when an older Trash entry shares its path", async () => {
+  it("retries a replacement that is still at the original path", async () => {
     window.history.replaceState(null, "", "/photos#library");
     stubPhotosFetch({
       photosItems: [
@@ -2791,15 +2808,26 @@ describe("PhotosPage", () => {
     /** @type {string[]} */
     const deleted = [];
     let dropTwoResponse = true;
-    // A photo at this path was already trashed yesterday. It must not stand
-    // in for the replacement whose delete just failed.
-    const oldEntry = `${Math.floor(Date.now() / 1000) - 86_400}-two.jpg`;
+    // A Trash entry at this path has a name prefix from another clock (an hour
+    // in the future here). It cannot say anything about the replacement whose
+    // delete just failed; only a stat of the original path can.
+    const unrelatedEntry = `${Math.floor(Date.now() / 1000) + 3600}-two.jpg`;
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
       const u = String(url);
       if ((init?.method || "GET").toUpperCase() === "GET" && u.includes(".luna-trash")) {
         return new Response(JSON.stringify([
-          { name: oldEntry, original_path: "two.jpg", kind: "file" },
+          { name: unrelatedEntry, original_path: "two.jpg", kind: "file" },
         ]), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if ((init?.method || "GET").toUpperCase() === "GET" && u.includes("/files/stat?")) {
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
+        if (path === "two.jpg") {
+          // The replacement is still there, so this delete did not land.
+          return new Response(JSON.stringify({ name: "two.jpg", kind: "file" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
       }
       if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
         const path = decodeURIComponent(u.split("?path=")[1]);
@@ -2822,8 +2850,8 @@ describe("PhotosPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
 
     await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg"]));
-    // The old entry is not evidence for this delete, so two.jpg stays in the
-    // retry list alongside three.jpg.
+    // The Trash entry's name is not evidence, and the stat found the
+    // replacement still here, so two.jpg stays in the retry list with three.jpg.
     await waitFor(() =>
       expect(screen.getByText(/Luna will move 2 items to Trash/)).toBeInTheDocument(),
     );
@@ -2857,7 +2885,7 @@ describe("PhotosPage", () => {
     }));
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    renderPhotos({ client });
+    renderPhotos({ client, withToaster: true });
 
     fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
     fireEvent.click(screen.getByLabelText("two.jpg"));
@@ -2873,5 +2901,9 @@ describe("PhotosPage", () => {
 
     await act(async () => { releasePending(); });
     expect(screen.queryByRole("dialog", { name: "Move selected to trash?" })).not.toBeInTheDocument();
+    // The dismissed dialog cannot show the inline error, so the leftover item
+    // is announced as a toast instead of disappearing silently.
+    expect(await screen.findByText("Some photos could not be moved to Trash.")).toBeInTheDocument();
+    expect(screen.getByText("Select the photos that are still in your library and try again.")).toBeInTheDocument();
   });
 });
