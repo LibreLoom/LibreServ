@@ -138,7 +138,7 @@ describe("HeaderCard auto-split", () => {
     const splitRoot = container.querySelector("[data-slot=header-card-split]");
     expect(splitRoot).toBeTruthy();
     // Title card + right card. The empty left slot must not add a third card.
-    expect(splitRoot?.querySelectorAll("[data-slot=card-clip]").length).toBe(2);
+    expect(splitRoot?.querySelectorAll("[data-slot=card]").length).toBe(2);
   });
 
   it("stays a single card when there is no side chrome", () => {

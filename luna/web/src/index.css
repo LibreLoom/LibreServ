@@ -6,8 +6,6 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  /* Lets entrance keyframes grow `height: auto` open from 0. */
-  interpolate-size: allow-keywords;
   /* When the dock and photo selection toolbar are both visible, reserve their combined space. */
   --page-bottom-clearance: var(--photo-selection-clearance, var(--file-ops-clearance, 0px));
   scroll-padding-bottom: var(--page-bottom-clearance);
@@ -630,6 +628,19 @@ textarea::placeholder {
         opacity: 1;
         transform: none;
     }
+}
+
+/* `interpolate-size` lets the entrances grow `height: auto` open from 0. It is
+   scoped to those elements only: set on the page it would also animate every
+   Card's auto -> pixel height as it measures itself, a faint shift on load.
+   Cards size themselves in pixels, so they do not need it. */
+.pop-in:not([data-slot="card-clip"]),
+.animate-alert-enter {
+    interpolate-size: allow-keywords;
+}
+
+:is(.pop-in, .animate-alert-enter) * {
+    interpolate-size: numeric-only;
 }
 
 .pop-in {
