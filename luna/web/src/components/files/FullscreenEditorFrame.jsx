@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
-import { Download, Ellipsis, RotateCw, Save, X } from "lucide-react";
+import { Check, CircleAlert, CircleDot, Download, Ellipsis, LoaderCircle, RotateCw, Save, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
+import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import CardButton from "@libreloom/ui/components/ui/CardButton.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import { apiErrorMessage } from "../../lib/api.js";
 import { downloadBlob } from "../../lib/downloadBlob.js";
@@ -212,8 +212,6 @@ export default function FullscreenEditorFrame({
   // Desktop shows a left rail, mobile a thin bar — jsdom has no layout, so
   // the branch is chosen by matchMedia (see useIsMdUp).
   const isMdUp = useIsMdUp();
-  // Mobile: the three-dot menu sheet. Mounted on first open, like RowActionMenu.
-  const [menuStatus, setMenuStatus] = useState(/** @type {"unused" | "open" | "closed"} */ ("unused"));
   const overlayRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const entered = useEntranceSettled(overlayRef, sessionKey, isClosing);
   useLayoutEffect(() => lockBodyScroll(), []);
@@ -312,6 +310,8 @@ export default function FullscreenEditorFrame({
         ) {
           return;
         }
+        // An open document menu owns Escape: it closes itself and keeps the editor.
+        if (document.querySelector('[data-slot="dropdown-menu"]')) return;
         // Any other open dialog owns Escape too — without this the frame
         // would close the editor out from under the modal, or stack the
         // unsaved-changes guard on top.
@@ -516,6 +516,43 @@ export default function FullscreenEditorFrame({
         ? "Unsaved"
         : "Saved";
 
+  // Mobile document menu: a dropdown under the three-dot button. Save is always
+  // listed (greyed out when there is nothing to save) so the menu keeps one
+  // shape; the status header says why.
+  const canSaveNow = canWrite && saveReady && hasUnsaved && !saving;
+  const menuOptions = [
+    ...(canWrite
+      ? [{
+          value: "save",
+          label: "Save",
+          icon: Save,
+          sub: canSaveNow ? "Keep your changes" : saving ? "Saving now" : "No changes to save",
+          disabled: !canSaveNow,
+        }]
+      : []),
+    ...(onShare ? [{ value: "share", label: "Share", icon: Share, sub: "Send this file to someone" }] : []),
+    { value: "close", label: "Close", icon: X, note: "Esc" },
+  ];
+  const onMenuPick = (choice) => {
+    if (choice === "save") void runSave();
+    else if (choice === "share") onShare?.();
+    else if (choice === "close") requestClose();
+  };
+  const StatusIcon = saving ? LoaderCircle : saveError ? CircleAlert : hasUnsaved ? CircleDot : Check;
+  const statusHeader = (
+    <div data-slot="save-status" className="flex items-start justify-between gap-3 font-sans text-sm">
+      <span className="pt-1">Status</span>
+      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-chip surface-primary px-3 py-1 text-xs">
+        <StatusIcon
+          size={ICON_SIZE.sm}
+          aria-hidden="true"
+          className={cn("shrink-0", saving && "motion-safe:animate-spin")}
+        />
+        <span className="min-w-0">{saveLabel}</span>
+      </span>
+    </div>
+  );
+
   return (
     <>
       {createPortal(
@@ -634,20 +671,33 @@ export default function FullscreenEditorFrame({
                   >
                     {name}
                   </span>
-                  <Button
-                    ref={closeRef}
-                    variant={canWrite && saveReady && hasUnsaved ? "primary" : "ghost"}
-                    surface="secondary"
-                    size="iconSm"
-                    smoothResize={false}
-                    haptic="light"
-                    loading={saving}
-                    onClick={() => setMenuStatus("open")}
-                    aria-label={canWrite ? `Document options (${saveLabel})` : "Document options"}
-                    aria-haspopup="dialog"
-                  >
-                    <Ellipsis size={ICON_SIZE.lg} aria-hidden="true" />
-                  </Button>
+                  <Dropdown
+                    menu
+                    align="end"
+                    options={menuOptions}
+                    value=""
+                    onChange={onMenuPick}
+                    menuLabel="Document options"
+                    menuHeader={canWrite ? statusHeader : null}
+                    renderTrigger={({ open, toggle, onKeyDown }) => (
+                      <Button
+                        ref={closeRef}
+                        variant={canWrite && saveReady && hasUnsaved ? "primary" : "ghost"}
+                        surface="secondary"
+                        size="iconSm"
+                        smoothResize={false}
+                        haptic={false}
+                        loading={saving}
+                        onClick={toggle}
+                        onKeyDown={onKeyDown}
+                        aria-label={canWrite ? `Document options (${saveLabel})` : "Document options"}
+                        aria-haspopup="menu"
+                        aria-expanded={open}
+                      >
+                        <Ellipsis size={ICON_SIZE.lg} aria-hidden="true" />
+                      </Button>
+                    )}
+                  />
                 </TooltipTargets>
               )}
               <div className="relative flex min-h-0 min-w-0 flex-1 flex-col surface-primary">
@@ -669,67 +719,6 @@ export default function FullscreenEditorFrame({
         </div>,
         document.body,
       )}
-      {/* Mobile document menu — z-[90] sits above the z-[80] editor overlay. */}
-      {!isMdUp && menuStatus !== "unused" ? (
-        <ModalCard
-          open={menuStatus === "open"}
-          title={name}
-          size="sm"
-          overlayClassName={NESTED_OVERLAY_CLASS}
-          onClose={() => setMenuStatus("closed")}
-        >
-          {({ close }) => (
-            <div className="grid gap-2">
-              {canWrite ? (
-                <div
-                  data-slot="save-status"
-                  className="flex items-center justify-between gap-3 rounded-large-element surface-primary px-4 py-3 text-sm"
-                >
-                  <span>Status</span>
-                  <span className="min-w-0 text-right">{saveLabel}</span>
-                </div>
-              ) : null}
-              {canWrite && saveReady && hasUnsaved && !saving ? (
-                <CardButton
-                  icon={Save}
-                  align="start"
-                  className="mt-0"
-                  onClick={() => {
-                    close();
-                    void runSave();
-                  }}
-                >
-                  Save
-                </CardButton>
-              ) : null}
-              {onShare ? (
-                <CardButton
-                  icon={Share}
-                  align="start"
-                  className="mt-0"
-                  onClick={() => {
-                    close();
-                    onShare();
-                  }}
-                >
-                  Share
-                </CardButton>
-              ) : null}
-              <CardButton
-                icon={X}
-                align="start"
-                className="mt-0"
-                onClick={() => {
-                  close();
-                  requestClose();
-                }}
-              >
-                Close
-              </CardButton>
-            </div>
-          )}
-        </ModalCard>
-      ) : null}
       {/* Unsaved-changes guard — z-[90] sits above the z-[80] editor overlay. */}
       <ModalCard
         open={confirmClose}

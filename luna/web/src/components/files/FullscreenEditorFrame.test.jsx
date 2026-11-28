@@ -64,13 +64,13 @@ function topbar() {
 /** Open the mobile three-dot menu. */
 async function openMenu() {
   await userEvent.click(within(topbar()).getByRole("button", { name: /^Document options/ }));
-  return screen.findByRole("dialog", { name: "Letter.docx" });
+  return screen.findByRole("menu", { name: "Document options" });
 }
 
 /** Close the editor from the mobile menu. */
 async function closeFromMenu() {
   const menu = await openMenu();
-  await userEvent.click(within(menu).getByRole("button", { name: "Close" }));
+  await userEvent.click(within(menu).getByRole("menuitem", { name: /^Close/ }));
 }
 
 afterEach(() => {
@@ -94,19 +94,19 @@ describe("FullscreenEditorFrame mobile save status", () => {
     expect(savePill()?.textContent).not.toMatch(/\d{1,2}:\d{2}|just now/i);
   });
 
-  it("offers Save in the menu only while there are changes, and runs the save", async () => {
+  it("enables Save in the menu only while there are changes, and runs the save", async () => {
     stubPhoneViewport();
     const { api } = renderFrame();
     const save = vi.fn(async () => true);
     act(() => api.onRegisterSave(save));
 
     let menu = await openMenu();
-    expect(within(menu).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
-    await userEvent.click(within(menu).getByRole("button", { name: "Close" }));
+    expect(within(menu).getByRole("menuitem", { name: /^Save/ })).toBeDisabled();
+    await userEvent.click(within(menu).getByRole("menuitem", { name: /^Close/ }));
 
     act(() => api.onSaveStateChange(true));
     menu = await openMenu();
-    await userEvent.click(within(menu).getByRole("button", { name: "Save" }));
+    await userEvent.click(within(menu).getByRole("menuitem", { name: /^Save/ }));
     expect(save).toHaveBeenCalledTimes(1);
   });
 
@@ -208,8 +208,8 @@ describe("FullscreenEditorFrame mobile save status", () => {
     renderFrame({ canWrite: false });
     const menu = await openMenu();
     expect(savePill()).toBeNull();
-    expect(within(menu).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
-    expect(within(menu).getByRole("button", { name: "Close" })).toBeInTheDocument();
+    expect(within(menu).queryByRole("menuitem", { name: /^Save/ })).not.toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /^Close/ })).toBeInTheDocument();
   });
 });
 
@@ -238,7 +238,7 @@ describe("FullscreenEditorFrame mobile bar", () => {
       </ToastProvider>,
     );
     const menu = await openMenu();
-    await userEvent.click(within(menu).getByRole("button", { name: "Share" }));
+    await userEvent.click(within(menu).getByRole("menuitem", { name: /^Share/ }));
     expect(onShare).toHaveBeenCalledTimes(1);
   });
 
