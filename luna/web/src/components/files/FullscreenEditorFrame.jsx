@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
-import { Check, CircleAlert, CircleDot, Download, Ellipsis, LoaderCircle, RotateCw, Save, X } from "lucide-react";
+import { Check, CircleAlert, Download, Ellipsis, LoaderCircle, RotateCw, Save, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
@@ -516,16 +516,21 @@ export default function FullscreenEditorFrame({
         ? "Unsaved"
         : "Saved";
 
-  // Mobile document menu: a dropdown under the three-dot button. Save is always
-  // listed (greyed out when there is nothing to save) so the menu keeps one
-  // shape; the status header says why.
+  // Mobile document menu: a dropdown under the three-dot button. Status and
+  // Save are one row: it names the state (Saved, Unsaved, Saving…) and, while
+  // there are changes, it is the Save button. A failed save's message shows
+  // under it in place of the state.
   const canSaveNow = canWrite && saveReady && hasUnsaved && !saving;
+  const saveNote = saving ? "Saving…" : saveError ? "Not saved" : hasUnsaved ? "Unsaved" : "Saved";
+  const SaveIcon = saving ? LoaderCircle : saveError ? CircleAlert : hasUnsaved ? Save : Check;
   const menuOptions = [
     ...(canWrite
       ? [{
           value: "save",
           label: "Save",
-          icon: Save,
+          icon: SaveIcon,
+          note: saveNote,
+          sub: saveError || undefined,
           disabled: !canSaveNow,
         }]
       : []),
@@ -537,20 +542,6 @@ export default function FullscreenEditorFrame({
     else if (choice === "share") onShare?.();
     else if (choice === "close") requestClose();
   };
-  const StatusIcon = saving ? LoaderCircle : saveError ? CircleAlert : hasUnsaved ? CircleDot : Check;
-  const statusHeader = (
-    <div data-slot="save-status" className="flex items-start justify-between gap-3 font-sans text-sm">
-      <span className="pt-1">Status</span>
-      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-chip surface-primary px-3 py-1 text-xs">
-        <StatusIcon
-          size={ICON_SIZE.sm}
-          aria-hidden="true"
-          className={cn("shrink-0", saving && "motion-safe:animate-spin")}
-        />
-        <span className="min-w-0">{saveLabel}</span>
-      </span>
-    </div>
-  );
 
   return (
     <>
@@ -677,7 +668,6 @@ export default function FullscreenEditorFrame({
                     value=""
                     onChange={onMenuPick}
                     menuLabel="Document options"
-                    menuHeader={canWrite ? statusHeader : null}
                     renderTrigger={({ open, toggle, onKeyDown }) => (
                       <Button
                         ref={closeRef}

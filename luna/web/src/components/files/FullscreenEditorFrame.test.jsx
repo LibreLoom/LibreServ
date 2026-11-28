@@ -51,9 +51,9 @@ function renderFrame({ canWrite = true, onClose = vi.fn() } = {}) {
   return { ...view, api, onClose };
 }
 
-/** The mobile menu's status row, or null when the menu is closed. */
+/** The mobile menu's Save row (it carries the status), or null when the menu is closed. */
 function savePill() {
-  return document.querySelector('[data-slot="save-status"]');
+  return screen.queryByRole("menuitem", { name: /^Save/ });
 }
 
 /** The mobile topbar. */
