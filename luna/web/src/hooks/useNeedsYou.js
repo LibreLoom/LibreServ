@@ -12,8 +12,15 @@ import { detectedDrivesQueryOptions } from "./detectedDrives.js";
 
 const NO_DRIVES = [];
 
-/** @param {{ data: any }[]} results */
-const combineData = (results) => results.map((result) => result.data);
+/**
+ * The data of each query in order, plus whether any of them is still on its first read
+ * (a disabled query is not loading).
+ * @param {{ data: any, isLoading: boolean }[]} results
+ */
+const combineData = (results) => ({
+  data: results.map((result) => result.data),
+  loading: results.some((result) => result.isLoading),
+});
 
 /** A drive Luna can browse: as is, or read only. */
 function isReady(drive) {
@@ -79,8 +86,8 @@ export default function useNeedsYou() {
     () => driveList.map((drive) => driveHealthQueryOptions(drive, isAdmin)),
     [driveList, isAdmin],
   );
-  const summaries = useQueries({ queries: summaryOptions, combine: combineData });
-  const health = useQueries({ queries: healthOptions, combine: combineData });
+  const { data: summaries, loading: summariesLoading } = useQueries({ queries: summaryOptions, combine: combineData });
+  const { data: health, loading: healthLoading } = useQueries({ queries: healthOptions, combine: combineData });
 
   const items = useMemo(() => {
     /** @type {Record<string, any>} */
@@ -111,6 +118,17 @@ export default function useNeedsYou() {
   return {
     items,
     isLoading: drives.isLoading || backupRowsResult.isLoading,
+    // Every first read the Needs you zone and header pills draw from. The Dashboard waits for this
+    // (briefly) so its sections arrive together instead of one by one.
+    initialLoading:
+      drives.isLoading ||
+      backupRowsResult.isLoading ||
+      detected.isLoading ||
+      network.isLoading ||
+      connect.isLoading ||
+      systemChecks.isLoading ||
+      summariesLoading ||
+      healthLoading,
     drives,
     driveList,
     pluggedIn,

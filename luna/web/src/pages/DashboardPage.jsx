@@ -25,6 +25,7 @@ import { dismissRepairNotice } from "../lib/drives.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 import useNeedsYou from "../hooks/useNeedsYou.js";
+import useRevealWhenSettled from "../hooks/useRevealWhenSettled.js";
 import { useConnectStatus } from "../hooks/useConnectActive.js";
 import { useSoftwareUpdates } from "../hooks/useSoftwareUpdates.jsx";
 import { pillChecks } from "../lib/needsYouChecks.js";
@@ -34,6 +35,7 @@ import DriveHomeCard from "../components/dashboard/DriveHomeCard.jsx";
 import NewDriveCard from "../components/dashboard/NewDriveCard.jsx";
 import SharedAlbumsCard from "../components/dashboard/SharedAlbumsCard.jsx";
 import BackupsLine from "../components/dashboard/BackupsLine.jsx";
+import DashboardSkeleton from "../components/dashboard/DashboardSkeleton.jsx";
 
 const ProtectSheet = lazyWithPreload(() => import("../components/files/ProtectSheet.jsx"));
 const RecoveryPhraseCheck = lazyWithPreload(() => import("../components/cloud/RecoveryPhraseCheck.jsx"));
@@ -65,6 +67,14 @@ function getGreeting() {
 
 const NO_GRANTS = [];
 
+/** Gap between one section's entrance and the next, top to bottom. */
+const ENTRANCE_STEP_MS = 70;
+
+/** @param {number} index the section's place from the top */
+function entrance(index) {
+  return { className: "pop-in", style: { animationDelay: `${index * ENTRANCE_STEP_MS}ms` } };
+}
+
 export default function DashboardPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -74,7 +84,7 @@ export default function DashboardPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
 
-  const { items, drives, driveList: adopted, pluggedIn, systemChecks: systemHealth, rows, phrase } = useNeedsYou();
+  const { items, drives, initialLoading, driveList: adopted, pluggedIn, systemChecks: systemHealth, rows, phrase } = useNeedsYou();
   // The same queries the two header pills read, so nothing is fetched twice. Both stay off for
   // Members. The page reads them to know whether any pill will draw: the header turns an empty
   // right-hand slot into a blank card when it splits on a phone.
@@ -161,6 +171,9 @@ export default function DashboardPage() {
   useEffect(() => {
     if (dashboardSettled) perfAppReady();
   }, [dashboardSettled]);
+  // The sections wait for their first reads and arrive together, instead of pushing each other
+  // down one by one. A slow read cannot hold the page behind the placeholder for long.
+  const { ready, waited } = useRevealWhenSettled(!initialLoading && dashboardSettled);
   const memberHasNothingShared =
     !isAdmin &&
     !drives.isLoading &&
@@ -213,10 +226,10 @@ export default function DashboardPage() {
     !systemHealth.error &&
     pillChecks(systemHealth.data).length > 0;
   const headerPills =
-    updateReady || pillShown ? (
+    ready && (updateReady || pillShown) ? (
       <div
         data-slot="header-pills"
-        className="flex items-center gap-2 flex-wrap justify-end"
+        className={cn("flex items-center gap-2 flex-wrap justify-end", waited && "pop-in")}
       >
         <SoftwareUpdatePill />
         <SystemHealthPill />
@@ -234,9 +247,12 @@ export default function DashboardPage() {
       leftContent={<TipPill />}
       rightContent={headerPills}
     >
+      {!ready ? (
+        <DashboardSkeleton />
+      ) : (
       <div className="flex flex-col gap-8">
         {showConnectPaused && (
-          <div className="px-8">
+          <div className="px-8" {...entrance(0)}>
             <PageNotice>
               {isAdmin
                 ? "Cloud backups are paused because this Luna is not connected to Luna Connect. Reconnect or remove this Luna on the Luna Connect website."
@@ -246,13 +262,13 @@ export default function DashboardPage() {
         )}
 
         {items.length > 0 && (
-          <div className="px-8">
+          <div className="px-8" {...entrance(1)}>
             <NeedsYouCard items={items} onAction={handleAction} />
           </div>
         )}
 
         {rows.length > 0 && (
-          <div className="px-8">
+          <div className="px-8" {...entrance(2)}>
             <DashboardBackups rows={rows} />
           </div>
         )}
@@ -260,9 +276,10 @@ export default function DashboardPage() {
         {(hasRecents || showDrivesColumn) && (
           <div
             className={cn(
-              "grid grid-cols-1 gap-8 px-8 items-start",
+              "grid grid-cols-1 gap-8 px-8 items-start pop-in",
               hasRecents && showDrivesColumn && "md:grid-cols-2",
             )}
+            style={entrance(3).style}
           >
             {hasRecents && (
               <div className="min-w-0">
@@ -296,11 +313,7 @@ export default function DashboardPage() {
                 {adopted.length > 0 && (
                   <div className="grid grid-cols-1 gap-6">
                     {adopted.map((drive, index) => (
-                      <div
-                        key={drive.id}
-                        className="pop-in"
-                        style={{ animationDelay: `${Math.min(index, 5) * 60}ms` }}
-                      >
+                      <div key={drive.id}>
                         <DriveHomeCard
                           drive={drive}
                           isAdmin={isAdmin}
@@ -337,6 +350,7 @@ export default function DashboardPage() {
           </div>
         )}
       </div>
+      )}
 
       <Suspense fallback={<div className="pointer-events-none fixed inset-0 z-50 grid place-items-center"><Spinner /></div>}>
         {sheet && (
