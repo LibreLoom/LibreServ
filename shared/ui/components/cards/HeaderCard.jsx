@@ -21,6 +21,8 @@ const UNSPLIT_SLACK = 24;
  * then right) — the Sol behavior introduced in 4b1df5b0 / e921d81a and
  * removed by a3228d23's "always one line" rewrite.
  *
+ * - Header cards never pop in: they stay put while the page content below
+ *   enters (see `[data-slot="page"]` in each app's index.css).
  * - Do NOT put navigation here. Use the bottom Navbar.
  * - Do NOT put multi-line taglines here. Put them in Page `bottomContent`.
  * - Optional `leftContent` / `rightContent` are same-row chrome when they fit.
@@ -228,7 +230,7 @@ export default function HeaderCard({
         data-slot="header-card-split"
       >
         {probe}
-        <Card className={titleCardClass}>
+        <Card noPopIn className={titleCardClass}>
           <div className="flex items-center justify-center min-h-10">
             <h1 ref={titleRef} id={id} className={titleClasses}>
               {title}
@@ -236,14 +238,14 @@ export default function HeaderCard({
           </div>
         </Card>
         {hasLeft && !leftEmpty ? (
-          <Card className={baseCardClass}>
+          <Card noPopIn className={baseCardClass}>
             <div className="flex items-center justify-center text-center min-h-10">
               {leftContent}
             </div>
           </Card>
         ) : null}
         {hasRight && !rightEmpty ? (
-          <Card className={baseCardClass}>
+          <Card noPopIn className={baseCardClass}>
             <div
               className={cn(
                 "flex items-center justify-center gap-3 text-center min-h-10",
@@ -266,7 +268,7 @@ export default function HeaderCard({
       data-slot="header-card-combined"
     >
       {probe}
-      <Card className={titleCardClass}>
+      <Card noPopIn className={titleCardClass}>
         <div
           className={cn(
             "flex items-center gap-3 min-h-10",

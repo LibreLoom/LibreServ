@@ -180,6 +180,11 @@ html[data-theme-transitioning] * {
   transition-property: transform, opacity, max-height, max-width, width, height, left, top, right, bottom, margin, padding, font-size, scale, rotate, translate, visibility, grid-template-columns, grid-template-rows, gap, flex-grow, flex-shrink, flex-basis, aspect-ratio, outline-width, border-width, border-spacing, letter-spacing, line-height, word-spacing, z-index, order !important;
 }
 
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 250ms;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     transition: none;
@@ -1272,8 +1277,13 @@ textarea::placeholder {
     to { opacity: 1; }
 }
 
-@utility animate-route-enter {
-    animation: route-enter var(--motion-duration-short3) var(--motion-easing-standard);
+/* The page header (its title card) never animates in; everything else on the
+   page fades in. `:where` keeps this at zero specificity so a card's own
+   pop-in or any other entrance class still wins. */
+@media (prefers-reduced-motion: no-preference) {
+    :where([data-slot="page"] > :not(header)) {
+        animation: route-enter var(--motion-duration-short3) var(--motion-easing-standard);
+    }
 }
 
 /* File and photo previews rise in softly. */

@@ -103,10 +103,8 @@ function PageOutlet() {
   return (
     <div key={location.pathname} className="grow w-full">
       <Suspense fallback={<div className="grid min-h-[50dvh] place-items-center"><Spinner /></div>}>
-        <div className="motion-safe:animate-route-enter">
-          <Outlet />
-          <PageRendered />
-        </div>
+        <Outlet />
+        <PageRendered />
       </Suspense>
     </div>
   );
