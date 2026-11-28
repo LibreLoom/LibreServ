@@ -16,7 +16,7 @@ import {
 } from "./paths.js";
 
 /** At most this many items are remembered per user. */
-export const RECENT_ITEMS_LIMIT = 10;
+export const RECENT_ITEMS_LIMIT = 15;
 
 const STORAGE_PREFIX = "luna.recentItems.";
 

@@ -258,7 +258,7 @@ export default [
       for (let i = 0; i < 12; i += 1) addFile(w, "d1", `Documents/Report ${i + 1}.pdf`, { sample: "pdf" });
       w.recents = Array.from({ length: 12 }, (_, i) => ({ driveId: "d1", path: `Documents/Report ${i + 1}.pdf`, kind: "file", at: (at(i * HOUR)) * 1000 }));
     },
-    check: ["lunad lists at most 10 recent items, newest first", "Clicking one opens it", "Opening the same file twice never lists it twice"],
+    check: ["lunad lists at most 15 recent items, newest first", "Clicking one opens it", "Opening the same file twice never lists it twice"],
   },
   {
     id: "dashboard/albums-many",

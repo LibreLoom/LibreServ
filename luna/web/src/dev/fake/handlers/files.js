@@ -276,7 +276,7 @@ get("/api/v1/me/recents", ({ world, user }) => {
   for (const [r, hit] of retarget) { r.driveId = hit.drive_id; r.path = hit.path; }
   if (drop.length) world.recents = world.recents.filter((r) => !drop.includes(r));
   const seen = new Set();
-  return items.filter((i) => { const k = `${i.kind}\0${i.driveId}\0${i.path}`; return !seen.has(k) && seen.add(k); }).slice(0, 10);
+  return items.filter((i) => { const k = `${i.kind}\0${i.driveId}\0${i.path}`; return !seen.has(k) && seen.add(k); }).slice(0, 15);
 });
 
 post("/api/v1/me/recents", ({ world, user, body }) => {
