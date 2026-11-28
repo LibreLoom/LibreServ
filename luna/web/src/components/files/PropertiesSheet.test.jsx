@@ -58,15 +58,15 @@ describe("PropertiesSheet Photos toggle", () => {
     );
   }
 
-  it("offers to leave a folder out of Photos", async () => {
+  it("offers to exclude a folder from Photos", async () => {
     renderFolder({ name: "Trips", kind: "dir", size: 0, modified: 1, writable: true }, true);
-    const toggle = await screen.findByRole("switch", { name: /Leave out of Photos/ });
+    const toggle = await screen.findByRole("switch", { name: /Exclude contents from Photos/ });
     expect(toggle).toBeChecked();
   });
 
   it("does not offer it for a file or a folder that can't be changed", async () => {
     renderFolder({ name: "Trips", kind: "dir", size: 0, modified: 1, writable: false }, false);
     expect(await screen.findByText("View only")).toBeInTheDocument();
-    expect(screen.queryByText("Leave out of Photos")).toBeNull();
+    expect(screen.queryByText("Exclude contents from Photos")).toBeNull();
   });
 });

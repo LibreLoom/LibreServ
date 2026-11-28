@@ -401,7 +401,7 @@ function needFolder(world, driveId, path) {
   needDrive(world, driveId);
   const node = fsOf(world, driveId).nodes[path];
   if (!node) throw notFound();
-  if (node.kind !== "dir") throw fail(400, "Only folders can be left out of Photos.");
+  if (node.kind !== "dir") throw fail(400, "Only folders can be excluded from Photos.");
 }
 
 get("/api/v1/drives/:id/files/photos-excluded", ({ world, user, params, query }) => {

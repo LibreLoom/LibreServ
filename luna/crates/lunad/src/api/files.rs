@@ -1515,7 +1515,7 @@ fn photos_folder_root(
     if stat.kind != "dir" {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
-            "Only folders can be left out of Photos.",
+            "Only folders can be excluded from Photos.",
         ));
     }
     Ok(std::path::PathBuf::from(drive.mount_point))

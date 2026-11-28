@@ -221,7 +221,7 @@ function PhotosExcludeRow({ driveId, path }) {
       queryClient.setQueryData(key, (/** @type {object | undefined} */ old) => ({ ...old, excluded }));
       // The gallery rescans in the background; refresh what it shows.
       queryClient.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith("photos") && q.queryKey[0] !== "photos-excluded" });
-      addToast({ type: "success", message: excluded ? "Left out of Photos" : "Back in Photos" });
+      addToast({ type: "success", message: excluded ? "Excluded from Photos" : "Included in Photos" });
     },
   });
   if (state.isError || state.isLoading) return null;
@@ -236,11 +236,11 @@ function PhotosExcludeRow({ driveId, path }) {
         disabled={change.isPending}
         iconOn={EyeOff}
         iconOff={Images}
-        label="Leave out of Photos"
+        label="Exclude contents from Photos"
         description={
           inherited
-            ? "A folder above this one is already left out of Photos."
-            : "Pictures and videos in this folder and its subfolders won't show in Photos."
+            ? "A folder above this one is already excluded from Photos."
+            : "Photos and videos in this folder and its subfolders won't appear in Photos."
         }
       />
       {change.isError ? (
