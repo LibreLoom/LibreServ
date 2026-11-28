@@ -121,89 +121,80 @@ export function FinishingTransferAnimation() {
         {/* Track 1: Left to Right (Luna -> Cloudflare) */}
         <div className="relative h-6 flex items-center overflow-hidden">
           <div
-            className="whitespace-nowrap absolute flex items-center gap-6"
-            style={{
-              animation: "stream-ltr 5.5s linear infinite backwards",
-              animationDelay: "0.2s",
-            }}
+            className="absolute inset-y-0 left-0 flex w-full items-center"
+            style={{ animation: "stream-ltr-travel 5.5s linear infinite backwards", animationDelay: "0.2s" }}
           >
-            <span className="text-foreground/90 font-medium tracking-wide">
-              {PACKETS_LTR[0]}
-            </span>
-            <span className="text-muted-foreground text-[11px] inline-block">
-              {GLYPHS[pulseKey % GLYPHS.length]}
-              {GLYPHS[(pulseKey + 2) % GLYPHS.length]}
-              {GLYPHS[(pulseKey + 4) % GLYPHS.length]}
-            </span>
-            <span className="text-foreground/90 font-medium tracking-wide">
-              {PACKETS_LTR[1]}
-            </span>
+            <div
+              className="flex w-max shrink-0 items-center gap-6 whitespace-nowrap"
+              style={{ animation: "stream-ltr-self 5.5s linear infinite backwards", animationDelay: "0.2s" }}
+            >
+              <span className="text-foreground/90 font-medium tracking-wide">
+                {PACKETS_LTR[0]}
+              </span>
+              <span className="text-muted-foreground text-[11px] inline-block">
+                {GLYPHS[pulseKey % GLYPHS.length]}
+                {GLYPHS[(pulseKey + 2) % GLYPHS.length]}
+                {GLYPHS[(pulseKey + 4) % GLYPHS.length]}
+              </span>
+              <span className="text-foreground/90 font-medium tracking-wide">
+                {PACKETS_LTR[1]}
+              </span>
+            </div>
           </div>
         </div>
 
         {/* Track 2: Right to Left (Cloudflare -> Luna) */}
         <div className="relative h-6 flex items-center overflow-hidden">
           <div
-            className="whitespace-nowrap absolute flex items-center gap-6"
-            style={{
-              animation: "stream-rtl 6s linear infinite backwards",
-              animationDelay: "1.4s",
-            }}
+            className="absolute inset-y-0 left-0 flex w-full items-center"
+            style={{ animation: "stream-rtl-travel 6s linear infinite backwards", animationDelay: "1.4s" }}
           >
-            <span className="text-foreground font-medium tracking-wide">
-              {PACKETS_RTL[0]}
-            </span>
-            <span className="text-muted-foreground text-[11px] inline-block">
-              {GLYPHS[(pulseKey + 1) % GLYPHS.length]}
-              {GLYPHS[(pulseKey + 3) % GLYPHS.length]}
-            </span>
-            <span className="text-foreground font-medium tracking-wide">
-              {PACKETS_RTL[1]}
-            </span>
+            <div
+              className="flex w-max shrink-0 items-center gap-6 whitespace-nowrap ml-auto"
+              style={{ animation: "stream-rtl-self 6s linear infinite backwards", animationDelay: "1.4s" }}
+            >
+              <span className="text-foreground font-medium tracking-wide">
+                {PACKETS_RTL[0]}
+              </span>
+              <span className="text-muted-foreground text-[11px] inline-block">
+                {GLYPHS[(pulseKey + 1) % GLYPHS.length]}
+                {GLYPHS[(pulseKey + 3) % GLYPHS.length]}
+              </span>
+              <span className="text-foreground font-medium tracking-wide">
+                {PACKETS_RTL[1]}
+              </span>
+            </div>
           </div>
         </div>
 
         {/* Track 3: Left to Right (Luna -> Cloudflare) */}
         <div className="relative h-6 flex items-center overflow-hidden">
           <div
-            className="whitespace-nowrap absolute flex items-center gap-6"
-            style={{
-              animation: "stream-ltr 5.2s linear infinite backwards",
-              animationDelay: "2.6s",
-            }}
+            className="absolute inset-y-0 left-0 flex w-full items-center"
+            style={{ animation: "stream-ltr-travel 5.2s linear infinite backwards", animationDelay: "2.6s" }}
           >
-            <span className="text-foreground/80 tracking-wide">
-              {PACKETS_LTR[2]}
-            </span>
-            <span className="text-muted-foreground text-[11px] inline-block">
-              {GLYPHS[(pulseKey + 5) % GLYPHS.length]}
-              {GLYPHS[(pulseKey + 7) % GLYPHS.length]}
-            </span>
-            <span className="text-foreground/80 tracking-wide">
-              {PACKETS_RTL[2]}
-            </span>
+            <div
+              className="flex w-max shrink-0 items-center gap-6 whitespace-nowrap"
+              style={{ animation: "stream-ltr-self 5.2s linear infinite backwards", animationDelay: "2.6s" }}
+            >
+              <span className="text-foreground/80 tracking-wide">
+                {PACKETS_LTR[2]}
+              </span>
+              <span className="text-muted-foreground text-[11px] inline-block">
+                {GLYPHS[(pulseKey + 5) % GLYPHS.length]}
+                {GLYPHS[(pulseKey + 7) % GLYPHS.length]}
+              </span>
+              <span className="text-foreground/80 tracking-wide">
+                {PACKETS_RTL[2]}
+              </span>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Localized boundary morph & blur lenses:
-          Positioned strictly at the transition zones where strings enter and reach the SVGs.
-          Characters passing underneath get progressively liquefied, blurred, and faded out,
-          leaving the entire middle stretch clear and unaffected. */}
-      <div
-        className="absolute inset-y-0 left-12 sm:left-14 w-20 sm:w-24 z-15 pointer-events-none backdrop-blur-[6px]"
-        style={{
-          maskImage: "linear-gradient(to right, black 25%, transparent 100%)",
-          WebkitMaskImage: "linear-gradient(to right, black 25%, transparent 100%)",
-        }}
-      />
-      <div
-        className="absolute inset-y-0 right-12 sm:right-16 w-20 sm:w-24 z-15 pointer-events-none backdrop-blur-[6px]"
-        style={{
-          maskImage: "linear-gradient(to left, black 25%, transparent 100%)",
-          WebkitMaskImage: "linear-gradient(to left, black 25%, transparent 100%)",
-        }}
-      />
+      {/* No blur lenses over the moving text: a backdrop-filter above an
+          animation is re-blurred every frame. The gradient mask above already
+          dissolves the text at both logos. */}
 
       {/* Right Node: Official Cloudflare emblem */}
       <div

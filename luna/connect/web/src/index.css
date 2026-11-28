@@ -190,51 +190,37 @@ select:focus:not(:focus-visible) {
 /* Data streaming animations between Luna and Cloudflare:
    On mount/spawn, elements start completely tucked away on their origin side (0 opacity,
    fully translated behind the origin SVG) and travel smoothly across to the other side. */
-@keyframes stream-ltr {
-  0% {
-    left: 0%;
-    transform: translateX(-100%);
-    opacity: 0;
-  }
-  8% {
-    opacity: 1;
-  }
-  92% {
-    opacity: 1;
-  }
-  100% {
-    left: 100%;
-    transform: translateX(0%);
-    opacity: 0;
-  }
+/* Each stream is two transform-only animations that run together: "travel"
+   moves a track-wide wrapper (percent of the track width) and "self" slides the
+   text by its own width. Together they equal the old left/right animation but
+   stay on the compositor instead of re-running layout every frame. */
+@keyframes stream-ltr-travel {
+  0%   { transform: translateX(0);    opacity: 0; }
+  8%   { opacity: 1; }
+  92%  { opacity: 1; }
+  100% { transform: translateX(100%); opacity: 0; }
 }
-@keyframes stream-rtl {
-  0% {
-    right: 0%;
-    transform: translateX(100%);
-    opacity: 0;
-  }
-  8% {
-    opacity: 1;
-  }
-  92% {
-    opacity: 1;
-  }
-  100% {
-    right: 100%;
-    transform: translateX(0%);
-    opacity: 0;
-  }
+@keyframes stream-ltr-self {
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(0); }
+}
+@keyframes stream-rtl-travel {
+  0%   { transform: translateX(0);     opacity: 0; }
+  8%   { opacity: 1; }
+  92%  { opacity: 1; }
+  100% { transform: translateX(-100%); opacity: 0; }
+}
+@keyframes stream-rtl-self {
+  0%   { transform: translateX(100%); }
+  100% { transform: translateX(0); }
 }
 
 @keyframes glyph-morph {
   0%, 100% {
     transform: scale(1);
-    filter: blur(0px);
   }
   50% {
     transform: scale(1.18);
-    filter: blur(0.5px);
   }
 }
 .animate-glyph-morph {
