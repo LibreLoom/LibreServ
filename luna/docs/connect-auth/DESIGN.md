@@ -86,7 +86,7 @@ Returns `{ "status": "waiting" }`, `{ "status": "bound", "device_id": "..." }`, 
 - `unbound`: a first-time window closed without a claim. The attempt is gone and a new start is needed.
 - `expired`: a reopened window closed without a claim. The Luna is still linked and keeps its name, address, tunnel, and port. The attempt keeps answering `expired` until the account opens a new window.
 
-The account device list (`GET /api/v1/account/devices`) reports `pairing_id` for each Luna with a live window (`""` when there is none) and `pairing_reopen`, which says whether that window was a reopen, so the page can cancel it without unlinking the Luna.
+The account device list (`GET /api/v1/account/devices`) reports `pairing_id` for each Luna with a live window (`""` when there is none) and `pairing_reopen`, which says whether that window was a reopen, so the page can cancel a reopened window without unlinking the Luna.
 
 ### Claim pairing as Luna
 
@@ -196,7 +196,7 @@ A successful claim stores the auth token, marks Connect bound, and starts normal
 
 ### Reopened pairing
 
-When the Connect account reopens pairing, the saved credential stops working and is answered as invalid (`401`, no machine code), never as `device_unbound` or `device_revoked`. A Connect-managed Luna keeps its local data and polls the claim route with its device token; claiming the open window stores a new credential and returns to bound with its account link, name, address, tunnel, and port unchanged. A Luna that was never paired to an account does not poll on its own, and a Luna that Connect unbound never claims a window.
+When the Connect account reopens pairing, the saved credential stops working and is answered as invalid (`401`, no machine code), never as `device_unbound` or `device_revoked`. A Connect-managed Luna keeps its local data and polls the claim route with its device token; claiming the open window stores a new credential and returns to bound with its account link, name, address, tunnel, and port unchanged. A local-only Luna with no device token does not poll, while a provisioned or unbound Luna with a token keeps polling the claim route. Only a Luna that is still on the account can claim a reopened window.
 
 ### Bound
 

@@ -178,6 +178,48 @@ func TestStoragePackRoundTrip(t *testing.T) {
 	}
 }
 
+func TestStorageReadKeepsAnUnlinkedDate(t *testing.T) {
+	h, d, tok := storageFixture(t, "unlinkeddate", 0)
+	acctID := fixtureAccountID(t, d, "unlinkeddate")
+	body := []byte("first-pack")
+	sum := sha256.Sum256(body)
+	id := hex.EncodeToString(sum[:])
+	if rec := storageDo(t, h, http.MethodPut, "/packs/"+id, tok, "luna1", body, nil); rec.Code != http.StatusOK {
+		t.Fatalf("put %d %s", rec.Code, rec.Body.String())
+	}
+	// The identity is a past one that left, and the same device reads with its
+	// stale Luna id. A read must not erase the date.
+	if _, err := d.DB.Exec(`UPDATE luna_ids SET unlinked_at = 12345 WHERE account_id = ? AND luna_id = 'luna1'`, acctID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := storageDo(t, h, http.MethodGet, "/usage", tok, "luna1", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("read %d %s", rec.Code, rec.Body.String())
+	}
+	if got := lunaUnlinkedAt(t, d, acctID, "luna1"); got != 12345 {
+		t.Fatalf("read changed unlinked_at to %d, want the stored date", got)
+	}
+
+	// A write from the owning device means the identity is in use again.
+	more := []byte("second-pack")
+	sum = sha256.Sum256(more)
+	if rec := storageDo(t, h, http.MethodPut, "/packs/"+hex.EncodeToString(sum[:]), tok, "luna1", more, nil); rec.Code != http.StatusOK {
+		t.Fatalf("put %d %s", rec.Code, rec.Body.String())
+	}
+	if got := lunaUnlinkedAt(t, d, acctID, "luna1"); got != 0 {
+		t.Fatalf("write left unlinked_at = %d, want 0", got)
+	}
+}
+
+func lunaUnlinkedAt(t *testing.T, d Deps, accountID, lunaID string) int64 {
+	t.Helper()
+	var unlinked int64
+	if err := d.DB.QueryRow(`SELECT unlinked_at FROM luna_ids WHERE account_id = ? AND luna_id = ?`,
+		accountID, lunaID).Scan(&unlinked); err != nil {
+		t.Fatal(err)
+	}
+	return unlinked
+}
+
 func TestStoragePackHashMismatch(t *testing.T) {
 	h, d, tok := storageFixture(t, "mismatch", 0)
 	rec := storageDo(t, h, http.MethodPut, "/packs/"+strings.Repeat("a", 64), tok, "luna1", []byte("not-that-hash"), nil)

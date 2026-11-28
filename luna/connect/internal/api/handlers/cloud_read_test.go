@@ -637,6 +637,42 @@ VALUES (?, 'new-luna', ?, '', 0, ?)`, owner, devID, time.Now().Unix()); err != n
 	}
 }
 
+func TestListLunasKeepsStoredNameWhenLinkedDeviceHasNone(t *testing.T) {
+	d := testDeps(t)
+	owner := cloudAccount(t, d, "stored-name@example.com")
+	cloudLuna(t, d, owner, "home-luna", "Living room drive")
+	if _, err := d.DB.Exec(`UPDATE luna_ids SET name = 'Living room drive' WHERE account_id = ? AND luna_id = 'home-luna'`, owner); err != nil {
+		t.Fatal(err)
+	}
+	// Revoke and recover clear devices.name while the Luna stays linked.
+	if _, err := d.DB.Exec(`UPDATE devices SET name = NULL WHERE id =
+ (SELECT device_id FROM luna_ids WHERE account_id = ? AND luna_id = 'home-luna')`, owner); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	CloudReadHandler{Deps: d}.ListLunas(rec, cloudReq(owner, http.MethodGet, "/cloud/lunas", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Lunas []struct {
+			LunaID string `json:"luna_id"`
+			Name   string `json:"name"`
+			Linked bool   `json:"linked"`
+		} `json:"lunas"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Lunas) != 1 || !got.Lunas[0].Linked {
+		t.Fatalf("lunas %+v, want the one linked Luna", got.Lunas)
+	}
+	if got.Lunas[0].Name != "Living room drive" {
+		t.Fatalf("linked Luna with no device name shows %q, want the stored name", got.Lunas[0].Name)
+	}
+}
+
 func TestListLunasKeepsPastLunasAfterUnbind(t *testing.T) {
 	d := testDeps(t)
 	owner := cloudAccount(t, d, "past@example.com")

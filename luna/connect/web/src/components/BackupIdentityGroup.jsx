@@ -28,7 +28,9 @@ function rememberOpen(lunaId, open) {
 
 /** The identity's state, in the badge variants the app already uses. */
 function statusOf(luna) {
-  if (luna.before_reset) return { label: "Before reset", variant: "warning" };
+  // before_reset marks a backup identity that is not the newest one for its
+  // device: a factory reset or a restore both start a new identity.
+  if (luna.before_reset) return { label: "Earlier setup", variant: "warning" };
   if (!luna.linked) return { label: "Unlinked", variant: "outline" };
   return { label: "Current", variant: "success" };
 }
@@ -156,7 +158,7 @@ export function BackupIdentityGroup({ luna, forceOpen = false, onDelete, childre
       {open ? (
         <div id={bodyId} className="space-y-3 border-t border-border px-6 py-4">
           {luna.before_reset ? (
-            <p className="text-sm leading-relaxed">These backups are from before the last factory reset.</p>
+            <p className="text-sm leading-relaxed">These backups are from an earlier setup of this Luna.</p>
           ) : null}
           {children}
           {canDelete ? (

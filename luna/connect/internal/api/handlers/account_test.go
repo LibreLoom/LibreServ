@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func accountDevices(t *testing.T, acctH AccountHandler, cookie *http.Cookie) []map[string]any {
@@ -168,5 +169,67 @@ func TestAccountDevicesCloseLapsedFreshWindow(t *testing.T) {
 	var rows int
 	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM device_pairings WHERE device_id = ?`, devID).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("lapsed fresh attempt left %d pairing rows (err=%v)", rows, err)
+	}
+}
+
+// A window that cannot be closed now must not turn the account list into a 500.
+// The list serves what it can read; the expired window simply shows as closed.
+func TestAccountDevicesServeTheListWhenClosingLapsedWindowFails(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	const email = "devices-close-fail@b.co"
+	cookie := registerAccount(t, acctH, email)
+	verifyEmailFor(t, acctH, email)
+	devID, uid := mintDevice(t, d, "official")
+	pairingID := accountStartPairing(t, acctH, devH, cookie, uid)
+	expirePairing(t, d, pairingID)
+
+	// Fail every devices UPDATE, as a busy or broken write would.
+	if _, err := d.DB.Exec(`CREATE TRIGGER devices_close_fails BEFORE UPDATE ON devices
+BEGIN SELECT RAISE(ABORT, 'close failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.DB.Exec(`DROP TRIGGER IF EXISTS devices_close_fails`) })
+
+	item := listedDevice(t, accountDevices(t, acctH, cookie), devID)
+	if item == nil {
+		t.Fatal("device missing from the list while its window could not be closed")
+	}
+	if item["state"] != "pairing" {
+		t.Fatalf("unclosed window state=%v, want the stored pairing state", item["state"])
+	}
+	if item["pairing_id"] != "" || item["pairing_reopen"] != false {
+		t.Fatalf("expired window offered as open: %v/%v", item["pairing_id"], item["pairing_reopen"])
+	}
+}
+
+// The close transaction locks devices in the order this query returns them, so
+// two accounts-listing requests cannot deadlock by taking them in row order.
+func TestLapsedPairingDeviceIDsOrderByDeviceID(t *testing.T) {
+	d := testDeps(t)
+	now := time.Now().Unix()
+	if _, err := d.DB.Exec(`INSERT INTO accounts (id, email, password_hash, created_at)
+VALUES ('acct_order', 'order@b.co', 'hash', ?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	// Inserted in the opposite order, so a rowid-ordered scan would differ.
+	for _, id := range []string{"dev_zulu", "dev_alpha"} {
+		if _, err := d.DB.Exec(`INSERT INTO devices (id, account_id, code_hash, state, kind, local_port, created_at)
+VALUES (?, 'acct_order', ?, 'pairing', 'official', 8090, ?)`, id, "hash_"+id, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.DB.Exec(`INSERT INTO device_pairings (id, device_id, account_id, reopen, created_at, expires_at)
+VALUES (?, ?, 'acct_order', 0, ?, ?)`, "pair_"+id, id, now-10, now-1); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ids, err := lapsedPairingDeviceIDs(d.DB, "acct_order", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 || ids[0] != "dev_alpha" || ids[1] != "dev_zulu" {
+		t.Fatalf("lapsed ids = %v, want dev_alpha then dev_zulu", ids)
 	}
 }

@@ -117,6 +117,46 @@ func TestShareInfoShowsLunaAndSender(t *testing.T) {
 	}
 }
 
+func TestShareInfoPrefersDeviceNameThenStoredName(t *testing.T) {
+	d, owner := shareFixture(t)
+	if _, err := d.DB.Exec(`UPDATE luna_ids SET name = 'Living room drive' WHERE account_id = ? AND luna_id = 'home-luna'`, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.DB.Exec(`UPDATE devices SET name = 'Kitchen Luna' WHERE id =
+ (SELECT device_id FROM luna_ids WHERE account_id = ? AND luna_id = 'home-luna')`, owner); err != nil {
+		t.Fatal(err)
+	}
+	_, token := createShare(t, d, owner, shareBody("user", cloudUserA))
+	if got := shareInfoName(t, d, token); got != "Kitchen Luna" {
+		t.Fatalf("luna_name %q, want the device's current name", got)
+	}
+
+	// A revoked or recovered Luna clears devices.name; the stored name still shows.
+	if _, err := d.DB.Exec(`UPDATE devices SET name = NULL WHERE id =
+ (SELECT device_id FROM luna_ids WHERE account_id = ? AND luna_id = 'home-luna')`, owner); err != nil {
+		t.Fatal(err)
+	}
+	_, token = createShare(t, d, owner, shareBody("user", cloudUserA))
+	if got := shareInfoName(t, d, token); got != "Living room drive" {
+		t.Fatalf("luna_name %q, want the stored name when the device has none", got)
+	}
+}
+
+func shareInfoName(t *testing.T, d Deps, token string) string {
+	t.Helper()
+	rec := fetchShareInfo(d, token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		LunaName string `json:"luna_name"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	return got.LunaName
+}
+
 func TestShareDeadLinksGetSameNotFound(t *testing.T) {
 	d, owner := shareFixture(t)
 

@@ -17,6 +17,12 @@ func MigrateSQLiteToPostgres(src, dst *DB) error {
 	if dst.Driver() != DriverPostgres {
 		return fmt.Errorf("migrate: destination must be postgres")
 	}
+	// Guard the source before any row is copied. Migrate below only checks the
+	// destination: an old source luna_ids would silently lose names and unlink
+	// dates, and an old device_pairings would import a reopen window as fresh.
+	if err := checkMigrateSource(src); err != nil {
+		return err
+	}
 	if err := Migrate(dst); err != nil {
 		return err
 	}
@@ -33,6 +39,17 @@ func MigrateSQLiteToPostgres(src, dst *DB) error {
 		_ = n
 	}
 	return tx.Commit()
+}
+
+// checkMigrateSource refuses a source database from an older schema before a
+// single row is copied. The create-only destination schema cannot repair a
+// source whose luna_ids lacks the per-identity name and unlink date, or whose
+// device_pairings lacks the reopen marker.
+func checkMigrateSource(src *DB) error {
+	if err := rejectOldDeviceModel(src); err != nil {
+		return err
+	}
+	return rejectOldLunaIdentities(src)
 }
 
 func copyTableSQLiteToPostgres(src *sql.DB, dst *Tx, table string) (int, error) {

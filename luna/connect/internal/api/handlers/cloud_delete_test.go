@@ -171,7 +171,7 @@ VALUES ('sl_linked', ?, 'home-luna', 'hash_linked', 'pack', 'p', 1, 2)`, owner);
 		t.Fatalf("linked identity %d %s", rec.Code, rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), "A Luna that is still on this account keeps its backups.") ||
-		!strings.Contains(rec.Body.String(), "Unlink it on the Luna Connect website first.") {
+		!strings.Contains(rec.Body.String(), "Disconnect it on the Luna Connect website first.") {
 		t.Fatalf("linked refusal copy: %s", rec.Body.String())
 	}
 	for _, table := range []string{"luna_ids", "storage_packs", "storage_records", "storage_pending_deletes", "share_links"} {

@@ -89,9 +89,56 @@ WHERE account_id = ? AND device_id = ?`, now, deviceName, accountID, deviceID); 
 	return err
 }
 
+// reloadDeviceForUnbind re-reads a device just before an unbind retry. A rolling
+// credential refresh changes auth_token_hash, which the unbind fence compares,
+// so a snapshot taken before the refresh no longer matches.
+func reloadDeviceForUnbind(db *database.DB, deviceID, accountID string) (Device, bool, error) {
+	var d Device
+	var account sql.NullString
+	var sub, tunnelID, name, state, hash sql.NullString
+	err := db.QueryRow(`SELECT id, account_id, COALESCE(subdomain,''), COALESCE(tunnel_id,''),
+ COALESCE(name,''), COALESCE(state,'unbound'), COALESCE(auth_token_hash,'')
+ FROM devices WHERE id = ?`, deviceID).
+		Scan(&d.ID, &account, &sub, &tunnelID, &name, &state, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Device{}, false, nil
+	}
+	if err != nil {
+		return Device{}, false, err
+	}
+	if !account.Valid || account.String != accountID {
+		return Device{}, false, nil
+	}
+	d.AccountID = account
+	d.Subdomain = sub.String
+	d.TunnelID = tunnelID.String
+	d.Name = name.String
+	d.State = state.String
+	d.AuthTokenHash = hash.String
+	return d, true, nil
+}
+
 // unbindDevice invalidates the rolling credential before tearing down remote
 // access. The device token's hash stays on the device row, so the Luna can pair again.
 func unbindDevice(deps Deps, d Device, accountID string) error {
+	err := unbindDeviceOnce(deps, d, accountID)
+	if !errors.Is(err, errInvalidDeviceCredential) {
+		return err
+	}
+	// Luna refreshes its credential every five minutes, so the snapshot the
+	// handler took can be one refresh old. Read the device again and retry the
+	// transaction once instead of failing a legitimate disconnect.
+	refreshed, found, reloadErr := reloadDeviceForUnbind(deps.DB, d.ID, accountID)
+	if reloadErr != nil {
+		return errors.Join(err, reloadErr)
+	}
+	if !found {
+		return sql.ErrNoRows
+	}
+	return unbindDeviceOnce(deps, refreshed, accountID)
+}
+
+func unbindDeviceOnce(deps Deps, d Device, accountID string) error {
 	providers.RefreshCloudflare()
 	tx, err := deps.DB.Begin()
 	if err != nil {

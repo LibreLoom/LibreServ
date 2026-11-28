@@ -52,8 +52,6 @@ const HOME = {
   name: "Home",
   linked: true,
   before_reset: false,
-  purge_after: 0,
-  created_at: 1700000000,
   unlinked_at: 0,
   size: 3_400_000_000,
   last_backup_at: 1700000000,
@@ -63,8 +61,6 @@ const CABIN = {
   name: "Cabin",
   linked: true,
   before_reset: false,
-  purge_after: 0,
-  created_at: 1700100000,
   unlinked_at: 0,
   size: 12_000_000,
   last_backup_at: 1700200000,
@@ -242,21 +238,25 @@ describe("BackupsPage", () => {
     expect(screen.getByText(/within about an hour: about \$4\.20 plus tax/)).toBeTruthy();
   });
 
-  it("keeps unlinked copies while payment is on even with a former deadline", () => {
-    renderTab({ lunas: [{ ...HOME, linked: false, purge_after: 1800000000 }], paired: false });
-    expect(
-      screen.getByText(/Your cloud copies stay while payment is on/),
-    ).toBeTruthy();
+  it("shows the unlinked note on every unlinked identity, with no delete date", () => {
+    renderTab({
+      lunas: [
+        { ...HOME, luna_id: "l3", name: "Old box", linked: false },
+        { ...HOME, luna_id: "l4", name: "Attic box", linked: false },
+      ],
+      paired: false,
+    });
+    for (const id of ["l3", "l4"]) {
+      const group = screen.getByTestId(`backup-group-${id}`);
+      expect(within(group).getByText(/no longer linked to this account/)).toBeTruthy();
+      expect(within(group).getByText(/stay while payment is on/i)).toBeTruthy();
+    }
+    // Payment governs deletion, so no purge deadline is shown for a past identity.
+    expect(screen.queryByText(/deleted on/i)).toBeNull();
     expect(screen.queryByText(/monthly bill stays/i)).toBeNull();
   });
 
-  it("keeps the bill sentence for a no longer linked Luna with no delete date", () => {
-    renderTab({ lunas: [{ ...HOME, linked: false, purge_after: 0 }], paired: false });
-    expect(screen.getByText(/Your cloud copies stay while payment is on/)).toBeTruthy();
-    expect(screen.queryByText(/They are deleted on/)).toBeNull();
-  });
-
-  it("labels each identity and orders current, before reset, then unlinked", () => {
+  it("labels each identity and orders current, earlier setup, then unlinked", () => {
     renderTab({
       lunas: [
         { ...HOME, luna_id: "l3", name: "Old box", linked: false, size: 0, last_backup_at: 0 },
@@ -274,7 +274,7 @@ describe("BackupsPage", () => {
     ]);
     expect(within(groups[0]).getByText("Current")).toBeTruthy();
     expect(within(groups[1]).getByText("Current")).toBeTruthy();
-    expect(within(groups[2]).getByText("Before reset")).toBeTruthy();
+    expect(within(groups[2]).getByText("Earlier setup")).toBeTruthy();
     expect(within(groups[3]).getByText("Unlinked")).toBeTruthy();
     expect(within(groups[1]).getByText("12 MB")).toBeTruthy();
     expect(within(groups[3]).getByText("0 B")).toBeTruthy();
@@ -283,7 +283,7 @@ describe("BackupsPage", () => {
     expect(within(groups[0]).getByLabelText("Recovery phrase")).toBeTruthy();
     expect(within(groups[1]).queryByLabelText("Recovery phrase")).toBeNull();
     expect(within(groups[1]).getByRole("button", { name: "Show files" })).toBeTruthy();
-    // Before reset and unlinked start closed; the unlinked note shows anyway.
+    // An earlier setup and an unlinked identity start closed; the unlinked note shows anyway.
     expect(within(groups[2]).getByRole("button", { name: /Attic/ }).getAttribute("aria-expanded")).toBe("false");
     expect(within(groups[3]).getByRole("button", { name: /Old box/ }).getAttribute("aria-expanded")).toBe("false");
     expect(within(groups[3]).getByText(/no longer linked to this account/)).toBeTruthy();
@@ -498,7 +498,7 @@ describe("BackupsPage", () => {
 
   it("keeps a still-on-this-account answer inside the group", async () => {
     deleteLunaBackups.mockRejectedValueOnce(
-      new Error("A Luna that is still on this account keeps its backups. Unlink it on the Luna Connect website first."),
+      new Error("A Luna that is still on this account keeps its backups. Disconnect it on the Luna Connect website first."),
     );
     renderTab({ lunas: [{ ...HOME, luna_id: "l3", name: "Old box", linked: false }], paired: false });
     const group = screen.getByTestId("backup-group-l3");

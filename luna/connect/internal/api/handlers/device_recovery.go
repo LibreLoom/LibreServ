@@ -71,12 +71,17 @@ func loadAccountDevice(db *database.DB, deviceID, accountID string) (Device, boo
 	return d, true, nil
 }
 
+// passwordCheckErr is the answer when the account's stored password cannot be
+// read. It is not a wrong guess, so it charges no sign-in attempt.
+const passwordCheckErr = "Could not check your password. Try again."
+
 // verifyAccountPassword re-checks the signed-in account's current password
 // before a sensitive device action. It shares sign-in's persisted limits: a
 // correct password is accepted even when the per-account bucket is full and
 // then clears it, while a wrong password charges both buckets. A missing
 // account row still runs a dummy bcrypt compare so timing never says which.
-// A zero status means the password is correct.
+// A database read error answers 500 and charges nothing. A zero status means
+// the password is correct.
 func verifyAccountPassword(db *database.DB, r *http.Request, acct Account, password, wrongMessage string) (int, string) {
 	email := strings.ToLower(strings.TrimSpace(acct.Email))
 	ip := ClientIP(r)
@@ -89,6 +94,8 @@ func verifyAccountPassword(db *database.DB, r *http.Request, acct Account, passw
 	err := db.QueryRow(`SELECT password_hash FROM accounts WHERE id = ?`, acct.ID).Scan(&hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		_ = auth.VerifyDummyPassword(password)
+	} else if err != nil {
+		return http.StatusInternalServerError, passwordCheckErr
 	}
 	if err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
 		if accountCapped {

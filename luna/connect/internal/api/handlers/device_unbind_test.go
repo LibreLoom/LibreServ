@@ -218,3 +218,35 @@ func TestAccountUnbindRevokedPasswordResponseIsNotCacheable(t *testing.T) {
 		t.Fatalf("password response %d cache-control=%q body=%s", rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
 	}
 }
+
+// Luna refreshes its credential every five minutes, so the snapshot an unbind
+// took can hold the previous hash. The fence must reload and retry once, not
+// fail the disconnect with a 500.
+func TestUnbindRetriesAfterAConcurrentCredentialRefresh(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	cookie := registerAccount(t, acctH, "unbind-refresh@b.co")
+	verifyEmailFor(t, acctH, "unbind-refresh@b.co")
+	deviceID, uid := mintDevice(t, d, "official")
+	_, token := pairDeviceForAccount(t, acctH, devH, cookie, uid)
+	accountID := accountIDForEmail(t, d, "unbind-refresh@b.co")
+
+	// The refresh rotates the stored hash after the caller read the device.
+	rotated, err := refreshDeviceToken(context.Background(), d.DB, token, time.Now().Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := Device{
+		ID:            deviceID,
+		State:         "bound",
+		AccountID:     sql.NullString{String: accountID, Valid: true},
+		AuthTokenHash: security.HashToken(token),
+	}
+	if err := unbindDevice(d, stale, accountID); err != nil {
+		t.Fatalf("unbind after a refresh: %v", err)
+	}
+	assertAccountDeviceUnbound(t, d, deviceID)
+	assertDeviceCredentialError(t, statusWithToken(devH, rotated), http.StatusForbidden, deviceUnboundCode)
+	assertDeviceCredentialError(t, statusWithToken(devH, token), http.StatusForbidden, deviceUnboundCode)
+}

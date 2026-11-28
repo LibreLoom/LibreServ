@@ -432,9 +432,11 @@ func (h AccountHandler) Devices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(lapsed) > 0 {
+		// A window that cannot be closed now must not hide the list. The stale
+		// state it leaves behind is readable, shows no open window once expired,
+		// and the next poll or list tries the close again.
 		if err := closeLapsedPairingWindows(h.DB, acct.ID, lapsed, now); err != nil {
-			JSONError(w, http.StatusInternalServerError, "Could not load this Luna.")
-			return
+			slog.Warn("account devices: could not close lapsed pairing windows", "account_id", acct.ID, "err", err)
 		}
 	}
 	rows, err := h.DB.Query(`SELECT d.id, COALESCE(d.state,'unbound'), COALESCE(d.name,''),
@@ -491,9 +493,12 @@ WHERE d.account_id = ?`, acct.ID)
 // lapsedPairingDeviceIDs finds the account's devices that are still marked
 // pairing while their window has expired. The read runs before the closing
 // transaction so SQLite does not have to upgrade a read snapshot to a writer.
+// The ids come in device order, which is the order the close locks them in, so
+// two lists cannot deadlock by taking the same rows in different orders.
 func lapsedPairingDeviceIDs(db *database.DB, accountID string, now int64) ([]string, error) {
 	rows, err := db.Query(`SELECT d.id FROM devices d JOIN device_pairings p ON p.device_id = d.id
-WHERE d.account_id = ? AND COALESCE(d.state,'') = 'pairing' AND p.expires_at <= ?`, accountID, now)
+WHERE d.account_id = ? AND COALESCE(d.state,'') = 'pairing' AND p.expires_at <= ?
+ORDER BY d.id`, accountID, now)
 	if err != nil {
 		return nil, err
 	}

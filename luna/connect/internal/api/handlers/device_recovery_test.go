@@ -319,6 +319,113 @@ func assertLinkedWithoutCredential(t *testing.T, d Deps, deviceID, accountID str
 	}
 }
 
+// recoverPairingRequest posts the account password to the device's recover route.
+func recoverPairingRequest(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *http.Cookie, deviceID, password string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"password": password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/devices/"+deviceID+"/recover", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	req = withChiParam(req, "deviceID", deviceID)
+	return withVerifiedAccount(acctH, devH.Recover, req)
+}
+
+// A password check that cannot read the account is a server error, not a wrong
+// guess: it must not charge the sign-in buckets.
+func TestPasswordCheckReadErrorIsNotAWrongPassword(t *testing.T) {
+	d := testDeps(t)
+	// Hiding the table makes the read fail. Renaming also rewrites the child
+	// tables' references, so the rest of the schema stays valid.
+	if _, err := d.DB.Exec(`ALTER TABLE accounts RENAME TO accounts_hidden`); err != nil {
+		t.Fatal(err)
+	}
+	const email = "check-read@b.co"
+	req := httptest.NewRequest(http.MethodPost, "/devices/dev_x/recover", nil)
+	status, message := verifyAccountPassword(d.DB, req, Account{ID: "acct_x", Email: email},
+		"hunter22hunter1", "That password is wrong.")
+	if status != http.StatusInternalServerError || message != passwordCheckErr {
+		t.Fatalf("read error answered %d %q, want 500 %q", status, message, passwordCheckErr)
+	}
+	var failures int
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM guess_attempts WHERE key = ?`,
+		signInAccountKey("customer", email)).Scan(&failures); err != nil {
+		t.Fatal(err)
+	}
+	if failures != 0 {
+		t.Fatalf("read error charged %d attempts, want 0", failures)
+	}
+}
+
+// Recovering a revoked Luna opens a fresh window that still has the account. If
+// it lapses or is cancelled, the identity keeps its unlink date and name for
+// Past Lunas.
+func TestRecoveredWindowUnlinkStampsPastLunas(t *testing.T) {
+	for _, ending := range []string{"lapse", "cancel"} {
+		t.Run(ending, func(t *testing.T) {
+			d := testDeps(t)
+			acctH := AccountHandler{Deps: d}
+			devH := DeviceHandler{Deps: d}
+			const email = "recover-stamp@b.co"
+			cookie := registerAccount(t, acctH, email)
+			verifyEmailFor(t, acctH, email)
+			devID, uid := mintDevice(t, d, "official")
+			pairDeviceForAccount(t, acctH, devH, cookie, uid)
+			accountID := accountIDForEmail(t, d, email)
+			if _, err := d.DB.Exec(`INSERT INTO luna_ids (account_id, luna_id, device_id, signing_public, name, purge_after, created_at)
+VALUES (?, 'home-luna', ?, '', 'Living room drive', 0, ?)`, accountID, devID, time.Now().Unix()); err != nil {
+				t.Fatal(err)
+			}
+			if rec := accountRevokeRequest(acctH, devH, cookie, devID); rec.Code != http.StatusOK {
+				t.Fatalf("revoke %d %s", rec.Code, rec.Body.String())
+			}
+			rec := recoverPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1")
+			pairingID := reopenPairingID(t, rec)
+			if flag := pairingReopenFlag(t, d, pairingID); flag != 0 {
+				t.Fatalf("recovery window reopened=%d, want a fresh attempt", flag)
+			}
+
+			switch ending {
+			case "lapse":
+				expirePairing(t, d, pairingID)
+				if rec := pairingStatusRequest(t, acctH, devH, cookie, pairingID); rec.Code != http.StatusOK ||
+					!strings.Contains(rec.Body.String(), `"status":"unbound"`) {
+					t.Fatalf("lapsed recovery status %d %s", rec.Code, rec.Body.String())
+				}
+			case "cancel":
+				req := httptest.NewRequest(http.MethodDelete, "/devices/pair/"+pairingID, nil)
+				req.AddCookie(cookie)
+				req = withChiParam(req, "pairingID", pairingID)
+				if rec := withVerifiedAccount(acctH, devH.CancelPair, req); rec.Code != http.StatusOK {
+					t.Fatalf("cancel %d %s", rec.Code, rec.Body.String())
+				}
+			}
+
+			var unlinked int64
+			var name string
+			if err := d.DB.QueryRow(`SELECT unlinked_at, name FROM luna_ids WHERE account_id = ? AND luna_id = 'home-luna'`,
+				accountID).Scan(&unlinked, &name); err != nil {
+				t.Fatal(err)
+			}
+			if unlinked == 0 {
+				t.Fatal("past Luna has no unlink date after its recovered window closed")
+			}
+			if name != "Living room drive" {
+				t.Fatalf("past Luna name=%q, want its stored name", name)
+			}
+			var state, owner string
+			if err := d.DB.QueryRow(`SELECT COALESCE(state,''), COALESCE(account_id,'') FROM devices WHERE id = ?`, devID).
+				Scan(&state, &owner); err != nil {
+				t.Fatal(err)
+			}
+			if state != "unbound" || owner != "" {
+				t.Fatalf("device after the closed recovery: state=%q owner=%q", state, owner)
+			}
+		})
+	}
+}
+
 // A reopen that is never claimed, or is cancelled, must not become an unbind.
 func TestReopenWindowEndsWithoutUnlinking(t *testing.T) {
 	for _, ending := range []string{"status", "claim", "cancel"} {

@@ -217,10 +217,13 @@ func authorizeLuna(exec storageQueryExec, w http.ResponseWriter, accountID, luna
 		return false
 	}
 	keepLunaWith(exec, accountID, lunaID)
-	// The owning device is linked and using this Luna's storage again, so its
-	// identity is not unlinked.
-	_, _ = exec.Exec(`UPDATE luna_ids SET unlinked_at = 0
+	// A write means the owning device is linked and using this Luna's storage
+	// again, so its identity is not unlinked. A read proves nothing: a stale
+	// X-Luna-Id from a Luna that left must not erase its unlink date.
+	if write {
+		_, _ = exec.Exec(`UPDATE luna_ids SET unlinked_at = 0
 WHERE account_id = ? AND luna_id = ? AND unlinked_at <> 0`, accountID, lunaID)
+	}
 	return true
 }
 

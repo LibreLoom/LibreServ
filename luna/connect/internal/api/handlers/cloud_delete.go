@@ -14,7 +14,7 @@ const lunaDeleteNotFound = "That Luna has no cloud backups on this account."
 
 // lunaDeleteStillLinked is the 409 answer for an identity whose Luna is still
 // linked on the account: its backups are still in use.
-const lunaDeleteStillLinked = "A Luna that is still on this account keeps its backups. Unlink it on the Luna Connect website first."
+const lunaDeleteStillLinked = "A Luna that is still on this account keeps its backups. Disconnect it on the Luna Connect website first."
 
 // deleteLunaReadErr is the 500 answer when the identities cannot be read.
 const deleteLunaReadErr = "Cloud storage could not delete these backups. Try again."
@@ -25,7 +25,7 @@ const deleteLunaFailedErr = "Could not delete these backups. Try again."
 // DeleteLuna deletes one Luna identity's whole backup group from the account.
 // The account password is checked first, exactly like Recover. Only an identity
 // that is no longer the current one of a linked Luna may go; a Luna that is still
-// linked keeps its backups until it is unlinked on this site, and the purge
+// linked keeps its backups until it is disconnected on this site, and the purge
 // enforces that again under the account storage lock. The device row and its
 // token are never touched. Billing is a month-to-date average of hourly samples,
 // so a later sample only starts to dilute the old total; the UI says nothing

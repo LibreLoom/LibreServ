@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AlertCircle, Check, ChevronDown, Copy, ExternalLink } from "lucide-react";
 import { Link } from "react-router-dom";
 
@@ -187,7 +187,7 @@ function DeviceToolbar({ hostname, action, quietAction, onChangeAddress }) {
   );
 }
 
-/** One row per cloud backup identity, so a factory reset can list a past Luna more than once. */
+/** One row per cloud backup identity, so a new identity (a reset or a restore) can list a past Luna more than once. */
 function PastLunasCard({ lunas }) {
   const bodyId = useId();
   const [open, setOpen] = useState(false);
@@ -228,7 +228,7 @@ function PastLunasCard({ lunas }) {
                 <span className="block font-mono text-sm break-all">{luna.name || "Luna"}</span>
                 {luna.before_reset || unlinkedAt > 0 ? (
                   <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                    {luna.before_reset ? <Badge variant="warning">Before reset</Badge> : null}
+                    {luna.before_reset ? <Badge variant="warning">Earlier setup</Badge> : null}
                     {unlinkedAt > 0 ? (
                       <span className="inline-flex flex-wrap items-center gap-x-1.5">
                         <span className="text-muted-foreground">Unlinked</span>
@@ -269,6 +269,10 @@ export default function LunaPage() {
   const [changingAddress, setChangingAddress] = useState(false);
   const [addressNotice, setAddressNotice] = useState("");
   const [pastLunas, setPastLunas] = useState([]);
+  // This page asked for a reopen, and the state of the device on the last load.
+  // Together they close the reopen promise when the window ends.
+  const reopenRequested = useRef(false);
+  const lastState = useRef(null);
 
   const load = useCallback(() => {
     return api("/api/v1/account/devices")
@@ -330,6 +334,17 @@ export default function LunaPage() {
     }
   }, [canDisconnect, canCancelPairing, state, canReopenPairing]);
 
+  // The Devices list closes a lapsed reopen back to bound, so the promise must
+  // not outlive the window: a Luna that claimed it is online, and one that did
+  // not pair again needs a new window.
+  useEffect(() => {
+    const previous = lastState.current;
+    lastState.current = state;
+    if (!reopenRequested.current || previous !== "pairing" || state === "pairing") return;
+    reopenRequested.current = false;
+    setAddressNotice(luna?.online ? "" : "Pairing closed. Pair this Luna again.");
+  }, [state, luna]);
+
   function reload() {
     setLoading(true);
     return load().finally(() => setLoading(false));
@@ -362,10 +377,13 @@ export default function LunaPage() {
     setError("");
     setCancelingPairing(true);
     try {
-      // This closes the window only: the account link, name, and address stay.
+      // A reopened window keeps the account link, name, and address; a
+      // first-time one leaves the Luna unpaired.
       await api(`/api/v1/devices/pair/${encodeURIComponent(pairingID)}`, { method: "DELETE" });
       setConfirmCancelPairing(false);
+      reopenRequested.current = false;
       await load();
+      setAddressNotice("Pairing closed. Pair this Luna again.");
     } catch (err) {
       setError(err.message);
     } finally {
@@ -416,6 +434,7 @@ export default function LunaPage() {
       }
       setReopenOpen(false);
       setReopenPassword("");
+      reopenRequested.current = true;
       setAddressNotice("Pairing reopened. Your Luna pairs on its own within ten minutes.");
       await load();
     } catch (err) {
@@ -703,7 +722,7 @@ export default function LunaPage() {
                   onSubmit={reopenPairing}
                 >
                   <p className="text-sm leading-relaxed text-foreground">
-                    Use this if your Luna cannot reach its cloud backups. It keeps its name and address and pairs on its own within ten minutes.
+                    Use this if Luna lost its connection to Luna Connect, for example after it was restored from a backup. It keeps its name and address, and it must still have its current device token.
                   </p>
                   <p className="text-sm leading-relaxed text-foreground">
                     Enter your Luna Connect account password to pair this Luna again.

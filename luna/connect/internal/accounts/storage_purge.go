@@ -72,9 +72,13 @@ func PurgeLunaStorageNow(ctx context.Context, db *database.DB, st store.Store, a
 // For one Luna, the purge first claims it: purge_after moves to -1 while it is
 // still due (or, with force, whatever it held), so a second run or a relink
 // cannot overlap it. With force it also refuses an identity that is still the
-// current one of a linked Luna. If the purge fails, the old purge_after comes
-// back so the next attempt can try again; a claim left at -1 by a crashed run
-// comes back as 0, which is just as retryable.
+// current one of a linked Luna. If the purge fails, the purge_after it claimed
+// goes back to the value it had, so the next attempt can try again. A claim of
+// -1 found by a non-forced purge can only be a crashed run's leftover, because
+// every purge holds the account storage lock for its whole transaction; it is
+// put back as -1 and claimed again on the next attempt. A forced purge turns
+// that leftover into 0 instead, so a failed immediate delete is plainly
+// retryable.
 func purgeStorage(ctx context.Context, db *database.DB, st store.Store, accountID, lunaID string, finalize func(*database.Tx) error, force bool) (err error) {
 	if db == nil || accountID == "" {
 		return nil
@@ -342,6 +346,14 @@ func purgeStorage(ctx context.Context, db *database.DB, st store.Store, accountI
 	}
 	// The bytes are gone, so give the B2 buckets and keys back. This is best effort:
 	// a bucket that cannot be deleted now is only a spare bucket, not lost data.
+	//
+	// It runs after the purge commits, not under the account storage lock: the
+	// provisioner removes the bucket row through the shared pool, and on SQLite a
+	// second connection cannot write while this goroutine holds the write lock,
+	// so taking the lock around a release would stall every per-Luna purge. The
+	// provider deletes the bucket before the key and its row, so a re-upload that
+	// recreates the identity either leaves files in a bucket that is then kept, or
+	// fails and retries with a fresh one.
 	if rel, ok := st.(interface {
 		ReleaseBuckets(accountID, lunaID string) error
 	}); ok {

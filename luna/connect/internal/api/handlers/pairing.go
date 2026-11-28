@@ -836,7 +836,28 @@ func closePairingWindow(tx *database.Tx, deviceID string, reopen bool) (bool, er
   WHERE id = ? AND state = 'pairing'`, deviceID)
 		return true, err
 	}
-	_, err := tx.Exec(`UPDATE devices SET state = 'unbound', account_id = NULL, revoked = 0,
+	// A fresh attempt can still be linked: recovering a revoked Luna opens one.
+	// Stamp its identities while the device still has the account and its name,
+	// so Past Lunas keeps the unlink date and each identity its name. The UPDATE
+	// below only touches a device in 'pairing', so the stamp follows the same rule.
+	var accountID, state string
+	err := tx.QueryRow(`SELECT COALESCE(account_id, ''), COALESCE(state, '') FROM devices WHERE id = ?`,
+		deviceID).Scan(&accountID, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if state != "pairing" {
+		return false, nil
+	}
+	if accountID != "" {
+		if err := stampLunaUnlink(tx, accountID, deviceID, time.Now().Unix()); err != nil {
+			return false, err
+		}
+	}
+	_, err = tx.Exec(`UPDATE devices SET state = 'unbound', account_id = NULL, revoked = 0,
   auth_token_hash = NULL, auth_token_sealed = NULL,
   previous_auth_token_hash = NULL, previous_auth_token_valid_until = NULL,
   subdomain = NULL, tunnel_id = NULL, tunnel_token = NULL, name = NULL, local_port = 8090,

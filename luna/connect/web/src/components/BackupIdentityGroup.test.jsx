@@ -8,8 +8,6 @@ const CURRENT = {
   name: "Home",
   linked: true,
   before_reset: false,
-  purge_after: 0,
-  created_at: 1700000000,
   unlinked_at: 0,
   size: 3_400_000_000,
   last_backup_at: 1700000000,
@@ -58,22 +56,22 @@ describe("BackupIdentityGroup", () => {
     expect(within(group).getByRole("button", { name: /Home/ }).getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("keeps a before-reset identity closed until it is opened", () => {
+  it("keeps an earlier setup's identity closed until it is opened", () => {
     renderGroup({ ...CURRENT, luna_id: "l0", before_reset: true });
     const group = screen.getByTestId("backup-group-l0");
-    const status = within(group).getByText("Before reset");
+    const status = within(group).getByText("Earlier setup");
     expect(status.className).toMatch(/bg-warning\/20/);
     expect(within(group).queryByText("Files for this Luna")).toBeNull();
-    expect(within(group).queryByText(/before the last factory reset/)).toBeNull();
+    expect(within(group).queryByText(/earlier setup of this Luna/)).toBeNull();
     const toggle = within(group).getByRole("button", { name: /Home/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(within(group).getByText("Files for this Luna")).toBeTruthy();
-    expect(within(group).getByText("These backups are from before the last factory reset.")).toBeTruthy();
+    expect(within(group).getByText("These backups are from an earlier setup of this Luna.")).toBeTruthy();
   });
 
-  it("remembers an opened before-reset identity for the browser session", () => {
+  it("remembers an opened earlier setup's identity for the browser session", () => {
     const first = renderGroup({ ...CURRENT, luna_id: "l0", before_reset: true });
     fireEvent.click(within(screen.getByTestId("backup-group-l0")).getByRole("button", { name: /Home/ }));
     first.unmount();

@@ -8,7 +8,7 @@
 - **Conflicting public keys stored in Connect:** closed for the same reason. No repair path is built.
 - **Older backups with missing published keys:** closed for the same reason. No recovery flow is built.
 - **Unlink, then link again under a different account:** a different account gets a fresh cloud identity and the old backups stay with the old account until deleted; the same account keeps its identity.
-- **Earlier cloud backups after a factory reset or database loss:** Connect lists them under the same Luna in a "Before reset" section, still openable with the phrase and still billed to that Luna.
+- **Earlier cloud backups after a factory reset or database loss:** Connect lists them under the same Luna in an "Earlier setup" section, still openable with the phrase and still billed to that Luna.
 - **Drive backup rediscovery after a reset:** Backups found on a drive with no local record come back paused until the owner or an Admin taps Resume, as SPEC.md says.
 - **Unlink flow and billing:** unlinking on the Connect website asks whether to keep paying and keep cloud backups, or cancel billing (the existing "Turn off payment" path, one request with `cancel_billing: true`). See [the Multi-Luna plan](../multi-luna/plan.md).
 - **History a newly added reader can open:** Only snapshots made from the next run on; older snapshots are never sealed to them.

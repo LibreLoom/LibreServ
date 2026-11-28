@@ -157,9 +157,10 @@ WHERE l.account_id = ? ORDER BY l.created_at, l.luna_id`,
 		out[i].BeforeReset = newest[deviceOf[i]] != i
 		// A linked Luna shows the name it has now. An earlier identity, or one that
 		// left the account, keeps the name stored back then: a later rename must not
-		// rewrite the history of a past Luna. A blank stored name uses the device's.
+		// rewrite the history of a past Luna. A linked device with no name (after a
+		// revoke or recover, which clear it) keeps the identity's stored name.
 		out[i].Name = storedNames[i]
-		if out[i].Linked && !out[i].BeforeReset {
+		if out[i].Linked && !out[i].BeforeReset && deviceNames[i] != "" {
 			out[i].Name = deviceNames[i]
 		}
 		if out[i].Name == "" {

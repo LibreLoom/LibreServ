@@ -67,14 +67,16 @@ There is no setup grant.
 
 Unbinding happens only on the Luna Connect website. It moves the Luna to Past
 Lunas, frees its name, and invalidates the rolling credential; its backups stay
-on the account, and Luna cannot unbind itself. A factory reset keeps the rolling
+on the account unless payment is turned off in the same action, which deletes
+them, and Luna cannot unbind itself. A factory reset keeps the rolling
 credential and the bound configuration while it clears local Luna data, so the
 Luna comes back already linked with a new cloud backup identity, and the device
 token survives too. Changing or removing the device token on Luna clears the
-rolling credential: Luna stops contacting Connect and appears offline there until
-a pairing window is opened again or it is unlinked on the website. A linked Luna
-can have pairing reopened from Devices; its name and address are kept, a
-ten-minute window opens, and a provisioned Luna claims it on its own.
+rolling credential: Luna stops contacting Connect and appears offline there, and
+only unlinking it on the website and then pairing it with the new token brings
+it back. A linked Luna can have pairing reopened from Devices; its name and
+address are kept, a ten-minute window opens, and a provisioned Luna claims it on
+its own.
 
 ## Run
 

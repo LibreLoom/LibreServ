@@ -93,7 +93,6 @@ describe("LunaPage one Luna", () => {
     expect(screen.queryByText("extra.luna.servers.libreloom.org")).toBeNull();
     expect(screen.queryByText(/Connect another Luna/i)).toBeNull();
     expect(screen.queryByText(/Your Lunas/i)).toBeNull();
-    expect(screen.getByText("7K4M-2Q9X-R8N3-6T5W-1PZH")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Disconnect/i })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Show token/i })).toBeNull();
   });
@@ -104,11 +103,12 @@ describe("LunaPage one Luna", () => {
       hostname: "stale.luna.servers.libreloom.org",
       online: false,
       pairing_id: "pair_9",
-      pairing_reopen: false,
+      pairing_reopen: true,
     });
     api.mockImplementation(async (path, opts) => {
       if (path === "/api/v1/account/devices") return { devices: [current] };
       if (path === "/api/v1/devices/pair/pair_9" && opts?.method === "DELETE") {
+        // A reopened window that closes keeps the account link.
         current = boundDevice({ online: false });
         return { ok: true };
       }
@@ -134,6 +134,8 @@ describe("LunaPage one Luna", () => {
     // Closing the window keeps the account link, so the Luna comes back as bound.
     expect(await screen.findByRole("button", { name: /^Disconnect$/ })).toBeTruthy();
     expect(screen.queryByText(/No Luna paired yet/i)).toBeNull();
+    // The window is gone, so the page says what to do next.
+    expect(await screen.findByText("Pairing closed. Pair this Luna again.")).toBeTruthy();
   });
 
   it("offers no cancel action while a pairing window has no id", async () => {
@@ -380,7 +382,7 @@ describe("LunaPage one Luna", () => {
     // The body always exists for aria-controls; hidden rows stay out of the accessibility tree.
     expect(toggle.getAttribute("aria-controls")).toBeTruthy();
     expect(document.getElementById(toggle.getAttribute("aria-controls"))).toBeTruthy();
-    expect(within(section).getByText("Home")).not.toBeVisible();
+    expect(within(section).getByText("Old box")).not.toBeVisible();
     expect(within(section).queryByRole("link", { name: "View backups" })).toBeNull();
 
     fireEvent.click(toggle);
@@ -388,7 +390,7 @@ describe("LunaPage one Luna", () => {
     expect(within(section).getByText("Old box")).toBeVisible();
     expect(within(section).getByText("Attic box")).toBeVisible();
     expect(within(section).getByText("Luna")).toBeVisible();
-    expect(within(section).getByText("Before reset")).toBeVisible();
+    expect(within(section).getByText("Earlier setup")).toBeVisible();
     expect(within(section).getByText(formatWhen(1700000000))).toBeVisible();
     expect(within(section).getByText(formatWhen(1700300000))).toBeVisible();
     // A blank name with no dates keeps a single short row.
@@ -414,7 +416,7 @@ describe("LunaPage one Luna", () => {
     const section = await screen.findByTestId("past-lunas");
     fireEvent.click(within(section).getByRole("button", { name: /Past Lunas/ }));
     expect(within(section).getByText("Attic")).toBeVisible();
-    expect(within(section).getByText("Before reset")).toBeVisible();
+    expect(within(section).getByText("Earlier setup")).toBeVisible();
   });
 
   it("keeps a failed Past Lunas request quiet and the section hidden", async () => {
@@ -478,7 +480,7 @@ describe("LunaPage one Luna", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Pair this Luna again" }));
     const form = screen.getByTestId("luna-reopen-form");
     expect(within(form).getByText(
-      "Use this if your Luna cannot reach its cloud backups. It keeps its name and address and pairs on its own within ten minutes.",
+      "Use this if Luna lost its connection to Luna Connect, for example after it was restored from a backup. It keeps its name and address, and it must still have its current device token.",
     )).toBeTruthy();
     expect(within(form).getByText("Enter your Luna Connect account password to pair this Luna again.")).toBeTruthy();
     expect(within(form).getByRole("button", { name: "Pair this Luna again" })).toBeDisabled();
@@ -526,6 +528,91 @@ describe("LunaPage one Luna", () => {
     expect(await screen.findByText("Pairing reopened. Your Luna pairs on its own within ten minutes.")).toBeTruthy();
     expect(await screen.findByText("Pairing")).toBeTruthy();
     expect(screen.queryByTestId("luna-reopen-form")).toBeNull();
+  });
+
+  it("replaces the reopen promise with a closed notice when the window lapses unclaimed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let current = boundDevice();
+      api.mockImplementation(async (path, opts) => {
+        if (path === "/api/v1/account/devices") return { devices: [current] };
+        if (path === "/api/v1/devices/dev_1/reopen-pairing" && opts?.method === "POST") {
+          current = boundDevice({
+            state: "pairing",
+            hostname: null,
+            online: false,
+            pairing_id: "pair_2",
+            pairing_reopen: true,
+          });
+          return { pairing_id: "pair_2" };
+        }
+        return {};
+      });
+      mount();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Pair this Luna again" }));
+      const form = screen.getByTestId("luna-reopen-form");
+      fireEvent.change(within(form).getByLabelText("Luna Connect password"), { target: { value: "hunter22" } });
+      fireEvent.click(within(form).getByRole("button", { name: "Pair this Luna again" }));
+      expect(await screen.findByText("Pairing reopened. Your Luna pairs on its own within ten minutes.")).toBeTruthy();
+
+      // The Devices list closes a lapsed reopen back to bound, and the Luna
+      // never claimed it, so it is offline and needs a new window.
+      current = boundDevice({ online: false });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30000);
+      });
+
+      expect(await screen.findByText("Pairing closed. Pair this Luna again.")).toBeTruthy();
+      expect(screen.queryByText(/Pairing reopened/)).toBeNull();
+
+      // Opening a new window drops the closed notice.
+      fireEvent.click(screen.getByRole("button", { name: "Pair this Luna again" }));
+      expect(screen.getByTestId("luna-reopen-form")).toBeTruthy();
+      expect(screen.queryByText("Pairing closed. Pair this Luna again.")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the reopen promise once the Luna claims the window", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let current = boundDevice();
+      api.mockImplementation(async (path, opts) => {
+        if (path === "/api/v1/account/devices") return { devices: [current] };
+        if (path === "/api/v1/devices/dev_1/reopen-pairing" && opts?.method === "POST") {
+          current = boundDevice({
+            state: "pairing",
+            hostname: null,
+            online: false,
+            pairing_id: "pair_2",
+            pairing_reopen: true,
+          });
+          return { pairing_id: "pair_2" };
+        }
+        return {};
+      });
+      mount();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Pair this Luna again" }));
+      const form = screen.getByTestId("luna-reopen-form");
+      fireEvent.change(within(form).getByLabelText("Luna Connect password"), { target: { value: "hunter22" } });
+      fireEvent.click(within(form).getByRole("button", { name: "Pair this Luna again" }));
+      expect(await screen.findByText("Pairing reopened. Your Luna pairs on its own within ten minutes.")).toBeTruthy();
+
+      // A Luna that claimed the window comes back bound and online.
+      current = boundDevice({ online: true });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30000);
+      });
+
+      await waitFor(() => expect(screen.queryByText(/Pairing reopened/)).toBeNull());
+      expect(screen.queryByText("Pairing closed. Pair this Luna again.")).toBeNull();
+      expect(await screen.findByText("Online")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a refused password inside the reopen form's card", async () => {
