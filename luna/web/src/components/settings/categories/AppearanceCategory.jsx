@@ -132,16 +132,11 @@ function PaletteChip({ label, dots, selected, onSelect, ariaLabel }) {
         ))}
       </span>
       <span>{label}</span>
-      {/* The check's room is always reserved and only fades and scales, so
-          picking a palette never re-lays-out the chip row mid-animation. */}
-      <Check
-        size={ICON_SIZE.xs}
-        aria-hidden="true"
-        className={cn(
-          "-ml-0.5 shrink-0 motion-safe:transition-[opacity,scale] motion-safe:duration-200",
-          selected ? "scale-100 opacity-100" : "scale-50 opacity-0",
-        )}
-      />
+      {/* The check grows the pill's width instead of popping in, so it fits
+          snugly and the pills beside it glide aside. */}
+      <SlideCollapse show={selected} gap="0.5rem">
+        <Check size={ICON_SIZE.xs} aria-hidden="true" className="block" />
+      </SlideCollapse>
     </button>
   );
 }
