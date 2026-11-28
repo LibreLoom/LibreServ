@@ -283,7 +283,10 @@ fn build_row(
                 let uri = gio::File::for_path(&trash).uri();
                 if gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE).is_err()
                 {
-                    toast_error(&toast, "Couldn't open the removed files folder.".to_string());
+                    toast_error(
+                        &toast,
+                        "Couldn't open the removed files folder.".to_string(),
+                    );
                 }
             }
         });
