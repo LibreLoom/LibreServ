@@ -32,7 +32,7 @@ import RowActionMenu from "@libreloom/ui/components/ui/RowActionMenu.jsx";
 import TextLink from "../ui/TextLink.jsx";
 import AnimatedCheckbox from "@libreloom/ui/components/ui/AnimatedCheckbox.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
-import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
+import { ActionTooltipGroup, InfoHint, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import RollingNumber from "@libreloom/ui/components/common/RollingNumber.jsx";
@@ -1961,6 +1961,16 @@ export default function FileBrowser({
               <div className="min-w-0 flex-1">
                 <p className={`text-xs font-mono ${fg} mb-1`}>
                   Current folder
+                  {segments.length > floorSegs.length ? (
+                    <>
+                      {" "}
+                      <InfoHint
+                        surface={surface}
+                        label="About the folder path"
+                        content="Select a folder in the path to go back to it. Drop files on one to move them there."
+                      />
+                    </>
+                  ) : null}
                 </p>
                 <div
                   className={`flex flex-wrap items-center gap-2 font-mono text-sm ${fg}`}
