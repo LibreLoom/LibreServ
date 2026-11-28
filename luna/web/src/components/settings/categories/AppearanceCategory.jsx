@@ -1,5 +1,5 @@
 import { cn } from "@libreloom/ui/lib/utils.js";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Palette,
   Moon,
@@ -185,6 +185,45 @@ function ColorSwatch({ label, value, onChange }) {
   );
 }
 
+/**
+ * Live color edits (dragging the picker fires dozens of changes a second).
+ * Each theme change normally starts a 1.5 s whole-page color fade, and every
+ * change re-renders the app, so a drag crawled. This applies at most one
+ * change per frame and keeps the fade off until the edit pauses.
+ */
+function useLiveColorSave(save) {
+  const latest = useRef(save);
+  const pending = useRef(null);
+  const raf = useRef(0);
+  const idle = useRef(/** @type {ReturnType<typeof setTimeout> | undefined} */ (undefined));
+  useEffect(() => {
+    latest.current = save;
+  });
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(raf.current);
+      clearTimeout(idle.current);
+      document.documentElement.removeAttribute("data-no-theme-transition");
+    },
+    [],
+  );
+  return (colors) => {
+    const root = document.documentElement;
+    root.setAttribute("data-no-theme-transition", "");
+    clearTimeout(idle.current);
+    idle.current = setTimeout(
+      () => root.removeAttribute("data-no-theme-transition"),
+      400,
+    );
+    pending.current = colors;
+    if (raf.current) return;
+    raf.current = requestAnimationFrame(() => {
+      raf.current = 0;
+      latest.current(pending.current);
+    });
+  };
+}
+
 export default function AppearanceCategory() {
   const {
     theme,
@@ -211,6 +250,7 @@ export default function AppearanceCategory() {
       ? colors
       : LIGHT_DEFAULTS;
   const save = editingDark ? setDarkColors : setColors;
+  const saveLive = useLiveColorSave(save);
 
   // Without separate dark colors, dark mode swaps background and text.
   const flip = darkMode && !useSeparateDarkColors;
@@ -287,17 +327,17 @@ export default function AppearanceCategory() {
                 <ColorSwatch
                   label="Background"
                   value={palette.primary}
-                  onChange={(v) => save({ ...palette, primary: v })}
+                  onChange={(v) => saveLive({ ...palette, primary: v })}
                 />
                 <ColorSwatch
                   label="Text"
                   value={palette.secondary}
-                  onChange={(v) => save({ ...palette, secondary: v })}
+                  onChange={(v) => saveLive({ ...palette, secondary: v })}
                 />
                 <ColorSwatch
                   label="Accent"
                   value={palette.accent}
-                  onChange={(v) => save({ ...palette, accent: v })}
+                  onChange={(v) => saveLive({ ...palette, accent: v })}
                 />
               </div>
             </div>
