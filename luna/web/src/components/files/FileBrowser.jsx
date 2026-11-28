@@ -32,7 +32,7 @@ import RowActionMenu from "@libreloom/ui/components/ui/RowActionMenu.jsx";
 import TextLink from "../ui/TextLink.jsx";
 import AnimatedCheckbox from "@libreloom/ui/components/ui/AnimatedCheckbox.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
-import { ActionTooltipGroup, InfoHint, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
+import { ActionTooltipGroup, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import RollingNumber from "@libreloom/ui/components/common/RollingNumber.jsx";
@@ -2047,13 +2047,25 @@ export default function FileBrowser({
                       </span>
                     );
                   })}
-                  {segments.length > floorSegs.length ? (
-                    <InfoHint
-                      surface={surface}
-                      label="About the folder path"
-                      content="Select a folder in the path to go back to it. Drop files on one to move them there."
-                    />
-                  ) : null}
+                  {!isPicker && segments.length > floorSegs.length ? (() => {
+                    // Properties for the folder being browsed, the same button
+                    // its row carries in the parent folder.
+                    const last = segments.length - 1;
+                    const name = segmentLabel ? segmentLabel(segments[last], last) : segments[last];
+                    const ctx = {
+                      entry: { name: segments[last], kind: "dir" },
+                      path: segments.slice(0, last).join("/"),
+                      fullPath: path,
+                      displayName: name,
+                    };
+                    return (
+                      <PropertiesButton
+                        label={name}
+                        onClick={() => setPropertiesCtx(ctx)}
+                        surface={surface}
+                      />
+                    );
+                  })() : null}
                   {listBusy ? (
                     <Spinner size="sm" label="Loading folder" className={fg} />
                   ) : null}
