@@ -441,7 +441,8 @@ func (h AccountHandler) Devices(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := h.DB.Query(`SELECT d.id, COALESCE(d.state,'unbound'), COALESCE(d.name,''),
  COALESCE(d.subdomain,''), COALESCE(d.code_hint,''), COALESCE(d.last_seen_at,0), d.kind,
- COALESCE(p.id,''), COALESCE(p.expires_at,0), COALESCE(p.reopen,0)
+ COALESCE(p.id,''), COALESCE(p.expires_at,0), COALESCE(p.reopen,0),
+ COALESCE(d.account_id,''), COALESCE(d.auth_token_hash,''), COALESCE(d.auth_token_sealed,'')
 FROM devices d LEFT JOIN device_pairings p ON p.device_id = d.id
 WHERE d.account_id = ?`, acct.ID)
 	if err != nil {
@@ -454,8 +455,9 @@ WHERE d.account_id = ?`, acct.ID)
 		var id, state, name, sub, hint, kind, pairingID string
 		var lastSeen, pairingExpires int64
 		var pairingReopen int
+		var accountID, authHash, authSealed string
 		if err := rows.Scan(&id, &state, &name, &sub, &hint, &lastSeen, &kind,
-			&pairingID, &pairingExpires, &pairingReopen); err != nil {
+			&pairingID, &pairingExpires, &pairingReopen, &accountID, &authHash, &authSealed); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Could not load this Luna.")
 			return
 		}
@@ -466,17 +468,25 @@ WHERE d.account_id = ?`, acct.ID)
 			openPairingID = pairingID
 			openReopen = pairingReopen == 1
 		}
+		// A live window on any device, pairing or bound, blocks needs_reconnect.
+		liveWindow := pairingID != "" && pairingExpires > now
+		// A bound, still-linked Luna with no usable credential and no live
+		// pairing window cannot authenticate and cannot claim; say so instead
+		// of showing it linked or online. Such a device is never online.
+		needsReconnect := state == "bound" && accountID != "" &&
+			authHash == "" && authSealed == "" && !liveWindow
 		item := map[string]any{
-			"id":             id,
-			"state":          state,
-			"name":           name,
-			"kind":           kind,
-			"code_hint":      hint,
-			"last_seen_at":   lastSeen,
-			"online":         state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec,
-			"subdomain":      sub,
-			"pairing_id":     openPairingID,
-			"pairing_reopen": openReopen,
+			"id":              id,
+			"state":           state,
+			"name":            name,
+			"kind":            kind,
+			"code_hint":       hint,
+			"last_seen_at":    lastSeen,
+			"online":          !needsReconnect && state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec,
+			"subdomain":       sub,
+			"pairing_id":      openPairingID,
+			"pairing_reopen":  openReopen,
+			"needs_reconnect": needsReconnect,
 		}
 		if sub != "" {
 			item["hostname"] = sub + "." + config.C.Server.PublicZone

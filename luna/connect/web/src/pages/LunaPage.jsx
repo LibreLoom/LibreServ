@@ -90,16 +90,18 @@ function ChangeAddressForm({ deviceId, hostname, onSaved, onCancel }) {
   );
 }
 
-function DeviceStatusRow({ online, status }) {
-  const label = status === "pairing"
-    ? "Pairing"
-    : status === "revoked"
-      ? "Reconnect required"
-      : status === "bound"
-        ? online
-          ? "Online"
-          : "Offline"
-        : "Not paired";
+function DeviceStatusRow({ online, status, needsReconnect }) {
+  const label = needsReconnect
+    ? "Waiting to reconnect"
+    : status === "pairing"
+      ? "Pairing"
+      : status === "revoked"
+        ? "Reconnect required"
+        : status === "bound"
+          ? online
+            ? "Online"
+            : "Offline"
+          : "Not paired";
   return (
     <div
       className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground"
@@ -107,7 +109,7 @@ function DeviceStatusRow({ online, status }) {
     >
       <span
         className={`inline-flex items-center rounded-pill px-2.5 py-0.5 text-xs font-mono ${
-          status === "bound" && online
+          status === "bound" && online && !needsReconnect
             ? "bg-success/20 border border-success/30 text-success"
             : "bg-accent/20 border border-border text-muted-foreground"
         }`}
@@ -311,6 +313,9 @@ export default function LunaPage() {
   const canDisconnect = state === "bound";
   const pairingID = state === "pairing" && luna?.pairing_id ? String(luna.pairing_id) : "";
   const canCancelPairing = Boolean(pairingID);
+  // Bound and linked but no usable credential and no live window: not online,
+  // cannot authenticate, waiting for a reopened pairing window.
+  const needsReconnect = state === "bound" && luna?.needs_reconnect === true;
   // A reopened window can be refreshed; a first-time pairing cannot.
   const canReopenPairing = state === "bound" || (state === "pairing" && luna?.pairing_reopen === true);
   const paysForBackups = Boolean(me?.has_card || me?.billing_status === "active");
@@ -456,13 +461,15 @@ export default function LunaPage() {
 
   const description = !luna
     ? "One Luna on this account. Pair it with its device token, then Luna picks up its address when it comes online."
-    : state === "pairing"
-      ? "Luna is waiting to finish pairing."
-      : state === "revoked"
-        ? "Reconnect this Luna to use remote access and cloud backup again."
-        : state === "bound"
-          ? "This Luna is connected to your account."
-          : "Luna Connect could not read this Luna's status.";
+    : needsReconnect
+      ? "Luna has not reconnected yet. Pair it again when Luna is ready."
+      : state === "pairing"
+        ? "Luna is waiting to finish pairing."
+        : state === "revoked"
+          ? "Reconnect this Luna to use remote access and cloud backup again."
+          : state === "bound"
+            ? "This Luna is connected to your account."
+            : "Luna Connect could not read this Luna's status.";
 
   const toolbarAction = recoverOpen || confirmDisconnect || confirmCancelPairing || reopenOpen
     ? null
@@ -504,7 +511,7 @@ export default function LunaPage() {
 
   const quietAction = canReopenPairing && !reopenOpen && !recoverOpen && !confirmDisconnect && !confirmCancelPairing
     ? {
-        label: "Pair this Luna again",
+        label: needsReconnect ? "Reopen pairing" : "Pair this Luna again",
         onClick: () => {
           setError("");
           setAddressNotice("");
@@ -574,7 +581,7 @@ export default function LunaPage() {
             </div>
           ) : (
             <div className="space-y-4">
-              <DeviceStatusRow online={luna.online} status={state} />
+              <DeviceStatusRow online={!needsReconnect && Boolean(luna.online)} status={state} needsReconnect={needsReconnect} />
 
               {publicHostname ? (
                 <HostnameHero
@@ -742,7 +749,7 @@ export default function LunaPage() {
                   />
                   <div className="flex flex-col sm:flex-row gap-2">
                     <Button type="submit" loading={reopening} disabled={!reopenPassword}>
-                      Pair this Luna again
+                      {needsReconnect ? "Reopen pairing" : "Pair this Luna again"}
                     </Button>
                     <Button type="button" variant="outline" disabled={reopening} onClick={() => {
                       setReopenOpen(false);

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -231,5 +232,122 @@ VALUES (?, ?, 'acct_order', 0, ?, ?)`, "pair_"+id, id, now-10, now-1); err != ni
 	}
 	if len(ids) != 2 || ids[0] != "dev_alpha" || ids[1] != "dev_zulu" {
 		t.Fatalf("lapsed ids = %v, want dev_alpha then dev_zulu", ids)
+	}
+}
+
+// A lapsed reopen leaves a bound, linked Luna with no usable credential and no
+// open window. GET /api/v1/account/devices reports needs_reconnect=true, never
+// online, keeps every existing field plus the account link, name, address,
+// tunnel, and local port, and exposes no pairing. A bound Luna with a
+// credential is healthy, and one inside a live reopen window is pairing.
+func TestAccountDevicesNeedsReconnectAfterLapsedReopen(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	const email = "needs-reconnect@b.co"
+	cookie := registerAccount(t, acctH, email)
+	verifyEmailFor(t, acctH, email)
+	devID, uid := mintDevice(t, d, "official")
+	pairDeviceForAccount(t, acctH, devH, cookie, uid)
+	accountID := accountIDForEmail(t, d, email)
+	insertDeviceRemoteDetails(t, d, devID, "Kitchen Luna", "kitchen-luna", "tun_kitchen", "sealed_kitchen", 8123)
+
+	listDevices := func() []map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/account/devices", nil)
+		req.AddCookie(cookie)
+		rec := withVerifiedAccount(acctH, acctH.Devices, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list devices %d %s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Devices []map[string]any `json:"devices"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Devices
+	}
+
+	// A bound Luna with a usable credential is not waiting to reconnect.
+	item := listedDevice(t, listDevices(), devID)
+	if item == nil {
+		t.Fatal("bound device missing from the account list")
+	}
+	if item["needs_reconnect"] != false {
+		t.Fatalf("bound device with credential needs_reconnect=%v, want false", item["needs_reconnect"])
+	}
+
+	// Inside a live reopen window the Luna is pairing, not needing reconnect.
+	reopenID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+	item = listedDevice(t, listDevices(), devID)
+	if item == nil {
+		t.Fatal("reopened device missing from the account list")
+	}
+	if item["state"] != "pairing" {
+		t.Fatalf("live reopen state=%v, want pairing", item["state"])
+	}
+	if item["needs_reconnect"] != false {
+		t.Fatalf("live reopen needs_reconnect=%v, want false", item["needs_reconnect"])
+	}
+	if item["pairing_id"] != reopenID || item["pairing_reopen"] != true {
+		t.Fatalf("live reopen window=%v/%v, want %q/true", item["pairing_id"], item["pairing_reopen"], reopenID)
+	}
+	if item["online"] != false {
+		t.Fatalf("pairing device online=%v, want false", item["online"])
+	}
+
+	// Let the window lapse unclaimed: bound, linked, no credential, no window.
+	expirePairing(t, d, reopenID)
+	item = listedDevice(t, listDevices(), devID)
+	if item == nil {
+		t.Fatal("lapsed reopen disappeared from the account list")
+	}
+	if item["state"] != "bound" {
+		t.Fatalf("lapsed reopen state=%v, want bound", item["state"])
+	}
+	if item["needs_reconnect"] != true {
+		t.Fatalf("lapsed reopen needs_reconnect=%v, want true: %v", item["needs_reconnect"], item)
+	}
+	if item["online"] != false {
+		t.Fatalf("needs_reconnect device online=%v, want false", item["online"])
+	}
+	if item["pairing_id"] != "" || item["pairing_reopen"] != false {
+		t.Fatalf("closed window still exposed: %v/%v", item["pairing_id"], item["pairing_reopen"])
+	}
+	// Keep every existing field, and nothing was cleared by the lapse.
+	for _, field := range []string{"id", "state", "name", "kind", "code_hint", "last_seen_at", "online", "subdomain", "pairing_id", "pairing_reopen", "needs_reconnect"} {
+		if _, ok := item[field]; !ok {
+			t.Fatalf("device list lost field %q: %v", field, item)
+		}
+	}
+	if item["name"] != "Kitchen Luna" || item["subdomain"] != "kitchen-luna" {
+		t.Fatalf("lapsed reopen lost details: %v", item)
+	}
+	var linkedAccount, name, subdomain, tunnelID, tunnelToken sql.NullString
+	var localPort int
+	if err := d.DB.QueryRow(`SELECT account_id, name, subdomain, tunnel_id, tunnel_token, local_port FROM devices WHERE id = ?`, devID).
+		Scan(&linkedAccount, &name, &subdomain, &tunnelID, &tunnelToken, &localPort); err != nil {
+		t.Fatal(err)
+	}
+	if !linkedAccount.Valid || linkedAccount.String != accountID {
+		t.Fatalf("lapsed reopen account_id=%v, want %q", linkedAccount, accountID)
+	}
+	if name.String != "Kitchen Luna" || subdomain.String != "kitchen-luna" {
+		t.Fatalf("lapsed reopen name=%q subdomain=%q", name.String, subdomain.String)
+	}
+	if !tunnelID.Valid || tunnelID.String != "tun_kitchen" {
+		t.Fatalf("lapsed reopen tunnel_id=%v, want tun_kitchen", tunnelID)
+	}
+	if !tunnelToken.Valid || tunnelToken.String != "sealed_kitchen" {
+		t.Fatalf("lapsed reopen tunnel=%v, want sealed_kitchen", tunnelToken)
+	}
+	if localPort != 8123 {
+		t.Fatalf("lapsed reopen local_port=%d, want 8123", localPort)
+	}
+	// The lapsed row stays for the status poll, but no window is live.
+	var pairingRows int
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM device_pairings WHERE device_id = ? AND expires_at > ?`, devID, time.Now().Unix()).Scan(&pairingRows); err != nil || pairingRows != 0 {
+		t.Fatalf("live pairing rows=%d err=%v, want 0", pairingRows, err)
 	}
 }

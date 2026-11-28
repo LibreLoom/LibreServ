@@ -661,4 +661,48 @@ describe("LunaPage one Luna", () => {
     }));
     expect(api.mock.calls.some(([path]) => String(path).endsWith("/reopen-pairing"))).toBe(false);
   });
+
+  it("shows a needs_reconnect Luna as waiting to reconnect, not online, with reopen pairing", async () => {
+    api.mockResolvedValue({
+      devices: [boundDevice({ online: false, needs_reconnect: true })],
+    });
+    mount();
+
+    expect(await screen.findByText("Waiting to reconnect")).toBeTruthy();
+    // Never online, never "connected", for a Luna that cannot authenticate.
+    expect(screen.queryByText("Online")).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.queryByText(/This Luna is connected to your account/i)).toBeNull();
+    expect(screen.queryByText(/connected to your account/i)).toBeNull();
+    expect(screen.getByText("Luna has not reconnected yet. Pair it again when Luna is ready.")).toBeTruthy();
+    // Reopen pairing stays available; there is no open window to cancel.
+    const toolbar = screen.getByTestId("luna-device-toolbar");
+    expect(within(toolbar).getByRole("button", { name: "Reopen pairing" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Cancel pairing" })).toBeNull();
+    expect(screen.queryByText("Pairing")).toBeNull();
+  });
+
+  it("does not show waiting-to-reconnect for a healthy bound Luna", async () => {
+    api.mockResolvedValue({ devices: [boundDevice({ online: true, needs_reconnect: false })] });
+    mount();
+
+    expect(await screen.findByText("Online")).toBeTruthy();
+    expect(screen.getByText(/This Luna is connected to your account/i)).toBeTruthy();
+    expect(screen.queryByText("Waiting to reconnect")).toBeNull();
+    expect(screen.queryByText("Luna has not reconnected yet. Pair it again when Luna is ready.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reopen pairing" })).toBeNull();
+  });
+
+  it("keeps pairing-state cancel for a live reopen window, not waiting-to-reconnect", async () => {
+    api.mockResolvedValue({
+      devices: [
+        boundDevice({ state: "pairing", online: false, pairing_id: "pair_7", pairing_reopen: true, needs_reconnect: false }),
+      ],
+    });
+    mount();
+
+    expect(await screen.findByText("Pairing")).toBeTruthy();
+    expect(screen.queryByText("Waiting to reconnect")).toBeNull();
+    expect(within(screen.getByTestId("luna-device-toolbar")).getByRole("button", { name: "Cancel pairing" })).toBeTruthy();
+  });
 });
