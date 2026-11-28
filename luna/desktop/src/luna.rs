@@ -13,6 +13,11 @@ use crate::dest::LunaRef;
 pub struct Drive {
     pub id: String,
     pub label: String,
+    /// Why Luna can't use this drive for files right now, in a few words
+    /// (`None` when it can). An older Luna sends none of the flags, so a
+    /// missing flag never reads as a problem.
+    #[serde(default)]
+    pub unavailable: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,15 +37,64 @@ pub struct FileEntry {
 /// a wait for the reply, and an overall cap generous enough for one upload chunk.
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::Agent::new_with_config(
-            ureq::Agent::config_builder()
-                .timeout_connect(Some(Duration::from_secs(10)))
-                .timeout_recv_response(Some(Duration::from_secs(60)))
-                .timeout_global(Some(Duration::from_secs(600)))
-                .build(),
-        )
-    })
+    AGENT.get_or_init(|| build_agent(true))
+}
+
+/// [`agent`] with the same time limits, except that a 4xx or 5xx comes back as
+/// a response instead of an error. Luna says what went wrong in the body (a
+/// taken name, a locked or erasing drive, a refused name), and the default
+/// agent drops it. Pass the response through [`checked`].
+fn lenient_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| build_agent(false))
+}
+
+fn build_agent(status_as_error: bool) -> ureq::Agent {
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_global(Some(Duration::from_secs(600)))
+            .http_status_as_error(status_as_error)
+            .build(),
+    )
+}
+
+type Resp = ureq::http::Response<ureq::Body>;
+
+/// Luna's own `error` sentence and `code` from a failed reply, when it sent them.
+fn error_body(resp: &mut Resp) -> (Option<String>, Option<String>) {
+    let value: Option<serde_json::Value> = resp
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024)
+        .read_json()
+        .ok();
+    let field = |name: &str| {
+        value
+            .as_ref()
+            .and_then(|v| v.get(name))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    (field("error"), field("code"))
+}
+
+/// A successful reply, or what Luna said went wrong: its own sentence when it
+/// sent one, otherwise a plain line for the status. A 401 always means the
+/// access token is no longer accepted.
+fn checked(mut resp: Resp) -> Result<Resp, String> {
+    let status = resp.status().as_u16();
+    if (200..300).contains(&status) {
+        return Ok(resp);
+    }
+    if status == 401 {
+        return Err(plain_status(401));
+    }
+    let (said, _) = error_body(&mut resp);
+    Err(said.unwrap_or_else(|| plain_status(status)))
 }
 
 /// Whether an API error means stored credentials are no longer valid.
@@ -49,33 +103,30 @@ pub fn is_auth_failure(err: &str) -> bool {
     t == "unauthorized" || t.contains("didn't work") || t.contains("access token didn't work")
 }
 
-pub fn plain_connect_error(err: &ureq::Error) -> String {
-    match err {
+/// A plain line for an HTTP status, for when Luna's reply carries no sentence.
+pub fn plain_status(status: u16) -> String {
+    match status {
         // Every signed-in call uses an access token, so a 401 means Luna no
         // longer accepts it. Keep "didn't work": `is_auth_failure` keys off it.
-        ureq::Error::StatusCode(401) => {
-            "That access token didn't work. Create a new one in Luna -> Settings -> Security.".into()
-        }
-        ureq::Error::StatusCode(403) => "You don't have permission to do that on Luna.".into(),
-        ureq::Error::StatusCode(404) => {
-            "Luna couldn't find this drive, folder, or file. Make sure the drive is plugged in to Luna.".into()
-        }
-        ureq::Error::StatusCode(409) => {
-            "A file with this name is already here. Rename it or choose another.".into()
-        }
-        ureq::Error::StatusCode(413) => {
-            "Luna doesn't have enough free memory for this upload right now. Try again later.".into()
-        }
-        ureq::Error::StatusCode(423) => {
-            "This drive is locked. Open Luna in a browser and enter the drive's password.".into()
-        }
-        ureq::Error::StatusCode(507) => {
-            "This drive on Luna is full. Free up some space and try again.".into()
-        }
-        ureq::Error::StatusCode(code) if *code >= 500 => {
-            "Luna had a problem and couldn't finish this. Try again.".into()
-        }
-        ureq::Error::StatusCode(_) => "Luna refused this request.".into(),
+        401 => "That access token didn't work. Create a new one in Luna -> Settings -> Security."
+            .into(),
+        403 => "You don't have permission to do that on Luna.".into(),
+        404 => "Luna couldn't find this drive, folder, or file. Make sure the drive is plugged in to Luna.".into(),
+        409 => "A file with this name is already here. Rename it or choose another.".into(),
+        413 => "Luna doesn't have enough free memory for this upload right now. Try again later."
+            .into(),
+        423 => "This drive is locked. Open Luna in a browser and enter the drive's password."
+            .into(),
+        429 => "Too many tries. Wait a few minutes and try again.".into(),
+        507 => "This drive on Luna is full. Free up some space and try again.".into(),
+        code if code >= 500 => "Luna had a problem and couldn't finish this. Try again.".into(),
+        _ => "Luna refused this request.".into(),
+    }
+}
+
+pub fn plain_connect_error(err: &ureq::Error) -> String {
+    match err {
+        ureq::Error::StatusCode(code) => plain_status(*code),
         other => {
             let text = other.to_string();
             if text.contains("Connection refused")
@@ -88,8 +139,7 @@ pub fn plain_connect_error(err: &ureq::Error) -> String {
                 "Luna couldn't be reached. Check the address and that Luna is on, then try again."
                     .into()
             } else {
-                "Couldn't talk to Luna. Check the address and your network, then try again."
-                    .into()
+                "Couldn't talk to Luna. Check the address and your network, then try again.".into()
             }
         }
     }
@@ -114,18 +164,23 @@ fn session_login_cookies(
     password: &str,
 ) -> Result<SessionCookies, String> {
     let body = serde_json::json!({ "username": username, "password": password });
-    let resp = agent()
+    let mut resp = lenient_agent()
         .post(&format!(
             "{}/api/v1/auth/login",
             base_url.trim_end_matches('/')
         ))
         .send_json(body)
         .map_err(|e| plain_connect_error(&e))?;
-    if resp.status() == 401 {
+    let status = resp.status().as_u16();
+    if status == 401 {
         return Err("That username or password didn't work. Check them and try again.".into());
     }
     if !resp.status().is_success() {
-        return Err("Luna couldn't sign you in. Check the address and try again.".into());
+        // Luna says why in its own words (too many tries, a blocked request).
+        let (said, _) = error_body(&mut resp);
+        return Err(said.unwrap_or_else(|| {
+            "Luna couldn't sign you in. Check the address and try again.".into()
+        }));
     }
     let mut session = None;
     let mut csrf = None;
@@ -156,7 +211,7 @@ fn create_device_token(
     name: &str,
 ) -> Result<String, String> {
     let body = serde_json::json!({ "name": name });
-    let mut req = agent()
+    let mut req = lenient_agent()
         .post(&format!(
             "{}/api/v1/device-tokens",
             base_url.trim_end_matches('/')
@@ -166,11 +221,15 @@ fn create_device_token(
         req = req.header("X-CSRF-Token", csrf);
     }
     let mut resp = req.send_json(body).map_err(|e| plain_connect_error(&e))?;
-    if resp.status() == 403 {
-        return Err("Luna blocked the sign-in request. Check the address and try again.".into());
-    }
     if !resp.status().is_success() {
-        return Err("Luna did not return an access token. Try again.".into());
+        let (said, _) = error_body(&mut resp);
+        return Err(said.unwrap_or_else(|| {
+            if resp.status() == 403 {
+                "Luna blocked the sign-in request. Check the address and try again.".into()
+            } else {
+                "Luna did not return an access token. Try again.".into()
+            }
+        }));
     }
     let value: serde_json::Value = resp
         .body_mut()
@@ -202,11 +261,12 @@ fn auth_get(
     token: &str,
     path: &str,
 ) -> Result<ureq::http::Response<ureq::Body>, String> {
-    agent()
+    let resp = lenient_agent()
         .get(&format!("{}{path}", base_url.trim_end_matches('/')))
         .header("Authorization", &format!("Bearer {token}"))
         .call()
-        .map_err(|e| plain_connect_error(&e))
+        .map_err(|e| plain_connect_error(&e))?;
+    checked(resp)
 }
 
 /// What Luna says about its API (`GET /api/v1/health`, no sign-in needed).
@@ -235,7 +295,8 @@ pub fn auth_me(base_url: &str, token: &str) -> Result<(String, String), String> 
     let mut resp = auth_get(base_url, token, "/api/v1/auth/me")?;
     if resp.status() == 401 {
         return Err(
-            "That access token didn't work. Create a new one in Luna -> Settings -> Security.".into(),
+            "That access token didn't work. Create a new one in Luna -> Settings -> Security."
+                .into(),
         );
     }
     if !resp.status().is_success() {
@@ -247,7 +308,8 @@ pub fn auth_me(base_url: &str, token: &str) -> Result<(String, String), String> 
         .map_err(|_| "Luna sent a sign-in reply this app can't read. Try again.".to_string())?;
     if value.is_null() {
         return Err(
-            "That access token didn't work. Create a new one in Luna -> Settings -> Security.".into(),
+            "That access token didn't work. Create a new one in Luna -> Settings -> Security."
+                .into(),
         );
     }
     let username = value
@@ -284,9 +346,27 @@ pub fn list_drives(base_url: &str, token: &str) -> Result<Vec<Drive>, String> {
             Some(Drive {
                 id: v.get("id")?.as_str()?.to_string(),
                 label: v.get("label")?.as_str()?.to_string(),
+                unavailable: drive_unavailable(&v),
             })
         })
         .collect())
+}
+
+/// Why a drive can't hold files right now, from the flags Luna reports on
+/// `GET /api/v1/drives`. A flag Luna doesn't send never counts against a drive.
+fn drive_unavailable(drive: &serde_json::Value) -> Option<String> {
+    let flag = |name: &str, want: bool| drive.get(name).and_then(|v| v.as_bool()) == Some(want);
+    if flag("locked", true) {
+        Some("locked".to_string())
+    } else if flag("formatting", true) {
+        Some("being erased".to_string())
+    } else if flag("mounted", false) {
+        Some("not plugged in".to_string())
+    } else if flag("writable", false) {
+        Some("read only for you".to_string())
+    } else {
+        None
+    }
 }
 
 pub fn list_files(
@@ -416,7 +496,7 @@ pub fn mkdir(
     if private {
         body["private"] = serde_json::Value::Bool(true);
     }
-    let resp = agent()
+    let mut resp = lenient_agent()
         .post(&format!(
             "{}/api/v1/drives/{drive_id}/files/mkdir",
             base_url.trim_end_matches('/')
@@ -424,19 +504,27 @@ pub fn mkdir(
         .header("Authorization", &format!("Bearer {token}"))
         .send_json(body)
         .map_err(|e| plain_connect_error(&e))?;
-    match resp.status().as_u16() {
-        200 => Ok(()),
-        401 => Err("unauthorized".into()),
-        403 => Err("You don't have permission to create a folder here.".into()),
-        409 => Err("A folder with this name is already here. Choose another name.".into()),
-        404 => Err("Luna can't find the parent folder. Open it and try again.".into()),
-        _ => Err("Luna couldn't create that folder. Try again.".into()),
+    let status = resp.status().as_u16();
+    if (200..300).contains(&status) {
+        return Ok(());
     }
+    if status == 401 {
+        return Err("unauthorized".into());
+    }
+    // A 409 here can be a taken name or a drive that is busy being erased, so
+    // Luna's own sentence is the only truthful one.
+    let (said, _) = error_body(&mut resp);
+    Err(said.unwrap_or_else(|| match status {
+        403 => "You don't have permission to create a folder here.".into(),
+        404 => "Luna can't find the parent folder. Open it and try again.".into(),
+        409 => "A folder with this name is already here. Choose another name.".into(),
+        _ => "Luna couldn't create that folder. Try again.".into(),
+    }))
 }
 
 pub fn delete_path(base_url: &str, token: &str, drive_id: &str, path: &str) -> Result<(), String> {
     let enc = urlencoding_path(path);
-    let resp = agent()
+    let mut resp = lenient_agent()
         .delete(&format!(
             "{}/api/v1/drives/{drive_id}/files?path={enc}",
             base_url.trim_end_matches('/')
@@ -444,12 +532,19 @@ pub fn delete_path(base_url: &str, token: &str, drive_id: &str, path: &str) -> R
         .header("Authorization", &format!("Bearer {token}"))
         .call()
         .map_err(|e| plain_connect_error(&e))?;
-    match resp.status().as_u16() {
-        200 => Ok(()),
-        401 => Err("unauthorized".into()),
-        404 => Ok(()), // already gone
-        _ => Err("Luna couldn't remove that file. Try again.".into()),
+    let status = resp.status().as_u16();
+    if (200..300).contains(&status) {
+        return Ok(());
     }
+    if status == 401 {
+        return Err("unauthorized".into());
+    }
+    let (said, code) = error_body(&mut resp);
+    // The file being gone already is the goal. A drive that is missing is not.
+    if status == 404 && code.as_deref() != Some("unknown_drive") {
+        return Ok(());
+    }
+    Err(said.unwrap_or_else(|| "Luna couldn't remove that file. Try again.".into()))
 }
 
 pub fn download_file(
@@ -540,25 +635,15 @@ pub fn upload_file(
     if overwrite {
         body["on_conflict"] = serde_json::Value::from("overwrite");
     }
-    let mut created = agent()
+    let created = lenient_agent()
         .post(&format!(
             "{}/api/v1/uploads",
             base_url.trim_end_matches('/')
         ))
         .header("Authorization", &format!("Bearer {token}"))
         .send_json(body)
-        .map_err(|e| match e {
-            ureq::Error::StatusCode(409) => {
-                "A file with this name is already here. Rename it or choose another.".to_string()
-            }
-            e => plain_connect_error(&e),
-        })?;
-    if created.status() == 401 {
-        return Err("unauthorized".into());
-    }
-    if !created.status().is_success() {
-        return Err("Luna couldn't start the upload. Try again.".into());
-    }
+        .map_err(|e| plain_connect_error(&e))?;
+    let mut created = checked(created)?;
     let created_val: serde_json::Value = created
         .body_mut()
         .read_json()
@@ -580,7 +665,7 @@ pub fn upload_file(
             break;
         }
         let end = start + n as u64 - 1;
-        let resp = agent()
+        let resp = lenient_agent()
             .put(&format!(
                 "{}/api/v1/uploads/{upload_id}",
                 base_url.trim_end_matches('/')
@@ -590,9 +675,7 @@ pub fn upload_file(
             .header("Content-Type", "application/octet-stream")
             .send(&buf[..n])
             .map_err(|e| plain_connect_error(&e))?;
-        if !resp.status().is_success() {
-            return Err("Luna couldn't accept part of the upload. Try again.".into());
-        }
+        checked(resp)?;
         start += n as u64;
     }
 
@@ -607,24 +690,17 @@ pub fn upload_file(
             base_url.trim_end_matches('/')
         )
     };
-    match agent()
+    let complete = lenient_agent()
         .post(&complete_url)
         .header("Authorization", &format!("Bearer {token}"))
         .send_empty()
-    {
-        Ok(mut complete) => match complete.status().as_u16() {
-            200 | 201 => Ok(complete
-                .body_mut()
-                .read_json::<serde_json::Value>()
-                .ok()
-                .and_then(|v| v.get("modified")?.as_i64())),
-            _ => Err("Luna couldn't finish the upload. Try again.".into()),
-        },
-        Err(ureq::Error::StatusCode(409)) => {
-            Err("A file with this name is already here. Rename it or choose another.".into())
-        }
-        Err(e) => Err(plain_connect_error(&e)),
-    }
+        .map_err(|e| plain_connect_error(&e))?;
+    let mut complete = checked(complete)?;
+    Ok(complete
+        .body_mut()
+        .read_json::<serde_json::Value>()
+        .ok()
+        .and_then(|v| v.get("modified")?.as_i64()))
 }
 
 fn urlencoding_path(path: &str) -> String {
@@ -819,7 +895,7 @@ mod tests {
                         r#"{"id":"dt-1","name":"Luna Desktop","token":"device-tok-456","revoked":false}"#.to_string(),
                     )
                 } else if req.contains("/api/v1/drives") && !req.contains("/files") {
-                    (200, r#"[{"id":"a","label":"Photos Drive","state":"as_is","fs_type":"ext4","device":"sda","mount_point":"/x"}]"#.to_string())
+                    (200, r#"[{"id":"a","label":"Photos Drive","state":"as_is","fs_type":"ext4","device":"sda","mount_point":"/x","mounted":true,"locked":false,"encrypted":false,"writable":true,"caps":"rwx"},{"id":"b","label":"Vault","state":"as_is","fs_type":"ext4","device":"sdb","mount_point":"/y","mounted":true,"locked":true,"encrypted":true,"writable":true,"caps":"rwx"}]"#.to_string())
                 } else if req.contains("/files/mkdir") {
                     (200, r#"{"ok":true}"#.to_string())
                 } else if req.contains("missing-db") {
@@ -839,7 +915,10 @@ mod tests {
                     && !req.contains("on_conflict")
                 {
                     // Like lunad: a taken name needs a decision at create.
-                    (409, r#"{"error":"exists","code":"exists"}"#.to_string())
+                    (
+                        409,
+                        r#"{"error":"A file with this name is already here. Rename it or choose another.","code":"exists","existing_kind":"file"}"#.to_string(),
+                    )
                 } else if req.contains("POST /api/v1/uploads ")
                     || req.contains("POST /api/v1/uploads\r")
                     || (req.starts_with("POST /api/v1/uploads") && !req.contains("/complete"))
@@ -893,8 +972,11 @@ mod tests {
         let token = login(&base, "max", "hunter22hunter").unwrap();
         assert_eq!(token, "device-tok-456");
         let drives = list_drives(&base, &token).unwrap();
-        assert_eq!(drives.len(), 1);
+        assert_eq!(drives.len(), 2);
         assert_eq!(drives[0].id, "a");
+        assert_eq!(drives[0].unavailable, None);
+        // A locked drive is listed, but marked so nobody picks it by mistake.
+        assert_eq!(drives[1].unavailable.as_deref(), Some("locked"));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(handle);
     }
@@ -954,6 +1036,132 @@ mod tests {
         assert_eq!(modified, Some(1));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(handle);
+    }
+
+    /// Answers every request with one canned reply.
+    fn canned_server(status: u16, body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    let Some(head_end) = text.find("\r\n\r\n") else {
+                        if n == 0 {
+                            break;
+                        }
+                        continue;
+                    };
+                    let want = text[..head_end]
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    if n == 0 || raw.len() >= head_end + 4 + want {
+                        break;
+                    }
+                }
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        base
+    }
+
+    const ERASING: &str =
+        r#"{"error":"This drive is being erased. Wait for it to finish.","code":"drive_erasing"}"#;
+
+    #[test]
+    fn a_wrong_password_says_so_and_a_lockout_uses_lunas_sentence() {
+        let base = canned_server(401, r#"{"error":"That username or password is wrong."}"#);
+        let err = login(&base, "max", "nope").unwrap_err();
+        assert!(err.contains("username or password"), "{err}");
+        assert!(!err.contains("access token"), "{err}");
+
+        let base = canned_server(
+            429,
+            r#"{"error":"Too many tries. Wait a few minutes and try again."}"#,
+        );
+        let err = login(&base, "max", "nope").unwrap_err();
+        assert_eq!(err, "Too many tries. Wait a few minutes and try again.");
+    }
+
+    #[test]
+    fn a_busy_drive_is_not_reported_as_a_taken_name() {
+        // 409 also means "this drive is being erased". Luna's sentence says which.
+        let base = canned_server(409, ERASING);
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("note.txt");
+        std::fs::write(&local, b"hi\n").unwrap();
+        let dest = LunaRef {
+            drive_id: "a".into(),
+            path: String::new(),
+        };
+        let err = upload_file(&base, "t", &dest, &local, "note.txt", false).unwrap_err();
+        assert!(err.contains("being erased"), "{err}");
+        assert!(!err.contains("already here"), "{err}");
+        let err = mkdir(&base, "t", "a", "New", false).unwrap_err();
+        assert!(err.contains("being erased"), "{err}");
+    }
+
+    #[test]
+    fn a_refused_name_shows_lunas_reason() {
+        let base = canned_server(
+            400,
+            r#"{"error":"This drive can't store a name with a colon. Rename it and try again.","code":"bad_name"}"#,
+        );
+        let err = auth_get(&base, "t", "/api/v1/drives").unwrap_err();
+        assert!(err.contains("colon"), "{err}");
+    }
+
+    #[test]
+    fn removing_a_file_that_is_already_gone_is_fine_but_a_missing_drive_is_not() {
+        let gone = canned_server(
+            404,
+            r#"{"error":"Luna can't find that file or folder.","code":"not_found"}"#,
+        );
+        delete_path(&gone, "t", "a", "x.txt").unwrap();
+        let no_drive = canned_server(
+            404,
+            r#"{"error":"Luna can't find this drive. Make sure it is plugged in.","code":"unknown_drive"}"#,
+        );
+        let err = delete_path(&no_drive, "t", "a", "x.txt").unwrap_err();
+        assert!(err.contains("can't find this drive"), "{err}");
+    }
+
+    #[test]
+    fn drive_flags_decide_whether_a_drive_can_hold_files() {
+        let reason = |v: &str| drive_unavailable(&serde_json::from_str(v).unwrap());
+        assert_eq!(reason(r#"{"locked":true}"#).as_deref(), Some("locked"));
+        assert_eq!(
+            reason(r#"{"formatting":true}"#).as_deref(),
+            Some("being erased")
+        );
+        assert_eq!(
+            reason(r#"{"mounted":false}"#).as_deref(),
+            Some("not plugged in")
+        );
+        assert_eq!(
+            reason(r#"{"writable":false}"#).as_deref(),
+            Some("read only for you")
+        );
+        assert_eq!(
+            reason(r#"{"mounted":true,"locked":false,"writable":true}"#),
+            None
+        );
+        // An older Luna that sends no flags is never held against a drive.
+        assert_eq!(reason(r#"{"id":"a","label":"x"}"#), None);
     }
 
     /// Serves folder listings by `path=` query, one request per connection.

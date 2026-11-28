@@ -725,7 +725,7 @@ mod tests {
         let err = login(&state, &base, "token").unwrap_err();
         assert_eq!(
             err,
-            "This Luna is too old for this app. An Admin can update Luna in Settings \u{2192} About \u{2192} System updates."
+            "This Luna is too old for this app. An Admin can update Luna in Settings -> About -> System updates."
         );
         assert!(session::load().is_none());
         stop.store(true, Ordering::Relaxed);

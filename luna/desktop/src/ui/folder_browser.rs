@@ -287,8 +287,23 @@ impl FolderBrowser {
                             empty_label.add_css_class("dim-label");
                             drive_box.append(&empty_label);
                         }
+                        // Start on the first drive Luna can use right now, not
+                        // on one that is locked or being erased.
+                        let auto_id = drives
+                            .iter()
+                            .find(|d| d.unavailable.is_none())
+                            .or(drives.first())
+                            .map(|d| d.id.clone());
+                        let mut auto_btn: Option<gtk::ToggleButton> = None;
                         for d in drives {
-                            let btn = gtk::ToggleButton::with_label(&d.label);
+                            let text = match &d.unavailable {
+                                Some(why) => format!("{} ({why})", d.label),
+                                None => d.label.clone(),
+                            };
+                            let btn = gtk::ToggleButton::with_label(&text);
+                            if auto_id.as_deref() == Some(d.id.as_str()) {
+                                auto_btn = Some(btn.clone());
+                            }
                             btn.add_css_class("pill");
                             if *drive_id.borrow() == d.id {
                                 btn.set_active(true);
@@ -320,10 +335,8 @@ impl FolderBrowser {
                             drive_box.append(&btn);
                         }
                         if drive_id.borrow().is_empty() {
-                            if let Some(first) = drive_box.first_child() {
-                                if let Ok(tb) = first.downcast::<gtk::ToggleButton>() {
-                                    tb.set_active(true);
-                                }
+                            if let Some(tb) = auto_btn {
+                                tb.set_active(true);
                             }
                         } else {
                             do_reload();
