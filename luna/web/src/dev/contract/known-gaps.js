@@ -32,4 +32,9 @@ export const KNOWN_GAPS = [
     path: "$.device_token_set",
     reason: "New in device-token pairing: lunad says whether a device token is saved. The generated fixture predates it. Remove this once a full ./ci run -p luna records the new response shape.",
   },
+  {
+    key: "GET /api/v1/connect/status",
+    path: "$.unbind_pending",
+    reason: "Luna can no longer unbind itself, so lunad and the fake no longer report a pending disconnect. Remove this once a full ./ci run -p luna records the new response shape.",
+  },
 ];

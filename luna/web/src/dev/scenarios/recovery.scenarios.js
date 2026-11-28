@@ -40,14 +40,6 @@ export default [
     check: ["The recovery form is available", "Download creates luna-recover.luna without a device token"],
   },
   {
-    id: "recovery/disconnect-pending",
-    area: "Recovery",
-    title: "Recovery file while disconnecting from Luna Connect",
-    url: "/recover",
-    seed: (w) => { w.connect = { state: "bound", paired: false, unbind_pending: true }; },
-    check: ["The recovery form is available", "Download creates luna-recover.luna without a device token"],
-  },
-  {
     id: "recovery/phone-dark",
     area: "Recovery",
     title: "Recovery file page on a phone, dark",

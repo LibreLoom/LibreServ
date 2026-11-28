@@ -16,27 +16,28 @@ use serde_json::{Value, json};
 
 use super::{
     AGGRESSIVE_POLL_SECS, CONNECT_HTTP_CONNECT_TIMEOUT, CONNECT_HTTP_TIMEOUT, MAX_REPLY_BYTES,
-    PollWake, STEADY_POLL_SECS, UNBIND_TIMEOUT, classify_403, map_transport_error,
-    sanitize_base_url,
+    PollWake, STEADY_POLL_SECS, classify_403, map_transport_error, sanitize_base_url,
 };
 
 pub const DEVICE_TOKEN_FILE: &str = "device-token";
 pub const CONNECT_CREDENTIAL_FILE: &str = "connect-credential";
+/// The `connect.json` key that ties the saved credential to the device token
+/// that claimed it: the blake3 fingerprint of the normalized token. Written
+/// when a claim or reconciliation binds this Luna, cleared when the link is
+/// dropped, so a credential left by an unfinished drop can be recognised.
+const DEVICE_TOKEN_FINGERPRINT_KEY: &str = "device_token_fingerprint";
 /// "This Luna was provisioned to use Luna Connect." Written when a device
 /// token is saved and when a bearer is issued, and backfilled at startup from
 /// any of the three. A file, not state in `connect.json`, so a factory reset
 /// leaves it in place: only a provisioned Luna may poll the pairing-claim
 /// route. Connect off means no device token, so no polling.
 pub const CONNECT_MANAGED_FILE: &str = "connect-managed";
-pub const UNBIND_PENDING_FILE: &str = "connect-unbind-pending";
 pub const LAN_OVERRIDE_FILE: &str = "lan-override";
 
 pub const DEVICE_TOKEN_MALFORMED_MSG: &str = "This Luna's device token is not valid. Enter the device token from the quick-start guide in Settings -> About -> Advanced -> Device token.";
-pub const DISCONNECT_FIRST_MSG: &str = "Disconnect Luna Connect first.";
 pub const CREDENTIAL_MALFORMED_MSG: &str =
     "This Luna's Luna Connect connection is damaged. Reconnect this Luna from Luna Connect.";
 pub const CREDENTIAL_REJECTED_MSG: &str = "Luna Connect no longer accepts this Luna's connection. Open Luna Connect to reconnect this Luna.";
-pub const UNBIND_PENDING_MSG: &str = "Luna is still disconnecting from Luna Connect. Remote access and pairing are stopped until it finishes.";
 pub const CONNECT_UNREACHABLE_MSG: &str = "Luna can't reach Luna Connect, or Luna Connect has a problem. Check this Luna's internet connection. Luna will keep trying.";
 pub const CONNECT_CHALLENGED_MSG: &str =
     "Luna Connect blocked a request from this Luna. Luna will keep trying.";
@@ -83,9 +84,6 @@ enum RefreshMode {
     Normal,
     /// Reconcile a credential left beside stale unbound/revoked state.
     Recover,
-    /// Recover a rotated credential while an unbind remains owed. A failed
-    /// recovery must retain both the credential and the pending marker.
-    Unbind,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -104,7 +102,6 @@ pub struct ConnectStatus {
     pub paired: bool,
     pub unclaimed: bool,
     pub state: ConnectState,
-    pub unbind_pending: bool,
     /// True once this Luna was provisioned to use Luna Connect: a device token
     /// was saved, or it has held a bearer. Recorded in a marker file that a
     /// factory reset leaves alone.
@@ -125,9 +122,8 @@ struct ConnectAuth {
     device_token_path: PathBuf,
     credential_path: PathBuf,
     managed_path: PathBuf,
-    unbind_pending_path: PathBuf,
-    /// Serializes pairing, polling, refresh, and unbind. In particular, a
-    /// refresh may not race an unbind and put a deleted credential back.
+    /// Serializes pairing, polling, refresh, and token changes. In particular,
+    /// a refresh may not race a token change and put a deleted credential back.
     operation_mu: Mutex<()>,
     refresh_mu: Mutex<()>,
     state_mu: Mutex<()>,
@@ -187,7 +183,6 @@ impl ConnectService {
                 device_token_path: data_dir.join(DEVICE_TOKEN_FILE),
                 credential_path: data_dir.join(CONNECT_CREDENTIAL_FILE),
                 managed_path: data_dir.join(CONNECT_MANAGED_FILE),
-                unbind_pending_path: data_dir.join(UNBIND_PENDING_FILE),
                 operation_mu: Mutex::new(()),
                 refresh_mu: Mutex::new(()),
                 state_mu: Mutex::new(()),
@@ -225,7 +220,6 @@ impl ConnectService {
     /// API. `reveal_secrets` only gates the backup-source list.
     pub fn status_for(&self, reveal_secrets: bool) -> ConnectStatus {
         let state = self.load();
-        let pending = self.unbind_pending();
         let token = self.device_token().ok();
         let token_malformed = self.auth.device_token_path.is_file() && token.is_none();
         let credential = self.auth_token().ok();
@@ -237,7 +231,6 @@ impl ConnectService {
         }
         let active = connect_state == ConnectState::Bound
             && credential.is_some()
-            && !pending
             && !rejected
             && token.is_some();
         let hostname = active
@@ -273,18 +266,17 @@ impl ConnectService {
         } else {
             super::CLOUD_BACKUP_READY
         };
-        let connect_error = if pending {
-            Some(UNBIND_PENDING_MSG.to_string())
-        } else if token_malformed || (connect_state == ConnectState::Bound && token.is_none()) {
-            Some(DEVICE_TOKEN_MALFORMED_MSG.to_string())
-        } else if credential_present && credential.is_none() {
-            Some(CREDENTIAL_MALFORMED_MSG.to_string())
-        } else if connect_state == ConnectState::Revoked {
-            Some(CREDENTIAL_REJECTED_MSG.to_string())
-        } else {
-            self.pairing_error()
-        };
-        let unreachable = if connect_error.is_some() || pending {
+        let connect_error =
+            if token_malformed || (connect_state == ConnectState::Bound && token.is_none()) {
+                Some(DEVICE_TOKEN_MALFORMED_MSG.to_string())
+            } else if credential_present && credential.is_none() {
+                Some(CREDENTIAL_MALFORMED_MSG.to_string())
+            } else if connect_state == ConnectState::Revoked {
+                Some(CREDENTIAL_REJECTED_MSG.to_string())
+            } else {
+                self.pairing_error()
+            };
+        let unreachable = if connect_error.is_some() {
             None
         } else {
             self.unreachable_message()
@@ -320,7 +312,6 @@ impl ConnectService {
             paired: active,
             unclaimed: matches!(connect_state, ConnectState::Unbound | ConnectState::Pairing),
             state: connect_state,
-            unbind_pending: pending,
             managed: self.is_connect_managed(),
             device_token_set: token.is_some(),
             connect_error,
@@ -404,8 +395,8 @@ impl ConnectService {
     }
 
     /// The stable Connect device id returned when this Luna was claimed.
-    /// `None` while unpaired (unbinding clears it). Replacing the local
-    /// device token never changes it.
+    /// `None` while not linked. Replacing or removing the device token clears
+    /// it, because that leaves this Luna offline until it pairs again.
     pub fn bound_device_id(&self) -> Option<String> {
         self.load()
             .get("device_id")
@@ -416,7 +407,7 @@ impl ConnectService {
     }
 
     pub fn is_connect_active(&self) -> bool {
-        if self.unbind_pending() || self.rejected() {
+        if self.rejected() {
             return false;
         }
         let credential_valid = self.auth_token().is_ok();
@@ -429,9 +420,6 @@ impl ConnectService {
     }
 
     pub fn poll_needed(&self) -> bool {
-        if self.unbind_pending() {
-            return true;
-        }
         let credential = self.auth_token().ok();
         let state = self.load();
         match self.connect_state(&state, credential.is_some()) {
@@ -444,17 +432,6 @@ impl ConnectService {
                 credential.is_some() || (self.is_connect_managed() && self.has_device_token())
             }
         }
-    }
-
-    pub fn can_unbind(&self) -> bool {
-        // Even a credential left beside stale state may still own a remote
-        // binding. Let the unbind route ask Connect instead of trusting the
-        // local label blindly. A pairing attempt with no credential can also be
-        // cancelled using the saved device token.
-        self.unbind_pending()
-            || self.auth_token().is_ok()
-            || (self.connect_state(&self.load(), false) == ConnectState::Pairing
-                && self.has_device_token())
     }
 
     pub fn lan_override(&self) -> bool {
@@ -487,11 +464,8 @@ impl ConnectService {
             .operation_mu
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        // Pairing writes and claim polling take this same lock. Recheck after
-        // acquiring it so a queued magazine read cannot cross an unbind.
-        if self.unbind_pending() {
-            return crate::system::factory_mag::MagFetchOutcome::Incomplete;
-        }
+        // Pairing writes and claim polling take this same lock, so the magazine
+        // read cannot cross a token change.
         let outcome = crate::system::factory_mag::fetch_device_token_from_mag(
             &self.auth.device_token_path,
             &options,
@@ -533,10 +507,15 @@ impl ConnectService {
         constant_time_eq(saved.as_bytes(), candidate.as_bytes())
     }
 
-    /// Local-only: no Connect request and no change to the credential,
-    /// binding, address, or tunnel. A saved token is consent to use Connect, so
-    /// it also records the managed marker: the next poll may claim a pairing
-    /// window that Connect has opened for this Luna.
+    /// Save or replace the device token. Local-only: no Connect request. A
+    /// saved token is consent to use Connect, so it also records the managed
+    /// marker: the next poll may claim a pairing window that Connect has opened
+    /// for this Luna. Saving the same token again changes nothing but the
+    /// marker, which is restored if it went missing.
+    ///
+    /// A different token ends the old link locally (`drop_link_for_token_change`):
+    /// this Luna goes offline until it pairs again. The Connect account keeps
+    /// its own link and backups.
     pub fn set_device_token(&self, device_token: &str) -> Result<(), ConnectError> {
         let token = normalize_device_token(device_token);
         if !is_device_token_format(&token) {
@@ -550,14 +529,31 @@ impl ConnectService {
             .operation_mu
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        write_private_file(
+        // A Luna provisioned with a token may pair, even on its first run: this
+        // is how Connect's onboarding window is claimed. This runs before the
+        // same-token return, so saving the token already on disk restores a
+        // marker that a crash or an interrupted write left missing.
+        self.mark_connect_managed();
+        if self.device_token().ok().as_deref() == Some(token.as_str()) {
+            return Ok(());
+        }
+        // Stage the new token beside the old one. It becomes `device-token`
+        // only after the old link is gone: if the drop fails, the old token
+        // stays, so a retry re-runs the whole change instead of matching the
+        // new token and leaving the old bearer live.
+        let staged = stage_private_file(
             &self.auth.device_token_path,
             format!("{token}\n").as_bytes(),
         )?;
-        // A Luna provisioned with a token may pair, even on its first run: this
-        // is how Connect's onboarding window is claimed. Before the token is
-        // written there is nothing to poll with.
-        self.mark_connect_managed();
+        if let Err(err) = self.drop_link_for_token_change() {
+            staged.discard();
+            return Err(err);
+        }
+        // The link is already dropped and unbound. A failed rename here leaves
+        // an offline Luna with the old token, and the retry drops again (a
+        // drop with no credential and unbound state is a no-op) before it
+        // commits the new one.
+        staged.commit()?;
         *self
             .auth
             .pairing_error
@@ -569,19 +565,17 @@ impl ConnectService {
         Ok(())
     }
 
-    /// Opt out of Connect: forget the device token and stop polling. Refused
-    /// while the device is bound, pairing, holds a credential, or still owes
-    /// Connect an unbind, because Connect would keep a link Luna can no longer
-    /// end.
+    /// Opt out of Connect: forget the device token and stop polling. Allowed in
+    /// any state. A Luna that still held a bearer drops it with the rest of
+    /// `drop_link_for_token_change`, so an opted-out Luna must not keep the old
+    /// link live: it ends up offline instead of pointing at the account its
+    /// token used to reach.
     pub fn remove_device_token(&self) -> Result<(), ConnectError> {
         let _operation = self
             .auth
             .operation_mu
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if self.can_unbind() || self.connect_state(&self.load(), false) == ConnectState::Bound {
-            return Err(ConnectError::Other(DISCONNECT_FIRST_MSG.into()));
-        }
         match std::fs::remove_file(&self.auth.device_token_path) {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -592,6 +586,7 @@ impl ConnectService {
             }
         }
         let _ = crate::datadir::sync_parent_directory(&self.auth.device_token_path);
+        self.drop_link_for_token_change()?;
         *self
             .auth
             .pairing_error
@@ -601,6 +596,20 @@ impl ConnectService {
         self.poll_wake.wake();
         crate::system::console::request_refresh();
         Ok(())
+    }
+
+    /// End the old link locally after the device token was set or removed: the
+    /// bearer, the bound configuration and the tunnel belong to the old token,
+    /// so they are cleared and the saved state becomes unbound. No Connect
+    /// request is made and no new state is introduced: the Luna is simply
+    /// offline. The managed marker stays, because this Luna was provisioned.
+    fn drop_link_for_token_change(&self) -> Result<(), ConnectError> {
+        if !self.auth.credential_path.exists()
+            && self.connect_state(&self.load(), false) == ConnectState::Unbound
+        {
+            return Ok(());
+        }
+        self.finish_local_auth_state(ConnectState::Unbound)
     }
 
     pub fn public_hostname(&self) -> Option<String> {
@@ -615,7 +624,7 @@ impl ConnectService {
     }
 
     pub fn tunnel_ready(&self) -> bool {
-        if !self.is_connect_active() || self.unbind_pending() {
+        if !self.is_connect_active() {
             return false;
         }
         let state = self.load();
@@ -633,9 +642,6 @@ impl ConnectService {
     }
 
     pub fn poll_interval_secs(&self, setup_wizard_open: bool) -> u64 {
-        if self.unbind_pending() {
-            return AGGRESSIVE_POLL_SECS;
-        }
         let state = self.load();
         match self.connect_state(&state, self.auth_token().is_ok()) {
             ConnectState::Unbound | ConnectState::Pairing => {
@@ -679,7 +685,7 @@ impl ConnectService {
     }
 
     pub(super) fn expects_tunnel_connector(&self) -> bool {
-        if !self.is_connect_active() || self.unbind_pending() {
+        if !self.is_connect_active() {
             return false;
         }
         let state = self.load();
@@ -695,7 +701,7 @@ impl ConnectService {
     }
 
     pub fn restore_tunnel_from_disk(&self) {
-        if self.is_connect_active() && !self.unbind_pending() {
+        if self.is_connect_active() {
             let _ = self.ensure_tunnel();
         }
     }
@@ -709,8 +715,8 @@ impl ConnectService {
         }
     }
 
-    /// One poll cycle: settle an owed unbind first; otherwise refresh a bound
-    /// credential when due and pull status, or claim pairing while unbound.
+    /// One poll cycle: refresh a bound credential when due and pull status, or
+    /// claim pairing while not bound.
     pub fn poll_status(&self) -> bool {
         let _operation = self
             .auth
@@ -718,31 +724,6 @@ impl ConnectService {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let reconnect = self.poll_wake.take_reconnect();
-        if self.unbind_pending() {
-            match self.pending_resolution() {
-                Some(ConnectState::Unbound) => {
-                    if let Err(err) = self.clear_to_unbound_inner() {
-                        tracing::info!(error = %err, "Luna Connect unbind cleanup still pending; will retry");
-                        return false;
-                    }
-                }
-                Some(ConnectState::Revoked) => {
-                    if let Err(err) = self.mark_revoked_inner() {
-                        tracing::info!(error = %err, "Luna Connect revocation cleanup still pending; will retry");
-                        return false;
-                    }
-                    return false;
-                }
-                None => {
-                    if let Err(err) = self.unbind_now_inner() {
-                        tracing::info!(error = %err, "Luna Connect unbind still pending; will retry");
-                        self.stop_tunnel();
-                        return false;
-                    }
-                }
-                Some(ConnectState::Pairing | ConnectState::Bound) => {}
-            }
-        }
         let credential = self.auth_token().ok();
         let state = self.load();
         let state = self.connect_state(&state, credential.is_some());
@@ -879,6 +860,7 @@ impl ConnectService {
             state["state"] = json!("bound");
             state["bound"] = json!(true);
             state["paired"] = json!(true);
+            self.record_token_fingerprint(state);
         });
         if let Err(err) = saved {
             self.note_unreachable(&err);
@@ -898,22 +880,7 @@ impl ConnectService {
         true
     }
 
-    fn cancel_pairing_claim(&self) -> Result<(), ConnectError> {
-        let token = self.device_token()?;
-        self.call_json_status_within(
-            "POST",
-            "/api/v1/devices/pair/cancel",
-            None,
-            Some(json!({ "device_token": group_device_token(&token) })),
-            CONNECT_HTTP_TIMEOUT,
-        )?;
-        Ok(())
-    }
-
     fn poll_pairing(&self) -> bool {
-        if self.unbind_pending() {
-            return false;
-        }
         // Only a Luna provisioned for Connect may claim a pairing window: it
         // has a device token or has held a bearer. Connect off means no token,
         // so a local-only Luna never phones home, and a remote unbind leaves no
@@ -966,6 +933,8 @@ impl ConnectService {
                 // Connect has already bound the device. If the state save
                 // fails (or power is lost now), retain the issued credential:
                 // the next poll reconciles it instead of claiming forever.
+                // No fingerprint is saved then, and a credential without one
+                // is reconciled rather than discarded.
                 let device_id = device_id.to_string();
                 let account_id = claimed
                     .get("account_id")
@@ -983,6 +952,7 @@ impl ConnectService {
                     state["paired"] = json!(true);
                     state["device_id"] = json!(device_id);
                     state["backup_unlocked"] = json!(false);
+                    self.record_token_fingerprint(state);
                 }) {
                     self.note_unreachable(&err);
                     return false;
@@ -1057,23 +1027,14 @@ impl ConnectService {
     ) -> Result<(), ConnectError> {
         match mode {
             RefreshMode::Normal => {
-                if self.unbind_pending() || self.rejected() {
+                if self.rejected() {
                     return Err(ConnectError::InvalidToken);
                 }
                 if self.connect_state(&self.load(), true) != ConnectState::Bound {
                     return Err(ConnectError::Unbound);
                 }
             }
-            RefreshMode::Recover => {
-                if self.unbind_pending() {
-                    return Err(ConnectError::InvalidToken);
-                }
-            }
-            RefreshMode::Unbind => {
-                if !self.unbind_pending() {
-                    return Err(ConnectError::Unbound);
-                }
-            }
+            RefreshMode::Recover => {}
         }
         let _refresh = self
             .auth
@@ -1166,6 +1127,7 @@ impl ConnectService {
             state["bound"] = json!(true);
             state["paired"] = json!(true);
             state["backup_unlocked"] = json!(false);
+            self.record_token_fingerprint(state);
         }) {
             // The refreshed credential is still useful. Keep it and the stale
             // state so the next boot/poll retries this reconciliation.
@@ -1195,237 +1157,34 @@ impl ConnectService {
         last.is_none_or(|at| at.elapsed() >= *after)
     }
 
-    /// Revoke first, then forget the credential. Every failure path retains
-    /// enough to retry and blocks both remote access and pairing.
-    pub fn unbind_now(&self) -> Result<(), ConnectError> {
-        let _operation = self
-            .auth
-            .operation_mu
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        self.unbind_now_inner()
-    }
-
-    fn unbind_now_inner(&self) -> Result<(), ConnectError> {
-        if !self.can_unbind() {
-            return Err(ConnectError::Other(
-                "This Luna isn't linked to Luna Connect.".into(),
-            ));
-        }
-        // A completed remote transition may have crashed before local cleanup.
-        // Its marker records the answer, so no second network request is needed.
-        match self.pending_resolution() {
-            Some(ConnectState::Unbound) => return self.clear_to_unbound_inner(),
-            Some(ConnectState::Revoked) => return self.mark_revoked_inner(),
-            _ => {}
-        }
-        let mut token = match self.auth_token() {
-            Ok(token) => token,
-            Err(_)
-                if self.connect_state(&self.load(), false) == ConnectState::Pairing
-                    && self.has_device_token() =>
-            {
-                self.stop_tunnel();
-                self.cancel_pairing_claim()?;
-                return self.finish_local_auth_state(ConnectState::Unbound);
-            }
-            Err(err) => return Err(err),
-        };
-        if !self.unbind_pending() {
-            self.mark_unbind_pending_inner(&token)?;
-        }
-        // The marker is durable before the tunnel stops and before any network
-        // call. A crash can therefore never leave an unmarked old connector.
-        self.stop_tunnel();
-        match self.call_json_status_within(
-            "POST",
-            "/api/v1/unregister",
-            Some(&token),
-            None,
-            UNBIND_TIMEOUT,
-        ) {
-            Ok(_) | Err(ConnectError::Unbound) => self.clear_to_unbound_inner(),
-            Err(ConnectError::Revoked) => {
-                self.mark_revoked_inner()?;
-                Err(ConnectError::Revoked)
-            }
-            Err(ConnectError::InvalidToken) => {
-                // A normal route rejects the previous credential immediately
-                // after rotation. Refresh is the sole overlap route; recover
-                // once and retry, but never call a generic 401 an unbind.
-                match self.refresh_credential_inner_mode(true, RefreshMode::Unbind) {
-                    Ok(()) => {
-                        token = self.auth_token()?;
-                        self.mark_unbind_pending_inner(&token)?;
-                        match self.call_json_status_within(
-                            "POST",
-                            "/api/v1/unregister",
-                            Some(&token),
-                            None,
-                            UNBIND_TIMEOUT,
-                        ) {
-                            Ok(_) | Err(ConnectError::Unbound) => self.clear_to_unbound_inner(),
-                            Err(ConnectError::Revoked) => {
-                                self.mark_revoked_inner()?;
-                                Err(ConnectError::Revoked)
-                            }
-                            Err(err @ ConnectError::InvalidToken) => {
-                                self.note_unreachable(&err);
-                                Err(err)
-                            }
-                            Err(err) => {
-                                self.note_unreachable(&err);
-                                Err(err)
-                            }
-                        }
-                    }
-                    Err(ConnectError::Unbound) => self.clear_to_unbound_inner(),
-                    Err(ConnectError::Revoked) => {
-                        self.mark_revoked_inner()?;
-                        Err(ConnectError::Revoked)
-                    }
-                    Err(err) => {
-                        // Unknown/invalid refresh leaves the credential and
-                        // marker intact. Remote access and pairing stay blocked.
-                        self.note_unreachable(&err);
-                        Err(err)
-                    }
-                }
-            }
-            Err(err) => {
-                self.note_unreachable(&err);
-                Err(err)
-            }
-        }
-    }
-
-    pub fn mark_unbind_pending(&self) -> Result<(), ConnectError> {
-        let _operation = self
-            .auth
-            .operation_mu
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let token = self.auth_token()?;
-        self.mark_unbind_pending_inner(&token)
-    }
-
-    fn mark_unbind_pending_inner(&self, token: &str) -> Result<(), ConnectError> {
-        self.write_pending_marker(Some(token), None)
-    }
-
-    fn write_pending_marker(
-        &self,
-        token: Option<&str>,
-        resolution: Option<ConnectState>,
-    ) -> Result<(), ConnectError> {
-        if self.unbind_pending() && self.pending_resolution() == resolution {
-            return Ok(());
-        }
-        let mut marker = json!({
-            "credential_fingerprint": token.map(credential_fingerprint),
-        });
-        if let Some(resolution) = resolution {
-            marker["resolution"] = json!(match resolution {
-                ConnectState::Unbound => "unbound",
-                ConnectState::Revoked => "revoked",
-                ConnectState::Bound | ConnectState::Pairing => unreachable!(),
-            });
-        }
-        let bytes = serde_json::to_vec(&marker).map_err(|_| {
-            ConnectError::Other(
-                "Luna couldn't save that Luna Connect still needs disconnecting. Try again.".into(),
-            )
-        })?;
-        write_private_file(&self.auth.unbind_pending_path, &bytes)?;
-        self.stop_tunnel();
-        Ok(())
-    }
-
-    fn pending_resolution(&self) -> Option<ConnectState> {
-        let raw = std::fs::read(&self.auth.unbind_pending_path).ok()?;
-        let marker: Value = serde_json::from_slice(&raw).ok()?;
-        match marker.get("resolution").and_then(|v| v.as_str())? {
-            "unbound" => Some(ConnectState::Unbound),
-            "revoked" => Some(ConnectState::Revoked),
-            _ => None,
-        }
-    }
-
-    pub fn unbind_pending(&self) -> bool {
-        self.auth.unbind_pending_path.exists()
-    }
-
-    /// Factory reset's explicit Connect choice. Keep leaves the credential and
-    /// bound configuration untouched. Disconnect succeeds only after Connect
-    /// has confirmed the answer and the credential/pending marker are gone.
-    pub fn prepare_factory_reset(&self, disconnect: bool) -> Result<(), ConnectError> {
-        let _operation = self
-            .auth
-            .operation_mu
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if !disconnect {
-            if self.unbind_pending() {
-                return Err(ConnectError::Other(UNBIND_PENDING_MSG.into()));
-            }
-            return Ok(());
-        }
-        let result = if self.can_unbind() {
-            self.unbind_now_inner()
-        } else if self.auth_state_settled() {
-            Ok(())
-        } else {
-            Err(ConnectError::Other(
-                "Luna couldn't confirm whether this Luna is still linked to Luna Connect. Try disconnecting again.".into(),
-            ))
-        };
-        if self.auth_state_settled() {
-            Ok(())
-        } else {
-            result.map_err(|err| {
-                if self.unbind_pending() {
-                    ConnectError::Other(UNBIND_PENDING_MSG.into())
-                } else {
-                    err
-                }
-            })
-        }
-    }
-
-    fn auth_state_settled(&self) -> bool {
-        !self.unbind_pending()
-            && !self.auth.credential_path.exists()
-            && matches!(
-                self.connect_state(&self.load(), false),
-                ConnectState::Unbound | ConnectState::Revoked
-            )
-    }
-
     fn clear_to_unbound_inner(&self) -> Result<(), ConnectError> {
-        if self.auth.credential_path.exists() {
-            let token = self.auth_token().ok();
-            self.write_pending_marker(token.as_deref(), Some(ConnectState::Unbound))?;
-        }
         self.finish_local_auth_state(ConnectState::Unbound)
     }
 
+    /// Record that Connect no longer accepts this Luna's credential: the
+    /// rejected flag, the revoked state, and no credential on disk.
     fn mark_revoked_inner(&self) -> Result<(), ConnectError> {
         self.set_rejected(true);
-        if self.auth.credential_path.exists() {
-            let token = self.auth_token().ok();
-            self.write_pending_marker(token.as_deref(), Some(ConnectState::Revoked))?;
-        }
         self.finish_local_auth_state(ConnectState::Revoked)
     }
 
-    /// Persist the non-bound answer before touching either secret. The pending
-    /// marker is removed first: a crash can then leave a harmless credential
-    /// beside stale state (which startup reconciles), never pending-without-
-    /// credential or stale-bound-without-credential.
+    /// End the old link locally: stop the tunnel, remove the credential, then
+    /// save the non-bound answer. The credential goes first so a crash, a full
+    /// disk, or a failed state save can never leave a usable bearer beside an
+    /// unbound or revoked label; the retry then only has to save the state,
+    /// because removing an absent credential is a no-op. `connect_state` still
+    /// reads a missing credential beside bound state as revoked until then.
     fn finish_local_auth_state(&self, state: ConnectState) -> Result<(), ConnectError> {
         self.stop_tunnel();
+        remove_file_durable(&self.auth.credential_path)?;
         self.update_state(|saved| {
             clear_bound_fields(saved);
+            // The account id identifies the old link, so it goes with the rest
+            // of the bound configuration. `clear_bound_fields` also clears the
+            // device-token fingerprint, since it names the link's token.
+            if let Some(object) = saved.as_object_mut() {
+                object.remove("account_id");
+            }
             match state {
                 ConnectState::Unbound => {
                     saved["state"] = json!("unbound");
@@ -1440,8 +1199,6 @@ impl ConnectService {
                 ConnectState::Bound | ConnectState::Pairing => unreachable!(),
             }
         })?;
-        remove_file_durable(&self.auth.unbind_pending_path)?;
-        remove_file_durable(&self.auth.credential_path)?;
         *self.cached_wan_ip.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.set_rejected(state == ConnectState::Revoked);
         self.clear_unreachable();
@@ -1489,11 +1246,8 @@ impl ConnectService {
     }
 
     /// The rolling bearer credential. It is never returned by an HTTP API.
-    /// Pending, revoked, and unbound states cannot authorize normal work.
+    /// Revoked and unbound states cannot authorize normal work.
     pub fn token(&self) -> Result<String, ConnectError> {
-        if self.unbind_pending() {
-            return Err(ConnectError::InvalidToken);
-        }
         if !self.is_connect_active() {
             return Err(ConnectError::Unbound);
         }
@@ -1501,17 +1255,64 @@ impl ConnectService {
     }
 
     fn auth_token(&self) -> Result<String, ConnectError> {
-        read_trimmed(&self.auth.credential_path)
+        let token = read_trimmed(&self.auth.credential_path)
             .filter(|token| is_auth_token_format(token))
-            .ok_or_else(|| ConnectError::Other(CREDENTIAL_MALFORMED_MSG.into()))
+            .ok_or_else(|| ConnectError::Other(CREDENTIAL_MALFORMED_MSG.into()))?;
+        // A credential belongs to the device token that claimed it. A saved
+        // fingerprint that does not describe the token on disk means the link
+        // was dropped for a token change or removal that did not finish: using
+        // it would resurrect the old account's link and tunnel. Treat it as
+        // absent and delete it best-effort.
+        if self.credential_fingerprint_mismatch() {
+            let _ = remove_file_durable(&self.auth.credential_path);
+            return Err(ConnectError::Other(CREDENTIAL_MALFORMED_MSG.into()));
+        }
+        Ok(token)
+    }
+
+    /// The fingerprint saved with a claim, if any. Read on its own so the
+    /// credential check never nests the state lock.
+    fn saved_token_fingerprint(&self) -> Option<String> {
+        let raw = std::fs::read(&self.state_path).ok()?;
+        let value: Value = serde_json::from_slice(&raw).ok()?;
+        value
+            .get(DEVICE_TOKEN_FINGERPRINT_KEY)
+            .and_then(|v| v.as_str())
+            .filter(|fingerprint| !fingerprint.is_empty())
+            .map(str::to_string)
+    }
+
+    /// True only when a fingerprint is saved and it does not describe the
+    /// device token on disk. A missing fingerprint (a claim whose state save
+    /// failed, or a link made before fingerprints) is not a mismatch: that
+    /// credential is reconciled with Connect instead. A saved fingerprint
+    /// with no usable device token matches nothing, because no token can own
+    /// the credential.
+    fn credential_fingerprint_mismatch(&self) -> bool {
+        let Some(saved) = self.saved_token_fingerprint() else {
+            return false;
+        };
+        match self.device_token() {
+            Ok(token) => device_token_fingerprint(&token) != saved,
+            Err(_) => true,
+        }
+    }
+
+    /// Record which device token owns the saved credential. Called whenever a
+    /// claim or reconciliation binds this Luna; without it a credential and
+    /// the state that describes it could not be matched up later.
+    fn record_token_fingerprint(&self, state: &mut Value) {
+        if let Ok(token) = self.device_token() {
+            state[DEVICE_TOKEN_FINGERPRINT_KEY] = json!(device_token_fingerprint(&token));
+        }
     }
 
     fn connect_state(&self, state: &Value, credential_valid: bool) -> ConnectState {
-        // The credential is issued only after Connect has bound the device. It
-        // wins over stale saved state because claim writes it before the state
-        // file; unbind deletes it only after saving unbound/revoked. A stale
-        // credential beside a settled state is reconciled with Connect rather
-        // than looping pairing or trusting the old state.
+        // The credential is issued only after Connect has bound the device, and
+        // `auth_token` has already refused one that does not belong to the
+        // saved device token, so a valid credential wins over stale saved
+        // state. A settled answer removes the credential before saving
+        // unbound or revoked, so no live bearer outlives its label.
         if credential_valid {
             return ConnectState::Bound;
         }
@@ -1578,7 +1379,7 @@ impl ConnectService {
     }
 
     fn tunnel_error_message(&self) -> Option<String> {
-        if !self.is_connect_active() || self.unbind_pending() {
+        if !self.is_connect_active() {
             return None;
         }
         self.tunnel_error
@@ -1806,6 +1607,7 @@ fn clear_bound_fields(state: &mut Value) {
         "first_user_secret",
         "setup_secret",
         "device_token",
+        DEVICE_TOKEN_FINGERPRINT_KEY,
     ] {
         state.as_object_mut().map(|object| object.remove(key));
     }
@@ -1818,8 +1620,43 @@ fn read_trimmed(path: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), ConnectError> {
-    let write = || -> std::io::Result<()> {
+/// A private file written beside its target but not yet visible there. The
+/// bytes are on disk, fsynced and mode `0600`; `commit` publishes them with one
+/// atomic rename, and `discard` throws them away so the target stays as it was.
+struct StagedFile {
+    path: PathBuf,
+    temp: PathBuf,
+}
+
+impl StagedFile {
+    fn commit(self) -> Result<(), ConnectError> {
+        let StagedFile { path, temp } = self;
+        let commit = || -> std::io::Result<()> {
+            std::fs::rename(&temp, &path)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+            crate::datadir::sync_parent_directory(&path)?;
+            Ok(())
+        };
+        let result = commit();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        result.map_err(|_| {
+            ConnectError::Other("Luna couldn't save its Luna Connect settings. Try again.".into())
+        })
+    }
+
+    fn discard(self) {
+        let _ = std::fs::remove_file(&self.temp);
+    }
+}
+
+fn stage_private_file(path: &Path, bytes: &[u8]) -> Result<StagedFile, ConnectError> {
+    let stage = || -> std::io::Result<StagedFile> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -1839,24 +1676,23 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), ConnectError> {
             let mut file = options.open(&temp)?;
             file.write_all(bytes)?;
             file.sync_all()?;
-            drop(file);
-            std::fs::rename(&temp, path)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-            }
-            crate::datadir::sync_parent_directory(path)?;
-            Ok(())
+            Ok(StagedFile {
+                path: path.to_path_buf(),
+                temp: temp.clone(),
+            })
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&temp);
         }
         result
     };
-    write().map_err(|_| {
+    stage().map_err(|_| {
         ConnectError::Other("Luna couldn't save its Luna Connect settings. Try again.".into())
     })
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), ConnectError> {
+    stage_private_file(path, bytes)?.commit()
 }
 
 fn remove_file_durable(path: &Path) -> Result<(), ConnectError> {
@@ -1873,10 +1709,6 @@ fn remove_file_durable(path: &Path) -> Result<(), ConnectError> {
             "Luna couldn't finish saving its Luna Connect settings. Try again.".into(),
         )
     })
-}
-
-fn credential_fingerprint(token: &str) -> String {
-    blake3::hash(token.as_bytes()).to_hex().to_string()
 }
 
 /// Crockford base32 without I, L, O, U.
@@ -1909,6 +1741,14 @@ pub(crate) fn group_device_token(token: &str) -> String {
         .map(|chunk| std::str::from_utf8(chunk).unwrap_or(""))
         .collect::<Vec<_>>()
         .join("-")
+}
+
+/// Blake3 of the normalized device token, in hex. `connect.json` can then say
+/// which token a credential belongs to without holding the token itself: a
+/// 20-character Crockford token is 100 bits, far too much to recover by
+/// guessing.
+pub(super) fn device_token_fingerprint(token: &str) -> String {
+    blake3::hash(token.as_bytes()).to_hex().to_string()
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

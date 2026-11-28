@@ -11,8 +11,7 @@ mod auth;
 pub use auth::{
     CONNECT_CREDENTIAL_FILE, CONNECT_MANAGED_FILE, CREDENTIAL_MALFORMED_MSG,
     CREDENTIAL_REJECTED_MSG, ConnectError, ConnectService, ConnectState, ConnectStatus,
-    DEVICE_TOKEN_FILE, DEVICE_TOKEN_MALFORMED_MSG, DISCONNECT_FIRST_MSG, LAN_OVERRIDE_FILE,
-    UNBIND_PENDING_FILE, UNBIND_PENDING_MSG,
+    DEVICE_TOKEN_FILE, DEVICE_TOKEN_MALFORMED_MSG, LAN_OVERRIDE_FILE,
 };
 pub(crate) use auth::{is_device_token_format, normalize_device_token};
 use serde_json::{Value, json};
@@ -33,11 +32,6 @@ const CONNECT_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_HTTP_TIMEOUT: Duration = Duration::from_secs(4);
 const CONNECT_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REPLY_BYTES: u64 = 4 * 1024 * 1024;
-
-#[cfg(not(test))]
-pub const UNBIND_TIMEOUT: Duration = Duration::from_secs(15);
-#[cfg(test)]
-pub const UNBIND_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub const CONNECT_UNREACHABLE_MSG: &str = "Luna can't reach Luna Connect, or Luna Connect has a problem. Check this Luna's internet connection. Luna will keep trying.";
 pub const CONNECT_CHALLENGED_MSG: &str =
@@ -263,15 +257,16 @@ impl ConnectService {
 
     fn ensure_tunnel(&self) -> Result<(), ConnectError> {
         // The state check belongs under the same lock as process start/stop.
-        // Otherwise a supervisor can pass the check before an unbind, wait for
-        // this lock, and start the old account's tunnel after revocation.
+        // Otherwise a supervisor can pass the check before a token change or a
+        // remote unbind, wait for this lock, and start the old account's tunnel
+        // after the credential is gone.
         let _guard = self.tunnel_mu.lock().unwrap_or_else(|e| e.into_inner());
-        // No tunnel without a currently bound credential, or while an unbind is
-        // owed: the old account's address must not come back.
-        if !self.is_connect_active() || self.unbind_pending() {
+        // No tunnel without a currently bound credential: the old account's
+        // address must not come back.
+        if !self.is_connect_active() {
             self.stop_tunnel_unlocked();
             return Err(ConnectError::Other(
-                "Luna is still disconnecting from Luna Connect.".into(),
+                "Luna isn't linked to Luna Connect.".into(),
             ));
         }
         let state = self.load();
@@ -317,12 +312,12 @@ impl ConnectService {
         reap_stale_cloudflared(&cloudflared_candidate_paths(&local));
 
         let bin = self.resolve_or_install_cloudflared()?;
-        // Installation can take a while. An unbind may have made its marker
-        // durable while this start was waiting for the helper.
-        if !self.is_connect_active() || self.unbind_pending() {
+        // Installation can take a while. A token change or a remote unbind may
+        // have dropped the credential while this start was waiting.
+        if !self.is_connect_active() {
             self.stop_tunnel_unlocked();
             return Err(ConnectError::Other(
-                "Luna is still disconnecting from Luna Connect.".into(),
+                "Luna isn't linked to Luna Connect.".into(),
             ));
         }
 
@@ -383,15 +378,17 @@ impl ConnectService {
             }
         }
 
-        // The unbind path writes its durable marker before waiting for this
-        // lock. Do not publish a child that has already been revoked; the
-        // unbind thread will reap any process still alive after we release.
-        if !self.is_connect_active() || self.unbind_pending() {
+        // A token change or a remote unbind may have dropped the credential
+        // while this start was waiting for the lock. Do not publish a child
+        // that has already been revoked: the caller that dropped the
+        // credential reaps any process still alive after it releases this
+        // lock, and a token change or remote unbind must clear orphans.
+        if !self.is_connect_active() {
             let _ = child.kill();
             let _ = child.wait();
             self.stop_tunnel_unlocked();
             return Err(ConnectError::Other(
-                "Luna is still disconnecting from Luna Connect.".into(),
+                "Luna isn't linked to Luna Connect.".into(),
             ));
         }
 
@@ -516,8 +513,9 @@ impl ConnectService {
         false
     }
 
-    /// Kill the managed cloudflared child (and reap orphans) — pairing off,
-    /// token revoke, and graceful shutdown all land here.
+    /// Kill the managed cloudflared child and reap orphans. Every path that
+    /// ends remote access lands here inline, under the tunnel lock: a token
+    /// change, a remote unbind or revoke, and graceful shutdown.
     pub fn stop_tunnel(&self) {
         let _guard = self.tunnel_mu.lock().unwrap_or_else(|e| e.into_inner());
         self.stop_tunnel_unlocked();
@@ -537,8 +535,8 @@ impl ConnectService {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
         let local = data_dir.join("bin").join("cloudflared");
-        // Pairing off / token revoke must also clear orphans, or remote access
-        // stays up after Luna thinks Connect is gone.
+        // A token change or a remote unbind must also clear orphans, or remote
+        // access stays up after Luna thinks Connect is gone.
         reap_stale_cloudflared(&cloudflared_candidate_paths(&local));
     }
 }

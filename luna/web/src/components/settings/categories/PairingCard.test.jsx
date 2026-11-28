@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
@@ -24,11 +23,8 @@ function json(body, status = 200) {
 }
 
 function stubApi(status = BASE_STATUS) {
-  const fetchMock = vi.fn(async (url, init = {}) => {
-    const path = String(url);
-    const method = init.method || "GET";
-    if (path === "/api/v1/connect/status") return json(status);
-    if (path === "/api/v1/connect/unbind" && method === "POST") return json({ ok: true });
+  const fetchMock = vi.fn(async (url) => {
+    if (String(url) === "/api/v1/connect/status") return json(status);
     return json({}, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -64,8 +60,10 @@ describe("PairingCard", () => {
 
     expect(await screen.findByText("Not paired")).toBeInTheDocument();
     expect(screen.getByText("Enter the device token in your Luna Connect account.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Open Luna Connect/i })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Disconnect" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open Luna Connect/i })).toHaveAttribute(
+      "href",
+      "https://connect.luna.libreloom.org",
+    );
     expect(screen.queryByRole("button", { name: /token/i })).not.toBeInTheDocument();
   });
 
@@ -79,54 +77,27 @@ describe("PairingCard", () => {
     expect(screen.queryByRole("link", { name: /Open Luna Connect/i })).not.toBeInTheDocument();
   });
 
-  it("requires the Luna password before the separate Disconnect action", async () => {
+  it("offers no disconnect action for a paired Luna", async () => {
     const fetchMock = stubApi({ ...BASE_STATUS, state: "bound", paired: true, connect_active: true });
-    const user = userEvent.setup();
     renderCard();
 
-    await user.click(await screen.findByRole("button", { name: "Disconnect" }));
-    const dialog = await screen.findByRole("dialog", { name: "Disconnect Luna Connect?" });
-    const confirm = within(dialog).getByRole("button", { name: "Disconnect" });
-    expect(confirm).toBeDisabled();
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/connect/unbind"))).toBe(false);
-
-    await user.type(within(dialog).getByLabelText(/Type your password/i), "hunter22");
-    await user.click(confirm);
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/connect/unbind",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ password: "hunter22" }) }),
-    ));
+    expect(await screen.findByText("Paired")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /disconnect/i })).not.toBeInTheDocument();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   });
 
-  it("shows pending-disconnect messaging and offers a retry", async () => {
-    const fetchMock = stubApi({ ...BASE_STATUS, state: "bound", paired: true, connect_active: false, unbind_pending: true });
-    renderCard();
-
-    expect(await screen.findByText("Disconnect pending")).toBeInTheDocument();
-    expect(screen.getByText(/Remote access and pairing are off/)).toBeInTheDocument();
-    expect(screen.getByText(/Cloud backup stays off until then/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Retry disconnect" })).toBeInTheDocument();
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/connect/status",
-      expect.objectContaining({ cache: "no-store" }),
-    ));
-  });
-
-  it("shows revoked recovery guidance", async () => {
+  it("shows revoked guidance pointing to the Luna Connect website", async () => {
     stubApi({ ...BASE_STATUS, state: "revoked", paired: false, connect_active: false });
     renderCard();
 
     expect(await screen.findByText("Reconnect required")).toBeInTheDocument();
-    expect(screen.getByText(/Reconnect it from Devices in your Connect account/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Disconnect" })).not.toBeInTheDocument();
+    expect(screen.getByText(/Reconnect this Luna on the/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Luna Connect website" })).toHaveAttribute(
+      "href",
+      "https://connect.luna.libreloom.org",
+    );
+    expect(screen.queryByRole("button", { name: /disconnect/i })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open Device token/ })).toHaveAttribute("href", "/settings#about");
-  });
-
-  it("links an Admin to the device token while a disconnect is pending", async () => {
-    stubApi({ ...BASE_STATUS, state: "pending", unbind_pending: true });
-    renderCard();
-
-    expect(await screen.findByRole("link", { name: /Open Device token/ })).toHaveAttribute("href", "/settings#about");
   });
 
   it("shows a Member no Admin actions", async () => {
@@ -135,7 +106,6 @@ describe("PairingCard", () => {
     renderCard();
     expect(await screen.findByText("An Admin can pair this Luna from Luna Connect.")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Open/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Disconnect" })).not.toBeInTheDocument();
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   });
 });

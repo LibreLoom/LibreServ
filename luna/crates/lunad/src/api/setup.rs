@@ -138,9 +138,6 @@ fn mag_outcome_json(outcome: &crate::system::factory_mag::MagFetchOutcome) -> Va
         crate::system::factory_mag::MagFetchOutcome::AlreadyValid => {
             json!({ "ok": true, "source": "existing" })
         }
-        crate::system::factory_mag::MagFetchOutcome::Incomplete => {
-            json!({ "ok": false, "source": "existing", "attempts": 0 })
-        }
         crate::system::factory_mag::MagFetchOutcome::NoMagazine => {
             json!({ "ok": false, "source": "none", "attempts": 0 })
         }

@@ -26,7 +26,7 @@ Each row walks UI -> API -> engine -> storage -> status shown back. "OK" means i
 | 14 | Deleted user | `api/users.rs` `remove` -> `db::delete_user` | F-01, F-18 |
 | 15 | Source moved into/out of a private item | `access::repath_subjects_move` -> `drive_backup::on_moved` -> `check_stop` | Into: OK (stopped, kept). Stopped is final: F-12 |
 | 16 | Database loss | Boot `rebuild_from_manifests`, Resume, cloud restore card | F-01, F-02, F-13; legacy cloud restore: section 4 |
-| 17 | Factory reset / unbind | `api/search.rs` `factory_reset`, `api/connect.rs` `unbind` | F-11, F-23 |
+| 17 | Factory reset; unbind on the Connect website | `api/search.rs` `factory_reset`; `connect/internal/api/handlers/device_state.go` `unbindDevice` | F-11, F-23 |
 | 18 | Drive moved to another Luna | Same rebuild path | F-01, F-02, F-13 |
 | 19 | Luna replacement | Not built (multi-Luna Phases 1-4) | Phase 0 prerequisites still in the code: section 4 |
 

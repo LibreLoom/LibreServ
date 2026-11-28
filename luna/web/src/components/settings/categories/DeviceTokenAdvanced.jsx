@@ -19,17 +19,8 @@ import { useOptionalAuth } from "../../../context/AuthContext";
 
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
 
-/** The device token problem to show, from the Connect status: a refused token, a pending disconnect, or a revoked Luna. */
-function tokenProblem(status) {
-  if (!status) return "";
-  if (status.connect_error) return status.connect_error;
-  const state = connectState(status);
-  if (status.unbind_pending || state === "pending") {
-    return "Remote access and pairing are off until Luna finishes disconnecting.";
-  }
-  if (state === "revoked") return "Luna Connect revoked this Luna. Reconnect it from your Connect account.";
-  return "";
-}
+/** States where Luna still has a Connect link, so changing the token ends it. */
+const LINKED_STATES = ["bound", "pairing", "revoked"];
 
 /** The device token inside Settings -> About -> Advanced: its state for everyone, set and replace for Admins. */
 export default function DeviceTokenAdvanced({ className = "" }) {
@@ -79,7 +70,10 @@ export default function DeviceTokenAdvanced({ className = "" }) {
   });
 
   const tokenSet = Boolean(status.data?.device_token_set);
-  const problem = tokenProblem(status.data);
+  const state = connectState(status.data);
+  const linked = LINKED_STATES.includes(state);
+  // A revoked Luna always carries the credential-rejected error, but the fix is on the website.
+  const problem = state === "revoked" ? "" : (status.data?.connect_error || "");
 
   return (
     <>
@@ -87,6 +81,20 @@ export default function DeviceTokenAdvanced({ className = "" }) {
         {status.isError ? (
           <PageNotice variant="error" className="mb-3">
             Luna couldn&apos;t load the device token. Try again.
+          </PageNotice>
+        ) : null}
+        {state === "revoked" ? (
+          <PageNotice variant="error" className="mb-3">
+            Reconnect this Luna on the{" "}
+            <a
+              className="underline"
+              href={LUNA_CONNECT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Luna Connect website
+            </a>
+            .
           </PageNotice>
         ) : null}
         {problem ? <PageNotice variant="error" className="mb-3">{problem}</PageNotice> : null}
@@ -100,8 +108,10 @@ export default function DeviceTokenAdvanced({ className = "" }) {
         {isAdmin ? (
           <SettingsRow
             label={tokenSet ? "Replace device token" : "Set device token"}
-            description="Saved on Luna only. Connect and remote access do not change."
-            hideDivider={!(isAdmin && tokenSet)}
+            description={linked && tokenSet
+              ? "Changing it disconnects this Luna from Luna Connect."
+              : "Saved on Luna only. Connect and remote access do not change."}
+            hideDivider={!tokenSet}
           >
             <Button
               variant="outline"
@@ -119,7 +129,9 @@ export default function DeviceTokenAdvanced({ className = "" }) {
         {isAdmin && tokenSet ? (
           <SettingsRow
             label="Remove device token"
-            description="To turn off Luna Connect on an unconnected Luna, remove the saved token."
+            description={linked
+              ? "Luna stops contacting Luna Connect and stays in your account until you unlink it there."
+              : "Saved on Luna only. Connect and remote access do not change."}
             hideDivider
           >
             <Button
@@ -141,7 +153,9 @@ export default function DeviceTokenAdvanced({ className = "" }) {
         variant="danger"
         icon={TriangleAlert}
         title="Remove device token?"
-        message="Luna stops contacting Luna Connect until you set a device token again. Your files are not affected."
+        message={linked
+          ? "Luna stops contacting Luna Connect and stays in your account until you unlink it there. Your files are not affected."
+          : "Removing it does not change Luna Connect or remote access. Your files are not affected."}
         confirmLabel="Remove device token"
         loading={removeToken.isPending}
         error={removeError}
@@ -167,6 +181,11 @@ export default function DeviceTokenAdvanced({ className = "" }) {
             </a>
             .
           </p>
+          {tokenSet && linked ? (
+            <PageNotice variant="warning">
+              Changing the device token disconnects this Luna from Luna Connect. Your backups stay on the Luna Connect website.
+            </PageNotice>
+          ) : null}
           <div className="space-y-1">
             <label className="block text-sm text-primary translate-x-5" htmlFor="device-token-input">
               Device token

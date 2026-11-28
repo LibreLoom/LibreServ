@@ -20,10 +20,10 @@ Backup formats, backup keys, retention, and cloud archive behavior are out of sc
 - The ongoing device credential (`auth_token`) is 32 random bytes encoded as unpadded base64url. It is never displayed to a user.
 - The auth token does not expire with time. Luna refreshes it every five minutes when possible and immediately after reconnect.
 - Refresh invalidates the old token. Connect may accept the previous token for 60 seconds on the refresh endpoint only, to tolerate a lost response.
-- Unbind, reset-with-disconnect, and explicit revocation invalidate the auth token immediately.
-- The device token, Connect device row, and cloud identity survive credential refresh, unbind, and factory reset.
+- Unbind, reopen, and explicit revocation invalidate the auth token immediately.
+- The device token survives credential refresh, unbind, reopen, and factory reset; the Connect device row survives unbind. Factory reset clears the local cloud identity and backup tables, so backups after a reset start as a new identity on the account.
 - Off-LAN first-Admin setup requires the full device token, **checked by Luna against its own file**. Connect is not asked, and no separate setup grant or setup key exists.
-- An Admin may **remove** the saved device token in Settings -> About -> Advanced -> Device token, which turns Luna Connect off on a Luna that is not connected. Removal is refused while the device is bound or has an unbind pending, so reset or removal never strands a credential. Replacing and removing are local-only.
+- An Admin may **replace or remove** the saved device token in Settings -> About -> Advanced -> Device token, in any Connect state. Both are local-only and make no Connect request: they delete the rolling credential, clear the bound and remote fields, save the state as unbound, and stop the tunnel. Connect still lists the Luna until it is unbound on the website, and the managed marker stays, so a provisioned Luna with a new token may claim an opened pairing window.
 - Physical access to a Luna is ownership. The token is not rotated on resale or handover.
 - The current one-device-per-Connect-account limit remains unchanged.
 - The old permanent-token authentication path stays removed.
@@ -126,11 +126,11 @@ Credential failures use distinct machine codes:
 - Previously valid token after unbind: `403` with `code: "device_unbound"`.
 - Previously valid token after revocation: `403` with `code: "device_revoked"`.
 
-User-facing messages remain generic. Luna uses `device_unbound` to finish a lost unbind response and `device_revoked` to enter recovery-required state.
+User-facing messages remain generic. Luna uses `device_unbound` to stop the tunnel and return to unbound, and `device_revoked` to enter the recovery-required state.
 
 ### Unbind and revoke
 
-The existing Luna and account unbind routes atomically set the device to `unbound` and invalidate the auth token. They retain the device token.
+Unbinding happens only from the Connect account: the unbind route atomically sets the device to `unbound`, clears its account link and remote fields, and invalidates the auth token. Luna has no unbind route. Unbind retains the device token.
 
 Account revoke sets the device to `revoked` and invalidates the auth token. Account recovery, with password step-up, moves `revoked` to `pairing`; Luna then claims it with its device token.
 
@@ -171,7 +171,6 @@ Errors remain generic. Counters and limits survive restarts. Successful pairing 
 - `device-token`: the ungrouped uppercase Crockford token, mode `0600`. Written by the installer, read from the factory `TOKENS` magazine, or set later in Settings -> About -> **Advanced** -> Device token. It survives factory reset, unbind, and pairing.
 - `connect-credential`: the rolling auth token, mode `0600`, never returned by an API.
 - `connect.json`: hostname, tunnel, and bound-state configuration.
-- `connect-unbind-pending`: retained when revocation has not yet been confirmed.
 
 Factory `TOKENS` lines contain exactly one field:
 
@@ -183,7 +182,7 @@ The installer and factory-magazine reader take the first line and write `device-
 
 The Device ID, Verification code, `device-uid`, `pairing-code`, `setup-token`, and `first_user_secret` files and fields are removed. No compatibility reader is required under the repository's early-development policy.
 
-Replacing the token in Settings -> About -> Advanced is local-only. It performs no Connect request and does not change the auth token, tunnel, binding, or cloud state; the new token matters the next time Luna pairs or an off-LAN setup is attempted.
+Replacing or removing the token in Settings -> About -> Advanced is local-only. It performs no Connect request, deletes `connect-credential`, clears the bound and remote fields, saves the state as unbound, and stops the tunnel. Saving the same token again changes nothing. The Connect account still lists the Luna until it is unbound on the website; the managed marker stays, so the next opened pairing window may be claimed.
 
 ## Luna behavior
 
@@ -205,7 +204,7 @@ Luna uses the auth token for all Connect requests. It refreshes every five minut
 
 ### Unbind
 
-Luna or the Connect account revokes the token. Luna stops the tunnel, removes bound configuration, deletes the auth token, and returns to unbound with its device token intact. If confirmation fails, Luna retains only what is needed to retry, enters `connect-unbind-pending`, stops remote access, and blocks pairing.
+Unbinding happens only on the Luna Connect website. Connect sets the device to `unbound`, clears its account link and remote fields, and invalidates the auth token. Luna's next request fails with `device_unbound`; it stops the tunnel, removes bound configuration, deletes the auth token, and returns to unbound with its device token intact. There is no pending state to retry and no Luna-side unbind.
 
 ### Revoked
 
@@ -213,17 +212,12 @@ A rejected auth token stops tunnel and Connect operations and shows a reconnect-
 
 ### Factory reset
 
-Reset always asks:
-
-- **Keep Connect:** retain auth token, device token, and bound configuration; clear local Luna data only.
-- **Disconnect:** use the normal unbind flow, keeping the device token. If Connect is unavailable, complete the local reset but retain pending revocation state and block remote access and pairing until it succeeds.
-
-The device token survives both choices. Reset must never delete the only credential while Connect still considers the device bound.
+Reset keeps the rolling credential, `connect.json`, the device token, and the connect-managed marker, while clearing local Luna data. `db::factory_reset` wipes the database tables, including the cloud identity, keys, and index, so cloud backups after a reset start as a new identity on the account. Reset makes no Connect request and never deletes the only credential while Connect still considers the device bound.
 
 ## First local Admin
 
 - LAN first registration remains available under the existing Host, Origin, and client-IP checks.
-- Off-LAN first registration requires the full device token. Luna compares it, case-insensitively and ignoring grouping, with `device-token` on disk and creates the first Admin only on a match. A missing or wrong token is refused with plain-language copy; a Luna with no token says to set up from the same network, and a Luna with an unbind pending refuses off-LAN setup entirely. Remote first login never fails open.
+- Off-LAN first registration requires the full device token. Luna compares it, case-insensitively and ignoring grouping, with `device-token` on disk and creates the first Admin only on a match. A missing or wrong token is refused with plain-language copy, and a Luna with no token says to set up from the same network. Remote first login never fails open.
 - Connect's onboarding links to `/setup#token=<token>` to prefill the field. The token is in the URL fragment, never the query string, and Luna removes it from the visible URL after reading it.
 - The setup page asks for the token only when the request is off-LAN. The daemon makes the authoritative client-IP decision.
 - The auth token and the setup URL query string are not accepted as substitutes.
@@ -245,7 +239,7 @@ This is a local physical-recovery mechanism, separate from Connect authenticatio
 
 The device token's only settings home is **Settings -> About -> Advanced -> Device token**, and its one field is the **device token**. Settings -> Luna Connect only links there. Connect never calls it a setup code, device code, Device ID, or Verification code. The rolling credential is never named in product copy.
 
-Factory reset offers **Keep Connect** and **Disconnect**. Disconnect explains that remote access stops and the device can be connected again later.
+Factory reset tells the person that resetting does not unlink the Luna from Luna Connect, and that it can be unlinked on the Luna Connect website.
 
 ## Tests required
 
@@ -255,6 +249,6 @@ Factory reset offers **Keep Connect** and **Disconnect**. Disconnect explains th
 - Token reuse across unbind and factory reset without remaining valid while bound.
 - Token minting by staff and by the DIY flow only; hash-only storage with no reveal path.
 - Local-only token replacement in Advanced.
-- Factory-reset keep/disconnect choices and pending revocation, with the token surviving both.
+- Factory reset keeping the rolling credential, `connect.json`, and the device token while clearing local data.
 - Off-LAN first-Admin refusal without the token, refusal with a wrong token, success with the correct token, and no fallback to the auth token.
 - Existing status/domain/storage routes reject legacy permanent tokens.

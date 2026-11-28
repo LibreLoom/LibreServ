@@ -33,25 +33,6 @@ struct FactoryResetBody {
     confirm: bool,
     #[serde(default)]
     password: String,
-    /// Factory reset always asks whether to keep or disconnect Connect.
-    connect: ConnectChoice,
-}
-
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "snake_case")]
-enum ConnectChoice {
-    Keep,
-    /// The UI calls this choice Disconnect. Its reset flow may report that an
-    /// earlier unbind already succeeded (`unbound`) or remains owed (`pending`).
-    #[serde(alias = "unbound", alias = "pending")]
-    Disconnect,
-}
-
-fn reset_failed() -> (StatusCode, Json<Value>) {
-    json_error(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Luna couldn't finish the reset. Try again.",
-    )
 }
 
 pub fn router() -> Router<AppState> {
@@ -340,8 +321,9 @@ fn match_label(tier: Tier) -> &'static str {
 }
 
 /// Wipe all accounts, shares, and settings and return the box to first-run,
-/// leaving the actual files on the drives untouched. The body always chooses
-/// Keep Connect or Disconnect; a failed disconnect remains pending.
+/// leaving the actual files on the drives untouched. The Luna Connect link is
+/// left alone: the rolling credential, the device token, and the managed
+/// marker all survive. Luna Connect is unlinked on the website, not here.
 async fn factory_reset(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
@@ -372,15 +354,6 @@ async fn factory_reset(
         "That password is wrong. Reset was not started.",
     )
     .await?;
-    // Keep Connect leaves its rolling credential and bound configuration alone.
-    // Disconnect revokes first; an unavailable Connect leaves a durable pending
-    // marker, so the local reset may finish without deleting the only credential.
-    let disconnect = body.connect == ConnectChoice::Disconnect;
-    let connect = state.connect.clone();
-    tokio::task::spawn_blocking(move || connect.prepare_factory_reset(disconnect))
-        .await
-        .map_err(|_| reset_failed())?
-        .map_err(|_| reset_failed())?;
     let conn = state.db.lock().map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -769,7 +742,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn factory_reset_requires_a_connect_choice() {
+    async fn factory_reset_needs_no_connect_choice_and_keeps_the_link() {
         let dir = tempfile::tempdir().unwrap();
         linked(dir.path());
         assert!(dir.path().join("connect.json").exists());
@@ -806,7 +779,7 @@ mod tests {
             req(
                 Method::POST,
                 "/api/v1/system/factory-reset",
-                r#"{"confirm":false,"connect":"keep"}"#,
+                r#"{"confirm":false}"#,
                 Some(&cookie),
                 Some(&csrf),
             ),
@@ -815,7 +788,8 @@ mod tests {
         assert_eq!(denied.status(), 400);
         assert!(dir.path().join("connect.json").exists());
 
-        let missing_choice = call(
+        // No Connect choice in the body: the reset never unlinks a Luna.
+        let ok = call(
             &app,
             req(
                 Method::POST,
@@ -826,36 +800,28 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(missing_choice.status(), 422);
-        assert!(dir.path().join("connect.json").exists());
-
-        let ok = call(
-            &app,
-            req(
-                Method::POST,
-                "/api/v1/system/factory-reset",
-                r#"{"confirm":true,"password":"hunter22hunter1","connect":"keep"}"#,
-                Some(&cookie),
-                Some(&csrf),
-            ),
-        )
-        .await;
         assert_eq!(ok.status(), 200, "reset failed");
         assert!(
             dir.path().join("connect.json").exists(),
-            "Keep Connect leaves the bound configuration in place"
+            "the bound configuration stays"
         );
         assert!(
             dir.path()
                 .join(crate::net::connect::CONNECT_CREDENTIAL_FILE)
                 .exists(),
-            "Keep Connect retains the rolling credential"
+            "the rolling credential stays"
         );
         assert_eq!(
             std::fs::read_to_string(dir.path().join(crate::net::connect::DEVICE_TOKEN_FILE))
                 .unwrap()
                 .trim(),
             "7K4M2Q9XR8N36T5W1PZH"
+        );
+        assert!(
+            dir.path()
+                .join(crate::net::connect::CONNECT_MANAGED_FILE)
+                .exists(),
+            "the managed marker stays"
         );
     }
 
@@ -903,7 +869,7 @@ mod tests {
             req(
                 Method::POST,
                 "/api/v1/system/factory-reset",
-                r#"{"confirm":true,"password":"hunter22hunter1","connect":"keep"}"#,
+                r#"{"confirm":true,"password":"hunter22hunter1"}"#,
                 Some(&cookie),
                 Some(&csrf),
             ),
@@ -947,6 +913,11 @@ mod tests {
             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n",
         )
         .unwrap();
+        std::fs::write(
+            dir.join(crate::net::connect::CONNECT_MANAGED_FILE),
+            b"managed\n",
+        )
+        .unwrap();
         let connect =
             crate::net::connect::ConnectService::new(dir, Some("http://127.0.0.1:1".into()));
         connect
@@ -962,99 +933,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn factory_reset_that_stays_linked_leaves_connect_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        linked(dir.path());
-        let app = test_app(dir.path());
-        let (cookie, csrf) = sign_in(&app).await;
-        let ok = call(
-            &app,
-            req(
-                Method::POST,
-                "/api/v1/system/factory-reset",
-                r#"{"confirm":true,"password":"hunter22hunter1","connect":"keep"}"#,
-                Some(&cookie),
-                Some(&csrf),
-            ),
-        )
-        .await;
-        assert_eq!(ok.status(), 200, "reset failed");
-        assert!(dir.path().join("connect.json").exists(), "the link stays");
-        assert!(
-            dir.path()
-                .join(crate::net::connect::CONNECT_CREDENTIAL_FILE)
-                .exists(),
-            "the rolling credential stays"
-        );
-        assert!(
-            !dir.path()
-                .join(crate::net::connect::UNBIND_PENDING_FILE)
-                .exists()
-        );
-    }
-
-    #[tokio::test]
-    async fn factory_reset_disconnect_refuses_to_finish_while_unbind_is_unknown() {
-        let dir = tempfile::tempdir().unwrap();
-        linked(dir.path());
-        let state = test_state(dir.path());
-        let app = app_for(state.clone());
-        let (cookie, csrf) = sign_in(&app).await;
-        let failed = call(
-            &app,
-            req(
-                Method::POST,
-                "/api/v1/system/factory-reset",
-                r#"{"confirm":true,"password":"hunter22hunter1","connect":"disconnect"}"#,
-                Some(&cookie),
-                Some(&csrf),
-            ),
-        )
-        .await;
-        assert_eq!(failed.status(), 500);
-        assert_eq!(
-            state.auth.count_users().unwrap(),
-            1,
-            "the reset did not finish"
-        );
-        assert!(state.connect.unbind_pending(), "the unbind is owed");
-        assert!(
-            dir.path()
-                .join(crate::net::connect::UNBIND_PENDING_FILE)
-                .exists()
-        );
-        assert!(dir.path().join("connect.json").exists());
-        assert!(
-            dir.path()
-                .join(crate::net::connect::CONNECT_CREDENTIAL_FILE)
-                .exists(),
-            "the only revocation credential is retained while Connect may still be bound"
-        );
-        assert_eq!(
-            state.connect.device_token().unwrap(),
-            "7K4M2Q9XR8N36T5W1PZH"
-        );
-
-        // The first account still exists, and a pending disconnect does not
-        // open anonymous registration off Luna's network.
-        let mut remote = req(
-            Method::POST,
-            "/api/v1/auth/register",
-            r#"{"username":"eve","password":"hunter22hunter1","device_token":"7K4M2Q9XR8N36T5W1PZH"}"#,
-            None,
-            None,
-        );
-        remote
-            .extensions_mut()
-            .insert(ConnectInfo(std::net::SocketAddr::new(
-                std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 7)),
-                40000,
-            )));
-        let res = call(&app, remote).await;
-        assert_eq!(res.status(), 401);
-    }
-
-    #[tokio::test]
     async fn factory_reset_with_a_wrong_password_leaves_connect_alone() {
         let dir = tempfile::tempdir().unwrap();
         linked(dir.path());
@@ -1065,7 +943,7 @@ mod tests {
             req(
                 Method::POST,
                 "/api/v1/system/factory-reset",
-                r#"{"confirm":true,"password":"wrong-password-1","connect":"disconnect"}"#,
+                r#"{"confirm":true,"password":"wrong-password-1"}"#,
                 Some(&cookie),
                 Some(&csrf),
             ),
@@ -1074,9 +952,16 @@ mod tests {
         assert_eq!(res.status(), 401);
         assert!(dir.path().join("connect.json").exists());
         assert!(
-            !dir.path()
-                .join(crate::net::connect::UNBIND_PENDING_FILE)
-                .exists()
+            dir.path()
+                .join(crate::net::connect::CONNECT_CREDENTIAL_FILE)
+                .exists(),
+            "a wrong password never drops the bearer"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(crate::net::connect::DEVICE_TOKEN_FILE))
+                .unwrap()
+                .trim(),
+            "7K4M2Q9XR8N36T5W1PZH"
         );
     }
 }

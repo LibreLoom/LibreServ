@@ -27,7 +27,7 @@ import { buildSystemCheckItems } from "./needsYouChecks.js";
  *   systemChecks: { checks?: Record<string, any> } | null,
  *   backupRows: import("./backupRows.js").BackupRow[],
  *   phrase: { check_due?: boolean } | null,
- *   connect: { connect_error?: string, unbind_pending?: boolean, state?: string } | null,
+ *   connect: { connect_error?: string, state?: string } | null,
  *   network: { has_default_route?: boolean } | null,
  *   detected: any[],
  *   now?: number,
@@ -135,12 +135,11 @@ function buildAdminItems(input) {
     if (isAlmostFull(drive, summary)) items.push(driveFullItem(drive, summary));
   }
 
-  const connectError = input.connect?.connect_error
-    || (input.connect?.unbind_pending || input.connect?.state === "pending"
-      ? "Remote access and pairing are off until Luna finishes disconnecting."
-      : input.connect?.state === "revoked"
-        ? "Luna Connect revoked this Luna. Reconnect it from your Connect account."
-        : "");
+  // A revoked Luna always carries the credential-rejected error; the website is where it is fixed.
+  const revoked = input.connect?.state === "revoked";
+  const connectError = revoked
+    ? "Luna Connect revoked this Luna. Reconnect it on the Luna Connect website."
+    : input.connect?.connect_error || "";
   const connectShown = typeof connectError === "string" && connectError.trim() !== "";
   if (connectShown) items.push(deviceTokenItem(connectError));
 

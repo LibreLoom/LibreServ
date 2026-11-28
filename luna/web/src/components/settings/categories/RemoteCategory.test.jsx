@@ -80,20 +80,6 @@ describe("RemoteCategory", () => {
     expect(screen.getByText(/Remote access is set up, but it is not running yet/)).toBeTruthy();
   });
 
-  it("shows pending-disconnect state without offering the old public address", async () => {
-    answer({
-      paired: true,
-      connect_active: false,
-      unbind_pending: true,
-      hostname: "photos.luna.servers.libreloom.org",
-    });
-    renderPage();
-
-    expect(await screen.findByText("Disconnect pending")).toBeInTheDocument();
-    expect(screen.getByText(/Remote access and pairing are off/)).toBeInTheDocument();
-    expect(screen.queryByDisplayValue("https://photos.luna.servers.libreloom.org")).not.toBeInTheDocument();
-  });
-
   it("shows Connect errors without sending Members to an Admin-only settings page", async () => {
     mockRole = "member";
     answer({ paired: false, connect_active: false, connect_error: "Luna Connect needs attention." });
@@ -112,11 +98,26 @@ describe("RemoteCategory", () => {
     expect(screen.getByRole("link", { name: /Open Device token/i })).toHaveAttribute("href", "/settings#about");
   });
 
-  it("sends an Admin from a revoked Luna to the device token", async () => {
-    answer({ state: "revoked", paired: false, connect_active: false });
+  it("sends a revoked Luna to the Luna Connect website even when Connect also sends an error", async () => {
+    answer({
+      state: "revoked",
+      paired: false,
+      connect_active: false,
+      connect_error: "Luna Connect no longer accepts this Luna's connection.",
+    });
     renderPage();
 
-    expect(await screen.findByRole("link", { name: /Open Device token/i })).toHaveAttribute("href", "/settings#about");
+    expect(await screen.findByText(/Reconnect this Luna on the/)).toBeInTheDocument();
+    expect(screen.queryByText("Luna Connect no longer accepts this Luna's connection.")).toBeNull();
+    expect(screen.queryByRole("link", { name: /Open Device token/i })).toBeNull();
+    expect(screen.getByRole("link", { name: "Luna Connect website" })).toHaveAttribute(
+      "href",
+      "https://connect.luna.libreloom.org",
+    );
+    expect(screen.getByRole("link", { name: /Open Luna Connect/i })).toHaveAttribute(
+      "href",
+      "https://connect.luna.libreloom.org",
+    );
   });
 
   it("shows where the device token lives for an unpaired Admin", async () => {

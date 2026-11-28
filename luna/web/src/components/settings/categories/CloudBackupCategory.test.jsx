@@ -185,19 +185,16 @@ describe("CloudBackupCategory", () => {
     ));
   });
 
-  it("explains a pending disconnect instead of asking to pair again", async () => {
-    stubApi({ connected: false, state: "pending" });
-    renderCard();
-
-    expect(await screen.findByText("Cloud backup stays off until Luna finishes disconnecting.")).toBeInTheDocument();
-    expect(screen.queryByText(/Pair this Luna with its device token/)).toBeNull();
-  });
-
   it("explains revoked recovery instead of asking to pair again", async () => {
     stubApi({ connected: false, state: "revoked" });
     renderCard();
 
-    expect(await screen.findByText("Reconnect this Luna in Luna Connect before turning on cloud backup.")).toBeInTheDocument();
+    expect(await screen.findByText("Reconnect this Luna on the Luna Connect website to turn on cloud backup.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open Luna Connect/ })).toHaveAttribute(
+      "href",
+      "https://connect.luna.libreloom.org",
+    );
+    expect(screen.queryByRole("link", { name: /Open Device token/ })).toBeNull();
     expect(screen.queryByText(/Pair this Luna with its device token/)).toBeNull();
   });
 

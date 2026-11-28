@@ -5,13 +5,12 @@ import { contrastRatio } from "../../../shared/ui/lib/colorContrast.js";
 
 const PASSWORD = "recoveryPassword123";
 const RECOVERY_FILENAME = "luna-recover.luna";
-/** @type {Array<[string, { state: string, paired: boolean, connect_active: boolean, unbind_pending?: boolean }]>} */
+/** @type {Array<[string, { state: string, paired: boolean, connect_active: boolean }]>} */
 const CONNECT_STATES = [
-  ["unbound", { state: "unbound", paired: false, connect_active: false, unbind_pending: false }],
-  ["pairing", { state: "pairing", paired: false, connect_active: false, unbind_pending: false }],
-  ["bound", { state: "bound", paired: true, connect_active: true, unbind_pending: false }],
-  ["revoked", { state: "revoked", paired: false, connect_active: false, unbind_pending: false }],
-  ["disconnecting", { state: "bound", paired: false, connect_active: false, unbind_pending: true }],
+  ["unbound", { state: "unbound", paired: false, connect_active: false }],
+  ["pairing", { state: "pairing", paired: false, connect_active: false }],
+  ["bound", { state: "bound", paired: true, connect_active: true }],
+  ["revoked", { state: "revoked", paired: false, connect_active: false }],
 ];
 
 async function expectReadableText(locator) {

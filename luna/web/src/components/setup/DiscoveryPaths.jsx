@@ -52,7 +52,7 @@ export default function DiscoveryPaths({ name = "" }) {
   );
   const remoteHost = (() => {
     const s = connectStatus.data;
-    if (!isConnectBound(s) || s?.connect_error || s?.unbind_pending) return "";
+    if (!isConnectBound(s) || s?.connect_error) return "";
     const host = String(s.hostname || s.domain || "").trim();
     return host || "";
   })();

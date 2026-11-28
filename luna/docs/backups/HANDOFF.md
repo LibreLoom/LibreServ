@@ -2,7 +2,7 @@
 
 ## Decided
 
-- **Device token replacement:** local only. A new token is written on Luna and makes no Connect request; it does not rotate the rolling credential or change the device row, cloud identity, backups, tunnel, or binding. The token survives unbind and factory reset, and recovery from revoked is started from the account with a password step-up. See [connect-auth design](../connect-auth/DESIGN.md).
+- **Device token replacement:** local only. A new token is written on Luna and makes no Connect request. It does not change the device row, cloud identity, backups, or the account's link: the account still lists the Luna until someone unbinds it on the Connect website. It does drop the rolling credential, the saved bound fields (hostname, subdomain, tunnel) and the running tunnel, so the Luna goes offline until it pairs again. The token survives an unbind on the website and a factory reset, and recovery from revoked is started from the account with a password step-up. See [connect-auth design](../connect-auth/DESIGN.md).
 - **Reader removal:** removing a reader deletes their future envelopes and share links, and retained snapshots are not re-encrypted. See [cloud backup model](ARCHIVE_MODEL.md).
 - **Legacy signing seeds on drives:** closed. There are no existing users (early development, per AGENTS.md), so no cleanup path is built and Luna keeps ignoring the legacy copies.
 - **Conflicting public keys stored in Connect:** closed for the same reason. No repair path is built.

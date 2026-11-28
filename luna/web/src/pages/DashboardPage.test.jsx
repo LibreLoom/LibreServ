@@ -495,8 +495,8 @@ describe("DashboardPage", () => {
       await expectNoNotice(fetchMock);
     });
 
-    it("shows nothing while a disconnect from Connect is pending", async () => {
-      // A disconnect that has not finished still reports the bound state and its own notice.
+    it("shows nothing while the saved state is still bound", async () => {
+      // A Luna whose saved state is bound has its own notice; only unbound and revoked show this one.
       const fetchMock = stubWithConnectLink({
         active: false,
         managed: true,

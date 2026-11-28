@@ -21,6 +21,8 @@ import BackupItem from "../../protect/BackupItem.jsx";
 import BackupStatusNotice from "../../common/BackupStatusNotice.jsx";
 import RecoveryPhraseCard from "../../cloud/RecoveryPhraseCard.jsx";
 
+const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
+
 function CloudBackupRow({ backup, needsPayment, onRun, onCheck, onDelete, pending }) {
   const active = backup.status === "active";
   const item = {
@@ -112,8 +114,8 @@ export default function CloudBackupCategory() {
 
   const auth = useOptionalAuth();
   const isAdmin = auth?.user?.role === "admin";
-  // The public status carries the state needed to explain pending and revoked
-  // Cloud backup hints; it never carries the device token.
+  // The public status carries the state needed to explain the revoked
+  // Cloud backup hint; it never carries the device token.
   const connected = useConnectActive();
   const connect = useQuery({
     queryKey: ["connect-status"],
@@ -229,20 +231,25 @@ export default function CloudBackupCategory() {
               <p className="text-primary text-sm">
                 {state === "loading"
                   ? "Checking Luna Connect…"
-                  : state === "pending"
-                    ? "Cloud backup stays off until Luna finishes disconnecting."
-                    : state === "revoked"
-                      ? "Reconnect this Luna in Luna Connect before turning on cloud backup."
-                      : isAdmin
-                        ? "Cloud backup needs Luna Connect. Pair this Luna with its device token."
-                        : "Cloud backup needs Luna Connect. An Admin can pair this Luna."}
+                  : state === "revoked"
+                    ? "Reconnect this Luna on the Luna Connect website to turn on cloud backup."
+                    : isAdmin
+                      ? "Cloud backup needs Luna Connect. Pair this Luna with its device token."
+                      : "Cloud backup needs Luna Connect. An Admin can pair this Luna."}
               </p>
               {isAdmin && (
                 <Button variant="outline" surface="secondary" size="sm" asChild>
-                  <Link to="/settings#about">
-                    <span>Open Device token</span>
-                    <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
-                  </Link>
+                  {state === "revoked" ? (
+                    <a href={LUNA_CONNECT_URL} target="_blank" rel="noopener noreferrer">
+                      <span>Open Luna Connect</span>
+                      <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
+                    </a>
+                  ) : (
+                    <Link to="/settings#about">
+                      <span>Open Device token</span>
+                      <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
+                    </Link>
+                  )}
                 </Button>
               )}
             </div>

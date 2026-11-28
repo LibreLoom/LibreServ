@@ -1,14 +1,13 @@
 // Settings and setup extras: access tokens, Luna Connect pairing, cloud
 // identity and recovery phrase.
 import { del, fail, get, post, put } from "../engine.js";
-import { isAdmin, requireAdmin } from "../policy.js";
+import { isAdmin } from "../policy.js";
 import { nextId } from "../world.js";
 import { SIG_PUBLIC_LEN } from "@libreloom/ui/lib/cloud/backupCrypto.js";
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 const b64 = (n) => btoa(String.fromCharCode(...new Uint8Array(n).fill(7)));
 const CONNECT_STATES = new Set(["unbound", "pairing", "bound", "revoked"]);
-const CONNECT_PENDING_ERROR = "Luna is still disconnecting from Luna Connect. Remote access and pairing are stopped until it finishes.";
 const normalizeDeviceToken = (value) => String(value || "")
   .trim()
   .replace(/[-_\s]/g, "")
@@ -18,6 +17,31 @@ const normalizeDeviceToken = (value) => String(value || "")
 const fakeConnectState = (world) => CONNECT_STATES.has(world.connect?.state)
   ? world.connect.state
   : world.connect?.paired ? "bound" : "unbound";
+
+// Luna cannot unbind itself any more: unlinking happens only on the Luna Connect website. Changing
+// or removing the device token still ends the link, because the rolling credential belongs to the
+// token being replaced; Connect is never told, so the Luna simply goes quiet there. A revoked Luna
+// also drops to unbound: it holds a token, so replacing or removing that token ends whatever it had.
+function clearConnectLink(world) {
+  const state = fakeConnectState(world);
+  if (state !== "bound" && state !== "pairing" && state !== "revoked") return;
+  world.connect = {
+    ...world.connect,
+    state: "unbound",
+    revoked: false,
+    account_id: null,
+    pairing_id: null,
+    paired: false,
+    hostname: null,
+    domain: null,
+    subdomain: null,
+    tunnel_active: false,
+    backup_unlocked: false,
+    backup_sources: [],
+    connect_error: null,
+  };
+  world.connectActive = false;
+}
 
 // ── Access tokens (api/device_tokens.rs): each person sees their own ────────
 const tokenJson = (t) => ({ id: t.id, name: t.name, created_at: t.created_at, last_used_at: t.last_used_at ?? 0, expires_at: t.expires_at ?? null, revoked: Boolean(t.revoked) });
@@ -54,60 +78,19 @@ put("/api/v1/connect/device-token", ({ world, user, body }) => {
   if (world.users.length > 0 && !isAdmin(user)) return fail(403, "Only an Admin can change the device token.");
   const token = normalizeDeviceToken(body.device_token);
   if (!/^[0-9A-HJKMNP-TV-Z]{20}$/.test(token)) return fail(400, "Enter the 20-character device token.");
-  // Local-only: the Connect binding, remote access and backups do not change.
+  // Local-only: Connect is never asked. A different token ends the old token's link, so the Luna
+  // drops its rolling credential and stops showing itself as connected.
+  const changed = token !== normalizeDeviceToken(world.connect?.device_token);
   world.connect = { ...world.connect, device_token: token };
+  if (changed) clearConnectLink(world);
   return { ok: true };
 });
 
 del("/api/v1/connect/device-token", ({ world, user }) => {
   if (world.users.length > 0 && !isAdmin(user)) return fail(403, "Only an Admin can remove the device token.");
-  const state = fakeConnectState(world);
-  if (state === "bound" || world.connect?.unbind_pending) {
-    return fail(409, "Disconnect Luna Connect first.");
-  }
+  // Opting out locally: Luna stops contacting Connect, so any link it held goes with the token.
   world.connect = { ...world.connect, device_token: null };
-  return { ok: true };
-});
-
-// Disconnect cancels pairing, revokes a bound Luna, or clears a revoked
-// account link after password step-up. A revoked failure stays revoked rather
-// than pretending there is an ordinary pending revocation to retry.
-post("/api/v1/connect/unbind", ({ world, user, body }) => {
-  requireAdmin(user, "Only an Admin can disconnect Luna Connect.");
-  if (!String(body.password ?? "").trim()) return fail(400, "Type your current password to disconnect Luna Connect.");
-  if (body.password === "wrong") return fail(401, "That password is wrong. Luna Connect was not disconnected.");
-  const state = fakeConnectState(world);
-  if (state === "unbound" && !world.connect.unbind_pending) return fail(400, "This Luna is not paired with Luna Connect.");
-  if (world.unbindFails) {
-    world.connect = {
-      ...world.connect,
-      state,
-      paired: false,
-      unbind_pending: state !== "revoked",
-      tunnel_active: false,
-      backup_unlocked: false,
-      backup_sources: [],
-    };
-    world.connectActive = false;
-    return fail(504, "Luna Connect didn't answer, or had a problem. Check this Luna's internet connection, then try again.");
-  }
-  world.connect = {
-    ...world.connect,
-    state: "unbound",
-    revoked: false,
-    account_id: null,
-    pairing_id: null,
-    paired: false,
-    unbind_pending: false,
-    hostname: null,
-    domain: null,
-    subdomain: null,
-    tunnel_active: false,
-    backup_unlocked: false,
-    backup_sources: [],
-    connect_error: null,
-  };
-  world.connectActive = false;
+  clearConnectLink(world);
   return { ok: true };
 });
 

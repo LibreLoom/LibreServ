@@ -580,9 +580,9 @@ pub(crate) fn is_lan_request(addr: &std::net::SocketAddr, headers: &HeaderMap) -
 }
 
 /// Re-checks the signed-in person's password before a step that can't be
-/// undone (a reset, unbinding Luna Connect). Uses the same per-account tries
-/// as signing in, so a signed-in session can't be used to guess it. `wrong`
-/// is the refusal for a wrong password.
+/// undone (a factory reset). Uses the same per-account tries as signing in, so
+/// a signed-in session can't be used to guess it. `wrong` is the refusal for a
+/// wrong password.
 pub(crate) async fn confirm_password(
     state: &AppState,
     user: &CurrentUser,
@@ -625,14 +625,6 @@ pub(crate) fn login_user_key(username: &str) -> String {
 /// the saved `device-token` file (ignoring case and grouping, in constant
 /// time). The rolling credential and the query string are not accepted.
 fn first_user_device_token(state: &AppState, body: &RegisterBody) -> Result<(), String> {
-    // An owed unbind means the old Connect account may still know this
-    // token, so it proves nothing about who is setting Luna up.
-    if state.connect.unbind_pending() {
-        return Err(
-            "Luna is still disconnecting from Luna Connect. Create the first account from the same network as Luna."
-                .into(),
-        );
-    }
     // Connect is opt-in: with no token on this Luna, nothing can match.
     if !state.connect.has_device_token() {
         return Err(
@@ -1011,30 +1003,6 @@ mod tests {
             .await
             .unwrap();
         (status, serde_json::from_slice(&bytes).unwrap_or_default())
-    }
-
-    #[tokio::test]
-    async fn an_owed_connect_unbind_stops_the_device_token_proving_anything() {
-        let (dir, state) = state();
-        seed_token(&state);
-        // A reset chose to disconnect, Connect didn't answer, the Admin skipped.
-        std::fs::write(
-            dir.path().join(crate::net::connect::UNBIND_PENDING_FILE),
-            "{}",
-        )
-        .unwrap();
-        assert!(state.connect.unbind_pending());
-        let remote = addr("127.0.0.1");
-        let fwd = [("x-forwarded-for", "203.0.113.7")];
-        let (status, body) = register_body(&state, remote, &fwd, &with_token(TOKEN)).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "the old account may know it");
-        assert!(body.to_string().contains("still disconnecting"), "{body}");
-        assert_eq!(state.auth.count_users().unwrap(), 0);
-        // On the LAN, setup still works.
-        assert_eq!(
-            register_status(&state, addr("192.168.1.30"), &[], FIRST_USER).await,
-            StatusCode::OK
-        );
     }
 
     #[tokio::test]

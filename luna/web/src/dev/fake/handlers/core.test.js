@@ -93,16 +93,16 @@ describe("fake GET /api/v1/connect/status", () => {
     expect(body).not.toHaveProperty("device_token_error");
   });
 
-  it("keeps a pending disconnect in the bound state with pairing stopped", async () => {
+  it("never reports unbind_pending, even from a stale seed", async () => {
     startFake((w) => {
       w.connectActive = true;
-      w.connect = { state: "bound", paired: false, unbind_pending: true };
+      w.connect = { state: "bound", paired: true, device_token: "7K4M2Q9XR8N36T5W1PZH", unbind_pending: true };
     });
 
     const body = await (await window.fetch("/api/v1/connect/status")).json();
 
-    expect(body).toMatchObject({ state: "bound", unbind_pending: true, connect_active: false, paired: false });
-    expect(body.connect_error).toMatch(/still disconnecting/);
+    expect(body).not.toHaveProperty("unbind_pending");
+    expect(body).toMatchObject({ state: "bound", connect_active: true, paired: true });
   });
 
   it("does not report Connect active just because a device token exists", async () => {
@@ -167,6 +167,54 @@ describe("fake POST /api/v1/auth/register off-LAN setup", () => {
 
     expect(ok.status).toBe(200);
     expect(world.users).toHaveLength(1);
+  });
+});
+
+describe("fake POST /api/v1/system/factory-reset", () => {
+  const resetBody = { confirm: true, password: "hunter22hunter1" };
+  const bound = (w) => {
+    w.connect = {
+      state: "bound",
+      paired: true,
+      connect_active: true,
+      enabled: true,
+      hostname: "kitchen.luna.servers.libreloom.org",
+      device_token: "7K4M2Q9XR8N36T5W1PZH",
+    };
+    w.connectActive = true;
+  };
+
+  it("keeps the Connect link and its device token", async () => {
+    const world = startFake(bound);
+
+    const response = await postJson("/api/v1/system/factory-reset", resetBody);
+
+    expect(response.status).toBe(200);
+    expect(world.users).toHaveLength(0);
+    expect(world.connect).toMatchObject({ state: "bound", device_token: "7K4M2Q9XR8N36T5W1PZH" });
+    expect(world.connectActive).toBe(true);
+    const status = await (await window.fetch("/api/v1/auth/status")).json();
+    expect(status).toMatchObject({
+      connect_active: true,
+      connect_state: "bound",
+      connect_managed: true,
+      device_token_set: true,
+    });
+  });
+
+  it("takes no connect choice and starts a new cloud identity", async () => {
+    const world = startFake((w) => {
+      bound(w);
+      w.phrase = { ...w.phrase, luna_id: "luna-1", signing_public: "OLDKEY" };
+    });
+
+    // Older builds sent `connect: "disconnect"`; the daemon no longer takes a choice.
+    const response = await postJson("/api/v1/system/factory-reset", { ...resetBody, connect: "disconnect" });
+
+    expect(response.status).toBe(200);
+    expect(world.connect.state).toBe("bound");
+    expect(world.connectActive).toBe(true);
+    expect(world.phrase).toMatchObject({ set: false, luna_id: "", signing_public: "" });
   });
 });
 

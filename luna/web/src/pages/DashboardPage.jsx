@@ -171,8 +171,8 @@ export default function DashboardPage() {
 
   // A Luna that Connect managed, that still holds its device token, and that Connect no longer
   // links: cloud backups are paused. Wait for the answer, so a slow or failed read never flashes
-  // the notice at someone who never linked. A pairing window, a pending disconnect and a healthy
-  // link all have their own state, and saying "Link it again" there would be wrong.
+  // the notice at someone who never linked. A pairing window and a healthy link have their own
+  // state, and saying "Link it again" there would be wrong.
   const showConnectPaused =
     !connect.isLoading &&
     !connect.isError &&

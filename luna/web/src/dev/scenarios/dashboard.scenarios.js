@@ -169,8 +169,14 @@ export default [
     id: "dashboard/connect-revoked",
     area: "Dashboard",
     title: "Needs you: Connect access revoked",
-    seed: (w) => { w.connect = { state: "revoked", paired: false, connect_active: false, enabled: false, connect_error: "Luna Connect revoked this Luna. Reconnect it from your Connect account." }; w.connectActive = false; },
-    check: [NEEDS, "Button goes to Settings -> About -> Advanced -> Device token", "The revoked state is explained without asking for a replacement token"],
+    seed: (w) => { w.connect = { state: "revoked", paired: false, connect_active: false, enabled: false, device_token: "7K4M2Q9XR8N36T5W1PZH" }; w.connectActive = false; },
+    check: [
+      NEEDS,
+      "The row says to reconnect this Luna on the Luna Connect website",
+      "Its button opens Settings -> About -> Advanced -> Device token, which links the Luna Connect website for a revoked Luna",
+      "The revoked state is explained without asking for a replacement token",
+      "A notice says this Luna is not linked to Luna Connect, so cloud backups are paused",
+    ],
   },
   {
     id: "dashboard/system-check-failed",
@@ -198,7 +204,7 @@ export default [
       w.health = { d1: smartHealth({ verdict: "failing", overall: "failed", status_bits: 8, reallocated_sectors: 120, temperature_c: 55, signals: [{ kind: "self_check_failed", level: "failing", value: null, limit: null }, { kind: "reallocated_sectors", level: "failing", value: 120, limit: 100 }, { kind: "temperature", level: "note", value: 55, limit: 60 }] }) };
       w.summaries.d2 = summary("d2", { total_bytes: 64 * GB, free_bytes: GB, used_bytes: 63 * GB });
       w.network = { ethernet_connected: true, has_default_route: false };
-      w.connect = { state: "revoked", paired: false, connect_active: false, enabled: false, connect_error: "Luna Connect revoked this Luna. Reconnect it from your Connect account." };
+      w.connect = { state: "revoked", paired: false, connect_active: false, enabled: false, device_token: "7K4M2Q9XR8N36T5W1PZH" };
       w.connectActive = false;
       w.systemChecks = { overall_pass: false, checks: { drive_d1_smart: { status: "failed", message: "Drive 1 is failing. Copy your files to another drive now.", category: "drives" }, disk_space: { status: "failed", message: "Luna's system disk is almost full, so Luna may stop working.", more: "This disk holds Luna's accounts and settings, not your files. To clear temporary files, select Free up space in Settings -> About -> System checks.", category: "system" } } };
       w.backups = [backup({ state: "failing", last_error: "Backup drive is full. Free up some space on it and try again." }), backup({ state: "stale", source_name: "Documents" })];

@@ -242,7 +242,7 @@ prepare_lunad() {
   log "Writing device-token to $LUNA_DATA"
   # Earlier pairing files are gone: the device token is the only pairing secret.
   rm -f "$LUNA_DATA/device-uid" "$LUNA_DATA/pairing-code" "$LUNA_DATA/setup-token"
-  rm -f "$LUNA_DATA/connect-credential" "$LUNA_DATA/connect-unbind-pending" "$LUNA_DATA/connect.json"
+  rm -f "$LUNA_DATA/connect-credential" "$LUNA_DATA/connect.json"
   (umask 077; printf '%s\n' "$DEVICE_TOKEN" >"$LUNA_DATA/device-token")
   chmod 600 "$LUNA_DATA/device-token"
   status="$(cat "$LUNA_DATA/device-token")"

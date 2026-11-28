@@ -587,7 +587,8 @@ mod tests {
                 format!(r#"{{"state":"{state}","bound":false}}"#),
             )
             .unwrap();
-            // None of these files authorizes or blocks physical recovery.
+            // None of these files authorizes or blocks physical recovery, and
+            // a stale unbind-pending file from an older build is ignored.
             fs::write(
                 data_dir.path().join("device-token"),
                 "ABCDEFGHJKMNPQRSTVWX\n",

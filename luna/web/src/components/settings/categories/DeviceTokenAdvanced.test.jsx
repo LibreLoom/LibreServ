@@ -17,13 +17,13 @@ function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-function stubApi(tokenSet = true, extra = {}, deleteResponse = () => json({ ok: true })) {
+function stubApi(tokenSet = true, extra = {}) {
   const fetchMock = vi.fn(async (url, init = {}) => {
     const path = String(url);
     const method = init.method || "GET";
     if (path === "/api/v1/connect/status") return json({ state: "unbound", device_token_set: tokenSet, ...extra });
     if (path === "/api/v1/connect/device-token" && method === "PUT") return json({ ok: true });
-    if (path === "/api/v1/connect/device-token" && method === "DELETE") return deleteResponse();
+    if (path === "/api/v1/connect/device-token" && method === "DELETE") return json({ ok: true });
     return json({}, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -79,19 +79,58 @@ describe("DeviceTokenAdvanced", () => {
       "/api/v1/connect/device-token",
       expect.objectContaining({ method: "PUT", body: JSON.stringify({ device_token: TOKEN }) }),
     ));
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/connect/unbind"))).toBe(false);
     expect(await screen.findByText("Device token saved.")).toBeInTheDocument();
   });
 
-  it("offers to replace an existing token and says Connect does not change", async () => {
-    stubApi();
+  it("warns before replacing a linked Luna's token that it disconnects Connect", async () => {
+    stubApi(true, { state: "bound", paired: true, connect_active: true });
     const user = userEvent.setup();
     renderSection();
 
     await user.click(await screen.findByRole("button", { name: "Device token" }));
-    expect(screen.getByText(/Connect and remote access do not change/)).toBeInTheDocument();
+    expect(screen.getByText("Changing it disconnects this Luna from Luna Connect.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Replace token" }));
-    expect(await screen.findByRole("dialog", { name: "Replace device token" })).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "Replace device token" });
+    expect(within(dialog).getByText(/Changing the device token disconnects this Luna from Luna Connect/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Your backups stay on the Luna Connect website/)).toBeInTheDocument();
+  });
+
+  it("keeps neutral copy for an unlinked Luna with a saved token", async () => {
+    stubApi(true);
+    const user = userEvent.setup();
+    renderSection();
+
+    await user.click(await screen.findByRole("button", { name: "Device token" }));
+    expect((await screen.findAllByText("Saved on Luna only. Connect and remote access do not change.")).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/disconnects this Luna from Luna Connect/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Replace token" }));
+    const dialog = await screen.findByRole("dialog", { name: "Replace device token" });
+    expect(within(dialog).queryByText(/disconnects this Luna from Luna Connect/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Remove device token" }));
+    const removeDialog = await screen.findByRole("dialog", { name: "Remove device token?" });
+    expect(within(removeDialog).getByText(/does not change Luna Connect or remote access/)).toBeInTheDocument();
+    expect(within(removeDialog).queryByText(/stays in your account until you unlink it there/)).not.toBeInTheDocument();
+  });
+
+  it("replaces the token of a linked Luna", async () => {
+    const fetchMock = stubApi(true, { state: "bound", paired: true, connect_active: true });
+    const user = userEvent.setup();
+    renderSection();
+
+    await user.click(await screen.findByRole("button", { name: "Device token" }));
+    await user.click(await screen.findByRole("button", { name: "Replace token" }));
+    const dialog = await screen.findByRole("dialog", { name: "Replace device token" });
+    await user.type(within(dialog).getByLabelText("Device token"), "7k4m-2q9x-r8n3-6t5w-1pzh");
+    await user.click(within(dialog).getByRole("button", { name: "Save token" }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/connect/device-token",
+      expect.objectContaining({ method: "PUT", body: JSON.stringify({ device_token: TOKEN }) }),
+    ));
+    expect(await screen.findByText("Device token saved.")).toBeInTheDocument();
   });
 
   it("shows a Member the token state but no set or replace action", async () => {
@@ -124,22 +163,27 @@ describe("DeviceTokenAdvanced", () => {
     );
   });
 
-  it("shows revoked and pending states as a problem", async () => {
-    stubApi(true, { state: "revoked" });
+  it("shows a revoked Luna with the website link even when Connect also sends an error", async () => {
+    stubApi(true, { state: "revoked", connect_error: "Luna Connect no longer accepts this Luna's connection." });
     const user = userEvent.setup();
     renderSection();
 
     await user.click(await screen.findByRole("button", { name: "Device token" }));
-    expect(await screen.findByText(/Luna Connect revoked this Luna/)).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Luna Connect website" })).toHaveAttribute(
+      "href",
+      "https://connect.luna.libreloom.org",
+    );
+    expect(screen.getByText(/Reconnect this Luna on the/)).toBeInTheDocument();
+    expect(screen.queryByText("Luna Connect no longer accepts this Luna's connection.")).not.toBeInTheDocument();
   });
 
-  it("removes the device token after confirming", async () => {
-    const fetchMock = stubApi(true);
+  it("removes a linked Luna's device token after confirming", async () => {
+    const fetchMock = stubApi(true, { state: "bound", paired: true, connect_active: true });
     const user = userEvent.setup();
     renderSection();
 
     await user.click(await screen.findByRole("button", { name: "Device token" }));
-    expect(screen.getByText(/To turn off Luna Connect on an unconnected Luna/)).toBeInTheDocument();
+    expect(screen.getByText(/Luna stops contacting Luna Connect and stays in your account/)).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Remove device token" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/Your files are not affected/)).toBeInTheDocument();
@@ -150,19 +194,6 @@ describe("DeviceTokenAdvanced", () => {
       expect.objectContaining({ method: "DELETE" }),
     ));
     expect(await screen.findByText("Device token removed.")).toBeInTheDocument();
-  });
-
-  it("shows the refusal message when the token cannot be removed", async () => {
-    stubApi(true, {}, () => json({ error: "Disconnect Luna from Luna Connect first." }, 409));
-    const user = userEvent.setup();
-    renderSection();
-
-    await user.click(await screen.findByRole("button", { name: "Device token" }));
-    await user.click(await screen.findByRole("button", { name: "Remove device token" }));
-    const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Remove device token" }));
-
-    expect(await screen.findByText("Disconnect Luna from Luna Connect first.")).toBeInTheDocument();
   });
 
   it("offers no remove action when no token is set or for a Member", async () => {

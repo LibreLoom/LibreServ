@@ -1,6 +1,6 @@
 use axum::extract::{ConnectInfo, Extension, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,70 +24,6 @@ pub fn router() -> Router<AppState> {
             "/api/v1/connect/device-token",
             axum::routing::put(save_device_token).delete(remove_device_token),
         )
-        .route("/api/v1/connect/unbind", post(unbind))
-}
-
-#[derive(Deserialize)]
-struct UnbindBody {
-    #[serde(default)]
-    password: String,
-}
-
-async fn unbind(
-    State(state): State<AppState>,
-    Extension(user): Extension<crate::auth::CurrentUser>,
-    Json(body): Json<UnbindBody>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if user.role != "admin" {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "Only an Admin can unbind Luna Connect.",
-        ));
-    }
-    if body.password.trim().is_empty() {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "Type your current password to unbind Luna Connect.",
-        ));
-    }
-    crate::api::auth::confirm_password(
-        &state,
-        &user,
-        &body.password,
-        "That password is wrong. Luna Connect was not unbound.",
-    )
-    .await?;
-    if !state.connect.can_unbind() {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "This Luna isn't linked to Luna Connect.",
-        ));
-    }
-    let connect = state.connect.clone();
-    tokio::task::spawn_blocking(move || connect.unbind_now())
-        .await
-        .map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't unbind Luna Connect. Try again.",
-            )
-        })?
-        .map_err(map_unbind_err)?;
-    Ok(Json(json!({ "ok": true })))
-}
-
-fn map_unbind_err(err: ConnectError) -> (StatusCode, Json<Value>) {
-    match err {
-        ConnectError::Unreachable => json_error(
-            StatusCode::GATEWAY_TIMEOUT,
-            "Luna Connect didn't answer, or had a problem. Remote access is stopped, and Luna will keep trying to disconnect.",
-        ),
-        ConnectError::InvalidToken => json_error(
-            StatusCode::BAD_GATEWAY,
-            "Luna Connect no longer accepts this Luna's connection. Reconnect it from Luna Connect.",
-        ),
-        other => map_connect_err(other),
-    }
 }
 
 async fn status(
@@ -177,8 +113,8 @@ async fn save_device_token(
     })))
 }
 
-/// Opt out of Connect: forget the device token. Admin only, and only once
-/// Luna is no longer linked to (or disconnecting from) Luna Connect.
+/// Opt out of Connect: forget the device token. Admin only. Allowed in any
+/// state; a Luna that still holds a bearer drops it and goes offline.
 async fn remove_device_token(
     State(state): State<AppState>,
     current: Option<Extension<crate::auth::CurrentUser>>,
@@ -198,12 +134,7 @@ async fn remove_device_token(
                 "Luna couldn't remove the device token.",
             )
         })?
-        .map_err(|err| match err {
-            ConnectError::Other(msg) if msg == crate::net::connect::DISCONNECT_FIRST_MSG => {
-                json_error(StatusCode::CONFLICT, msg)
-            }
-            other => map_connect_err(other),
-        })?;
+        .map_err(map_connect_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -541,7 +472,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replacing_the_token_is_local_only_and_keeps_the_binding() {
+    async fn replacing_the_device_token_while_linked_drops_the_bearer() {
         let (url, calls) = serve_connect(200, r#"{"ok":true}"#);
         let h = harness_at(true, &url);
         seed_bound(&h);
@@ -554,20 +485,52 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "a token change asks nothing"
+        );
         assert_eq!(
             h.state.connect.device_token().unwrap(),
             "ZZZZYYYYXXXXWWWWVVVV"
         );
         assert!(
+            !h.data_dir
+                .join(crate::net::connect::CONNECT_CREDENTIAL_FILE)
+                .exists(),
+            "the old token's bearer is gone"
+        );
+        let status = h.state.connect.status();
+        assert_eq!(status.state, crate::net::connect::ConnectState::Unbound);
+        assert!(!status.connect_active);
+        assert!(status.hostname.is_none());
+        assert!(status.subdomain.is_none());
+        assert!(!status.tunnel_active);
+        assert!(status.device_token_set);
+        assert!(
+            status.managed,
+            "the Luna was provisioned, so the marker stays"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_route_accepts_an_unbind() {
+        let h = harness(true);
+        seed_bound(&h);
+        let (status, _) = send(
+            &h,
+            Method::POST,
+            "/api/v1/connect/unbind",
+            h.admin.as_deref(),
+            Some(json!({ "password": PASSWORD })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(h.state.connect.is_connect_active(), "nothing local changed");
+        assert!(
             h.data_dir
                 .join(crate::net::connect::CONNECT_CREDENTIAL_FILE)
                 .exists()
-        );
-        assert!(h.state.connect.is_connect_active());
-        assert_eq!(
-            h.state.connect.public_hostname().as_deref(),
-            Some("photos.luna.servers.libreloom.org")
         );
     }
 
@@ -593,8 +556,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_device_token_cannot_be_removed_while_linked() {
-        let h = harness(true);
+    async fn removing_the_device_token_while_linked_drops_the_bearer() {
+        let (url, calls) = serve_connect(200, r#"{"ok":true}"#);
+        let h = harness_at(true, &url);
         seed_bound(&h);
         let (status, body) = send(
             &h,
@@ -604,30 +568,18 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(body["error"], "Disconnect Luna Connect first.");
-        assert!(h.data_dir.join(DEVICE_TOKEN_FILE).exists());
-        // An owed unbind blocks it too.
-        std::fs::remove_file(
-            h.data_dir
-                .join(crate::net::connect::CONNECT_CREDENTIAL_FILE),
-        )
-        .unwrap();
-        std::fs::write(
-            h.data_dir.join(crate::net::connect::UNBIND_PENDING_FILE),
-            "{}",
-        )
-        .unwrap();
-        let (status, _) = send(
-            &h,
-            Method::DELETE,
-            "/api/v1/connect/device-token",
-            h.admin.as_deref(),
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert!(h.data_dir.join(DEVICE_TOKEN_FILE).exists());
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "removing it asks nothing");
+        assert!(!h.data_dir.join(DEVICE_TOKEN_FILE).exists());
+        assert!(
+            !h.data_dir
+                .join(crate::net::connect::CONNECT_CREDENTIAL_FILE)
+                .exists()
+        );
+        let status = h.state.connect.status();
+        assert_eq!(status.state, crate::net::connect::ConnectState::Unbound);
+        assert!(status.hostname.is_none());
+        assert!(!h.state.connect.poll_needed(), "no token means no polling");
     }
 
     #[tokio::test]
@@ -664,56 +616,6 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn unbind_is_for_an_admin_with_their_password() {
-        let (url, _) = serve_connect(200, r#"{"ok":true}"#);
-        let h = harness_at(true, &url);
-        seed_bound(&h);
-        let (status, _) = send(
-            &h,
-            Method::POST,
-            "/api/v1/connect/unbind",
-            h.member.as_deref(),
-            Some(json!({ "password": PASSWORD })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        let (status, body) = send(
-            &h,
-            Method::POST,
-            "/api/v1/connect/unbind",
-            h.admin.as_deref(),
-            Some(json!({ "password": "not-my-password" })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-        assert!(h.state.connect.is_connect_active());
-    }
-
-    #[tokio::test]
-    async fn failed_unbind_stops_remote_access_and_retries() {
-        let (url, _) = serve_connect(500, r#"{"error":"down"}"#);
-        let h = harness_at(true, &url);
-        seed_bound(&h);
-        let (status, _) = send(
-            &h,
-            Method::POST,
-            "/api/v1/connect/unbind",
-            h.admin.as_deref(),
-            Some(json!({ "password": PASSWORD })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
-        assert!(h.state.connect.unbind_pending());
-        assert!(!h.state.connect.is_connect_active());
-        assert!(h.state.connect.public_hostname().is_none());
-        assert!(
-            h.data_dir
-                .join(crate::net::connect::CONNECT_CREDENTIAL_FILE)
-                .exists()
-        );
     }
 
     #[tokio::test]

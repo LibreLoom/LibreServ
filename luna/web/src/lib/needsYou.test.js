@@ -529,7 +529,7 @@ describe("system check rows (Admin)", () => {
 describe("Connect state, no route, new drive, and no drives (Admin)", () => {
   it("gives a Connect error an exact row with the error as detail", () => {
     const items = buildNeedsYouItems(
-      emptyInput({ connect: { state: "revoked", connect_error: "This Luna's Connect access was revoked." } }),
+      emptyInput({ connect: { connect_error: "Luna Connect did not accept this device token." } }),
     );
     expect(items).toStrictEqual([
       {
@@ -537,7 +537,25 @@ describe("Connect state, no route, new drive, and no drives (Admin)", () => {
         rank: 50,
         tone: "problem",
         title: ["Luna Connect needs attention"],
-        detail: "This Luna's Connect access was revoked.",
+        detail: "Luna Connect did not accept this device token.",
+        action: { label: "Open Device token", href: "/settings#about" },
+      },
+    ]);
+  });
+
+  it("points a revoked Luna to the Luna Connect website, even when Connect also sends an error", () => {
+    const items = buildNeedsYouItems(
+      emptyInput({
+        connect: { state: "revoked", connect_error: "Luna Connect no longer accepts this Luna's connection." },
+      }),
+    );
+    expect(items).toStrictEqual([
+      {
+        id: "device-token",
+        rank: 50,
+        tone: "problem",
+        title: ["Luna Connect needs attention"],
+        detail: "Luna Connect revoked this Luna. Reconnect it on the Luna Connect website.",
         action: { label: "Open Device token", href: "/settings#about" },
       },
     ]);

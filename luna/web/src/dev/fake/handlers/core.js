@@ -14,7 +14,6 @@ const unmounted = (id) => ({ id, mounted: false, total_bytes: null, free_bytes: 
 const healthy = () => smartHealth();
 const lastAdmin = (world, id) => world.users.filter((u) => u.role === "admin").every((u) => u.id === id);
 const CONNECT_STATES = new Set(["unbound", "pairing", "bound", "revoked"]);
-const CONNECT_PENDING_ERROR = "Luna is still disconnecting from Luna Connect. Remote access and pairing are stopped until it finishes.";
 const CONNECT_REVOKED_ERROR = "Luna Connect no longer accepts this Luna's connection. Open Luna Connect to reconnect this Luna.";
 const DEVICE_TOKEN_ERROR = "That device token does not match this Luna. Check it and try again.";
 const DEVICE_TOKEN_MISSING = "Enter this Luna's device token to set it up from outside your home network.";
@@ -27,7 +26,7 @@ function fakeConnectState(world) {
 }
 
 function fakeConnectActive(world) {
-  return fakeConnectState(world) === "bound" && Boolean(world.connectActive) && !world.connect?.unbind_pending;
+  return fakeConnectState(world) === "bound" && Boolean(world.connectActive);
 }
 
 // lunad keeps connect-managed in a file beside the credential, so it says this Luna was set up
@@ -564,33 +563,8 @@ post("/api/v1/system/factory-reset", ({ world, user, body }) => {
   if (!body.confirm) return fail(400, "Confirm that you want to reset this Luna. Everyone is signed out and backups stop. Files on your drives are not deleted.");
   if (!String(body.password ?? "").trim()) return fail(400, "Type your current password to confirm this reset.");
   if (body.password === "wrong") return fail(401, "That password is wrong. Reset was not started.");
-  // Pairing identity survives every reset. A pending disconnect keeps remote
-  // access off until Luna can confirm the revocation.
-  if (body.connect === "disconnect") {
-    const priorState = fakeConnectState(world);
-    const revokedFailure = priorState === "revoked" && Boolean(world.unbindFails);
-    const pending = !revokedFailure && Boolean(world.connect.unbind_pending || world.unbindFails);
-    world.connect = {
-      ...world.connect,
-      state: revokedFailure
-        ? "revoked"
-        : pending
-          ? priorState === "pairing" ? "pairing" : "bound"
-          : "unbound",
-      paired: false,
-      account_id: pending || revokedFailure ? world.connect.account_id : null,
-      pairing_id: pending || revokedFailure ? world.connect.pairing_id : null,
-      unbind_pending: pending,
-      hostname: null,
-      domain: null,
-      subdomain: null,
-      tunnel_active: false,
-      backup_unlocked: false,
-      backup_sources: [],
-      connect_error: null,
-    };
-    world.connectActive = false;
-  }
+  // A reset keeps the Connect link and its credential: the Luna comes back already paired, and
+  // unlinking it happens only on the Luna Connect website. The device token survives too.
   world.sessionUserId = null;
   world.users = [];
   world.hasAdmin = false;
@@ -609,11 +583,10 @@ get("/api/v1/connect/status", ({ world, user }) => {
   const admin = isAdmin(user) || world.users.length === 0;
   const connect = world.connect || {};
   const state = fakeConnectState(world);
-  const pending = Boolean(connect.unbind_pending);
   const active = fakeConnectActive(world);
   const hostname = active ? (connect.hostname || connect.domain || null) : null;
   const connectError = connect.connect_error
-    || (pending ? CONNECT_PENDING_ERROR : state === "revoked" ? CONNECT_REVOKED_ERROR : "");
+    || (state === "revoked" ? CONNECT_REVOKED_ERROR : "");
   const status = /** @type {Record<string, any>} */ ({
     enabled: active && Boolean(connect.enabled || hostname || connect.tunnel_active),
     base_url: "https://connect.luna.libreloom.org",
@@ -623,7 +596,6 @@ get("/api/v1/connect/status", ({ world, user }) => {
     paired: active,
     unclaimed: state === "unbound" || state === "pairing",
     state,
-    unbind_pending: pending,
     managed: fakeConnectManaged(world),
     device_token_set: Boolean(connect.device_token),
     domain: hostname,

@@ -7,7 +7,7 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
-use super::auth::is_auth_token_format;
+use super::auth::{device_token_fingerprint, is_auth_token_format};
 use super::*;
 
 const DEVICE_TOKEN: &str = "7K4M2Q9XR8N36T5W1PZH";
@@ -146,9 +146,11 @@ fn write_bound(dir: &Path, connect: &ConnectService, credential: &str) {
             "state": "bound",
             "bound": true,
             "paired": true,
+            "account_id": "acct-old",
             "hostname": "photos.luna.servers.libreloom.org",
             "tunnel_token": "mock-token",
             "tunnel_active": true,
+            "device_token_fingerprint": device_token_fingerprint(DEVICE_TOKEN),
         }))
         .unwrap();
 }
@@ -355,6 +357,11 @@ fn unbound_device_polls_claim_until_it_receives_a_credential() {
     assert_eq!(connect.status().state, ConnectState::Bound);
     assert_eq!(connect.token().unwrap(), first);
     assert_eq!(connect.device_token().unwrap(), DEVICE_TOKEN);
+    assert_eq!(
+        connect.load()["device_token_fingerprint"],
+        json!(device_token_fingerprint(DEVICE_TOKEN)),
+        "the claim records which device token owns the credential"
+    );
     assert_eq!(connect.bound_account_id().as_deref(), Some("acct-1"));
     assert!(
         dir.path().join(CONNECT_MANAGED_FILE).exists(),
@@ -620,44 +627,23 @@ fn a_remote_unbind_status_reply_leaves_a_managed_luna_polling_for_pairing() {
 }
 
 #[test]
-fn a_managed_unbound_luna_keeps_polling_after_a_remote_unbind() {
-    let dir = tempfile::tempdir().unwrap();
-    let mock = MockConnect::new(vec![
-        MockReply::json(200, json!({ "ok": true })),
-        MockReply::json(404, json!({ "error": "no pairing" })),
-    ]);
-    let connect = service(dir.path(), mock.url.clone());
-    write_bound(dir.path(), &connect, TOKEN_ZERO);
-
-    connect.unbind_now().unwrap();
-    assert!(!connect.unbind_pending());
-    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
-    assert!(
-        dir.path().join(CONNECT_MANAGED_FILE).exists(),
-        "an unbound Luna still remembers it was managed"
-    );
-    assert!(connect.poll_needed());
-    assert_eq!(connect.poll_interval_secs(false), AGGRESSIVE_POLL_SECS);
-    assert!(!connect.poll_status(), "no pairing window is open yet");
-    assert_eq!(
-        mock.calls()
-            .iter()
-            .map(|call| call.path.as_str())
-            .collect::<Vec<_>>(),
-        vec!["/api/v1/unregister", "/api/v1/devices/pair/claim"]
-    );
-}
-
-#[test]
 fn a_claim_keeps_the_issued_credential_and_marker_when_the_state_save_fails() {
     let dir = tempfile::tempdir().unwrap();
     let issued = token(9);
+    let rotated = token(19);
     let data_dir = dir.path().to_path_buf();
     let mock = MockConnect::with_before_reply(
-        vec![MockReply::json(
-            200,
-            json!({ "auth_token": issued, "device_id": "device-1" }),
-        )],
+        vec![
+            MockReply::json(
+                200,
+                json!({ "auth_token": issued, "device_id": "device-1" }),
+            ),
+            MockReply::json(200, json!({ "auth_token": rotated })),
+            MockReply::json(
+                200,
+                json!({ "hostname": "photos.luna.servers.libreloom.org" }),
+            ),
+        ],
         Some(Box::new(move || {
             let _ = std::fs::remove_file(data_dir.join(CONNECT_MANAGED_FILE));
         })),
@@ -682,6 +668,29 @@ fn a_claim_keeps_the_issued_credential_and_marker_when_the_state_save_fails() {
     );
     assert_eq!(mock.calls().len(), 1);
     assert_eq!(mock.calls()[0].path, "/api/v1/devices/pair/claim");
+
+    // No fingerprint was saved, because the whole state write failed. A
+    // credential without one is reconciled instead of discarded: the next poll
+    // rotates it, marks this Luna bound, and records the fingerprint then.
+    std::fs::remove_dir(dir.path().join("connect.json")).unwrap();
+    assert!(connect.poll_status(), "the kept credential is reconciled");
+    assert_eq!(connect.status().state, ConnectState::Bound);
+    assert_eq!(connect.token().unwrap(), rotated);
+    assert_eq!(
+        connect.load()["device_token_fingerprint"],
+        json!(device_token_fingerprint(DEVICE_TOKEN))
+    );
+    assert_eq!(
+        mock.calls()
+            .iter()
+            .map(|call| call.path.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "/api/v1/devices/pair/claim",
+            "/api/v1/token/refresh",
+            "/api/v1/status",
+        ]
+    );
 }
 
 #[test]
@@ -807,27 +816,7 @@ fn an_offline_stale_state_recovery_keeps_the_credential_for_the_next_attempt() {
 }
 
 #[test]
-fn an_unbind_state_save_failure_keeps_the_marker_and_credential() {
-    let dir = tempfile::tempdir().unwrap();
-    let mock = MockConnect::new(vec![MockReply::json(200, json!({ "ok": true }))]);
-    let connect = service(dir.path(), mock.url.clone());
-    write_pairing(dir.path());
-    std::fs::write(
-        dir.path().join(CONNECT_CREDENTIAL_FILE),
-        format!("{TOKEN_ZERO}\n"),
-    )
-    .unwrap();
-    std::fs::create_dir(dir.path().join("connect.json")).unwrap();
-
-    assert!(connect.unbind_now().is_err());
-    assert!(connect.unbind_pending());
-    assert!(dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
-    assert!(!connect.is_connect_active());
-    assert!(connect.prepare_factory_reset(true).is_err());
-}
-
-#[test]
-fn a_revocation_state_save_failure_keeps_the_marker_and_credential() {
+fn a_revocation_state_save_failure_leaves_no_usable_bearer() {
     let dir = tempfile::tempdir().unwrap();
     let connect = service(dir.path(), "http://127.0.0.1:1".into());
     write_pairing(dir.path());
@@ -839,8 +828,10 @@ fn a_revocation_state_save_failure_keeps_the_marker_and_credential() {
     std::fs::create_dir(dir.path().join("connect.json")).unwrap();
 
     connect.settle_explicit_auth_failure(TOKEN_ZERO, &ConnectError::Revoked);
-    assert!(connect.unbind_pending());
-    assert!(dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
+    // The credential goes before the state write, so a failed save cannot leave
+    // a live bearer beside a revoked label.
+    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
+    assert!(connect.token().is_err());
     assert!(!connect.is_connect_active());
     assert_eq!(connect.status().state, ConnectState::Revoked);
 }
@@ -987,7 +978,10 @@ fn a_normal_route_rejection_recovers_an_immediate_rotation() {
 #[test]
 fn a_rejected_refresh_stops_remote_access_and_requires_recovery() {
     let dir = tempfile::tempdir().unwrap();
-    let mock = MockConnect::new(vec![MockReply::json(401, json!({ "error": "revoked" }))]);
+    let mock = MockConnect::new(vec![
+        MockReply::json(401, json!({ "error": "revoked" })),
+        MockReply::json(404, json!({ "error": "no pairing" })),
+    ]);
     let connect = service(dir.path(), mock.url.clone());
     write_bound(dir.path(), &connect, TOKEN_ZERO);
 
@@ -1003,9 +997,23 @@ fn a_rejected_refresh_stops_remote_access_and_requires_recovery() {
     );
     assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
     assert!(
+        !dir.path().join("connect-unbind-pending").exists(),
+        "a revocation writes no pending marker"
+    );
+    assert!(
         dir.path().join(DEVICE_TOKEN_FILE).exists(),
         "the device token survives"
     );
+    // A managed revoked Luna keeps claiming a reopened pairing window at the
+    // fast interval, without presenting the revoked credential.
+    assert!(connect.poll_needed());
+    assert_eq!(connect.poll_interval_secs(false), AGGRESSIVE_POLL_SECS);
+    assert!(!connect.poll_status());
+    let calls = mock.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].path, "/api/v1/token/refresh");
+    assert_eq!(calls[1].path, "/api/v1/devices/pair/claim");
+    assert!(calls[1].authorization.is_none());
 }
 
 #[test]
@@ -1058,7 +1066,7 @@ fn a_backup_revocation_reply_settles_the_local_state_immediately() {
 }
 
 #[test]
-fn a_backup_unbind_reply_finishes_the_local_unbind_immediately() {
+fn a_backup_unbind_reply_settles_unbound_immediately() {
     let dir = tempfile::tempdir().unwrap();
     let mock = MockConnect::new(vec![MockReply::json(
         403,
@@ -1077,191 +1085,244 @@ fn a_backup_unbind_reply_finishes_the_local_unbind_immediately() {
 }
 
 #[test]
-fn device_unbound_finishes_a_pending_unbind_in_that_request() {
-    let dir = tempfile::tempdir().unwrap();
-    let mock = MockConnect::new(vec![MockReply::json(
-        403,
-        json!({ "code": "device_unbound" }),
-    )]);
-    let connect = service(dir.path(), mock.url.clone());
-    write_bound(dir.path(), &connect, TOKEN_ZERO);
-    connect.mark_unbind_pending().unwrap();
-
-    connect.unbind_now().unwrap();
-    assert!(!connect.unbind_pending());
-    assert!(!connect.is_connect_active());
-    assert_eq!(connect.status().state, ConnectState::Unbound);
-    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
-    let state = connect.load();
-    assert!(state.get("hostname").is_none());
-    assert!(state.get("tunnel_token").is_none());
-    assert_eq!(mock.calls().len(), 1);
-    assert_eq!(mock.calls()[0].path, "/api/v1/unregister");
-}
-
-#[test]
-fn a_generic_401_does_not_complete_an_unbind() {
-    let dir = tempfile::tempdir().unwrap();
-    let mock = MockConnect::new(vec![
-        MockReply::json(401, json!({ "error": "invalid" })),
-        MockReply::json(401, json!({ "error": "still invalid" })),
-    ]);
-    let connect = service(dir.path(), mock.url.clone());
-    write_bound(dir.path(), &connect, TOKEN_ZERO);
-    connect.mark_unbind_pending().unwrap();
-
-    assert!(matches!(
-        connect.unbind_now(),
-        Err(ConnectError::InvalidToken)
-    ));
-    assert!(connect.unbind_pending());
-    assert!(!connect.is_connect_active());
-    // A generic 401 is not proof the device was revoked; the credential stays
-    // for the next refresh, so the saved bound state still wins.
-    assert_eq!(connect.status().state, ConnectState::Bound);
-    assert!(dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
-    let calls = mock.calls();
-    assert_eq!(
-        calls
-            .iter()
-            .map(|call| call.path.as_str())
-            .collect::<Vec<_>>(),
-        vec!["/api/v1/unregister", "/api/v1/token/refresh"]
-    );
-    assert!(connect.prepare_factory_reset(true).is_err());
-}
-
-#[test]
-fn pairing_state_can_cancel_its_claim_without_a_credential() {
-    let dir = tempfile::tempdir().unwrap();
-    let mock = MockConnect::new(vec![MockReply {
-        status: 204,
-        body: String::new(),
-    }]);
-    let connect = service(dir.path(), mock.url.clone());
-    write_pairing(dir.path());
-    connect
-        .save(&json!({ "state": "pairing", "bound": false, "paired": false }))
-        .unwrap();
-
-    assert!(connect.can_unbind());
-    connect.unbind_now().unwrap();
-    assert_eq!(connect.status().state, ConnectState::Unbound);
-    assert!(
-        dir.path().join(DEVICE_TOKEN_FILE).exists(),
-        "the device token survives"
-    );
-    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
-    assert_eq!(mock.calls().len(), 1);
-    assert_eq!(mock.calls()[0].path, "/api/v1/devices/pair/cancel");
-}
-
-#[test]
-fn an_unbind_401_recovers_a_rotated_credential_and_retries() {
-    let dir = tempfile::tempdir().unwrap();
-    let next = token(8);
-    let mock = MockConnect::new(vec![
-        MockReply::json(401, json!({ "error": "rotated" })),
-        MockReply::json(200, json!({ "auth_token": next })),
-        MockReply::json(200, json!({ "ok": true })),
-    ]);
-    let connect = service(dir.path(), mock.url.clone());
-    write_bound(dir.path(), &connect, TOKEN_ZERO);
-
-    connect.unbind_now().unwrap();
-    assert!(!connect.unbind_pending());
-    assert_eq!(connect.status().state, ConnectState::Unbound);
-    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
-    let calls = mock.calls();
-    assert_eq!(
-        calls
-            .iter()
-            .map(|call| call.path.as_str())
-            .collect::<Vec<_>>(),
-        vec![
-            "/api/v1/unregister",
-            "/api/v1/token/refresh",
-            "/api/v1/unregister"
-        ]
-    );
-    assert_eq!(
-        calls[0].authorization.as_deref(),
-        Some(format!("Bearer {TOKEN_ZERO}").as_str())
-    );
-    assert_eq!(calls[1].authorization, calls[0].authorization);
-    assert_eq!(
-        calls[2].authorization.as_deref(),
-        Some(format!("Bearer {next}").as_str())
-    );
-}
-
-#[test]
-fn failed_unbind_keeps_only_revocation_material_and_retries_before_pairing() {
-    let dir = tempfile::tempdir().unwrap();
-    let mock = MockConnect::new(vec![
-        MockReply::json(500, json!({ "error": "down" })),
-        MockReply::json(200, json!({ "ok": true })),
-        MockReply::json(404, json!({ "error": "no pairing" })),
-    ]);
-    let connect = service(dir.path(), mock.url.clone());
-    write_bound(dir.path(), &connect, TOKEN_ZERO);
-
-    assert!(matches!(
-        connect.unbind_now(),
-        Err(ConnectError::Unreachable)
-    ));
-    assert!(connect.unbind_pending());
-    assert!(!connect.is_connect_active());
-    assert!(connect.public_hostname().is_none());
-    assert!(!connect.status().tunnel_active);
-    assert!(dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
-    assert_eq!(mock.calls().len(), 1, "pending blocks pairing claims");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(dir.path().join(UNBIND_PENDING_FILE))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-    }
-
-    assert!(
-        !connect.poll_status(),
-        "retry settles unbind, then no pairing is waiting"
-    );
-    assert!(!connect.unbind_pending());
-    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
-    assert_eq!(connect.status().state, ConnectState::Unbound);
-    assert_eq!(connect.device_token().unwrap(), DEVICE_TOKEN);
-    assert_eq!(
-        mock.calls()
-            .iter()
-            .map(|call| call.path.as_str())
-            .collect::<Vec<_>>(),
-        vec![
-            "/api/v1/unregister",
-            "/api/v1/unregister",
-            "/api/v1/devices/pair/claim"
-        ]
-    );
-}
-
-#[test]
-fn replacing_the_device_token_is_local_only_and_keeps_the_binding() {
+fn changing_the_device_token_while_bound_drops_the_bearer_and_leaves_unbound() {
     let dir = tempfile::tempdir().unwrap();
     let mock = MockConnect::new(vec![MockReply::json(200, json!({ "ok": true }))]);
+    let connect = service(dir.path(), mock.url.clone());
+    write_bound(dir.path(), &connect, TOKEN_ZERO);
+    assert!(connect.status().tunnel_active);
+
+    connect
+        .set_device_token("ZZZZ-YYYY-XXXX-WWWW-VVVV")
+        .unwrap();
+    assert!(
+        mock.calls().is_empty(),
+        "a token change asks Connect nothing"
+    );
+    assert_eq!(connect.device_token().unwrap(), "ZZZZYYYYXXXXWWWWVVVV");
+    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
+    assert!(!connect.is_connect_active());
+    let status = connect.status();
+    assert_eq!(status.state, ConnectState::Unbound);
+    assert!(status.hostname.is_none());
+    assert!(status.subdomain.is_none());
+    assert!(!status.tunnel_active);
+    assert!(status.managed, "the Luna stays provisioned");
+    assert!(dir.path().join(CONNECT_MANAGED_FILE).exists());
+    // The saved state no longer names the old account's address or tunnel.
+    let saved = connect.load();
+    for key in ["hostname", "subdomain", "tunnel_token", "account_id"] {
+        assert!(saved.get(key).is_none(), "{key} is cleared");
+    }
+    assert_eq!(saved["bound"], json!(false));
+    assert_eq!(saved["paired"], json!(false));
+    assert_eq!(saved["state"], "unbound");
+    // The new token is consent: the next poll may claim a pairing window.
+    assert!(connect.poll_needed());
+    assert_eq!(connect.poll_interval_secs(false), AGGRESSIVE_POLL_SECS);
+}
+
+#[test]
+fn a_token_change_that_cannot_save_state_leaves_the_old_token_and_no_bearer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockConnect::new(vec![MockReply::json(200, json!({ "ok": true }))]);
+    let connect = service(dir.path(), mock.url.clone());
+    write_bound(dir.path(), &connect, TOKEN_ZERO);
+    // A directory at the state path makes the atomic rename fail, the way a
+    // full or read-only disk would.
+    std::fs::remove_file(dir.path().join("connect.json")).unwrap();
+    std::fs::create_dir(dir.path().join("connect.json")).unwrap();
+
+    assert!(
+        connect
+            .set_device_token("ZZZZ-YYYY-XXXX-WWWW-VVVV")
+            .is_err()
+    );
+    // The new token was staged, never published: a retry has to re-run the
+    // whole change instead of matching the new token and stopping there.
+    assert_eq!(connect.device_token().unwrap(), DEVICE_TOKEN);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(DEVICE_TOKEN_FILE))
+            .unwrap()
+            .trim(),
+        DEVICE_TOKEN
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with("device-token.tmp-"))
+        .collect();
+    assert!(leftovers.is_empty(), "the staged token is removed");
+    // The old bearer is removed before the state save is attempted, so the
+    // failed save leaves nothing that can authenticate.
+    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
+    assert!(connect.token().is_err());
+    assert!(!connect.is_connect_active());
+    assert_eq!(connect.status().state, ConnectState::Unbound);
+    assert!(
+        mock.calls().is_empty(),
+        "a token change asks Connect nothing"
+    );
+
+    // A real failed rename leaves the old state file in place, so put the bound
+    // state back: the retry the person makes then sees exactly what a full
+    // disk would have left behind.
+    std::fs::remove_dir(dir.path().join("connect.json")).unwrap();
+    connect
+        .save(&json!({
+            "state": "bound",
+            "bound": true,
+            "paired": true,
+            "account_id": "acct-old",
+            "hostname": "photos.luna.servers.libreloom.org",
+            "tunnel_token": "mock-token",
+            "tunnel_active": true,
+            "device_token_fingerprint": device_token_fingerprint(DEVICE_TOKEN),
+        }))
+        .unwrap();
+    connect
+        .set_device_token("ZZZZ-YYYY-XXXX-WWWW-VVVV")
+        .unwrap();
+    assert_eq!(connect.device_token().unwrap(), "ZZZZYYYYXXXXWWWWVVVV");
+    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
+    assert!(!connect.is_connect_active());
+    let saved = connect.load();
+    assert_eq!(saved["state"], "unbound");
+    assert!(saved.get("device_token_fingerprint").is_none());
+    assert!(
+        mock.calls().is_empty(),
+        "a token change asks Connect nothing"
+    );
+}
+
+#[test]
+fn a_token_change_leaves_the_new_token_ready_to_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let issued = token(21);
+    let mock = MockConnect::new(vec![
+        MockReply::json(404, json!({ "error": "no pairing" })),
+        MockReply::json(
+            200,
+            json!({
+                "auth_token": issued,
+                "device_id": "device-new",
+                "account_id": "acct-new",
+            }),
+        ),
+    ]);
     let connect = service(dir.path(), mock.url.clone());
     write_bound(dir.path(), &connect, TOKEN_ZERO);
 
     connect
         .set_device_token("ZZZZ-YYYY-XXXX-WWWW-VVVV")
         .unwrap();
+    assert_eq!(connect.status().state, ConnectState::Unbound);
+    assert!(connect.poll_needed());
+
+    assert!(!connect.poll_status(), "no pairing window is open yet");
+    assert!(connect.poll_status());
+    assert!(connect.is_connect_active());
+    assert_eq!(connect.status().state, ConnectState::Bound);
+    assert_eq!(connect.token().unwrap(), issued);
+    assert_eq!(connect.bound_account_id().as_deref(), Some("acct-new"));
+    let calls = mock.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|call| call.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["/api/v1/devices/pair/claim", "/api/v1/devices/pair/claim"]
+    );
+    assert!(calls.iter().all(|call| call.authorization.is_none()));
+    let body: Value = serde_json::from_str(&calls[1].body).unwrap();
+    assert_eq!(body["device_token"], "ZZZZ-YYYY-XXXX-WWWW-VVVV");
+    assert_eq!(body.as_object().unwrap().len(), 1);
+    assert_eq!(
+        connect.load()["device_token_fingerprint"],
+        json!(device_token_fingerprint("ZZZZYYYYXXXXWWWWVVVV")),
+        "the claim ties the credential to the new token"
+    );
+}
+
+#[test]
+fn a_credential_that_does_not_belong_to_the_saved_token_is_ignored_and_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockConnect::new(vec![MockReply::json(
+        200,
+        json!({ "auth_token": token(6) }),
+    )]);
+    let connect = service(dir.path(), mock.url.clone());
+    write_bound(dir.path(), &connect, TOKEN_ZERO);
+    // A link left by an unfinished token change: a live bearer beside unbound
+    // state, with a fingerprint that names a different device token.
+    connect
+        .save(&json!({
+            "state": "unbound",
+            "bound": false,
+            "paired": false,
+            "device_token_fingerprint": device_token_fingerprint("ZZZZYYYYXXXXWWWWVVVV"),
+        }))
+        .unwrap();
+
+    assert!(!connect.is_connect_active());
+    assert!(connect.token().is_err());
+    assert!(!connect.status().connect_active);
+    assert_eq!(connect.status().state, ConnectState::Unbound);
+    assert!(
+        !dir.path().join(CONNECT_CREDENTIAL_FILE).exists(),
+        "the stale bearer is deleted"
+    );
+    assert!(
+        mock.calls().is_empty(),
+        "the stale bearer is never sent to Connect"
+    );
+}
+
+#[test]
+fn saving_the_same_token_restores_a_missing_managed_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let connect = service(dir.path(), "http://127.0.0.1:1".into());
+    write_pairing(dir.path());
+    assert!(!connect.is_connect_managed(), "nothing marked it managed");
+
+    connect.set_device_token(DEVICE_TOKEN).unwrap();
+    assert!(connect.is_connect_managed());
+    assert!(dir.path().join(CONNECT_MANAGED_FILE).exists());
+    assert_eq!(connect.device_token().unwrap(), DEVICE_TOKEN);
+}
+
+#[test]
+fn removing_the_device_token_while_bound_drops_the_bearer_and_stops_polling() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockConnect::new(vec![MockReply::json(200, json!({ "ok": true }))]);
+    let connect = service(dir.path(), mock.url.clone());
+    write_bound(dir.path(), &connect, TOKEN_ZERO);
+
+    connect.remove_device_token().unwrap();
+    assert!(mock.calls().is_empty(), "removing it asks Connect nothing");
+    assert!(!dir.path().join(DEVICE_TOKEN_FILE).exists());
+    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
+    assert!(!connect.poll_needed(), "no device token means no polling");
+    let status = connect.status();
+    assert_eq!(status.state, ConnectState::Unbound);
+    assert!(!status.connect_active);
+    assert!(!status.device_token_set);
+    assert!(status.hostname.is_none());
+    assert!(status.managed);
+    // Removing it again is harmless.
+    connect.remove_device_token().unwrap();
+}
+
+#[test]
+fn saving_the_same_device_token_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockConnect::new(vec![MockReply::json(200, json!({ "ok": true }))]);
+    let connect = service(dir.path(), mock.url.clone());
+    write_bound(dir.path(), &connect, TOKEN_ZERO);
+
+    connect.set_device_token(DEVICE_TOKEN).unwrap();
     assert!(mock.calls().is_empty());
-    assert_eq!(connect.device_token().unwrap(), "ZZZZYYYYXXXXWWWWVVVV");
     assert!(dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
     assert!(connect.is_connect_active());
     assert_eq!(
@@ -1272,54 +1333,35 @@ fn replacing_the_device_token_is_local_only_and_keeps_the_binding() {
 }
 
 #[test]
-fn factory_reset_keep_and_disconnect_have_distinct_pending_behavior() {
+fn a_stale_unbind_pending_file_is_ignored() {
     let dir = tempfile::tempdir().unwrap();
-    let mock = MockConnect::new(vec![MockReply::json(500, json!({ "error": "down" }))]);
+    let next = token(5);
+    let mock = MockConnect::new(vec![
+        MockReply::json(200, json!({ "auth_token": next })),
+        MockReply::json(
+            200,
+            json!({ "hostname": "photos.luna.servers.libreloom.org" }),
+        ),
+    ]);
     let connect = service(dir.path(), mock.url.clone());
     write_bound(dir.path(), &connect, TOKEN_ZERO);
+    // An older build could leave this file behind. Nothing reads it now.
+    std::fs::write(dir.path().join("connect-unbind-pending"), "{}").unwrap();
 
-    connect.prepare_factory_reset(false).unwrap();
     assert!(connect.is_connect_active());
-    assert!(dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
-    assert!(mock.calls().is_empty());
-
-    assert!(connect.prepare_factory_reset(true).is_err());
-    assert!(connect.unbind_pending());
-    assert!(!connect.is_connect_active());
-    assert!(dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
-    assert!(connect.prepare_factory_reset(false).is_err());
-    assert_eq!(mock.calls().len(), 1);
-    assert_eq!(connect.device_token().unwrap(), DEVICE_TOKEN);
-}
-
-#[test]
-fn factory_reset_disconnect_keeps_the_device_token() {
-    let dir = tempfile::tempdir().unwrap();
-    let mock = MockConnect::new(vec![MockReply::json(200, json!({ "ok": true }))]);
-    let connect = service(dir.path(), mock.url.clone());
-    write_bound(dir.path(), &connect, TOKEN_ZERO);
-
-    connect.prepare_factory_reset(true).unwrap();
-    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
-    assert_eq!(connect.status().state, ConnectState::Unbound);
-    assert_eq!(connect.device_token().unwrap(), DEVICE_TOKEN);
-    assert!(
-        dir.path().join(CONNECT_MANAGED_FILE).exists(),
-        "the managed marker survives a reset and stays ready to pair again"
-    );
-}
-
-#[test]
-fn pending_disconnect_blocks_pairing_and_the_magazine() {
-    let dir = tempfile::tempdir().unwrap();
-    let connect = service(dir.path(), "http://127.0.0.1:1".into());
-    write_bound(dir.path(), &connect, TOKEN_ZERO);
-    connect.mark_unbind_pending().unwrap();
-    assert!(connect.unbind_pending());
     assert!(connect.poll_needed());
+    assert_eq!(connect.poll_interval_secs(false), STEADY_POLL_SECS);
+    assert!(connect.poll_status());
+    assert_eq!(connect.status().state, ConnectState::Bound);
+    assert_eq!(connect.token().unwrap(), next);
+    assert!(dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
+    assert_eq!(mock.calls().len(), 2);
     assert_eq!(
-        connect.ensure_device_token_from_mag(),
-        crate::system::factory_mag::MagFetchOutcome::Incomplete
+        mock.calls()
+            .iter()
+            .map(|call| call.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["/api/v1/token/refresh", "/api/v1/status"]
     );
 }
 
@@ -1504,7 +1546,7 @@ fn an_orphaned_cloudflared_counts_as_running_until_it_is_reaped() {
 
 #[cfg(unix)]
 #[test]
-fn unbind_stops_a_supervisor_start_that_is_already_in_flight() {
+fn a_token_change_stops_a_supervisor_start_that_is_already_in_flight() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let bin_dir = dir.path().join("bin");
@@ -1542,21 +1584,21 @@ fn unbind_stops_a_supervisor_start_that_is_already_in_flight() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(log.exists(), "cloudflared start did not begin");
-    let unbinding = {
+    let changing = {
         let connect = connect.clone();
-        std::thread::spawn(move || connect.unbind_now())
+        std::thread::spawn(move || connect.set_device_token("ZZZZ-YYYY-XXXX-WWWW-VVVV"))
     };
     let _ = starting.join().unwrap();
-    unbinding.join().unwrap().unwrap();
+    changing.join().unwrap().unwrap();
 
-    assert!(!connect.unbind_pending());
     assert!(!connect.is_connect_active());
+    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
     assert!(connect.child.lock().unwrap().is_none());
     assert!(connect.ensure_tunnel().is_err());
     assert_eq!(
         std::fs::read_to_string(log).unwrap().lines().count(),
         1,
-        "a queued supervisor must not restart remote access after unbind"
+        "a queued supervisor must not restart remote access after a token change"
     );
 }
 

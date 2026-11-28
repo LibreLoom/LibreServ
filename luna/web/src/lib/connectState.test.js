@@ -8,11 +8,16 @@ describe("Connect UI state", () => {
     expect(isConnectBound({ paired: true, connect_active: true })).toBe(true);
   });
 
-  it("keeps pending and revoked states ahead of a stale paired flag", () => {
-    expect(connectState({ paired: true, unbind_pending: true })).toBe("pending");
+  it("keeps revoked ahead of a stale paired flag", () => {
     expect(connectState({ paired: true, state: "revoked" })).toBe("revoked");
-    expect(connectState({ state: "revoked", revoked: true, unbind_pending: true })).toBe("revoked");
+    expect(connectState({ state: "revoked", revoked: true })).toBe("revoked");
     expect(isConnectBound({ paired: true, state: "revoked" })).toBe(false);
+  });
+
+  it("ignores a stale unbind_pending field", () => {
+    expect(connectState({ paired: true, unbind_pending: true })).toBe("bound");
+    expect(connectState({ paired: false, unbind_pending: true, state: "unbound" })).toBe("unbound");
+    expect(connectState({ state: "revoked", revoked: true, unbind_pending: true })).toBe("revoked");
   });
 
   it("does not call a binding active when Luna reports no working credential", () => {

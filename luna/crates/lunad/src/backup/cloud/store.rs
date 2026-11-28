@@ -759,8 +759,9 @@ fn connect_sentence(body: &[u8]) -> String {
 impl CloudStore for HttpStore {
     fn device_binding(&self) -> Option<String> {
         match &self.credential {
-            // The stable Connect device id from claim time: replacing the
-            // local device token must not change it. None while unpaired.
+            // The stable Connect device id from claim time. A device-token
+            // change ends the link and clears it with the rest of the bound
+            // configuration. None while unpaired.
             Credential::Rolling(connect) => connect.bound_device_id(),
             Credential::Static(_) => None,
         }

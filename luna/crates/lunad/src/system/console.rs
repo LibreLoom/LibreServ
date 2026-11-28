@@ -182,7 +182,6 @@ pub fn help_lines(snap: &ConsoleSnapshot) -> Vec<String> {
             || lower.contains("settings -> about")
             || lower.contains("no longer accepts")
             || lower.contains("reconnect")
-            || lower.contains("disconnecting")
     });
 
     if !snap.ipv4.is_empty() && snap.cable_in && !snap.has_default_route {

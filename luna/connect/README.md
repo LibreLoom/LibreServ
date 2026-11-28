@@ -65,12 +65,16 @@ file; Connect is not asked. Connect's onboarding links to
 `/setup#token=<token>` (URL fragment, never the query string) to prefill it.
 There is no setup grant.
 
-Unbind on the dashboard archives backups (`User -> Backups -> Luna*-uuid`), frees
-the name, and invalidates the rolling credential. Factory reset offers **Keep
-Connect** or **Disconnect**, and the device token survives both. Keep Connect retains the rolling credential and bound
-configuration while clearing local Luna data. Disconnect uses the normal unbind
-flow; if Connect is unavailable, the reset retains pending revocation state and
-blocks remote access and pairing until revocation succeeds.
+Unbinding happens only on the Luna Connect website. It moves the Luna to Past
+Lunas, frees its name, and invalidates the rolling credential; its backups stay
+on the account, and Luna cannot unbind itself. A factory reset keeps the rolling
+credential and the bound configuration while it clears local Luna data, so the
+Luna comes back already linked with a new cloud backup identity, and the device
+token survives too. Changing or removing the device token on Luna clears the
+rolling credential: Luna stops contacting Connect and appears offline there until
+a pairing window is opened again or it is unlinked on the website. A linked Luna
+can have pairing reopened from Devices; its name and address are kept, a
+ten-minute window opens, and a provisioned Luna claims it on its own.
 
 ## Run
 

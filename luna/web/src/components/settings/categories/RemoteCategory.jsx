@@ -19,7 +19,6 @@ const STATUS = {
   unbound: { label: "Not paired", variant: "muted" },
   pairing: { label: "Pairing", variant: "info" },
   bound: { label: "Connected", variant: "success" },
-  pending: { label: "Disconnect pending", variant: "warning" },
   revoked: { label: "Reconnect required", variant: "error" },
 };
 
@@ -37,9 +36,11 @@ export default function RemoteCategory() {
   const address = host ? (host.includes("://") ? host : `https://${host}`) : "";
   const connectError = s.connect_error || "";
   const unreachable = s.connect_unreachable || "";
-  const hardError = connectError || unreachable || (state === "revoked"
-    ? "Luna Connect revoked this Luna. Reconnect it from your Connect account."
-    : "");
+  // A revoked Luna always carries the credential-rejected error, but only the website can fix it.
+  const revoked = state === "revoked";
+  const hardError = revoked
+    ? "Luna Connect revoked this Luna. Reconnect it on the Luna Connect website."
+    : connectError || unreachable || "";
   const tunnelWarn = connected && !hardError ? (s.tunnel_error || "") : "";
   const pill = STATUS[state];
   const isAdmin = useOptionalAuth()?.user?.role === "admin";
@@ -68,8 +69,25 @@ export default function RemoteCategory() {
                 className="rounded-large-element border-2 border-error/30 bg-error/20 px-3 py-3 space-y-2"
                 role="alert"
               >
-                <p className="text-sm text-secondary leading-relaxed">{hardError}</p>
-                {isAdmin && (connectError || state === "revoked") ? (
+                <p className="text-sm text-secondary leading-relaxed">
+                  {revoked ? (
+                    <>
+                      Reconnect this Luna on the{" "}
+                      <a
+                        className="underline"
+                        href={LUNA_CONNECT_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Luna Connect website
+                      </a>
+                      .
+                    </>
+                  ) : (
+                    hardError
+                  )}
+                </p>
+                {isAdmin && connectError && !revoked ? (
                   <Button variant="outline" surface="primary" asChild>
                     <Link to="/settings#about">
                       Open Device token
@@ -112,13 +130,7 @@ export default function RemoteCategory() {
             ) : null}
           </div>
 
-          {state === "pending" && !hardError ? (
-            <p className="text-primary text-sm leading-relaxed" role="status">
-              Remote access and pairing are off until Luna finishes disconnecting.
-            </p>
-          ) : null}
-
-          {!connected && !hardError && state !== "pending" && status.data ? (
+          {!connected && !hardError && status.data ? (
             <p className="text-primary text-sm leading-relaxed">
               {state === "pairing"
                 ? "Luna Connect is waiting for Luna to finish pairing."

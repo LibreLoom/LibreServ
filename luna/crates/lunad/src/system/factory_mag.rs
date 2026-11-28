@@ -19,15 +19,9 @@ pub const MAG_RETRY_DELAY: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MagFetchOutcome {
     AlreadyValid,
-    /// An owed unbind blocks pairing, so the magazine is not read.
-    Incomplete,
     NoMagazine,
-    Fetched {
-        attempts: u32,
-    },
-    ExhaustedRetries {
-        attempts: u32,
-    },
+    Fetched { attempts: u32 },
+    ExhaustedRetries { attempts: u32 },
 }
 
 #[derive(Debug, Clone)]

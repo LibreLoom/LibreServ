@@ -448,7 +448,7 @@ export default [
     title: "Remote access off",
     url: "/settings#luna_connect",
     seed: (w) => { w.connect = { state: "unbound", paired: false, device_token: "7K4M2Q9XR8N36T5W1PZH" }; },
-    check: ["Pairing says to enter the device token in Luna Connect, and offers Open Luna Connect", "Settings -> About -> Advanced -> Device token shows Set, never the token itself", "An Admin can replace the token there, on Luna only"],
+    check: ["Pairing says to enter the device token in Luna Connect, and offers Open Luna Connect", "Settings -> About -> Advanced -> Device token shows Set, never the token itself", "An Admin can check or replace the token there; replacing it ends the Luna's Connect link"],
   },
   {
     id: "settings/remote-on",
@@ -459,15 +459,7 @@ export default [
       w.connect = { state: "bound", paired: true, connect_active: true, enabled: true, backup_unlocked: true, hostname: "kitchen.luna.servers.libreloom.org", device_token: "7K4M2Q9XR8N36T5W1PZH" };
       w.connectActive = true;
     },
-    check: ["Shows it is connected", "Disconnect asks for the Luna password", "Disconnect says the Luna can be connected again later"],
-  },
-  {
-    id: "settings/remote-pending",
-    area: "Settings: Luna Connect",
-    title: "Disconnect still pending",
-    url: "/settings#luna_connect",
-    seed: (w) => { w.connect = { state: "bound", paired: false, connect_active: false, unbind_pending: true, device_token: "7K4M2Q9XR8N36T5W1PZH" }; w.connectActive = false; },
-    check: ["Remote access and pairing are off until disconnecting finishes", "Cloud backup says it stays off until then", "Retry disconnect asks for the Luna password"],
+    check: ["Shows it is connected, with its address", "Manage on Luna Connect opens the website", "Nothing in Luna offers to disconnect it"],
   },
   {
     id: "settings/remote-revoked",
@@ -475,7 +467,7 @@ export default [
     title: "Connect revoked this Luna",
     url: "/settings#luna_connect",
     seed: (w) => { w.connect = { state: "revoked", paired: false, connect_active: false, device_token: "7K4M2Q9XR8N36T5W1PZH" }; w.connectActive = false; },
-    check: ["Reconnect-required state is shown in plain words", "Cloud backup says to reconnect before turning it on", "Settings -> About -> Advanced -> Device token still lets an Admin replace the token"],
+    check: ["Reconnect-required state is shown in plain words, with a link to the Luna Connect website", "Cloud backup says to reconnect before turning it on", "Settings -> About -> Advanced -> Device token offers the website, not a token change, as the fix"],
   },
   {
     id: "settings/about-versions",
@@ -571,7 +563,7 @@ export default [
     area: "Settings: About",
     title: "Erase and start over",
     url: "/settings#about",
-    check: ["Asks for the Luna password and clear confirmation naming what is erased", "Always offers Keep Connect or Disconnect", "Disconnect says the Luna can be connected again later", "Confirming sends you to setup"],
+    check: ["Asks for the Luna password and clear confirmation naming what is erased", "Says resetting does not unlink this Luna from Luna Connect, and that cloud backups are left alone", "Confirming sends you to setup"],
   },
   {
     id: "settings/factory-reset-fails",
