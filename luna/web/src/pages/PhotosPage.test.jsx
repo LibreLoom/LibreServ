@@ -3468,8 +3468,10 @@ describe("PhotosPage", () => {
       disconnect() {}
     });
     let found = 1;
-    let releaseNext;
-    const nextHold = new Promise((resolve) => { releaseNext = resolve; });
+    /** @type {Map<number, () => void>} */
+    const holds = new Map();
+    /** @type {Promise<void>[]} */
+    const pending = [];
     let firstPageCalls = 0;
     const jsonHeaders = { "Content-Type": "application/json" };
     vi.stubGlobal("fetch", vi.fn(async (url) => {
@@ -3498,10 +3500,16 @@ describe("PhotosPage", () => {
             next_offset: 1, has_more: true,
           }), { status: 200, headers: jsonHeaders });
         }
-        await nextHold;
+        if (!holds.has(offset)) {
+          holds.set(offset, () => {});
+          pending.push(new Promise((resolve) => { holds.set(offset, resolve); }));
+        }
+        await pending[offset - 1];
+        const day = offset === 1 ? 946_684_800 : 833_030_400;
+        const path = offset === 1 ? "two.jpg" : "three.jpg";
         return new Response(JSON.stringify({
-          items: [{ drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 946_684_800, thumb: "/t2", kind: "image" }],
-          next_offset: 2, has_more: false,
+          items: [{ drive_id: "a", path, name: path, taken_at: day, thumb: `/t${offset}`, kind: "image" }],
+          next_offset: offset + 1, has_more: offset < 2,
         }), { status: 200, headers: jsonHeaders });
       }
       return new Response("[]", { status: 200, headers: jsonHeaders });
@@ -3511,25 +3519,35 @@ describe("PhotosPage", () => {
     const user = userEvent.setup();
     renderPhotos({ client });
     expect(await screen.findByLabelText("one.jpg")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "More options" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Jump to a day" }));
-    fireEvent.change(screen.getByLabelText("Day to jump to"), { target: { value: "2019-01-01" } });
-    expect(await screen.findByText("Loading more…")).toBeInTheDocument();
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    const beforeCompletion = firstPageCalls;
 
-    // A distinct scan completion lands while the jump's next page is in flight.
+    // Arm the idle throttle with a first completion refresh while idle.
     found = 2;
     await act(async () => { await client.invalidateQueries({ queryKey: ["photos-status"] }); });
-    // An identical tick must not replace the queued completion.
+    await waitFor(() => expect(firstPageCalls).toBeGreaterThanOrEqual(2));
+    const armed = firstPageCalls;
+
+    await user.click(screen.getByRole("button", { name: "More options" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Jump to a day" }));
+    fireEvent.change(screen.getByLabelText("Day to jump to"), { target: { value: "1990-01-01" } });
+    expect(await screen.findByText("Loading more…")).toBeInTheDocument();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    // A second, distinct completion lands while the jump is paging. An
+    // identical tick must not replace it, and a settled-page gap must not let
+    // the queue drain before the jump requests its next page.
+    found = 3;
     await act(async () => { await client.invalidateQueries({ queryKey: ["photos-status"] }); });
+    await act(async () => { await client.invalidateQueries({ queryKey: ["photos-status"] }); });
+    const beforeCompletion = firstPageCalls;
+    await act(async () => { holds.get(1)?.(); });
+    await waitFor(() => expect(holds.has(2)).toBe(true));
     expect(firstPageCalls).toBe(beforeCompletion);
 
-    await act(async () => { releaseNext(); });
-    expect(await screen.findByLabelText("two.jpg")).toBeInTheDocument();
-    // The completion ran once, even though a refresh from another completion
-    // could have happened moments ago (the idle throttle is skipped for it).
-    await waitFor(() => expect(firstPageCalls).toBe(beforeCompletion + 1));
+    await act(async () => { holds.get(2)?.(); });
+    expect(await screen.findByLabelText("three.jpg")).toBeInTheDocument();
+    // The distinct completion runs even though the throttle window from the
+    // first refresh has not elapsed.
+    await waitFor(() => expect(firstPageCalls).toBeGreaterThan(beforeCompletion));
   });
 
   it("keeps a newer selection when a dismissed batch finishes later", async () => {

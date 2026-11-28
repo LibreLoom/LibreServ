@@ -1171,6 +1171,11 @@ export default function PhotosPage() {
 
   // Keep multi-select items in sync with visible photos.
   const selection = useMultiSelect({ items: photos });
+  // Async mutation callbacks close over the render that created them. Read the
+  // live selection through a ref so a late reconciliation cannot clear a
+  // selection the person changed while its probes were in flight.
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
   // `exit` keeps one identity for the hook's lifetime; capture it so effects
   // above can end selection without depending on the whole selection object.
   const endSelection = selection.exit;
@@ -1756,9 +1761,10 @@ export default function PhotosPage() {
     }
     // A late completion must not clear a selection the person made after
     // dismissing this batch, or an album target they opened in the meantime.
+    const current = selectionRef.current.selectedItems;
     const ownsSelection =
-      selection.selectedItems.length === items.length
-      && items.every((photo) => selection.selectedItems.some(
+      current.length === items.length
+      && items.every((photo) => current.some(
         (s) => s.drive_id === photo.drive_id && s.path === photo.path,
       ));
     if (ownsSelection) {
@@ -1794,7 +1800,16 @@ export default function PhotosPage() {
     // a value returned by mutationFn is not passed to onError. Capture the
     // pre-delete Trash snapshot here so the reconciliation probe can compare
     // against it.
-    onMutate: async ({ items, before }) => snapshotForTrashBatch(items, before),
+    onMutate: async ({ items, before }) => {
+      const snapshot = await snapshotForTrashBatch(items, before);
+      // Reconciliation needs a baseline for every drive before any delete:
+      // without one, a landed-but-unconfirmed delete would become its own
+      // baseline on retry and strand the batch at the same photo forever.
+      if (items.some((photo) => snapshot[photo.drive_id] === null)) {
+        throw new Error("Luna couldn't check Trash. Try moving these photos again.");
+      }
+      return snapshot;
+    },
     mutationFn: async (args) => {
       const { items, trashed } = args;
       for (const photo of items) {
@@ -2198,7 +2213,11 @@ export default function PhotosPage() {
     // A 30,000-photo library is ~375 pages at 80 per page. Keep going until
     // the loaded span actually covers the target; 1000 is only a runaway guard.
     if (!covered && photoQuery.hasNextPage && jumpPagesRef.current < 1000) {
-      if (!photoQuery.isFetchingNextPage) {
+      // isFetching is also true for fetchNextPage, so only hold a genuine
+      // first-page refetch (a completion refresh) — otherwise TanStack Query
+      // cancels it by default and the new results are lost.
+      const firstPageRefreshing = photoQuery.isFetching && !photoQuery.isFetchingNextPage;
+      if (!photoQuery.isFetchingNextPage && !firstPageRefreshing) {
         jumpPagesRef.current += 1;
         photoQuery.fetchNextPage();
       }
