@@ -150,7 +150,7 @@ export function FinishingTransferAnimation() {
             style={{ animation: "stream-rtl-travel 6s linear infinite backwards", animationDelay: "1.4s" }}
           >
             <div
-              className="flex w-max shrink-0 items-center gap-6 whitespace-nowrap ml-auto"
+              className="flex w-max shrink-0 items-center gap-6 whitespace-nowrap"
               style={{ animation: "stream-rtl-self 6s linear infinite backwards", animationDelay: "1.4s" }}
             >
               <span className="text-foreground font-medium tracking-wide">

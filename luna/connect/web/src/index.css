@@ -204,15 +204,17 @@ select:focus:not(:focus-visible) {
   0%   { transform: translateX(-100%); }
   100% { transform: translateX(0); }
 }
+/* Right to left: the wrapper starts one track-width to the right and the text
+   slides left by its own width, so the path never depends on the text fitting. */
 @keyframes stream-rtl-travel {
-  0%   { transform: translateX(0);     opacity: 0; }
+  0%   { transform: translateX(100%); opacity: 0; }
   8%   { opacity: 1; }
   92%  { opacity: 1; }
-  100% { transform: translateX(-100%); opacity: 0; }
+  100% { transform: translateX(0);    opacity: 0; }
 }
 @keyframes stream-rtl-self {
-  0%   { transform: translateX(100%); }
-  100% { transform: translateX(0); }
+  0%   { transform: translateX(0); }
+  100% { transform: translateX(-100%); }
 }
 
 @keyframes glyph-morph {
