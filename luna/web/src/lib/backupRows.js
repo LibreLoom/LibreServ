@@ -60,6 +60,40 @@ export function buildBackupRows(driveList = [], cloudList = []) {
 export const PAUSED_FROM_DRIVE_HINT =
   "Luna found this backup on a drive, not in its own records. Check it's one you want, then resume it.";
 
+/** lunad's reason while cloud backups wait for a Luna Connect device token. */
+const CONNECT_NOT_SET_UP =
+  "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups.";
+
+/** What a cloud backup says once the link is gone but the device token is still saved. */
+export const LINK_AGAIN_REASON =
+  "Waiting for this Luna to be linked again on the Luna Connect website.";
+
+/**
+ * True when this Luna had a Luna Connect link and no longer does, while its device token is
+ * still saved: a remote unbind or a revocation, not a Luna that was never set up.
+ * @param {{ managed?: boolean, device_token_set?: boolean, connect_active?: boolean } | null | undefined} connect
+ */
+export function connectLinkGone(connect) {
+  return Boolean(connect)
+    && connect.managed === true
+    && connect.device_token_set === true
+    && connect.connect_active === false;
+}
+
+/**
+ * A cloud backup waiting on Connect says how to set a device token. After a remote unbind or
+ * revoke the token is already saved, so another one would not link it: the row should name the
+ * website instead. Returns the row unchanged when that is not its wait.
+ * @param {any} backup
+ * @param {any} connect
+ * @returns {any}
+ */
+export function withConnectLinkReason(backup, connect) {
+  if (!backup || backup.kind !== "cloud" || !connectLinkGone(connect)) return backup;
+  if (backupWaitingReason(backup) !== CONNECT_NOT_SET_UP) return backup;
+  return { ...backup, waiting_reason: LINK_AGAIN_REASON, last_error: LINK_AGAIN_REASON };
+}
+
 /**
  * Backup lists carry a waiting reason. Manual run responses still carry prose.
  * @param {{ kind?: string, last_error?: string, waiting_reason?: string | null }} backup
@@ -83,7 +117,7 @@ export function backupWaitingReason({ kind, last_error: error, waiting_reason: r
   }
   if (error.startsWith("Cloud storage is full.")) return error;
   if (
-    error === "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups." ||
+    error === CONNECT_NOT_SET_UP ||
     error.startsWith("Add a payment card at connect.luna.libreloom.org") ||
     error === "Add a payment card at Luna Connect (connect.luna.libreloom.org), then start the cloud backup."
   ) return error;

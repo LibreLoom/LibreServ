@@ -80,6 +80,21 @@ describe("RemoteCategory", () => {
     expect(screen.getByText(/Remote access is set up, but it is not running yet/)).toBeTruthy();
   });
 
+  it("does not show Connected for a saved bound state without a working credential", async () => {
+    answer({
+      state: "bound",
+      paired: true,
+      connect_active: false,
+      hostname: "photos.luna.servers.libreloom.org",
+      connect_error: "Luna Connect no longer accepts this Luna's connection.",
+    });
+    renderPage();
+
+    expect(await screen.findByText("Not paired")).toBeInTheDocument();
+    expect(screen.queryByText("Connected")).not.toBeInTheDocument();
+    expect(screen.getByText("Luna Connect no longer accepts this Luna's connection.")).toBeInTheDocument();
+  });
+
   it("shows Connect errors without sending Members to an Admin-only settings page", async () => {
     mockRole = "member";
     answer({ paired: false, connect_active: false, connect_error: "Luna Connect needs attention." });

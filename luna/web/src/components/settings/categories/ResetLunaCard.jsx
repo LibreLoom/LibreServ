@@ -77,7 +77,7 @@ export default function ResetLunaCard({ index = 0 }) {
           onChange={(e) => setPassword(e.target.value)}
         />
         <p className="mt-3 text-sm text-primary">
-          Resetting doesn&apos;t unlink this Luna from Luna Connect. You can unlink it on the Luna Connect website.
+          If this Luna is linked, you can disconnect it on the Luna Connect website.
         </p>
       </ConfirmModal>
     </SettingsCard>

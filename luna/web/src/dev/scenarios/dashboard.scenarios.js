@@ -173,9 +173,9 @@ export default [
     check: [
       NEEDS,
       "The row says to reconnect this Luna on the Luna Connect website",
-      "Its button opens Settings -> About -> Advanced -> Device token, which links the Luna Connect website for a revoked Luna",
+      "Its button opens the Luna Connect website, where this Luna is relinked",
       "The revoked state is explained without asking for a replacement token",
-      "A notice says this Luna is not linked to Luna Connect, so cloud backups are paused",
+      "A notice says cloud backups are paused because this Luna is not connected to Luna Connect",
     ],
   },
   {

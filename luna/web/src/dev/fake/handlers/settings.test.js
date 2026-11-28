@@ -39,9 +39,14 @@ describe("fake device token writes", () => {
     const response = await putJson("/api/v1/connect/device-token", { device_token: "7k4m-2q9x-r8n3-6t5w-1pzh" });
 
     expect(response.status).toBe(200);
-    expect(world.connect).toMatchObject({ state: "unbound", device_token: TOKEN });
+    expect(await response.json()).toEqual({
+      ok: true,
+      message: "Luna will use this device token to pair with Luna Connect. Keep this page open.",
+    });
+    expect(world.connect).toMatchObject({ state: "unbound", device_token: TOKEN, managed: true });
     const status = await (await window.fetch("/api/v1/connect/status")).json();
     expect(status.device_token_set).toBe(true);
+    expect(status.managed).toBe(true);
   });
 
   it("refuses a token that is not 20 characters", async () => {
@@ -115,8 +120,11 @@ describe("fake DELETE /api/v1/connect/device-token", () => {
 
     expect(response.status).toBe(200);
     expect(world.connect.device_token).toBeNull();
+    expect(world.connect.managed).toBe(true);
     const status = await (await window.fetch("/api/v1/connect/status")).json();
     expect(status.device_token_set).toBe(false);
+    // lunad keeps the managed marker: this Luna still was provisioned for Connect.
+    expect(status.managed).toBe(true);
   });
 
   it("removes the token and ends the link while paired", async () => {

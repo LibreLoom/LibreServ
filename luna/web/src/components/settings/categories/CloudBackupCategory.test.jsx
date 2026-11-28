@@ -21,12 +21,18 @@ function stubApi({
   backups = [],
   runResponse = /** @type {any} */ ({ done: true }),
   phrase = /** @type {any} */ ({ set: false }),
+  connectExtra = /** @type {any} */ ({}),
 } = {}) {
   const fetchMock = vi.fn(async (url, options = {}) => {
     const method = options.method || "GET";
     if (url === "/api/v1/auth/status") return json({ has_admin: true, connect_active: connected });
     if (url === "/api/v1/connect/status") {
-      return json({ state, connect_active: connected, cloud_backup: !connected ? "not_linked" : cardOnFile ? "ready" : "no_payment" });
+      return json({
+        state,
+        connect_active: connected,
+        cloud_backup: !connected ? "not_linked" : cardOnFile ? "ready" : "no_payment",
+        ...connectExtra,
+      });
     }
     if (url === "/api/v1/cloud/phrase" && method === "GET") return json(phrase);
     if (url === "/api/v1/cloud/backups" && method === "GET") return json(backups);
@@ -183,6 +189,35 @@ describe("CloudBackupCategory", () => {
       "/api/v1/connect/status",
       expect.objectContaining({ cache: "no-store" }),
     ));
+  });
+
+  it("waits for the website when the link is gone but the device token is still saved", async () => {
+    stubApi({
+      connected: false,
+      state: "unbound",
+      connectExtra: { managed: true, device_token_set: true },
+    });
+    renderCard();
+
+    expect(
+      await screen.findByText("Waiting for this Luna to be linked again on the Luna Connect website."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open Luna Connect/ })).toHaveAttribute(
+      "href",
+      "https://connect.luna.libreloom.org",
+    );
+    expect(screen.queryByRole("link", { name: /Open Device token/ })).toBeNull();
+  });
+
+  it("says Luna Connect is waiting while a pairing window is open", async () => {
+    stubApi({ connected: false, state: "pairing" });
+    renderCard();
+
+    expect(
+      await screen.findByText("Luna Connect is waiting for Luna to finish pairing."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Open Device token/ })).toBeNull();
+    expect(screen.getByText("Recovery phrase")).toBeInTheDocument();
   });
 
   it("explains revoked recovery instead of asking to pair again", async () => {

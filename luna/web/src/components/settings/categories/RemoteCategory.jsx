@@ -42,7 +42,9 @@ export default function RemoteCategory() {
     ? "Luna Connect revoked this Luna. Reconnect it on the Luna Connect website."
     : connectError || unreachable || "";
   const tunnelWarn = connected && !hardError ? (s.tunnel_error || "") : "";
-  const pill = STATUS[state];
+  // A saved "bound" state with no working credential is not a connection: never a green pill.
+  const shownState = state === "bound" && !connected ? "unbound" : state;
+  const pill = STATUS[shownState];
   const isAdmin = useOptionalAuth()?.user?.role === "admin";
 
   return (

@@ -338,6 +338,10 @@ fn unbound_device_polls_claim_until_it_receives_a_credential() {
                 "refresh_after_seconds": 300,
             }),
         ),
+        MockReply::json(
+            200,
+            json!({ "hostname": "photos.luna.servers.libreloom.org" }),
+        ),
     ]);
     let connect = service(dir.path(), mock.url.clone());
     write_pairing(dir.path());
@@ -380,13 +384,17 @@ fn unbound_device_polls_claim_until_it_receives_a_credential() {
         );
     }
     let calls = mock.calls();
-    assert_eq!(calls.len(), 2);
-    assert!(
-        calls
-            .iter()
-            .all(|call| call.path == "/api/v1/devices/pair/claim")
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].path, "/api/v1/devices/pair/claim");
+    assert_eq!(calls[1].path, "/api/v1/devices/pair/claim");
+    assert!(calls[0].authorization.is_none());
+    assert!(calls[1].authorization.is_none());
+    // The claim pulls status with the new credential in the same cycle.
+    assert_eq!(calls[2].path, "/api/v1/status");
+    assert_eq!(
+        calls[2].authorization.as_deref(),
+        Some(format!("Bearer {first}").as_str())
     );
-    assert!(calls.iter().all(|call| call.authorization.is_none()));
     let body: Value = serde_json::from_str(&calls[1].body).unwrap();
     assert_eq!(body["device_token"], "7K4M-2Q9X-R8N3-6T5W-1PZH");
     assert_eq!(body.as_object().unwrap().len(), 1);
@@ -414,15 +422,26 @@ fn a_successful_claim_writes_the_managed_marker() {
     let dir = tempfile::tempdir().unwrap();
     let issued = token(12);
     let data_dir = dir.path().to_path_buf();
+    let removed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mark = removed.clone();
     let mock = MockConnect::with_before_reply(
-        vec![MockReply::json(
-            200,
-            json!({ "auth_token": issued, "device_id": "device-m" }),
-        )],
+        vec![
+            MockReply::json(
+                200,
+                json!({ "auth_token": issued, "device_id": "device-m" }),
+            ),
+            MockReply::json(
+                200,
+                json!({ "hostname": "photos.luna.servers.libreloom.org" }),
+            ),
+        ],
         Some(Box::new(move || {
             // Disappear the marker while the claim is in flight: the success
-            // path has to write it back next to the issued credential.
-            let _ = std::fs::remove_file(data_dir.join(CONNECT_MANAGED_FILE));
+            // path has to write it back next to the issued credential. The
+            // claim's status request must not remove it a second time.
+            if !mark.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let _ = std::fs::remove_file(data_dir.join(CONNECT_MANAGED_FILE));
+            }
         })),
     );
     let connect = service(dir.path(), mock.url.clone());
@@ -463,6 +482,10 @@ fn a_fresh_luna_with_a_provisioned_device_token_pairs_on_its_first_claim() {
             200,
             json!({ "auth_token": issued, "device_id": "device-first" }),
         ),
+        MockReply::json(
+            200,
+            json!({ "hostname": "first.luna.servers.libreloom.org" }),
+        ),
     ]);
     let connect = service(dir.path(), mock.url.clone());
     // Nothing on disk yet: no token, no credential, no marker.
@@ -492,13 +515,16 @@ fn a_fresh_luna_with_a_provisioned_device_token_pairs_on_its_first_claim() {
     assert_eq!(connect.device_token().unwrap(), DEVICE_TOKEN);
 
     let calls = mock.calls();
-    assert_eq!(calls.len(), 2);
-    assert!(
-        calls
-            .iter()
-            .all(|call| call.path == "/api/v1/devices/pair/claim")
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].path, "/api/v1/devices/pair/claim");
+    assert_eq!(calls[1].path, "/api/v1/devices/pair/claim");
+    assert!(calls[0].authorization.is_none());
+    assert!(calls[1].authorization.is_none());
+    assert_eq!(calls[2].path, "/api/v1/status");
+    assert_eq!(
+        calls[2].authorization.as_deref(),
+        Some(format!("Bearer {issued}").as_str())
     );
-    assert!(calls.iter().all(|call| call.authorization.is_none()));
 }
 
 #[test]
@@ -548,6 +574,10 @@ fn a_revoked_luna_claims_a_reopened_pairing_window() {
         MockReply::json(
             200,
             json!({ "auth_token": issued, "device_id": "device-revoked" }),
+        ),
+        MockReply::json(
+            200,
+            json!({ "hostname": "photos.luna.servers.libreloom.org" }),
         ),
     ]);
     let connect = service(dir.path(), mock.url.clone());
@@ -976,10 +1006,10 @@ fn a_normal_route_rejection_recovers_an_immediate_rotation() {
 }
 
 #[test]
-fn a_rejected_refresh_stops_remote_access_and_requires_recovery() {
+fn a_generic_refresh_rejection_drops_the_credential_without_revoking() {
     let dir = tempfile::tempdir().unwrap();
     let mock = MockConnect::new(vec![
-        MockReply::json(401, json!({ "error": "revoked" })),
+        MockReply::json(401, json!({ "error": "unknown credential" })),
         MockReply::json(404, json!({ "error": "no pairing" })),
     ]);
     let connect = service(dir.path(), mock.url.clone());
@@ -987,25 +1017,25 @@ fn a_rejected_refresh_stops_remote_access_and_requires_recovery() {
 
     assert!(!connect.poll_status());
     let status = connect.status();
-    assert_eq!(status.state, ConnectState::Revoked);
+    // A generic 401 is a lost credential, not a revocation.
+    assert_eq!(status.state, ConnectState::Unbound);
     assert!(!status.connect_active);
     assert!(!status.tunnel_active);
     assert!(status.hostname.is_none());
-    assert_eq!(
-        status.connect_error.as_deref(),
-        Some(CREDENTIAL_REJECTED_MSG)
+    assert!(
+        status.connect_error.is_none(),
+        "no copy may claim Luna Connect revoked this Luna"
     );
     assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
     assert!(
-        !dir.path().join("connect-unbind-pending").exists(),
-        "a revocation writes no pending marker"
+        dir.path().join(CONNECT_MANAGED_FILE).exists(),
+        "a lost credential keeps the managed marker"
     );
     assert!(
         dir.path().join(DEVICE_TOKEN_FILE).exists(),
         "the device token survives"
     );
-    // A managed revoked Luna keeps claiming a reopened pairing window at the
-    // fast interval, without presenting the revoked credential.
+    // Claim polling continues so a reopened pairing window lands.
     assert!(connect.poll_needed());
     assert_eq!(connect.poll_interval_secs(false), AGGRESSIVE_POLL_SECS);
     assert!(!connect.poll_status());
@@ -1014,6 +1044,48 @@ fn a_rejected_refresh_stops_remote_access_and_requires_recovery() {
     assert_eq!(calls[0].path, "/api/v1/token/refresh");
     assert_eq!(calls[1].path, "/api/v1/devices/pair/claim");
     assert!(calls[1].authorization.is_none());
+}
+
+#[test]
+fn a_generic_status_rejection_after_rotation_recovery_drops_the_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = token(1);
+    let mock = MockConnect::new(vec![
+        MockReply::json(200, json!({ "auth_token": first })),
+        // The status route rejects the rotated credential...
+        MockReply::json(401, json!({ "error": "unknown credential" })),
+        // ...and the refresh-overlap recovery is refused too, so it is gone.
+        MockReply::json(401, json!({ "error": "unknown credential" })),
+        MockReply::json(404, json!({ "error": "no pairing" })),
+    ]);
+    let connect = service(dir.path(), mock.url.clone());
+    write_bound(dir.path(), &connect, TOKEN_ZERO);
+    connect.refresh_credential(true).unwrap();
+
+    assert!(!connect.poll_status());
+    let status = connect.status();
+    assert_eq!(status.state, ConnectState::Unbound);
+    assert!(status.connect_error.is_none());
+    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
+    assert!(connect.is_connect_managed());
+    assert!(connect.poll_needed());
+    assert_eq!(
+        mock.calls()
+            .iter()
+            .map(|call| call.path.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "/api/v1/token/refresh",
+            "/api/v1/status",
+            "/api/v1/token/refresh",
+        ]
+    );
+
+    assert!(!connect.poll_status(), "no pairing window was reopened");
+    assert_eq!(
+        mock.calls().last().unwrap().path,
+        "/api/v1/devices/pair/claim"
+    );
 }
 
 #[test]
@@ -1044,6 +1116,164 @@ fn an_explicit_revocation_stops_remote_access_without_a_refresh_retry() {
             .collect::<Vec<_>>(),
         vec!["/api/v1/token/refresh", "/api/v1/status"]
     );
+}
+
+#[test]
+fn an_explicit_revocation_on_refresh_stays_revoked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockConnect::new(vec![MockReply::json(
+        403,
+        json!({ "code": "device_revoked" }),
+    )]);
+    let connect = service(dir.path(), mock.url.clone());
+    write_bound(dir.path(), &connect, TOKEN_ZERO);
+
+    assert!(!connect.poll_status());
+    let status = connect.status();
+    assert_eq!(status.state, ConnectState::Revoked);
+    assert!(!status.connect_active);
+    assert_eq!(
+        status.connect_error.as_deref(),
+        Some(CREDENTIAL_REJECTED_MSG)
+    );
+    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
+    assert!(dir.path().join(DEVICE_TOKEN_FILE).exists());
+    assert_eq!(mock.calls().len(), 1);
+    assert_eq!(mock.calls()[0].path, "/api/v1/token/refresh");
+}
+
+#[test]
+fn a_saved_bound_state_without_a_credential_reports_unbound() {
+    let dir = tempfile::tempdir().unwrap();
+    let connect = service(dir.path(), "http://127.0.0.1:1".into());
+    write_pairing(dir.path());
+    write_managed(dir.path());
+    connect
+        .save(&json!({
+            "state": "bound",
+            "bound": true,
+            "paired": true,
+            "account_id": "acct-old",
+            "hostname": "photos.luna.servers.libreloom.org",
+            "tunnel_token": "mock-token",
+        }))
+        .unwrap();
+    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
+
+    let status = connect.status();
+    // No credential means not linked yet, never "revoked".
+    assert_eq!(status.state, ConnectState::Unbound);
+    assert!(!status.connect_active);
+    assert!(!status.paired);
+    assert!(status.unclaimed);
+    assert!(status.hostname.is_none());
+    assert!(status.subdomain.is_none());
+    assert!(!status.tunnel_active);
+    assert!(
+        status.connect_error.is_none(),
+        "a missing credential is not a revocation notice"
+    );
+    assert!(status.managed);
+    assert!(status.device_token_set);
+    assert!(connect.poll_needed(), "it keeps claiming");
+}
+
+#[test]
+fn a_claim_applies_the_status_reply_so_a_reopen_returns_its_address_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let issued = token(30);
+    let mock = MockConnect::new(vec![
+        // The reopen: the old credential stops working without a revocation.
+        MockReply::json(401, json!({ "error": "unknown credential" })),
+        // This Luna claims the reopened window...
+        MockReply::json(
+            200,
+            json!({
+                "auth_token": issued,
+                "device_id": "device-reopen",
+                "account_id": "acct-reopen",
+                "refresh_after_seconds": 300,
+            }),
+        ),
+        // ...and the status reply restores what the account kept.
+        MockReply::json(
+            200,
+            json!({
+                "hostname": "photos.luna.servers.libreloom.org",
+                "subdomain": "photos",
+                "tunnel_token": "mock-reopened-token",
+                "backup_unlocked": true,
+                "backup_sources": ["/media/photos"],
+                "wan_ip": "203.0.113.9",
+            }),
+        ),
+    ]);
+    let connect = service(dir.path(), mock.url.clone());
+    write_bound(dir.path(), &connect, TOKEN_ZERO);
+
+    assert!(!connect.poll_status(), "the old credential is dropped");
+    assert_eq!(connect.status().state, ConnectState::Unbound);
+    assert!(connect.status().connect_error.is_none());
+    assert!(connect.status().hostname.is_none());
+
+    assert!(connect.poll_status(), "the reopen is claimed");
+    let status = connect.status();
+    assert_eq!(status.state, ConnectState::Bound);
+    assert_eq!(
+        status.hostname.as_deref(),
+        Some("photos.luna.servers.libreloom.org")
+    );
+    assert_eq!(status.subdomain.as_deref(), Some("photos"));
+    assert!(status.tunnel_active);
+    assert!(status.backup_unlocked);
+    assert_eq!(status.cloud_backup, CLOUD_BACKUP_READY);
+    assert_eq!(connect.bound_account_id().as_deref(), Some("acct-reopen"));
+    assert_eq!(
+        connect.wan_ip().map(|ip| ip.to_string()).as_deref(),
+        Some("203.0.113.9")
+    );
+    assert!(status.connect_error.is_none());
+    assert!(status.connect_unreachable.is_none());
+    assert_eq!(
+        mock.calls()
+            .iter()
+            .map(|call| call.path.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "/api/v1/token/refresh",
+            "/api/v1/devices/pair/claim",
+            "/api/v1/status",
+        ]
+    );
+    assert_eq!(
+        mock.calls()[2].authorization.as_deref(),
+        Some(format!("Bearer {issued}").as_str())
+    );
+}
+
+#[test]
+fn a_claim_survives_a_failed_status_pull() {
+    let dir = tempfile::tempdir().unwrap();
+    let issued = token(31);
+    let mock = MockConnect::new(vec![
+        MockReply::json(
+            200,
+            json!({ "auth_token": issued, "device_id": "device-1" }),
+        ),
+        MockReply::json(500, json!({ "error": "status is down" })),
+    ]);
+    let connect = service(dir.path(), mock.url.clone());
+    write_pairing(dir.path());
+    write_managed(dir.path());
+
+    assert!(connect.poll_status(), "the claim itself succeeded");
+    let status = connect.status();
+    assert_eq!(status.state, ConnectState::Bound);
+    assert!(status.connect_active);
+    assert!(status.managed);
+    assert!(status.connect_unreachable.is_some());
+    assert_eq!(connect.token().unwrap(), issued);
+    assert!(dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
 }
 
 #[test]
@@ -1210,6 +1440,7 @@ fn a_token_change_leaves_the_new_token_ready_to_claim() {
                 "account_id": "acct-new",
             }),
         ),
+        MockReply::json(200, json!({ "hostname": "new.luna.servers.libreloom.org" })),
     ]);
     let connect = service(dir.path(), mock.url.clone());
     write_bound(dir.path(), &connect, TOKEN_ZERO);
@@ -1232,9 +1463,18 @@ fn a_token_change_leaves_the_new_token_ready_to_claim() {
             .iter()
             .map(|call| call.path.as_str())
             .collect::<Vec<_>>(),
-        vec!["/api/v1/devices/pair/claim", "/api/v1/devices/pair/claim"]
+        vec![
+            "/api/v1/devices/pair/claim",
+            "/api/v1/devices/pair/claim",
+            "/api/v1/status"
+        ]
     );
-    assert!(calls.iter().all(|call| call.authorization.is_none()));
+    assert!(calls[0].authorization.is_none());
+    assert!(calls[1].authorization.is_none());
+    assert_eq!(
+        calls[2].authorization.as_deref(),
+        Some(format!("Bearer {issued}").as_str())
+    );
     let body: Value = serde_json::from_str(&calls[1].body).unwrap();
     assert_eq!(body["device_token"], "ZZZZ-YYYY-XXXX-WWWW-VVVV");
     assert_eq!(body.as_object().unwrap().len(), 1);

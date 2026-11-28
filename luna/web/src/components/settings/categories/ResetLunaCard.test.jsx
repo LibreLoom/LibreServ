@@ -57,8 +57,9 @@ describe("ResetLunaCard", () => {
 
     const dialog = await openResetDialog(user);
     expect(within(dialog).getByText(/cloud backups are left alone/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/doesn.t unlink this Luna from Luna Connect/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/unlink it on the Luna Connect website/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("If this Luna is linked, you can disconnect it on the Luna Connect website."),
+    ).toBeInTheDocument();
     expect(posted(fetchMock, "/api/v1/system/factory-reset")).toHaveLength(0);
 
     await user.click(within(dialog).getByRole("button", { name: "Reset this Luna" }));

@@ -226,8 +226,13 @@ impl ConnectService {
         let credential_present = self.auth.credential_path.is_file();
         let rejected = self.rejected();
         let mut connect_state = self.connect_state(&state, credential.is_some());
-        if rejected || (connect_state == ConnectState::Bound && credential.is_none()) {
+        if rejected {
             connect_state = ConnectState::Revoked;
+        } else if connect_state == ConnectState::Bound && credential.is_none() {
+            // A missing credential is not a revocation: only Connect's explicit
+            // `device_revoked` sets the rejected flag or saves revoked state.
+            // The next poll settles this to unbound and claims again.
+            connect_state = ConnectState::Unbound;
         }
         let active = connect_state == ConnectState::Bound
             && credential.is_some()
@@ -746,7 +751,9 @@ impl ConnectService {
             return false;
         }
         let Ok(mut token) = self.auth_token() else {
-            let _ = self.mark_revoked_inner();
+            // A saved bound state with no usable credential is a lost
+            // credential, not a revocation.
+            let _ = self.credential_lost_inner();
             return false;
         };
         if self.refresh_due(reconnect) {
@@ -754,7 +761,7 @@ impl ConnectService {
                 Ok(()) => match self.auth_token() {
                     Ok(next) => token = next,
                     Err(_) => {
-                        let _ = self.mark_revoked_inner();
+                        let _ = self.credential_lost_inner();
                         return false;
                     }
                 },
@@ -782,7 +789,10 @@ impl ConnectService {
             Err(ConnectError::InvalidToken) => {
                 // A normal route rejects the previous token immediately after
                 // rotation. The refresh route accepts it for 60 seconds, so
-                // recover a lost refresh response before declaring revocation.
+                // recover a lost refresh response before dropping the
+                // credential. If that one recovery fails too, the credential is
+                // gone, not revoked: only an explicit 403 device_revoked is a
+                // revocation.
                 match self.refresh_credential_inner(true) {
                     Ok(()) => match self.auth_token() {
                         Ok(next) => match self.call_device_status(&next) {
@@ -796,7 +806,7 @@ impl ConnectService {
                                 false
                             }
                             Err(ConnectError::InvalidToken) => {
-                                let _ = self.mark_revoked_inner();
+                                let _ = self.credential_lost_inner();
                                 false
                             }
                             Err(err) => {
@@ -808,11 +818,15 @@ impl ConnectService {
                             }
                         },
                         Err(_) => {
-                            let _ = self.mark_revoked_inner();
+                            let _ = self.credential_lost_inner();
                             false
                         }
                     },
-                    Err(ConnectError::InvalidToken | ConnectError::Revoked) => {
+                    Err(ConnectError::InvalidToken) => {
+                        let _ = self.credential_lost_inner();
+                        false
+                    }
+                    Err(ConnectError::Revoked) => {
                         let _ = self.mark_revoked_inner();
                         false
                     }
@@ -979,6 +993,25 @@ impl ConnectService {
                     .pairing_error
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = None;
+                // The claim reply only names the link; the address, tunnel, and
+                // payment state live on the device status route. A reopen keeps
+                // them on the server, so pull them now: the request that
+                // completes the claim must not answer "connected" with no
+                // address and no payment while the next poll is still minutes
+                // away. A status failure never undoes the claim.
+                match self.call_device_status(token) {
+                    Ok(remote) => {
+                        if !self.apply_status_reply(&remote) {
+                            tracing::warn!(
+                                "Luna Connect accepted this Luna, but the status reply could not be saved"
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = ?err, "could not fetch this Luna's status after claiming it");
+                        self.note_unreachable(&err);
+                    }
+                }
                 self.poll_wake.wake();
                 true
             }
@@ -1059,8 +1092,11 @@ impl ConnectService {
             ) => {
                 if matches!(mode, RefreshMode::Normal) {
                     match &err {
-                        ConnectError::InvalidToken | ConnectError::Revoked => {
+                        ConnectError::Revoked => {
                             let _ = self.mark_revoked_inner();
+                        }
+                        ConnectError::InvalidToken => {
+                            let _ = self.credential_lost_inner();
                         }
                         ConnectError::Unbound => {
                             let _ = self.clear_to_unbound_inner();
@@ -1112,8 +1148,15 @@ impl ConnectService {
                 let _ = self.clear_to_unbound_inner();
                 return false;
             }
-            Err(ConnectError::Revoked | ConnectError::InvalidToken) => {
+            Err(ConnectError::Revoked) => {
                 let _ = self.mark_revoked_inner();
+                return false;
+            }
+            Err(ConnectError::InvalidToken) => {
+                // The credential survived a crash but Connect no longer accepts
+                // it. Drop it and wait to be claimed again; this is not a
+                // revocation.
+                let _ = self.credential_lost_inner();
                 return false;
             }
             Err(err) => {
@@ -1168,12 +1211,27 @@ impl ConnectService {
         self.finish_local_auth_state(ConnectState::Revoked)
     }
 
+    /// The saved credential stopped working without Connect saying the device
+    /// was revoked: it was lost, rotated away, wiped, or this Luna is the
+    /// transient 401 right after a pairing reopen. Drop the credential durably
+    /// (credential first, then state), stop the tunnel, and save unbound. The
+    /// rejected flag stays false, the device token and managed marker stay, and
+    /// the next poll claims a reopened pairing window. Only an explicit 403
+    /// `device_revoked` may show revocation copy.
+    fn credential_lost_inner(&self) -> Result<(), ConnectError> {
+        tracing::warn!(
+            "Luna Connect no longer accepts this Luna's saved credential; dropping it and waiting to be claimed again"
+        );
+        self.finish_local_auth_state(ConnectState::Unbound)
+    }
+
     /// End the old link locally: stop the tunnel, remove the credential, then
     /// save the non-bound answer. The credential goes first so a crash, a full
     /// disk, or a failed state save can never leave a usable bearer beside an
     /// unbound or revoked label; the retry then only has to save the state,
-    /// because removing an absent credential is a no-op. `connect_state` still
-    /// reads a missing credential beside bound state as revoked until then.
+    /// because removing an absent credential is a no-op. Until that save lands,
+    /// status reports a saved bound state with no credential as unbound, never
+    /// revoked.
     fn finish_local_auth_state(&self, state: ConnectState) -> Result<(), ConnectError> {
         self.stop_tunnel();
         remove_file_durable(&self.auth.credential_path)?;

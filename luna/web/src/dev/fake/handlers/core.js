@@ -570,7 +570,7 @@ post("/api/v1/system/factory-reset", ({ world, user, body }) => {
   world.hasAdmin = false;
   world.phrase = { set: false, set_at: 0, luna_id: "", signing_public: "", check_due: false, last_checked_at: 0, phrase_words: 0 };
   world.setup = { name: "Luna", setup_completed: false, current_step: "welcome", step_data: {} };
-  return { ok: true };
+  return { ok: true, message: "Luna has been reset. Set it up again from the start." };
 });
 
 // Members get the reduced answer, not a refusal.

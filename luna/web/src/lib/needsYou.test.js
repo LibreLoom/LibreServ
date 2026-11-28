@@ -556,9 +556,23 @@ describe("Connect state, no route, new drive, and no drives (Admin)", () => {
         tone: "problem",
         title: ["Luna Connect needs attention"],
         detail: "Luna Connect revoked this Luna. Reconnect it on the Luna Connect website.",
-        action: { label: "Open Device token", href: "/settings#about" },
+        action: { label: "Open Luna Connect", href: "https://connect.luna.libreloom.org" },
       },
     ]);
+  });
+
+  it("says the website relinks a cloud backup whose device token is still saved", () => {
+    const notSetUp = "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups.";
+    const items = buildNeedsYouItems(
+      emptyInput({
+        backupRows: [
+          healthyCloudRow({ state: "waiting", waiting_reason: notSetUp, last_error: notSetUp, waiting_since: 1 }),
+        ],
+        connect: { managed: true, device_token_set: true, connect_active: false },
+      }),
+    );
+    expect(items).toHaveLength(1);
+    expect(items[0].detail).toBe("Waiting for this Luna to be linked again on the Luna Connect website.");
   });
 
   it("shows no token row for a blank, non-text, or missing error", () => {

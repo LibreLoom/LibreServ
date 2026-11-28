@@ -14,10 +14,10 @@ describe("Connect UI state", () => {
     expect(isConnectBound({ paired: true, state: "revoked" })).toBe(false);
   });
 
-  it("ignores a stale unbind_pending field", () => {
-    expect(connectState({ paired: true, unbind_pending: true })).toBe("bound");
-    expect(connectState({ paired: false, unbind_pending: true, state: "unbound" })).toBe("unbound");
-    expect(connectState({ state: "revoked", revoked: true, unbind_pending: true })).toBe("revoked");
+  it("ignores fields it does not know", () => {
+    expect(connectState({ paired: true, something_new: true })).toBe("bound");
+    expect(connectState({ paired: false, something_new: "x", state: "unbound" })).toBe("unbound");
+    expect(connectState({ state: "revoked", revoked: true, something_new: 1 })).toBe("revoked");
   });
 
   it("does not call a binding active when Luna reports no working credential", () => {

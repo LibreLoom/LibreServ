@@ -190,8 +190,11 @@ function stubWithConnectLink(link, opts = {}) {
 }
 
 /** The dashboard notice for a Luna that Connect managed but no longer links. */
-const CONNECT_PAUSED =
-  /This Luna is not linked to Luna Connect, so cloud backups are paused\. Link it again on the Luna Connect website\./;
+const CONNECT_PAUSED_ADMIN =
+  /Cloud backups are paused because this Luna is not connected to Luna Connect\. Reconnect or remove this Luna on the Luna Connect website\./;
+const CONNECT_PAUSED_MEMBER =
+  /Cloud backups are paused because this Luna is not connected to Luna Connect\. An Admin can reconnect or remove this Luna on the Luna Connect website\./;
+const CONNECT_PAUSED = /Cloud backups are paused because this Luna is not connected to Luna Connect\./;
 
 /** The Recents card, found by its heading. */
 function recentsCard() {
@@ -433,13 +436,23 @@ describe("DashboardPage", () => {
     it("says cloud backups are paused when Connect unbound this Luna", async () => {
       stubWithConnectLink({ active: false, managed: true, state: "unbound", token: true });
       renderDashboard();
-      expect(await screen.findByText(CONNECT_PAUSED)).toBeInTheDocument();
+      expect(await screen.findByText(CONNECT_PAUSED_ADMIN)).toBeInTheDocument();
     });
 
     it("says cloud backups are paused when Connect revoked this Luna", async () => {
       stubWithConnectLink({ active: false, managed: true, state: "revoked", token: true });
       renderDashboard();
-      expect(await screen.findByText(CONNECT_PAUSED)).toBeInTheDocument();
+      expect(await screen.findByText(CONNECT_PAUSED_ADMIN)).toBeInTheDocument();
+    });
+
+    it("tells a Member that an Admin handles reconnecting or removing this Luna", async () => {
+      stubWithConnectLink(
+        { active: false, managed: true, state: "unbound", token: true },
+        { role: "user", username: "jamie", userId: "u2", drives: [PHOTOS_DRIVE], access: [ROOT_GRANT] },
+      );
+      renderDashboard();
+      expect(await screen.findByText(CONNECT_PAUSED_MEMBER)).toBeInTheDocument();
+      expect(screen.queryByText(CONNECT_PAUSED_ADMIN)).not.toBeInTheDocument();
     });
 
     it("puts that notice above the Needs you block", async () => {

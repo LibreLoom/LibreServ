@@ -27,6 +27,8 @@ function clearConnectLink(world) {
   if (state !== "bound" && state !== "pairing" && state !== "revoked") return;
   world.connect = {
     ...world.connect,
+    // lunad keeps the connect-managed marker: this Luna was provisioned for Connect.
+    managed: true,
     state: "unbound",
     revoked: false,
     account_id: null,
@@ -81,15 +83,18 @@ put("/api/v1/connect/device-token", ({ world, user, body }) => {
   // Local-only: Connect is never asked. A different token ends the old token's link, so the Luna
   // drops its rolling credential and stops showing itself as connected.
   const changed = token !== normalizeDeviceToken(world.connect?.device_token);
-  world.connect = { ...world.connect, device_token: token };
+  // A saved token is consent to use Connect, so lunad records the managed marker too.
+  world.connect = { ...world.connect, device_token: token, managed: true };
   if (changed) clearConnectLink(world);
-  return { ok: true };
+  return { ok: true, message: "Luna will use this device token to pair with Luna Connect. Keep this page open." };
 });
 
 del("/api/v1/connect/device-token", ({ world, user }) => {
   if (world.users.length > 0 && !isAdmin(user)) return fail(403, "Only an Admin can remove the device token.");
   // Opting out locally: Luna stops contacting Connect, so any link it held goes with the token.
-  world.connect = { ...world.connect, device_token: null };
+  // The managed marker stays, because lunad records that this Luna was provisioned.
+  const hadToken = Boolean(world.connect?.device_token);
+  world.connect = { ...world.connect, device_token: null, ...(hadToken ? { managed: true } : {}) };
   clearConnectLink(world);
   return { ok: true };
 });

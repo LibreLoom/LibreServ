@@ -238,8 +238,9 @@ export default function DashboardPage() {
         {showConnectPaused && (
           <div className="px-8">
             <PageNotice>
-              This Luna is not linked to Luna Connect, so cloud backups are paused. Link it again on the
-              Luna Connect website.
+              {isAdmin
+                ? "Cloud backups are paused because this Luna is not connected to Luna Connect. Reconnect or remove this Luna on the Luna Connect website."
+                : "Cloud backups are paused because this Luna is not connected to Luna Connect. An Admin can reconnect or remove this Luna on the Luna Connect website."}
             </PageNotice>
           </div>
         )}

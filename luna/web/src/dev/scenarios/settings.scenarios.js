@@ -242,10 +242,10 @@ export default [
     area: "Settings: Luna Connect",
     title: "Luna Connect is off",
     url: "/settings",
+    seed: (w) => { w.connect = { state: "unbound", paired: false, device_token: "7K4M2Q9XR8N36T5W1PZH" }; },
     check: [
-      "Cloud backup is in the sidebar, with the recovery phrase card and the line saying it needs Luna Connect",
-      "Luna Connect is not in the sidebar",
-      "Settings opens on Appearance",
+      "Luna Connect is in the sidebar, with the pairing card, the recovery phrase card, and the line saying cloud backup needs Luna Connect",
+      "Settings opens on Appearance, not Luna Connect",
     ],
   },
   {
@@ -448,7 +448,11 @@ export default [
     title: "Remote access off",
     url: "/settings#luna_connect",
     seed: (w) => { w.connect = { state: "unbound", paired: false, device_token: "7K4M2Q9XR8N36T5W1PZH" }; },
-    check: ["Pairing says to enter the device token in Luna Connect, and offers Open Luna Connect", "Settings -> About -> Advanced -> Device token shows Set, never the token itself", "An Admin can check or replace the token there; replacing it ends the Luna's Connect link"],
+    check: [
+      "Pairing says to disconnect the Luna from the account first if the account still lists it, then enter the device token, and offers Open Luna Connect",
+      "Settings -> About -> Advanced -> Device token shows Set, never the token itself",
+      "An Admin can check or replace the token there; while this Luna is unlinked, replacing it changes nothing on Luna Connect (while linked, it ends the link)",
+    ],
   },
   {
     id: "settings/remote-on",
@@ -467,7 +471,11 @@ export default [
     title: "Connect revoked this Luna",
     url: "/settings#luna_connect",
     seed: (w) => { w.connect = { state: "revoked", paired: false, connect_active: false, device_token: "7K4M2Q9XR8N36T5W1PZH" }; w.connectActive = false; },
-    check: ["Reconnect-required state is shown in plain words, with a link to the Luna Connect website", "Cloud backup says to reconnect before turning it on", "Settings -> About -> Advanced -> Device token offers the website, not a token change, as the fix"],
+    check: [
+      "Reconnect-required state is shown in plain words, with a link to the Luna Connect website",
+      "Cloud backup says to reconnect before turning it on",
+      "Settings -> About -> Advanced -> Device token links the Luna Connect website and offers no replace or remove action",
+    ],
   },
   {
     id: "settings/about-versions",
@@ -563,15 +571,15 @@ export default [
     area: "Settings: About",
     title: "Erase and start over",
     url: "/settings#about",
-    check: ["Asks for the Luna password and clear confirmation naming what is erased", "Says resetting does not unlink this Luna from Luna Connect, and that cloud backups are left alone", "Confirming sends you to setup"],
+    check: ["Asks for the Luna password and clear confirmation naming what is erased", "Says cloud backups are left alone, and that a linked Luna can be disconnected on the Luna Connect website", "Confirming sends you to setup"],
   },
   {
     id: "settings/factory-reset-fails",
     area: "Settings: About",
     title: "Reset fails",
     url: "/settings#about",
-    faults: [{ match: "POST /api/v1/system/factory-reset", mode: "500" }],
-    check: ["Says it didn't work and nothing was erased"],
+    faults: [{ match: "POST /api/v1/system/factory-reset", mode: "500", message: "Luna couldn't finish the reset. Try again." }],
+    check: ["Says \"Luna couldn't finish the reset. Try again.\" and nothing was erased"],
   },
   // ── Luna Connect (Admin) ──────────────────────────────────────────────────
   {
@@ -588,7 +596,10 @@ export default [
     area: "Settings",
     title: "Member sees fewer categories",
     url: "/settings",
-    seed: asMember,
+    seed: (w) => {
+      asMember(w);
+      w.connect = { state: "unbound", paired: false, device_token: "7K4M2Q9XR8N36T5W1PZH" };
+    },
     check: ["No Users or About", "Luna Connect remains available with its pairing state", "/settings#users falls back to an allowed page"],
   },
   {

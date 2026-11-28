@@ -37,4 +37,29 @@ export const KNOWN_GAPS = [
     path: "$.unbind_pending",
     reason: "Luna can no longer unbind itself, so lunad and the fake no longer report a pending disconnect. Remove this once a full ./ci run -p luna records the new response shape.",
   },
+  {
+    key: "GET /api/v1/auth/status",
+    path: "$.connect_managed",
+    reason: "New in device-token pairing: the fake reports whether this Luna was provisioned for Luna Connect, as lunad now does. The generated fixture predates it. Remove this once a full ./ci run -p luna records the new response shape.",
+  },
+  {
+    key: "GET /api/v1/auth/status",
+    path: "$.connect_state",
+    reason: "New in device-token pairing: the fake reports the same Connect state as /api/v1/connect/status. The generated fixture predates it. Remove this once a full ./ci run -p luna records the new response shape.",
+  },
+  {
+    key: "GET /api/v1/auth/status",
+    path: "$.device_token_set",
+    reason: "New in device-token pairing: the fake reports whether a device token is saved. The generated fixture predates it. Remove this once a full ./ci run -p luna records the new response shape.",
+  },
+  {
+    key: "GET /api/v1/auth/status",
+    path: "$.setup_off_lan",
+    reason: "New in device-token pairing: the fake reports whether first registration is off the home network. The generated fixture predates it. Remove this once a full ./ci run -p luna records the new response shape.",
+  },
+  {
+    key: "GET /api/v1/connect/status",
+    path: "$.managed",
+    reason: "New in device-token pairing: lunad reports the connect-managed marker. The generated fixture predates it. Remove this once a full ./ci run -p luna records the new response shape.",
+  },
 ];

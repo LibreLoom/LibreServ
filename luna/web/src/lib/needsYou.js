@@ -1,6 +1,7 @@
 import { describeDriveHealth } from "./driveHealth.js";
 import { isUnopenable } from "./drives.js";
 import { formatBytes } from "./formatBytes.js";
+import { withConnectLinkReason } from "./backupRows.js";
 import { buildBackupItems, buildPhraseItem, visibleBackupRows } from "./needsYouBackups.js";
 import { isPausedByLock, lockedDrives, lockedDrivesTitle } from "./driveCrypt.js";
 import { buildSystemCheckItems } from "./needsYouChecks.js";
@@ -50,7 +51,9 @@ const ALMOST_FULL_RATIO = 0.1;
 export function buildNeedsYouItems(input) {
   const isAdmin = !!input?.isAdmin;
   const userId = input?.userId ?? "";
-  const backupRows = input?.backupRows ?? [];
+  // After a remote unbind, a cloud backup still holding its device token waits on the website,
+  // not on another token, so the row says the step that actually relinks it.
+  const backupRows = (input?.backupRows ?? []).map((row) => withConnectLinkReason(row, input?.connect));
 
   /** @type {NeedsYouItem[]} */
   const items = [];
@@ -141,7 +144,7 @@ function buildAdminItems(input) {
     ? "Luna Connect revoked this Luna. Reconnect it on the Luna Connect website."
     : input.connect?.connect_error || "";
   const connectShown = typeof connectError === "string" && connectError.trim() !== "";
-  if (connectShown) items.push(deviceTokenItem(connectError));
+  if (connectShown) items.push(deviceTokenItem(connectError, revoked));
 
   const noRouteShown = input.network?.has_default_route === false;
   if (noRouteShown) items.push(noRouteItem());
@@ -252,17 +255,26 @@ function driveFullItem(drive, summary) {
   };
 }
 
-/** @param {string} error
+/** The website is the only place a revoked Luna can be relinked. */
+const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
+
+/**
+ * One Connect row. A revoked Luna is relinked on the website, so its button goes there;
+ * any other Connect error is about the device token, which lives in Settings.
+ * @param {string} error
+ * @param {boolean} [revoked]
  * @returns {NeedsYouItem}
  */
-function deviceTokenItem(error) {
+function deviceTokenItem(error, revoked = false) {
   return {
     id: "device-token",
     rank: 50,
     tone: "problem",
     title: ["Luna Connect needs attention"],
     detail: error,
-    action: { label: "Open Device token", href: "/settings#about" },
+    action: revoked
+      ? { label: "Open Luna Connect", href: LUNA_CONNECT_URL }
+      : { label: "Open Device token", href: "/settings#about" },
   };
 }
 

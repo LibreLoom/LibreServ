@@ -13,14 +13,20 @@ import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, deleteJson, getJson, putJson } from "../../../lib/api";
-import { connectState } from "../../../lib/connectState.js";
+import { connectState, isConnectBound } from "../../../lib/connectState.js";
 import { isValidDeviceToken, normalizeDeviceToken } from "../../../lib/deviceIdentity.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
 
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
 
-/** States where Luna still has a Connect link, so changing the token ends it. */
-const LINKED_STATES = ["bound", "pairing", "revoked"];
+/** A working link, not just a saved state: a rejected credential is already disconnected. */
+const CONNECTED_COPY = "Luna stops contacting Luna Connect and stays in your account until you unlink it there.";
+
+/** A pairing window closes with the token, and Connect can reopen it from the website later. */
+const PAIRING_COPY =
+  "Luna stops contacting Luna Connect. This pairing window will lapse, and you can pair again later.";
+
+const NEUTRAL_COPY = "Saved on Luna only. Connect and remote access do not change.";
 
 /** The device token inside Settings -> About -> Advanced: its state for everyone, set and replace for Admins. */
 export default function DeviceTokenAdvanced({ className = "" }) {
@@ -71,7 +77,9 @@ export default function DeviceTokenAdvanced({ className = "" }) {
 
   const tokenSet = Boolean(status.data?.device_token_set);
   const state = connectState(status.data);
-  const linked = LINKED_STATES.includes(state);
+  const connected = isConnectBound(status.data);
+  const pairing = state === "pairing";
+  const removeCopy = connected ? CONNECTED_COPY : pairing ? PAIRING_COPY : NEUTRAL_COPY;
   // A revoked Luna always carries the credential-rejected error, but the fix is on the website.
   const problem = state === "revoked" ? "" : (status.data?.connect_error || "");
 
@@ -101,14 +109,14 @@ export default function DeviceTokenAdvanced({ className = "" }) {
         <SettingsRow
           label="Device token"
           description="Identifies this Luna to Luna Connect. It stays on Luna after a reset."
-          hideDivider={!isAdmin}
+          hideDivider={!isAdmin || state === "revoked"}
         >
           <InlinePill>{tokenSet ? "Set" : "Not set"}</InlinePill>
         </SettingsRow>
-        {isAdmin ? (
+        {isAdmin && state !== "revoked" ? (
           <SettingsRow
             label={tokenSet ? "Replace device token" : "Set device token"}
-            description={linked && tokenSet
+            description={connected && tokenSet
               ? "Changing it disconnects this Luna from Luna Connect."
               : "Saved on Luna only. Connect and remote access do not change."}
             hideDivider={!tokenSet}
@@ -126,12 +134,10 @@ export default function DeviceTokenAdvanced({ className = "" }) {
             </Button>
           </SettingsRow>
         ) : null}
-        {isAdmin && tokenSet ? (
+        {isAdmin && tokenSet && state !== "revoked" ? (
           <SettingsRow
             label="Remove device token"
-            description={linked
-              ? "Luna stops contacting Luna Connect and stays in your account until you unlink it there."
-              : "Saved on Luna only. Connect and remote access do not change."}
+            description={removeCopy}
             hideDivider
           >
             <Button
@@ -153,9 +159,11 @@ export default function DeviceTokenAdvanced({ className = "" }) {
         variant="danger"
         icon={TriangleAlert}
         title="Remove device token?"
-        message={linked
-          ? "Luna stops contacting Luna Connect and stays in your account until you unlink it there. Your files are not affected."
-          : "Removing it does not change Luna Connect or remote access. Your files are not affected."}
+        message={connected
+          ? `${CONNECTED_COPY} Your files are not affected.`
+          : pairing
+            ? `${PAIRING_COPY} Your files are not affected.`
+            : "Removing it does not change Luna Connect or remote access. Your files are not affected."}
         confirmLabel="Remove device token"
         loading={removeToken.isPending}
         error={removeError}
@@ -181,9 +189,9 @@ export default function DeviceTokenAdvanced({ className = "" }) {
             </a>
             .
           </p>
-          {tokenSet && linked ? (
+          {tokenSet && connected ? (
             <PageNotice variant="warning">
-              Changing the device token disconnects this Luna from Luna Connect. Your backups stay on the Luna Connect website.
+              Changing the device token disconnects this Luna from Luna Connect. Your backups stay there; disconnect the old Luna on the website before pairing the new token.
             </PageNotice>
           ) : null}
           <div className="space-y-1">

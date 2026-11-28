@@ -12,7 +12,7 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, deleteJson, getJson, postJson } from "../../../lib/api";
-import { backupWaitingReason } from "../../../lib/backupRows.js";
+import { backupWaitingReason, connectLinkGone, LINK_AGAIN_REASON, withConnectLinkReason } from "../../../lib/backupRows.js";
 import { connectState } from "../../../lib/connectState.js";
 import { formatBytes } from "../../../lib/formatBytes.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
@@ -123,6 +123,9 @@ export default function CloudBackupCategory() {
     retry: false,
   });
   const state = connectState(connect.data);
+  // Connect still has this Luna's device token but no longer links it: only the website can
+  // relink it, so never send the person to enter a token they already have.
+  const linkGone = connectLinkGone(connect.data);
   const cloudQuery = useQuery({
     queryKey: ["cloud-backups"],
     queryFn: () => getJson("/api/v1/cloud/backups"),
@@ -233,13 +236,17 @@ export default function CloudBackupCategory() {
                   ? "Checking Luna Connect…"
                   : state === "revoked"
                     ? "Reconnect this Luna on the Luna Connect website to turn on cloud backup."
-                    : isAdmin
-                      ? "Cloud backup needs Luna Connect. Pair this Luna with its device token."
-                      : "Cloud backup needs Luna Connect. An Admin can pair this Luna."}
+                    : state === "pairing"
+                      ? "Luna Connect is waiting for Luna to finish pairing."
+                      : linkGone
+                        ? LINK_AGAIN_REASON
+                        : isAdmin
+                          ? "Cloud backup needs Luna Connect. Pair this Luna with its device token."
+                          : "Cloud backup needs Luna Connect. An Admin can pair this Luna."}
               </p>
-              {isAdmin && (
+              {isAdmin && state !== "pairing" && (
                 <Button variant="outline" surface="secondary" size="sm" asChild>
-                  {state === "revoked" ? (
+                  {state === "revoked" || linkGone ? (
                     <a href={LUNA_CONNECT_URL} target="_blank" rel="noopener noreferrer">
                       <span>Open Luna Connect</span>
                       <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
@@ -281,23 +288,26 @@ export default function CloudBackupCategory() {
               <p className="text-primary text-sm">
                 Luna copies the latest files every 6 hours.
               </p>
-              {backups.map((backup) => (
-                <CloudBackupRow
-                  key={backup.id}
-                  backup={backup}
-                  needsPayment={needsPayment}
-                  pending={pending[backup.id] ?? null}
-                  onRun={(b) => {
-                    setPending((prev) => ({ ...prev, [b.id]: "run" }));
-                    runBackup.mutate({ id: b.id });
-                  }}
-                  onCheck={(b) => {
-                    setPending((prev) => ({ ...prev, [b.id]: "check" }));
-                    checkBackup.mutate(b.id);
-                  }}
-                  onDelete={(b) => setDeleting(b)}
-                />
-              ))}
+              {backups.map((row) => {
+                const backup = withConnectLinkReason(row, connect.data);
+                return (
+                  <CloudBackupRow
+                    key={backup.id}
+                    backup={backup}
+                    needsPayment={needsPayment}
+                    pending={pending[backup.id] ?? null}
+                    onRun={(b) => {
+                      setPending((prev) => ({ ...prev, [b.id]: "run" }));
+                      runBackup.mutate({ id: b.id });
+                    }}
+                    onCheck={(b) => {
+                      setPending((prev) => ({ ...prev, [b.id]: "check" }));
+                      checkBackup.mutate(b.id);
+                    }}
+                    onDelete={(b) => setDeleting(b)}
+                  />
+                );
+              })}
             </div>
           )}
         </SettingsCard>

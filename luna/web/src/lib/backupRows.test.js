@@ -3,12 +3,15 @@ import {
   backupHeadline,
   backupStatus,
   buildBackupRows,
+  connectLinkGone,
   groupByCreator,
   lastCopyLine,
   lastTestedLine,
+  LINK_AGAIN_REASON,
   needsALook,
   privateGroups,
   sortByUrgency,
+  withConnectLinkReason,
 } from "./backupRows.js";
 
 const NOW = Date.UTC(2026, 9, 18, 12, 0, 0);
@@ -232,6 +235,35 @@ describe("privateGroups", () => {
     const groups = privateGroups({ owners: [{ owner_id: "u1", name: "Max", backups: 1, needs_look: false }] }, []);
     expect(groups[0]).toMatchObject({ name: "Max", deleted: false });
     expect(privateGroups(null, [])).toEqual([]);
+  });
+});
+
+describe("a Luna Connect link this Luna lost", () => {
+  const NOT_SET_UP = "Connect this Luna to Luna Connect in Settings -> About -> Advanced to use cloud backups.";
+  const linkGone = { managed: true, device_token_set: true, connect_active: false };
+
+  it("is only an old link when the device token is still saved and Connect is not active", () => {
+    expect(connectLinkGone(linkGone)).toBe(true);
+    expect(connectLinkGone({ ...linkGone, device_token_set: false })).toBe(false);
+    expect(connectLinkGone({ ...linkGone, managed: false })).toBe(false);
+    expect(connectLinkGone({ ...linkGone, connect_active: true })).toBe(false);
+    expect(connectLinkGone(null)).toBe(false);
+  });
+
+  it("names the website instead of another device token", () => {
+    const waiting = cloud({ state: "waiting", waiting_reason: NOT_SET_UP, last_error: NOT_SET_UP });
+    const shown = withConnectLinkReason(waiting, linkGone);
+    expect(shown.waiting_reason).toBe(LINK_AGAIN_REASON);
+    expect(shown.last_error).toBe(LINK_AGAIN_REASON);
+    expect(backupStatus(shown)).toEqual({ label: "Waiting", variant: "warning" });
+    expect(withConnectLinkReason(waiting, { ...linkGone, device_token_set: false })).toBe(waiting);
+  });
+
+  it("leaves a different wait and a drive backup alone", () => {
+    const other = cloud({ state: "waiting", waiting_reason: "Unlock the original drive with its password." });
+    expect(withConnectLinkReason(other, linkGone)).toBe(other);
+    const driveWaiting = drive({ waiting_reason: NOT_SET_UP });
+    expect(withConnectLinkReason(driveWaiting, linkGone)).toBe(driveWaiting);
   });
 });
 

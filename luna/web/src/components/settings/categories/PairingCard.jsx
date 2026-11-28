@@ -9,7 +9,7 @@ import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import { getJson } from "../../../lib/api";
-import { connectState } from "../../../lib/connectState.js";
+import { connectState, isConnectBound } from "../../../lib/connectState.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
@@ -44,6 +44,9 @@ export default function PairingCard({ index = 0 }) {
   const s = status.data || {};
   const state = connectState(status.data);
   const tokenSet = Boolean(s.device_token_set);
+  // A saved "bound" state with no working credential is not a pairing: the account has the
+  // Luna, but it cannot use the link.
+  const shownState = state === "bound" && !isConnectBound(s) ? "unbound" : state;
   const detailError = s.connect_error && state !== "revoked" ? s.connect_error : "";
 
   return (
@@ -51,7 +54,7 @@ export default function PairingCard({ index = 0 }) {
       icon={KeyRound}
       title="Pairing"
       index={index}
-      headerActions={<Pill variant={STATE_VARIANTS[state]}>{STATE_LABELS[state]}</Pill>}
+      headerActions={<Pill variant={STATE_VARIANTS[shownState]}>{STATE_LABELS[shownState]}</Pill>}
       padding={false}
     >
       <div className="px-4 py-2">
@@ -85,7 +88,7 @@ export default function PairingCard({ index = 0 }) {
             description={!isAdmin
               ? "An Admin can pair this Luna from Luna Connect."
               : tokenSet
-                ? "Enter the device token in your Luna Connect account."
+                ? "If your Luna Connect account still lists this Luna, disconnect it there first. Then enter the device token."
                 : <>Set the device token in <PathTrail steps={["Settings", "About", "Advanced"]} /> first.</>}
             hideDivider
           >

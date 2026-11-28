@@ -8,7 +8,7 @@ Setup is Ethernet-only: plug the included RJ45 (ethernet) cable into a router or
 
 Luna Connect pairing uses one 20-character Crockford **device token**, which only Connect staff and the DIY $1 flow mint. While unbound, Luna claims a pending pairing with it; once bound, it uses an invisible rolling credential refreshed every five minutes and after reconnect. The credential never expires on its own, is replaced on refresh, and is never shown in the UI. The device token stays on the Luna through unbind and factory reset and is never rotated.
 
-Factory reset asks **Keep Connect** or **Disconnect**. Keep retains the rolling credential and bound configuration; Disconnect revokes it and leaves the Luna ready to pair again. Either way the device token stays. Local USB password recovery is separate and uses the same recovery file whether Connect is on or off.
+Factory reset keeps the Luna's Connect link: the rolling credential, the device token, `connect.json`, and the connect-managed marker all survive, so the Luna comes back already linked while accounts, shares, and settings are wiped and setup starts again. Files on the drives are untouched. A linked Luna is disconnected only on the Luna Connect website. Local USB password recovery is separate and uses the same recovery file whether Connect is on or off.
 
 ## Layout
 - `crates/luna-core` — storage model: drive states, `.luna` marker, safe paths

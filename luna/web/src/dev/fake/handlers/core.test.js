@@ -190,6 +190,10 @@ describe("fake POST /api/v1/system/factory-reset", () => {
     const response = await postJson("/api/v1/system/factory-reset", resetBody);
 
     expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      message: "Luna has been reset. Set it up again from the start.",
+    });
     expect(world.users).toHaveLength(0);
     expect(world.connect).toMatchObject({ state: "bound", device_token: "7K4M2Q9XR8N36T5W1PZH" });
     expect(world.connectActive).toBe(true);

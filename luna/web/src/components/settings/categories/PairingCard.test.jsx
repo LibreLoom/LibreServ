@@ -59,7 +59,9 @@ describe("PairingCard", () => {
     renderCard();
 
     expect(await screen.findByText("Not paired")).toBeInTheDocument();
-    expect(screen.getByText("Enter the device token in your Luna Connect account.")).toBeInTheDocument();
+    expect(
+      screen.getByText("If your Luna Connect account still lists this Luna, disconnect it there first. Then enter the device token."),
+    ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open Luna Connect/i })).toHaveAttribute(
       "href",
       "https://connect.luna.libreloom.org",
@@ -84,6 +86,15 @@ describe("PairingCard", () => {
     expect(await screen.findByText("Paired")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /disconnect/i })).not.toBeInTheDocument();
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  });
+
+  it("does not call a saved bound state paired without a working credential", async () => {
+    stubApi({ ...BASE_STATUS, state: "bound", paired: true, connect_active: false, connect_error: "Luna Connect no longer accepts this Luna's connection." });
+    renderCard();
+
+    expect(await screen.findByText("Not paired")).toBeInTheDocument();
+    expect(screen.queryByText("Paired")).not.toBeInTheDocument();
+    expect(screen.getByText("Luna Connect no longer accepts this Luna's connection.")).toBeInTheDocument();
   });
 
   it("shows revoked guidance pointing to the Luna Connect website", async () => {
