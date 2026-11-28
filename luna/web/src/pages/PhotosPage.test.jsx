@@ -3423,6 +3423,101 @@ describe("PhotosPage", () => {
     nowSpy.mockRestore();
   });
 
+  it("reuses the lightbox trash receipt when its answer is lost", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        {
+          drive_id: "a",
+          path: "one.jpg",
+          name: "one.jpg",
+          taken_at: 1_700_000_000,
+          thumb: "/t1",
+          kind: "image",
+          size: 1200,
+        },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    /** @type {{ op: string|null, size: string|null }[]} */
+    const deletes = [];
+    /** @type {string[]} */
+    const receiptOps = [];
+    let receiptProbes = 0;
+    let moveLanded = false;
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "DELETE" && u.includes("?path=")) {
+        const params = new URL(u, "http://luna.local").searchParams;
+        deletes.push({ op: params.get("op"), size: params.get("size") });
+        if (!moveLanded) {
+          // The move reaches Luna but the connection drops before the answer.
+          moveLanded = true;
+          throw new TypeError("Failed to fetch");
+        }
+        throw new Error("a second DELETE would trash a replacement");
+      }
+      if (method === "GET" && u.includes("/files/delete-receipt?")) {
+        receiptOps.push(new URL(u, "http://luna.local").searchParams.get("op"));
+        receiptProbes += 1;
+        if (receiptProbes === 1) {
+          // The first reconciliation probe is lost too, so the dialog stays
+          // open and the retry must reuse this same operation id.
+          return new Response("{}", { status: 500, headers: jsonHeaders });
+        }
+        return new Response(
+          JSON.stringify({
+            completed: true,
+            path: "one.jpg",
+            trash_path: ".luna-trash/1710000000-op-one.jpg",
+          }),
+          { status: 200, headers: jsonHeaders },
+        );
+      }
+      if (method === "GET" && u.includes("/files/stat?")) {
+        // A code-less 404 is not proof of a move; the retry waits for receipt.
+        return new Response(JSON.stringify({ error: "missing" }), {
+          status: 404,
+          headers: jsonHeaders,
+        });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+
+    fireEvent.click(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    const dialog = await screen.findByRole("dialog", { name: "Move to trash?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move to trash" }));
+
+    await waitFor(() => expect(deletes).toHaveLength(1));
+    expect(deletes[0].op).toBeTruthy();
+    expect(deletes[0].size).toBe("1200");
+    await waitFor(() =>
+      expect(screen.getByText(/Couldn't reach Luna/)).toBeInTheDocument(),
+    );
+
+    // Confirming again must settle from the same receipt, never send a second
+    // DELETE, and clear the id once the move is confirmed.
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Move to trash?" })).getByRole("button", {
+        name: "Move to trash",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Move to trash?" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(deletes).toHaveLength(1);
+    expect(receiptOps).toHaveLength(2);
+    expect(new Set(receiptOps)).toEqual(new Set([deletes[0].op]));
+  });
+
   it("does not reopen a bulk trash dialog dismissed while a delete is pending", async () => {
     window.history.replaceState(null, "", "/photos#library");
     stubPhotosFetch();

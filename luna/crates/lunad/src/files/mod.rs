@@ -1748,16 +1748,18 @@ pub fn trash_entry_exists(
 ) -> Result<bool, FilesError> {
     let drive = drive_root(conn, drive_id)?;
     let root = PathBuf::from(&drive.mount_point);
-    let real = real_rel(&root, &canonical_rel(trash_path)?);
+    // `real_rel` borrows its input, so keep the canonical strings alive across
+    // the statements that use the translated paths.
+    let canonical_trash = canonical_rel(trash_path)?;
+    let real = real_rel(&root, &canonical_trash);
     if crate::private::item_at(&root, real.as_ref()).is_some()
         || root.join(real.as_ref()).symlink_metadata().is_ok()
     {
         return Ok(true);
     }
-    let Some(leaf) = crate::private::disk_leaf(
-        &root,
-        real_rel(&root, &canonical_rel(original_rel)?).as_ref(),
-    ) else {
+    let canonical_original = canonical_rel(original_rel)?;
+    let original = real_rel(&root, &canonical_original);
+    let Some(leaf) = crate::private::disk_leaf(&root, original.as_ref()) else {
         return Ok(false);
     };
     let layout = crate::drives::layout::Layout::detect(&root).ok_or_else(|| {
@@ -1771,6 +1773,48 @@ pub fn trash_entry_exists(
         .join(leaf)
         .symlink_metadata()
         .is_ok())
+}
+
+/// Whether the entry a receipt points at really belongs to that operation's
+/// move. An incomplete receipt written before the rename can name a first
+/// candidate that is already occupied by an unrelated entry; treating that
+/// entry as proof of a landed move would rewrite its provenance. The receipt
+/// persists the file size, and every op-tagged trash name carries a stable tag
+/// derived from the op id (unlike the wall-clock prefix), so both must agree
+/// before a replay may finish the move.
+pub fn trash_entry_matches(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    original_rel: &str,
+    trash_path: &str,
+    op_id: &str,
+    expected_size: Option<u64>,
+) -> Result<bool, FilesError> {
+    let Some(entry) = trash_path.strip_prefix(&format!("{TRASH_API_ALIAS}/")) else {
+        return Ok(false);
+    };
+    // Receipt moves name entries `{time-nonce}-{op-tag}[-{n}]-{name}`. The tag
+    // is the second segment and stays the same across retries of one op.
+    let tag = trash_op_tag(op_id).to_string();
+    if entry.split('-').nth(1) != Some(tag.as_str()) {
+        return Ok(false);
+    }
+    if !trash_entry_exists(conn, drive_id, original_rel, trash_path)? {
+        return Ok(false);
+    }
+    let Some(expected) = expected_size else {
+        return Ok(true);
+    };
+    let drive = drive_root(conn, drive_id)?;
+    let root = PathBuf::from(&drive.mount_point);
+    let canonical = canonical_rel(trash_path)?;
+    let real = real_rel(&root, &canonical);
+    match std::fs::symlink_metadata(root.join(real.as_ref())) {
+        Ok(meta) if meta.is_file() => Ok(meta.len() == expected),
+        // A private item landed under its opaque disk name, which the logical
+        // trash path cannot resolve. Its existence was checked above.
+        _ => Ok(true),
+    }
 }
 
 /// Move a file or folder to the drive's `{prefix}-trash` dir on the same
@@ -1851,14 +1895,18 @@ pub fn delete_to_trash_with_destination(
     {
         let _ = dir.sync_all();
     }
-    if let Err(e) = finish_trash_move(conn, drive_id, &trash_rel, &entry) {
+    // `finish_trash_move` expects the API-alias path, not the bare entry name:
+    // it strips the `.luna-trash/` prefix to find the entry it must book.
+    let trash_path = format!("{TRASH_API_ALIAS}/{entry}");
+    if let Err(e) = finish_trash_move(conn, drive_id, &trash_rel, &trash_path) {
         // Put the item back so its row and its place on disk still agree.
         let _ = rename_noreplace(&dest, &path);
         return Err(e);
     }
-    // Return the API-alias path (`trash_meta` keeps the real entry name, which
-    // is shared by both forms since the alias only swaps the dir prefix).
-    Ok(format!("{TRASH_API_ALIAS}/{entry}"))
+    // Return the same API-alias path the receipt recorded (`trash_meta` keeps
+    // the real entry name, shared by both forms since the alias only swaps the
+    // dir prefix).
+    Ok(trash_path)
 }
 
 /// Do the bookkeeping that follows a rename into Trash: private row, form

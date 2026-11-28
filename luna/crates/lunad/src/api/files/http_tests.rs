@@ -3252,9 +3252,9 @@ async fn a_receipt_with_a_landed_entry_replays_without_a_second_delete() {
 }
 
 /// A destination already taken by an earlier delete makes the rename choose a
-/// suffixed entry. The receipt must follow that exact name: if the daemon stops
-/// before completing, replay has to find the entry this move wrote, not the
-/// unrelated one at the first candidate.
+/// suffixed entry. An incomplete receipt seeded with the first candidate must
+/// not treat that unrelated entry as proof of this move: replay verifies the
+/// recorded file size before completing, then the real move follows the suffix.
 #[tokio::test]
 async fn a_collision_lands_on_the_entry_the_receipt_records() {
     let mount = tempfile::tempdir().unwrap();
@@ -3266,11 +3266,42 @@ async fn a_collision_lands_on_the_entry_the_receipt_records() {
     let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
     let trash = layout.trash_dir(mount.path());
     std::fs::create_dir_all(&trash).unwrap();
-    std::fs::write(
-        trash.join(format!("{prefix}-photo.jpg")),
-        b"someone else's entry",
-    )
-    .unwrap();
+    let first_entry = format!("{prefix}-photo.jpg");
+    std::fs::write(trash.join(&first_entry), b"someone else's entry").unwrap();
+
+    // Seed the receipt as a daemon that stopped before the rename would: it
+    // names the first candidate, which is already occupied by an unrelated
+    // 20-byte entry, and the move has not happened yet.
+    let planned = format!(".luna-trash/{first_entry}");
+    {
+        let conn = state.db.lock().unwrap();
+        let user = crate::db::get_user_by_username(&conn, "max")
+            .unwrap()
+            .unwrap();
+        crate::db::begin_delete_receipt(
+            &conn,
+            op,
+            &user.id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            &planned,
+        )
+        .unwrap();
+        assert!(
+            !crate::db::get_delete_receipt(&conn, op)
+                .unwrap()
+                .unwrap()
+                .completed
+        );
+        // The occupancy probe alone is not enough: identity must reject it.
+        assert!(files::trash_entry_exists(&conn, "photos", "photo.jpg", &planned).unwrap());
+        assert!(
+            !files::trash_entry_matches(&conn, "photos", "photo.jpg", &planned, op, Some(1200))
+                .unwrap(),
+            "the occupied first candidate is 20 bytes, not this 1200-byte photo"
+        );
+    }
 
     let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
     let first = call(
@@ -3286,32 +3317,27 @@ async fn a_collision_lands_on_the_entry_the_receipt_records() {
     let trash_path = moved["trash_path"].as_str().unwrap().to_string();
     assert_eq!(trash_path, format!(".luna-trash/{prefix}-1-photo.jpg"));
 
-    // The receipt points at the suffixed entry even before completion.
-    {
-        let conn = state.db.lock().unwrap();
-        let receipt = crate::db::get_delete_receipt(&conn, op).unwrap().unwrap();
-        assert_eq!(receipt.trash_path, trash_path);
-        conn.execute(
-            "UPDATE delete_receipts SET completed = 0 WHERE op_id = ?1",
-            rusqlite::params![op],
-        )
+    // The unrelated entry kept its own bytes and provenance; the receipt follows
+    // the suffixed entry this operation actually wrote.
+    assert_eq!(
+        std::fs::read(trash.join(&first_entry)).unwrap(),
+        b"someone else's entry"
+    );
+    assert_eq!(
+        std::fs::read(trash.join(format!("{prefix}-1-photo.jpg"))).unwrap(),
+        vec![b'a'; 1200]
+    );
+    assert!(
+        !files::trash_meta_map(mount.path())
+            .get(&first_entry)
+            .is_some_and(|meta| meta.original_path == "photo.jpg"),
+        "the unrelated entry's provenance must not be overwritten"
+    );
+    let receipt = crate::db::get_delete_receipt(&state.db.lock().unwrap(), op)
+        .unwrap()
         .unwrap();
-    }
-    std::fs::write(mount.path().join("photo.jpg"), vec![b'b'; 1200]).unwrap();
-
-    let replay = call(
-        &app,
-        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
-    )
-    .await;
-    assert_eq!(replay.status(), 200);
-    let bytes = axum::body::to_bytes(replay.into_body(), 1 << 20)
-        .await
-        .unwrap();
-    let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(answer["receipt"], "completed");
-    assert_eq!(answer["trash_path"], trash_path);
-    assert!(mount.path().join("photo.jpg").exists());
+    assert!(receipt.completed);
+    assert_eq!(receipt.trash_path, trash_path);
 }
 
 /// The GET a client uses to reconcile a lost answer must not report a stale
@@ -3461,7 +3487,6 @@ async fn replay_repairs_a_private_item_before_completing_the_receipt() {
     assert_eq!(
         crate::private::item_at(mount.path(), &new_rel)
             .unwrap()
-            .unwrap()
             .owner,
         sam_id
     );
@@ -3500,6 +3525,38 @@ async fn an_expired_receipt_refuses_the_delete_instead_of_reusing_the_path() {
             rusqlite::params![crate::db::now_unix() - 25 * 3600, op],
         )
         .unwrap();
+    }
+
+    let res = call(
+        &app,
+        json_req(
+            Method::DELETE,
+            &format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200"),
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(mount.path().join("photo.jpg").exists());
+}
+
+/// After 30 days lunad prunes the receipt row entirely. A late retry still
+/// carries a timestamp-prefixed id, so the daemon must refuse that id rather
+/// than treating the miss as a fresh delete of a replacement at the path.
+#[tokio::test]
+async fn a_pruned_receipt_refuses_an_expired_operation_id() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let old_ms = crate::db::now_unix().saturating_mul(1000) - 25 * 3600 * 1000;
+    let op = format!("{old_ms}-pruned-op");
+    assert!(crate::db::operation_id_expired(&op));
+    {
+        let conn = state.db.lock().unwrap();
+        assert!(crate::db::get_delete_receipt(&conn, &op).unwrap().is_none());
     }
 
     let res = call(

@@ -685,7 +685,13 @@ export default function PhotosPage() {
   const [lightbox, setLightbox] = useState(/** @type {{ key: string }|null} */ (null));
   const [slideshow, setSlideshow] = useState(false);
   const [sharePhoto, setSharePhoto] = useState(null);
-  const [trashPhoto, setTrashPhoto] = useState(null);
+  // The lightbox's single-photo delete carries its operation id with it, so a
+  // lost answer can be reconciled by receipt instead of sending a second DELETE
+  // at a path another client may have reused. The id stays until the move is
+  // confirmed, then `forgetTrashMove` clears it.
+  const [trashPhoto, setTrashPhoto] = useState(
+    /** @type {{ photo: PhotosPhoto, op: string }|null} */ (null),
+  );
   // `before` is the batch's original Trash snapshot, carried through retries
   // so an entry created by a lost delete still counts as new on the retry.
   // `ops` holds one id per photo, made when the batch starts and sent with
@@ -1888,30 +1894,70 @@ export default function PhotosPage() {
     onError: (err) => setError(apiErrorMessage(err)),
   });
 
+  /** Finish one confirmed lightbox move, whether its DELETE answered or a
+   * receipt reconciled a lost answer. */
+  const finishSingleTrash = (photo) => {
+    setTrashPhoto(null);
+    setLightbox(null);
+    forgetTrashMove(photo);
+    addToast({
+      type: "success",
+      message: "Moved to Trash.",
+      description: (
+        <>
+          You can restore it from <PathTrail steps={["Files", "Trash"]} />.
+        </>
+      ),
+    });
+    queryClient.invalidateQueries({ queryKey: ["photos"] });
+    queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
+    queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
+  };
+
   const trash = useMutation({
-    /** @param {{ drive_id: string, path: string }} photo */
-    mutationFn: async (photo) => {
-      await deleteJson(
-        `/api/v1/drives/${photo.drive_id}/files?path=${encodeURIComponent(photo.path)}`,
-      );
+    /**
+     * Take a Trash snapshot before the delete so a lost answer can still be
+     * checked against it if the receipt is unavailable.
+     */
+    onMutate: async ({ photo }) =>
+      snapshotForTrashBatch([photo], undefined, trashBaselineRef.current),
+    /**
+     * The lightbox sends the same operation id and size as a bulk move. A lost
+     * answer can then be settled by receipt without touching a replacement at
+     * the original path.
+     * @param {{ photo: PhotosPhoto, op: string }} args
+     */
+    mutationFn: async ({ photo, op }) => {
+      if (operationIdExpired(op)) {
+        throw new Error("Luna can't check that move anymore. Refresh Photos and try again.");
+      }
+      const key = photoSelectionKey(photo);
+      // A prior confirm whose answer was lost keeps its baseline here. Probe
+      // before another DELETE: the receipt alone settles a landed move even
+      // when the path was reused or the grant revoked.
+      if (trashBaselineRef.current.has(key)) {
+        const moved = await probeTrashMove(photo, undefined, trashBaselineRef.current, op);
+        if (moved) return true;
+      }
+      let url = `/api/v1/drives/${photo.drive_id}/files?path=${encodeURIComponent(photo.path)}&op=${encodeURIComponent(op)}`;
+      if (typeof photo.size === "number") url += `&size=${photo.size}`;
+      await deleteJson(url);
+      return false;
     },
-    onSuccess: () => {
-      setTrashPhoto(null);
-      setLightbox(null);
-      addToast({
-        type: "success",
-        message: "Moved to Trash.",
-        description: (
-          <>
-            You can restore it from <PathTrail steps={["Files", "Trash"]} />.
-          </>
-        ),
-      });
-      queryClient.invalidateQueries({ queryKey: ["photos"] });
-      queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
-      queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
+    onSuccess: (_reconciled, { photo }) => finishSingleTrash(photo),
+    onError: async (err, { photo, op }, before) => {
+      // The DELETE may have landed before the answer was lost. Only its
+      // receipt can prove that when the path was reused or a grant revoked.
+      const landed = await probeTrashMove(photo, before, trashBaselineRef.current, op);
+      if (landed) {
+        finishSingleTrash(photo);
+        return;
+      }
+      // Keep the pre-delete baseline for a retry that has no receipt to read.
+      const baseline = trashBaselineFor(photo, before, trashBaselineRef.current);
+      if (baseline) trashBaselineRef.current.set(photoSelectionKey(photo), baseline);
+      setError(apiErrorMessage(err));
     },
-    onError: (err) => setError(apiErrorMessage(err)),
   });
 
   /**
@@ -3757,7 +3803,14 @@ export default function PhotosPage() {
           onFavorite={(p) => favorite.mutate(p)}
           onShare={setSharePhoto}
           onAlbum={(p) => setAlbumPick([p])}
-          onTrash={setTrashPhoto}
+          onTrash={(photo) => {
+            // Keep the id of a move whose answer was lost: a fresh one would
+            // make lunad treat the retry as a new delete of a replacement.
+            const key = photoSelectionKey(photo);
+            const op = trashOpRef.current.get(key) || newOperationId();
+            trashOpRef.current.set(key, op);
+            setTrashPhoto({ photo, op });
+          }}
           onSetCover={albumView ? (p) => setAlbumCover.mutate(p) : undefined}
           slideshow={slideshow}
           onSlideshowChange={setSlideshow}

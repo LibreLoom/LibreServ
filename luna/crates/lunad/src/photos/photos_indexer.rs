@@ -605,7 +605,7 @@ fn take_event(
     };
     match event {
         PhotosEvent::Upsert { drive_id, rel } => {
-            if removes.remove(&(drive_id.clone(), rel.clone())).is_some() {
+            if removes.remove(&(drive_id.clone(), rel.clone())) {
                 settle();
             }
             if !upserts.insert((drive_id, rel)) {
@@ -625,7 +625,7 @@ fn take_event(
             if upserts.remove(&(drive_id.clone(), from.clone())) {
                 settle();
             }
-            if removes.remove(&(drive_id.clone(), to.clone())).is_some() {
+            if removes.remove(&(drive_id.clone(), to.clone())) {
                 settle();
             }
             renames.push((drive_id, from, to));

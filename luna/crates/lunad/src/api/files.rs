@@ -1452,7 +1452,14 @@ fn reconcile_delete_receipt(
 ) -> Result<Option<String>, FilesError> {
     if !receipt.completed
         && !receipt.trash_path.is_empty()
-        && files::trash_entry_exists(conn, &receipt.drive_id, &receipt.path, &receipt.trash_path)?
+        && files::trash_entry_matches(
+            conn,
+            &receipt.drive_id,
+            &receipt.path,
+            &receipt.trash_path,
+            &receipt.op_id,
+            receipt.size.and_then(|s| u64::try_from(s).ok()),
+        )?
     {
         files::finish_trash_move(conn, &receipt.drive_id, &receipt.path, &receipt.trash_path)?;
         crate::db::finish_delete_receipt(conn, &receipt.op_id, &receipt.trash_path)
@@ -1487,7 +1494,11 @@ async fn replayed_delete(
     let (replayed, expired) = with_db_blocking(state, move |conn| {
         let receipt = crate::db::get_delete_receipt(conn, &op).map_err(FilesError::Db)?;
         let Some(receipt) = receipt else {
-            return Ok((None, false));
+            // A pruned receipt leaves no row, but the client's timestamp-
+            // prefixed id still says when the operation started. Refuse an
+            // expired id rather than letting this replay become a fresh delete
+            // of a replacement now sitting at the original path.
+            return Ok((None, crate::db::operation_id_expired(&op)));
         };
         if receipt.expired() {
             return Ok((None, true));
@@ -1625,7 +1636,15 @@ async fn delete_entry(
                                     return Ok(Deleted::Receipt(trash_path));
                                 }
                             }
-                            None => {}
+                            None => {
+                                // The tombstone may already have been pruned.
+                                // A timestamp-prefixed id past the window must
+                                // still refuse, or this retry deletes a
+                                // replacement at the original path.
+                                if crate::db::operation_id_expired(op_id) {
+                                    return Ok(Deleted::ExpiredReceipt);
+                                }
+                            }
                         }
                     }
                     // Identity precondition: a reused path that now holds a

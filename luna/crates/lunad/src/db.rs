@@ -2940,6 +2940,22 @@ pub fn get_delete_receipt(conn: &Connection, op_id: &str) -> anyhow::Result<Opti
 const DELETE_RECEIPT_TTL_SECS: i64 = 24 * 3600;
 const DELETE_RECEIPT_TOMBSTONE_TTL_SECS: i64 = 30 * DELETE_RECEIPT_TTL_SECS;
 
+/// The web client prefixes each operation id with the time it made the id, in
+/// milliseconds (`{ms}-{uuid}`). Once that time is outside the receipt window
+/// the id must be refused even when the lookup finds no row: after 30 days the
+/// tombstone is pruned, and a replacement may now sit at the original path.
+/// Ids that carry no numeric prefix are not ours to judge here.
+pub fn operation_id_expired(op_id: &str) -> bool {
+    let Some(prefix) = op_id.split('-').next() else {
+        return false;
+    };
+    let Ok(created_ms) = prefix.parse::<i64>() else {
+        return false;
+    };
+    let now_ms = now_unix().saturating_mul(1000);
+    now_ms.saturating_sub(created_ms) >= DELETE_RECEIPT_TTL_SECS.saturating_mul(1000)
+}
+
 /// Start a receipt before the rename, recording the destination it will land
 /// at. `trash_path` must be written here, not only in `finish_delete_receipt`:
 /// a daemon that stops after the rename has no other way to tell a replay that
@@ -3111,6 +3127,24 @@ mod tests {
         let done = get_delete_receipt(&conn, "op-crash").unwrap().unwrap();
         assert!(done.completed);
         assert_eq!(done.trash_path, ".luna-trash/1710000000-42-1-photo.jpg");
+    }
+
+    #[test]
+    fn a_timestamped_operation_id_expires_even_without_a_row() {
+        let now_ms = now_unix().saturating_mul(1000);
+        assert!(!operation_id_expired(&format!("{now_ms}-fresh")));
+        assert!(operation_id_expired(&format!(
+            "{}-old",
+            now_ms - DELETE_RECEIPT_TTL_SECS.saturating_mul(1000) - 1
+        )));
+        // After 30 days the row itself is gone, but the id still carries its
+        // creation time and must be refused.
+        assert!(operation_id_expired(&format!(
+            "{}-pruned",
+            now_ms - DELETE_RECEIPT_TOMBSTONE_TTL_SECS.saturating_mul(1000)
+        )));
+        // Ids that are not timestamp-prefixed are left to the normal lookup.
+        assert!(!operation_id_expired("op-expired"));
     }
 
     #[test]
