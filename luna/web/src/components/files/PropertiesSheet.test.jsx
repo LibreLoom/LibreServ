@@ -37,3 +37,36 @@ describe("PropertiesSheet private", () => {
     expect(screen.queryByLabelText("Private")).toBeNull();
   });
 });
+
+describe("PropertiesSheet Photos toggle", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function renderFolder(stat, excluded) {
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      const body = String(url).includes("photos-excluded") ? { excluded, inherited: false } : stat;
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <ToastProvider>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <PropertiesSheet driveId="d1" driveLabel="Drive" path="Trips" onClose={() => {}} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </ToastProvider>,
+    );
+  }
+
+  it("offers to leave a folder out of Photos", async () => {
+    renderFolder({ name: "Trips", kind: "dir", size: 0, modified: 1, writable: true }, true);
+    const toggle = await screen.findByRole("switch", { name: /Leave out of Photos/ });
+    expect(toggle).toBeChecked();
+  });
+
+  it("does not offer it for a file or a folder that can't be changed", async () => {
+    renderFolder({ name: "Trips", kind: "dir", size: 0, modified: 1, writable: false }, false);
+    expect(await screen.findByText("View only")).toBeInTheDocument();
+    expect(screen.queryByText("Leave out of Photos")).toBeNull();
+  });
+});

@@ -472,9 +472,13 @@ fn worker_loop(
                 let Some(root) = mount else {
                     continue;
                 };
-                if let Err(e) = photos::index_one_meta(&drive_id, &root, &rel) {
-                    tracing::debug!(drive_id, rel, error = %e, "photos meta index skipped");
-                    continue;
+                match photos::index_one_meta(&drive_id, &root, &rel) {
+                    Ok(Some(())) => {}
+                    Ok(None) => continue,
+                    Err(e) => {
+                        tracing::debug!(drive_id, rel, error = %e, "photos meta index skipped");
+                        continue;
+                    }
                 }
                 found_count.fetch_add(1, Ordering::Relaxed);
                 if let Err(e) = photos::finish_thumb(&drive_id, &root, &rel) {

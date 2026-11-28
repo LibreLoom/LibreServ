@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BookOpen,
   CalendarPlus,
@@ -23,6 +23,7 @@ import {
   Link2,
   Map,
   NotebookPen,
+  Images,
   Pencil,
   Shapes,
   Table,
@@ -36,10 +37,12 @@ import IconCircle from "@libreloom/ui/components/ui/IconCircle.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
+import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
+import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import IconActions from "@libreloom/ui/components/ui/IconActions.jsx";
 import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import PrivateBadge from "../private/PrivateBadge.jsx";
-import { apiErrorMessage } from "../../lib/api.js";
+import { apiErrorMessage, getJson, putJson } from "../../lib/api.js";
 import { fileExtension, openableKind } from "../../lib/fileKinds.js";
 import { fileSourceScope, useFileSource } from "../../lib/fileSource.jsx";
 import {
@@ -192,6 +195,66 @@ DetailRow.propTypes = {
   label: PropTypes.string.isRequired,
   value: PropTypes.node,
   mono: PropTypes.bool,
+};
+
+/**
+ * Keeps a folder, and everything inside it, out of the Photos gallery. Luna
+ * stores this as a hidden `.nomedia` file in the folder, so it survives a move
+ * to another drive.
+ */
+function PhotosExcludeRow({ driveId, path }) {
+  const queryClient = useQueryClient();
+  const { addToast } = useToast();
+  const key = ["photos-excluded", driveId, path];
+  const state = useQuery({
+    queryKey: key,
+    queryFn: () =>
+      /** @type {Promise<{ excluded?: boolean, inherited?: boolean }>} */ (
+        getJson(`/api/v1/drives/${driveId}/files/photos-excluded?path=${encodeURIComponent(path)}`)
+      ),
+  });
+  const change = useMutation({
+    /** @param {boolean} excluded */
+    mutationFn: (excluded) =>
+      putJson(`/api/v1/drives/${driveId}/files/photos-excluded`, { path, excluded }),
+    onSuccess: (_data, excluded) => {
+      queryClient.setQueryData(key, (/** @type {object | undefined} */ old) => ({ ...old, excluded }));
+      // The gallery rescans in the background; refresh what it shows.
+      queryClient.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith("photos") && q.queryKey[0] !== "photos-excluded" });
+      addToast({ type: "success", message: excluded ? "Left out of Photos" : "Back in Photos" });
+    },
+  });
+  if (state.isError || state.isLoading) return null;
+  const excluded = Boolean(state.data?.excluded);
+  const inherited = Boolean(state.data?.inherited);
+  return (
+    <Section title="Photos">
+      <Toggle
+        surface="primary"
+        checked={excluded}
+        onChange={(next) => change.mutate(next)}
+        disabled={change.isPending}
+        iconOn={EyeOff}
+        iconOff={Images}
+        label="Leave out of Photos"
+        description={
+          inherited
+            ? "A folder above this one is already left out of Photos."
+            : "Pictures and videos in this folder and its subfolders won't show in Photos."
+        }
+      />
+      {change.isError ? (
+        <PageNotice variant="error" className="mt-2">
+          {apiErrorMessage(change.error, "Luna couldn't change this folder. Try again.")}
+        </PageNotice>
+      ) : null}
+    </Section>
+  );
+}
+
+PhotosExcludeRow.propTypes = {
+  driveId: PropTypes.string.isRequired,
+  path: PropTypes.string.isRequired,
 };
 
 /** One mini-stat inside the totals grid — inverted layer for depth. */
@@ -513,6 +576,10 @@ function FilePropertiesSheet({
               <DetailRow icon={CalendarPlus} label="Added" value={fmtWhen(data.created)} mono />
             ) : null}
           </Section>
+
+          {kind === "dir" && data?.writable && !inTrash && source.kind !== "share" ? (
+            <PhotosExcludeRow driveId={driveId} path={path} />
+          ) : null}
 
           {canDownload ? (
             <Button variant="outline" surface="secondary" size="sm" asChild>

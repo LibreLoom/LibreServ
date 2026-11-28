@@ -394,6 +394,41 @@ function newItem(kind) {
 post("/api/v1/drives/:id/files/create", newItem("file"));
 post("/api/v1/drives/:id/files/mkdir", newItem("dir"));
 
+// Folders kept out of Photos. lunad stores a hidden `.nomedia` file in the folder; the fake keeps a set.
+const excludedSet = (world) => (world.photosExcluded ??= new Set());
+const excludedKey = (driveId, path) => `${driveId}:${path}`;
+function needFolder(world, driveId, path) {
+  needDrive(world, driveId);
+  const node = fsOf(world, driveId).nodes[path];
+  if (!node) throw notFound();
+  if (node.kind !== "dir") throw fail(400, "Only folders can be left out of Photos.");
+}
+
+get("/api/v1/drives/:id/files/photos-excluded", ({ world, user, params, query }) => {
+  const rel = requestPath(query.path);
+  checkInspect(world, user, params.id, rel);
+  needFolder(world, params.id, rel);
+  const set = excludedSet(world);
+  const excluded = set.has(excludedKey(params.id, rel));
+  let inherited = false;
+  for (let up = parentOf(rel); ; up = parentOf(up)) {
+    if (set.has(excludedKey(params.id, up))) inherited = true;
+    if (!up) break;
+  }
+  return { excluded, inherited: inherited && !excluded };
+});
+
+put("/api/v1/drives/:id/files/photos-excluded", ({ world, user, params, body }) => {
+  const rel = requestPath(body.path);
+  checkAccess(world, user, params.id, rel, CAP_EDIT);
+  needFolder(world, params.id, rel);
+  needWritable(world, params.id);
+  const set = excludedSet(world);
+  if (body.excluded) set.add(excludedKey(params.id, rel));
+  else set.delete(excludedKey(params.id, rel));
+  return { ok: true, excluded: Boolean(body.excluded) };
+});
+
 post("/api/v1/drives/:id/files/rename", ({ world, user, params, body }) => {
   const driveId = params.id;
   const path = requestPath(body.path);

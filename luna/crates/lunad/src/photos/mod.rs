@@ -34,7 +34,7 @@ pub const THUMB_FULL: i64 = 1;
 /// `photos.has_thumb`: made from the picture embedded in the file (D5 stage
 /// one); [`upgrade_thumbs`] replaces it with the full-quality one.
 pub const THUMB_PREVIEW: i64 = 2;
-const VIDEO_EXTS: &[&str] = &["mp4", "mov", "m4v", "webm"];
+const VIDEO_EXTS: &[&str] = &["mp4", "mov", "m4v", "webm", "mkv", "3gp", "3g2"];
 const BATCH_UPSERT: usize = 64;
 
 /// Top-level user-accessible folder for shared album uploads on the home drive.
@@ -487,6 +487,56 @@ pub fn skip_photos_dir(name: &str) -> bool {
     crate::drives::layout::Layout::is_luna_name(name)
 }
 
+/// Marker file that keeps a folder, and everything under it, out of Photos.
+/// Same name Android uses, so a folder a phone already marked stays out too.
+pub const NO_MEDIA_MARKER: &str = ".nomedia";
+
+/// True when this on-disk folder holds the exclusion marker.
+pub fn folder_excluded(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(NO_MEDIA_MARKER)).is_ok()
+}
+
+/// True when the folder at `dir_rel` (a path as people see it), or any folder
+/// above it, is kept out of Photos.
+pub fn rel_dir_excluded(root: &Path, dir_rel: &str) -> bool {
+    let mut prefix = String::new();
+    if folder_excluded(root) {
+        return true;
+    }
+    for part in dir_rel.split('/').filter(|p| !p.is_empty()) {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(part);
+        if folder_excluded(&root.join(crate::private::disk_rel(root, &prefix))) {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when a photo's own folder, or one above it, is kept out of Photos.
+pub fn rel_excluded(root: &Path, rel: &str) -> bool {
+    rel_dir_excluded(root, rel.rsplit_once('/').map_or("", |(dir, _)| dir))
+}
+
+/// Turn the exclusion marker on or off for the folder at `dir_rel`.
+pub fn set_folder_excluded(root: &Path, dir_rel: &str, excluded: bool) -> std::io::Result<()> {
+    let dir = root.join(crate::private::disk_rel(root, dir_rel));
+    let marker = dir.join(NO_MEDIA_MARKER);
+    if excluded {
+        if !folder_excluded(&dir) {
+            std::fs::write(&marker, b"")?;
+        }
+        Ok(())
+    } else {
+        match std::fs::remove_file(&marker) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Open the on-drive `.luna-<uuid>.sqlite3` microdb (photos tables included).
 /// Never under OS data_dir.
 pub fn open_drive_db(drive_root: &Path) -> anyhow::Result<Connection> {
@@ -590,6 +640,11 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
     let mut stack = vec![(root.to_path_buf(), String::new())];
 
     while let Some((dir, dir_rel)) = stack.pop() {
+        // A marked folder and everything under it stays out of Photos. Its
+        // rows from earlier scans drop below, since nothing marks them seen.
+        if folder_excluded(&dir) {
+            continue;
+        }
         let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
             Err(_) => continue,
@@ -822,7 +877,13 @@ fn index_scanned_file(work: ScanWork) -> (PendingUpsert, ScanOutcome) {
         );
     }
 
-    let meta = crate::photos::exif::capture_meta(&path_buf).unwrap_or_default();
+    let mut meta = crate::photos::exif::capture_meta(&path_buf).unwrap_or_default();
+    let video = if kind == "video" {
+        crate::photos::video::probe(&path_buf)
+    } else {
+        crate::photos::video::VideoMeta::default()
+    };
+    video.fill_capture(&mut meta);
     // `0` means no EXIF capture date; list/sort fall back to mtime.
     let taken_at = meta.taken_at.unwrap_or(0);
     let lat = meta.lat;
@@ -854,11 +915,12 @@ fn index_scanned_file(work: ScanWork) -> (PendingUpsert, ScanOutcome) {
         Err(_) => outcome.failed = true,
     }
 
-    let duration_secs = if kind == "video" {
-        probe_video_duration_secs(&path_buf)
-    } else {
-        0
-    };
+    // A video's own size beats the (shrunken) preview frame's.
+    if video.width > 0 && video.height > 0 {
+        width = video.width;
+        height = video.height;
+    }
+    let duration_secs = video.duration_secs;
 
     let row = PendingUpsert {
         path: rel,
@@ -973,7 +1035,7 @@ fn photo_cache_row(conn: &Connection, rel: &str) -> anyhow::Result<Option<(i64, 
 /// Thumbnails are filled in by [`finish_thumb`].
 pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<Option<()>> {
     let path_buf = root.join(crate::private::disk_rel(root, rel));
-    if !path_buf.is_file() || !is_media(&path_buf) {
+    if !path_buf.is_file() || !is_media(&path_buf) || rel_excluded(root, rel) {
         return Ok(None);
     }
     let meta = std::fs::symlink_metadata(&path_buf)?;
@@ -1000,7 +1062,13 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
     {
         return Ok(Some(()));
     }
-    let meta = crate::photos::exif::capture_meta(&path_buf).unwrap_or_default();
+    let mut meta = crate::photos::exif::capture_meta(&path_buf).unwrap_or_default();
+    let video = if kind == "video" {
+        crate::photos::video::probe(&path_buf)
+    } else {
+        crate::photos::video::VideoMeta::default()
+    };
+    video.fill_capture(&mut meta);
     let taken_at = meta.taken_at.unwrap_or(0);
     let lat = meta.lat;
     let lon = meta.lon;
@@ -1014,11 +1082,7 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
         (Some(la), Some(lo)) => crate::photos::places::index().enrich(la, lo),
         _ => crate::photos::places::PlaceInfo::default(),
     };
-    let duration_secs = if kind == "video" {
-        probe_video_duration_secs(&path_buf)
-    } else {
-        0
-    };
+    let duration_secs = video.duration_secs;
     let mut pending = vec![PendingUpsert {
         path: rel.to_string(),
         name,
@@ -1026,8 +1090,8 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
         mtime,
         taken_at,
         kind: kind.to_string(),
-        width: 0,
-        height: 0,
+        width: video.width,
+        height: video.height,
         lat,
         lon,
         place_label: place.label,
@@ -1086,7 +1150,11 @@ fn finish_thumb_with(
     };
     let conn = open_drive_db(root)?;
     conn.execute(
-        "UPDATE photos SET width = ?1, height = ?2, has_thumb = ?3 WHERE path = ?4",
+        "UPDATE photos SET
+            width = CASE WHEN kind = 'video' AND width > 0 THEN width ELSE ?1 END,
+            height = CASE WHEN kind = 'video' AND height > 0 THEN height ELSE ?2 END,
+            has_thumb = ?3
+         WHERE path = ?4",
         params![width as i64, height as i64, has_thumb, rel],
     )?;
     Ok(())
@@ -1615,27 +1683,37 @@ fn ensure_video_thumb(src: &Path, dest: &Path) -> anyhow::Result<(u32, u32, bool
     io.limit_memory(DECODE_MEMORY);
     let input = io.input_path(src)?;
     let frame = io.out_path("frame.jpg")?;
-    let mut cmd = std::process::Command::new(ffmpeg);
-    cmd.arg("-y")
-        // One frame needs no thread pool, and the sandbox's address-space cap
-        // counts every thread stack: ffmpeg's default pool can fail to start
-        // on a many-core box under that cap.
-        .args(["-threads", "1"])
-        .args(["-ss", "0", "-i"])
-        .arg(&input)
-        .args([
-            "-frames:v",
-            "1",
-            "-vf",
-            &format!("scale='min({THUMB_MAX},iw)':-2"),
-            "-q:v",
-            "2",
-        ])
-        .arg(&frame)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let status = crate::sandbox::run(&mut cmd, &io, std::time::Duration::from_secs(60))?;
-    let staged_ok = status.success() && frame.exists();
+    // Frame 0 of a phone video is often black or a blurred start; one second
+    // in is usually the real picture. A clip shorter than that yields no
+    // frame, so fall back to the very first one.
+    let mut staged_ok = false;
+    for seek in ["1", "0"] {
+        let _ = std::fs::remove_file(&frame);
+        let mut cmd = std::process::Command::new(&ffmpeg);
+        cmd.arg("-y")
+            // One frame needs no thread pool, and the sandbox's address-space
+            // cap counts every thread stack: ffmpeg's default pool can fail to
+            // start on a many-core box under that cap.
+            .args(["-threads", "1"])
+            .args(["-ss", seek, "-i"])
+            .arg(&input)
+            .args([
+                "-frames:v",
+                "1",
+                "-vf",
+                &format!("scale='min({THUMB_MAX},iw)':-2"),
+                "-q:v",
+                "2",
+            ])
+            .arg(&frame)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let status = crate::sandbox::run(&mut cmd, &io, std::time::Duration::from_secs(60))?;
+        if status.success() && frame.exists() {
+            staged_ok = true;
+            break;
+        }
+    }
     if staged_ok {
         let mut rd = io.open_out("frame.jpg")?;
         let mut wr = std::fs::File::create(&tmp)?;
@@ -1680,47 +1758,6 @@ fn which_ffprobe() -> Option<PathBuf> {
         }
         None
     })
-}
-
-/// Best-effort video duration via ffprobe. Returns 0 when unavailable.
-fn probe_video_duration_secs(src: &Path) -> u32 {
-    let Some(ffprobe) = which_ffprobe() else {
-        return 0;
-    };
-    // Same sandboxing as ffmpeg: untrusted input on an inherited fd.
-    let Ok(mut io) = crate::sandbox::SandboxIo::new() else {
-        return 0;
-    };
-    io.limit_memory(DECODE_MEMORY);
-    let Ok(input) = io.input_path(src) else {
-        return 0;
-    };
-    let mut cmd = std::process::Command::new(ffprobe);
-    cmd.args([
-        "-v",
-        "error",
-        "-show_entries",
-        "format=duration",
-        "-of",
-        "default=noprint_wrappers=1:nokey=1",
-    ])
-    .arg(&input)
-    .stderr(std::process::Stdio::null());
-    let Ok(out) = crate::sandbox::output(&mut cmd, &io, std::time::Duration::from_secs(15)) else {
-        return 0;
-    };
-    if !out.status.success() {
-        return 0;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let Ok(secs) = text.trim().parse::<f64>() else {
-        return 0;
-    };
-    if secs.is_finite() && secs > 0.0 {
-        secs.round().clamp(0.0, u32::MAX as f64) as u32
-    } else {
-        0
-    }
 }
 
 fn ensure_heif_thumb(src: &Path, dest: &Path) -> anyhow::Result<(u32, u32, bool)> {
@@ -3723,3 +3760,4 @@ pub mod photos_indexer;
 pub mod places;
 mod preview;
 pub mod raw;
+pub mod video;

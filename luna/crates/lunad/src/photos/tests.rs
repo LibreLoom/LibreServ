@@ -1450,3 +1450,29 @@ fn format_filter_counts_aliases_together() {
     assert_eq!(normalize_format_ext(".jfif"), "jpg");
     assert_eq!(normalize_format_ext("tif"), "tiff");
 }
+
+#[test]
+fn a_marked_folder_and_its_subfolders_stay_out_of_the_gallery() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let img = image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3]));
+    std::fs::create_dir_all(root.join("Trips/Spain")).unwrap();
+    std::fs::create_dir_all(root.join("Scans")).unwrap();
+    img.save(root.join("Trips/beach.jpg")).unwrap();
+    img.save(root.join("Trips/Spain/plaza.jpg")).unwrap();
+    img.save(root.join("Scans/receipt.jpg")).unwrap();
+
+    assert!(!rel_excluded(root, "Trips/beach.jpg"));
+    set_folder_excluded(root, "Trips", true).unwrap();
+    assert!(root.join("Trips").join(NO_MEDIA_MARKER).exists());
+    assert!(rel_excluded(root, "Trips/beach.jpg"));
+    assert!(rel_excluded(root, "Trips/Spain/plaza.jpg"));
+    assert!(!rel_excluded(root, "Scans/receipt.jpg"));
+    // A live-indexed photo in a marked folder is refused too.
+    assert!(index_one_meta("d1", root, "Trips/beach.jpg").unwrap().is_none());
+
+    set_folder_excluded(root, "Trips", false).unwrap();
+    assert!(!rel_excluded(root, "Trips/Spain/plaza.jpg"));
+    // Turning it off twice is not an error.
+    set_folder_excluded(root, "Trips", false).unwrap();
+}

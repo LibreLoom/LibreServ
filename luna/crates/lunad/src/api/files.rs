@@ -116,6 +116,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/drives/{id}/files", get(list).delete(delete_entry))
         .route("/api/v1/drives/{id}/files/stat", get(stat_entry))
         .route("/api/v1/drives/{id}/files/resolve", get(resolve_entry))
+        .route(
+            "/api/v1/drives/{id}/files/photos-excluded",
+            get(photos_excluded_get).put(photos_excluded_put),
+        )
         .route("/api/v1/drives/{id}/files/mkdir", post(mkdir_entry))
         .route("/api/v1/drives/{id}/files/create", post(create_entry))
         .route("/api/v1/drives/{id}/files/rename", post(rename_entry))
@@ -1492,6 +1496,77 @@ async fn delete_entry(
 /// The folder a path sits in ("" for the drive root).
 fn parent_of(rel: &str) -> &str {
     rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("")
+}
+
+#[derive(Deserialize)]
+struct PhotosExcludedBody {
+    path: String,
+    excluded: bool,
+}
+
+/// The on-disk folder behind `rel`, once it is known to be a folder.
+fn photos_folder_root(
+    state: &AppState,
+    id: &str,
+    rel: &str,
+) -> Result<std::path::PathBuf, (StatusCode, Json<Value>)> {
+    let drive = drive_row(state, id).map_err(map_files_err)?;
+    let stat = files::stat_at(&drive, rel).map_err(map_files_err)?;
+    if stat.kind != "dir" {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Only folders can be left out of Photos.",
+        ));
+    }
+    Ok(std::path::PathBuf::from(drive.mount_point))
+}
+
+/// Whether this folder, or one above it, is kept out of the Photos gallery.
+async fn photos_excluded_get(
+    State(state): State<AppState>,
+    Extension(user): Extension<crate::auth::CurrentUser>,
+    Path(id): Path<String>,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    blocking(move || {
+        let rel = request_path(&query.path.unwrap_or_default())?;
+        check_inspect(&state, &user, &id, &rel)?;
+        let root = photos_folder_root(&state, &id, &rel)?;
+        let (dir, inherited) = (
+            crate::photos::folder_excluded(
+                &root.join(crate::private::disk_rel(&root, &rel)),
+            ),
+            crate::photos::rel_dir_excluded(&root, parent_of(&rel)),
+        );
+        Ok(Json(json!({ "excluded": dir, "inherited": inherited && !dir })))
+    })
+    .await
+}
+
+/// Keep a folder, and everything under it, out of Photos (or bring it back).
+async fn photos_excluded_put(
+    State(state): State<AppState>,
+    Extension(user): Extension<crate::auth::CurrentUser>,
+    Path(id): Path<String>,
+    Json(body): Json<PhotosExcludedBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let rel = request_path(&body.path)?;
+    check_access(&state, &user, &id, &rel, crate::access::CAP_EDIT)?;
+    let (st, did, drel) = (state.clone(), id.clone(), rel.clone());
+    let _ = blocking(move || {
+        let root = photos_folder_root(&st, &did, &drel)?;
+        crate::photos::set_folder_excluded(&root, &drel, body.excluded).map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't change this folder. Check that the drive isn't full or read-only.",
+            )
+        })?;
+        Ok(Json(json!({ "ok": true })))
+    })
+    .await?;
+    // Mark or unmark takes effect once the gallery looks at the drive again.
+    state.photos.rescan(&id);
+    Ok(Json(json!({ "ok": true, "excluded": body.excluded })))
 }
 
 async fn mkdir_entry(
