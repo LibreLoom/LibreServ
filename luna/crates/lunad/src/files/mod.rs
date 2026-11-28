@@ -1653,10 +1653,42 @@ fn trash_nonce() -> u64 {
         .unwrap_or(0)
 }
 
+/// A fixed prefix for one operation id in tests. Collision regressions must
+/// not depend on which wall-clock second they happen to run in: without this,
+/// the "already taken" entry can land in a different second than the one the
+/// DELETE later chooses and the collision silently disappears.
+#[cfg(test)]
+static TEST_TRASH_NONCES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, u64>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Pin the clock prefix for one test operation id. Other operations keep the
+/// real clock, so tests running in parallel do not influence each other.
+#[cfg(test)]
+pub fn set_test_trash_nonce(op_id: &str, nonce: u64) {
+    TEST_TRASH_NONCES
+        .lock()
+        .unwrap()
+        .insert(op_id.to_string(), nonce);
+}
+
+#[cfg(test)]
+pub fn clear_test_trash_nonce(op_id: &str) {
+    TEST_TRASH_NONCES.lock().unwrap().remove(op_id);
+}
+
 /// The entry prefix an operation's delete will use. The caller records the
 /// destination before the rename and passes this same prefix to the move, so a
 /// second that ticks over in between cannot make a replay miss the landed entry.
 pub fn trash_entry_prefix(op_id: &str) -> String {
+    #[cfg(test)]
+    if let Some(nonce) = TEST_TRASH_NONCES
+        .lock()
+        .ok()
+        .and_then(|map| map.get(op_id).copied())
+    {
+        return format!("{nonce}-{}", trash_op_tag(op_id));
+    }
     format!("{}-{}", trash_nonce(), trash_op_tag(op_id))
 }
 
@@ -1734,61 +1766,76 @@ pub fn planned_trash_path(
     Ok(format!("{TRASH_API_ALIAS}/{prefix}-{name}"))
 }
 
-/// Whether a receipt's planned trash destination now holds an entry. Private
-/// entries are addressed by their logical path, like every other trash API
-/// path; the on-disk `.luna-` name stays hidden here. A private item whose
-/// daemon stopped just after the rename still has its row at `original_rel`
-/// and its opaque name on disk, so check that case too before concluding the
-/// move never landed.
-pub fn trash_entry_exists(
+/// Device and inode of an on-disk entry. `symlink_metadata` identifies the
+/// entry itself rather than whatever a symlink points at.
+pub fn entry_identity(meta: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+/// Where a receipt's planned destination actually lives on disk. Private
+/// entries keep an opaque `.luna-` name there, and a daemon that stopped just
+/// after the rename may still have their row at the original path, so both
+/// spellings are checked before concluding the move never landed.
+fn trash_entry_disk_path(
     conn: &rusqlite::Connection,
     drive_id: &str,
     original_rel: &str,
     trash_path: &str,
-) -> Result<bool, FilesError> {
+) -> Result<Option<PathBuf>, FilesError> {
     let drive = drive_root(conn, drive_id)?;
     let root = PathBuf::from(&drive.mount_point);
-    // `real_rel` borrows its input, so keep the canonical strings alive across
-    // the statements that use the translated paths.
+    // Keep the canonical strings alive while their translated paths are used.
     let canonical_trash = canonical_rel(trash_path)?;
     let real = real_rel(&root, &canonical_trash);
-    if crate::private::item_at(&root, real.as_ref()).is_some()
-        || root.join(real.as_ref()).symlink_metadata().is_ok()
-    {
-        return Ok(true);
+    let direct = root.join(real.as_ref());
+    if direct.symlink_metadata().is_ok() {
+        return Ok(Some(direct));
     }
-    let canonical_original = canonical_rel(original_rel)?;
-    let original = real_rel(&root, &canonical_original);
-    let Some(leaf) = crate::private::disk_leaf(&root, original.as_ref()) else {
-        return Ok(false);
-    };
     let layout = crate::drives::layout::Layout::detect(&root).ok_or_else(|| {
         FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "drive is not adopted",
         ))
     })?;
-    Ok(layout
-        .trash_dir(&root)
-        .join(leaf)
-        .symlink_metadata()
-        .is_ok())
+    let canonical_original = canonical_rel(original_rel)?;
+    let original = real_rel(&root, &canonical_original);
+    for rel in [real.as_ref(), original.as_ref()] {
+        let Some(leaf) = crate::private::disk_leaf(&root, rel) else {
+            continue;
+        };
+        let candidate = layout.trash_dir(&root).join(leaf);
+        if candidate.symlink_metadata().is_ok() {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a receipt's planned trash destination now holds an entry.
+pub fn trash_entry_exists(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    original_rel: &str,
+    trash_path: &str,
+) -> Result<bool, FilesError> {
+    Ok(trash_entry_disk_path(conn, drive_id, original_rel, trash_path)?.is_some())
 }
 
 /// Whether the entry a receipt points at really belongs to that operation's
 /// move. An incomplete receipt written before the rename can name a first
-/// candidate that is already occupied by an unrelated entry; treating that
-/// entry as proof of a landed move would rewrite its provenance. The receipt
-/// persists the file size, and every op-tagged trash name carries a stable tag
-/// derived from the op id (unlike the wall-clock prefix), so both must agree
-/// before a replay may finish the move.
+/// candidate occupied by an unrelated entry of the same name (and even of the
+/// same size); completing it there would rewrite that entry's provenance.
+/// Identity is checked on the actual on-disk entry, including a private item
+/// under its opaque name. Size is deliberately not a fallback: two files can
+/// share a size, and private entries never had a size to compare.
 pub fn trash_entry_matches(
     conn: &rusqlite::Connection,
     drive_id: &str,
     original_rel: &str,
     trash_path: &str,
     op_id: &str,
-    expected_size: Option<u64>,
+    expected_identity: Option<(u64, u64)>,
 ) -> Result<bool, FilesError> {
     let Some(entry) = trash_path.strip_prefix(&format!("{TRASH_API_ALIAS}/")) else {
         return Ok(false);
@@ -1799,22 +1846,111 @@ pub fn trash_entry_matches(
     if entry.split('-').nth(1) != Some(tag.as_str()) {
         return Ok(false);
     }
-    if !trash_entry_exists(conn, drive_id, original_rel, trash_path)? {
+    let Some(expected) = expected_identity else {
         return Ok(false);
-    }
-    let Some(expected) = expected_size else {
-        return Ok(true);
     };
+    let Some(path) = trash_entry_disk_path(conn, drive_id, original_rel, trash_path)? else {
+        return Ok(false);
+    };
+    Ok(std::fs::symlink_metadata(path)
+        .map(|meta| entry_identity(&meta) == expected)
+        .unwrap_or(false))
+}
+
+/// Path grants at or under `path`, captured before a receipt's rename so a
+/// replay revokes exactly those rows and never a grant a replacement earned
+/// afterwards at the original path.
+fn subject_ids_under(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    path: &str,
+) -> Result<Vec<String>, FilesError> {
+    let parent = crate::access::normalize_subject_path(path);
+    if parent.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut ids = Vec::new();
+    for table in ["access_members", "access_links"] {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT id, path FROM {table} WHERE subject_kind = ?1 AND drive_id = ?2"
+            ))
+            .map_err(|e| FilesError::Db(e.into()))?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![crate::access::KIND_PATH, drive_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .map_err(|e| FilesError::Db(e.into()))?;
+        for row in rows {
+            let (id, row_path) = row.map_err(|e| FilesError::Db(e.into()))?;
+            if crate::access::path_contains(
+                &parent,
+                &crate::access::normalize_subject_path(&row_path),
+            ) {
+                ids.push(id);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// Revoke exactly the grants a captured snapshot names, rather than every
+/// grant currently attached to the original path.
+fn drop_subject_ids(conn: &rusqlite::Connection, ids: &[String]) -> Result<(), FilesError> {
+    for table in ["access_members", "access_links"] {
+        for id in ids {
+            conn.execute(
+                &format!("DELETE FROM {table} WHERE id = ?1"),
+                rusqlite::params![id],
+            )
+            .map_err(|e| FilesError::Db(e.into()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The facts a delete receipt records before its rename: the source entry's
+/// filesystem identity plus the rows and grants that belonged to it.
+pub fn trash_move_snapshot(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+) -> Result<db::DeleteSnapshot, FilesError> {
     let drive = drive_root(conn, drive_id)?;
     let root = PathBuf::from(&drive.mount_point);
-    let canonical = canonical_rel(trash_path)?;
+    let canonical = canonical_rel(rel)?;
     let real = real_rel(&root, &canonical);
-    match std::fs::symlink_metadata(root.join(real.as_ref())) {
-        Ok(meta) if meta.is_file() => Ok(meta.len() == expected),
-        // A private item landed under its opaque disk name, which the logical
-        // trash path cannot resolve. Its existence was checked above.
-        _ => Ok(true),
-    }
+    let original = real.as_ref().trim().trim_matches('/').to_string();
+    let source = root.join(crate::private::disk_rel(&root, &original));
+    let (source_dev, source_ino) = std::fs::symlink_metadata(&source)
+        .map(|meta| {
+            let (dev, ino) = entry_identity(&meta);
+            (Some(dev), Some(ino))
+        })
+        .unwrap_or((None, None));
+    let item = crate::private::item_at(&root, &original);
+    let boundary = crate::private::boundary_for(&root, &original);
+    let private_id = item.as_ref().map(|i| i.id.clone()).unwrap_or_default();
+    let private_owner = item
+        .as_ref()
+        .map(|i| i.owner.clone())
+        .or_else(|| boundary.as_ref().map(|b| b.owner.clone()))
+        .unwrap_or_default();
+    let private_path = item
+        .as_ref()
+        .map(|i| i.path.clone())
+        .or_else(|| boundary.map(|b| b.path))
+        .unwrap_or_default();
+    Ok(db::DeleteSnapshot {
+        source_dev,
+        source_ino,
+        private_id,
+        original_path: original.clone(),
+        private_owner,
+        private_path,
+        grant_ids: subject_ids_under(conn, drive_id, &original)?,
+    })
 }
 
 /// Move a file or folder to the drive's `{prefix}-trash` dir on the same
@@ -2002,6 +2138,110 @@ pub fn finish_trash_move(
         crate::photos::remove_previews_under(&root, drive_id, &trash_rel);
     } else {
         crate::photos::remove_previews(&root, drive_id, &trash_rel);
+    }
+    Ok(())
+}
+
+/// Replay-only repair for a move whose rename landed but whose bookkeeping did
+/// not. `finish_trash_move` keys its repair on the original path; after an
+/// interrupted move a replacement may live there with its own private row,
+/// grants and previews. This variant only touches the records the receipt
+/// captured before the rename, and only when the landed entry still has that
+/// item's filesystem identity.
+pub fn repair_trash_move(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    original_rel: &str,
+    trash_path: &str,
+    snapshot: &db::DeleteSnapshot,
+) -> Result<(), FilesError> {
+    let drive = drive_root(conn, drive_id)?;
+    let root = PathBuf::from(&drive.mount_point);
+    let layout = crate::drives::layout::Layout::detect(&root).ok_or_else(|| {
+        FilesError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "drive is not adopted",
+        ))
+    })?;
+    let entry = trash_path
+        .strip_prefix(&format!("{TRASH_API_ALIAS}/"))
+        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
+        .ok_or_else(|| {
+            FilesError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid trash entry",
+            ))
+        })?;
+    let trash_rel = real_rel(&root, &canonical_rel(original_rel)?)
+        .into_owned()
+        .trim()
+        .trim_matches('/')
+        .to_string();
+    let new_rel = format!("{}/{}", layout.trash_name(), entry);
+    let Some(dest) = trash_entry_disk_path(conn, drive_id, original_rel, trash_path)? else {
+        return Err(FilesError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the recorded trash entry is gone",
+        )));
+    };
+    let meta = std::fs::symlink_metadata(&dest).map_err(FilesError::Io)?;
+    let expected = snapshot.source_identity().ok_or_else(|| {
+        FilesError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the receipt has no source identity",
+        ))
+    })?;
+    if entry_identity(&meta) != expected {
+        return Err(FilesError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the trash entry belongs to another file",
+        )));
+    }
+    let was_dir = meta.is_dir();
+
+    // Only the exact private row the receipt saw may be repathed. A different
+    // row now at the original path belongs to a replacement and stays put.
+    if !snapshot.private_id.is_empty()
+        && crate::private::item_at(&root, &trash_rel)
+            .is_some_and(|item| item.id == snapshot.private_id)
+    {
+        crate::private::repath(&root, &trash_rel, &new_rel).map_err(FilesError::Db)?;
+    }
+
+    // Path-keyed bookkeeping must not reach a replacement that now occupies
+    // the original path. An empty path means no such replacement exists.
+    let from = root.join(crate::private::disk_rel(&root, &trash_rel));
+    let original_free =
+        std::fs::symlink_metadata(&from).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if original_free {
+        let name = trash_rel
+            .rsplit('/')
+            .next()
+            .unwrap_or(&trash_rel)
+            .to_string();
+        crate::api::forms::repath_form_files_named(&root, &from, &name, &root, &dest, entry);
+        let _ = crate::files::recents::drop_under(conn, drive_id, &trash_rel);
+    }
+    // Provenance comes from the snapshot, not from whatever sits at the path
+    // now: the private boundary that protected the deleted item may be gone.
+    write_trash_meta(
+        &root,
+        entry,
+        &TrashMeta {
+            original_path: snapshot.original_path.clone(),
+            private_owner: snapshot.private_owner.clone(),
+            private_path: snapshot.private_path.clone(),
+        },
+    )?;
+    // Trash is a revoke, not a move: drop only the grants this move revoked.
+    drop_subject_ids(conn, &snapshot.grant_ids)?;
+    note_write(conn, drive_id, &trash_rel);
+    if original_free {
+        if was_dir {
+            crate::photos::remove_previews_under(&root, drive_id, &trash_rel);
+        } else {
+            crate::photos::remove_previews(&root, drive_id, &trash_rel);
+        }
     }
     Ok(())
 }

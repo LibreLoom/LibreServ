@@ -685,17 +685,16 @@ export default function PhotosPage() {
   const [lightbox, setLightbox] = useState(/** @type {{ key: string }|null} */ (null));
   const [slideshow, setSlideshow] = useState(false);
   const [sharePhoto, setSharePhoto] = useState(null);
-  // The lightbox's single-photo delete carries its operation id with it, so a
-  // lost answer can be reconciled by receipt instead of sending a second DELETE
-  // at a path another client may have reused. The id stays until the move is
-  // confirmed, then `forgetTrashMove` clears it.
+  // The lightbox dialog holds only the photo. Its operation id is made when
+  // the person confirms, so cancelling and waiting a day never leaves a stale
+  // id behind: a fresh confirmation gets a fresh id.
   const [trashPhoto, setTrashPhoto] = useState(
-    /** @type {{ photo: PhotosPhoto, op: string }|null} */ (null),
+    /** @type {{ photo: PhotosPhoto }|null} */ (null),
   );
   // `before` is the batch's original Trash snapshot, carried through retries
   // so an entry created by a lost delete still counts as new on the retry.
-  // `ops` holds one id per photo, made when the batch starts and sent with
-  // every DELETE so a lost answer can be reconciled by receipt, without
+  // `ops` holds one id per photo, made when the batch is confirmed and sent
+  // with every DELETE so a lost answer can be reconciled by receipt, without
   // touching a path another client may have reused. An unresolved move keeps
   // its id in `trashOpRef`, so reopening the dialog reuses that receipt instead
   // of making a fresh id that would let a replacement at the path be trashed.
@@ -717,9 +716,11 @@ export default function PhotosPage() {
   // one drive can land in separate batches, and a shared drive baseline would
   // already hold the first photo's entry when its own probe runs.
   const trashBaselineRef = useRef(/** @type {Map<string, Set<string>|null>} */ (new Map()));
-  // Paired with `trashBaselineRef`: an op id lives here until its move is
-  // confirmed, so a dialog dismissed with a lost answer and then reopened
-  // asks lunad for the original receipt. Only genuinely new items get a new id.
+  // Paired with `trashBaselineRef`: an op id lives here from the moment its
+  // DELETE is attempted until the move is confirmed, so a dialog dismissed
+  // with a lost answer and then reopened asks lunad for the original receipt.
+  // Cancelling before the attempt stores nothing; a later confirmation gets a
+  // new id instead of one that may have aged past the receipt window.
   const trashOpRef = useRef(/** @type {Map<string, string>} */ (new Map()));
   const [trashAlbum, setTrashAlbum] = useState(null);
   const [shareAlbum, setShareAlbum] = useState(null);
@@ -1941,6 +1942,9 @@ export default function PhotosPage() {
       }
       let url = `/api/v1/drives/${photo.drive_id}/files?path=${encodeURIComponent(photo.path)}&op=${encodeURIComponent(op)}`;
       if (typeof photo.size === "number") url += `&size=${photo.size}`;
+      // Keep the id only now that a DELETE is actually attempted. A cancelled
+      // dialog must not leave an id that later looks expired on confirmation.
+      trashOpRef.current.set(key, op);
       await deleteJson(url);
       return false;
     },
@@ -2112,6 +2116,9 @@ export default function PhotosPage() {
         let url = `/api/v1/drives/${photo.drive_id}/files?path=${encodeURIComponent(photo.path)}`;
         if (op) url += `&op=${encodeURIComponent(op)}`;
         if (typeof photo.size === "number") url += `&size=${photo.size}`;
+        // Retain the attempted id for a retry after a lost answer. A photo
+        // that was never deleted has no id waiting to expire in `trashOpRef`.
+        if (op) trashOpRef.current.set(key, op);
         await deleteJson(url);
         trashed.push(photo);
       }
@@ -3763,20 +3770,10 @@ export default function PhotosPage() {
         onTrash={() => {
           trashBulkTokenRef.current += 1;
           trashBulkOpenRef.current = true;
-          /** @type {Map<string, string>} */
-          const ops = new Map();
-          for (const photo of selection.selectedItems) {
-            const key = photoSelectionKey(photo);
-            // An unresolved move from an earlier dialog keeps its receipt id.
-            // A fresh id here would make lunad treat the replay as a new delete
-            // and could trash a replacement occupying the original path. An
-            // id past the receipt window stays too: the retry then refuses to
-            // touch the path instead of silently deleting again.
-            const op = trashOpRef.current.get(key) || newOperationId();
-            ops.set(key, op);
-            trashOpRef.current.set(key, op);
-          }
-          setTrashBulk({ items: selection.selectedItems, ops });
+          // No operation id until the person confirms. Allocating on open
+          // would let a cancelled batch leave an id that expires while the
+          // photo stays in the library, blocking the next confirmation.
+          setTrashBulk({ items: selection.selectedItems });
         }}
       />
 
@@ -3803,14 +3800,7 @@ export default function PhotosPage() {
           onFavorite={(p) => favorite.mutate(p)}
           onShare={setSharePhoto}
           onAlbum={(p) => setAlbumPick([p])}
-          onTrash={(photo) => {
-            // Keep the id of a move whose answer was lost: a fresh one would
-            // make lunad treat the retry as a new delete of a replacement.
-            const key = photoSelectionKey(photo);
-            const op = trashOpRef.current.get(key) || newOperationId();
-            trashOpRef.current.set(key, op);
-            setTrashPhoto({ photo, op });
-          }}
+          onTrash={(photo) => setTrashPhoto({ photo })}
           onSetCover={albumView ? (p) => setAlbumCover.mutate(p) : undefined}
           slideshow={slideshow}
           onSlideshowChange={setSlideshow}
@@ -3832,7 +3822,16 @@ export default function PhotosPage() {
           setTrashPhoto(null);
           setError(null);
         }}
-        onConfirm={() => trashPhoto && trash.mutate(trashPhoto)}
+        onConfirm={() => {
+          if (!trashPhoto) return;
+          const { photo } = trashPhoto;
+          // Allocate on confirmation, not when the dialog opened. An id from
+          // a cancelled confirmation could age past the receipt window while
+          // the photo was never deleted, and then block a real delete. An
+          // already attempted move keeps its id so the retry finds its receipt.
+          const op = trashOpRef.current.get(photoSelectionKey(photo)) || newOperationId();
+          trash.mutate({ photo, op });
+        }}
         title="Move to trash?"
         message="Luna will move this file to Trash on its drive. You can restore it from Files later."
         variant="danger-undoable"
@@ -3855,13 +3854,22 @@ export default function PhotosPage() {
           // this succeeds, closing the dialog would strand it as an error
           // toast next to the success one.
           setError(null);
+          /** @type {Map<string, string>} */
+          const ops = new Map();
+          for (const photo of trashBulk.items) {
+            const key = photoSelectionKey(photo);
+            // Reuse the id of a move already attempted, so a retry settles
+            // from its receipt instead of deleting a replacement at the path.
+            // A photo whose earlier dialog was cancelled has no id to reuse.
+            ops.set(key, trashOpRef.current.get(key) || newOperationId());
+          }
           trashMany.mutate({
             items: trashBulk.items,
             trashed: [],
             token: trashBulkTokenRef.current,
             before: trashBulk.before,
             skipped: trashBulk.skipped,
-            ops: trashBulk.ops,
+            ops,
           });
         }}
         title="Move selected to trash?"

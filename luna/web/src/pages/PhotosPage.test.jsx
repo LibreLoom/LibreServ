@@ -3518,6 +3518,89 @@ describe("PhotosPage", () => {
     expect(new Set(receiptOps)).toEqual(new Set([deletes[0].op]));
   });
 
+  it("a cancelled bulk confirmation leaves no id to expire before the next try", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+        { drive_id: "a", path: "two.jpg", name: "two.jpg", size: 2300, taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const deletes = [];
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if ((init?.method || "GET").toUpperCase() === "DELETE" && String(url).includes("?path=")) {
+        deletes.push(new URL(String(url), "http://luna.local").searchParams.get("op"));
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return baseFetch(url, init);
+    }));
+
+    renderPhotos({ client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) });
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByLabelText("two.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    const dialog = screen.getByRole("dialog", { name: "Move selected to trash?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Move selected to trash?" })).not.toBeInTheDocument(),
+    );
+    expect(deletes).toHaveLength(0);
+
+    // A day passes with both photos still in the library. Ids are allocated on
+    // confirmation, so this batch must use fresh ones and send its DELETEs.
+    now += 24 * 60 * 60 * 1000 + 1;
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deletes).toHaveLength(2));
+    expect(deletes.every((op) => op.startsWith(String(now)))).toBe(true);
+    nowSpy.mockRestore();
+  });
+
+  it("a cancelled lightbox confirmation leaves no id to expire before the next try", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const deletes = [];
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if ((init?.method || "GET").toUpperCase() === "DELETE" && String(url).includes("?path=")) {
+        deletes.push(new URL(String(url), "http://luna.local").searchParams.get("op"));
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return baseFetch(url, init);
+    }));
+
+    renderPhotos({ client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) });
+    fireEvent.click(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Move to trash?" })).not.toBeInTheDocument(),
+    );
+    expect(deletes).toHaveLength(0);
+
+    now += 24 * 60 * 60 * 1000 + 1;
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "Move to trash?" })).getByRole("button", {
+        name: "Move to trash",
+      }),
+    );
+    await waitFor(() => expect(deletes).toHaveLength(1));
+    expect(deletes[0].startsWith(String(now))).toBe(true);
+    nowSpy.mockRestore();
+  });
+
   it("does not reopen a bulk trash dialog dismissed while a delete is pending", async () => {
     window.history.replaceState(null, "", "/photos#library");
     stubPhotosFetch();

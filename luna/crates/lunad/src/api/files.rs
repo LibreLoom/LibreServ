@@ -1458,10 +1458,18 @@ fn reconcile_delete_receipt(
             &receipt.path,
             &receipt.trash_path,
             &receipt.op_id,
-            receipt.size.and_then(|s| u64::try_from(s).ok()),
+            receipt.snapshot.source_identity(),
         )?
     {
-        files::finish_trash_move(conn, &receipt.drive_id, &receipt.path, &receipt.trash_path)?;
+        // Repair the records of the item this receipt moved, never whatever
+        // else may now sit at its original path.
+        files::repair_trash_move(
+            conn,
+            &receipt.drive_id,
+            &receipt.path,
+            &receipt.trash_path,
+            &receipt.snapshot,
+        )?;
         crate::db::finish_delete_receipt(conn, &receipt.op_id, &receipt.trash_path)
             .map_err(FilesError::Db)?;
         return Ok(Some(receipt.trash_path.clone()));
@@ -1671,8 +1679,13 @@ async fn delete_entry(
                         // ticking over in between must not change the entry.
                         let prefix = files::trash_entry_prefix(op_id);
                         let planned = files::planned_trash_path(conn, &drive, &path, &prefix)?;
-                        crate::db::begin_delete_receipt(
-                            conn, op_id, &user.id, &drive, &path, size, &planned,
+                        // Capture the source before the rename: an interrupted
+                        // move can then be repaired by identity and by the
+                        // exact rows and grants this item owned, never by
+                        // whatever later occupies the original path.
+                        let snapshot = files::trash_move_snapshot(conn, &drive, &path)?;
+                        crate::db::begin_delete_receipt_with_snapshot(
+                            conn, op_id, &user.id, &drive, &path, size, &planned, &snapshot,
                         )
                         .map_err(FilesError::Db)?;
                         let trash_path = files::delete_to_trash_with_destination(

@@ -60,7 +60,8 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             size INTEGER,
             trash_path TEXT NOT NULL DEFAULT '',
             completed INTEGER NOT NULL DEFAULT 0,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            snapshot TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS delete_receipts_user ON delete_receipts(user_id, drive_id);
         CREATE TABLE IF NOT EXISTS jobs (
@@ -2895,6 +2896,37 @@ pub struct DeleteReceipt {
     pub trash_path: String,
     pub completed: bool,
     pub created_at: i64,
+    /// What the source item looked like before the rename. A replay uses it to
+    /// tell the entry this move landed on from an unrelated file that now
+    /// carries the same name, tag or size, and to repair only this item's rows.
+    pub snapshot: DeleteSnapshot,
+}
+
+/// The pre-rename facts a replay needs. `source_dev`/`source_ino` are the
+/// source entry's filesystem identity; `private_id` is the private row that
+/// belonged to it; `original_path`/`private_*` are the trash provenance as it
+/// stood before the move; `grant_ids` are the exact path grants this move
+/// revokes. Capturing them before the rename stops a replay from treating a
+/// replacement at the original path as the deleted item.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeleteSnapshot {
+    pub source_dev: Option<u64>,
+    pub source_ino: Option<u64>,
+    pub private_id: String,
+    pub original_path: String,
+    pub private_owner: String,
+    pub private_path: String,
+    pub grant_ids: Vec<String>,
+}
+
+impl DeleteSnapshot {
+    /// Filesystem identity of the source, when one could be captured.
+    pub fn source_identity(&self) -> Option<(u64, u64)> {
+        match (self.source_dev, self.source_ino) {
+            (Some(dev), Some(ino)) => Some((dev, ino)),
+            _ => None,
+        }
+    }
 }
 
 impl DeleteReceipt {
@@ -2917,13 +2949,18 @@ fn delete_receipt_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeleteRe
         trash_path: row.get(5)?,
         completed: row.get::<_, i64>(6)? != 0,
         created_at: row.get(7)?,
+        snapshot: row
+            .get::<_, String>(8)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default(),
     })
 }
 
 pub fn get_delete_receipt(conn: &Connection, op_id: &str) -> anyhow::Result<Option<DeleteReceipt>> {
     let row = conn
         .query_row(
-            "SELECT op_id, user_id, drive_id, path, size, trash_path, completed, created_at
+            "SELECT op_id, user_id, drive_id, path, size, trash_path, completed, created_at, snapshot
              FROM delete_receipts WHERE op_id = ?1",
             params![op_id],
             delete_receipt_from_row,
@@ -2935,16 +2972,16 @@ pub fn get_delete_receipt(conn: &Connection, op_id: &str) -> anyhow::Result<Opti
 /// Receipts are a replay guard, not a history: after a day the payload is
 /// cleared but the op id stays as a tombstone, so a tab that kept the id past
 /// the retry window gets a refusal instead of a second delete at a possibly
-/// reused path. Tombstones themselves are dropped after 30 days; by then no
-/// client should still be carrying the id.
+/// reused path. Tombstones are never dropped: an accepted id must remain a
+/// permanent replay guard whatever shape it has, not just the timestamped ids
+/// the web client makes today.
 const DELETE_RECEIPT_TTL_SECS: i64 = 24 * 3600;
-const DELETE_RECEIPT_TOMBSTONE_TTL_SECS: i64 = 30 * DELETE_RECEIPT_TTL_SECS;
 
 /// The web client prefixes each operation id with the time it made the id, in
 /// milliseconds (`{ms}-{uuid}`). Once that time is outside the receipt window
-/// the id must be refused even when the lookup finds no row: after 30 days the
-/// tombstone is pruned, and a replacement may now sit at the original path.
-/// Ids that carry no numeric prefix are not ours to judge here.
+/// the id must be refused even when the lookup finds no row, in case a receipt
+/// row was lost. Ids with no numeric prefix are guarded by their permanent
+/// tombstone instead, so they cannot become fresh again.
 pub fn operation_id_expired(op_id: &str) -> bool {
     let Some(prefix) = op_id.split('-').next() else {
         return false;
@@ -2970,27 +3007,54 @@ pub fn begin_delete_receipt(
     size: Option<u64>,
     trash_path: &str,
 ) -> anyhow::Result<()> {
+    begin_delete_receipt_with_snapshot(
+        conn,
+        op_id,
+        user_id,
+        drive_id,
+        path,
+        size,
+        trash_path,
+        &DeleteSnapshot::default(),
+    )
+}
+
+/// As [`begin_delete_receipt`], with the facts captured before the rename. They
+/// let a replay verify the entry that landed is this operation's file and
+/// repair only this operation's rows, even if another file now sits at the
+/// original path.
+pub fn begin_delete_receipt_with_snapshot(
+    conn: &Connection,
+    op_id: &str,
+    user_id: &str,
+    drive_id: &str,
+    path: &str,
+    size: Option<u64>,
+    trash_path: &str,
+    snapshot: &DeleteSnapshot,
+) -> anyhow::Result<()> {
     let now = now_unix();
-    conn.execute(
-        "DELETE FROM delete_receipts WHERE created_at < ?1",
-        params![now - DELETE_RECEIPT_TOMBSTONE_TTL_SECS],
-    )?;
+    // Clear the payload of receipts past the retry window but keep their op
+    // ids: pruning an accepted id would let a late replay look fresh again
+    // (a DELETE id without a timestamp prefix has no other way to be aged).
     conn.execute(
         "UPDATE delete_receipts
-         SET user_id = '', drive_id = '', path = '', size = NULL, trash_path = '', completed = 0
+         SET user_id = '', drive_id = '', path = '', size = NULL, trash_path = '', completed = 0,
+             snapshot = ''
          WHERE created_at < ?1",
         params![now - DELETE_RECEIPT_TTL_SECS],
     )?;
     let size = size.and_then(|s| i64::try_from(s).ok());
+    let snapshot = serde_json::to_string(snapshot).unwrap_or_default();
     conn.execute(
-        "INSERT INTO delete_receipts (op_id, user_id, drive_id, path, size, trash_path, completed, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)
+        "INSERT INTO delete_receipts (op_id, user_id, drive_id, path, size, trash_path, completed, created_at, snapshot)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)
          ON CONFLICT(op_id) DO UPDATE SET
              user_id = excluded.user_id, drive_id = excluded.drive_id,
              path = excluded.path, size = excluded.size,
              trash_path = excluded.trash_path, completed = 0,
-             created_at = excluded.created_at",
-        params![op_id, user_id, drive_id, path, size, trash_path, now],
+             created_at = excluded.created_at, snapshot = excluded.snapshot",
+        params![op_id, user_id, drive_id, path, size, trash_path, now, snapshot],
     )?;
     Ok(())
 }
@@ -3137,13 +3201,14 @@ mod tests {
             "{}-old",
             now_ms - DELETE_RECEIPT_TTL_SECS.saturating_mul(1000) - 1
         )));
-        // After 30 days the row itself is gone, but the id still carries its
-        // creation time and must be refused.
+        // A row that lost its payload still leaves the id's creation time, so
+        // the id must be refused even if its tombstone cannot be found.
         assert!(operation_id_expired(&format!(
-            "{}-pruned",
-            now_ms - DELETE_RECEIPT_TOMBSTONE_TTL_SECS.saturating_mul(1000)
+            "{}-tombstone",
+            now_ms - DELETE_RECEIPT_TTL_SECS.saturating_mul(1000) - 1
         )));
-        // Ids that are not timestamp-prefixed are left to the normal lookup.
+        // Ids that are not timestamp-prefixed are guarded by their permanent
+        // tombstone instead of their text.
         assert!(!operation_id_expired("op-expired"));
     }
 
@@ -3161,9 +3226,11 @@ mod tests {
             "t",
         )
         .unwrap();
+        // Well past the old 30-day pruning point: an accepted id must still be
+        // refused however late the replay arrives.
         conn.execute(
             "UPDATE delete_receipts SET created_at = ?1 WHERE op_id = 'op-old'",
-            params![now_unix() - DELETE_RECEIPT_TTL_SECS - 1],
+            params![now_unix() - 31 * DELETE_RECEIPT_TTL_SECS],
         )
         .unwrap();
         let old = get_delete_receipt(&conn, "op-old").unwrap().unwrap();

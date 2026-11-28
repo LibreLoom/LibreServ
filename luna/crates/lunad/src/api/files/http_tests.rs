@@ -3204,7 +3204,8 @@ async fn a_receipt_with_a_landed_entry_replays_without_a_second_delete() {
             .unwrap()
             .unwrap();
         let planned = files::planned_trash_path(&conn, "photos", "photo.jpg", &prefix).unwrap();
-        crate::db::begin_delete_receipt(
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
             &conn,
             op,
             &user.id,
@@ -3212,6 +3213,7 @@ async fn a_receipt_with_a_landed_entry_replays_without_a_second_delete() {
             "photo.jpg",
             Some(1200),
             &planned,
+            &snapshot,
         )
         .unwrap();
         let receipt = crate::db::get_delete_receipt(&conn, op).unwrap().unwrap();
@@ -3254,7 +3256,9 @@ async fn a_receipt_with_a_landed_entry_replays_without_a_second_delete() {
 /// A destination already taken by an earlier delete makes the rename choose a
 /// suffixed entry. An incomplete receipt seeded with the first candidate must
 /// not treat that unrelated entry as proof of this move: replay verifies the
-/// recorded file size before completing, then the real move follows the suffix.
+/// source file's identity before completing, then the real move follows the
+/// suffix. A fixed clock prefix keeps the collision independent of the second
+/// this test happens to run in.
 #[tokio::test]
 async fn a_collision_lands_on_the_entry_the_receipt_records() {
     let mount = tempfile::tempdir().unwrap();
@@ -3262,23 +3266,26 @@ async fn a_collision_lands_on_the_entry_the_receipt_records() {
     let (_dir, app, state) = test_app_with_state(mount.path());
     let (cookie, csrf) = admin_cookie(&app).await;
     let op = "op-collision";
+    files::set_test_trash_nonce(op, 1_710_000_000);
     let prefix = files::trash_entry_prefix(op);
     let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
     let trash = layout.trash_dir(mount.path());
     std::fs::create_dir_all(&trash).unwrap();
     let first_entry = format!("{prefix}-photo.jpg");
-    std::fs::write(trash.join(&first_entry), b"someone else's entry").unwrap();
+    // Same size as the photo: only filesystem identity can tell them apart.
+    std::fs::write(trash.join(&first_entry), vec![b'x'; 1200]).unwrap();
 
     // Seed the receipt as a daemon that stopped before the rename would: it
     // names the first candidate, which is already occupied by an unrelated
-    // 20-byte entry, and the move has not happened yet.
+    // same-size entry, and the move has not happened yet.
     let planned = format!(".luna-trash/{first_entry}");
     {
         let conn = state.db.lock().unwrap();
         let user = crate::db::get_user_by_username(&conn, "max")
             .unwrap()
             .unwrap();
-        crate::db::begin_delete_receipt(
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
             &conn,
             op,
             &user.id,
@@ -3286,6 +3293,7 @@ async fn a_collision_lands_on_the_entry_the_receipt_records() {
             "photo.jpg",
             Some(1200),
             &planned,
+            &snapshot,
         )
         .unwrap();
         assert!(
@@ -3297,9 +3305,16 @@ async fn a_collision_lands_on_the_entry_the_receipt_records() {
         // The occupancy probe alone is not enough: identity must reject it.
         assert!(files::trash_entry_exists(&conn, "photos", "photo.jpg", &planned).unwrap());
         assert!(
-            !files::trash_entry_matches(&conn, "photos", "photo.jpg", &planned, op, Some(1200))
-                .unwrap(),
-            "the occupied first candidate is 20 bytes, not this 1200-byte photo"
+            !files::trash_entry_matches(
+                &conn,
+                "photos",
+                "photo.jpg",
+                &planned,
+                op,
+                snapshot.source_identity(),
+            )
+            .unwrap(),
+            "the occupied first candidate is a different file, even at the same size"
         );
     }
 
@@ -3321,7 +3336,7 @@ async fn a_collision_lands_on_the_entry_the_receipt_records() {
     // the suffixed entry this operation actually wrote.
     assert_eq!(
         std::fs::read(trash.join(&first_entry)).unwrap(),
-        b"someone else's entry"
+        vec![b'x'; 1200]
     );
     assert_eq!(
         std::fs::read(trash.join(format!("{prefix}-1-photo.jpg"))).unwrap(),
@@ -3338,6 +3353,7 @@ async fn a_collision_lands_on_the_entry_the_receipt_records() {
         .unwrap();
     assert!(receipt.completed);
     assert_eq!(receipt.trash_path, trash_path);
+    files::clear_test_trash_nonce(op);
 }
 
 /// The GET a client uses to reconcile a lost answer must not report a stale
@@ -3357,7 +3373,8 @@ async fn a_receipt_get_settles_a_landed_move_on_the_first_probe() {
             .unwrap()
             .unwrap();
         let planned = files::planned_trash_path(&conn, "photos", "photo.jpg", &prefix).unwrap();
-        crate::db::begin_delete_receipt(
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
             &conn,
             op,
             &user.id,
@@ -3365,6 +3382,7 @@ async fn a_receipt_get_settles_a_landed_move_on_the_first_probe() {
             "photo.jpg",
             Some(1200),
             &planned,
+            &snapshot,
         )
         .unwrap();
         files::delete_to_trash_prefixed(&conn, "photos", "photo.jpg", Some(&prefix)).unwrap();
@@ -3437,7 +3455,8 @@ async fn replay_repairs_a_private_item_before_completing_the_receipt() {
     let planned = {
         let conn = crate::db::open(&_dir.path().join("luna.db")).unwrap();
         let planned = files::planned_trash_path(&conn, "photos", "family/Vault", &prefix).unwrap();
-        crate::db::begin_delete_receipt(
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "family/Vault").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
             &conn,
             op,
             &sam_id,
@@ -3445,6 +3464,7 @@ async fn replay_repairs_a_private_item_before_completing_the_receipt() {
             "family/Vault",
             None,
             &planned,
+            &snapshot,
         )
         .unwrap();
         planned
@@ -3496,6 +3516,128 @@ async fn replay_repairs_a_private_item_before_completing_the_receipt() {
     assert_eq!(metas.get(&entry).unwrap().original_path, "family/Vault");
 }
 
+/// A replacement private folder at the original path must keep its own row and
+/// its own grant when an interrupted move's receipt is replayed. Repair is
+/// scoped to the item the receipt captured, not to whatever path it recorded.
+#[tokio::test]
+async fn replaying_a_private_move_leaves_a_replacements_row_and_grant_alone() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("family")).unwrap();
+    let (dir, app) = test_app(mount.path());
+    let (sam_cookie, sam_csrf, sam_id) = admin_and_sam(&app).await;
+    grant_path(&dir, &sam_id, "family", crate::access::CAP_ALL);
+    let mkdir_body = r#"{"path":"family/Vault","private":true}"#;
+    assert_eq!(
+        call(
+            &app,
+            json_req(
+                Method::POST,
+                "/api/v1/drives/photos/files/mkdir",
+                mkdir_body,
+                Some(&sam_cookie),
+                Some(&sam_csrf),
+            ),
+        )
+        .await
+        .status(),
+        200
+    );
+    grant_path(&dir, &sam_id, "family/Vault", crate::access::CAP_VIEW);
+    let original_private_id = crate::private::item_at(mount.path(), "family/Vault")
+        .unwrap()
+        .id;
+
+    let op = "op-private-replacement";
+    let prefix = files::trash_entry_prefix(op);
+    let planned = {
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        let planned = files::planned_trash_path(&conn, "photos", "family/Vault", &prefix).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "family/Vault").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &sam_id,
+            "photos",
+            "family/Vault",
+            None,
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        planned
+    };
+    let entry = planned.strip_prefix(".luna-trash/").unwrap().to_string();
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let trash = layout.trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let leaf = crate::private::disk_leaf(mount.path(), "family/Vault").unwrap();
+    files::rename_noreplace(&mount.path().join("family").join(&leaf), &trash.join(&leaf)).unwrap();
+    // The first move's row and grants were repaired before the crash, but the
+    // receipt was never completed.
+    files::finish_trash_move(
+        &crate::db::open(&dir.path().join("luna.db")).unwrap(),
+        "photos",
+        "family/Vault",
+        &planned,
+    )
+    .unwrap();
+
+    // Somebody creates a NEW private folder at the freed path, with its own
+    // grant. Neither may be touched by the old receipt's replay.
+    assert_eq!(
+        call(
+            &app,
+            json_req(
+                Method::POST,
+                "/api/v1/drives/photos/files/mkdir",
+                mkdir_body,
+                Some(&sam_cookie),
+                Some(&sam_csrf),
+            ),
+        )
+        .await
+        .status(),
+        200
+    );
+    grant_path(&dir, &sam_id, "family/Vault", crate::access::CAP_VIEW);
+    let replacement = crate::private::item_at(mount.path(), "family/Vault").unwrap();
+    assert_ne!(replacement.id, original_private_id);
+
+    let res = call(
+        &app,
+        json_req(
+            Method::GET,
+            &format!("/api/v1/drives/photos/files/delete-receipt?op={op}"),
+            "",
+            Some(&sam_cookie),
+            Some(&sam_csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let receipt: serde_json::Value = body_json(res).await;
+    assert_eq!(receipt["completed"], true);
+
+    let after = crate::private::item_at(mount.path(), "family/Vault").unwrap();
+    assert_eq!(after.id, replacement.id);
+    let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+    let grants: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM access_members WHERE subject_kind = ?1 AND drive_id = ?2 AND path = ?3",
+            rusqlite::params![crate::access::KIND_PATH, "photos", "family/Vault"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(grants, 1, "the replacement's grant must survive the replay");
+    assert_eq!(
+        files::trash_meta_map(mount.path())
+            .get(&entry)
+            .unwrap()
+            .original_path,
+        "family/Vault"
+    );
+}
+
 /// A retry carrying an operation id past the receipt window must be refused
 /// rather than turning into a fresh delete of a same-size replacement.
 #[tokio::test]
@@ -3542,9 +3684,9 @@ async fn an_expired_receipt_refuses_the_delete_instead_of_reusing_the_path() {
     assert!(mount.path().join("photo.jpg").exists());
 }
 
-/// After 30 days lunad prunes the receipt row entirely. A late retry still
-/// carries a timestamp-prefixed id, so the daemon must refuse that id rather
-/// than treating the miss as a fresh delete of a replacement at the path.
+/// A late retry whose receipt row is missing still carries a timestamp-prefixed
+/// id, so the daemon must refuse that id rather than treating the miss as a
+/// fresh delete of a replacement at the path.
 #[tokio::test]
 async fn a_pruned_receipt_refuses_an_expired_operation_id() {
     let mount = tempfile::tempdir().unwrap();
@@ -3557,6 +3699,55 @@ async fn a_pruned_receipt_refuses_an_expired_operation_id() {
     {
         let conn = state.db.lock().unwrap();
         assert!(crate::db::get_delete_receipt(&conn, &op).unwrap().is_none());
+    }
+
+    let res = call(
+        &app,
+        json_req(
+            Method::DELETE,
+            &format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200"),
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(mount.path().join("photo.jpg").exists());
+}
+
+/// An operation id that carries no timestamp has no other way to age: its
+/// tombstone must stay forever. A retry months later still gets a refusal
+/// instead of a fresh delete of whatever now occupies the original path.
+#[tokio::test]
+async fn an_old_untimestamped_receipt_still_refuses_a_replay() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let op = "op-no-timestamp";
+    {
+        let conn = state.db.lock().unwrap();
+        let user = crate::db::get_user_by_username(&conn, "max")
+            .unwrap()
+            .unwrap();
+        crate::db::begin_delete_receipt(
+            &conn,
+            op,
+            &user.id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            ".luna-trash/old-photo.jpg",
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE delete_receipts SET created_at = ?1 WHERE op_id = ?2",
+            rusqlite::params![crate::db::now_unix() - 31 * 24 * 3600, op],
+        )
+        .unwrap();
+        let receipt = crate::db::get_delete_receipt(&conn, op).unwrap().unwrap();
+        assert!(receipt.expired());
     }
 
     let res = call(
