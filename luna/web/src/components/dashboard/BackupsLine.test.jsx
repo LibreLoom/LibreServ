@@ -179,7 +179,7 @@ describe("BackupsLine", () => {
     expect(screen.queryByText("All backups")).not.toBeInTheDocument();
   });
 
-  it("does not animate on its own; the dashboard fades its sections in", () => {
+  it("does not animate on its own", () => {
     const { container } = renderLine(rowsOf([backup()]), [{ id: "u1", username: "max", display_name: "Max" }]);
     expect(container.querySelector(".pop-in")).toBeNull();
   });

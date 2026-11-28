@@ -628,6 +628,13 @@ describe("DashboardPage", () => {
       expect(columnsAround(recents)).not.toHaveClass("md:grid-cols-2");
     });
 
+    it("keeps Recents and Drives still instead of fading them in", async () => {
+      stubDashboardFetch({ recents: RECENT_NOTE });
+      renderDashboard();
+      const recents = await screen.findByRole("heading", { name: "Recents" });
+      expect(columnsAround(recents)).not.toHaveClass("pop-in");
+    });
+
     it("keeps one column when only Drives is there", async () => {
       stubDashboardFetch({ recents: [] });
       renderDashboard();

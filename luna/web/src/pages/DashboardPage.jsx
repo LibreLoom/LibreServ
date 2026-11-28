@@ -66,9 +66,6 @@ function getGreeting() {
 
 const NO_GRANTS = [];
 
-/** Sections load in after the skeleton, so they fade in together. */
-const entrance = { className: "pop-in" };
-
 export default function DashboardPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -244,7 +241,7 @@ export default function DashboardPage() {
       {ready && (
       <div className="flex flex-col gap-8">
         {showConnectPaused && (
-          <div className="px-8" {...entrance}>
+          <div className="px-8">
             <PageNotice>
               {isAdmin
                 ? "Cloud backups are paused because this Luna is not connected to Luna Connect. Reconnect or remove this Luna on the Luna Connect website."
@@ -254,13 +251,13 @@ export default function DashboardPage() {
         )}
 
         {items.length > 0 && (
-          <div className="px-8" {...entrance}>
+          <div className="px-8">
             <NeedsYouCard items={items} onAction={handleAction} />
           </div>
         )}
 
         {rows.length > 0 && (
-          <div className="px-8" {...entrance}>
+          <div className="px-8">
             <DashboardBackups rows={rows} />
           </div>
         )}
@@ -268,7 +265,7 @@ export default function DashboardPage() {
         {(hasRecents || showDrivesColumn) && (
           <div
             className={cn(
-              "grid grid-cols-1 gap-8 px-8 items-start pop-in",
+              "grid grid-cols-1 gap-8 px-8 items-start",
               hasRecents && showDrivesColumn && "md:grid-cols-2",
             )}
           >
