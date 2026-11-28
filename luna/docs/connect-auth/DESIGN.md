@@ -15,6 +15,8 @@ Backup formats, backup keys, retention, and cloud archive behavior are out of sc
 - Connect stores only a **hash** of the token, so Connect cannot show it again. The token is displayed once, at the moment it is minted.
 - Pairing may happen any number of times. The token is accepted only while the device is `unbound` or has an active `pairing` attempt, and is ignored while `bound`.
 - Pairing requires a verified Connect account and a running Luna. The first valid claim wins and closes pairing.
+- An account may **reopen** pairing for a Luna that is still linked, after password step-up. Reopening keeps the account link, name, address, tunnel, and port, invalidates the current credential, and opens the same ten-minute window. A Connect-managed Luna claims it automatically.
+- A reopened window that lapses or is cancelled leaves the Luna linked and keeps its details; it only needs a new window.
 - The ongoing device credential (`auth_token`) is 32 random bytes encoded as unpadded base64url. It is never displayed to a user.
 - The auth token does not expire with time. Luna refreshes it every five minutes when possible and immediately after reconnect.
 - Refresh invalidates the old token. Connect may accept the previous token for 60 seconds on the refresh endpoint only, to tolerate a lost response.
@@ -31,7 +33,7 @@ Backup formats, backup keys, retention, and cloud archive behavior are out of sc
 | State | Meaning | Device token | Auth token |
 | --- | --- | --- | --- |
 | `unbound` | No account owns the device | Accepted | None |
-| `pairing` | A verified account submitted a valid token and Luna has not claimed it | Accepted for the active attempt | None |
+| `pairing` | A verified account started pairing, or reopened it for a linked Luna, and Luna has not claimed it | Accepted for the active attempt | None |
 | `bound` | Account linked and Luna authenticated | Ignored | Valid |
 | `revoked` | Emergency invalidation | Rejected | Invalid |
 
@@ -40,9 +42,11 @@ Transitions:
 ```text
 unbound -- account starts pairing with a valid token --> pairing
 pairing -- Luna claims pairing online --> bound
-pairing -- cancel, disconnect, or 10-minute timeout --> unbound
+pairing -- fresh attempt lapses or is cancelled --> unbound
+pairing -- reopened window lapses or is cancelled --> bound (no credential; another window needed)
 
 bound -- refresh --> bound (auth token replaced)
+bound -- password-stepped-up reopen --> pairing (link and details kept, credential invalidated)
 bound -- unbind --> unbound (auth token revoked)
 bound -- revoke --> revoked (auth token invalidated)
 revoked -- password-stepped-up account disconnect --> unbound
@@ -75,7 +79,14 @@ Creates a ten-minute pending pairing attempt. Errors are generic and must not re
 
 `GET /api/v1/devices/pair/{pairing_id}`
 
-Returns `{ "status": "waiting" }` or `{ "status": "bound", "device_id": "..." }`.
+Returns `{ "status": "waiting" }`, `{ "status": "bound", "device_id": "..." }`, `{ "status": "unbound" }`, or `{ "status": "expired" }`.
+
+- `waiting`: the window is open and no Luna has claimed it.
+- `bound`: the claim succeeded; `device_id` is the paired Luna.
+- `unbound`: a first-time window closed without a claim. The attempt is gone and a new start is needed.
+- `expired`: a reopened window closed without a claim. The Luna is still linked and keeps its name, address, tunnel, and port. The attempt keeps answering `expired` until the account opens a new window.
+
+The account device list (`GET /api/v1/account/devices`) reports `pairing_id` for each Luna with a live window (`""` when there is none) and `pairing_reopen`, which says whether that window was a reopen, so the page can cancel it without unlinking the Luna.
 
 ### Claim pairing as Luna
 
@@ -122,6 +133,16 @@ User-facing messages remain generic. Luna uses `device_unbound` to finish a lost
 The existing Luna and account unbind routes atomically set the device to `unbound` and invalidate the auth token. They retain the device token.
 
 Account revoke sets the device to `revoked` and invalidates the auth token. Account recovery, with password step-up, moves `revoked` to `pairing`; Luna then claims it with its device token.
+
+### Reopen pairing
+
+`POST /api/v1/devices/{device_id}/reopen-pairing`
+
+```json
+{ "password": "..." }
+```
+
+Password step-up like recovery. It keeps the account link, name, subdomain, tunnel, and local port, invalidates the current credential immediately, and opens a ten-minute window marked as a reopen. The old credential fails as an invalid credential (`401`, no machine code), not as `device_unbound` or `device_revoked`, so Luna does not treat it as an unbind. Luna claims the window with its device token and a Connect-managed Luna does so automatically. A device with no saved device token cannot be reopened, because no Luna could claim the window.
 
 ## Minting
 
@@ -173,6 +194,10 @@ Luna polls the pairing-claim route with its device token. If no pairing is activ
 ### Pairing
 
 A successful claim stores the auth token, marks Connect bound, and starts normal status polling. The account then provisions the domain.
+
+### Reopened pairing
+
+When the Connect account reopens pairing, the saved credential stops working and is answered as invalid (`401`, no machine code), never as `device_unbound` or `device_revoked`. A Connect-managed Luna keeps its local data and polls the claim route with its device token; claiming the open window stores a new credential and returns to bound with its account link, name, address, tunnel, and port unchanged. A Luna that was never paired to an account does not poll on its own, and a Luna that Connect unbound never claims a window.
 
 ### Bound
 

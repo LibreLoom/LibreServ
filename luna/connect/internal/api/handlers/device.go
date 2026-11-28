@@ -7,11 +7,9 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"gt.plainskill.net/LibreLoom/LunaConnect/internal/auth"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/billing"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/config"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
@@ -73,7 +71,7 @@ func (h DeviceHandler) Unbind(w http.ResponseWriter, r *http.Request) {
 			JSONError(w, http.StatusBadRequest, "Enter your password to disconnect this Luna.")
 			return
 		}
-		if status, message := verifyDeviceDisconnectPassword(h.DB, r, acct, req.Password); status != 0 {
+		if status, message := verifyAccountPassword(h.DB, r, acct, req.Password, "That password is wrong. This Luna was not disconnected."); status != 0 {
 			JSONError(w, status, message)
 			return
 		}
@@ -102,37 +100,6 @@ func (h DeviceHandler) Unbind(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = h.DB.Exec(`UPDATE accounts SET onboarding_step = ? WHERE id = ?`, defaultCodeStep(obPath), acct.ID)
 	JSON(w, http.StatusOK, map[string]any{"ok": true, "status": "unbound", "billing_message": billingMessage})
-}
-
-// verifyDeviceDisconnectPassword shares sign-in's persisted limits. A correct
-// password is accepted even when the per-account bucket is full, then clears it;
-// wrong passwords receive the same generic throttle as sign-in.
-func verifyDeviceDisconnectPassword(db *database.DB, r *http.Request, acct Account, password string) (int, string) {
-	email := strings.ToLower(strings.TrimSpace(acct.Email))
-	ip := ClientIP(r)
-	if authBlocked(db, ip, email, authAttemptMax, authAttemptWindow) {
-		return http.StatusTooManyRequests, "Too many tries from this network. Wait a few minutes, then try again."
-	}
-	accountKey := signInAccountKey("customer", email)
-	accountCapped := guessBlocked(db, accountKey, signInAccountAttemptMax, signInAccountAttemptWindow)
-	var hash string
-	err := db.QueryRow(`SELECT password_hash FROM accounts WHERE id = ?`, acct.ID).Scan(&hash)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return http.StatusInternalServerError, "Could not check your password. Try again."
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		_ = auth.VerifyDummyPassword(password)
-	}
-	if err != nil || auth.VerifyPassword(hash, password) != nil {
-		if accountCapped {
-			return http.StatusTooManyRequests, "Too many tries from this network. Wait a few minutes, then try again."
-		}
-		_ = allowAuthAttempt(db, ip, email, authAttemptMax, authAttemptWindow)
-		_ = allowGuess(db, accountKey, signInAccountAttemptMax, signInAccountAttemptWindow)
-		return http.StatusForbidden, "That password is wrong. This Luna was not disconnected."
-	}
-	clearSignInAccountAttempts(db, accountKey)
-	return 0, ""
 }
 
 // SetDomain provisions tunnel+DNS for a bound device (account-side).

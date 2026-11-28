@@ -14,6 +14,7 @@ import (
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/auth"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/billing"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/config"
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/providers"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
@@ -415,40 +416,140 @@ func (h AccountHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// Devices lists the account's Lunas. A pairing window that lapsed while nobody
+// was polling is closed first, so a reopen that was never claimed does not leave
+// the dashboard showing "waiting" forever.
 func (h AccountHandler) Devices(w http.ResponseWriter, r *http.Request) {
 	acct, ok := AccountFrom(r.Context())
 	if !ok {
 		JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
 		return
 	}
-	rows, err := h.DB.Query(`SELECT id, COALESCE(state,'unbound'), COALESCE(name,''), COALESCE(subdomain,''), COALESCE(code_hint,''), COALESCE(last_seen_at,0), kind FROM devices WHERE account_id = ?`, acct.ID)
+	now := time.Now().Unix()
+	lapsed, err := lapsedPairingDeviceIDs(h.DB, acct.ID, now)
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not load this Luna.")
+		return
+	}
+	if len(lapsed) > 0 {
+		if err := closeLapsedPairingWindows(h.DB, acct.ID, lapsed, now); err != nil {
+			JSONError(w, http.StatusInternalServerError, "Could not load this Luna.")
+			return
+		}
+	}
+	rows, err := h.DB.Query(`SELECT d.id, COALESCE(d.state,'unbound'), COALESCE(d.name,''),
+ COALESCE(d.subdomain,''), COALESCE(d.code_hint,''), COALESCE(d.last_seen_at,0), d.kind,
+ COALESCE(p.id,''), COALESCE(p.expires_at,0), COALESCE(p.reopen,0)
+FROM devices d LEFT JOIN device_pairings p ON p.device_id = d.id
+WHERE d.account_id = ?`, acct.ID)
 	if err != nil {
 		JSONError(w, http.StatusInternalServerError, "Could not load this Luna.")
 		return
 	}
 	defer rows.Close()
-	now := time.Now().Unix()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, state, name, sub, hint, kind string
-		var lastSeen int64
-		_ = rows.Scan(&id, &state, &name, &sub, &hint, &lastSeen, &kind)
+		var id, state, name, sub, hint, kind, pairingID string
+		var lastSeen, pairingExpires int64
+		var pairingReopen int
+		if err := rows.Scan(&id, &state, &name, &sub, &hint, &lastSeen, &kind,
+			&pairingID, &pairingExpires, &pairingReopen); err != nil {
+			JSONError(w, http.StatusInternalServerError, "Could not load this Luna.")
+			return
+		}
+		// Only a live window on a device that is still pairing is cancellable.
+		openPairingID := ""
+		openReopen := false
+		if state == "pairing" && pairingID != "" && pairingExpires > now {
+			openPairingID = pairingID
+			openReopen = pairingReopen == 1
+		}
 		item := map[string]any{
-			"id":           id,
-			"state":        state,
-			"name":         name,
-			"kind":         kind,
-			"code_hint":    hint,
-			"last_seen_at": lastSeen,
-			"online":       state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec,
-			"subdomain":    sub,
+			"id":             id,
+			"state":          state,
+			"name":           name,
+			"kind":           kind,
+			"code_hint":      hint,
+			"last_seen_at":   lastSeen,
+			"online":         state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec,
+			"subdomain":      sub,
+			"pairing_id":     openPairingID,
+			"pairing_reopen": openReopen,
 		}
 		if sub != "" {
 			item["hostname"] = sub + "." + config.C.Server.PublicZone
 		}
 		out = append(out, item)
 	}
+	if err := rows.Err(); err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not load this Luna.")
+		return
+	}
 	JSON(w, http.StatusOK, map[string]any{"devices": out})
+}
+
+// lapsedPairingDeviceIDs finds the account's devices that are still marked
+// pairing while their window has expired. The read runs before the closing
+// transaction so SQLite does not have to upgrade a read snapshot to a writer.
+func lapsedPairingDeviceIDs(db *database.DB, accountID string, now int64) ([]string, error) {
+	rows, err := db.Query(`SELECT d.id FROM devices d JOIN device_pairings p ON p.device_id = d.id
+WHERE d.account_id = ? AND COALESCE(d.state,'') = 'pairing' AND p.expires_at <= ?`, accountID, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// closeLapsedPairingWindows closes each lapsed window the same way a poll would:
+// a reopened window keeps the link and the device's details, a fresh attempt
+// clears them and unlinks the device.
+func closeLapsedPairingWindows(db *database.DB, accountID string, deviceIDs []string, now int64) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	for _, deviceID := range deviceIDs {
+		if err := database.LockDevice(tx, deviceID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return err
+		}
+		pairing, found, err := readLockedPairing(tx, deviceID)
+		if err != nil {
+			return err
+		}
+		if !found || pairing.accountID != accountID || pairing.state != "pairing" || pairing.expiresAt > now {
+			continue
+		}
+		if pairing.reopen {
+			if _, err := closePairingWindow(tx, deviceID, true); err != nil {
+				return err
+			}
+		} else if _, err := removePairingWindow(tx, deviceID, pairing); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 func (h AccountHandler) setSession(w http.ResponseWriter, accountID string) {

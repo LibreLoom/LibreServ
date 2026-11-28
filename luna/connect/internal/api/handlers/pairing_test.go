@@ -532,6 +532,152 @@ func TestClaimPairRevokedDeviceRefundsChargeAndStaysGeneric(t *testing.T) {
 	}
 }
 
+func TestClaimAfterReopenKeepsNameAddressTunnelAndPort(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	cookie := registerAccount(t, acctH, "claim-keep@b.co")
+	verifyEmailFor(t, acctH, "claim-keep@b.co")
+	devID, uid := mintDevice(t, d, "official")
+	_, oldToken := pairDeviceForAccount(t, acctH, devH, cookie, uid)
+	insertDeviceRemoteDetails(t, d, devID, "Shelf Luna", "shelf-luna", "tun_shelf", "sealed_shelf", 8123)
+
+	if rec := reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"); rec.Code != http.StatusOK {
+		t.Fatalf("reopen %d %s", rec.Code, rec.Body.String())
+	}
+	claim := claimPairRequest(devH, uid)
+	if claim.Code != http.StatusOK {
+		t.Fatalf("claim after reopen %d %s", claim.Code, claim.Body.String())
+	}
+	var claimed map[string]any
+	_ = json.Unmarshal(claim.Body.Bytes(), &claimed)
+	newToken, _ := claimed["auth_token"].(string)
+	if newToken == "" || newToken == oldToken || !security.ValidAuthToken(newToken) {
+		t.Fatalf("claim after reopen issued %q (old %q)", newToken, oldToken)
+	}
+
+	var state, name, sub, tunnelID, tunnelToken, authHash, prevHash string
+	var localPort, revoked int
+	err := d.DB.QueryRow(`SELECT COALESCE(state,''), COALESCE(name,''), COALESCE(subdomain,''),
+  COALESCE(tunnel_id,''), COALESCE(tunnel_token,''), local_port, revoked,
+  COALESCE(auth_token_hash,''), COALESCE(previous_auth_token_hash,'')
+ FROM devices WHERE id = ?`, devID).
+		Scan(&state, &name, &sub, &tunnelID, &tunnelToken, &localPort, &revoked, &authHash, &prevHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != "bound" || revoked != 0 {
+		t.Fatalf("device after claim: state=%q revoked=%d", state, revoked)
+	}
+	if name != "Shelf Luna" || sub != "shelf-luna" || tunnelID != "tun_shelf" ||
+		tunnelToken != "sealed_shelf" || localPort != 8123 {
+		t.Fatalf("claim erased reopened details: name=%q sub=%q tunnel=%q token=%q port=%d",
+			name, sub, tunnelID, tunnelToken, localPort)
+	}
+	if authHash != security.HashToken(newToken) || prevHash != "" {
+		t.Fatalf("claim did not store the new credential: hash=%q previous=%q", authHash, prevHash)
+	}
+	assertDeviceBearerAccepted(t, devH, newToken)
+	assertDeviceCredentialError(t, statusWithToken(devH, oldToken), http.StatusUnauthorized, "")
+}
+
+// A first-time pair still ends blank because every path that starts pairing
+// clears the remote details before the claim. Claim itself no longer clears
+// them, so this guards the assumption.
+func TestFreshPairingClaimStartsBlank(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	cookie := registerAccount(t, acctH, "claim-fresh@b.co")
+	verifyEmailFor(t, acctH, "claim-fresh@b.co")
+	devID, uid := mintDevice(t, d, "official")
+	insertDeviceRemoteDetails(t, d, devID, "Stale name", "stale-address", "tun_stale", "sealed_stale", 8123)
+
+	if rec := startPairRequest(t, acctH, devH, cookie, uid); rec.Code != http.StatusOK {
+		t.Fatalf("start pair %d %s", rec.Code, rec.Body.String())
+	}
+	if claim := claimPairRequest(devH, uid); claim.Code != http.StatusOK {
+		t.Fatalf("claim %d %s", claim.Code, claim.Body.String())
+	}
+	var name, sub, tunnelID, tunnelToken string
+	var localPort int
+	if err := d.DB.QueryRow(`SELECT COALESCE(name,''), COALESCE(subdomain,''), COALESCE(tunnel_id,''),
+  COALESCE(tunnel_token,''), local_port FROM devices WHERE id = ?`, devID).
+		Scan(&name, &sub, &tunnelID, &tunnelToken, &localPort); err != nil {
+		t.Fatal(err)
+	}
+	if name != "" || sub != "" || tunnelID != "" || tunnelToken != "" || localPort != 8090 {
+		t.Fatalf("fresh pairing kept stale details: name=%q sub=%q tunnel=%q token=%q port=%d",
+			name, sub, tunnelID, tunnelToken, localPort)
+	}
+}
+
+// A first-time attempt that lapses or is cancelled still ends unbound with no
+// remote details and removes its attempt row, so onboarding can start again.
+func TestFreshPairingWindowEndsUnbound(t *testing.T) {
+	for _, ending := range []string{"lapse", "cancel"} {
+		t.Run(ending, func(t *testing.T) {
+			d := testDeps(t)
+			acctH := AccountHandler{Deps: d}
+			devH := DeviceHandler{Deps: d}
+			const email = "fresh-lapse@b.co"
+			cookie := registerAccount(t, acctH, email)
+			verifyEmailFor(t, acctH, email)
+			devID, uid := mintDevice(t, d, "official")
+			insertDeviceRemoteDetails(t, d, devID, "Stale name", "stale-address", "tun_stale", "sealed_stale", 8123)
+
+			start := startPairRequest(t, acctH, devH, cookie, uid)
+			if start.Code != http.StatusOK {
+				t.Fatalf("start pair %d %s", start.Code, start.Body.String())
+			}
+			var started map[string]any
+			_ = json.Unmarshal(start.Body.Bytes(), &started)
+			pairingID, _ := started["pairing_id"].(string)
+
+			switch ending {
+			case "lapse":
+				_, _ = d.DB.Exec(`UPDATE device_pairings SET expires_at = ? WHERE id = ?`,
+					time.Now().Unix()-1, pairingID)
+				// The onboarding poll sees the window end as unbound, and a retry
+				// finds no attempt left behind.
+				rec := pairingStatusRequest(t, acctH, devH, cookie, pairingID)
+				if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"unbound"`) {
+					t.Fatalf("lapsed fresh status %d %s", rec.Code, rec.Body.String())
+				}
+				if again := pairingStatusRequest(t, acctH, devH, cookie, pairingID); again.Code != http.StatusNotFound {
+					t.Fatalf("lapsed fresh retry %d %s", again.Code, again.Body.String())
+				}
+			case "cancel":
+				req := httptest.NewRequest(http.MethodDelete, "/devices/pair/"+pairingID, nil)
+				req.AddCookie(cookie)
+				req = withChiParam(req, "pairingID", pairingID)
+				if rec := withVerifiedAccount(acctH, devH.CancelPair, req); rec.Code != http.StatusOK {
+					t.Fatalf("cancel %d %s", rec.Code, rec.Body.String())
+				}
+			}
+
+			var state, name, sub, tunnelID, tunnelToken, hash string
+			var account sql.NullString
+			var localPort int
+			if err := d.DB.QueryRow(`SELECT COALESCE(state,''), account_id, COALESCE(name,''),
+  COALESCE(subdomain,''), COALESCE(tunnel_id,''), COALESCE(tunnel_token,''), local_port,
+  COALESCE(auth_token_hash,'') FROM devices WHERE id = ?`, devID).
+				Scan(&state, &account, &name, &sub, &tunnelID, &tunnelToken, &localPort, &hash); err != nil {
+				t.Fatal(err)
+			}
+			if state != "unbound" || account.Valid || name != "" || sub != "" || tunnelID != "" ||
+				tunnelToken != "" || localPort != 8090 || hash != "" {
+				t.Fatalf("fresh %s kept details: state=%q account=%v name=%q sub=%q tunnel=%q token=%q port=%d hash=%q",
+					ending, state, account, name, sub, tunnelID, tunnelToken, localPort, hash)
+			}
+			var rows int
+			if err := d.DB.QueryRow(`SELECT COUNT(*) FROM device_pairings WHERE device_id = ?`, devID).Scan(&rows); err != nil || rows != 0 {
+				t.Fatalf("fresh %s left %d pairing rows (err=%v)", ending, rows, err)
+			}
+		})
+	}
+}
+
 func TestMintBatchRollsBackOnFailure(t *testing.T) {
 	d := testDeps(t)
 	// Make the third insert fail so the first two must roll back.

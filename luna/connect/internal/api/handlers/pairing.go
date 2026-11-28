@@ -388,8 +388,8 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state, &currentAccount)
 	if _, err := tx.Exec(`DELETE FROM device_pairings WHERE device_id = ?`, deviceID); err != nil {
 		return "", err
 	}
-	_, err = tx.Exec(`INSERT INTO device_pairings (id, device_id, account_id, created_at, expires_at)
-VALUES (?, ?, ?, ?, ?)`, pairingID, deviceID, accountID, now, now+int64(pairingLifetime/time.Second))
+	_, err = tx.Exec(`INSERT INTO device_pairings (id, device_id, account_id, reopen, created_at, expires_at)
+VALUES (?, ?, ?, 0, ?, ?)`, pairingID, deviceID, accountID, now, now+int64(pairingLifetime/time.Second))
 	if err != nil {
 		return "", err
 	}
@@ -449,7 +449,8 @@ func (h DeviceHandler) ClaimPair(w http.ResponseWriter, r *http.Request) {
 
 // CancelPairClaim lets an unbound/pairing Luna cancel a pending account claim
 // using its own device token. It cannot touch a bound or
-// revoked device, and a valid no-attempt request is a harmless success.
+// revoked device, and a valid no-attempt request is a harmless success. A
+// reopened window that is cancelled leaves the Luna linked, not unbound.
 func (h DeviceHandler) CancelPairClaim(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	req, valid := decodePairingInput(r)
@@ -513,9 +514,13 @@ func cancelPairClaimByDevice(ctx context.Context, db *database.DB, req pairingIn
 		return err
 	}
 	rate = refreshPairingRateContext(tx, deviceID, rate)
-	var attemptAccount string
-	_ = tx.QueryRow(`SELECT account_id FROM device_pairings WHERE device_id = ?`, deviceID).Scan(&attemptAccount)
-	rate.accountID = attemptAccount
+	pairing, hasWindow, err := readLockedPairing(tx, deviceID)
+	if err != nil {
+		return err
+	}
+	if hasWindow {
+		rate.accountID = pairing.accountID
+	}
 	if rate.accountID != "" {
 		if err := database.LockStorageAccount(tx, rate.accountID); err != nil {
 			return err
@@ -537,16 +542,15 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state); err != nil {
 		committed = true
 		return errPairingInvalid
 	}
-	if _, err := tx.Exec(`DELETE FROM device_pairings WHERE device_id = ?`, deviceID); err != nil {
-		return err
+	if hasWindow {
+		if _, err := tx.Exec(`DELETE FROM device_pairings WHERE id = ? AND device_id = ? AND account_id = ?`,
+			pairing.id, deviceID, pairing.accountID); err != nil {
+			return err
+		}
 	}
 	if state == "pairing" {
-		if _, err := tx.Exec(`UPDATE devices SET state = 'unbound', account_id = NULL, revoked = 0,
-  auth_token_hash = NULL, auth_token_sealed = NULL,
-  previous_auth_token_hash = NULL, previous_auth_token_valid_until = NULL,
-  subdomain = NULL, tunnel_id = NULL, tunnel_token = NULL, name = NULL, local_port = 8090,
-  last_seen_at = NULL, last_public_ip = NULL, last_public_ip_at = NULL
-  WHERE id = ? AND state = 'pairing'`, deviceID); err != nil {
+		// A cancelled reopen leaves the Luna linked; a fresh attempt is cleared.
+		if _, err := closePairingWindow(tx, deviceID, pairing.reopen); err != nil {
 			return err
 		}
 	}
@@ -596,9 +600,13 @@ func claimDevicePairing(ctx context.Context, db *database.DB, req pairingInput, 
 		return nil, err
 	}
 	rate = refreshPairingRateContext(tx, deviceID, rate)
-	var attemptAccount string
-	_ = tx.QueryRow(`SELECT account_id FROM device_pairings WHERE device_id = ?`, deviceID).Scan(&attemptAccount)
-	rate.accountID = attemptAccount
+	pairing, hasWindow, err := readLockedPairing(tx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if hasWindow {
+		rate.accountID = pairing.accountID
+	}
 	if rate.accountID != "" {
 		if err := database.LockStorageAccount(tx, rate.accountID); err != nil {
 			return nil, err
@@ -613,16 +621,12 @@ func claimDevicePairing(ctx context.Context, db *database.DB, req pairingInput, 
 FROM devices WHERE id = ?`, deviceID).Scan(&state); err != nil {
 		return nil, err
 	}
-	var accountID string
-	var expiresAt int64
-	err = tx.QueryRow(`SELECT account_id, expires_at FROM device_pairings WHERE device_id = ?`, deviceID).
-		Scan(&accountID, &expiresAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	if !hasWindow {
 		if state == "pairing" {
-			_, _ = tx.Exec(`UPDATE devices SET state = 'unbound', account_id = NULL, revoked = 0,
-  subdomain = NULL, tunnel_id = NULL, tunnel_token = NULL, name = NULL, local_port = 8090,
-  last_seen_at = NULL, last_public_ip = NULL, last_public_ip_at = NULL
- WHERE id = ? AND state = 'pairing'`, deviceID)
+			// No attempt row: close the leftover window with no link to keep.
+			if _, err := closePairingWindow(tx, deviceID, false); err != nil {
+				return nil, err
+			}
 		}
 		if state == "unbound" || state == "pairing" || state == "bound" || state == "revoked" {
 			if err := refundPairingRate(tx, rate); err != nil {
@@ -640,9 +644,7 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state); err != nil {
 		committed = true
 		return nil, errPairingInvalid
 	}
-	if err != nil {
-		return nil, err
-	}
+	accountID := pairing.accountID
 	if state == "bound" {
 		// A bound device ignores its token. Nothing was guessed, so the answer is
 		// the generic one without a failed-attempt charge.
@@ -666,12 +668,27 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state); err != nil {
 		committed = true
 		return nil, errPairingInvalid
 	}
-	if state == "unbound" || expiresAt <= now {
-		_, _ = tx.Exec(`DELETE FROM device_pairings WHERE device_id = ?`, deviceID)
-		_, _ = tx.Exec(`UPDATE devices SET state = 'unbound', account_id = NULL, revoked = 0,
+	if state == "unbound" || pairing.expiresAt <= now {
+		if state == "pairing" {
+			if pairing.reopen {
+				// A lapsed reopen keeps the account, the details, and the row, so
+				// the account's poll keeps answering "expired" until a new window.
+				if _, err := closePairingWindow(tx, deviceID, true); err != nil {
+					return nil, err
+				}
+			} else if _, err := removePairingWindow(tx, deviceID, pairing); err != nil {
+				return nil, err
+			}
+		} else {
+			if _, err := tx.Exec(`DELETE FROM device_pairings WHERE id = ? AND device_id = ? AND account_id = ?`,
+				pairing.id, deviceID, pairing.accountID); err != nil {
+				return nil, err
+			}
+			_, _ = tx.Exec(`UPDATE devices SET state = 'unbound', account_id = NULL, revoked = 0,
   subdomain = NULL, tunnel_id = NULL, tunnel_token = NULL, name = NULL, local_port = 8090,
   last_seen_at = NULL, last_public_ip = NULL, last_public_ip_at = NULL
  WHERE id = ? AND state = ?`, deviceID, state)
+		}
 		if err := refundPairingRate(tx, rate); err != nil {
 			return nil, err
 		}
@@ -708,10 +725,12 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state); err != nil {
 	if err != nil {
 		return nil, errCredentialUnavailable
 	}
+	// Only the credential rotates here. A fresh pairing clears the name, address,
+	// tunnel, and local port when it starts, so this claim ends blank; a reopened
+	// paired Luna keeps them.
 	res, err := tx.Exec(`UPDATE devices SET state = 'bound', revoked = 0, account_id = ?,
   auth_token_hash = ?, auth_token_sealed = ?,
   previous_auth_token_hash = NULL, previous_auth_token_valid_until = NULL,
-  subdomain = NULL, tunnel_id = NULL, tunnel_token = NULL, name = NULL, local_port = 8090,
   last_seen_at = ?, last_public_ip = ?, last_public_ip_at = ?
  WHERE id = ? AND account_id = ? AND state = 'pairing'`,
 		accountID, security.HashToken(token), sealed, now, nullIfEmpty(publicClientIP(clientIP)), now,
@@ -744,6 +763,9 @@ FROM devices WHERE id = ?`, deviceID).Scan(&state); err != nil {
 	}, nil
 }
 
+// PairStatus reports "waiting", "bound", or, once a window closes without a
+// claim, "unbound" for a first-time attempt and "expired" for a reopen whose
+// Luna stayed linked and needs a new window.
 func (h DeviceHandler) PairStatus(w http.ResponseWriter, r *http.Request) {
 	acct, ok := AccountFrom(r.Context())
 	if !ok || !acct.EmailVerified {
@@ -767,33 +789,60 @@ func (h DeviceHandler) PairStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 type lockedPairing struct {
-	id        string
-	accountID string
-	expiresAt int64
-	state     string
+	id         string
+	accountID  string
+	expiresAt  int64
+	reopen     bool
+	state      string
+	credential string
 }
 
 func readLockedPairing(tx *database.Tx, deviceID string) (lockedPairing, bool, error) {
 	var pairing lockedPairing
-	err := tx.QueryRow(`SELECT p.id, p.account_id, p.expires_at, COALESCE(d.state,'unbound')
+	var reopen int
+	err := tx.QueryRow(`SELECT p.id, p.account_id, p.expires_at, COALESCE(p.reopen,0),
+ COALESCE(d.state,'unbound'), COALESCE(d.auth_token_hash,'')
 FROM device_pairings p JOIN devices d ON d.id = p.device_id WHERE p.device_id = ?`, deviceID).
-		Scan(&pairing.id, &pairing.accountID, &pairing.expiresAt, &pairing.state)
+		Scan(&pairing.id, &pairing.accountID, &pairing.expiresAt, &reopen, &pairing.state, &pairing.credential)
 	if errors.Is(err, sql.ErrNoRows) {
 		return lockedPairing{}, false, nil
 	}
+	pairing.reopen = reopen == 1
 	return pairing, err == nil, err
 }
 
-func clearUnboundPairing(tx *database.Tx, deviceID string, pairing lockedPairing) error {
+// removePairingWindow deletes the attempt row and closes the device through
+// closePairingWindow, which reports whether the account link was kept.
+func removePairingWindow(tx *database.Tx, deviceID string, pairing lockedPairing) (bool, error) {
 	if _, err := tx.Exec(`DELETE FROM device_pairings WHERE id = ? AND device_id = ? AND account_id = ?`,
 		pairing.id, deviceID, pairing.accountID); err != nil {
-		return err
+		return false, err
+	}
+	return closePairingWindow(tx, deviceID, pairing.reopen)
+}
+
+// closePairingWindow ends a window for a device that is still in 'pairing'.
+// reopen says which outcome: a window opened by reopening pairing keeps the
+// account link, name, address, tunnel, and local port and returns the Luna to
+// 'bound' with no credential, because it was linked before the window opened. A
+// fresh attempt clears them and returns to 'unbound'. The boolean reports which
+// outcome happened. The pairing row is the caller's to delete or keep.
+func closePairingWindow(tx *database.Tx, deviceID string, reopen bool) (bool, error) {
+	if reopen {
+		_, err := tx.Exec(`UPDATE devices SET state = 'bound', revoked = 0,
+  auth_token_hash = NULL, auth_token_sealed = NULL,
+  previous_auth_token_hash = NULL, previous_auth_token_valid_until = NULL,
+  last_seen_at = NULL, last_public_ip = NULL, last_public_ip_at = NULL
+  WHERE id = ? AND state = 'pairing'`, deviceID)
+		return true, err
 	}
 	_, err := tx.Exec(`UPDATE devices SET state = 'unbound', account_id = NULL, revoked = 0,
+  auth_token_hash = NULL, auth_token_sealed = NULL,
+  previous_auth_token_hash = NULL, previous_auth_token_valid_until = NULL,
   subdomain = NULL, tunnel_id = NULL, tunnel_token = NULL, name = NULL, local_port = 8090,
   last_seen_at = NULL, last_public_ip = NULL, last_public_ip_at = NULL
- WHERE id = ? AND account_id = ? AND state = 'pairing'`, deviceID, pairing.accountID)
-	return err
+ WHERE id = ? AND state = 'pairing'`, deviceID)
+	return false, err
 }
 
 // lockedPairingStatus re-reads the pairing after the device lock. A request
@@ -806,16 +855,25 @@ func lockedPairingStatus(tx *database.Tx, deviceID, pairingID, accountID string,
 	if pairing.id != pairingID || pairing.accountID != accountID {
 		return "", deviceID, false, nil
 	}
-	if pairing.state == "bound" {
+	if pairing.state == "bound" && pairing.credential != "" {
+		// The claim completed inside the window.
 		return "bound", deviceID, true, nil
 	}
-	if pairing.expiresAt <= now || pairing.state != "pairing" {
-		if err := clearUnboundPairing(tx, deviceID, pairing); err != nil {
+	if pairing.expiresAt > now && pairing.state == "pairing" {
+		return "waiting", deviceID, true, nil
+	}
+	if pairing.reopen {
+		// A reopened window that lapsed keeps the Luna linked, and its row stays
+		// so every poll answers "expired" until the account opens a new window.
+		if _, err := closePairingWindow(tx, deviceID, true); err != nil {
 			return "", deviceID, false, err
 		}
-		return "unbound", deviceID, true, nil
+		return "expired", deviceID, true, nil
 	}
-	return "waiting", deviceID, true, nil
+	if _, err := removePairingWindow(tx, deviceID, pairing); err != nil {
+		return "", deviceID, false, err
+	}
+	return "unbound", deviceID, true, nil
 }
 
 func devicePairingStatus(ctx context.Context, db *database.DB, pairingID, accountID string, now int64) (status, deviceID string, found bool, err error) {
@@ -886,15 +944,10 @@ func lockedCancelPairing(tx *database.Tx, deviceID, pairingID, accountID string)
 	if pairing.id != pairingID || pairing.accountID != accountID || pairing.state != "pairing" {
 		return false, nil
 	}
-	if _, err := tx.Exec(`DELETE FROM device_pairings WHERE id = ? AND device_id = ? AND account_id = ?`,
-		pairing.id, deviceID, pairing.accountID); err != nil {
+	if _, err := removePairingWindow(tx, deviceID, pairing); err != nil {
 		return false, err
 	}
-	_, err = tx.Exec(`UPDATE devices SET state = 'unbound', account_id = NULL, revoked = 0,
-  subdomain = NULL, tunnel_id = NULL, tunnel_token = NULL, name = NULL, local_port = 8090,
-  last_seen_at = NULL, last_public_ip = NULL, last_public_ip_at = NULL
- WHERE id = ? AND account_id = ? AND state = 'pairing'`, deviceID, pairing.accountID)
-	return true, err
+	return true, nil
 }
 
 func cancelDevicePairing(ctx context.Context, db *database.DB, pairingID, accountID string) (bool, error) {

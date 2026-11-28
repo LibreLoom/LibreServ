@@ -1,0 +1,556 @@
+package handlers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
+)
+
+func reopenPairingRequest(t *testing.T, acctH AccountHandler, devH DeviceHandler, cookie *http.Cookie, deviceID, password string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"password": password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/devices/"+deviceID+"/reopen-pairing", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	req = withChiParam(req, "deviceID", deviceID)
+	return withVerifiedAccount(acctH, devH.ReopenPairing, req)
+}
+
+func reopenPairingID(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reopen pairing %d %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := out["pairing_id"].(string)
+	if id == "" {
+		t.Fatalf("missing pairing id: %v", out)
+	}
+	return id
+}
+
+// assertDeviceBearerAccepted only runs the credential middleware, so it proves
+// the token without touching the tunnel or DNS of the test device.
+func assertDeviceBearerAccepted(t *testing.T, devH DeviceHandler, token string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/status", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	devH.DeviceAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})).ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("bearer was refused: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func insertDeviceRemoteDetails(t *testing.T, d Deps, deviceID, name, subdomain, tunnelID, tunnelToken string, localPort int) {
+	t.Helper()
+	if _, err := d.DB.Exec(`UPDATE devices SET name = ?, subdomain = ?, tunnel_id = ?, tunnel_token = ?,
+  local_port = ?, last_seen_at = ? WHERE id = ?`,
+		name, subdomain, tunnelID, tunnelToken, localPort, time.Now().Unix(), deviceID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReopenPairingRequiresAccountPassword(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	const email = "reopen-password@b.co"
+	cookie := registerAccount(t, acctH, email)
+	verifyEmailFor(t, acctH, email)
+	devID, uid := mintDevice(t, d, "official")
+	_, token := pairDeviceForAccount(t, acctH, devH, cookie, uid)
+
+	if rec := reopenPairingRequest(t, acctH, devH, cookie, devID, ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing password %d %s", rec.Code, rec.Body.String())
+	}
+	var state string
+	if err := d.DB.QueryRow(`SELECT state FROM devices WHERE id = ?`, devID).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "bound" {
+		t.Fatalf("missing password changed state to %q", state)
+	}
+
+	wrong := reopenPairingRequest(t, acctH, devH, cookie, devID, "not-the-password-1")
+	if wrong.Code != http.StatusForbidden || wrong.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("wrong password %d cache-control=%q %s", wrong.Code, wrong.Header().Get("Cache-Control"), wrong.Body.String())
+	}
+	if !strings.Contains(wrong.Body.String(), "Pairing was not reopened") {
+		t.Fatalf("wrong-password copy: %s", wrong.Body.String())
+	}
+	if err := d.DB.QueryRow(`SELECT state FROM devices WHERE id = ?`, devID).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "bound" {
+		t.Fatalf("wrong password changed state to %q", state)
+	}
+	assertDeviceBearerAccepted(t, devH, token)
+	var failures int
+	if err := d.DB.QueryRow(`SELECT count FROM guess_attempts WHERE key = ?`,
+		signInAccountKey("customer", email)).Scan(&failures); err != nil || failures != 1 {
+		t.Fatalf("wrong-password failures=%d err=%v", failures, err)
+	}
+
+	// The shared sign-in limit still throttles this route per network and email.
+	for i := 0; i < authAttemptMax-1; i++ {
+		if rec := reopenPairingRequest(t, acctH, devH, cookie, devID, "not-the-password-1"); rec.Code != http.StatusForbidden {
+			t.Fatalf("throttled attempt %d: %d %s", i+2, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("correct password past the network limit: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestReopenPairingKeepsLinkAndRemoteDetails(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	const email = "reopen-keep@b.co"
+	cookie := registerAccount(t, acctH, email)
+	verifyEmailFor(t, acctH, email)
+	devID, uid := mintDevice(t, d, "official")
+	_, token := pairDeviceForAccount(t, acctH, devH, cookie, uid)
+	accountID := accountIDForEmail(t, d, email)
+	insertDeviceRemoteDetails(t, d, devID, "Kitchen Luna", "kitchen-luna", "tun_kitchen", "sealed_kitchen", 8123)
+
+	now := time.Now().Unix()
+	oldHash := security.HashToken(token)
+	pairingID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+
+	var state, owner, name, sub, tunnelID, tunnelToken, authHash, sealed, prevHash string
+	var localPort, revoked int
+	err := d.DB.QueryRow(`SELECT COALESCE(state,''), COALESCE(account_id,''), COALESCE(name,''),
+  COALESCE(subdomain,''), COALESCE(tunnel_id,''), COALESCE(tunnel_token,''), local_port, revoked,
+  COALESCE(auth_token_hash,''), COALESCE(auth_token_sealed,''), COALESCE(previous_auth_token_hash,'')
+ FROM devices WHERE id = ?`, devID).
+		Scan(&state, &owner, &name, &sub, &tunnelID, &tunnelToken, &localPort, &revoked, &authHash, &sealed, &prevHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != "pairing" || owner != accountID || revoked != 0 {
+		t.Fatalf("device after reopen: state=%q owner=%q revoked=%d", state, owner, revoked)
+	}
+	if name != "Kitchen Luna" || sub != "kitchen-luna" || tunnelID != "tun_kitchen" ||
+		tunnelToken != "sealed_kitchen" || localPort != 8123 {
+		t.Fatalf("remote details lost: name=%q sub=%q tunnel=%q token=%q port=%d",
+			name, sub, tunnelID, tunnelToken, localPort)
+	}
+	if authHash != oldHash || sealed != "" || prevHash != "" {
+		t.Fatalf("credential not made unusable: hash=%q want old tombstone %q sealed=%q previous=%q",
+			authHash, oldHash, sealed, prevHash)
+	}
+
+	var pairingAccount string
+	var createdAt, expiresAt int64
+	if err := d.DB.QueryRow(`SELECT account_id, created_at, expires_at FROM device_pairings WHERE device_id = ?`, devID).
+		Scan(&pairingAccount, &createdAt, &expiresAt); err != nil {
+		t.Fatal(err)
+	}
+	if pairingAccount != accountID {
+		t.Fatalf("pairing account=%q, want %q", pairingAccount, accountID)
+	}
+	lifetime := int64(pairingLifetime / time.Second)
+	if expiresAt-now < lifetime-60 || expiresAt-now > lifetime+60 {
+		t.Fatalf("pairing expires in %ds, want about %ds", expiresAt-now, lifetime)
+	}
+	if createdAt < now-5 || createdAt > now+5 {
+		t.Fatalf("pairing created_at=%d, now=%d", createdAt, now)
+	}
+
+	// The old bearer cannot authenticate: its hash is only a tombstone while the
+	// state is 'pairing', so DeviceAuth answers the generic 401 rather than the
+	// unbound/revoked 403 codes.
+	assertDeviceCredentialError(t, statusWithToken(devH, token), http.StatusUnauthorized, "")
+	if _, err := refreshDeviceToken(context.Background(), d.DB, token, time.Now().Unix()); !errors.Is(err, errInvalidDeviceCredential) {
+		t.Fatalf("old bearer refresh error=%v", err)
+	}
+	var storedPairing string
+	if err := d.DB.QueryRow(`SELECT id FROM device_pairings WHERE device_id = ?`, devID).Scan(&storedPairing); err != nil || storedPairing != pairingID {
+		t.Fatalf("pairing row=%q err=%v, want %q", storedPairing, err, pairingID)
+	}
+}
+
+func TestReopenPairingRefreshesWindow(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	const email = "reopen-refresh@b.co"
+	cookie := registerAccount(t, acctH, email)
+	verifyEmailFor(t, acctH, email)
+	devID, uid := mintDevice(t, d, "official")
+	_, token := pairDeviceForAccount(t, acctH, devH, cookie, uid)
+	accountID := accountIDForEmail(t, d, email)
+	insertDeviceRemoteDetails(t, d, devID, "Hallway Luna", "hallway-luna", "tun_hallway", "sealed_hallway", 8123)
+
+	first := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+	if _, err := d.DB.Exec(`UPDATE device_pairings SET expires_at = ? WHERE device_id = ?`,
+		time.Now().Unix()+30, devID); err != nil {
+		t.Fatal(err)
+	}
+
+	second := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+	if second == first {
+		t.Fatal("refresh reused the old pairing id")
+	}
+	now := time.Now().Unix()
+	var count int
+	var storedID string
+	var expiresAt int64
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM device_pairings WHERE device_id = ?`, devID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("pairing rows=%d err=%v", count, err)
+	}
+	if err := d.DB.QueryRow(`SELECT id, expires_at FROM device_pairings WHERE device_id = ?`, devID).
+		Scan(&storedID, &expiresAt); err != nil {
+		t.Fatal(err)
+	}
+	lifetime := int64(pairingLifetime / time.Second)
+	if storedID != second || expiresAt-now < lifetime-60 {
+		t.Fatalf("window not refreshed: id=%q expires in %ds", storedID, expiresAt-now)
+	}
+
+	var state, owner, name, sub string
+	if err := d.DB.QueryRow(`SELECT COALESCE(state,''), COALESCE(account_id,''), COALESCE(name,''), COALESCE(subdomain,'')
+ FROM devices WHERE id = ?`, devID).Scan(&state, &owner, &name, &sub); err != nil {
+		t.Fatal(err)
+	}
+	if state != "pairing" || owner != accountID || name != "Hallway Luna" || sub != "hallway-luna" {
+		t.Fatalf("refresh changed the link: state=%q owner=%q name=%q sub=%q", state, owner, name, sub)
+	}
+	assertDeviceCredentialError(t, statusWithToken(devH, token), http.StatusUnauthorized, "")
+}
+
+func TestReopenPairingRefusesRevokedUnboundAndOtherAccounts(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	const ownerEmail = "reopen-owner@b.co"
+	const otherEmail = "reopen-other@b.co"
+	owner := registerAccount(t, acctH, ownerEmail)
+	other := registerAccount(t, acctH, otherEmail)
+	verifyEmailFor(t, acctH, ownerEmail)
+	verifyEmailFor(t, acctH, otherEmail)
+	devID, uid := mintDevice(t, d, "official")
+	_, token := pairDeviceForAccount(t, acctH, devH, owner, uid)
+	accountID := accountIDForEmail(t, d, ownerEmail)
+
+	if rec := reopenPairingRequest(t, acctH, devH, other, devID, "hunter22hunter1"); rec.Code != http.StatusNotFound {
+		t.Fatalf("other account reopen %d %s", rec.Code, rec.Body.String())
+	}
+	var state, currentOwner string
+	if err := d.DB.QueryRow(`SELECT COALESCE(state,''), COALESCE(account_id,'') FROM devices WHERE id = ?`, devID).
+		Scan(&state, &currentOwner); err != nil {
+		t.Fatal(err)
+	}
+	if state != "bound" || currentOwner != accountID {
+		t.Fatalf("other account changed the device: state=%q owner=%q", state, currentOwner)
+	}
+	assertDeviceBearerAccepted(t, devH, token)
+
+	if rec := accountRevokeRequest(acctH, devH, owner, devID); rec.Code != http.StatusOK {
+		t.Fatalf("revoke %d %s", rec.Code, rec.Body.String())
+	}
+	revoked := reopenPairingRequest(t, acctH, devH, owner, devID, "hunter22hunter1")
+	if revoked.Code != http.StatusConflict || !strings.Contains(revoked.Body.String(), "Reconnect") {
+		t.Fatalf("revoked reopen %d %s", revoked.Code, revoked.Body.String())
+	}
+	if err := d.DB.QueryRow(`SELECT COALESCE(state,''), COALESCE(account_id,'') FROM devices WHERE id = ?`, devID).
+		Scan(&state, &currentOwner); err != nil {
+		t.Fatal(err)
+	}
+	if state != "revoked" || currentOwner != accountID {
+		t.Fatalf("revoked reopen changed the device: state=%q owner=%q", state, currentOwner)
+	}
+	assertDeviceCredentialError(t, statusWithToken(devH, token), http.StatusForbidden, deviceRevokedCode)
+	var pairings int
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM device_pairings WHERE device_id = ?`, devID).Scan(&pairings); err != nil || pairings != 0 {
+		t.Fatalf("revoked reopen left %d pairing rows (err=%v)", pairings, err)
+	}
+
+	if rec := accountUnbindRequest(acctH, devH, owner, devID, `{"password":"hunter22hunter1"}`); rec.Code != http.StatusOK {
+		t.Fatalf("unbind %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := reopenPairingRequest(t, acctH, devH, owner, devID, "hunter22hunter1"); rec.Code != http.StatusNotFound {
+		t.Fatalf("unbound reopen %d %s", rec.Code, rec.Body.String())
+	}
+	var ownerAfter string
+	if err := d.DB.QueryRow(`SELECT COALESCE(state,''), COALESCE(account_id,'') FROM devices WHERE id = ?`, devID).Scan(&state, &ownerAfter); err != nil {
+		t.Fatal(err)
+	}
+	if state != "unbound" || ownerAfter != "" {
+		t.Fatalf("unbound device changed: state=%q account=%q", state, ownerAfter)
+	}
+}
+
+func assertLinkedWithoutCredential(t *testing.T, d Deps, deviceID, accountID string) {
+	t.Helper()
+	var state, owner, name, sub, tunnelID, tunnelToken, hash, sealed string
+	var localPort int
+	if err := d.DB.QueryRow(`SELECT COALESCE(state,''), COALESCE(account_id,''), COALESCE(name,''),
+  COALESCE(subdomain,''), COALESCE(tunnel_id,''), COALESCE(tunnel_token,''), local_port,
+  COALESCE(auth_token_hash,''), COALESCE(auth_token_sealed,'')
+ FROM devices WHERE id = ?`, deviceID).
+		Scan(&state, &owner, &name, &sub, &tunnelID, &tunnelToken, &localPort, &hash, &sealed); err != nil {
+		t.Fatal(err)
+	}
+	if state != "bound" || owner != accountID || hash != "" || sealed != "" {
+		t.Fatalf("closed window: state=%q owner=%q hash=%q sealed=%q", state, owner, hash, sealed)
+	}
+	if name != "Attic Luna" || sub != "attic-luna" || tunnelID != "tun_attic" ||
+		tunnelToken != "sealed_attic" || localPort != 8123 {
+		t.Fatalf("closed window lost details: name=%q sub=%q tunnel=%q token=%q port=%d",
+			name, sub, tunnelID, tunnelToken, localPort)
+	}
+}
+
+// A reopen that is never claimed, or is cancelled, must not become an unbind.
+func TestReopenWindowEndsWithoutUnlinking(t *testing.T) {
+	for _, ending := range []string{"status", "claim", "cancel"} {
+		t.Run(ending, func(t *testing.T) {
+			d := testDeps(t)
+			acctH := AccountHandler{Deps: d}
+			devH := DeviceHandler{Deps: d}
+			const email = "reopen-lapse@b.co"
+			cookie := registerAccount(t, acctH, email)
+			verifyEmailFor(t, acctH, email)
+			devID, uid := mintDevice(t, d, "official")
+			_, token := pairDeviceForAccount(t, acctH, devH, cookie, uid)
+			accountID := accountIDForEmail(t, d, email)
+			insertDeviceRemoteDetails(t, d, devID, "Attic Luna", "attic-luna", "tun_attic", "sealed_attic", 8123)
+			pairingID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+
+			switch ending {
+			case "status":
+				if _, err := d.DB.Exec(`UPDATE device_pairings SET expires_at = ? WHERE id = ?`,
+					time.Now().Unix()-1, pairingID); err != nil {
+					t.Fatal(err)
+				}
+				rec := pairingStatusRequest(t, acctH, devH, cookie, pairingID)
+				if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"expired"`) {
+					t.Fatalf("lapsed status %d %s", rec.Code, rec.Body.String())
+				}
+			case "claim":
+				if _, err := d.DB.Exec(`UPDATE device_pairings SET expires_at = ? WHERE id = ?`,
+					time.Now().Unix()-1, pairingID); err != nil {
+					t.Fatal(err)
+				}
+				if rec := claimPairRequest(devH, uid); rec.Code != http.StatusNotFound {
+					t.Fatalf("lapsed claim %d %s", rec.Code, rec.Body.String())
+				}
+			case "cancel":
+				req := httptest.NewRequest(http.MethodDelete, "/devices/pair/"+pairingID, nil)
+				req.AddCookie(cookie)
+				req = withChiParam(req, "pairingID", pairingID)
+				if rec := withVerifiedAccount(acctH, devH.CancelPair, req); rec.Code != http.StatusOK {
+					t.Fatalf("cancel %d %s", rec.Code, rec.Body.String())
+				}
+			}
+
+			assertLinkedWithoutCredential(t, d, devID, accountID)
+			// The old credential never comes back.
+			assertDeviceCredentialError(t, statusWithToken(devH, token), http.StatusUnauthorized, "")
+			// The person can simply open another window.
+			reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+		})
+	}
+}
+
+func expirePairing(t *testing.T, d Deps, pairingID string) {
+	t.Helper()
+	if _, err := d.DB.Exec(`UPDATE device_pairings SET expires_at = ? WHERE id = ?`,
+		time.Now().Unix()-1, pairingID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pairingReopenFlag(t *testing.T, d Deps, pairingID string) int {
+	t.Helper()
+	var reopen int
+	if err := d.DB.QueryRow(`SELECT reopen FROM device_pairings WHERE id = ?`, pairingID).Scan(&reopen); err != nil {
+		t.Fatal(err)
+	}
+	return reopen
+}
+
+// The reopen intent lives on the pairing row, not on the credential hash the
+// first close clears, so a second reopen must still keep the link when it lapses
+// or is cancelled.
+func TestSecondReopenWindowEndsWithoutUnlinking(t *testing.T) {
+	for _, ending := range []string{"lapse", "cancel"} {
+		t.Run(ending, func(t *testing.T) {
+			d := testDeps(t)
+			acctH := AccountHandler{Deps: d}
+			devH := DeviceHandler{Deps: d}
+			const email = "reopen-twice@b.co"
+			cookie := registerAccount(t, acctH, email)
+			verifyEmailFor(t, acctH, email)
+			devID, uid := mintDevice(t, d, "official")
+			_, token := pairDeviceForAccount(t, acctH, devH, cookie, uid)
+			accountID := accountIDForEmail(t, d, email)
+			insertDeviceRemoteDetails(t, d, devID, "Attic Luna", "attic-luna", "tun_attic", "sealed_attic", 8123)
+
+			first := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+			if got := pairingReopenFlag(t, d, first); got != 1 {
+				t.Fatalf("first reopen marker=%d", got)
+			}
+			expirePairing(t, d, first)
+			if rec := pairingStatusRequest(t, acctH, devH, cookie, first); rec.Code != http.StatusOK ||
+				!strings.Contains(rec.Body.String(), `"status":"expired"`) {
+				t.Fatalf("first lapse %d %s", rec.Code, rec.Body.String())
+			}
+			assertLinkedWithoutCredential(t, d, devID, accountID)
+
+			second := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+			if got := pairingReopenFlag(t, d, second); got != 1 {
+				t.Fatalf("second reopen marker=%d", got)
+			}
+			switch ending {
+			case "lapse":
+				expirePairing(t, d, second)
+				if rec := pairingStatusRequest(t, acctH, devH, cookie, second); rec.Code != http.StatusOK ||
+					!strings.Contains(rec.Body.String(), `"status":"expired"`) {
+					t.Fatalf("second lapse %d %s", rec.Code, rec.Body.String())
+				}
+			case "cancel":
+				req := httptest.NewRequest(http.MethodDelete, "/devices/pair/"+second, nil)
+				req.AddCookie(cookie)
+				req = withChiParam(req, "pairingID", second)
+				if rec := withVerifiedAccount(acctH, devH.CancelPair, req); rec.Code != http.StatusOK {
+					t.Fatalf("cancel second reopen %d %s", rec.Code, rec.Body.String())
+				}
+			}
+
+			assertLinkedWithoutCredential(t, d, devID, accountID)
+			assertDeviceCredentialError(t, statusWithToken(devH, token), http.StatusUnauthorized, "")
+			// A third window is still possible, and still keeps the link.
+			third := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+			if got := pairingReopenFlag(t, d, third); got != 1 {
+				t.Fatalf("third reopen marker=%d", got)
+			}
+		})
+	}
+}
+
+// A reopen without a device token would open a window no Luna can claim.
+func TestReopenPairingRefusesWithoutDeviceToken(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	const email = "reopen-no-token@b.co"
+	cookie := registerAccount(t, acctH, email)
+	verifyEmailFor(t, acctH, email)
+	devID, uid := mintDevice(t, d, "official")
+	_, token := pairDeviceForAccount(t, acctH, devH, cookie, uid)
+	insertDeviceRemoteDetails(t, d, devID, "Attic Luna", "attic-luna", "tun_attic", "sealed_attic", 8123)
+	if _, err := d.DB.Exec(`UPDATE devices SET code_hash = '' WHERE id = ?`, devID); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1")
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "device token") {
+		t.Fatalf("reopen without device token %d %s", rec.Code, rec.Body.String())
+	}
+	var state, name, sub string
+	if err := d.DB.QueryRow(`SELECT COALESCE(state,''), COALESCE(name,''), COALESCE(subdomain,'')
+FROM devices WHERE id = ?`, devID).Scan(&state, &name, &sub); err != nil {
+		t.Fatal(err)
+	}
+	if state != "bound" || name != "Attic Luna" || sub != "attic-luna" {
+		t.Fatalf("refused reopen changed the device: state=%q name=%q sub=%q", state, name, sub)
+	}
+	assertDeviceBearerAccepted(t, devH, token)
+	var pairings int
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM device_pairings WHERE device_id = ?`, devID).Scan(&pairings); err != nil || pairings != 0 {
+		t.Fatalf("refused reopen left %d pairing rows (err=%v)", pairings, err)
+	}
+}
+
+// A lapsed reopen keeps its row so the account page can be told "expired" on
+// every poll instead of losing the attempt with a 404.
+func TestReopenPairStatusKeepsReportingExpired(t *testing.T) {
+	d := testDeps(t)
+	acctH := AccountHandler{Deps: d}
+	devH := DeviceHandler{Deps: d}
+	const email = "reopen-repeat@b.co"
+	cookie := registerAccount(t, acctH, email)
+	verifyEmailFor(t, acctH, email)
+	devID, uid := mintDevice(t, d, "official")
+	pairDeviceForAccount(t, acctH, devH, cookie, uid)
+	accountID := accountIDForEmail(t, d, email)
+	insertDeviceRemoteDetails(t, d, devID, "Attic Luna", "attic-luna", "tun_attic", "sealed_attic", 8123)
+	pairingID := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+	expirePairing(t, d, pairingID)
+
+	for i := 0; i < 3; i++ {
+		rec := pairingStatusRequest(t, acctH, devH, cookie, pairingID)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"expired"`) {
+			t.Fatalf("poll %d: %d %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	var count int
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM device_pairings WHERE id = ?`, pairingID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expired reopen row=%d err=%v", count, err)
+	}
+	assertLinkedWithoutCredential(t, d, devID, accountID)
+}
+
+// Cancelling from Luna's side is the same intent test as the account route: a
+// reopen keeps the link, a fresh attempt clears it.
+func TestCancelPairClaimRespectsTheWindowIntent(t *testing.T) {
+	for _, mode := range []string{"reopen", "fresh"} {
+		t.Run(mode, func(t *testing.T) {
+			d := testDeps(t)
+			acctH := AccountHandler{Deps: d}
+			devH := DeviceHandler{Deps: d}
+			const email = "cancel-claim@b.co"
+			cookie := registerAccount(t, acctH, email)
+			verifyEmailFor(t, acctH, email)
+			devID, uid := mintDevice(t, d, "official")
+			accountID := ""
+			if mode == "reopen" {
+				pairDeviceForAccount(t, acctH, devH, cookie, uid)
+				accountID = accountIDForEmail(t, d, email)
+				insertDeviceRemoteDetails(t, d, devID, "Attic Luna", "attic-luna", "tun_attic", "sealed_attic", 8123)
+				reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
+			} else if rec := startPairRequest(t, acctH, devH, cookie, uid); rec.Code != http.StatusOK {
+				t.Fatalf("start pair %d %s", rec.Code, rec.Body.String())
+			}
+			body, _ := json.Marshal(pairingInput{DeviceToken: uid})
+			rec := httptest.NewRecorder()
+			devH.CancelPairClaim(rec, httptest.NewRequest(http.MethodPost, "/devices/pair/cancel", bytes.NewReader(body)))
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("cancel claim %d %s", rec.Code, rec.Body.String())
+			}
+
+			var state, owner string
+			if err := d.DB.QueryRow(`SELECT COALESCE(state,''), COALESCE(account_id,'') FROM devices WHERE id = ?`, devID).
+				Scan(&state, &owner); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "reopen" {
+				if state != "bound" || owner != accountID {
+					t.Fatalf("cancelled reopen: state=%q owner=%q", state, owner)
+				}
+				assertLinkedWithoutCredential(t, d, devID, accountID)
+			} else if state != "unbound" || owner != "" {
+				t.Fatalf("cancelled fresh attempt: state=%q owner=%q", state, owner)
+			}
+		})
+	}
+}

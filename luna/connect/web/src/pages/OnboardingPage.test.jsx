@@ -711,7 +711,39 @@ describe("OnboardingPage DIY verify", () => {
     fireEvent.click(screen.getByRole("button", { name: /Pair Luna/i }));
 
     expect(await screen.findByText(/This pairing expired/)).toBeTruthy();
+    expect(screen.getByText(
+      "This pairing expired. Check the device token and start again.",
+    )).toBeTruthy();
+    expect(screen.queryByText(/Open pairing again/)).toBeNull();
     expect(screen.getByRole("button", { name: /Pair Luna/i })).toBeEnabled();
+  });
+
+  it("stops polling and points a closed window back to the Devices page", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let polls = 0;
+      api.mockImplementation(async (path) => {
+        if (path === "/api/v1/devices/pair") return { pairing_id: "pair_reopen" };
+        if (path === "/api/v1/devices/pair/pair_reopen") {
+          polls += 1;
+          return { status: "expired" };
+        }
+        return {};
+      });
+      mount("/onboarding?step=code");
+      await fillPairingDetails();
+      fireEvent.click(screen.getByRole("button", { name: /Pair Luna/i }));
+
+      expect(await screen.findByText(
+        "Pairing closed. Open pairing again from the Devices page.",
+      )).toBeTruthy();
+      expect(screen.queryByText(/Check the device token/)).toBeNull();
+      expect(screen.getByRole("button", { name: /Pair Luna/i })).toBeEnabled();
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(polls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("cancels a waiting pairing attempt", async () => {

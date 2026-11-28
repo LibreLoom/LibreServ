@@ -726,6 +726,10 @@ export default function OnboardingPage() {
           if (!cancelled) goTo("domain");
           return;
         }
+        if (status.status === "expired") {
+          failPairing("Pairing closed. Open pairing again from the Devices page.");
+          return;
+        }
         if (status.status === "unbound") {
           failPairing("This pairing expired. Check the device token and start again.");
           return;

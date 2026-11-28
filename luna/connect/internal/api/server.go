@@ -139,6 +139,7 @@ func (s *Server) routes() {
 						r.Delete("/devices/{deviceID}", dev.Unbind)
 						r.Post("/devices/{deviceID}/revoke", dev.Revoke)
 						r.Post("/devices/{deviceID}/recover", dev.Recover)
+						r.Post("/devices/{deviceID}/reopen-pairing", dev.ReopenPairing)
 						r.Post("/devices/{deviceID}/domain", dev.SetDomain)
 						r.Get("/onboarding/status", onb.Status)
 						r.Post("/onboarding/backups", onb.Backups)
