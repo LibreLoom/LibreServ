@@ -11,8 +11,8 @@ import FileViewer from "./FileViewer.jsx";
 import FolderPickerModal from "./FolderPickerModal.jsx";
 import CreateNameModal from "./CreateNameModal.jsx";
 import NewItemMenu from "./NewItemMenu.jsx";
-import ShareSheet, { ShareButton } from "../share/ShareSheet.jsx";
-import ProtectSheet, { ProtectButton } from "./ProtectSheet.jsx";
+import ShareSheet from "../share/ShareSheet.jsx";
+import ProtectSheet from "./ProtectSheet.jsx";
 import useCanProtect from "../../hooks/useCanProtect.js";
 import useDriveMove from "../../hooks/useDriveMove.js";
 import useStrandedErrorToast from "../../hooks/useStrandedErrorToast.js";
@@ -23,7 +23,7 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import RowActionMenu, { RowActionSheet } from "@libreloom/ui/components/ui/RowActionMenu.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import IconActions from "@libreloom/ui/components/ui/IconActions.jsx";
-import { InfoHint, Tooltip } from "@libreloom/ui/components/ui/Tooltip.jsx";
+import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
 import HoldsPrivateNotice from "./HoldsPrivateNotice.jsx";
 import { holdsPrivateOf } from "../../lib/holdsPrivate.js";
@@ -66,36 +66,6 @@ import {
   trashDisplayName,
   TRASH_PATH,
 } from "../../lib/paths.js";
-
-/**
- * Icon button that downloads a file or folder (folders arrive as a zip).
- * @param {{ driveId: string, path: string, label: string, kind?: string }} props
- */
-function DownloadButton({ driveId, path, label, kind }) {
-  const source = useFileSource();
-  return (
-    <Tooltip content="Download">
-      <Button
-        variant="ghost"
-        surface="secondary"
-        size="iconSm"
-        asChild
-        aria-label={`Download ${label}`}
-      >
-        <a href={source.downloadHref(driveId, path, kind)}>
-          <Download size={ICON_SIZE.sm} />
-        </a>
-      </Button>
-    </Tooltip>
-  );
-}
-
-DownloadButton.propTypes = {
-  driveId: PropTypes.string.isRequired,
-  path: PropTypes.string.isRequired,
-  label: PropTypes.string.isRequired,
-  kind: PropTypes.string,
-};
 
 /**
  * Full file explorer used by the Files page.
@@ -888,39 +858,47 @@ export default function DriveFileExplorer({
         segmentLabel={inBackups ? backupSegmentLabel(backupsList.data || [], path) : segmentLabel}
         folderActions={folderCanUpload && !source.isFile ? <NewItemMenu onPick={openCreate} allowPrivate={allowPrivate} /> : null}
         emptyTitle={inTrash ? "Trash is empty" : inBackups ? "No backups on this drive" : undefined}
-        breadcrumbExtra={inBackups ? null : (() => {
-          // Same buttons a folder's breadcrumb row gets — the label just
-          // reads "Trash" / the item's original name instead of the
-          // generated on-disk name. Share/protect stay on the Trash root
-          // itself but not on folders inside it (they're trash children).
+        breadcrumbActions={inBackups ? null : (() => {
+          // Same actions a folder's row carries — the label just reads
+          // "Trash" / the item's original name instead of the generated
+          // on-disk name. Share/protect stay on the Trash root itself but
+          // not on folders inside it (they're trash children). The browser
+          // adds Properties last and collapses the list on a phone.
           const label = inTrash
             ? (path === TRASH_PATH ? "Trash" : trashDisplayName(path))
             : (path || driveLabel || "this folder");
           const trashChildFolder = inTrash && path !== TRASH_PATH;
-          return (
-            <>
-              {!guest && !trashChildFolder && folderCanShare && (
-                <ShareButton
-                  label={label}
-                  onClick={() => setAccessTarget({ path })}
-                />
-              )}
-              {canView && !source.isFile && (
-                <DownloadButton
-                  driveId={driveId}
-                  path={path}
-                  kind="dir"
-                  label={label}
-                />
-              )}
-              {showProtect && !trashChildFolder && (path !== "" || isAdmin) && (
-                <ProtectButton
-                  label={label}
-                  onClick={() => setProtectTarget({ path })}
-                />
-              )}
-            </>
-          );
+          const actions = [];
+          if (!guest && !trashChildFolder && folderCanShare) {
+            actions.push({
+              key: "share",
+              label: "Share",
+              aria: `Sharing for ${label}`,
+              icon: Share,
+              run: () => setAccessTarget({ path }),
+            });
+          }
+          if (canView && !source.isFile) {
+            const href = source.downloadHref(driveId, path, "dir");
+            actions.push({
+              key: "download",
+              label: "Download",
+              aria: `Download ${label}`,
+              icon: Download,
+              href,
+              run: () => window.location.assign(href),
+            });
+          }
+          if (showProtect && !trashChildFolder && (path !== "" || isAdmin)) {
+            actions.push({
+              key: "protect",
+              label: "Back up",
+              aria: `Back up ${label}`,
+              icon: Shield,
+              run: () => setProtectTarget({ path }),
+            });
+          }
+          return actions;
         })()}
         headerExtra={inTrash && path === TRASH_PATH ? (
           <>

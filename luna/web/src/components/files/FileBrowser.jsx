@@ -15,6 +15,7 @@ import {
   Folder,
   FolderInput,
   FolderUp,
+  Info,
   Pencil,
   Search,
   SearchX,
@@ -28,6 +29,8 @@ import { cn } from "@libreloom/ui/lib/utils.js";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import IconActions from "@libreloom/ui/components/ui/IconActions.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import RowActionMenu from "@libreloom/ui/components/ui/RowActionMenu.jsx";
 import TextLink from "../ui/TextLink.jsx";
 import AnimatedCheckbox from "@libreloom/ui/components/ui/AnimatedCheckbox.jsx";
@@ -628,7 +631,7 @@ function createRowSlots() {
  *   showBreadcrumbs?: boolean,
  *   showUpButton?: boolean,
  *   segmentLabel?: (segment: string, index: number) => string,
- *   breadcrumbExtra?: import("react").ReactNode,
+ *   breadcrumbActions?: import("@libreloom/ui/components/ui/RowActionMenu.jsx").RowAction[] | null,
  *   headerExtra?: import("react").ReactNode,
  *   trashHref?: string | null,
  *   backupsHref?: string | null,
@@ -678,7 +681,7 @@ export default function FileBrowser({
   showBreadcrumbs = true,
   showUpButton = true,
   segmentLabel = null,
-  breadcrumbExtra = null,
+  breadcrumbActions = null,
   headerExtra = null,
   trashHref = null,
   backupsHref = null,
@@ -1249,7 +1252,7 @@ export default function FileBrowser({
     });
   }, [hasFolderActions, showBreadcrumbs]);
 
-  // `folderActions` / `breadcrumbExtra` are JSX (new every render), so they are
+  // `folderActions` is JSX (new every render), so they are
   // not deps; the observers on the container and probe catch their width changes.
   useEffect(() => {
     if (!hasFolderActions || !showBreadcrumbs) {
@@ -1734,6 +1737,43 @@ export default function FileBrowser({
   const showTrashEntry = Boolean(trashHref && !isPicker && path === "");
   const showBackupsEntry = Boolean(backupsHref && !isPicker && path === "");
 
+  // The folder's own actions beside its path: icons on a wide screen, one
+  // three-dot button on a phone. Properties is always last, as in the rows.
+  const crumbActionList = !isPicker && segments.length > floorSegs.length
+    ? (() => {
+      const last = segments.length - 1;
+      const name = segmentLabel ? segmentLabel(segments[last], last) : segments[last];
+      const ctx = {
+        entry: { name: segments[last], kind: "dir" },
+        path: segments.slice(0, last).join("/"),
+        fullPath: path,
+        displayName: name,
+      };
+      return [
+        ...(breadcrumbActions ?? []),
+        {
+          key: "properties",
+          label: "Properties",
+          aria: `Properties for ${name}`,
+          icon: Info,
+          run: () => setPropertiesCtx(ctx),
+        },
+      ];
+    })()
+    : (breadcrumbActions ?? []);
+  const crumbActions = crumbActionList.length ? (
+    isSmUp ? (
+      <IconActions actions={/** @type {any[]} */ (crumbActionList)} surface={surface} iconSize={ICON_SIZE.sm} />
+    ) : (
+      <RowActionMenu
+        label={segments.length > floorSegs.length ? segments[segments.length - 1] : "this folder"}
+        actions={crumbActionList}
+        surface={surface}
+        size="sm"
+      />
+    )
+  ) : null;
+
   const folderActionButtons = hasFolderActions ? (
     <>
       {folderActions}
@@ -1934,7 +1974,7 @@ export default function FileBrowser({
                         <span>{segmentLabel ? segmentLabel(segment, floorSegs.length + i) : segment}</span>
                       </span>
                     ))}
-                    {breadcrumbExtra}
+                    {crumbActions}
                   </div>
                 </div>
                 <div className="shrink-0 flex items-center gap-2">
@@ -2047,29 +2087,10 @@ export default function FileBrowser({
                       </span>
                     );
                   })}
-                  {!isPicker && segments.length > floorSegs.length ? (() => {
-                    // Properties for the folder being browsed, the same button
-                    // its row carries in the parent folder.
-                    const last = segments.length - 1;
-                    const name = segmentLabel ? segmentLabel(segments[last], last) : segments[last];
-                    const ctx = {
-                      entry: { name: segments[last], kind: "dir" },
-                      path: segments.slice(0, last).join("/"),
-                      fullPath: path,
-                      displayName: name,
-                    };
-                    return (
-                      <PropertiesButton
-                        label={name}
-                        onClick={() => setPropertiesCtx(ctx)}
-                        surface={surface}
-                      />
-                    );
-                  })() : null}
                   {listBusy ? (
                     <Spinner size="sm" label="Loading folder" className={fg} />
                   ) : null}
-                  {breadcrumbExtra}
+                  {crumbActions}
                 </div>
               </div>
               {hasFolderActions && !folderChromeSplit ? (
@@ -2774,7 +2795,7 @@ FileBrowser.propTypes = {
   showBreadcrumbs: PropTypes.bool,
   showUpButton: PropTypes.bool,
   segmentLabel: PropTypes.func,
-  breadcrumbExtra: PropTypes.node,
+  breadcrumbActions: PropTypes.array,
   headerExtra: PropTypes.node,
   trashHref: PropTypes.string,
   backupsHref: PropTypes.string,
