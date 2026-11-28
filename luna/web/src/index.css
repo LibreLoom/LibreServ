@@ -6,6 +6,8 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
+  /* Lets entrance keyframes grow `height: auto` open from 0. */
+  interpolate-size: allow-keywords;
   /* When the dock and photo selection toolbar are both visible, reserve their combined space. */
   --page-bottom-clearance: var(--photo-selection-clearance, var(--file-ops-clearance, 0px));
   scroll-padding-bottom: var(--page-bottom-clearance);
@@ -569,7 +571,12 @@ textarea::placeholder {
 @keyframes alert-enter {
     from {
         opacity: 0;
-        transform: translateY(-8px);
+        transform: translateY(-4px);
+        height: 0;
+        min-height: 0;
+        margin-block: 0;
+        padding-block: 0;
+        overflow: clip;
     }
     to {
         opacity: 1;
@@ -607,9 +614,17 @@ textarea::placeholder {
    cards, notices): a quick fade with a small rise. First-paint content never
    animates. `backwards` holds only the FROM state, so no transform lingers. */
 @keyframes late-in {
+    /* Height, margin and padding start at 0 and grow to the element's own
+       values (needs `interpolate-size`), so whatever sits below glides down
+       instead of jumping. */
     from {
         opacity: 0;
         transform: translateY(4px);
+        height: 0;
+        min-height: 0;
+        margin-block: 0;
+        padding-block: 0;
+        overflow: clip;
     }
     to {
         opacity: 1;

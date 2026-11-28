@@ -61,7 +61,7 @@ export default function CollapsibleSection({
         aria-hidden={!open}
         inert={!open}
         className={cn(
-          "grid motion-safe:transition-[grid-template-rows,opacity] motion-safe:duration-300 motion-safe:ease-[var(--motion-easing-emphasized)]",
+          "grid motion-safe:transition-[grid-template-rows,opacity] motion-safe:duration-200 motion-safe:ease-[var(--motion-easing-emphasized)]",
           open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
         )}
       >

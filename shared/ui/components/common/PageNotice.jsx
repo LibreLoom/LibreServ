@@ -34,6 +34,7 @@ export default function PageNotice({
 }) {
   return (
     <Card
+      late
       surface={surface}
       className={cn("border", TONES[variant] || TONES.info, className)}
       data-slot="page-notice"

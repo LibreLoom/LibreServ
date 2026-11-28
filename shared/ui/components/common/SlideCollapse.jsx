@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 /** Matches the width transition below, with slack for a missed transitionend. */
-export const SLIDE_COLLAPSE_MS = 300;
+export const SLIDE_COLLAPSE_MS = 200;
 
 /**
  * SlideCollapse — an item that grows in and shrinks out, so its neighbours
@@ -42,8 +42,8 @@ export default function SlideCollapse({ show, gap = "0.5rem", axis = "x", childr
     <div
       className={
         vertical
-          ? "grid motion-safe:transition-[grid-template-rows,margin,opacity] motion-safe:duration-300 motion-safe:ease-[var(--motion-easing-emphasized)]"
-          : "grid shrink-0 motion-safe:transition-[grid-template-columns,margin,opacity] motion-safe:duration-300 motion-safe:ease-out"
+          ? "grid motion-safe:transition-[grid-template-rows,margin,opacity] motion-safe:duration-200 motion-safe:ease-[var(--motion-easing-emphasized)]"
+          : "grid shrink-0 motion-safe:transition-[grid-template-columns,margin,opacity] motion-safe:duration-200 motion-safe:ease-out"
       }
       style={
         vertical

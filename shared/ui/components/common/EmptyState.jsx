@@ -23,7 +23,7 @@ export default function EmptyState({
 }) {
   const textClass = surface === "primary" ? "text-secondary" : "text-primary";
   return (
-    <Card surface={surface} className={cn("text-center", className)} data-slot="empty-state">
+    <Card late surface={surface} className={cn("text-center", className)} data-slot="empty-state">
       <div className="flex flex-col items-center justify-center py-4 px-2">
         {Icon && (
           <div className="mb-3">
