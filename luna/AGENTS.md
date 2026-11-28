@@ -85,6 +85,17 @@ live in `connect/deploy/` — note `deploy.sh` resolves repo root three levels u
   release that ships the app; `./release` warns when it hasn't moved.
 - Details: `mobile/README.md`.
 
+## Motion in the web UI
+
+Motion explains a change; it never decorates an arrival.
+
+1. **First paint is still.** Whatever is on the page when it opens (header, cards, rows, grids) never animates in. `Card` does not pop in by default.
+2. **Everything after that animates.**
+   - Content that arrives late (results, async cards, notices) fades in quickly.
+   - Anything that grows, shrinks, appears, disappears or moves slides to its new size or place. Nothing snaps, and layout shifts are always smooth.
+   - Interactive surfaces (modals, menus, toasts, drawers) animate in and out.
+   - Motion that does a job is quick: about 150ms (`--motion-duration-short3`). Only plain decoration (greetings, pigeons) may run longer.
+
 ## Key Notes
 
 - **Forms answers follow Read.** Reading answers — the Responses list, totals, CSV export, usage, and the SQLite download/editor — needs `CAP_VIEW`. Deleting, clearing, saving and schema edits need `CAP_EDIT`. Read means read the answers; `CAP_EDIT` gates changing them. Respond links never expose answers. That is decided — do not re-ask or "fix" it.
