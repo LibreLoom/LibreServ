@@ -3973,4 +3973,290 @@ describe("PhotosPage", () => {
     expect(await screen.findByLabelText("new.jpg")).toBeInTheDocument();
   });
 
+  it("reconciles a lost delete when a skipped photo makes the groups equal", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      drives: [{ id: "a", label: "Family" }, { id: "b", label: "Travel" }],
+      photosItems: [
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+        { drive_id: "b", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const deleted = [];
+    /** @type {{name: string, original_path: string, kind: string}[]} */
+    const trashEntries = [];
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && u.includes("drives/b/files?path=.luna-trash")) {
+        return new Response(JSON.stringify({ error: "Only an Admin can change this drive." }), {
+          status: 403, headers: jsonHeaders,
+        });
+      }
+      if (method === "GET" && u.includes(".luna-trash")) {
+        return new Response(JSON.stringify(trashEntries), { status: 200, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes("/files/stat?")) {
+        return new Response(JSON.stringify({
+          error: "Luna can't find that file or folder.", code: "not_found",
+        }), { status: 404, headers: jsonHeaders });
+      }
+      if (method === "DELETE" && u.includes("?path=")) {
+        const path = decodeURIComponent(u.split("?path=")[1]);
+        deleted.push(path);
+        // The delete lands, but its answer never arrives.
+        trashEntries.push({ name: "1710000000-one.jpg", original_path: "one.jpg", kind: "file" });
+        throw new TypeError("Failed to fetch");
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByLabelText("two.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+
+    // One photo was skipped and one was eligible, so the narrowed groups are
+    // the same size. The lost delete must still be probed and confirmed.
+    expect(await screen.findByText("Moved to Trash.")).toBeInTheDocument();
+    expect(screen.getByText("Some photos weren't moved.")).toBeInTheDocument();
+    expect(deleted).toEqual(["one.jpg"]);
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+  });
+
+  it("reuses the original Trash baseline after a dismissed batch is reopened", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        { drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+        { drive_id: "a", path: "three.jpg", name: "three.jpg", taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const deleted = [];
+    /** @type {{name: string, original_path: string, kind: string}[]} */
+    const trashEntries = [];
+    let probes = 0;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && u.includes(".luna-trash")) {
+        return new Response(JSON.stringify(trashEntries), { status: 200, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes("/files/stat?")) {
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
+        if (path === "two.jpg") {
+          probes += 1;
+          // The first reconciliation probe is lost too, so the landed delete
+          // stays unresolved when this dialog is dismissed.
+          if (probes === 1) throw new TypeError("Failed to fetch");
+          return new Response(JSON.stringify({
+            error: "Luna can't find that file or folder.", code: "not_found",
+          }), { status: 404, headers: jsonHeaders });
+        }
+        return new Response(JSON.stringify({ name: path, kind: "file" }), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (method === "DELETE" && u.includes("?path=")) {
+        const path = decodeURIComponent(u.split("?path=")[1]);
+        deleted.push(path);
+        if (path === "two.jpg") {
+          if (!trashEntries.length) {
+            trashEntries.push({ name: "1710000000-two.jpg", original_path: "two.jpg", kind: "file" });
+            throw new TypeError("Failed to fetch");
+          }
+          // Already in Trash on the next attempt: a 404 needs the first
+          // batch's snapshot to be recognized as a confirmed move.
+          return new Response(JSON.stringify({
+            error: "Luna can't find that file or folder.", code: "not_found",
+          }), { status: 404, headers: jsonHeaders });
+        }
+        return new Response("{}", { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+    fireEvent.contextMenu(await screen.findByLabelText("two.jpg"));
+    fireEvent.click(screen.getByLabelText("three.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+
+    await waitFor(() => expect(deleted).toEqual(["two.jpg"]));
+    expect(await screen.findByText(/Luna will move 2 items to Trash/)).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Move selected to trash?" })).not.toBeInTheDocument(),
+    );
+    // Reopening must not list Trash again: the new snapshot would already hold
+    // the entry the first delete created, and two.jpg would block three.jpg.
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+
+    await waitFor(() => expect(deleted).toEqual(["two.jpg", "two.jpg"]));
+    expect(await screen.findByText(/Luna will move 1 items to Trash/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deleted).toEqual(["two.jpg", "two.jpg", "three.jpg"]));
+    expect(await screen.findByText("Moved to Trash.")).toBeInTheDocument();
+  });
+
+  it("reports a skipped drive separately once a mixed batch's retry settles", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      drives: [{ id: "a", label: "Family" }, { id: "b", label: "Travel" }],
+      photosItems: [
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+        { drive_id: "b", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+        { drive_id: "a", path: "three.jpg", name: "three.jpg", taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const deleted = [];
+    let failThree = true;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && u.includes("drives/b/files?path=.luna-trash")) {
+        return new Response(JSON.stringify({ error: "Only an Admin can change this drive." }), {
+          status: 403, headers: jsonHeaders,
+        });
+      }
+      if (method === "GET" && u.includes(".luna-trash")) {
+        return new Response("[]", { status: 200, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes("/files/stat?")) {
+        return new Response(JSON.stringify({ name: "three.jpg", kind: "file" }), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (method === "DELETE" && u.includes("?path=")) {
+        const path = decodeURIComponent(u.split("?path=")[1]);
+        deleted.push(path);
+        if (path === "three.jpg" && failThree) {
+          return new Response(JSON.stringify({ error: "Couldn't move it" }), {
+            status: 500, headers: jsonHeaders,
+          });
+        }
+        return new Response("{}", { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByLabelText("two.jpg"));
+    fireEvent.click(screen.getByLabelText("three.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+
+    await waitFor(() => expect(deleted).toEqual(["one.jpg", "three.jpg"]));
+    expect(await screen.findByText(/Luna will move 1 items to Trash/)).toBeInTheDocument();
+    // Eligible photos are still waiting in the retry list: neither outcome is
+    // announced yet, and the skipped drive must not claim the rest moved.
+    expect(screen.queryByText("Some photos weren't moved.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Moved to Trash.")).not.toBeInTheDocument();
+
+    failThree = false;
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    expect(await screen.findByText("Moved to Trash.")).toBeInTheDocument();
+    expect(screen.getByText("Some photos weren't moved.")).toBeInTheDocument();
+    expect(screen.getByText(
+      "Luna couldn't check Trash on that drive. They're still in your library.",
+    )).toBeInTheDocument();
+  });
+
+  it("queues a scan completion while a deep-link restore is still pending", async () => {
+    vi.stubGlobal("IntersectionObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    let releaseAlbums;
+    const albumsHold = new Promise((resolve) => { releaseAlbums = resolve; });
+    const baseFetch = globalThis.fetch;
+    let busy = true;
+    let photoCalls = 0;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      if (u.includes("/auth/me") || u.endsWith("/auth/status")) {
+        return new Response(
+          JSON.stringify({ id: "1", username: "max", role: "admin", has_admin: true }),
+          { status: 200, headers: jsonHeaders },
+        );
+      }
+      if (u.includes("/setup")) {
+        return new Response(JSON.stringify({ name: "Luna", setup_completed: true }), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (u.endsWith("/drives")) {
+        return new Response(JSON.stringify([{ id: "a", label: "Family" }]), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (u.includes("/members") || u.includes("/invites")) {
+        return new Response("[]", { status: 200, headers: jsonHeaders });
+      }
+      if (u.includes("/photos/status")) {
+        return new Response(JSON.stringify({
+          scanning: busy, pending: busy ? 1 : 0, busy,
+          phase: busy ? "scanning" : "idle", found_count: 1,
+          drive_id: busy ? "a" : null, drive_label: busy ? "Family" : null,
+          last_error: null,
+        }), { status: 200, headers: jsonHeaders });
+      }
+      if (u.includes("/photos/places")) {
+        return new Response("[]", { status: 200, headers: jsonHeaders });
+      }
+      if (u.includes("/photos/albums")) {
+        await albumsHold;
+        return new Response(JSON.stringify([
+          { id: "al1", home_drive_id: "a", name: "Trip", item_count: 1 },
+        ]), { status: 200, headers: jsonHeaders });
+      }
+      if (u.startsWith("/api/v1/photos?")) {
+        photoCalls += 1;
+        return new Response(JSON.stringify({
+          items: [{ drive_id: "a", path: "beach.jpg", name: "beach.jpg", taken_at: 1_700_000_000, thumb: "/t0", kind: "image" }],
+          next_offset: 1, has_more: false,
+        }), { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const p = `${encodeURIComponent("a")}|${encodeURIComponent("beach.jpg")}`;
+    window.history.replaceState(null, "", `/photos#albums/a/al1?p=${p}`);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client });
+
+    await waitFor(() => expect(photoCalls).toBe(1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    // The album listing is still held, so the restore is pending with the
+    // first page settled and no listing request in flight.
+    const before = photoCalls;
+    busy = false;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["photos-status"] }); });
+    expect(photoCalls).toBe(before);
+
+    await act(async () => {
+      releaseAlbums();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(await screen.findByRole("dialog", { name: "beach.jpg" })).toBeInTheDocument();
+  });
+
 });

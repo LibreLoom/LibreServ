@@ -254,14 +254,25 @@ async function snapshotTrashEntries(items) {
  * snapshot need a fresh listing.
  * @param {PhotosPhoto[]} items
  * @param {Record<string, Set<string>|null>|undefined} carried
+ * @param {Map<string, Set<string>|null>} [retained]
  * @returns {Promise<Record<string, Set<string>|null>>}
  */
-async function snapshotForTrashBatch(items, carried) {
+async function snapshotForTrashBatch(items, carried, retained) {
   /** @type {Record<string, Set<string>|null>} */
   const snapshot = { ...(carried || {}) };
   // A drive whose first listing failed has no evidence to carry: recapture it
   // on retry, or a delete that lands later can never be reconciled.
   for (const key of Object.keys(snapshot)) if (snapshot[key] === null) delete snapshot[key];
+  // A photo whose delete landed but whose probe failed keeps the baseline from
+  // before that delete, even across dialog instances. Listing Trash again here
+  // would already show the entry it created, so its next 404 could never be
+  // confirmed and it would strand every photo behind it.
+  if (retained) {
+    for (const photo of items) {
+      const baseline = retained.get(photoSelectionKey(photo));
+      if (baseline) snapshot[photo.drive_id] = baseline;
+    }
+  }
   const fresh = items.filter((p) => !Object.prototype.hasOwnProperty.call(snapshot, p.drive_id));
   if (fresh.length) Object.assign(snapshot, await snapshotTrashEntries(fresh));
   return snapshot;
@@ -577,8 +588,10 @@ export default function PhotosPage() {
   const [trashPhoto, setTrashPhoto] = useState(null);
   // `before` is the batch's original Trash snapshot, carried through retries
   // so an entry created by a lost delete still counts as new on the retry.
+  // `skipped` travels with it so the warning is still reported when the batch
+  // only settles on a later attempt.
   const [trashBulk, setTrashBulk] = useState(
-    /** @type {{ items: PhotosPhoto[], before?: Record<string, Set<string>|null> }|null} */ (null),
+    /** @type {{ items: PhotosPhoto[], before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[] }|null} */ (null),
   );
   // The bulk-trash dialog can be dismissed (Cancel, X, Escape) while its
   // deletes are still running, then opened again for a different selection.
@@ -588,6 +601,10 @@ export default function PhotosPage() {
   // an earlier open.
   const trashBulkTokenRef = useRef(0);
   const trashBulkOpenRef = useRef(false);
+  // A landed delete whose reconciliation probe failed stays in the retry list.
+  // Keep its pre-delete Trash snapshot keyed by photo identity so a later
+  // dialog cannot recapture a listing that already holds the moved photo.
+  const trashBaselineRef = useRef(/** @type {Map<string, Set<string>|null>} */ (new Map()));
   const [trashAlbum, setTrashAlbum] = useState(null);
   const [shareAlbum, setShareAlbum] = useState(null);
   const [albumPick, setAlbumPick] = useState(/** @type {object[]|null} */ (null));
@@ -1345,14 +1362,17 @@ export default function PhotosPage() {
     const statusChanged = previousStatus !== statusRevision;
     if (statusChanged) {
       // A real busy → idle completion earns a full reload: every cached page
-      // must be revisited because new photos landed. If a date jump is paging
-      // or a failed page owns the screen, queue it rather than cancelling the
-      // in-flight request or clearing the retry affordance.
+      // must be revisited because new photos landed. If a date jump is paging,
+      // a deep-link restore is still pending, or a failed page owns the screen,
+      // queue it rather than cancelling an in-flight request or throwing away
+      // the pages a restore still needs.
       if (timelineFailed) {
         // The failed page owns the screen: a queued refresh would clear Try
         // again as soon as the person retries it.
         pendingIdleRefreshRef.current = null;
-      } else if (timelineFetchingRef.current || jumpTargetRef.current) {
+      } else if (
+        timelineFetchingRef.current || jumpTargetRef.current || !restoreRef.current.done
+      ) {
         queueIdleRefresh(completionRevision, true);
       } else {
         pendingIdleRefreshRef.current = null;
@@ -1380,7 +1400,11 @@ export default function PhotosPage() {
       // cheap, so keep the restore visibility the tick used to provide when
       // there is nothing to page through and no listing request running.
       const cachedPages = loadedPagesRef.current;
-      const skipRefetch = cachedPages > 1 || (cachedPages > 0 && timelineFetchingRef.current);
+      // An unfinished deep-link restore needs the cached pages as they are:
+      // refetching one here makes its next page request wait on the reload.
+      const skipRefetch = !restoreRef.current.done
+        || cachedPages > 1
+        || (cachedPages > 0 && timelineFetchingRef.current);
       if (timelineFailed) pendingIdleRefreshRef.current = null;
       else if (skipRefetch) queueIdleRefresh(completionRevision, false);
       const keepFetching = { cancelRefetch: false };
@@ -1777,17 +1801,17 @@ export default function PhotosPage() {
   };
 
   /**
-   * Announce unreadable drives once the deletes have settled, not while they
-   * are still running. A retry only carries the readable drives, so this
-   * warning belongs to the attempt that actually skipped them.
-   * @param {{ skipped?: PhotosPhoto[] }} args
+   * Name the photos Luna could not check, separately from the moves. This runs
+   * only once the batch settles, so the move count is final and no eligible
+   * photo is still waiting in a retry list.
+   * @param {PhotosPhoto[]} skipped
    */
-  const reportSkippedTrashPhotos = ({ skipped }) => {
-    if (!skipped?.length) return;
+  const reportSkippedTrashPhotos = (skipped) => {
+    if (!skipped.length) return;
     addToast({
       type: "warning",
       message: "Some photos weren't moved.",
-      description: "Luna can't change everything on that drive. The other photos were moved.",
+      description: "Luna couldn't check Trash on that drive. They're still in your library.",
     });
   };
 
@@ -1795,10 +1819,12 @@ export default function PhotosPage() {
    * Finish the photos a batch confirmed moved, whether their deletes answered
    * or a probe reconciled a lost response. Close only the dialog that started
    * the batch, deselect only those photos, and refresh the changed views once.
+   * Skipped photos get their own warning so the two outcomes stay distinct.
    * @param {PhotosPhoto[]} moved
    * @param {number | undefined} token
+   * @param {PhotosPhoto[]} [skipped]
    */
-  const finishTrashBatch = (moved, token) => {
+  const finishTrashBatch = (moved, token, skipped = []) => {
     // A batch that finishes after its dialog was dismissed must not close a
     // newer confirmation that happens to be open now.
     if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) {
@@ -1815,6 +1841,8 @@ export default function PhotosPage() {
         </>
       ),
     });
+    reportSkippedTrashPhotos(skipped);
+    for (const photo of moved) trashBaselineRef.current.delete(photoSelectionKey(photo));
     queryClient.invalidateQueries({ queryKey: ["photos"] });
     queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
     queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
@@ -1826,9 +1854,12 @@ export default function PhotosPage() {
      * retry only the items that are still there. `token` is the dialog this
      * batch was started from. `before` is the original pre-batch snapshot,
      * carried by the retry list so a lost delete's Trash entry still counts as
-     * new on the next attempt. The returned snapshot goes to `onError` so the
-     * reconciliation probe can compare against it.
-     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], token?: number, before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[] }} args
+     * new on the next attempt. `skipped` carries unreadable drives forward so
+     * their warning survives a retry. `allSkipped` is set explicitly rather
+     * than inferred from the narrowed item counts, which can be equal when an
+     * unreadable drive and a lost delete share a batch. The returned snapshot
+     * goes to `onError` so the reconciliation probe can compare against it.
+     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], token?: number, before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[], allSkipped?: boolean }} args
      * @returns {Promise<Record<string, Set<string>|null>>}
      */
     // Mutation callbacks receive `onMutate`'s result as their third argument;
@@ -1836,14 +1867,16 @@ export default function PhotosPage() {
     // pre-delete Trash snapshot here so the reconciliation probe can compare
     // against it.
     onMutate: async (args) => {
-      const { items, before } = args;
-      const snapshot = await snapshotForTrashBatch(items, before);
+      const { items, before, skipped: carriedSkipped } = args;
+      const snapshot = await snapshotForTrashBatch(items, before, trashBaselineRef.current);
       // Reconciliation needs a baseline for each drive: without one, a
       // landed-but-unconfirmed delete could become its own baseline on retry
       // and strand the batch. A Member can only read some drives, so skip
       // those photos instead of blocking the ones Luna can move.
       const eligible = items.filter((photo) => snapshot[photo.drive_id]);
-      args.skipped = items.filter((photo) => !snapshot[photo.drive_id]);
+      const skipped = items.filter((photo) => !snapshot[photo.drive_id]);
+      args.skipped = [...(carriedSkipped || []), ...skipped];
+      args.allSkipped = !eligible.length;
       if (!eligible.length) {
         throw new Error("Luna couldn't check Trash. Try moving these photos again.");
       }
@@ -1862,15 +1895,16 @@ export default function PhotosPage() {
       }
     },
     onSuccess: (_d, args) => {
-      const { items, token } = args;
-      reportSkippedTrashPhotos(args);
-      finishTrashBatch(items, token);
+      const { items, token, skipped } = args;
+      finishTrashBatch(items, token, skipped);
     },
     onError: async (err, args, before) => {
-      const { items, trashed, token, skipped } = args;
+      const { items, trashed, token, skipped, allSkipped } = args;
       // Nothing was deletable: keep the selection and report the failure where
-      // it belongs instead of announcing a zero-item success.
-      if (skipped?.length === items.length) {
+      // it belongs instead of announcing a zero-item success. The explicit
+      // flag matters because `items` has already been narrowed to eligible
+      // photos, so its length can equal `skipped` in a mixed batch.
+      if (allSkipped) {
         const message = "Luna couldn't check Trash. Try moving these photos again.";
         if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) setError(message);
         else addToast({ type: "error", message });
@@ -1912,12 +1946,19 @@ export default function PhotosPage() {
       const retry = items.slice(trashed.length + (landedInTrash ? 1 : 0));
       // The uncertain one counts as moved only when the probe confirmed it.
       const confirmed = failed && landedInTrash ? [...trashed, failed] : trashed;
-      reportSkippedTrashPhotos(args);
+      for (const photo of confirmed) trashBaselineRef.current.delete(photoSelectionKey(photo));
+      if (failed && !landedInTrash && before?.[failed.drive_id]) {
+        // The photo goes back into the retry list with its outcome unresolved.
+        // Keep the snapshot that predates its delete: if this dialog is
+        // dismissed, a fresh listing would already contain the landed entry
+        // and the photo would block every later one forever.
+        trashBaselineRef.current.set(photoSelectionKey(failed), before[failed.drive_id]);
+      }
       if (retry.length === 0) {
         // The final delete landed but its response was lost. Treat the batch
         // like an all-success one so it gets a toast, selection cleanup and a
         // single refresh instead of finishing silently with an empty list.
-        finishTrashBatch(confirmed, token);
+        finishTrashBatch(confirmed, token, skipped);
         return;
       }
       // Confirmably moved photos changed the grid and album covers whether or
@@ -1937,8 +1978,9 @@ export default function PhotosPage() {
         trashBulkOpenRef.current = true;
         // Keep each surviving photo paired with the snapshot taken before the
         // first delete, so a landed-but-unconfirmed delete is not mistaken for
-        // an old Trash entry when the retry runs.
-        setTrashBulk({ items: retry, before });
+        // an old Trash entry when the retry runs. Carry skipped photos too,
+        // so their warning is still reported when this retry finally settles.
+        setTrashBulk({ items: retry, before, skipped });
         setError(apiErrorMessage(err));
       } else {
         // The dialog is gone, so there is no inline home for this failure.
@@ -3564,6 +3606,7 @@ export default function PhotosPage() {
             trashed: [],
             token: trashBulkTokenRef.current,
             before: trashBulk.before,
+            skipped: trashBulk.skipped,
           });
         }}
         title="Move selected to trash?"
