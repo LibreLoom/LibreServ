@@ -22,6 +22,12 @@ use super::{
 
 pub const DEVICE_TOKEN_FILE: &str = "device-token";
 pub const CONNECT_CREDENTIAL_FILE: &str = "connect-credential";
+/// "This Luna was provisioned to use Luna Connect." Written when a device
+/// token is saved and when a bearer is issued, and backfilled at startup from
+/// any of the three. A file, not state in `connect.json`, so a factory reset
+/// leaves it in place: only a provisioned Luna may poll the pairing-claim
+/// route. Connect off means no device token, so no polling.
+pub const CONNECT_MANAGED_FILE: &str = "connect-managed";
 pub const UNBIND_PENDING_FILE: &str = "connect-unbind-pending";
 pub const LAN_OVERRIDE_FILE: &str = "lan-override";
 
@@ -99,6 +105,10 @@ pub struct ConnectStatus {
     pub unclaimed: bool,
     pub state: ConnectState,
     pub unbind_pending: bool,
+    /// True once this Luna was provisioned to use Luna Connect: a device token
+    /// was saved, or it has held a bearer. Recorded in a marker file that a
+    /// factory reset leaves alone.
+    pub managed: bool,
     /// Whether a valid device token is saved. The token itself has its own
     /// Admin-only route; the rolling credential is never exposed.
     pub device_token_set: bool,
@@ -114,6 +124,7 @@ pub struct ConnectStatus {
 struct ConnectAuth {
     device_token_path: PathBuf,
     credential_path: PathBuf,
+    managed_path: PathBuf,
     unbind_pending_path: PathBuf,
     /// Serializes pairing, polling, refresh, and unbind. In particular, a
     /// refresh may not race an unbind and put a deleted credential back.
@@ -160,7 +171,7 @@ impl ConnectService {
             .filter(|u| !u.is_empty())
             .map(sanitize_base_url)
             .unwrap_or_else(|| super::DEFAULT_CONNECT_URL.to_string());
-        Self {
+        let service = Self {
             state_path,
             base_url,
             child: Arc::new(Mutex::new(None)),
@@ -175,6 +186,7 @@ impl ConnectService {
             auth: ConnectAuth {
                 device_token_path: data_dir.join(DEVICE_TOKEN_FILE),
                 credential_path: data_dir.join(CONNECT_CREDENTIAL_FILE),
+                managed_path: data_dir.join(CONNECT_MANAGED_FILE),
                 unbind_pending_path: data_dir.join(UNBIND_PENDING_FILE),
                 operation_mu: Mutex::new(()),
                 refresh_mu: Mutex::new(()),
@@ -185,7 +197,12 @@ impl ConnectService {
                 last_refresh: Mutex::new(None),
                 refresh_after: Mutex::new(Duration::from_secs(STEADY_POLL_SECS)),
             },
-        }
+        };
+        // Record a Luna that already has a device token, a credential, or a
+        // saved bound state but no marker yet. This is the only place the
+        // marker is backfilled: reads never write.
+        service.backfill_managed_marker();
+        service
     }
 
     pub fn with_local_port(mut self, port: u16) -> Self {
@@ -304,6 +321,7 @@ impl ConnectService {
             unclaimed: matches!(connect_state, ConnectState::Unbound | ConnectState::Pairing),
             state: connect_state,
             unbind_pending: pending,
+            managed: self.is_connect_managed(),
             device_token_set: token.is_some(),
             connect_error,
             connect_unreachable: unreachable.map(str::to_string),
@@ -335,6 +353,40 @@ impl ConnectService {
 
     pub fn has_device_token(&self) -> bool {
         self.device_token().is_ok()
+    }
+
+    /// True when this Luna was provisioned to use Luna Connect: a device token
+    /// was saved, or it has held a bearer, recorded in a file that a factory
+    /// reset leaves alone. Connect off means no device token, so it never polls.
+    pub fn is_connect_managed(&self) -> bool {
+        self.auth.managed_path.is_file()
+    }
+
+    /// Record that this Luna was provisioned to use Luna Connect. The marker is
+    /// a gate, not a credential: a failed write is logged and never fails the
+    /// caller.
+    fn mark_connect_managed(&self) {
+        if self.is_connect_managed() {
+            return;
+        }
+        if let Err(err) = write_private_file(&self.auth.managed_path, b"managed\n") {
+            tracing::warn!(error = %err, "could not save the Luna Connect managed marker");
+        }
+    }
+
+    /// Link a Luna that predates the marker, or that was provisioned straight
+    /// onto disk: a valid device token, a usable rolling credential, or a saved
+    /// bound state all mean it was set up for Connect. Runs at startup only.
+    fn backfill_managed_marker(&self) {
+        if self.is_connect_managed() {
+            return;
+        }
+        if self.has_device_token()
+            || self.auth_token().is_ok()
+            || self.connect_state(&self.load(), false) == ConnectState::Bound
+        {
+            self.mark_connect_managed();
+        }
     }
 
     /// LAN lockdown and normal Connect work depend on a bound rolling
@@ -385,9 +437,11 @@ impl ConnectService {
         match self.connect_state(&state, credential.is_some()) {
             ConnectState::Bound => !self.rejected() || credential.is_some(),
             // A credential beside stale unbound/revoked state is recovered
-            // through Connect, never sent to the pairing-claim loop.
+            // through Connect, never sent to the pairing-claim loop. Claiming
+            // needs more than a stale label: only a Luna provisioned for
+            // Connect (a device token or a bearer) may phone home.
             ConnectState::Unbound | ConnectState::Pairing | ConnectState::Revoked => {
-                credential.is_some() || self.has_device_token()
+                credential.is_some() || (self.is_connect_managed() && self.has_device_token())
             }
         }
     }
@@ -446,6 +500,9 @@ impl ConnectService {
             outcome,
             crate::system::factory_mag::MagFetchOutcome::Fetched { .. }
         ) {
+            // A factory magazine provisions this Luna for Connect, exactly like
+            // typing the token in: it may claim a pairing window right away.
+            self.mark_connect_managed();
             self.poll_wake.wake();
         }
         outcome
@@ -477,8 +534,9 @@ impl ConnectService {
     }
 
     /// Local-only: no Connect request and no change to the credential,
-    /// binding, address, or tunnel. The new token matters the next time Luna
-    /// pairs or an off-LAN setup is attempted.
+    /// binding, address, or tunnel. A saved token is consent to use Connect, so
+    /// it also records the managed marker: the next poll may claim a pairing
+    /// window that Connect has opened for this Luna.
     pub fn set_device_token(&self, device_token: &str) -> Result<(), ConnectError> {
         let token = normalize_device_token(device_token);
         if !is_device_token_format(&token) {
@@ -496,6 +554,10 @@ impl ConnectService {
             &self.auth.device_token_path,
             format!("{token}\n").as_bytes(),
         )?;
+        // A Luna provisioned with a token may pair, even on its first run: this
+        // is how Connect's onboarding window is claimed. Before the token is
+        // written there is nothing to poll with.
+        self.mark_connect_managed();
         *self
             .auth
             .pairing_error
@@ -577,14 +639,21 @@ impl ConnectService {
         let state = self.load();
         match self.connect_state(&state, self.auth_token().is_ok()) {
             ConnectState::Unbound | ConnectState::Pairing => {
-                if self.has_device_token() {
+                if self.is_connect_managed() && self.has_device_token() {
                     AGGRESSIVE_POLL_SECS
                 } else {
+                    // Without a device token there is no claim to make, so the
+                    // Luna must not wake every 10 s for one.
                     STEADY_POLL_SECS
                 }
             }
             ConnectState::Revoked => {
-                if self.unreachable_message().is_some() {
+                // The ordinary revoked Luna is not "unreachable": it must still
+                // poll fast enough to claim a Recover window inside its 10
+                // minutes, just like the unbound/pairing branch.
+                if self.is_connect_managed()
+                    && (self.has_device_token() || self.unreachable_message().is_some())
+                {
                     AGGRESSIVE_POLL_SECS
                 } else {
                     STEADY_POLL_SECS
@@ -845,6 +914,13 @@ impl ConnectService {
         if self.unbind_pending() {
             return false;
         }
+        // Only a Luna provisioned for Connect may claim a pairing window: it
+        // has a device token or has held a bearer. Connect off means no token,
+        // so a local-only Luna never phones home, and a remote unbind leaves no
+        // claimable window until someone reopens pairing in Connect.
+        if !self.is_connect_managed() {
+            return false;
+        }
         // No token on disk: no poll, and Connect stays off.
         let Ok(device_token) = self.device_token() else {
             return false;
@@ -884,6 +960,9 @@ impl ConnectService {
                     self.note_unreachable(&err);
                     return false;
                 }
+                // This Luna now holds a bearer, so it is managed from here on,
+                // even if the state save below fails or power is lost now.
+                self.mark_connect_managed();
                 // Connect has already bound the device. If the state save
                 // fails (or power is lost now), retain the issued credential:
                 // the next poll reconciles it instead of claiming forever.

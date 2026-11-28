@@ -634,6 +634,12 @@ mod tests {
     async fn removing_the_device_token_deletes_it_and_stops_polling() {
         let h = harness(true);
         h.state.connect.set_device_token(TOKEN).unwrap();
+        // A Luna that has held a bearer before: only it may poll Connect.
+        std::fs::write(
+            h.data_dir.join(crate::net::connect::CONNECT_MANAGED_FILE),
+            b"managed\n",
+        )
+        .unwrap();
         assert!(h.state.connect.poll_needed());
         let (status, body) = send(
             &h,

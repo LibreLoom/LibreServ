@@ -30,6 +30,16 @@ function fakeConnectActive(world) {
   return fakeConnectState(world) === "bound" && Boolean(world.connectActive) && !world.connect?.unbind_pending;
 }
 
+// lunad keeps connect-managed in a file beside the credential, so it says this Luna was set up
+// for Connect or has been linked before, and the marker survives a factory reset. The fake treats
+// a saved device token or a bound/revoked link as managed; a never-paired world starts unbound.
+// A scenario can pin the answer with world.connect.managed.
+function fakeConnectManaged(world) {
+  if (typeof world.connect?.managed === "boolean") return world.connect.managed;
+  const state = fakeConnectState(world);
+  return state === "bound" || state === "revoked" || Boolean(world.connect?.device_token);
+}
+
 /** crate::password::validate_password. */
 const badPassword = (pw) => {
   if (pw === undefined) return null;
@@ -47,6 +57,9 @@ get("/api/v1/auth/me", ({ user, world }) => (user ? { ...userJson(user), phrase_
 get("/api/v1/auth/status", ({ world }) => ({
   has_admin: world.users.length > 0 && world.hasAdmin,
   connect_active: fakeConnectActive(world),
+  connect_managed: fakeConnectManaged(world),
+  // The same state /api/v1/connect/status reports, from the same helper.
+  connect_state: fakeConnectState(world),
   device_token_set: Boolean(world.connect?.device_token),
   setup_off_lan: Boolean(world.setupOffLan) && !(world.users.length > 0 && world.hasAdmin),
 }), { public: true });
@@ -611,6 +624,7 @@ get("/api/v1/connect/status", ({ world, user }) => {
     unclaimed: state === "unbound" || state === "pairing",
     state,
     unbind_pending: pending,
+    managed: fakeConnectManaged(world),
     device_token_set: Boolean(connect.device_token),
     domain: hostname,
     hostname,

@@ -163,6 +163,36 @@ function stubWithUpdateAvailable(opts) {
   return fetchMock;
 }
 
+/**
+ * Stubs the dashboard endpoints, then answers the auth status with a chosen Luna Connect link.
+ * The shared harness only sets connect_active, so this adds the rest of the status.
+ *
+ * @param {{ active: boolean, managed: boolean, state: string, token: boolean }} link
+ * @param {Record<string, any>} [opts]
+ * @returns {import("vitest").Mock}
+ */
+function stubWithConnectLink(link, opts = {}) {
+  const base = stubDashboardFetch(opts);
+  const fetchMock = vi.fn(async (/** @type {any} */ url, /** @type {any} */ init) => {
+    if (pathOf(url) === "/api/v1/auth/status") {
+      return jsonResponse({
+        has_admin: true,
+        connect_active: link.active,
+        connect_managed: link.managed,
+        connect_state: link.state,
+        device_token_set: link.token,
+      });
+    }
+    return base(url, init);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+/** The dashboard notice for a Luna that Connect managed but no longer links. */
+const CONNECT_PAUSED =
+  /This Luna is not linked to Luna Connect, so cloud backups are paused\. Link it again on the Luna Connect website\./;
+
 /** The Recents card, found by its heading. */
 function recentsCard() {
   return /** @type {HTMLElement} */ (
@@ -383,6 +413,148 @@ describe("DashboardPage", () => {
       expect(screen.queryByRole("heading", { name: "Your folders" })).not.toBeInTheDocument();
       expect(screen.queryByRole("heading", { name: "Shared with you" })).not.toBeInTheDocument();
       expect(screen.queryByText("Shared with you")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("Luna Connect link", () => {
+    /**
+     * Renders the dashboard, waits for every Admin request and the auth status, then checks the
+     * notice is absent. The wait keeps a negative check from passing before the answer arrives.
+     *
+     * @param {import("vitest").Mock} fetchMock
+     */
+    async function expectNoNotice(fetchMock) {
+      renderDashboard();
+      await screen.findByText("Family photos");
+      await waitForRequests(fetchMock, [...ADMIN_REQUESTS, "/api/v1/auth/status"]);
+      expect(screen.queryByText(CONNECT_PAUSED)).not.toBeInTheDocument();
+    }
+
+    it("says cloud backups are paused when Connect unbound this Luna", async () => {
+      stubWithConnectLink({ active: false, managed: true, state: "unbound", token: true });
+      renderDashboard();
+      expect(await screen.findByText(CONNECT_PAUSED)).toBeInTheDocument();
+    });
+
+    it("says cloud backups are paused when Connect revoked this Luna", async () => {
+      stubWithConnectLink({ active: false, managed: true, state: "revoked", token: true });
+      renderDashboard();
+      expect(await screen.findByText(CONNECT_PAUSED)).toBeInTheDocument();
+    });
+
+    it("puts that notice above the Needs you block", async () => {
+      stubWithConnectLink(
+        { active: false, managed: true, state: "unbound", token: true },
+        { drives: [] },
+      );
+      renderDashboard();
+      const notice = await screen.findByText(CONNECT_PAUSED);
+      const needsYou = await screen.findByRole("region", { name: "Needs you" });
+      expect(notice.compareDocumentPosition(needsYou) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("shows nothing for a Luna Connect never linked", async () => {
+      const fetchMock = stubWithConnectLink({
+        active: false,
+        managed: false,
+        state: "unbound",
+        token: false,
+      });
+      await expectNoNotice(fetchMock);
+    });
+
+    it("shows nothing when this Luna was managed but its device token is gone", async () => {
+      // Removing the device token in Settings leaves the managed marker, and the Luna can no
+      // longer link, so telling the person to link it again would be false.
+      const fetchMock = stubWithConnectLink({
+        active: false,
+        managed: true,
+        state: "unbound",
+        token: false,
+      });
+      await expectNoNotice(fetchMock);
+    });
+
+    it("shows nothing during a pairing window", async () => {
+      const fetchMock = stubWithConnectLink({
+        active: false,
+        managed: true,
+        state: "pairing",
+        token: true,
+      });
+      await expectNoNotice(fetchMock);
+    });
+
+    it("shows nothing while this Luna is linked", async () => {
+      const fetchMock = stubWithConnectLink({
+        active: true,
+        managed: true,
+        state: "bound",
+        token: true,
+      });
+      await expectNoNotice(fetchMock);
+    });
+
+    it("shows nothing while a disconnect from Connect is pending", async () => {
+      // A disconnect that has not finished still reports the bound state and its own notice.
+      const fetchMock = stubWithConnectLink({
+        active: false,
+        managed: true,
+        state: "bound",
+        token: true,
+      });
+      await expectNoNotice(fetchMock);
+    });
+
+    it("shows nothing while the status is still loading, then the notice once it answers", async () => {
+      const base = stubDashboardFetch();
+      /** @type {() => void} */
+      let releaseStatus = () => {};
+      const gate = new Promise((resolve) => {
+        releaseStatus = () => resolve(undefined);
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (/** @type {any} */ url, /** @type {any} */ init) => {
+          if (pathOf(url) === "/api/v1/auth/status") {
+            await gate;
+            return jsonResponse({
+              has_admin: true,
+              connect_active: false,
+              connect_managed: true,
+              connect_state: "unbound",
+              device_token_set: true,
+            });
+          }
+          return base(url, init);
+        }),
+      );
+      renderDashboard();
+      await screen.findByText("Family photos");
+      expect(screen.queryByText(CONNECT_PAUSED)).not.toBeInTheDocument();
+
+      await act(async () => {
+        releaseStatus();
+      });
+      expect(await screen.findByText(CONNECT_PAUSED)).toBeInTheDocument();
+    });
+
+    it("shows nothing when the status read fails", async () => {
+      const fetchMock = stubWithConnectLink({
+        active: false,
+        managed: true,
+        state: "unbound",
+        token: true,
+      });
+      const failing = vi.fn(async (/** @type {any} */ url, /** @type {any} */ init) => {
+        if (pathOf(url) === "/api/v1/auth/status") return jsonResponse({ error: "boom" }, 500);
+        return fetchMock(url, init);
+      });
+      vi.stubGlobal("fetch", failing);
+      renderDashboard();
+      await screen.findByText("Family photos");
+      await waitForRequests(failing, ADMIN_REQUESTS);
+      expect(screen.queryByText(CONNECT_PAUSED)).not.toBeInTheDocument();
     });
   });
 

@@ -513,11 +513,18 @@ async fn status(
     headers: HeaderMap,
 ) -> Json<Value> {
     let has_admin = state.auth.count_users().map(|n| n > 0).unwrap_or(false);
+    // The derived Connect state, for the dashboard notice. No secrets: only
+    // the label, never the device token or the rolling credential.
+    let connect_state = state.connect.status_for(false).state;
     Json(json!({
         "has_admin": has_admin,
         "connect_active": state.connect.is_connect_active(),
         // Without a device token, off-LAN setup cannot work at all.
         "device_token_set": state.connect.has_device_token(),
+        // True once this Luna was provisioned to use Luna Connect.
+        "connect_managed": state.connect.is_connect_managed(),
+        // "unbound", "pairing", "bound", or "revoked".
+        "connect_state": connect_state,
         // First registration from off the LAN needs the device token.
         "setup_off_lan": !has_admin && !is_lan_request(&addr, &headers),
     }))
@@ -1107,8 +1114,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auth_status_says_whether_a_device_token_is_set() {
-        let (_dir, state) = state();
+    async fn auth_status_reports_the_device_token_managed_and_connect_state() {
+        let (dir, state) = state();
         let status = |state: AppState| async move {
             let router = axum::Router::new().merge(super::router()).with_state(state);
             let mut http = axum::http::Request::builder()
@@ -1124,9 +1131,26 @@ mod tests {
                 .unwrap();
             serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
         };
+        // No token and no history: Connect is off.
         assert_eq!(status(state.clone()).await["device_token_set"], false);
+        assert_eq!(status(state.clone()).await["connect_managed"], false);
+        assert_eq!(status(state.clone()).await["connect_state"], "unbound");
         seed_token(&state);
         assert_eq!(status(state.clone()).await["device_token_set"], true);
+        // A provisioned device token is consent to use Connect, so this Luna
+        // may claim a pairing window.
+        assert_eq!(status(state.clone()).await["connect_managed"], true);
+        assert_eq!(status(state.clone()).await["connect_state"], "unbound");
+        // A usable rolling credential is bound.
+        std::fs::write(
+            dir.path()
+                .join(crate::net::connect::CONNECT_CREDENTIAL_FILE),
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n",
+        )
+        .unwrap();
+        let bound = status(state.clone()).await;
+        assert_eq!(bound["connect_state"], "bound");
+        assert_eq!(bound["connect_active"], true);
     }
 
     #[tokio::test]

@@ -25,6 +25,7 @@ import { dismissRepairNotice } from "../lib/drives.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 import useNeedsYou from "../hooks/useNeedsYou.js";
+import { useConnectStatus } from "../hooks/useConnectActive.js";
 import { useSoftwareUpdates } from "../hooks/useSoftwareUpdates.jsx";
 import { pillChecks } from "../lib/needsYouChecks.js";
 import NeedsYou from "../components/dashboard/NeedsYou.jsx";
@@ -79,6 +80,7 @@ export default function DashboardPage() {
   // right-hand slot into a blank card when it splits on a phone.
   const updates = useSoftwareUpdates();
   const access = useQuery(myAccessQuery(!isAdmin));
+  const connect = useConnectStatus();
 
   // Backup row that opened its protect sheet, and whether the recovery phrase check is open.
   const [sheet, setSheet] = useState(null);
@@ -167,6 +169,18 @@ export default function DashboardPage() {
     grants.length === 0 &&
     albumsShared.length === 0;
 
+  // A Luna that Connect managed, that still holds its device token, and that Connect no longer
+  // links: cloud backups are paused. Wait for the answer, so a slow or failed read never flashes
+  // the notice at someone who never linked. A pairing window, a pending disconnect and a healthy
+  // link all have their own state, and saying "Link it again" there would be wrong.
+  const showConnectPaused =
+    !connect.isLoading &&
+    !connect.isError &&
+    connect.connectManaged === true &&
+    connect.deviceTokenSet === true &&
+    connect.connectActive === false &&
+    (connect.connectState === "unbound" || connect.connectState === "revoked");
+
   // What the right-hand column holds. Its heading is always there when the column is: an Admin
   // with no drives and nothing new plugged in gets no column at all (the Needs you "No drives yet" row covers it).
   const hasRecents = recentItems.length > 0;
@@ -221,6 +235,15 @@ export default function DashboardPage() {
       rightContent={headerPills}
     >
       <div className="flex flex-col gap-8">
+        {showConnectPaused && (
+          <div className="px-8">
+            <PageNotice>
+              This Luna is not linked to Luna Connect, so cloud backups are paused. Link it again on the
+              Luna Connect website.
+            </PageNotice>
+          </div>
+        )}
+
         {items.length > 0 && (
           <div className="px-8">
             <NeedsYouCard items={items} onAction={handleAction} />

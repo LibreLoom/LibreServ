@@ -45,6 +45,16 @@ struct MockConnect {
 
 impl MockConnect {
     fn new(replies: Vec<MockReply>) -> Self {
+        Self::with_before_reply(replies, None)
+    }
+
+    /// `before_reply` runs on the mock thread for each request, after the
+    /// request is recorded and before the reply is written, so a test can
+    /// change files while the client is blocked waiting for the response.
+    fn with_before_reply(
+        replies: Vec<MockReply>,
+        before_reply: Option<Box<dyn Fn() + Send>>,
+    ) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -91,6 +101,9 @@ impl MockConnect {
                     authorization,
                     body: String::from_utf8_lossy(&body).to_string(),
                 });
+                if let Some(before_reply) = &before_reply {
+                    before_reply();
+                }
                 let response = format!(
                     "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     reply.status,
@@ -119,8 +132,14 @@ fn write_pairing(dir: &Path) {
     std::fs::write(dir.join(DEVICE_TOKEN_FILE), format!("{DEVICE_TOKEN}\n")).unwrap();
 }
 
+/// A Luna provisioned to use Luna Connect. Only it may claim a pairing window.
+fn write_managed(dir: &Path) {
+    std::fs::write(dir.join(CONNECT_MANAGED_FILE), b"managed\n").unwrap();
+}
+
 fn write_bound(dir: &Path, connect: &ConnectService, credential: &str) {
     write_pairing(dir);
+    write_managed(dir);
     std::fs::write(dir.join(CONNECT_CREDENTIAL_FILE), format!("{credential}\n")).unwrap();
     connect
         .save(&json!({
@@ -320,11 +339,13 @@ fn unbound_device_polls_claim_until_it_receives_a_credential() {
     ]);
     let connect = service(dir.path(), mock.url.clone());
     write_pairing(dir.path());
+    write_managed(dir.path());
 
     assert!(!connect.poll_status());
     assert!(!connect.is_connect_active());
     let waiting = connect.status();
     assert_eq!(waiting.state, ConnectState::Unbound);
+    assert!(waiting.managed);
     assert!(waiting.connect_error.is_none());
     assert!(waiting.connect_unreachable.is_none());
     assert_eq!(connect.poll_interval_secs(false), AGGRESSIVE_POLL_SECS);
@@ -335,6 +356,10 @@ fn unbound_device_polls_claim_until_it_receives_a_credential() {
     assert_eq!(connect.token().unwrap(), first);
     assert_eq!(connect.device_token().unwrap(), DEVICE_TOKEN);
     assert_eq!(connect.bound_account_id().as_deref(), Some("acct-1"));
+    assert!(
+        dir.path().join(CONNECT_MANAGED_FILE).exists(),
+        "a claimed Luna stays managed"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -369,18 +394,277 @@ fn an_unbound_luna_without_a_device_token_never_polls_connect() {
     assert!(!connect.poll_status());
     assert!(mock.calls().is_empty());
     assert!(!connect.status().device_token_set);
+    assert!(!connect.status().managed);
+    assert!(
+        !dir.path().join(CONNECT_MANAGED_FILE).exists(),
+        "with no token and no history nothing marks this Luna for Connect"
+    );
+    assert_eq!(connect.poll_interval_secs(false), STEADY_POLL_SECS);
 }
 
 #[test]
-fn a_claim_keeps_the_issued_credential_when_the_state_save_fails() {
+fn a_successful_claim_writes_the_managed_marker() {
     let dir = tempfile::tempdir().unwrap();
-    let issued = token(9);
-    let mock = MockConnect::new(vec![MockReply::json(
-        200,
-        json!({ "auth_token": issued, "device_id": "device-1" }),
-    )]);
+    let issued = token(12);
+    let data_dir = dir.path().to_path_buf();
+    let mock = MockConnect::with_before_reply(
+        vec![MockReply::json(
+            200,
+            json!({ "auth_token": issued, "device_id": "device-m" }),
+        )],
+        Some(Box::new(move || {
+            // Disappear the marker while the claim is in flight: the success
+            // path has to write it back next to the issued credential.
+            let _ = std::fs::remove_file(data_dir.join(CONNECT_MANAGED_FILE));
+        })),
+    );
     let connect = service(dir.path(), mock.url.clone());
     write_pairing(dir.path());
+    write_managed(dir.path());
+
+    assert!(connect.poll_status());
+    assert!(connect.is_connect_active());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(CONNECT_CREDENTIAL_FILE))
+            .unwrap()
+            .trim(),
+        issued
+    );
+    assert!(dir.path().join(CONNECT_MANAGED_FILE).exists());
+    assert!(connect.status().managed);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(dir.path().join(CONNECT_MANAGED_FILE))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn a_fresh_luna_with_a_provisioned_device_token_pairs_on_its_first_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let issued = token(13);
+    let mock = MockConnect::new(vec![
+        MockReply::json(404, json!({ "error": "no pairing" })),
+        MockReply::json(
+            200,
+            json!({ "auth_token": issued, "device_id": "device-first" }),
+        ),
+    ]);
+    let connect = service(dir.path(), mock.url.clone());
+    // Nothing on disk yet: no token, no credential, no marker.
+    assert!(!connect.is_connect_managed());
+    assert!(!dir.path().join(CONNECT_MANAGED_FILE).exists());
+
+    // The setup path saves the token. That provisions this Luna for Connect,
+    // so it may claim the window Connect's onboarding opens.
+    connect.set_device_token(DEVICE_TOKEN).unwrap();
+    assert!(connect.is_connect_managed(), "a saved token is consent");
+    assert!(dir.path().join(CONNECT_MANAGED_FILE).exists());
+    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
+    assert!(connect.poll_needed());
+    assert_eq!(connect.poll_interval_secs(false), AGGRESSIVE_POLL_SECS);
+
+    assert!(
+        !connect.poll_status(),
+        "the onboarding window is not open yet"
+    );
+    assert_eq!(connect.status().state, ConnectState::Unbound);
+
+    assert!(connect.poll_status());
+    assert!(connect.is_connect_active());
+    assert_eq!(connect.status().state, ConnectState::Bound);
+    assert_eq!(connect.token().unwrap(), issued);
+    assert!(dir.path().join(CONNECT_MANAGED_FILE).exists());
+    assert_eq!(connect.device_token().unwrap(), DEVICE_TOKEN);
+
+    let calls = mock.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.path == "/api/v1/devices/pair/claim")
+    );
+    assert!(calls.iter().all(|call| call.authorization.is_none()));
+}
+
+#[test]
+fn a_saved_device_token_backfills_the_managed_marker_at_startup() {
+    // A token provisioned straight onto disk (factory image, magazine writer
+    // from an older build) still counts as consent at startup.
+    let dir = tempfile::tempdir().unwrap();
+    write_pairing(dir.path());
+    assert!(!dir.path().join(CONNECT_MANAGED_FILE).exists());
+
+    let connect = service(dir.path(), "http://127.0.0.1:1".into());
+    assert!(connect.is_connect_managed());
+    assert!(connect.status().managed);
+    assert!(connect.poll_needed());
+    assert_eq!(connect.poll_interval_secs(false), AGGRESSIVE_POLL_SECS);
+}
+
+#[test]
+fn a_managed_revoked_luna_keeps_polling_a_reopened_pairing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockConnect::new(vec![MockReply::json(404, json!({ "error": "no pairing" }))]);
+    let connect = service(dir.path(), mock.url.clone());
+    write_pairing(dir.path());
+    write_managed(dir.path());
+    connect
+        .save(&json!({ "state": "revoked", "bound": false, "paired": false }))
+        .unwrap();
+
+    assert!(connect.poll_needed());
+    assert_eq!(
+        connect.poll_interval_secs(false),
+        AGGRESSIVE_POLL_SECS,
+        "a revoked Luna must claim a Recover window inside its 10 minutes"
+    );
+    assert!(!connect.poll_status());
+    assert_eq!(connect.status().state, ConnectState::Revoked);
+    assert_eq!(mock.calls().len(), 1);
+    assert_eq!(mock.calls()[0].path, "/api/v1/devices/pair/claim");
+}
+
+#[test]
+fn a_revoked_luna_claims_a_reopened_pairing_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let issued = token(11);
+    let mock = MockConnect::new(vec![
+        MockReply::json(404, json!({ "error": "no pairing" })),
+        MockReply::json(
+            200,
+            json!({ "auth_token": issued, "device_id": "device-revoked" }),
+        ),
+    ]);
+    let connect = service(dir.path(), mock.url.clone());
+    write_pairing(dir.path());
+    write_managed(dir.path());
+    connect
+        .save(&json!({ "state": "revoked", "bound": false, "paired": false }))
+        .unwrap();
+
+    assert!(!connect.poll_status(), "no window is open yet");
+    assert_eq!(connect.status().state, ConnectState::Revoked);
+    assert_eq!(connect.poll_interval_secs(false), AGGRESSIVE_POLL_SECS);
+
+    // Connect's Recover opened a window: the claim makes this Luna bound.
+    assert!(connect.poll_status());
+    assert!(connect.is_connect_active());
+    assert_eq!(connect.status().state, ConnectState::Bound);
+    assert_eq!(connect.token().unwrap(), issued);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(CONNECT_CREDENTIAL_FILE))
+            .unwrap()
+            .trim(),
+        issued
+    );
+    assert!(
+        dir.path().join(CONNECT_MANAGED_FILE).exists(),
+        "a claimed Luna keeps the managed marker"
+    );
+}
+
+#[test]
+fn a_remote_unbind_status_reply_leaves_a_managed_luna_polling_for_pairing() {
+    let dir = tempfile::tempdir().unwrap();
+    let next = token(14);
+    let mock = MockConnect::new(vec![
+        MockReply::json(200, json!({ "auth_token": next })),
+        // A real 403 from Connect on the ordinary device status route, not a
+        // local unbind.
+        MockReply::json(403, json!({ "code": "device_unbound" })),
+        MockReply::json(404, json!({ "error": "no pairing" })),
+    ]);
+    let connect = service(dir.path(), mock.url.clone());
+    write_bound(dir.path(), &connect, TOKEN_ZERO);
+    // Settle the refresh so the next poll goes straight to the status route.
+    connect.refresh_credential(true).unwrap();
+
+    assert!(!connect.poll_status());
+    let status = connect.status();
+    assert_eq!(status.state, ConnectState::Unbound);
+    assert!(!status.connect_active);
+    assert!(status.managed);
+    assert!(status.device_token_set);
+    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
+    assert!(
+        dir.path().join(CONNECT_MANAGED_FILE).exists(),
+        "a remote unbind keeps the managed marker"
+    );
+    assert!(connect.poll_needed());
+    assert_eq!(
+        connect.poll_interval_secs(false),
+        AGGRESSIVE_POLL_SECS,
+        "an unbound managed Luna keeps claiming at the fast interval"
+    );
+
+    assert!(!connect.poll_status(), "no pairing window was reopened");
+    assert_eq!(
+        mock.calls()
+            .iter()
+            .map(|call| call.path.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "/api/v1/token/refresh",
+            "/api/v1/status",
+            "/api/v1/devices/pair/claim"
+        ]
+    );
+}
+
+#[test]
+fn a_managed_unbound_luna_keeps_polling_after_a_remote_unbind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockConnect::new(vec![
+        MockReply::json(200, json!({ "ok": true })),
+        MockReply::json(404, json!({ "error": "no pairing" })),
+    ]);
+    let connect = service(dir.path(), mock.url.clone());
+    write_bound(dir.path(), &connect, TOKEN_ZERO);
+
+    connect.unbind_now().unwrap();
+    assert!(!connect.unbind_pending());
+    assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
+    assert!(
+        dir.path().join(CONNECT_MANAGED_FILE).exists(),
+        "an unbound Luna still remembers it was managed"
+    );
+    assert!(connect.poll_needed());
+    assert_eq!(connect.poll_interval_secs(false), AGGRESSIVE_POLL_SECS);
+    assert!(!connect.poll_status(), "no pairing window is open yet");
+    assert_eq!(
+        mock.calls()
+            .iter()
+            .map(|call| call.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["/api/v1/unregister", "/api/v1/devices/pair/claim"]
+    );
+}
+
+#[test]
+fn a_claim_keeps_the_issued_credential_and_marker_when_the_state_save_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let issued = token(9);
+    let data_dir = dir.path().to_path_buf();
+    let mock = MockConnect::with_before_reply(
+        vec![MockReply::json(
+            200,
+            json!({ "auth_token": issued, "device_id": "device-1" }),
+        )],
+        Some(Box::new(move || {
+            let _ = std::fs::remove_file(data_dir.join(CONNECT_MANAGED_FILE));
+        })),
+    );
+    let connect = service(dir.path(), mock.url.clone());
+    write_pairing(dir.path());
+    write_managed(dir.path());
     // A directory at the state path makes the atomic rename fail after the
     // credential has already been durably written.
     std::fs::create_dir(dir.path().join("connect.json")).unwrap();
@@ -391,6 +675,10 @@ fn a_claim_keeps_the_issued_credential_when_the_state_save_fails() {
             .unwrap()
             .trim(),
         issued
+    );
+    assert!(
+        dir.path().join(CONNECT_MANAGED_FILE).exists(),
+        "the claim records that this Luna is managed before the state save"
     );
     assert_eq!(mock.calls().len(), 1);
     assert_eq!(mock.calls()[0].path, "/api/v1/devices/pair/claim");
@@ -425,6 +713,49 @@ fn stale_unbound_and_revoked_labels_reconcile_a_surviving_credential() {
             vec!["/api/v1/token/refresh", "/api/v1/status"]
         );
     }
+}
+
+#[test]
+fn an_existing_credential_or_bound_state_backfills_the_managed_marker() {
+    // A Luna linked before the marker existed still has its rolling credential.
+    let dir = tempfile::tempdir().unwrap();
+    write_pairing(dir.path());
+    std::fs::write(
+        dir.path().join(CONNECT_CREDENTIAL_FILE),
+        format!("{TOKEN_ZERO}\n"),
+    )
+    .unwrap();
+    let connect = service(dir.path(), "http://127.0.0.1:1".into());
+    assert!(connect.is_connect_managed());
+    assert!(connect.status().managed);
+    assert!(connect.is_connect_active());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(dir.path().join(CONNECT_MANAGED_FILE))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    // A saved bound state alone is enough for a Luna whose credential file was
+    // already lost before the upgrade.
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connect = service(dir.path(), "http://127.0.0.1:1".into());
+        write_pairing(dir.path());
+        connect
+            .save(&json!({ "state": "bound", "bound": true, "paired": true }))
+            .unwrap();
+    }
+    assert!(!dir.path().join(CONNECT_MANAGED_FILE).exists());
+    let connect = service(dir.path(), "http://127.0.0.1:1".into());
+    assert!(connect.is_connect_managed());
+    assert!(connect.status().managed);
 }
 
 #[test]
@@ -972,6 +1303,10 @@ fn factory_reset_disconnect_keeps_the_device_token() {
     assert!(!dir.path().join(CONNECT_CREDENTIAL_FILE).exists());
     assert_eq!(connect.status().state, ConnectState::Unbound);
     assert_eq!(connect.device_token().unwrap(), DEVICE_TOKEN);
+    assert!(
+        dir.path().join(CONNECT_MANAGED_FILE).exists(),
+        "the managed marker survives a reset and stays ready to pair again"
+    );
 }
 
 #[test]
