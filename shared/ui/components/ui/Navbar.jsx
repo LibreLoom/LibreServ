@@ -179,7 +179,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
 
   useEffect(() => {
     const handleResize = () => {
-      if (window.innerWidth >= 1280) {
+      if (window.innerWidth >= 1024) {
         setIsMobileMenuOpen(false);
       }
 
@@ -204,7 +204,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
   }, [position]);
 
   const handleDragStart = (e) => {
-    if (window.innerWidth >= 1280 || e.button !== 0) return;
+    if (window.innerWidth >= 1024 || e.button !== 0) return;
 
     // Pointer capture keeps the drag alive over iframes — the EuroOffice
     // editor swallows document-level mouse/touch events otherwise.
@@ -241,7 +241,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
   hasMovedRef.current = hasMoved;
 
   const handleDrag = (e) => {
-    if (!isDragging || window.innerWidth >= 1280) return;
+    if (!isDragging || window.innerWidth >= 1024) return;
 
     const clientX = e.clientX;
     const clientY = e.clientY;
@@ -284,7 +284,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
   };
 
   const handleDragEnd = () => {
-    if (!isDragging || window.innerWidth >= 1280) return;
+    if (!isDragging || window.innerWidth >= 1024) return;
 
     if (animationFrameRef.current) {
       cancelAnimationFrame(animationFrameRef.current);
@@ -498,7 +498,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
       {visibleNav.slice(0, 9).map((item, index) => (
         <NavShortcut key={item.to} item={item} position={index + 1} enabled={!editorOpen} onNavigationIntent={onNavigationIntent} />
       ))}
-      <div className="hidden xl:flex">
+      <div className="hidden lg:flex">
         <nav
           className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 min-w-screen pl-6 pr-6"
           aria-label="Primary"
@@ -622,7 +622,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
         ref={menuButtonRef}
         type="button"
         data-no-press-scale=""
-        className={cn("xl:hidden", "fixed", "bottom-5", "right-5", "flex", "flex-col", "justify-center", "items-center", "w-[60px]", "h-[60px]", "surface-secondary", "border-2", "border-accent", "rounded-full", "cursor-grab", "p-0", "z-[1001]", "touch-none", "select-none", isDragging ? "cursor-grabbing scale-105 transition-none" : "transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)]", isMobileMenuOpen ? "active" : "")}
+        className={cn("lg:hidden", "fixed", "bottom-5", "right-5", "flex", "flex-col", "justify-center", "items-center", "w-[60px]", "h-[60px]", "surface-secondary", "border-2", "border-accent", "rounded-full", "cursor-grab", "p-0", "z-[1001]", "touch-none", "select-none", isDragging ? "cursor-grabbing scale-105 transition-none" : "transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)]", isMobileMenuOpen ? "active" : "")}
         style={getHamburgerStyle()}
         onClick={() => {
           if (!hasMovedRef.current) {
@@ -647,7 +647,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
       <button
         type="button"
         data-no-press-scale=""
-        className={cn("fixed", "inset-0", "xl:hidden", TRANSITION.base, "bg-secondary/60", "z-999", isMobileMenuOpen ? "opacity-100 backdrop-blur-sm" : "opacity-0 pointer-events-none")}
+        className={cn("fixed", "inset-0", "lg:hidden", TRANSITION.base, "bg-secondary/60", "z-999", isMobileMenuOpen ? "opacity-100 backdrop-blur-sm" : "opacity-0 pointer-events-none")}
         onClick={() => {
           haptic("light");
           closeMobileMenu();
@@ -660,7 +660,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
       <dialog
         id={mobileMenuId}
         ref={dialogRef}
-        className={cn("fixed", "top-1/2", "-translate-y-1/2", "left-1/2", "-translate-x-1/2", "z-2000", "xl:hidden", "bg-transparent", TRANSITION.full, isMobileMenuOpen ? "opacity-100 visible scale-100" : "opacity-0 invisible scale-95")}
+        className={cn("fixed", "top-1/2", "-translate-y-1/2", "left-1/2", "-translate-x-1/2", "z-2000", "lg:hidden", "bg-transparent", TRANSITION.full, isMobileMenuOpen ? "opacity-100 visible scale-100" : "opacity-0 invisible scale-95")}
         open
         aria-modal="true"
         role="dialog"
