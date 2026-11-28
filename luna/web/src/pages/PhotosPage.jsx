@@ -755,11 +755,20 @@ export default function PhotosPage() {
   // new id instead of one that may have aged past the receipt window.
   const trashOpRef = useRef(/** @type {Map<string, string>} */ (new Map()));
   // A path whose receipt can no longer prove a move stays blocked until a
-  // successful refresh supplies a row for it with a NEW identity. Cancelling
-  // a dialog or waiting out a timer must not release it: the stale row can
-  // still be selected, and a fresh id would then trash a same-size
-  // replacement at the same path.
-  const blockedTrashPathsRef = useRef(/** @type {Map<string, string>} */ (new Map()));
+  // successful fetch started after the block supplies a row with a NEW
+  // identity. Cancelling a dialog, waiting out a timer, or switching to a view
+  // that merely has a cached row must not release it: the stale row can still
+  // be selected, and a fresh id would then trash a same-size replacement.
+  // `updatedAt` is the timeline query's stamp at block time and `listKey`
+  // binds the release to the list that was actually open.
+  const blockedTrashPathsRef = useRef(
+    /** @type {Map<string, { fingerprint: string, updatedAt: number, listKey: string }>} */ (
+      new Map()
+    ),
+  );
+  // The exact row a post-block refresh used to release a path. Confirmations
+  // bind to this row, never to a cached copy from Duplicates or another view.
+  const refreshedTrashRowsRef = useRef(/** @type {Map<string, PhotosPhoto>} */ (new Map()));
   const [trashAlbum, setTrashAlbum] = useState(null);
   const [shareAlbum, setShareAlbum] = useState(null);
   const [albumPick, setAlbumPick] = useState(/** @type {object[]|null} */ (null));
@@ -1327,20 +1336,39 @@ export default function PhotosPage() {
     [duplicatesView, duplicatePhotos, photoQuery.data],
   );
 
-  // Only a successfully refreshed row with different facts releases a block.
-  // A failed or slow refresh leaves the stale row in the cache, whose
-  // fingerprint still matches the one we blocked.
+  // Only a successful fetch of the active timeline started AFTER the block may
+  // release it. A cached row from Duplicates (or another list) can show new
+  // facts without any refresh having landed, and a failed, paused or still
+  // running fetch leaves exactly the stale row we blocked. Keep the row that
+  // did release the block so confirmations use its facts, not a cached object.
   useEffect(() => {
     const blocked = blockedTrashPathsRef.current;
-    if (!blocked.size) return;
-    for (const photo of photos) {
-      const key = photoSelectionKey(photo);
-      const stale = blocked.get(key);
-      if (stale !== undefined && photoFingerprint(photo) !== stale) {
-        blocked.delete(key);
-      }
+    if (
+      !blocked.size ||
+      duplicatesView ||
+      !photoQuery.isSuccess ||
+      photoQuery.isPaused ||
+      photoQuery.isFetching
+    ) return;
+    const updatedAt = photoQuery.dataUpdatedAt;
+    if (!updatedAt) return;
+    const timeline = photoQuery.data?.pages?.flatMap((p) => p.items || []) || [];
+    for (const [key, entry] of blocked) {
+      if (entry.listKey !== jumpListKey || updatedAt <= entry.updatedAt) continue;
+      const fresh = timeline.find((p) => photoSelectionKey(p) === key);
+      if (!fresh || photoFingerprint(fresh) === entry.fingerprint) continue;
+      blocked.delete(key);
+      refreshedTrashRowsRef.current.set(key, fresh);
     }
-  }, [photos]);
+  }, [
+    duplicatesView,
+    jumpListKey,
+    photoQuery.data,
+    photoQuery.dataUpdatedAt,
+    photoQuery.isSuccess,
+    photoQuery.isPaused,
+    photoQuery.isFetching,
+  ]);
 
   // Newest/oldest loaded day keys (YYYY-MM-DD). Pages load contiguously from
   // the top (taken_at DESC, undated last), so once `oldest` reaches the jump
@@ -2095,20 +2123,32 @@ export default function PhotosPage() {
     const key = photoSelectionKey(photo);
     trashBaselineRef.current.delete(key);
     trashOpRef.current.delete(key);
+    refreshedTrashRowsRef.current.delete(key);
   };
 
   /** @param {PhotosPhoto} photo */
   const isTrashPathBlocked = (photo) =>
     blockedTrashPathsRef.current.has(photoSelectionKey(photo));
 
+  /** @param {PhotosPhoto} photo @returns {PhotosPhoto} */
+  const freshTrashRow = (photo) =>
+    refreshedTrashRowsRef.current.get(photoSelectionKey(photo)) || photo;
+
   /**
    * Block a path whose move can no longer be proved. Drop the retained id and
    * the stale selection, but keep the path on the blocked list: only a
-   * refreshed row with a new identity may release it.
+   * successful fetch of this list started now, with a new identity, may
+   * release it.
    * @param {PhotosPhoto} photo
    */
   const blockTrashPath = (photo) => {
-    blockedTrashPathsRef.current.set(photoSelectionKey(photo), photoFingerprint(photo));
+    const key = photoSelectionKey(photo);
+    blockedTrashPathsRef.current.set(key, {
+      fingerprint: photoFingerprint(photo),
+      updatedAt: photoQuery.dataUpdatedAt,
+      listKey: jumpListKey,
+    });
+    refreshedTrashRowsRef.current.delete(key);
     forgetTrashMove(photo);
     deselectMovedPhotos([photo]);
   };
@@ -3917,7 +3957,9 @@ export default function PhotosPage() {
           // A stale row from a failed refresh can still be selected. Keep
           // blocked paths out of the confirmation entirely.
           const blocked = selection.selectedItems.filter(isTrashPathBlocked);
-          const eligible = selection.selectedItems.filter((p) => !isTrashPathBlocked(p));
+          const eligible = selection.selectedItems
+            .filter((p) => !isTrashPathBlocked(p))
+            .map(freshTrashRow);
           if (blocked.length) {
             deselectMovedPhotos(blocked);
             reportBlockedTrashPhotos(blocked);
@@ -3956,11 +3998,12 @@ export default function PhotosPage() {
           onShare={setSharePhoto}
           onAlbum={(p) => setAlbumPick([p])}
           onTrash={(photo) => {
-            if (isTrashPathBlocked(photo)) {
-              reportBlockedTrashPhotos([photo]);
+            const row = freshTrashRow(photo);
+            if (isTrashPathBlocked(row)) {
+              reportBlockedTrashPhotos([row]);
               return;
             }
-            setTrashPhoto({ photo });
+            setTrashPhoto({ photo: row });
           }}
           onSetCover={albumView ? (p) => setAlbumCover.mutate(p) : undefined}
           slideshow={slideshow}
@@ -3985,7 +4028,9 @@ export default function PhotosPage() {
         }}
         onConfirm={() => {
           if (!trashPhoto) return;
-          const { photo } = trashPhoto;
+          // Bind to the row the post-block fetch returned, not a cached object
+          // that may still carry the old size at a reused path.
+          const photo = freshTrashRow(trashPhoto.photo);
           // A receipt may have expired while the dialog was open.
           if (isTrashPathBlocked(photo)) {
             blockTrashPath(photo);

@@ -2917,7 +2917,8 @@ pub struct DeleteSnapshot {
     pub source_dev: Option<u64>,
     pub source_ino: Option<u64>,
     /// BLAKE3 of the source file's bytes before the rename (hex). Absent for
-    /// folders and for entries that could not be read.
+    /// folders; a regular file whose bytes could not be read is refused
+    /// instead of falling back to device/inode identity alone.
     pub source_hash: Option<String>,
     /// Length of the source file before the rename. Absent for folders.
     pub source_size: Option<u64>,

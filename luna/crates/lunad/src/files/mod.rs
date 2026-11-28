@@ -1677,6 +1677,46 @@ pub fn clear_test_trash_nonce(op_id: &str) {
     TEST_TRASH_NONCES.lock().unwrap().remove(op_id);
 }
 
+/// Paths whose content read must fail in tests. A transient read error must
+/// never collapse a regular file's identity to device/inode alone.
+#[cfg(test)]
+static TEST_FINGERPRINT_FAILURES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+#[cfg(test)]
+pub fn fail_test_fingerprint(path: &std::path::Path) {
+    TEST_FINGERPRINT_FAILURES
+        .lock()
+        .unwrap()
+        .insert(path.to_path_buf());
+}
+
+#[cfg(test)]
+pub fn clear_test_fingerprint_failures() {
+    TEST_FINGERPRINT_FAILURES.lock().unwrap().clear();
+}
+
+/// Trash entries whose post-rename bookkeeping must fail in tests, after the
+/// private row and form sidecars have moved but before provenance is written.
+#[cfg(test)]
+static TEST_TRASH_BOOKKEEPING_FAILURES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+#[cfg(test)]
+pub fn fail_test_trash_bookkeeping(entry: &str) {
+    TEST_TRASH_BOOKKEEPING_FAILURES
+        .lock()
+        .unwrap()
+        .insert(entry.to_string());
+}
+
+#[cfg(test)]
+pub fn clear_test_trash_bookkeeping() {
+    TEST_TRASH_BOOKKEEPING_FAILURES.lock().unwrap().clear();
+}
+
 /// The entry prefix an operation's delete will use. The caller records the
 /// destination before the rename and passes this same prefix to the move, so a
 /// second that ticks over in between cannot make a replay miss the landed entry.
@@ -1776,10 +1816,21 @@ pub fn entry_identity(meta: &std::fs::Metadata) -> (u64, u64) {
 /// BLAKE3 of a regular file's bytes plus its length. Filesystems can hand a
 /// replacement the same device/inode pair once the original was unlinked, and
 /// an in-place rewrite keeps the pair even while the bytes change; neither
-/// trick can reproduce this fingerprint. Folders and unreadable entries have
-/// no fingerprint and must fall back to filesystem identity alone.
+/// trick can reproduce this fingerprint. Folders have no fingerprint; a
+/// regular file that cannot be read is refused rather than downgraded to
+/// filesystem identity alone.
 fn source_fingerprint(path: &Path) -> Result<(Option<String>, Option<u64>), FilesError> {
     use std::io::Read;
+    #[cfg(test)]
+    if TEST_FINGERPRINT_FAILURES
+        .lock()
+        .ok()
+        .is_some_and(|paths| paths.contains(path))
+    {
+        return Err(FilesError::Io(std::io::Error::other(
+            "test fingerprint read failure",
+        )));
+    }
     let meta = std::fs::symlink_metadata(path).map_err(FilesError::Io)?;
     if !meta.is_file() {
         return Ok((None, None));
@@ -1800,11 +1851,62 @@ fn source_fingerprint(path: &Path) -> Result<(Option<String>, Option<u64>), File
     ))
 }
 
+/// Content identity read before the database lock is taken. The dev/inode and
+/// length are checked again under the lock before the hash is used, so a file
+/// swapped in while the read was running cannot inherit this proof.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceContent {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub hash: String,
+}
+
+/// Hash an on-disk entry without holding the database mutex. Folders and
+/// missing entries have nothing to hash and answer `None`.
+pub fn source_content_at(path: &Path) -> Result<Option<SourceContent>, FilesError> {
+    let (hash, size) = source_fingerprint(path)?;
+    let (Some(hash), Some(size)) = (hash, size) else {
+        return Ok(None);
+    };
+    let meta = std::fs::symlink_metadata(path).map_err(FilesError::Io)?;
+    let (dev, ino) = entry_identity(&meta);
+    Ok(Some(SourceContent {
+        dev,
+        ino,
+        size,
+        hash,
+    }))
+}
+
+/// Does the entry still have the identity the unlocked read saw? Called under
+/// the database lock just before the receipt is committed or the file moves.
+pub fn source_content_still_matches(path: &Path, proof: &SourceContent) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|meta| entry_identity(&meta) == (proof.dev, proof.ino) && meta.len() == proof.size)
+        .unwrap_or(false)
+}
+
+/// On-disk path of a source entry, so a caller can hash it before taking the
+/// global database lock. Private items keep an opaque name there.
+pub fn source_disk_path(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+) -> Result<PathBuf, FilesError> {
+    let drive = drive_root(conn, drive_id)?;
+    let root = PathBuf::from(&drive.mount_point);
+    let canonical = canonical_rel(rel)?;
+    let real = real_rel(&root, &canonical);
+    let original = real.as_ref().trim().trim_matches('/');
+    Ok(root.join(crate::private::disk_rel(&root, original)))
+}
+
 /// Where a receipt's planned destination actually lives on disk. Private
 /// entries keep an opaque `.luna-` name there, and a daemon that stopped just
 /// after the rename may still have their row at the original path, so both
 /// spellings are checked before concluding the move never landed.
-fn trash_entry_disk_path(
+pub fn trash_entry_disk_path(
     conn: &rusqlite::Connection,
     drive_id: &str,
     original_rel: &str,
@@ -1864,6 +1966,30 @@ pub fn trash_entry_matches(
     op_id: &str,
     snapshot: &db::DeleteSnapshot,
 ) -> Result<bool, FilesError> {
+    trash_entry_matches_with_content(
+        conn,
+        drive_id,
+        original_rel,
+        trash_path,
+        op_id,
+        snapshot,
+        None,
+    )
+}
+
+/// [`trash_entry_matches`] with the landed entry's fingerprint read before the
+/// DB lock. The proof's dev/inode and length are rechecked against the entry
+/// under the lock, so a swap during the read cannot satisfy the receipt.
+#[allow(clippy::too_many_arguments)]
+pub fn trash_entry_matches_with_content(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    original_rel: &str,
+    trash_path: &str,
+    op_id: &str,
+    snapshot: &db::DeleteSnapshot,
+    content: Option<&SourceContent>,
+) -> Result<bool, FilesError> {
     let Some(entry) = trash_path.strip_prefix(&format!("{TRASH_API_ALIAS}/")) else {
         return Ok(false);
     };
@@ -1886,13 +2012,17 @@ pub fn trash_entry_matches(
         return Ok(false);
     }
     match snapshot.source_content() {
-        Some((hash, size)) => Ok(source_fingerprint(&path)
-            .map(|(actual_hash, actual_size)| {
-                actual_hash.as_deref() == Some(hash) && actual_size == Some(size)
-            })
-            .unwrap_or(false)),
-        // Folders (and entries that could not be hashed when the receipt was
-        // written) have only their filesystem identity to go on.
+        Some((hash, size)) => match content {
+            Some(proof) => Ok(proof.hash == hash
+                && proof.size == size
+                && entry_identity(&meta) == (proof.dev, proof.ino)),
+            None => Ok(source_fingerprint(&path)
+                .map(|(actual_hash, actual_size)| {
+                    actual_hash.as_deref() == Some(hash) && actual_size == Some(size)
+                })
+                .unwrap_or(false)),
+        },
+        // Folders have only their filesystem identity to go on.
         None => Ok(true),
     }
 }
@@ -1957,6 +2087,19 @@ pub fn trash_move_snapshot(
     drive_id: &str,
     rel: &str,
 ) -> Result<db::DeleteSnapshot, FilesError> {
+    trash_move_snapshot_with_content(conn, drive_id, rel, None)
+}
+
+/// [`trash_move_snapshot`] with a fingerprint read taken before the DB lock.
+/// A supplied proof's identity is rechecked here, under the lock, before its
+/// hash is recorded: an entry swapped in during the unlocked read cannot
+/// inherit the bytes of the one that was hashed.
+pub fn trash_move_snapshot_with_content(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+    content: Option<&SourceContent>,
+) -> Result<db::DeleteSnapshot, FilesError> {
     let drive = drive_root(conn, drive_id)?;
     let root = PathBuf::from(&drive.mount_point);
     let canonical = canonical_rel(rel)?;
@@ -1973,7 +2116,31 @@ pub fn trash_move_snapshot(
             (Some(dev), Some(ino))
         })
         .unwrap_or((None, None));
-    let (source_hash, source_size) = source_fingerprint(&source).unwrap_or((None, None));
+    let (source_hash, source_size) = match content {
+        Some(proof) => {
+            if !source_content_still_matches(&source, proof) {
+                return Err(FilesError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "the source changed during the content read",
+                )));
+            }
+            (Some(proof.hash.clone()), Some(proof.size))
+        }
+        None => match source_fingerprint(&source) {
+            Ok(fingerprint) => fingerprint,
+            Err(e) => {
+                // A regular entry must be identified by its bytes. An
+                // unreadable file would otherwise fall back to device/inode
+                // alone, letting a replay accept a replacement that reused
+                // the pair. Refuse the snapshot; a folder (or a missing
+                // source) has no bytes to read.
+                if std::fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_file()) {
+                    return Err(e);
+                }
+                (None, None)
+            }
+        },
+    };
     let item = crate::private::item_at(&root, &original);
     let boundary = crate::private::boundary_for(&root, &original);
     let private_id = item.as_ref().map(|i| i.id.clone()).unwrap_or_default();
@@ -2011,10 +2178,21 @@ pub fn source_identity_matches(
     rel: &str,
     snapshot: &db::DeleteSnapshot,
 ) -> Result<bool, FilesError> {
+    source_identity_matches_with_content(conn, drive_id, rel, snapshot, None)
+}
+
+/// [`source_identity_matches`] with a fingerprint captured outside the lock.
+pub fn source_identity_matches_with_content(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+    snapshot: &db::DeleteSnapshot,
+    content: Option<&SourceContent>,
+) -> Result<bool, FilesError> {
     let Some(expected) = snapshot.source_identity() else {
         return Ok(false);
     };
-    let actual = trash_move_snapshot(conn, drive_id, rel)?;
+    let actual = trash_move_snapshot_with_content(conn, drive_id, rel, content)?;
     if actual.source_identity() != Some(expected) {
         return Ok(false);
     }
@@ -2075,7 +2253,7 @@ pub fn delete_to_trash_with_destination(
     // No-replace moves into the trash: two concurrent deletes within the same
     // second each land on their own entry prefix instead of racing on an
     // exists() check and having rename(2) clobber the first entry.
-    let dest = loop {
+    let _dest = loop {
         let dest = trash.join(private_leaf.as_deref().unwrap_or(&entry));
         let logical = format!("{}/{entry}", layout.trash_name());
         let taken = crate::private::item_at(&root, &logical).is_some()
@@ -2108,8 +2286,13 @@ pub fn delete_to_trash_with_destination(
     // it strips the `.luna-trash/` prefix to find the entry it must book.
     let trash_path = format!("{TRASH_API_ALIAS}/{entry}");
     if let Err(e) = finish_trash_move(conn, drive_id, &trash_rel, &trash_path) {
-        // Put the item back so its row and its place on disk still agree.
-        let _ = rename_noreplace(&dest, &path);
+        // Bookkeeping may already have repathed the private row and carried a
+        // form's answers sidecars into Trash. Moving only the file back would
+        // leave those records pointing at an entry that no longer exists, and
+        // the receipt could then never find the landed file to repair it.
+        // Keep the rename: the incomplete receipt names this exact entry, and
+        // a replay repairs the records before completing it. Repair is scoped
+        // to the captured row, so a retry cannot apply the move twice.
         return Err(e);
     }
     // Return the same API-alias path the receipt recorded (`trash_meta` keeps
@@ -2185,6 +2368,16 @@ pub fn finish_trash_move(
         return Err(FilesError::Db(e));
     }
     crate::api::forms::repath_form_files_named(&root, &from, &name, &root, &dest, entry);
+    #[cfg(test)]
+    if TEST_TRASH_BOOKKEEPING_FAILURES
+        .lock()
+        .ok()
+        .is_some_and(|entries| entries.contains(entry))
+    {
+        return Err(FilesError::Io(std::io::Error::other(
+            "test trash bookkeeping failure",
+        )));
+    }
     // Record where it came from AND the private boundary it sat under at
     // delete time — the boundary row itself may move or disappear later,
     // but the entry's confidentiality must not depend on that.
@@ -2228,6 +2421,20 @@ pub fn repair_trash_move(
     trash_path: &str,
     snapshot: &db::DeleteSnapshot,
 ) -> Result<(), FilesError> {
+    repair_trash_move_with_content(conn, drive_id, original_rel, trash_path, snapshot, None)
+}
+
+/// [`repair_trash_move`] with the landed entry's fingerprint already read.
+/// Reusing one proof for both the match check and the repair keeps an
+/// incomplete replay from hashing the same file twice under the database lock.
+pub fn repair_trash_move_with_content(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    original_rel: &str,
+    trash_path: &str,
+    snapshot: &db::DeleteSnapshot,
+    content: Option<&SourceContent>,
+) -> Result<(), FilesError> {
     let drive = drive_root(conn, drive_id)?;
     let root = PathBuf::from(&drive.mount_point);
     let layout = crate::drives::layout::Layout::detect(&root).ok_or_else(|| {
@@ -2265,13 +2472,20 @@ pub fn repair_trash_move(
         ))
     })?;
     if entry_identity(&meta) != expected
-        || snapshot.source_content().is_some_and(|(hash, size)| {
-            !source_fingerprint(&dest)
-                .map(|(actual_hash, actual_size)| {
-                    actual_hash.as_deref() == Some(hash) && actual_size == Some(size)
-                })
-                .unwrap_or(false)
-        })
+        || snapshot
+            .source_content()
+            .is_some_and(|(hash, size)| match content {
+                Some(proof) => {
+                    !source_content_still_matches(&dest, proof)
+                        || proof.hash != hash
+                        || proof.size != size
+                }
+                None => !source_fingerprint(&dest)
+                    .map(|(actual_hash, actual_size)| {
+                        actual_hash.as_deref() == Some(hash) && actual_size == Some(size)
+                    })
+                    .unwrap_or(false),
+            })
     {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -2300,20 +2514,30 @@ pub fn repair_trash_move(
         crate::private::repath(&root, &trash_rel, &new_rel).map_err(FilesError::Db)?;
     }
 
-    // Path-keyed bookkeeping must not reach a replacement that now occupies
-    // the original path. Check the CURRENT translation of that path, not the
-    // recorded sidecar source: a replacement gets a new opaque name of its
-    // own, so the recorded path is already free even when one exists.
+    // Recents and previews are keyed by the logical path, so leave a
+    // replacement's own entries alone when one now occupies that path.
     let original_free = std::fs::symlink_metadata(root.join(&current_disk))
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     if original_free {
+        let _ = crate::files::recents::drop_under(conn, drive_id, &trash_rel);
+    }
+    // The answers sidecar is keyed by the persisted opaque disk path, not by
+    // the logical path. A replacement private form gets a new opaque name of
+    // its own, so it cannot own the recorded path: move the original answers
+    // even when a replacement makes `original_free` false. Only a legacy
+    // receipt without a recorded path needs the logical-path check.
+    let sidecar_is_original = if snapshot.source_disk_path.is_empty() {
+        original_free
+    } else {
+        crate::private::disk_rel(&root, &trash_rel) != snapshot.source_disk_path
+    };
+    if sidecar_is_original {
         let name = trash_rel
             .rsplit('/')
             .next()
             .unwrap_or(&trash_rel)
             .to_string();
         crate::api::forms::repath_form_files_named(&root, &from, &name, &root, &dest, entry);
-        let _ = crate::files::recents::drop_under(conn, drive_id, &trash_rel);
     }
     // Provenance comes from the snapshot, not from whatever sits at the path
     // now: the private boundary that protected the deleted item may be gone.

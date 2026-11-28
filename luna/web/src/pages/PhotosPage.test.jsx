@@ -3650,6 +3650,86 @@ describe("PhotosPage", () => {
     nowSpy.mockRestore();
   });
 
+  it("a cached row from another view cannot release a blocked Trash path", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    const photos = [
+      { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+    ];
+    stubPhotosFetch({ photosItems: photos });
+    const baseFetch = globalThis.fetch;
+    /** @type {{ op: string|null, size: string|null }[]} */
+    const deletes = [];
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "DELETE" && u.includes("?path=")) {
+        const params = new URL(u, "http://luna.local").searchParams;
+        deletes.push({ op: params.get("op"), size: params.get("size") });
+        return new Response(JSON.stringify({
+          error: "Luna can't check that move anymore. Refresh Photos and try again.",
+          code: "expired_receipt",
+        }), { status: 409, headers: jsonHeaders });
+      }
+      if (u.includes("/photos/duplicates")) {
+        // A cached row with the same identity key but new facts. Its arrival
+        // must not release the block on the stale timeline row.
+        return new Response(JSON.stringify({ groups: [{
+          key: "g1",
+          name: "one.jpg",
+          items: [
+            { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 9999, taken_at: 1_700_000_300, thumb: "/t1b", kind: "image" },
+          ],
+        }] }), { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+
+    // The 409 blocks the path: lunad can no longer prove the earlier move.
+    fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Move to trash?" }))
+      .getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deletes).toHaveLength(1));
+    expect(await screen.findByText("Luna couldn't check that move.")).toBeInTheDocument();
+
+    // Switching views lands a cached row for the same key with a different
+    // fingerprint. Only the active timeline may release the block.
+    fireEvent.click(await screen.findByRole("radio", { name: /^Albums$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Smart albums/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /Possible duplicates/i }));
+    expect(await screen.findByText("one.jpg · 1 copies")).toBeInTheDocument();
+
+    // Back on the Library timeline the stale row is still blocked; selecting
+    // it must not offer another delete.
+    fireEvent.click(screen.getByRole("radio", { name: /^Library$/i }));
+    fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
+    expect(
+      screen.queryByRole("dialog", { name: "Move to trash?" }),
+    ).not.toBeInTheDocument();
+    expect(deletes).toHaveLength(1);
+
+    // A successful refresh of this list releases the block. The confirmation
+    // then carries the exact row the fetch returned, including its new size.
+    photos.splice(0, photos.length, {
+      drive_id: "a", path: "one.jpg", name: "one.jpg", size: 9999,
+      taken_at: 1_700_000_300, thumb: "/t1b", kind: "image",
+    });
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["photos"] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Move to trash?" }))
+      .getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deletes).toHaveLength(2));
+    expect(deletes[1].size).toBe("9999");
+  });
+
   it("blocks only the photo whose receipt expires mid-batch and moves the rest", async () => {
     window.history.replaceState(null, "", "/photos#library");
     const photos = [

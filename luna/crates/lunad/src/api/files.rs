@@ -1453,6 +1453,56 @@ fn expired_receipt_error() -> ApiError {
     )
 }
 
+/// Hash a file outside the global database mutex. A missing file carries no
+/// proof; the identity checks under the lock refuse to replay it either way.
+async fn hash_without_db_lock(
+    path: Option<std::path::PathBuf>,
+) -> Result<Option<files::SourceContent>, FilesError> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    match tokio::task::spawn_blocking(move || files::source_content_at(&path)).await {
+        Ok(Ok(content)) => Ok(content),
+        Ok(Err(FilesError::Io(e))) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(FilesError::Io(std::io::Error::other("task failed"))),
+    }
+}
+
+/// Fingerprint the entry a delete is about to move. Only the path lookup holds
+/// the DB lock; reading a large video on a slow drive runs unlocked. The
+/// identity is rechecked under the lock before the receipt is committed.
+async fn source_content_for(
+    state: &AppState,
+    drive_id: &str,
+    rel: &str,
+) -> Result<Option<files::SourceContent>, FilesError> {
+    let (drive, rel) = (drive_id.to_string(), rel.to_string());
+    let path = with_db_blocking(state, move |conn| {
+        files::source_disk_path(conn, &drive, &rel)
+    })
+    .await?;
+    hash_without_db_lock(Some(path)).await
+}
+
+/// Fingerprint the entry a receipt says its move landed on, with no DB lock
+/// held during the content read.
+async fn receipt_content_for(
+    state: &AppState,
+    receipt: &crate::db::DeleteReceipt,
+) -> Result<Option<files::SourceContent>, FilesError> {
+    let (drive, rel, trash_path) = (
+        receipt.drive_id.clone(),
+        receipt.path.clone(),
+        receipt.trash_path.clone(),
+    );
+    let path = with_db_blocking(state, move |conn| {
+        files::trash_entry_disk_path(conn, &drive, &rel, &trash_path)
+    })
+    .await?;
+    hash_without_db_lock(path).await
+}
+
 /// Reconcile a receipt whose move may have landed. The metadata work after the
 /// rename (private row, provenance, grants, previews) must finish before the
 /// receipt is marked complete, or a later replay would treat the repair as
@@ -1460,26 +1510,30 @@ fn expired_receipt_error() -> ApiError {
 fn reconcile_delete_receipt(
     conn: &rusqlite::Connection,
     receipt: &crate::db::DeleteReceipt,
+    content: Option<&files::SourceContent>,
 ) -> Result<Option<String>, FilesError> {
     if !receipt.completed
         && !receipt.trash_path.is_empty()
-        && files::trash_entry_matches(
+        && files::trash_entry_matches_with_content(
             conn,
             &receipt.drive_id,
             &receipt.path,
             &receipt.trash_path,
             &receipt.op_id,
             &receipt.snapshot,
+            content,
         )?
     {
         // Repair the records of the item this receipt moved, never whatever
-        // else may now sit at its original path.
-        files::repair_trash_move(
+        // else may now sit at its original path. The one unlocked fingerprint
+        // serves both checks, so a landed entry is not read twice here.
+        files::repair_trash_move_with_content(
             conn,
             &receipt.drive_id,
             &receipt.path,
             &receipt.trash_path,
             &receipt.snapshot,
+            content,
         )?;
         crate::db::finish_delete_receipt(conn, &receipt.op_id, &receipt.trash_path)
             .map_err(FilesError::Db)?;
@@ -1500,6 +1554,7 @@ async fn replayed_delete(
     drive_id: &str,
     path: &str,
     op_id: &str,
+    content: Option<&files::SourceContent>,
 ) -> Result<Option<String>, (StatusCode, Json<Value>)> {
     if op_id.is_empty() || op_id.len() > 128 {
         return Ok(None);
@@ -1510,29 +1565,49 @@ async fn replayed_delete(
         drive_id.to_string(),
         path.to_string(),
     );
-    let (replayed, expired) = with_db_blocking(state, move |conn| {
-        let receipt = crate::db::get_delete_receipt(conn, &op).map_err(FilesError::Db)?;
-        let Some(receipt) = receipt else {
-            // A pruned receipt leaves no row, but the client's timestamp-
-            // prefixed id still says when the operation started. Refuse an
-            // expired id rather than letting this replay become a fresh delete
-            // of a replacement now sitting at the original path.
-            return Ok((None, crate::db::operation_id_expired(&op)));
-        };
-        if receipt.expired() {
-            return Ok((None, true));
-        }
-        if receipt.user_id != user_id || receipt.drive_id != drive || receipt.path != rel {
-            return Ok((None, false));
-        }
-        Ok((reconcile_delete_receipt(conn, &receipt)?, false))
+    // A short lock reads the receipt; the landed file is hashed after it is
+    // released, then the identity is rechecked in the commit lock below.
+    let op_for_read = op.clone();
+    let receipt = with_db_blocking(state, move |conn| {
+        crate::db::get_delete_receipt(conn, &op_for_read).map_err(FilesError::Db)
     })
     .await
     .map_err(map_files_err)?;
-    if expired {
+    let Some(receipt) = receipt else {
+        // A pruned receipt leaves no row, but the client's timestamp-prefixed
+        // id still says when the operation started. Refuse an expired id
+        // rather than turning this replay into a fresh delete of a replacement.
+        return if crate::db::operation_id_expired(op_id) {
+            Err(expired_receipt_error())
+        } else {
+            Ok(None)
+        };
+    };
+    if receipt.expired() {
         return Err(expired_receipt_error());
     }
-    Ok(replayed)
+    if receipt.user_id != user_id || receipt.drive_id != drive || receipt.path != rel {
+        return Ok(None);
+    }
+    let content = content.cloned();
+    with_db_blocking(state, move |conn| {
+        // Re-read under the commit lock: a concurrent retry may have settled
+        // this receipt while the content read was running.
+        let Some(current) = crate::db::get_delete_receipt(conn, &op).map_err(FilesError::Db)?
+        else {
+            return Ok(None);
+        };
+        if current.expired()
+            || current.user_id != user_id
+            || current.drive_id != drive
+            || current.path != rel
+        {
+            return Ok(None);
+        }
+        reconcile_delete_receipt(conn, &current, content.as_ref())
+    })
+    .await
+    .map_err(map_files_err)
 }
 
 /// `GET .../files/delete-receipt?op=<id>` — the safe home for a lost delete
@@ -1552,22 +1627,43 @@ async fn delete_receipt(
         ));
     };
     let (user_id, drive) = (user.id.clone(), id.clone());
+    let op_for_read = op.clone();
+    let receipt = with_db_blocking(&state, move |conn| {
+        crate::db::get_delete_receipt(conn, &op_for_read).map_err(FilesError::Db)
+    })
+    .await
+    .map_err(map_files_err)?;
+    let Some(receipt) = receipt else {
+        return Err(json_error(
+            StatusCode::NOT_FOUND,
+            "Luna can't find that move.",
+        ));
+    };
+    if receipt.expired() || receipt.user_id != user_id || receipt.drive_id != drive {
+        return Err(json_error(
+            StatusCode::NOT_FOUND,
+            "Luna can't find that move.",
+        ));
+    }
+    let content = receipt_content_for(&state, &receipt)
+        .await
+        .map_err(map_files_err)?;
     let found = with_db_blocking(&state, move |conn| {
-        let receipt = crate::db::get_delete_receipt(conn, &op).map_err(FilesError::Db)?;
-        let Some(receipt) = receipt else {
+        let Some(current) = crate::db::get_delete_receipt(conn, &op).map_err(FilesError::Db)?
+        else {
             return Ok(None);
         };
-        if receipt.expired() || receipt.user_id != user_id || receipt.drive_id != drive {
+        if current.expired() || current.user_id != user_id || current.drive_id != drive {
             return Ok(None);
         }
         // Use the same reconciliation as a replay: a move whose answer was
         // lost may be on disk already, and a Member who lost the grant cannot
         // see the Trash entry to settle it themselves. The first probe must
         // report the completed outcome.
-        let landed = reconcile_delete_receipt(conn, &receipt)?;
+        let landed = reconcile_delete_receipt(conn, &current, content.as_ref())?;
         Ok(Some((
-            receipt.path.clone(),
-            receipt.trash_path.clone(),
+            current.path.clone(),
+            current.trash_path.clone(),
             landed.is_some(),
         )))
     })
@@ -1594,10 +1690,39 @@ async fn delete_entry(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let rel = request_path(&query.path.unwrap_or_default())?;
     let op = query.op.filter(|s| !s.is_empty() && s.len() <= 128);
+    // Read the file bytes before taking any DB lock. A large video on a slow
+    // drive must not stall unrelated database requests, and an incomplete
+    // replay must not hash the landed entry twice while holding that lock.
+    // Identity is rechecked under the lock before either fact is committed.
+    let source_content = if op.is_some() {
+        source_content_for(&state, &id, &rel)
+            .await
+            .map_err(map_files_err)?
+    } else {
+        None
+    };
+    let receipt_content = match op.as_deref() {
+        Some(op_id) => {
+            let owned_op = op_id.to_string();
+            let receipt = with_db_blocking(&state, move |conn| {
+                crate::db::get_delete_receipt(conn, &owned_op).map_err(FilesError::Db)
+            })
+            .await
+            .map_err(map_files_err)?;
+            match receipt {
+                Some(r) if !r.completed => receipt_content_for(&state, &r)
+                    .await
+                    .map_err(map_files_err)?,
+                _ => None,
+            }
+        }
+        None => None,
+    };
     // Replay first: a second DELETE at this path could remove a replacement
     // another client put there after the first move landed.
     if let Some(op_id) = op.as_deref()
-        && let Some(trash_path) = replayed_delete(&state, &user, &id, &rel, op_id).await?
+        && let Some(trash_path) =
+            replayed_delete(&state, &user, &id, &rel, op_id, receipt_content.as_ref()).await?
     {
         return Ok(Json(json!({
             "ok": true, "trash_path": trash_path, "receipt": "completed",
@@ -1625,6 +1750,8 @@ async fn delete_entry(
         let op = op.clone();
         let size = query.size;
         let user = user.clone();
+        let source_content = source_content.clone();
+        let receipt_content = receipt_content.clone();
         let guard = state.db.drive_lock(&drive).lock_owned().await;
         let state = state.clone();
         tokio::task::spawn_blocking(move || {
@@ -1651,7 +1778,9 @@ async fn delete_entry(
                             // through the same repair as every other replay,
                             // and only then mark the move complete.
                             Some(r) => {
-                                if let Some(trash_path) = reconcile_delete_receipt(conn, &r)? {
+                                if let Some(trash_path) =
+                                    reconcile_delete_receipt(conn, &r, receipt_content.as_ref())?
+                                {
                                     return Ok(Deleted::Receipt(trash_path));
                                 }
                                 // No landed entry: the daemon stopped before
@@ -1660,11 +1789,12 @@ async fn delete_entry(
                                 // A same-size replacement must not inherit
                                 // this receipt or overwrite its snapshot.
                                 if !r.completed
-                                    && !files::source_identity_matches(
+                                    && !files::source_identity_matches_with_content(
                                         conn,
                                         &drive,
                                         &path,
                                         &r.snapshot,
+                                        source_content.as_ref(),
                                     )?
                                 {
                                     return Ok(Deleted::Changed);
@@ -1709,7 +1839,12 @@ async fn delete_entry(
                         // move can then be repaired by identity and by the
                         // exact rows and grants this item owned, never by
                         // whatever later occupies the original path.
-                        let snapshot = files::trash_move_snapshot(conn, &drive, &path)?;
+                        let snapshot = files::trash_move_snapshot_with_content(
+                            conn,
+                            &drive,
+                            &path,
+                            source_content.as_ref(),
+                        )?;
                         crate::db::begin_delete_receipt_with_snapshot(
                             conn, op_id, &user.id, &drive, &path, size, &planned, &snapshot,
                         )
