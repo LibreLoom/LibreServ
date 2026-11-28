@@ -290,10 +290,10 @@ export default [
   {
     id: "files/upload-folder-mixed", area: A, title: "Upload a folder with clashes and a refused name", url: "/files/d1?path=Documents",
     seed: (w) => { demo(w); addFile(w, "d1", "Documents/Trip/Lisbon/tram.jpg", { sample: "png" }); addFile(w, "d1", "Documents/Trip/Lisbon/notes.txt", { text: "Old notes" }); addDir(w, "d1", "Documents/Trip/Photos"); },
-    faults: [{ match: "POST /api/v1/drives/d1/files/upload", mode: "400", message: "That file name can't be used. Try renaming it.", once: true }],
     check: [
-      "Drop a folder called Trip that holds Lisbon/notes.txt, a Photos folder and new files",
+      "Drop a folder called Trip that holds Lisbon/notes.txt, a Photos folder, Lisbon/.draft.part and other new files",
       "One file is refused with \"That file name can't be used. Try renaming it.\", and the row says which file",
+      "Choose Rename, enter draft.txt, and select Rename and upload. draft.txt appears in Trip/Lisbon",
       "Folder clashes offer Keep both or Skip only, never Replace",
       "Every other file uploads, and new folders are created on the drive",
     ],

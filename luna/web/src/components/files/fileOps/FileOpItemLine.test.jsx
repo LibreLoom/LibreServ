@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import FileOpItemLine from "./FileOpItemLine.jsx";
 import { fileClash, folderClash, renderWithOps } from "./fileOpsTestUtils.jsx";
 
@@ -78,6 +78,32 @@ describe("FileOpItemLine", () => {
     expect(screen.getByText(/Couldn't reach Luna/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
+  });
+
+  it("retries a refused upload in the same folder with the name entered in the dialog", async () => {
+    const file = new File(["draft"], ".draft.part");
+    const uploadFile = vi.fn(async (_drive, _file, _path, name) => ({ name }));
+    const { store } = line([{
+      ...base,
+      driveId: "d1",
+      state: "failed",
+      source: { uploadFile },
+      items: [{
+        id: "i1", name: file.name, file, destPath: "Trip/Lisbon",
+        state: "failed", renameable: true, error: "That file name can't be used. Try renaming it.",
+      }],
+    }]);
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    const input = await screen.findByRole("textbox", { name: "File name" });
+    const submit = screen.getByRole("button", { name: "Rename and upload" });
+    fireEvent.change(input, { target: { value: "another/draft.txt" } });
+    fireEvent.click(submit);
+    expect(await screen.findByText("Enter a file name without slashes or hidden characters.")).toBeTruthy();
+    expect(uploadFile).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "draft.txt" } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(store.getState().ops[0].items[0].state).toBe("done"));
+    expect(uploadFile).toHaveBeenCalledWith("d1", file, "Trip/Lisbon", "draft.txt", expect.objectContaining({ onConflict: undefined }));
   });
 
   it("gives the Remove button a body", () => {

@@ -178,6 +178,8 @@ pub enum UploadError {
     Io(#[source] std::io::Error),
     #[error("The chunk size doesn't match the upload.")]
     SizeMismatch,
+    #[error("That file name can't be used. Try renaming it.")]
+    BadName,
     #[error("You don't have permission to finish this upload.")]
     Denied,
 }
@@ -186,6 +188,15 @@ impl From<FilesError> for UploadError {
     fn from(e: FilesError) -> Self {
         UploadError::Files(e)
     }
+}
+
+pub(crate) fn checked_name(name: &str) -> Result<String, UploadError> {
+    let name = files::safe_name(name).map_err(|_| UploadError::BadName)?;
+    // Keep temporary and Luna-owned files out of user uploads.
+    if files::is_internal_temp(&name) {
+        return Err(UploadError::BadName);
+    }
+    Ok(name)
 }
 
 /// Create an upload session: resolve + jail the destination, create the temp
@@ -219,22 +230,7 @@ pub fn create_scoped(
     rules
         .check_size(name.trim(), size)
         .map_err(FilesError::from)?;
-    let name = files::safe_name(name).map_err(|_| {
-        FilesError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "invalid file name",
-        ))
-    })?;
-    // A `.part`-style or Luna-namespace leaf mints a file no listing can
-    // ever show — session names are held to the create-path bar so a
-    // stranded invisible file can never be uploaded.
-    if files::is_internal_temp(&name) {
-        return Err(FilesError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "that name is reserved for Luna",
-        ))
-        .into());
-    }
+    let name = checked_name(name)?;
     // The stored path is the canonical one the jail resolves — an upload
     // row and the directory it lands in must never disagree.
     let dest_path = files::canonical_rel(dest_path).map_err(UploadError::Files)?;
@@ -461,11 +457,7 @@ pub fn complete(
     // Defense in depth on the leaf name — a session row predating the
     // create-time check must not mint an invisible file either.
     if files::is_internal_temp(&name) {
-        return Err(FilesError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "that name is reserved for Luna",
-        ))
-        .into());
+        return Err(UploadError::BadName);
     }
     // Re-authorize at install time: the API's checks ran before the bytes
     // arrived, and a file may have appeared (or a grant been revoked)

@@ -795,12 +795,8 @@ pub(super) async fn public_upload_create(
                 "Luna can't accept files larger than 1 TB.",
             ));
         }
-        let name = files::safe_name(&body.name).map_err(|_| {
-            json_error(
-                StatusCode::BAD_REQUEST,
-                "That file name can't be used. Try renaming it.",
-            )
-        })?;
+        let name = files::safe_name(&body.name)
+            .map_err(|_| map_upload_err(uploads::UploadError::BadName))?;
         if names_hidden(&name) {
             return Err(not_in_share());
         }
@@ -1221,6 +1217,17 @@ pub(super) fn guest_child_for_create(link: &AccessLinkRow, rel: &str) -> Result<
 pub(super) fn map_guest_files_err(err: files::FilesError) -> ApiError {
     use std::io::ErrorKind;
     match err {
+        uploads::UploadError::BadName => crate::api::uploads::map_upload_err(err),
+        uploads::UploadError::Files(crate::files::FilesError::Io(e))
+            if e.kind() == ErrorKind::InvalidFilename =>
+        {
+            crate::api::uploads::map_upload_err(uploads::UploadError::Files(
+                crate::files::FilesError::Io(e),
+            ))
+        }
+        uploads::UploadError::Io(e) if e.kind() == ErrorKind::InvalidFilename => {
+            crate::api::uploads::map_upload_err(uploads::UploadError::Io(e))
+        }
         files::FilesError::Io(ref e) if e.kind() == ErrorKind::AlreadyExists => json_error(
             StatusCode::CONFLICT,
             "An item with this name is already here. Choose another name.",

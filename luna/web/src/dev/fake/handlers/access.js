@@ -23,6 +23,7 @@ import { del, fail, get, json, patch, post, put } from "../engine.js";
 import { nextId } from "../world.js";
 import { photoKey } from "../photos.js";
 import { CAP, CAP_MANAGE, canMakeLinks, canSeeLinks, capsBits, capsCover } from "../../../lib/access.js";
+import { safeUploadName } from "./files.js";
 
 const sharing = (w) => {
   if (!w.sharing) w.sharing = { subjects: [], withMe: [] };
@@ -493,7 +494,7 @@ post("/s/:token/upload", ({ world, params, headers, body }) => {
   const r = open(world, params.token, headers);
   if (r.err) return r.err;
   if (sharing(world).failUpload) return fail(500, "Luna couldn't save that file.");
-  return { upload_id: nextId("up"), name: body.name };
+  return { upload_id: nextId("up"), name: safeUploadName(body.name) };
 }, { public: true });
 put("/s/:token/upload/:id", () => ({}), { public: true });
 post("/s/:token/upload/:id/complete", ({ world, params }) => {

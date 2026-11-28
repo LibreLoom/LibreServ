@@ -36,6 +36,8 @@ export const INVALIDATE_GAP_MS = 1000;
  *   state: "queued"|"uploading"|"finishing"|"submitting"|"running"|"done"|"skipped"|"needs-decision"|"failed"|"cancelled",
  *   error: string|null, retryable: boolean, decision: Decision|null,
  *   isDir?: boolean,
+ *   renameable?: boolean,
+ *   renamed?: boolean,
  *   foldersMade?: number,
  *   offline?: boolean,
  *   retrying?: boolean,
@@ -681,6 +683,22 @@ export function createFileOpsStore({
     batch(() => runnerFor(op).retry(op, targets));
   }
 
+  /** Retry one file using a new destination name. */
+  function renameUpload(/** @type {string} */ opId, /** @type {string} */ itemId, /** @type {string} */ name) {
+    const op = env.getOp(opId);
+    if (!op || (op.kind !== "upload" && op.kind !== "gallery") || op.source.isFile) return;
+    const item = op.items.find((i) => i.id === itemId);
+    if (item?.state !== "failed" || !item.renameable || !item.file) return;
+    const next = name.trim();
+    if (!next || next === item.name.trim() || next === "." || next === "..") {
+      return "Enter a different file name.";
+    }
+    if (/[\\/]/.test(next) || next.includes("\0")) {
+      return "Enter a file name without slashes or hidden characters.";
+    }
+    batch(() => runners.uploads.rename(op, item, next));
+  }
+
   /** Retry every failed item that failed because the connection was down (the `online` event). */
   function retryOffline() {
     batch(() => {
@@ -797,6 +815,7 @@ export function createFileOpsStore({
     decide,
     decideAll,
     retry,
+    renameUpload,
     retryOffline,
     cancel,
     clearFailed,

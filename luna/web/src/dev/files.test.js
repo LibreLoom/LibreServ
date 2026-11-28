@@ -108,6 +108,7 @@ describe("file operation card: the fake answers like lunad", () => {
     expect(fsOf(world, "d1").nodes["Trips/2026/Lisbon"]?.kind).toBe("dir");
     const refused = await upload("Documents", ".luna-3f9a2c1e.txt");
     expect(refused.status).toBe(400);
+    expect(refused.data.code).toBe("bad_name");
     expect(refused.data.error).toBe("That file name can't be used. Try renaming it.");
   });
 

@@ -19,6 +19,7 @@ import { failedText, text } from "./copy.js";
  *   offline: boolean,
  *   aborted?: boolean,
  *   queueFull?: boolean,
+ *   renameable?: boolean,
  *   decision?: Decision,
  * }} Classified
  */
@@ -63,6 +64,10 @@ export function classifyError(err, kind, ctx = {}) {
   const status = typeof e.status === "number" ? e.status : undefined;
   const code = e.code || null;
   const message = apiErrorMessage(err, failedText(kind));
+
+  if (status === 400 && (code === "bad_name" || message === "That file name can't be used. Try renaming it.")) {
+    return { message, retryable: false, offline: false, renameable: true };
+  }
 
   if (status === 503 && code === "queue_full") {
     return { message, retryable: true, offline: false, queueFull: true };

@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useState } from "react";
 import PropTypes from "prop-types";
 import { AnimatePresence, motion as Motion } from "motion/react";
 import { AlertTriangle, CircleAlert, X } from "lucide-react";
@@ -9,6 +9,7 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useFileOps } from "../../../context/FileOpsContext.jsx";
 import { cancelUploadAria, decisionButtons, decisionText, failedText, itemPercent, labels, text } from "../../../lib/fileOps/copy.js";
 import { EXIT, ITEM_EXIT, ITEM_HIDDEN, ITEM_SHOWN, SPRING } from "../../../lib/fileOps/motion.js";
+import CreateNameModal from "../CreateNameModal.jsx";
 import FileOpParts from "./FileOpParts.jsx";
 import FileOpProgress from "./FileOpProgress.jsx";
 import PercentPill from "./PercentPill.jsx";
@@ -80,6 +81,9 @@ DecisionLine.propTypes = {
 /** A file that didn't make it. */
 function FailedLine({ op, item }) {
   const ops = useFileOps();
+  const [renaming, setRenaming] = useState(false);
+  const [name, setName] = useState(item.name);
+  const [nameError, setNameError] = useState("");
   const message = item.error || (item.offline ? text.offline : failedText(op.kind));
   return (
     <div className="space-y-2 rounded-large-element border border-error/30 bg-error/20 p-3">
@@ -90,6 +94,20 @@ function FailedLine({ op, item }) {
         </span>
       </p>
       <div className="flex flex-wrap items-center gap-2">
+        {item.renameable && (
+          <Button
+            variant="outline"
+            size="sm"
+            surface="primary"
+            onClick={() => {
+              setName(item.name);
+              setNameError("");
+              setRenaming(true);
+            }}
+          >
+            Rename
+          </Button>
+        )}
         <AnimatePresence initial={false}>
           {item.retryable && (
             <Motion.span
@@ -109,6 +127,28 @@ function FailedLine({ op, item }) {
           {labels.remove}
         </Button>
       </div>
+      {item.renameable && (
+        <CreateNameModal
+          open={renaming}
+          title="Rename upload"
+          label="File name"
+          value={name}
+          error={nameError}
+          onChange={(value) => {
+            setName(value);
+            setNameError("");
+          }}
+          confirmLabel="Rename and upload"
+          onSubmit={async () => {
+            const message = ops.renameUpload(op.id, item.id, name);
+            if (message) {
+              setNameError(message);
+              throw new Error(message);
+            }
+          }}
+          onClose={() => setRenaming(false)}
+        />
+      )}
     </div>
   );
 }
@@ -208,7 +248,7 @@ function FileOpItemLine({ op, item }) {
         transition={SPRING}
       >
         {shape === "decision" && <DecisionLine op={op} item={item} />}
-        {shape === "failed" && <FailedLine op={op} item={item} />}
+        {shape === "failed" && <FailedLine key={item.id} op={op} item={item} />}
         {shape === "active" && <ActiveLine op={op} item={item} />}
       </Motion.div>
     </AnimatePresence>

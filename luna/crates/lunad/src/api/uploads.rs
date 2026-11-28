@@ -346,8 +346,14 @@ pub(crate) fn is_name_clash(err: &UploadError) -> bool {
     )
 }
 
-fn map_upload_err(err: UploadError) -> (StatusCode, Json<Value>) {
+pub(crate) fn map_upload_err(err: UploadError) -> (StatusCode, Json<Value>) {
     match err {
+        UploadError::BadName => {
+            json_error_code(StatusCode::BAD_REQUEST, "bad_name", err.to_string())
+        }
+        UploadError::Files(FilesError::Io(e)) if files::fsrules::problem_of(&e).is_some() => {
+            crate::api::files::map_files_err(FilesError::Io(e))
+        }
         UploadError::NotFound => json_error(
             StatusCode::NOT_FOUND,
             "Luna can't find this upload. Upload the file again.",
@@ -416,8 +422,9 @@ fn map_upload_err(err: UploadError) -> (StatusCode, Json<Value>) {
         UploadError::Io(e) | UploadError::Files(crate::files::FilesError::Io(e))
             if e.kind() == std::io::ErrorKind::InvalidFilename =>
         {
-            json_error(
+            json_error_code(
                 StatusCode::BAD_REQUEST,
+                "bad_name",
                 "This drive can't use that name. Try a shorter name without special characters.",
             )
         }

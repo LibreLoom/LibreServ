@@ -285,7 +285,8 @@ export function createUploadRunner(env) {
       item.completeOnly = true;
       item.uploadId = session.uploadId;
     }
-    if (op.policy && decision.options.includes(op.policy)) {
+    // An earlier bulk answer did not cover a name the person just entered.
+    if (!item.renamed && op.policy && decision.options.includes(op.policy)) {
       apply(op, item, op.policy);
       return;
     }
@@ -408,6 +409,7 @@ export function createUploadRunner(env) {
       error: c.message,
       retryable: c.retryable,
       offline: c.offline,
+      renameable: !!c.renameable && !op.source.isFile,
     });
     env.notify(op, "error");
   }
@@ -419,6 +421,24 @@ export function createUploadRunner(env) {
 
     decide(/** @type {any} */ op, /** @type {any} */ item, /** @type {string} */ choice) {
       apply(op, item, choice);
+    },
+
+    rename(/** @type {any} */ op, /** @type {any} */ item, /** @type {string} */ name) {
+      endSession(op, item);
+      if (!op.rootFolder && op.items.length === 1 && op.title === item.name) {
+        env.patchOp(op, { title: name });
+      }
+      env.patchItem(op, item, {
+        name,
+        state: "queued",
+        error: null,
+        renameable: false,
+        renamed: true,
+        conflict: null,
+        received: 0,
+      });
+      enqueue(op, item);
+      env.settle(op);
     },
 
     retry(/** @type {any} */ op, /** @type {any[]} */ targets) {

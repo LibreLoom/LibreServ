@@ -280,8 +280,9 @@ export const driveSource = {
     if (file.size <= MULTIPART_LIMIT) {
       const form = new FormData();
       form.append("path", destPath);
-      const blob = file.name === name ? file : new File([file], name, { type: file.type });
-      form.append("file", blob);
+      // Directory picks can send webkitRelativePath as the multipart filename
+      // unless we supply the basename explicitly. The folder goes in "path".
+      form.append("file", file, name);
       const conflict = conflictQuery(onConflict);
       return postFormProgress(
         `/api/v1/drives/${driveId}/files/upload?path=${encodeURIComponent(destPath)}${conflict ? `&${conflict}` : ""}`,

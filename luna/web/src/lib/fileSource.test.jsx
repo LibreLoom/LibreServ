@@ -117,6 +117,22 @@ describe("shareSource", () => {
 });
 
 describe("driveSource", () => {
+  it("sets the multipart filename explicitly for files from the folder picker", async () => {
+    const file = new File(["image"], "01-dashboard.png", { type: "image/png" });
+    Object.defineProperty(file, "webkitRelativePath", { value: "final/screens/01-dashboard.png" });
+    const append = vi.spyOn(FormData.prototype, "append");
+    const controller = new AbortController();
+    controller.abort();
+    try {
+      await expect(driveSource.uploadFile("d1", file, "final/screens", file.name, { signal: controller.signal }))
+        .rejects.toMatchObject({ name: "AbortError" });
+      expect(append).toHaveBeenCalledWith("path", "final/screens");
+      expect(append).toHaveBeenCalledWith("file", file, "01-dashboard.png");
+    } finally {
+      append.mockRestore();
+    }
+  });
+
   it("reads form responses through the member route", async () => {
     const calls = /** @type {any[]} */ ([]);
     vi.stubGlobal("fetch", vi.fn(async (url) => {

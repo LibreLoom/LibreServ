@@ -1866,20 +1866,8 @@ async fn upload(
                 files::fsrules::rules_at(std::path::Path::new(&drive_root.mount_point))
                     .check_name(original.trim())
                     .map_err(|p| map_files_err(p.into()))?;
-                let mut name = files::safe_name(&original).map_err(|_| {
-                    json_error(
-                        StatusCode::BAD_REQUEST,
-                        "That file name can't be used. Try renaming it.",
-                    )
-                })?;
-                // Same bar as `files::create`: `.part`-style and Luna-namespace
-                // leaves mint files no listing can ever show.
-                if files::is_internal_temp(&name) {
-                    return Err(json_error(
-                        StatusCode::BAD_REQUEST,
-                        "That file name can't be used. Try renaming it.",
-                    ));
-                }
+                let mut name = files::uploads::checked_name(&original)
+                    .map_err(crate::api::uploads::map_upload_err)?;
                 let dir = crate::db::with_db(
                     &state.db,
                     || FilesError::UnknownDrive,

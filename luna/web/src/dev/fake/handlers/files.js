@@ -533,9 +533,23 @@ const kindOf = (node) => (node.kind === "dir" ? "dir" : "file");
 /** files::uploads::find_free_name: "name (1).ext", "name (2).ext", … */
 const freeName = (fs, folder, name) => uniqueName(fs, folder, name);
 
-const SAVE_FAIL = "That file name can't be used. Try renaming it.";
 const TEXT_FILE = /\.(txt|md|markdown|json|csv|log|ya?ml|html?|css|js|xml)$/i;
 
+export function safeUploadName(rawName) {
+  try {
+    return safeName(rawName);
+  } catch {
+    throw fail(400, "That file name can't be used. Try renaming it.", "bad_name");
+  }
+}
+
+function uploadName(rawName) {
+  const name = safeUploadName(rawName);
+  if (name.startsWith(".") && name.endsWith(".part")) {
+    throw fail(400, "That file name can't be used. Try renaming it.", "bad_name");
+  }
+  return name;
+}
 /** Drive-level failures a write meets once the drive is chosen (plain_upload_error). */
 function saveBlockers(world, driveId, bytes) {
   if (driveRow(world, driveId)?.state === "readonly") {
@@ -553,8 +567,7 @@ post("/api/v1/drives/:id/files/upload", async ({ world, user, params, query, bod
   if (!file || typeof file === "string") throw fail(400, "Choose a file to upload first.");
   const refused = nameProblem(world, driveId, String(file.name || "file").trim());
   if (refused) throw refused;
-  const name = (() => { try { return safeName(file.name || "file"); } catch { throw fail(400, SAVE_FAIL); } })();
-  if (ILLEGAL.test(name)) throw fail(400, SAVE_FAIL);
+  const name = uploadName(file.name || "file");
   needDrive(world, driveId);
   const fs = fsOf(world, driveId);
   let path = join(folder, name);
@@ -599,8 +612,7 @@ post("/api/v1/uploads", ({ world, user, body }) => {
   needDrive(world, driveId);
   const refused = nameProblem(world, driveId, String(body.name ?? "").trim());
   if (refused) throw refused;
-  let name;
-  try { name = safeName(body.name); } catch { throw fail(500, "Luna couldn't finish this upload. Check the drive and try again."); }
+  const name = uploadName(body.name);
   // Look before taking the bytes: a taken name needs a decision, and a drive with too little room says so now.
   const taken = fsOf(world, driveId).nodes[join(folder, name)];
   if (taken && !body.on_conflict) throw nameClash(kindOf(taken));
