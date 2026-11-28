@@ -1197,6 +1197,12 @@ export default function PhotosPage() {
       pendingIdleRefreshRef.current = null;
       return;
     }
+    // A failed page owns the screen until the person retries. A status tick
+    // processed after the failure must not clear its "Try again" affordance.
+    const timelineFailed = queryClient.getQueryCache()
+      .findAll({ queryKey: ["photos"] })
+      .some((q) => q.state.status === "error" || !!q.state.error);
+    if (timelineFailed) return;
 
     const statusChanged = previousStatus !== statusRevision;
     if (statusChanged) {
@@ -1252,10 +1258,17 @@ export default function PhotosPage() {
   // A queued tick-only refresh runs only once pagination is quiet. Restarting
   // page one mid-page would throw away the pages already on screen; a later
   // poll only replaces the pending key, and the throttle collapses a run of
-  // identical ticks into at most one reload per IDLE_SCAN_DEDUPE_MS.
+  // identical ticks into at most one reload per IDLE_SCAN_DEDUPE_MS. A failed
+  // next page keeps the refresh queued: a successful refetch would clear that
+  // error, drop Try again and let a pending jump or deep link retry the page
+  // that just failed without the person asking.
   useEffect(() => {
     if (!pendingIdleRefreshRef.current) return;
-    if (photoQuery.isFetching || photoQuery.isFetchingNextPage) return;
+    if (
+      photoQuery.isFetching
+      || photoQuery.isFetchingNextPage
+      || photoQuery.isFetchNextPageError
+    ) return;
     pendingIdleRefreshRef.current = null;
     const now = Date.now();
     if (now - lastIdleRefreshAtRef.current < IDLE_SCAN_DEDUPE_MS) return;
@@ -1263,7 +1276,13 @@ export default function PhotosPage() {
     queryClient.invalidateQueries({ queryKey: ["photos"] });
     queryClient.invalidateQueries({ queryKey: ["photos-places"] });
     queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
-  }, [completionRevision, photoQuery.isFetching, photoQuery.isFetchingNextPage, queryClient]);
+  }, [
+    completionRevision,
+    photoQuery.isFetching,
+    photoQuery.isFetchingNextPage,
+    photoQuery.isFetchNextPageError,
+    queryClient,
+  ]);
 
   const rescan = useMutation({
     mutationFn: () => postJson("/api/v1/photos/rescan", {}),
@@ -1558,6 +1577,36 @@ export default function PhotosPage() {
     onError: (err) => setError(apiErrorMessage(err)),
   });
 
+  /**
+   * All of a batch's photos are confirmed moved, whether their deletes answered
+   * or a probe reconciled a lost response. Close only the dialog that started
+   * the batch, clear the selection, and refresh the changed views once.
+   * @param {number} count
+   * @param {number | undefined} token
+   */
+  const finishTrashBatch = (count, token) => {
+    // A batch that finishes after its dialog was dismissed must not close a
+    // newer confirmation that happens to be open now.
+    if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) {
+      trashBulkOpenRef.current = false;
+      setTrashBulk(null);
+    }
+    selection.exit();
+    setAddToAlbumTarget(null);
+    addToast({
+      type: "success",
+      message: count === 1 ? "Moved to Trash." : `Moved ${count} items to Trash.`,
+      description: (
+        <>
+          You can restore them from <PathTrail steps={["Files", "Trash"]} />.
+        </>
+      ),
+    });
+    queryClient.invalidateQueries({ queryKey: ["photos"] });
+    queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
+    queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
+  };
+
   const trashMany = useMutation({
     /**
      * `trashed` is filled as each delete succeeds, so a partial failure can
@@ -1574,28 +1623,7 @@ export default function PhotosPage() {
         trashed.push(photo);
       }
     },
-    onSuccess: (_d, { items, token }) => {
-      // A batch that finishes after its dialog was dismissed must not close a
-      // newer confirmation that happens to be open now.
-      if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) {
-        trashBulkOpenRef.current = false;
-        setTrashBulk(null);
-      }
-      selection.exit();
-      setAddToAlbumTarget(null);
-      addToast({
-        type: "success",
-        message: items.length === 1 ? "Moved to Trash." : `Moved ${items.length} items to Trash.`,
-        description: (
-          <>
-            You can restore them from <PathTrail steps={["Files", "Trash"]} />.
-          </>
-        ),
-      });
-      queryClient.invalidateQueries({ queryKey: ["photos"] });
-      queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
-      queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
-    },
+    onSuccess: (_d, { items, token }) => finishTrashBatch(items.length, token),
     onError: async (err, { items, trashed, token }) => {
       // The delete that threw may have reached Luna before the connection
       // dropped. Retrying it would get a 404 and strand every later photo
@@ -1603,9 +1631,11 @@ export default function PhotosPage() {
       // The delete API has no operation id and Trash entry names are wall-clock
       // timestamps that can't be tied to this attempt (browser and Luna clocks
       // may disagree), so a stat of the original path is the only evidence:
-      // 404 means Luna moved it, 200 means it stayed. Any other answer, or a
-      // probe that fails, keeps the item in the retry list — one harmless 404
-      // beats skipping a photo that never left the library.
+      // lunad answers 404 for a missing path (`not_found`) but also for a drive
+      // that isn't there (`unknown_drive`). Only `not_found` proves the photo
+      // moved. Any other answer or code, or a probe that fails, keeps the item
+      // in the retry list — one harmless 404 beats skipping a photo that never
+      // left the library.
       const failed = items[trashed.length];
       let landedInTrash = false;
       if (failed) {
@@ -1613,10 +1643,23 @@ export default function PhotosPage() {
           const probe = await apiFetch(
             `/api/v1/drives/${encodeURIComponent(failed.drive_id)}/files/stat?path=${encodeURIComponent(failed.path)}`,
           );
-          landedInTrash = probe.status === 404;
+          if (probe.status === 404) {
+            // apiFetch returns the raw Response: the code lives in the JSON
+            // body. A code-less or unreadable 404 is ambiguous, not evidence.
+            const body = await probe.json().catch(() => null);
+            landedInTrash = body?.code === "not_found";
+          }
         } catch {
           // Ambiguous: keep the item for the retry list.
         }
+      }
+      const retry = items.slice(trashed.length + (landedInTrash ? 1 : 0));
+      if (retry.length === 0) {
+        // The final delete landed but its response was lost. Treat the batch
+        // like an all-success one so it gets a toast, selection cleanup and a
+        // single refresh instead of finishing silently with an empty list.
+        finishTrashBatch(items.length, token);
+        return;
       }
       // Confirmably moved photos (and the uncertain one, if it landed) changed
       // the grid and album covers whether or not the dialog is still open.
@@ -1625,15 +1668,14 @@ export default function PhotosPage() {
         queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
         queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
       }
-      const retry = items.slice(trashed.length + (landedInTrash ? 1 : 0));
       // Only the dialog that started this batch may get its retry list. A
       // later failure must not revive one the person dismissed, or replace a
       // newer confirmation's selection with this batch's leftovers.
       if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) {
-        trashBulkOpenRef.current = retry.length > 0;
-        setTrashBulk(retry.length ? retry : null);
-        if (retry.length) setError(apiErrorMessage(err));
-      } else if (retry.length) {
+        trashBulkOpenRef.current = true;
+        setTrashBulk(retry);
+        setError(apiErrorMessage(err));
+      } else {
         // The dialog is gone, so there is no inline home for this failure.
         addToast({
           type: "error",
