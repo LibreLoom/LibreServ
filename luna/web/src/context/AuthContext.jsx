@@ -78,6 +78,12 @@ export function AuthProvider({ children }) {
   // admin was learned then, so no state is written and callers keep polling
   // instead of routing to the wizard.
   //
+  // `meKnown: false` means /auth/me did not give a session answer — a 503,
+  // 401 or network failure, not a user or a clean signed-out `null`. Setup and
+  // status can answer while auth is still coming up; that is not recovery. On
+  // a configured Luna callers keep polling until a session read succeeds, so
+  // a tab with a session is restored instead of being left on the sign-in form.
+  //
   // Pass `{ signal }` to cancel a refresh (the startup and recovery deadlines
   // do). A cancelled refresh still returns what it learned so a caller can
   // validate freshness, but it writes no provider state: by then a newer
@@ -105,7 +111,7 @@ export function AuthProvider({ children }) {
     // send the user to the setup wizard and make a restart look like lost
     // setup. Keep the state we already have and say nothing was learned.
     if (meFailed && setupFailed && statusFailed) {
-      return { me: null, setup: null, hasAdmin: null, unreachable: true, setupKnown: false };
+      return { me: null, setup: null, hasAdmin: null, unreachable: true, setupKnown: false, meKnown: false };
     }
 
     // Only an answer about setup (or a signed-in user) can say whether this
@@ -138,6 +144,7 @@ export function AuthProvider({ children }) {
       hasAdmin: setupKnown ? adminExists : null,
       unreachable: false,
       setupKnown,
+      meKnown: !meFailed,
     };
   }, []);
 
@@ -194,6 +201,17 @@ export function AuthProvider({ children }) {
       }
     }
 
+    // A poll — and the startup read behind it — is only done when the session
+    // state is known. Setup and status answering while /auth/me still fails is
+    // not recovery: a tab with a session would sit on the sign-in form and
+    // never pick the session back up. The one case that ends recovery without
+    // a session read is a genuine first run: this Luna has no Admin yet.
+    function recoveryComplete({ setup: setupState, hasAdmin: adminExists, setupKnown, meKnown }) {
+      if (!setupKnown) return false;
+      if (meKnown) return true;
+      return !adminExists && Boolean(setupState);
+    }
+
     // Luna never answered. We know nothing about it, so stay on this page
     // with a "can't reach Luna" notice and short-poll until it answers; a
     // restart is not a fresh Luna and must not send anyone to the wizard.
@@ -230,20 +248,21 @@ export function AuthProvider({ children }) {
           try {
             const attempt = (async () => {
               // apiFetch resolves on any HTTP answer — 401, 403 and 500 all
-              // mean Luna is back. It throws only when no answer arrived,
-              // which is the one case where Luna is still restarting.
+              // mean Luna is answering; only a missing answer means it is
+              // still restarting. The refresh behind the probe still has to
+              // confirm the session read before recovery is complete.
               await apiFetch("/api/v1/auth/me", { cache: "no-store", signal });
               return refresh({ signal });
             })();
             const next = await Promise.race([attempt, timedOut]);
             // A deadline, a newer attempt, a login, or unmount made this
             // result stale. It must not clear the poll, clear unreachable,
-            // route, or read as a fresh Luna. A response that cannot establish
-            // the setup state is not recovery either: keep polling until
-            // /setup or /auth/status answers.
+            // route, or read as a fresh Luna. Keep polling while the session
+            // state is unknown too: setup/status answering on their own is
+            // not recovery, even though the probe saw an HTTP answer.
             if (!alive || signal.aborted || thisAttempt !== attemptId
               || generation !== authGenerationRef.current || next.unreachable
-              || !next.setupKnown) return;
+              || !recoveryComplete(next)) return;
             if (pollTimer) window.clearInterval(pollTimer);
             pollTimer = 0;
             // Abort on success too: cancel any leftover request from this
@@ -298,6 +317,15 @@ export function AuthProvider({ children }) {
           // Nothing established the setup state — a signed-out /auth/me with
           // /setup and /auth/status still down is not a fresh Luna. Keep
           // polling until one of them answers instead of routing to setup.
+          startRecoveryPoll();
+          return;
+        }
+        if (!recoveryComplete(result)) {
+          // Setup and status answer, but /auth/me does not. That is a
+          // configured Luna whose auth service is still coming up, not a
+          // fresh Luna: keep polling so a session restored a moment later is
+          // picked up instead of leaving this tab on the sign-in form. Only a
+          // genuine first run (no Admin) can finish here without a user read.
           startRecoveryPoll();
           return;
         }

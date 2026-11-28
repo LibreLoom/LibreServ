@@ -316,6 +316,45 @@ async function trashHasNewEntry(photo, snapshot, retained) {
   }
 }
 
+/**
+ * Reconcile a delete whose answer was lost: the original path must be gone and
+ * Trash must hold a NEW entry for this photo. A Member who had a direct grant
+ * gets 403, not 404, once lunad revokes that grant on deletion, so a 403 also
+ * counts the path as gone — but only a new Trash entry, compared with the
+ * photo's own retained baseline, proves it was this move and not an unrelated
+ * refusal. Every other answer fails safe.
+ * @param {PhotosPhoto} photo
+ * @param {Record<string, Set<string>|null>|undefined} snapshot
+ * @param {Map<string, Set<string>|null>} retained
+ * @returns {Promise<boolean>}
+ */
+async function probeTrashMove(photo, snapshot, retained) {
+  let pathGone = false;
+  try {
+    const probe = await apiFetch(
+      `/api/v1/drives/${encodeURIComponent(photo.drive_id)}/files/stat?path=${encodeURIComponent(photo.path)}`,
+    );
+    if (probe.status === 404) {
+      // apiFetch returns the raw Response: the code lives in the JSON body.
+      // A code-less or unreadable 404 is ambiguous, not evidence.
+      const body = await probe.json().catch(() => null);
+      pathGone = body?.code === "not_found";
+    } else if (probe.status === 403) {
+      // The file grant was revoked by the delete. Only the Trash listing can
+      // tell a landed move from a permission refusal unrelated to this batch.
+      pathGone = true;
+    }
+  } catch {
+    return false;
+  }
+  if (!pathGone) return false;
+  return trashHasNewEntry(
+    photo,
+    /** @type {Record<string, Set<string>|null>} */ (snapshot),
+    retained,
+  );
+}
+
 const loadPlacesMap = () => import("../components/photos/PlacesMap.jsx");
 const PlacesMap = lazy(loadPlacesMap);
 
@@ -1367,9 +1406,15 @@ export default function PhotosPage() {
       return;
     }
     if (statusRevision?.startsWith("busy:")) {
-      // Still indexing: the indexing refresh owns the timeline; a queued idle
-      // tick must not turn into a reload in the middle of a scan.
-      pendingIdleRefreshRef.current = null;
+      // Still indexing: an identical idle tick must not turn into a reload in
+      // the middle of a scan, so drop those. A genuine completion queued by
+      // the indexing timer stays put: a busy poll arriving after it must not
+      // discard the reload, or a restore can lose the photo when the cached
+      // pages run out before the scan finishes. The drain effect runs it once
+      // pagination and any deep link settle.
+      if (pendingIdleRefreshRef.current && !pendingIdleRefreshRef.current.completion) {
+        pendingIdleRefreshRef.current = null;
+      }
       return;
     }
     // A failed page owns its Try again until the person retries. Check only
@@ -1910,8 +1955,25 @@ export default function PhotosPage() {
       return snapshot;
     },
     mutationFn: async (args) => {
-      const { items, trashed } = args;
+      const { items, trashed, before } = args;
       for (const photo of items) {
+        // A photo whose first delete landed but whose answer was lost carries
+        // its own pre-delete Trash baseline into this retry. Probe before
+        // sending another DELETE: another client may have put a replacement at
+        // the path in the meantime, and that DELETE would remove their file.
+        // A confirmed move counts as done and needs no second delete.
+        if (trashBaselineRef.current.has(photoSelectionKey(photo))) {
+          const moved = await probeTrashMove(
+            photo,
+            /** @type {Record<string, Set<string>|null>|undefined} */ (before),
+            trashBaselineRef.current,
+          );
+          if (moved) {
+            trashed.push(photo);
+            trashBaselineRef.current.delete(photoSelectionKey(photo));
+            continue;
+          }
+        }
         await deleteJson(
           `/api/v1/drives/${photo.drive_id}/files?path=${encodeURIComponent(photo.path)}`,
         );
@@ -1942,32 +2004,19 @@ export default function PhotosPage() {
       // disappear without putting anything in Trash. Require both a
       // `not_found` stat and a NEW Trash entry for this path, compared by
       // identity to the batch's start snapshot — entry names are wall-clock
-      // stamps that say nothing about this attempt. Any other answer, or an
+      // stamps that say nothing about this attempt. A Member whose grant was
+      // revoked on deletion gets 403 instead; that path is gone too, but the
+      // new Trash entry must still match this photo. Any other answer, or an
       // unreadable listing, keeps the item in the retry list: one harmless 404
       // beats skipping a photo that never left the library.
       const failed = items[trashed.length];
-      let landedInTrash = false;
-      if (failed) {
-        try {
-          const probe = await apiFetch(
-            `/api/v1/drives/${encodeURIComponent(failed.drive_id)}/files/stat?path=${encodeURIComponent(failed.path)}`,
-          );
-          if (probe.status === 404) {
-            // apiFetch returns the raw Response: the code lives in the JSON
-            // body. A code-less or unreadable 404 is ambiguous, not evidence.
-            const body = await probe.json().catch(() => null);
-            if (body?.code === "not_found") {
-              landedInTrash = await trashHasNewEntry(
-                failed,
-                /** @type {Record<string, Set<string>|null>} */ (before),
-                trashBaselineRef.current,
-              );
-            }
-          }
-        } catch {
-          // Ambiguous: keep the item for the retry list.
-        }
-      }
+      const landedInTrash = failed
+        ? await probeTrashMove(
+          failed,
+          /** @type {Record<string, Set<string>|null>} */ (before),
+          trashBaselineRef.current,
+        )
+        : false;
       const retry = items.slice(trashed.length + (landedInTrash ? 1 : 0));
       // The uncertain one counts as moved only when the probe confirmed it.
       const confirmed = failed && landedInTrash ? [...trashed, failed] : trashed;

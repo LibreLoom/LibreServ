@@ -2938,7 +2938,8 @@ describe("PhotosPage", () => {
             trashEntries.push({ name: "1710000000-two.jpg", original_path: "two.jpg", kind: "file" });
             throw new TypeError("Failed to fetch");
           }
-          // On the retry the file is already gone: lunad answers 404.
+          // A stray retry DELETE would hit the already-emptied path and get
+          // 404; the pre-delete probe is what keeps it from being sent.
           return new Response(JSON.stringify({
             error: "Luna can't find that file or folder.", code: "not_found",
           }), {
@@ -2968,17 +2969,10 @@ describe("PhotosPage", () => {
     // The retry must compare against the snapshot taken before the FIRST
     // delete. Re-listing Trash here would make the entry from that delete look
     // preexisting, so the 404 would never reconcile and two.jpg would strand
-    // the batch on every later retry.
+    // the batch on every later retry. It also probes before deleting: a second
+    // DELETE at a path another client has since reused would move their file.
     fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
-    await waitFor(() =>
-      expect(screen.getByText(/Luna will move 1 items to Trash/)).toBeInTheDocument(),
-    );
-    expect(deleted).toEqual(["one.jpg", "two.jpg", "two.jpg"]);
-
-    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
-    await waitFor(() => expect(deleted).toEqual([
-      "one.jpg", "two.jpg", "two.jpg", "three.jpg",
-    ]));
+    await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg", "three.jpg"]));
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Move selected to trash?" })).not.toBeInTheDocument(),
     );
@@ -3411,6 +3405,123 @@ describe("PhotosPage", () => {
     await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg"]));
     // A rename can make stat 404 without creating a Trash entry. With no new
     // entry, two.jpg must stay in the retry list.
+    await waitFor(() =>
+      expect(screen.getByText(/Luna will move 2 items to Trash/)).toBeInTheDocument(),
+    );
+    failTwo = false;
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg", "two.jpg", "three.jpg"]));
+  });
+
+  it("reconciles a lost delete when a Member's stat is refused after the grant is revoked", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+        { drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const deleted = [];
+    /** @type {{name: string, original_path: string, kind: string}[]} */
+    const trashEntries = [];
+    let dropTwoResponse = true;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && u.includes(".luna-trash")) {
+        return new Response(JSON.stringify(trashEntries), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (method === "GET" && u.includes("/files/stat?")) {
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
+        if (path === "two.jpg") {
+          // The landed delete revoked this Member's grant on the file, so the
+          // probe gets 403 instead of lunad's 404 `not_found`.
+          return new Response(JSON.stringify({ error: "You can't open that file." }), {
+            status: 403, headers: jsonHeaders,
+          });
+        }
+      }
+      if (method === "DELETE" && u.includes("?path=")) {
+        const path = decodeURIComponent(u.split("?path=")[1]);
+        deleted.push(path);
+        if (path === "two.jpg" && dropTwoResponse) {
+          trashEntries.push({ name: "1710000000-two.jpg", original_path: "two.jpg", kind: "file" });
+          throw new TypeError("Failed to fetch");
+        }
+        return new Response("{}", { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByLabelText("two.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+
+    await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg"]));
+    // The 403 alone is not proof, but a NEW Trash entry for this path is: the
+    // batch finishes as a success with no retry list to strand the Member.
+    expect(await screen.findByText("Moved 2 items to Trash.")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Move selected to trash?" })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("keeps a photo whose refused stat has no matching Trash entry in the retry list", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+        { drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+        { drive_id: "a", path: "three.jpg", name: "three.jpg", taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const deleted = [];
+    let failTwo = true;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && u.includes(".luna-trash")) {
+        return new Response("[]", { status: 200, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes("/files/stat?")) {
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
+        if (path === "two.jpg") {
+          // An unrelated refusal with no new Trash entry is not evidence of a
+          // move, so the item must stay in the retry list.
+          return new Response(JSON.stringify({ error: "You can't open that file." }), {
+            status: 403, headers: jsonHeaders,
+          });
+        }
+      }
+      if (method === "DELETE" && u.includes("?path=")) {
+        const path = decodeURIComponent(u.split("?path=")[1]);
+        deleted.push(path);
+        if (path === "two.jpg" && failTwo) throw new TypeError("Failed to fetch");
+        return new Response("{}", { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client });
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByLabelText("two.jpg"));
+    fireEvent.click(screen.getByLabelText("three.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+
+    await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg"]));
     await waitFor(() =>
       expect(screen.getByText(/Luna will move 2 items to Trash/)).toBeInTheDocument(),
     );
@@ -4073,8 +4184,9 @@ describe("PhotosPage", () => {
             trashEntries.push({ name: "1710000000-two.jpg", original_path: "two.jpg", kind: "file" });
             throw new TypeError("Failed to fetch");
           }
-          // Already in Trash on the next attempt: a 404 needs the first
-          // batch's snapshot to be recognized as a confirmed move.
+          // A stray retry DELETE would hit the already-emptied path; the
+          // pre-delete probe's 404 is what reconciles against the first
+          // batch's retained baseline.
           return new Response(JSON.stringify({
             error: "Luna can't find that file or folder.", code: "not_found",
           }), { status: 404, headers: jsonHeaders });
@@ -4100,14 +4212,17 @@ describe("PhotosPage", () => {
     );
     // Reopening must not list Trash again: the new snapshot would already hold
     // the entry the first delete created, and two.jpg would block three.jpg.
+    // The retry's pre-delete probe reconciles two.jpg from its retained
+    // baseline, so no second DELETE touches that path and three.jpg is the
+    // only new move.
     fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
     fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
 
-    await waitFor(() => expect(deleted).toEqual(["two.jpg", "two.jpg"]));
-    expect(await screen.findByText(/Luna will move 1 items to Trash/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
-    await waitFor(() => expect(deleted).toEqual(["two.jpg", "two.jpg", "three.jpg"]));
-    expect(await screen.findByText("Moved to Trash.")).toBeInTheDocument();
+    await waitFor(() => expect(deleted).toEqual(["two.jpg", "three.jpg"]));
+    expect(await screen.findByText("Moved 2 items to Trash.")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Move selected to trash?" })).not.toBeInTheDocument(),
+    );
   });
 
   it("reports a skipped drive separately once a mixed batch's retry settles", async () => {
@@ -4346,17 +4461,21 @@ describe("PhotosPage", () => {
     );
 
     // Reopen both together: neither photo's baseline may replace the other's.
+    // Both pre-delete probes reconcile against their own baselines, so neither
+    // path gets a second DELETE and the batch finishes in one attempt.
     fireEvent.contextMenu(screen.getByLabelText("two.jpg"));
     fireEvent.click(screen.getByLabelText("three.jpg"));
     fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
     fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
-    // two.jpg reconciles against its own empty baseline first, leaving only
-    // three.jpg in the retry list.
+    // One of the two is reconciled by its own baseline on this attempt; the
+    // other stays for one more confirm. Neither path is DELETEd twice.
     expect(await screen.findByText(/Luna will move 1 items to Trash/)).toBeInTheDocument();
-    expect(deleted).toEqual(["two.jpg", "three.jpg", "two.jpg"]);
+    expect(deleted).toEqual(["two.jpg", "three.jpg"]);
     fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
-    expect(await screen.findByText("Moved to Trash.")).toBeInTheDocument();
-    expect(screen.queryByText("1 selected")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Move selected to trash?" })).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText("2 selected")).not.toBeInTheDocument();
   });
 
   it("keeps a deep-linked photo through a queued refresh that adds it to a cached page", async () => {
@@ -4552,6 +4671,122 @@ describe("PhotosPage", () => {
       expect(await screen.findByRole("dialog", { name: "beach.jpg" })).toBeInTheDocument();
       // The restore-done tick drains the queued completion once paging is over.
       await waitFor(() => expect(photoCalls).toBeGreaterThan(before));
+    } finally {
+      intervalSpy.mockRestore();
+      clearSpy.mockRestore();
+    }
+  });
+
+  it("keeps an indexing completion queued through a later busy status poll", async () => {
+    vi.stubGlobal("IntersectionObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    let releaseAlbums;
+    const albumsHold = new Promise((resolve) => { releaseAlbums = resolve; });
+    const baseFetch = globalThis.fetch;
+    let found = 1;
+    let photoCalls = 0;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      if (u.includes("/auth/me") || u.endsWith("/auth/status")) {
+        return new Response(
+          JSON.stringify({ id: "1", username: "max", role: "admin", has_admin: true }),
+          { status: 200, headers: jsonHeaders },
+        );
+      }
+      if (u.includes("/setup")) {
+        return new Response(JSON.stringify({ name: "Luna", setup_completed: true }), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (u.endsWith("/drives")) {
+        return new Response(JSON.stringify([{ id: "a", label: "Family" }]), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (u.includes("/members") || u.includes("/invites")) {
+        return new Response("[]", { status: 200, headers: jsonHeaders });
+      }
+      if (u.includes("/photos/status")) {
+        return new Response(JSON.stringify({
+          scanning: true, pending: 1, busy: true, phase: "scanning",
+          found_count: found,
+          drive_id: "a", drive_label: "Family", last_error: null,
+        }), { status: 200, headers: jsonHeaders });
+      }
+      if (u.includes("/photos/places")) {
+        return new Response("[]", { status: 200, headers: jsonHeaders });
+      }
+      if (u.includes("/photos/albums")) {
+        await albumsHold;
+        return new Response(JSON.stringify([
+          { id: "al1", home_drive_id: "a", name: "Trip", item_count: 1 },
+        ]), { status: 200, headers: jsonHeaders });
+      }
+      if (u.startsWith("/api/v1/photos?")) {
+        photoCalls += 1;
+        return new Response(JSON.stringify({
+          items: [{
+            drive_id: "a", path: "beach.jpg", name: "beach.jpg",
+            taken_at: 1_700_000_000, thumb: "/t0", kind: "image",
+          }],
+          next_offset: 1, has_more: false,
+        }), { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    // Fire the four-second indexing tick directly instead of waiting for it.
+    const realSetInterval = globalThis.setInterval;
+    const realClearInterval = globalThis.clearInterval;
+    let indexingTick;
+    const intervalSpy = vi.spyOn(globalThis, "setInterval").mockImplementation((fn, ms, ...rest) => {
+      if (ms === 4000) {
+        indexingTick = /** @type {() => void} */ (fn);
+        return /** @type {any} */ (-1);
+      }
+      return realSetInterval(fn, ms, ...rest);
+    });
+    const clearSpy = vi.spyOn(globalThis, "clearInterval").mockImplementation((id) => {
+      if (id === -1) return;
+      realClearInterval(id);
+    });
+
+    try {
+      const p = `${encodeURIComponent("a")}|${encodeURIComponent("beach.jpg")}`;
+      window.history.replaceState(null, "", `/photos#albums/a/al1?p=${p}`);
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderPhotos({ client });
+
+      await waitFor(() => expect(photoCalls).toBe(1));
+      await waitFor(() => expect(indexingTick).toBeDefined());
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      // The album listing is held, so the restore is pending with the first
+      // page settled and no listing request in flight.
+      const before = photoCalls;
+      found = 2;
+      await act(async () => { await client.invalidateQueries({ queryKey: ["photos-status"] }); });
+      await act(async () => { indexingTick?.(); });
+      // The active timer queued a genuine completion; no reload yet.
+      expect(photoCalls).toBe(before);
+
+      // Another busy poll arrives while the scan is still running. It must not
+      // drop the queued completion: otherwise the restore can exhaust the
+      // cached list before the scan ends and strip `p=` from the URL.
+      await act(async () => { await client.invalidateQueries({ queryKey: ["photos-status"] }); });
+      expect(photoCalls).toBe(before);
+
+      await act(async () => {
+        releaseAlbums();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(await screen.findByRole("dialog", { name: "beach.jpg" })).toBeInTheDocument();
+      // The queued completion survived the busy poll and ran once paging ended.
+      await waitFor(() => expect(photoCalls).toBeGreaterThan(before));
+      expect(window.location.hash).toBe(`#albums/a/al1?p=${p}`);
     } finally {
       intervalSpy.mockRestore();
       clearSpy.mockRestore();

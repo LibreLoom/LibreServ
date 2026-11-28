@@ -9,7 +9,9 @@ function renderAt(path, { setupCompleted = false, hasAdmin = false } = {}) {
   vi.stubGlobal("fetch", vi.fn(async (url) => {
     const u = String(url);
     if (u.endsWith("/api/v1/auth/me")) {
-      return new Response("null", { status: 401 });
+      // A signed-out Luna answers 200 with a null body, not 401. A failed
+      // session read would keep a configured Luna in recovery.
+      return new Response("null", { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (u.endsWith("/api/v1/auth/status")) {
       return new Response(JSON.stringify({ has_admin: hasAdmin }), {
@@ -639,7 +641,7 @@ describe("AuthProvider when Luna is unreachable", () => {
     // exists, so a failed /auth/status must not read as a fresh Luna.
     vi.stubGlobal("fetch", vi.fn(async (url) => {
       const u = String(url);
-      if (u.endsWith("/api/v1/auth/me")) return json(null, 401);
+      if (u.endsWith("/api/v1/auth/me")) return json(null);
       if (u.endsWith("/api/v1/setup")) return json({ name: "Luna", setup_completed: true });
       throw new TypeError("Failed to fetch");
     }));
@@ -672,7 +674,7 @@ describe("AuthProvider recovery poll", () => {
       if (u.endsWith("/api/v1/auth/me")) {
         meCalls += 1;
         await meGate; // hold the answer across a whole interval tick
-        return new Response("null", { status: 401 });
+        return json(null);
       }
       if (u.endsWith("/api/v1/auth/status")) return json({ has_admin: true });
       if (u.endsWith("/api/v1/setup")) return json({ name: "Luna", setup_completed: true });
@@ -691,7 +693,8 @@ describe("AuthProvider recovery poll", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(screen.getByText("UNREACHABLE")).toBeTruthy();
 
-    // Luna is back but /auth/me answers 401: that is still an HTTP answer.
+    // Luna is back but /auth/me answers "nobody signed in": that is still an
+    // HTTP answer, and a clean session read completes recovery.
     online = true;
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     expect(meCalls).toBe(1);
@@ -701,7 +704,7 @@ describe("AuthProvider recovery poll", () => {
     await act(async () => { releaseMe(); await vi.advanceTimersByTimeAsync(0); });
     expect(screen.getByText("REACHABLE")).toBeTruthy();
     // One completed tick makes two /auth/me calls: the poll's apiFetch probe,
-    // then refresh()'s own getJson. Both got the gated 401 from the stub.
+    // then refresh()'s own getJson. Both got the gated signed-out answer.
     expect(meCalls).toBe(2);
 
     // Recovery cleared the timer: four more intervals must add no calls.
@@ -709,33 +712,92 @@ describe("AuthProvider recovery poll", () => {
     expect(meCalls).toBe(2);
   });
 
-  it("also recovers when /auth/me answers 500", async () => {
+  it("keeps polling while /auth/me fails after setup recovers, then restores the session", async () => {
+    // Reviewer finding: /setup and /auth/status answering while /auth/me still
+    // returns 503 is not recovery. Stopping there left a tab with a valid
+    // session on the sign-in form forever. Recovery must wait for a session
+    // read (a user or a clean signed-out null), unless this is a first run.
     vi.useFakeTimers();
-    let online = false;
+    window.history.pushState({}, "", "/");
+    /** @type {"down" | "failing" | "restored"} */
+    let meState = "down";
+    let setupStatusOnline = false;
+    let statusAttempts = 0;
     vi.stubGlobal("fetch", vi.fn(async (url) => {
       const u = String(url);
-      if (!online) throw new TypeError("Failed to fetch");
-      if (u.endsWith("/api/v1/auth/me")) return new Response("{}", { status: 500 });
-      if (u.endsWith("/api/v1/auth/status")) return json({ has_admin: true });
-      if (u.endsWith("/api/v1/setup")) return json({ name: "Luna", setup_completed: true });
-      return json({}, 404);
+      if (u.endsWith("/api/v1/auth/me")) {
+        if (meState === "down") throw new TypeError("Failed to fetch");
+        // The probe accepts this 503 as an HTTP answer; refresh's own read
+        // still fails, so no session state has been learned.
+        if (meState === "failing") return new Response("{}", { status: 503 });
+        return json({ id: "u1", username: "ada", role: "admin" });
+      }
+      if (u.endsWith("/api/v1/auth/status")) {
+        if (!setupStatusOnline) throw new TypeError("Failed to fetch");
+        statusAttempts += 1;
+        return json({ has_admin: true });
+      }
+      if (u.endsWith("/api/v1/setup")) {
+        if (!setupStatusOnline) throw new TypeError("Failed to fetch");
+        return json({ name: "Luna", setup_completed: true });
+      }
+      throw new TypeError("Failed to fetch");
     }));
 
     function Probe() {
-      const { loading, unreachable } = useAuth();
-      return <div>{loading ? "LOADING" : unreachable ? "UNREACHABLE" : "REACHABLE"}</div>;
+      const { loading, unreachable, user } = useAuth();
+      const { pathname } = useLocation();
+      return (
+        <div>
+          <span>{loading ? "LOADING" : unreachable ? "UNREACHABLE" : "REACHABLE"}</span>
+          <span>{`USER ${user ? user.username : "NONE"}`}</span>
+          <span>{`AT ${pathname}`}</span>
+        </div>
+      );
     }
     render(
       <MemoryRouter initialEntries={["/"]}>
-        <AuthProvider><Probe /></AuthProvider>
+        <AuthProvider>
+          <Probe />
+          <Routes>
+            <Route path="/" element={<div>LUNA HOME</div>} />
+            <Route path="/setup" element={<div>SETUP WIZARD</div>} />
+          </Routes>
+        </AuthProvider>
       </MemoryRouter>
     );
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(screen.getByText("UNREACHABLE")).toBeTruthy();
+    expect(screen.getByText("USER NONE")).toBeTruthy();
 
-    online = true;
+    // Setup and status answer, but /auth/me is still 503.
+    setupStatusOnline = true;
+    meState = "failing";
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText("UNREACHABLE")).toBeTruthy();
+    expect(screen.getByText("USER NONE")).toBeTruthy();
+    expect(screen.getByText("AT /")).toBeTruthy();
+    expect(screen.queryByText("SETUP WIZARD")).not.toBeTruthy();
+    const attemptsAfterFirstTick = statusAttempts;
+    expect(attemptsAfterFirstTick).toBeGreaterThan(0);
+
+    // Still failing: a second tick must keep polling instead of declaring
+    // recovery and stranding this tab on the sign-in form.
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText("UNREACHABLE")).toBeTruthy();
+    expect(screen.getByText("USER NONE")).toBeTruthy();
+    expect(statusAttempts).toBeGreaterThan(attemptsAfterFirstTick);
+
+    // /auth/me recovers: the next tick restores the session and stops polling.
+    meState = "restored";
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     expect(screen.getByText("REACHABLE")).toBeTruthy();
+    expect(screen.getByText("USER ada")).toBeTruthy();
+    expect(screen.getByText("AT /")).toBeTruthy();
+    expect(screen.queryByText("SETUP WIZARD")).not.toBeTruthy();
+    const attemptsAfterRecovery = statusAttempts;
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    expect(statusAttempts).toBe(attemptsAfterRecovery);
   });
 
   it("retries recovery after a blackholed probe times out", async () => {
@@ -754,7 +816,8 @@ describe("AuthProvider recovery poll", () => {
           probeCalls += 1;
           if (probeCalls === 1) return new Promise(() => {});
         }
-        return new Response("null", { status: 401 });
+        // A clean signed-out read lets the retry finish recovery.
+        return json(null);
       }
       if (u.endsWith("/api/v1/auth/status")) return json({ has_admin: true });
       if (u.endsWith("/api/v1/setup")) return json({ name: "Luna", setup_completed: true });
@@ -991,7 +1054,8 @@ describe("AuthProvider recovery poll", () => {
           startupSignal = options?.signal || null;
           return new Promise(() => {});
         }
-        return new Response("null", { status: 401 });
+        // A clean signed-out read lets the next tick finish recovery.
+        return json(null);
       }
       if (u.endsWith("/api/v1/auth/status")) return json({ has_admin: true });
       if (u.endsWith("/api/v1/setup")) return json({ name: "Luna", setup_completed: true });
