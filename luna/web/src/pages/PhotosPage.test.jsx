@@ -3593,4 +3593,117 @@ describe("PhotosPage", () => {
     expect(screen.getByText("1 selected")).toBeInTheDocument();
   });
 
+  it("does not page from the sentinel while a completion refetch is running", async () => {
+    /** @type {IntersectionObserverCallback | null} */
+    let observerCallback = null;
+    vi.stubGlobal("IntersectionObserver", class {
+      /** @param {IntersectionObserverCallback} cb */
+      constructor(cb) { observerCallback = cb; }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    let found = 1;
+    let releaseFirst;
+    const firstHold = new Promise((resolve) => { releaseFirst = resolve; });
+    let firstCalls = 0;
+    let laterCalls = 0;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      const u = String(url);
+      if (u.includes("/auth/me") || u.endsWith("/auth/status")) {
+        return new Response(JSON.stringify({ id: "1", username: "max", role: "admin", has_admin: true }), { status: 200, headers: jsonHeaders });
+      }
+      if (u.includes("/setup")) {
+        return new Response(JSON.stringify({ name: "Luna", setup_completed: true }), { status: 200, headers: jsonHeaders });
+      }
+      if (u.endsWith("/drives")) {
+        return new Response(JSON.stringify([{ id: "a", label: "Family" }]), { status: 200, headers: jsonHeaders });
+      }
+      if (u.includes("/photos/status")) {
+        return new Response(JSON.stringify({
+          scanning: false, pending: 0, busy: false, phase: "idle",
+          found_count: found, drive_id: null, drive_label: null, last_error: null,
+        }), { status: 200, headers: jsonHeaders });
+      }
+      if (u.startsWith("/api/v1/photos?")) {
+        const offset = Number(new URL(u, "http://luna.local").searchParams.get("offset"));
+        if (offset === 0) {
+          firstCalls += 1;
+          if (firstCalls > 1) await firstHold;
+          return new Response(JSON.stringify({
+            items: [{ drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" }],
+            next_offset: 1, has_more: true,
+          }), { status: 200, headers: jsonHeaders });
+        }
+        laterCalls += 1;
+        return new Response(JSON.stringify({
+          items: [{ drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 946_684_800, thumb: "/t2", kind: "image" }],
+          next_offset: 2, has_more: false,
+        }), { status: 200, headers: jsonHeaders });
+      }
+      return new Response("[]", { status: 200, headers: jsonHeaders });
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client });
+    expect(await screen.findByLabelText("one.jpg")).toBeInTheDocument();
+    const before = laterCalls;
+
+    found = 2;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["photos-status"] }); });
+    await waitFor(() => expect(firstCalls).toBeGreaterThan(1));
+    // The sentinel fires while the completion refetch is held open.
+    await act(async () => { observerCallback?.([], /** @type {any} */ ({})); });
+    expect(laterCalls).toBe(before);
+    await act(async () => { releaseFirst(); });
+    await waitFor(() => expect(firstCalls).toBeGreaterThan(1));
+  });
+
+  it("clears the whole selection after a partial trash batch is retried", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+        { drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+        { drive_id: "a", path: "three.jpg", name: "three.jpg", taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    let failTwo = true;
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      if ((init?.method || "GET").toUpperCase() === "GET" && u.includes(".luna-trash")) {
+        return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if ((init?.method || "GET").toUpperCase() === "GET" && u.includes("/files/stat?")) {
+        return new Response(JSON.stringify({ name: "two.jpg", kind: "file" }), {
+          status: 200, headers: { "Content-Type": "application/json" },
+        });
+      }
+      if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
+        if (decodeURIComponent(u.split("?path=")[1]) === "two.jpg" && failTwo) {
+          return new Response(JSON.stringify({ error: "Couldn't move it" }), {
+            status: 500, headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByLabelText("two.jpg"));
+    fireEvent.click(screen.getByLabelText("three.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    expect(await screen.findByText(/Luna will move 2 items to Trash/)).toBeInTheDocument();
+    failTwo = false;
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    expect(await screen.findByText("Moved 2 items to Trash.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("3 selected")).not.toBeInTheDocument());
+  });
+
 });

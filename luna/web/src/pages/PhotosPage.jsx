@@ -588,6 +588,9 @@ export default function PhotosPage() {
   // an earlier open.
   const trashBulkTokenRef = useRef(0);
   const trashBulkOpenRef = useRef(false);
+  // The full original selection of the batch, kept across partial retries so
+  // its eventual success can clear the right selection.
+  const trashBatchItemsRef = useRef(/** @type {PhotosPhoto[]} */ ([]));
   const [trashAlbum, setTrashAlbum] = useState(null);
   const [shareAlbum, setShareAlbum] = useState(null);
   const [albumPick, setAlbumPick] = useState(/** @type {object[]|null} */ (null));
@@ -1750,9 +1753,8 @@ export default function PhotosPage() {
    * the batch, clear the selection, and refresh the changed views once.
    * @param {number} count
    * @param {number | undefined} token
-   * @param {PhotosPhoto[]} items
    */
-  const finishTrashBatch = (count, token, items) => {
+  const finishTrashBatch = (count, token) => {
     // A batch that finishes after its dialog was dismissed must not close a
     // newer confirmation that happens to be open now.
     if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) {
@@ -1762,9 +1764,10 @@ export default function PhotosPage() {
     // A late completion must not clear a selection the person made after
     // dismissing this batch, or an album target they opened in the meantime.
     const current = selectionRef.current.selectedItems;
+    const original = trashBatchItemsRef.current;
     const ownsSelection =
-      current.length === items.length
-      && items.every((photo) => current.some(
+      current.length === original.length
+      && original.every((photo) => current.some(
         (s) => s.drive_id === photo.drive_id && s.path === photo.path,
       ));
     if (ownsSelection) {
@@ -1819,7 +1822,7 @@ export default function PhotosPage() {
         trashed.push(photo);
       }
     },
-    onSuccess: (_d, { items, token }) => finishTrashBatch(items.length, token, items),
+    onSuccess: (_d, { items, token }) => finishTrashBatch(items.length, token),
     onError: async (err, { items, trashed, token }, before) => {
       // The delete that threw may have reached Luna before the connection
       // dropped. Retrying it would get a 404 and strand every later photo
@@ -1859,7 +1862,7 @@ export default function PhotosPage() {
         // The final delete landed but its response was lost. Treat the batch
         // like an all-success one so it gets a toast, selection cleanup and a
         // single refresh instead of finishing silently with an empty list.
-        finishTrashBatch(items.length, token, items);
+        finishTrashBatch(items.length, token);
         return;
       }
       // Confirmably moved photos (and the uncertain one, if it landed) changed
@@ -2176,9 +2179,13 @@ export default function PhotosPage() {
     // A failed next-page fetch stays an error until Try again is pressed. The
     // sentinel would otherwise keep asking for the same page on every query
     // update, so leave the retry to the page's error notice.
+    // A completion refetch is also `isFetching`; paging now would cancel it
+    // and lose the refreshed results.
+    const firstPageRefreshing = photoQuery.isFetching && !photoQuery.isFetchingNextPage;
     if (
       photoQuery.hasNextPage
       && !photoQuery.isFetchingNextPage
+      && !firstPageRefreshing
       && !photoQuery.isFetchNextPageError
     ) {
       photoQuery.fetchNextPage();
@@ -2196,6 +2203,10 @@ export default function PhotosPage() {
     // lands; retry/reconnect then finishes it. A next-page failure still leaves
     // loaded days, so jumps to those finish as before.
     if (!photoQuery.data?.pages?.length) return;
+    // Cached pages can say a day is covered while a completion refetch (or a
+    // paused offline refresh) is still about to change that answer. Wait for
+    // it before clearing the jump target.
+    if ((photoQuery.isFetching && !photoQuery.isFetchingNextPage) || photoQuery.isPaused) return;
     const target = jumpTarget.ymd;
     const { newest, oldest, undated } = loadedDaySpan;
     const covered =
@@ -3411,6 +3422,7 @@ export default function PhotosPage() {
         onTrash={() => {
           trashBulkTokenRef.current += 1;
           trashBulkOpenRef.current = true;
+          trashBatchItemsRef.current = selection.selectedItems;
           setTrashBulk({ items: selection.selectedItems });
         }}
       />
