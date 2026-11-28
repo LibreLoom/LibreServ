@@ -3349,17 +3349,19 @@ describe("PhotosPage", () => {
     expect(await screen.findByText("Moved 2 items to Trash.")).toBeInTheDocument();
   });
 
-  it("refuses to delete again once the receipt window has closed", async () => {
+  it("blocks only the expired photo and keeps deleting the rest of the batch", async () => {
     window.history.replaceState(null, "", "/photos#library");
-    stubPhotosFetch({
-      photosItems: [
-        { drive_id: "a", path: "two.jpg", name: "two.jpg", size: 2300, taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
-        { drive_id: "a", path: "three.jpg", name: "three.jpg", size: 3400, taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
-      ],
-    });
+    /** @type {any[]} */
+    const photos = [
+      { drive_id: "a", path: "two.jpg", name: "two.jpg", size: 2300, taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+      { drive_id: "a", path: "three.jpg", name: "three.jpg", size: 3400, taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
+    ];
+    stubPhotosFetch({ photosItems: photos });
     const baseFetch = globalThis.fetch;
     /** @type {string[]} */
     const deleted = [];
+    /** @type {string[]} */
+    const deleteOps = [];
     /** @type {string[]} */
     const receiptOps = [];
     let now = 1_700_000_000_000;
@@ -3385,12 +3387,14 @@ describe("PhotosPage", () => {
         });
       }
       if (method === "DELETE" && u.includes("?path=")) {
-        const path = new URL(u, "http://luna.local").searchParams.get("path");
+        const params = new URL(u, "http://luna.local").searchParams;
+        const path = params.get("path");
         deleted.push(path);
+        deleteOps.push(params.get("op"));
         if (path === "two.jpg" && !landed) {
           landed = true;
           // The move landed, its answer was lost, and another client then put
-          // a same-size replacement at the original path.
+          // a replacement at the original path.
           throw new TypeError("Failed to fetch");
         }
         return new Response("{}", { status: 200, headers: jsonHeaders });
@@ -3399,7 +3403,7 @@ describe("PhotosPage", () => {
     }));
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    renderPhotos({ client });
+    renderPhotos({ client, withToaster: true });
     fireEvent.contextMenu(await screen.findByLabelText("two.jpg"));
     fireEvent.click(screen.getByLabelText("three.jpg"));
     fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
@@ -3409,17 +3413,36 @@ describe("PhotosPage", () => {
       expect(screen.getByText(/Luna will move 2 items to Trash/)).toBeInTheDocument(),
     );
 
-    // A day passes while the tab stays open. Retry must ask no receipt and
-    // send no DELETE: with the receipt gone, the path may hold someone else's
-    // replacement.
+    // A day passes while the tab stays open. The stale id blocks only that
+    // photo; three.jpg must still reach DELETE on the same retry.
     now += 24 * 60 * 60 * 1000 + 1;
     const before = receiptOps.length;
     fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deleted).toEqual(["two.jpg", "three.jpg"]));
+    expect(await screen.findByText("Moved to Trash.")).toBeInTheDocument();
+    expect(screen.getByText("Luna couldn't check that move.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Refresh Photos, then select the photo again to try. It may already be in Trash."),
+    ).toBeInTheDocument();
     await waitFor(() =>
-      expect(screen.getByText(/Luna can't check that move anymore/)).toBeInTheDocument(),
+      expect(screen.queryByRole("dialog", { name: "Move selected to trash?" })).not.toBeInTheDocument(),
     );
-    expect(deleted).toEqual(["two.jpg"]);
     expect(receiptOps).toHaveLength(before);
+    expect(screen.queryByText("2 selected")).not.toBeInTheDocument();
+
+    // After a refresh the grid shows the replacement. Choosing it again must
+    // allocate a new id: the expired one was dropped with the blocked photo.
+    photos.splice(0, photos.length, {
+      drive_id: "a", path: "two.jpg", name: "two.jpg", size: 9999,
+      taken_at: 1_700_000_300, thumb: "/t2b", kind: "image",
+    });
+    fireEvent.click(await screen.findByLabelText("two.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deleted).toEqual(["two.jpg", "three.jpg", "two.jpg"]));
+    expect(deleteOps).toHaveLength(3);
+    expect(deleteOps[2]).toBeTruthy();
+    expect(deleteOps[2]).not.toBe(deleteOps[0]);
     nowSpy.mockRestore();
   });
 
@@ -3516,6 +3539,86 @@ describe("PhotosPage", () => {
     expect(deletes).toHaveLength(1);
     expect(receiptOps).toHaveLength(2);
     expect(new Set(receiptOps)).toEqual(new Set([deletes[0].op]));
+  });
+
+  it("blocks a single expired receipt instead of reusing its id on a replacement", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    /** @type {{ op: string|null, size: string|null }[]} */
+    const deletes = [];
+    /** @type {string[]} */
+    const receiptOps = [];
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    let landed = false;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "DELETE" && u.includes("?path=")) {
+        const params = new URL(u, "http://luna.local").searchParams;
+        deletes.push({ op: params.get("op"), size: params.get("size") });
+        if (!landed) {
+          landed = true;
+          throw new TypeError("Failed to fetch");
+        }
+        return new Response("{}", { status: 200, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes("/files/delete-receipt?")) {
+        receiptOps.push(new URL(u, "http://luna.local").searchParams.get("op"));
+        return new Response("{}", { status: 404, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes("/files/stat?")) {
+        // The original path still answers: there is no proof of a landed move.
+        return new Response(JSON.stringify({ name: "one.jpg", size: 1200, kind: "file" }), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+    fireEvent.click(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Move to trash?" }))
+      .getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deletes).toHaveLength(1));
+    await waitFor(() => expect(screen.getByText(/Couldn't reach Luna/)).toBeInTheDocument());
+
+    // A day later the retained id can no longer prove the move. Confirming
+    // again must not send another DELETE at a possibly reused path.
+    now += 24 * 60 * 60 * 1000 + 1;
+    const probes = receiptOps.length;
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Move to trash?" }))
+      .getByRole("button", { name: "Move to trash" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Move to trash?" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(deletes).toHaveLength(1);
+    expect(receiptOps).toHaveLength(probes);
+    expect(screen.getByText("Luna couldn't check that move.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Refresh Photos, then select the photo again to try. It may already be in Trash."),
+    ).toBeInTheDocument();
+
+    // A fresh confirmation from the refreshed grid allocates a new id.
+    fireEvent.click(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Move to trash?" }))
+      .getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deletes).toHaveLength(2));
+    expect(deletes[1].op).toBeTruthy();
+    expect(deletes[1].op).not.toBe(deletes[0].op);
+    expect(deletes[1].size).toBe("1200");
+    nowSpy.mockRestore();
   });
 
   it("a cancelled bulk confirmation leaves no id to expire before the next try", async () => {

@@ -3253,6 +3253,73 @@ async fn a_receipt_with_a_landed_entry_replays_without_a_second_delete() {
     assert!(receipt.completed);
 }
 
+/// A daemon can also stop BEFORE the rename, leaving an incomplete receipt
+/// with no entry in Trash. If another client then puts a replacement of the
+/// same size at the original path, the retry must refuse: resuming would
+/// overwrite the saved snapshot and trash the replacement.
+#[tokio::test]
+async fn an_incomplete_receipt_never_adopts_a_replacement_at_the_original_path() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let op = "op-stopped-before-rename";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    let prefix = files::trash_entry_prefix(op);
+
+    let (planned, original_identity) = {
+        let conn = state.db.lock().unwrap();
+        let user = crate::db::get_user_by_username(&conn, "max")
+            .unwrap()
+            .unwrap();
+        let planned = files::planned_trash_path(&conn, "photos", "photo.jpg", &prefix).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        let identity = snapshot.source_identity().unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &user.id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        (planned, identity)
+    };
+    assert!(
+        !files::trash_entry_exists(&state.db.lock().unwrap(), "photos", "photo.jpg", &planned)
+            .unwrap(),
+        "the first move never reached the rename"
+    );
+
+    // Remove before writing so the replacement gets a different inode even
+    // though its name and size are identical.
+    std::fs::remove_file(&source).unwrap();
+    std::fs::write(&source, vec![b'b'; 1200]).unwrap();
+    assert_ne!(
+        files::entry_identity(&std::fs::symlink_metadata(&source).unwrap()),
+        original_identity
+    );
+
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::CONFLICT);
+    assert_eq!(std::fs::read(&source).unwrap(), vec![b'b'; 1200]);
+
+    let conn = state.db.lock().unwrap();
+    let receipt = crate::db::get_delete_receipt(&conn, op).unwrap().unwrap();
+    assert!(!receipt.completed, "the receipt is left untouched");
+    assert_eq!(receipt.trash_path, planned);
+    assert_eq!(receipt.snapshot.source_identity(), Some(original_identity));
+    assert!(!files::trash_entry_exists(&conn, "photos", "photo.jpg", &planned).unwrap());
+}
+
 /// A destination already taken by an earlier delete makes the rename choose a
 /// suffixed entry. An incomplete receipt seeded with the first candidate must
 /// not treat that unrelated entry as proof of this move: replay verifies the
@@ -3514,6 +3581,83 @@ async fn replay_repairs_a_private_item_before_completing_the_receipt() {
     assert_eq!(metas.get(&entry).unwrap().private_owner, sam_id);
     assert_eq!(metas.get(&entry).unwrap().private_path, "family/Vault");
     assert_eq!(metas.get(&entry).unwrap().original_path, "family/Vault");
+}
+
+/// A private form's answers sidecar is named after the item's opaque disk
+/// name. A replay that repaths the private row before resolving that old disk
+/// path looks in the wrong place and leaves the answers orphaned.
+#[tokio::test]
+async fn replay_moves_a_private_forms_answers_with_the_repaired_item() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("family")).unwrap();
+    let (dir, app) = test_app(mount.path());
+    let (sam_cookie, sam_csrf, sam_id) = admin_and_sam(&app).await;
+
+    // A private form file: its disk name is opaque, and its answers DB sits
+    // beside it under that same opaque name.
+    let item = crate::private::create(mount.path(), "family/rsvp.lunaform", &sam_id).unwrap();
+    let form = mount.path().join(crate::private::disk_rel(
+        mount.path(),
+        "family/rsvp.lunaform",
+    ));
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"answers").unwrap();
+
+    let op = "op-private-form-crash";
+    let prefix = files::trash_entry_prefix(op);
+    let planned = {
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        let planned =
+            files::planned_trash_path(&conn, "photos", "family/rsvp.lunaform", &prefix).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "family/rsvp.lunaform").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &sam_id,
+            "photos",
+            "family/rsvp.lunaform",
+            None,
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        planned
+    };
+    let entry = planned.strip_prefix(".luna-trash/").unwrap().to_string();
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let trash = layout.trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let leaf = crate::private::disk_leaf(mount.path(), "family/rsvp.lunaform").unwrap();
+    files::rename_noreplace(&form, &trash.join(&leaf)).unwrap();
+    // Crash here: the form is on disk in Trash, but its row and its answers
+    // sidecar are still at the original path.
+    assert!(answers.exists());
+    assert!(crate::private::item_at(mount.path(), "family/rsvp.lunaform").is_some());
+
+    let res = call(
+        &app,
+        json_req(
+            Method::GET,
+            &format!("/api/v1/drives/photos/files/delete-receipt?op={op}"),
+            "",
+            Some(&sam_cookie),
+            Some(&sam_csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let receipt: serde_json::Value = body_json(res).await;
+    assert_eq!(receipt["completed"], true);
+
+    let new_rel = format!("{}/{entry}", layout.trash_name());
+    assert_eq!(
+        crate::private::item_at(mount.path(), &new_rel).unwrap().id,
+        item.id
+    );
+    let moved = trash.join(format!("{leaf}.responses.sqlite"));
+    assert!(moved.exists(), "the answers followed the repaired item");
+    assert!(!answers.exists(), "the old opaque sidecar is gone");
 }
 
 /// A replacement private folder at the original path must keep its own row and

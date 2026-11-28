@@ -1953,6 +1953,24 @@ pub fn trash_move_snapshot(
     })
 }
 
+/// Does the entry currently at `rel` still have the filesystem identity the
+/// receipt captured before its rename? A replay that found no landed entry
+/// may only resume against that same entry: a replacement can reuse the name
+/// and even the size, but never the device and inode.
+pub fn source_identity_matches(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+    snapshot: &db::DeleteSnapshot,
+) -> Result<bool, FilesError> {
+    let Some(expected) = snapshot.source_identity() else {
+        return Ok(false);
+    };
+    Ok(trash_move_snapshot(conn, drive_id, rel)?
+        .source_identity()
+        .is_some_and(|actual| actual == expected))
+}
+
 /// Move a file or folder to the drive's `{prefix}-trash` dir on the same
 /// drive (atomic rename, same filesystem). Returns the `.luna-trash/...`
 /// API-alias path.
@@ -2199,6 +2217,13 @@ pub fn repair_trash_move(
     }
     let was_dir = meta.is_dir();
 
+    // Resolve the source's on-disk path BEFORE its private row moves. A
+    // private form's answers sidecar is named after the opaque disk name at
+    // the original path; once the row is repathed, that path no longer
+    // translates and the repair would look for the answers where they never
+    // were, leaving them behind in the old place.
+    let from = root.join(crate::private::disk_rel(&root, &trash_rel));
+
     // Only the exact private row the receipt saw may be repathed. A different
     // row now at the original path belongs to a replacement and stays put.
     if !snapshot.private_id.is_empty()
@@ -2210,7 +2235,6 @@ pub fn repair_trash_move(
 
     // Path-keyed bookkeeping must not reach a replacement that now occupies
     // the original path. An empty path means no such replacement exists.
-    let from = root.join(crate::private::disk_rel(&root, &trash_rel));
     let original_free =
         std::fs::symlink_metadata(&from).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     if original_free {

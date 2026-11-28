@@ -322,6 +322,11 @@ async function trashHasNewEntry(photo, snapshot, retained) {
 // every tab agrees on when that window closed.
 const DELETE_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 
+// Past lunad's receipt window the id cannot prove whether a move landed. The
+// path may now hold someone else's file, so the photo is reported as blocked
+// instead of being deleted again with a stale or freshly minted id.
+const EXPIRED_MOVE_MESSAGE = "Luna can't check that move anymore. Refresh Photos and try again.";
+
 /** @returns {string} a fresh id for one move, stable across its retries */
 function newOperationId() {
   const suffix =
@@ -699,9 +704,10 @@ export default function PhotosPage() {
   // its id in `trashOpRef`, so reopening the dialog reuses that receipt instead
   // of making a fresh id that would let a replacement at the path be trashed.
   // `skipped` travels with it so the warning is still reported when the batch
-  // only settles on a later attempt.
+  // only settles on a later attempt; so does `blocked`, for photos whose id
+  // outlived its receipt and which must not be retried from a stale grid.
   const [trashBulk, setTrashBulk] = useState(
-    /** @type {{ items: PhotosPhoto[], before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[], ops?: Map<string, string> }|null} */ (null),
+    /** @type {{ items: PhotosPhoto[], before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[], ops?: Map<string, string>, blocked?: PhotosPhoto[] }|null} */ (null),
   );
   // The bulk-trash dialog can be dismissed (Cancel, X, Escape) while its
   // deletes are still running, then opened again for a different selection.
@@ -1930,7 +1936,10 @@ export default function PhotosPage() {
      */
     mutationFn: async ({ photo, op }) => {
       if (operationIdExpired(op)) {
-        throw new Error("Luna can't check that move anymore. Refresh Photos and try again.");
+        // Drop the stale id so the only way to try again is a fresh
+        // confirmation from a refreshed grid, with a brand new id.
+        forgetTrashMove(photo);
+        throw new Error(EXPIRED_MOVE_MESSAGE);
       }
       const key = photoSelectionKey(photo);
       // A prior confirm whose answer was lost keeps its baseline here. Probe
@@ -1950,6 +1959,19 @@ export default function PhotosPage() {
     },
     onSuccess: (_reconciled, { photo }) => finishSingleTrash(photo),
     onError: async (err, { photo, op }, before) => {
+      if (err.message === EXPIRED_MOVE_MESSAGE) {
+        // The photo may already be in Trash and the path may now hold someone
+        // else's file. Close both dialogs so no stale confirmation can send a
+        // fresh DELETE at that path, and point to a refresh instead.
+        setTrashPhoto(null);
+        setLightbox(null);
+        setError(null);
+        reportBlockedTrashPhotos([photo]);
+        queryClient.invalidateQueries({ queryKey: ["photos"] });
+        queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
+        queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
+        return;
+      }
       // The DELETE may have landed before the answer was lost. Only its
       // receipt can prove that when the path was reused or a grant revoked.
       const landed = await probeTrashMove(photo, before, trashBaselineRef.current, op);
@@ -2001,6 +2023,24 @@ export default function PhotosPage() {
     });
   };
 
+  /**
+   * Name photos whose operation id outlived its receipt, separately from the
+   * moves. Their ids and baselines are already dropped, so the only way to
+   * try again is a fresh confirmation from a refreshed grid.
+   * @param {PhotosPhoto[]} blocked
+   */
+  const reportBlockedTrashPhotos = (blocked) => {
+    if (!blocked.length) return;
+    const one = blocked.length === 1;
+    addToast({
+      type: "warning",
+      message: one ? "Luna couldn't check that move." : "Luna couldn't check those moves.",
+      description: one
+        ? "Refresh Photos, then select the photo again to try. It may already be in Trash."
+        : "Refresh Photos, then select them again to try. They may already be in Trash.",
+    });
+  };
+
   /** Forget a photo once its move is confirmed: neither its baseline nor its
    * receipt id may outlive the delete, or a later batch could reuse the id. */
   const forgetTrashMove = (photo) => {
@@ -2013,12 +2053,15 @@ export default function PhotosPage() {
    * Finish the photos a batch confirmed moved, whether their deletes answered
    * or a probe reconciled a lost response. Close only the dialog that started
    * the batch, deselect only those photos, and refresh the changed views once.
-   * Skipped photos get their own warning so the two outcomes stay distinct.
+   * Skipped photos get their own warning so the two outcomes stay distinct;
+   * so do photos whose receipt expired, which must leave the stale selection
+   * before anyone can confirm them from a refreshed grid.
    * @param {PhotosPhoto[]} moved
    * @param {number | undefined} token
    * @param {PhotosPhoto[]} [skipped]
+   * @param {PhotosPhoto[]} [blocked]
    */
-  const finishTrashBatch = (moved, token, skipped = []) => {
+  const finishTrashBatch = (moved, token, skipped = [], blocked = []) => {
     // A batch that finishes after its dialog was dismissed must not close a
     // newer confirmation that happens to be open now.
     if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) {
@@ -2026,16 +2069,23 @@ export default function PhotosPage() {
       setTrashBulk(null);
     }
     deselectMovedPhotos(moved);
-    addToast({
-      type: "success",
-      message: moved.length === 1 ? "Moved to Trash." : `Moved ${moved.length} items to Trash.`,
-      description: (
-        <>
-          You can restore them from <PathTrail steps={["Files", "Trash"]} />.
-        </>
-      ),
-    });
+    // A blocked photo is not in the batch any more. Drop it from the live
+    // selection too, or a stale selection could confirm a replacement before
+    // the grid has refreshed.
+    deselectMovedPhotos(blocked);
+    if (moved.length) {
+      addToast({
+        type: "success",
+        message: moved.length === 1 ? "Moved to Trash." : `Moved ${moved.length} items to Trash.`,
+        description: (
+          <>
+            You can restore them from <PathTrail steps={["Files", "Trash"]} />.
+          </>
+        ),
+      });
+    }
     reportSkippedTrashPhotos(skipped);
+    reportBlockedTrashPhotos(blocked);
     for (const photo of moved) forgetTrashMove(photo);
     queryClient.invalidateQueries({ queryKey: ["photos"] });
     queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
@@ -2054,8 +2104,10 @@ export default function PhotosPage() {
      * unreadable drive and a lost delete share a batch. The returned snapshot
      * goes to `onError` so the reconciliation probe can compare against it.
      * `ops` carries the per-photo operation ids through retries: the same id
-     * must reach lunad so a replay returns the recorded receipt.
-     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], token?: number, before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[], ops?: Map<string, string>, allSkipped?: boolean }} args
+     * must reach lunad so a replay returns the recorded receipt. `blocked`
+     * carries photos whose id outlived the receipt, so a later attempt never
+     * sends a fresh DELETE at a path that may now hold someone else's file.
+     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], token?: number, before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[], ops?: Map<string, string>, blocked?: PhotosPhoto[], allSkipped?: boolean }} args
      * @returns {Promise<Record<string, Set<string>|null>>}
      */
     // Mutation callbacks receive `onMutate`'s result as their third argument;
@@ -2083,14 +2135,23 @@ export default function PhotosPage() {
     },
     mutationFn: async (args) => {
       const { items, trashed, before, ops } = args;
+      /** @type {PhotosPhoto[]} */
+      const blocked = args.blocked || (args.blocked = []);
       for (const photo of items) {
         const key = photoSelectionKey(photo);
         const op = ops?.get(key);
         // Past lunad's one-day receipt window the id cannot prove whether the
-        // move landed. Deleting again could remove a replacement another
-        // client put at this path, so stop and ask for a refresh instead.
+        // move landed. This photo is a per-item failure: skip it, keep
+        // deleting the rest, and drop its retained id so only a fresh
+        // confirmation from a refreshed grid can try that path again.
         if (operationIdExpired(op)) {
-          throw new Error("Luna can't check that move anymore. Refresh Photos and try again.");
+          forgetTrashMove(photo);
+          ops?.delete(key);
+          blocked.push(photo);
+          // Leave the live selection now too: a dismissed dialog must not
+          // let a stale selection confirm a replacement at this path.
+          deselectMovedPhotos([photo]);
+          continue;
         }
         // A photo whose first delete landed but whose answer was lost carries
         // its own pre-delete Trash baseline into this retry. Probe before
@@ -2124,11 +2185,17 @@ export default function PhotosPage() {
       }
     },
     onSuccess: (_d, args) => {
-      const { items, token, skipped } = args;
-      finishTrashBatch(items, token, skipped);
+      const { items, token, skipped, blocked = [] } = args;
+      const blockedKeys = new Set(blocked.map(photoSelectionKey));
+      finishTrashBatch(
+        items.filter((photo) => !blockedKeys.has(photoSelectionKey(photo))),
+        token,
+        skipped,
+        blocked,
+      );
     },
     onError: async (err, args, before) => {
-      const { items, trashed, token, skipped, ops, allSkipped } = args;
+      const { items, trashed, token, skipped, ops, blocked, allSkipped } = args;
       // Nothing was deletable: keep the selection and report the failure where
       // it belongs instead of announcing a zero-item success. The explicit
       // flag matters because `items` has already been narrowed to eligible
@@ -2153,16 +2220,21 @@ export default function PhotosPage() {
       // but the new Trash entry must still match this photo. Any other answer
       // keeps the item in the retry list: one harmless 404 beats skipping a
       // photo that never left the library.
-      const failed = items[trashed.length];
+      // Blocked photos never reached DELETE and must not be retried from a
+      // stale grid. Only the first still-unsettled photo can be the one that
+      // threw; the rest stay in the retry list.
+      const settled = new Set([...trashed, ...(blocked || [])].map(photoSelectionKey));
+      const pending = items.filter((photo) => !settled.has(photoSelectionKey(photo)));
+      const failed = pending[0];
       const landedInTrash = failed
         ? await probeTrashMove(
           failed,
           /** @type {Record<string, Set<string>|null>} */ (before),
           trashBaselineRef.current,
-          args.ops?.get(photoSelectionKey(failed)),
+          ops?.get(photoSelectionKey(failed)),
         )
         : false;
-      const retry = items.slice(trashed.length + (landedInTrash ? 1 : 0));
+      const retry = pending.slice(landedInTrash ? 1 : 0);
       // The uncertain one counts as moved only when the probe confirmed it.
       const confirmed = failed && landedInTrash ? [...trashed, failed] : trashed;
       for (const photo of confirmed) forgetTrashMove(photo);
@@ -2178,7 +2250,7 @@ export default function PhotosPage() {
         // The final delete landed but its response was lost. Treat the batch
         // like an all-success one so it gets a toast, selection cleanup and a
         // single refresh instead of finishing silently with an empty list.
-        finishTrashBatch(confirmed, token, skipped);
+        finishTrashBatch(confirmed, token, skipped, blocked);
         return;
       }
       // Confirmably moved photos changed the grid and album covers whether or
@@ -2201,7 +2273,7 @@ export default function PhotosPage() {
         // an old Trash entry when the retry runs. Carry the operation ids so
         // the retry asks for the same receipt. Carry skipped photos too, so
         // their warning is still reported when this retry finally settles.
-        setTrashBulk({ items: retry, before, skipped, ops });
+        setTrashBulk({ items: retry, before, skipped, ops, blocked });
         setError(apiErrorMessage(err));
       } else {
         // The dialog is gone, so there is no inline home for this failure.
@@ -2210,6 +2282,7 @@ export default function PhotosPage() {
           message: "Some photos could not be moved to Trash.",
           description: "Select the photos that are still in your library and try again.",
         });
+        reportBlockedTrashPhotos(blocked || []);
       }
     },
   });
@@ -3861,6 +3934,8 @@ export default function PhotosPage() {
             // Reuse the id of a move already attempted, so a retry settles
             // from its receipt instead of deleting a replacement at the path.
             // A photo whose earlier dialog was cancelled has no id to reuse.
+            // An expired id was dropped when that photo was reported as
+            // blocked, so it can never be carried into a fresh confirmation.
             ops.set(key, trashOpRef.current.get(key) || newOperationId());
           }
           trashMany.mutate({
@@ -3869,6 +3944,7 @@ export default function PhotosPage() {
             token: trashBulkTokenRef.current,
             before: trashBulk.before,
             skipped: trashBulk.skipped,
+            blocked: trashBulk.blocked || [],
             ops,
           });
         }}

@@ -1643,6 +1643,21 @@ async fn delete_entry(
                                 if let Some(trash_path) = reconcile_delete_receipt(conn, &r)? {
                                     return Ok(Deleted::Receipt(trash_path));
                                 }
+                                // No landed entry: the daemon stopped before
+                                // the rename. Resume only if the file still
+                                // at this path is the one the receipt saw.
+                                // A same-size replacement must not inherit
+                                // this receipt or overwrite its snapshot.
+                                if !r.completed
+                                    && !files::source_identity_matches(
+                                        conn,
+                                        &drive,
+                                        &path,
+                                        &r.snapshot,
+                                    )?
+                                {
+                                    return Ok(Deleted::Changed);
+                                }
                             }
                             None => {
                                 // The tombstone may already have been pruned.
