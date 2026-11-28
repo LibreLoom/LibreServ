@@ -70,12 +70,12 @@ export default function Toggle({
         <div className="flex-1 min-w-0 pr-4">
           {label && (
             <div className="flex items-center gap-2">
-              <span className={cn("font-medium text-sm", labelText)}>{label}</span>
+              <span className={cn("text-base", labelText)}>{label}</span>
               {badge}
             </div>
           )}
           {description && (
-            <div id={descriptionId} className={cn("text-sm mt-0.5", labelText)}>
+            <div id={descriptionId} className={cn("text-xs mt-0.5", labelText)}>
               {description}
             </div>
           )}
