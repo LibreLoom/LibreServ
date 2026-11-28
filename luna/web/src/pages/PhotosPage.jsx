@@ -259,6 +259,9 @@ async function snapshotTrashEntries(items) {
 async function snapshotForTrashBatch(items, carried) {
   /** @type {Record<string, Set<string>|null>} */
   const snapshot = { ...(carried || {}) };
+  // A drive whose first listing failed has no evidence to carry: recapture it
+  // on retry, or a delete that lands later can never be reconciled.
+  for (const key of Object.keys(snapshot)) if (snapshot[key] === null) delete snapshot[key];
   const fresh = items.filter((p) => !Object.prototype.hasOwnProperty.call(snapshot, p.drive_id));
   if (fresh.length) Object.assign(snapshot, await snapshotTrashEntries(fresh));
   return snapshot;
@@ -1225,6 +1228,10 @@ export default function PhotosPage() {
   foundCountRef.current = foundCount;
   const loadedPagesRef = useRef(0);
   loadedPagesRef.current = photoQuery.data?.pages?.length ?? 0;
+  // Read the jump target without re-running the status effect on every jump
+  // state change: that would look like an idle poll and refetch loaded pages.
+  const jumpTargetRef = useRef(jumpTarget);
+  jumpTargetRef.current = jumpTarget;
   const timelineFetchingRef = useRef(false);
   // A next-page request is a listing fetch too: a scan completion must queue
   // its reload instead of cancelling a date jump already in progress.
@@ -1264,7 +1271,11 @@ export default function PhotosPage() {
       // page one here would cancel that request and drop loaded pages; a failed
       // page likewise owns its Try again until the person retries. Queue the
       // reload for when the timeline is quiet instead.
-      if (timelineFetchingRef.current || timelineErrorRef.current) {
+      if (timelineErrorRef.current) {
+        // A failed page owns the screen until the person retries. Queueing a
+        // completion here would reload loaded pages right after Try again.
+        pendingIdleRefreshRef.current = null;
+      } else if (timelineFetchingRef.current) {
         queueIdleRefresh(`indexing:${foundCountRef.current}`, true);
       } else {
         queryClient.invalidateQueries(
@@ -1333,7 +1344,7 @@ export default function PhotosPage() {
         // The failed page owns the screen: a queued refresh would clear Try
         // again as soon as the person retries it.
         pendingIdleRefreshRef.current = null;
-      } else if (timelineFetchingRef.current || jumpTarget) {
+      } else if (timelineFetchingRef.current || jumpTargetRef.current) {
         queueIdleRefresh(completionRevision, true);
       } else {
         pendingIdleRefreshRef.current = null;
@@ -1391,7 +1402,7 @@ export default function PhotosPage() {
       queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
       queryClient.invalidateQueries({ queryKey: ["photos-memories"] });
     }
-  }, [completionRevision, statusRevision, jumpTarget, queueIdleRefresh, queryClient]);
+  }, [completionRevision, statusRevision, queueIdleRefresh, queryClient]);
 
   // A queued refresh runs only once pagination is quiet. Restarting page one
   // mid-page would throw away the pages already on screen, and doing it in a
@@ -1412,10 +1423,12 @@ export default function PhotosPage() {
       pendingIdleRefreshRef.current = null;
       return;
     }
-    if (photoQuery.isFetching || photoQuery.isFetchingNextPage) return;
+    if (jumpTarget || photoQuery.isFetching || photoQuery.isFetchingNextPage) return;
     pendingIdleRefreshRef.current = null;
     const now = Date.now();
-    if (now - lastIdleRefreshAtRef.current < IDLE_SCAN_DEDUPE_MS) return;
+    // Only identical poll ticks are throttled. A distinct scan completion has
+    // new photos that must not wait for another poll to become visible.
+    if (!pending.completion && now - lastIdleRefreshAtRef.current < IDLE_SCAN_DEDUPE_MS) return;
     lastIdleRefreshAtRef.current = now;
     queryClient.invalidateQueries(
       { queryKey: ["photos"] },
@@ -1425,6 +1438,7 @@ export default function PhotosPage() {
     queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
   }, [
     completionRevision,
+    jumpTarget,
     photoQuery.isFetching,
     photoQuery.isFetchingNextPage,
     photoQuery.isFetchNextPageError,
@@ -1731,16 +1745,26 @@ export default function PhotosPage() {
    * the batch, clear the selection, and refresh the changed views once.
    * @param {number} count
    * @param {number | undefined} token
+   * @param {PhotosPhoto[]} items
    */
-  const finishTrashBatch = (count, token) => {
+  const finishTrashBatch = (count, token, items) => {
     // A batch that finishes after its dialog was dismissed must not close a
     // newer confirmation that happens to be open now.
     if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) {
       trashBulkOpenRef.current = false;
       setTrashBulk(null);
     }
-    selection.exit();
-    setAddToAlbumTarget(null);
+    // A late completion must not clear a selection the person made after
+    // dismissing this batch, or an album target they opened in the meantime.
+    const ownsSelection =
+      selection.selectedItems.length === items.length
+      && items.every((photo) => selection.selectedItems.some(
+        (s) => s.drive_id === photo.drive_id && s.path === photo.path,
+      ));
+    if (ownsSelection) {
+      selection.exit();
+      setAddToAlbumTarget(null);
+    }
     addToast({
       type: "success",
       message: count === 1 ? "Moved to Trash." : `Moved ${count} items to Trash.`,
@@ -1780,7 +1804,7 @@ export default function PhotosPage() {
         trashed.push(photo);
       }
     },
-    onSuccess: (_d, { items, token }) => finishTrashBatch(items.length, token),
+    onSuccess: (_d, { items, token }) => finishTrashBatch(items.length, token, items),
     onError: async (err, { items, trashed, token }, before) => {
       // The delete that threw may have reached Luna before the connection
       // dropped. Retrying it would get a 404 and strand every later photo
@@ -1820,7 +1844,7 @@ export default function PhotosPage() {
         // The final delete landed but its response was lost. Treat the batch
         // like an all-success one so it gets a toast, selection cleanup and a
         // single refresh instead of finishing silently with an empty list.
-        finishTrashBatch(items.length, token);
+        finishTrashBatch(items.length, token, items);
         return;
       }
       // Confirmably moved photos (and the uncertain one, if it landed) changed
