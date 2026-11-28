@@ -3524,7 +3524,6 @@ describe("PhotosPage", () => {
     found = 2;
     await act(async () => { await client.invalidateQueries({ queryKey: ["photos-status"] }); });
     await waitFor(() => expect(firstPageCalls).toBeGreaterThanOrEqual(2));
-    const armed = firstPageCalls;
 
     await user.click(screen.getByRole("button", { name: "More options" }));
     await user.click(await screen.findByRole("menuitem", { name: "Jump to a day" }));
