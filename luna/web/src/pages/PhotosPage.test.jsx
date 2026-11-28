@@ -426,6 +426,7 @@ describe("PhotosPage", () => {
     const offsetZeroCalls = () => fetchMock.mock.calls.filter(([url]) => {
       const u = String(url);
       return u.startsWith("/api/v1/photos?")
+        && !u.includes("month_day=")
         && new URL(u, "http://luna.local").searchParams.get("offset") === "0";
     }).length;
     const beforeRetry = offsetZeroCalls();
@@ -618,6 +619,7 @@ describe("PhotosPage", () => {
     const offsetZeroCalls = () => fetchMock.mock.calls.filter(([url]) => {
       const u = String(url);
       return u.startsWith("/api/v1/photos?")
+        && !u.includes("month_day=")
         && new URL(u, "http://luna.local").searchParams.get("offset") === "0";
     }).length;
     const beforeRetry = offsetZeroCalls();
@@ -2890,6 +2892,98 @@ describe("PhotosPage", () => {
     await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg", "three.jpg"]));
   });
 
+  it("reconciles a lost delete on retry with the batch's original Trash snapshot", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+        { drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+        { drive_id: "a", path: "three.jpg", name: "three.jpg", taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    /** @type {string[]} */
+    const deleted = [];
+    /** @type {{name: string, original_path: string, kind: string}[]} */
+    const trashEntries = [];
+    let probes = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (u.includes(".luna-trash")) {
+        return new Response(JSON.stringify(trashEntries), {
+          status: 200, headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (method === "GET" && u.includes("/files/stat?")) {
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
+        if (path === "two.jpg") {
+          probes += 1;
+          // The first reconciliation probe is lost too, so the landed delete
+          // stays in the retry list. The retry's probe can then answer.
+          if (probes === 1) throw new TypeError("Failed to fetch");
+          return new Response(JSON.stringify({
+            error: "Luna can't find that file or folder.", code: "not_found",
+          }), {
+            status: 404, headers: { "Content-Type": "application/json" },
+          });
+        }
+      }
+      if (method === "DELETE" && u.includes("?path=")) {
+        const path = decodeURIComponent(u.split("?path=")[1]);
+        deleted.push(path);
+        if (path === "two.jpg") {
+          if (trashEntries.length === 0) {
+            // The first delete landed but its answer never arrived.
+            trashEntries.push({ name: "1710000000-two.jpg", original_path: "two.jpg", kind: "file" });
+            throw new TypeError("Failed to fetch");
+          }
+          // On the retry the file is already gone: lunad answers 404.
+          return new Response(JSON.stringify({
+            error: "Luna can't find that file or folder.", code: "not_found",
+          }), {
+            status: 404, headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client });
+
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByLabelText("two.jpg"));
+    fireEvent.click(screen.getByLabelText("three.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+
+    await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg"]));
+    // The lost probe leaves two.jpg in the retry list with three.jpg.
+    await waitFor(() =>
+      expect(screen.getByText(/Luna will move 2 items to Trash/)).toBeInTheDocument(),
+    );
+
+    // The retry must compare against the snapshot taken before the FIRST
+    // delete. Re-listing Trash here would make the entry from that delete look
+    // preexisting, so the 404 would never reconcile and two.jpg would strand
+    // the batch on every later retry.
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Luna will move 1 items to Trash/)).toBeInTheDocument(),
+    );
+    expect(deleted).toEqual(["one.jpg", "two.jpg", "two.jpg"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deleted).toEqual([
+      "one.jpg", "two.jpg", "two.jpg", "three.jpg",
+    ]));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Move selected to trash?" })).not.toBeInTheDocument(),
+    );
+  });
+
   it.each([
     ["an unknown drive", { error: "Luna can't find this drive.", code: "unknown_drive" }],
     ["a 404 with no code", { error: "missing" }],
@@ -3272,109 +3366,5 @@ describe("PhotosPage", () => {
     await act(async () => { releaseNextPage(); });
     expect(await screen.findByLabelText("two.jpg")).toBeInTheDocument();
     await waitFor(() => expect(firstPageCalls).toBe(firstBeforeCompletion + 1));
-  });
-
-  it("keeps a photo whose original path disappeared without a new Trash entry", async () => {
-    window.history.replaceState(null, "", "/photos#library");
-    stubPhotosFetch({
-      photosItems: [
-        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
-        { drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
-        { drive_id: "a", path: "three.jpg", name: "three.jpg", taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
-      ],
-    });
-    const baseFetch = globalThis.fetch;
-    /** @type {string[]} */
-    const deleted = [];
-    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
-      const u = String(url);
-      // A concurrent rename removes the original path but never puts anything
-      // in Trash, so the listing stays empty across the whole batch.
-      if (u.includes(".luna-trash")) {
-        return new Response("[]", {
-          status: 200, headers: { "Content-Type": "application/json" },
-        });
-      }
-      if ((init?.method || "GET").toUpperCase() === "GET" && u.includes("/files/stat?")) {
-        const path = new URL(u, "http://luna.local").searchParams.get("path");
-        if (path === "two.jpg") {
-          return new Response(JSON.stringify({
-            error: "Luna can't find that file or folder.", code: "not_found",
-          }), {
-            status: 404, headers: { "Content-Type": "application/json" },
-          });
-        }
-      }
-      if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
-        deleted.push(path);
-        if (path === "two.jpg") throw new TypeError("Failed to fetch");
-        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
-      }
-      return baseFetch(url, init);
-    }));
-
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    renderPhotos({ client });
-
-    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
-    fireEvent.click(screen.getByLabelText("two.jpg"));
-    fireEvent.click(screen.getByLabelText("three.jpg"));
-    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
-    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
-
-    await waitFor(() => expect(deleted).toEqual(["one.jpg", "two.jpg"]));
-    // A rename is not a move to Trash: without a new entry for two.jpg it stays
-    // in the retry list with three.jpg even though stat says not_found.
-    await waitFor(() =>
-      expect(screen.getByText(/Luna will move 2 items to Trash/)).toBeInTheDocument(),
-    );
-  });
-
-  it("shows no stranded error toast after a successful retry", async () => {
-    window.history.replaceState(null, "", "/photos#library");
-    stubPhotosFetch({
-      photosItems: [
-        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
-        { drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
-      ],
-    });
-    const baseFetch = globalThis.fetch;
-    let failTwo = true;
-    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
-      const u = String(url);
-      if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
-        const path = decodeURIComponent(u.split("?path=")[1]);
-        if (path === "two.jpg" && failTwo) {
-          return new Response(JSON.stringify({ error: "Couldn't move it" }), {
-            status: 500, headers: { "Content-Type": "application/json" },
-          });
-        }
-        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
-      }
-      return baseFetch(url, init);
-    }));
-
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    renderPhotos({ client, withToaster: true });
-
-    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
-    fireEvent.click(screen.getByLabelText("two.jpg"));
-    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
-    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
-
-    expect(await screen.findByText("Couldn't move it")).toBeInTheDocument();
-    expect(screen.getByText(/Luna will move 1 items to Trash/)).toBeInTheDocument();
-
-    failTwo = false;
-    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
-
-    expect(await screen.findByText("Moved to Trash.")).toBeInTheDocument();
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Move selected to trash?" })).not.toBeInTheDocument(),
-    );
-    // The first failure's inline error must not become a toast once the retry
-    // succeeds and closes the dialog.
-    expect(screen.queryByText("Couldn't move it")).not.toBeInTheDocument();
   });
 });

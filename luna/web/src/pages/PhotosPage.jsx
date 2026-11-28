@@ -78,6 +78,13 @@ import {
 /** @typedef {import("../components/photos/PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
 /**
+ * A timeline refresh held until pagination settles. An unchanged poll tick
+ * (`completion: false`) may be collapsed by the idle throttle; a real index
+ * change may not, or its new photos would wait for a later poll.
+ * @typedef {{ revision: string, completion: boolean }} PendingPhotosRefresh
+ */
+
+/**
  * An album as `/api/v1/photos/albums` returns it (`Album` in
  * `crates/lunad/src/photos/mod.rs`; the public projection drops the
  * cover/contrib fields).
@@ -236,6 +243,24 @@ async function snapshotTrashEntries(items) {
       snapshot[driveId] = null;
     }
   }));
+  return snapshot;
+}
+
+/**
+ * Carry a batch's original snapshot into its retries. Re-listing Trash before
+ * a retry would record an entry left by a landed-but-unconfirmed delete as
+ * preexisting, so that photo's own 404 could never be reconciled and it would
+ * strand every later photo on every retry. Only drives with no carried
+ * snapshot need a fresh listing.
+ * @param {PhotosPhoto[]} items
+ * @param {Record<string, Set<string>|null>|undefined} carried
+ * @returns {Promise<Record<string, Set<string>|null>>}
+ */
+async function snapshotForTrashBatch(items, carried) {
+  /** @type {Record<string, Set<string>|null>} */
+  const snapshot = { ...(carried || {}) };
+  const fresh = items.filter((p) => !Object.prototype.hasOwnProperty.call(snapshot, p.drive_id));
+  if (fresh.length) Object.assign(snapshot, await snapshotTrashEntries(fresh));
   return snapshot;
 }
 
@@ -547,7 +572,11 @@ export default function PhotosPage() {
   const [slideshow, setSlideshow] = useState(false);
   const [sharePhoto, setSharePhoto] = useState(null);
   const [trashPhoto, setTrashPhoto] = useState(null);
-  const [trashBulk, setTrashBulk] = useState(/** @type {object[]|null} */ (null));
+  // `before` is the batch's original Trash snapshot, carried through retries
+  // so an entry created by a lost delete still counts as new on the retry.
+  const [trashBulk, setTrashBulk] = useState(
+    /** @type {{ items: PhotosPhoto[], before?: Record<string, Set<string>|null> }|null} */ (null),
+  );
   // The bulk-trash dialog can be dismissed (Cancel, X, Escape) while its
   // deletes are still running, then opened again for a different selection.
   // The token comes from a counter that never resets; a separate flag says
@@ -1203,12 +1232,22 @@ export default function PhotosPage() {
   const timelineErrorRef = useRef(false);
   timelineErrorRef.current = photoQuery.isError || !!photoQuery.error;
   // Marking a paged timeline stale without refetching must not leave a restored
-  // photo missing forever. Remember the tick that asked for a refresh and run
-  // it once when pagination settles; `lastIdleRefreshAtRef` keeps a run of
-  // identical ticks from becoming a full reload on every poll.
-  const pendingIdleRefreshRef = useRef(/** @type {string | null} */ (null));
+  // photo missing forever. Remember why the refresh was queued and run it once
+  // pagination and any date jump settle; `lastIdleRefreshAtRef` keeps a run of
+  // identical ticks from becoming a full reload on every poll. A genuine index
+  // change is a distinct completion and must never be dropped by that throttle.
+  const pendingIdleRefreshRef = useRef(/** @type {PendingPhotosRefresh|null} */ (null));
   const lastIdleRefreshAtRef = useRef(0);
   const lastScanRefreshAtRef = useRef(0);
+  /** @param {string} revision @param {boolean} completion */
+  const queueIdleRefresh = useCallback((revision, completion) => {
+    const pending = pendingIdleRefreshRef.current;
+    // A later identical tick must not replace a completion still waiting for
+    // pagination: the tick would be throttled away and take the results with it.
+    if (!pending || (completion && !pending.completion)) {
+      pendingIdleRefreshRef.current = { revision, completion };
+    }
+  }, []);
   useEffect(() => {
     if (!indexing) return undefined;
     let refreshedAt = foundCountRef.current;
@@ -1226,7 +1265,7 @@ export default function PhotosPage() {
       // page likewise owns its Try again until the person retries. Queue the
       // reload for when the timeline is quiet instead.
       if (timelineFetchingRef.current || timelineErrorRef.current) {
-        pendingIdleRefreshRef.current = `indexing:${foundCountRef.current}`;
+        queueIdleRefresh(`indexing:${foundCountRef.current}`, true);
       } else {
         queryClient.invalidateQueries(
           { queryKey: ["photos"] },
@@ -1237,7 +1276,7 @@ export default function PhotosPage() {
       queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
     }, INDEXING_REFRESH_MS);
     return () => clearInterval(id);
-  }, [indexing, queryClient]);
+  }, [indexing, queueIdleRefresh, queryClient]);
 
   // A status poll advances `dataUpdatedAt` even when every Member-visible
   // field is byte-identical, so `completionRevision` still marks a possible
@@ -1290,8 +1329,12 @@ export default function PhotosPage() {
       // must be revisited because new photos landed. If a date jump is paging
       // or a failed page owns the screen, queue it rather than cancelling the
       // in-flight request or clearing the retry affordance.
-      if (timelineFailed || timelineFetchingRef.current || jumpTarget) {
-        pendingIdleRefreshRef.current = completionRevision;
+      if (timelineFailed) {
+        // The failed page owns the screen: a queued refresh would clear Try
+        // again as soon as the person retries it.
+        pendingIdleRefreshRef.current = null;
+      } else if (timelineFetchingRef.current || jumpTarget) {
+        queueIdleRefresh(completionRevision, true);
       } else {
         pendingIdleRefreshRef.current = null;
         // Mark this as the completion's reload so a following identical tick
@@ -1319,7 +1362,8 @@ export default function PhotosPage() {
       // there is nothing to page through and no listing request running.
       const cachedPages = loadedPagesRef.current;
       const skipRefetch = cachedPages > 1 || (cachedPages > 0 && timelineFetchingRef.current);
-      if (skipRefetch || timelineFailed) pendingIdleRefreshRef.current = completionRevision;
+      if (timelineFailed) pendingIdleRefreshRef.current = null;
+      else if (skipRefetch) queueIdleRefresh(completionRevision, false);
       const keepFetching = { cancelRefetch: false };
       if (!timelineFailed) {
         queryClient.invalidateQueries(
@@ -1347,23 +1391,28 @@ export default function PhotosPage() {
       queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
       queryClient.invalidateQueries({ queryKey: ["photos-memories"] });
     }
-  }, [completionRevision, statusRevision, jumpTarget, queryClient]);
+  }, [completionRevision, statusRevision, jumpTarget, queueIdleRefresh, queryClient]);
 
   // A queued refresh runs only once pagination is quiet. Restarting page one
-  // mid-page would throw away the pages already on screen; a later poll only
-  // replaces the pending key, and the throttle collapses a run of identical
-  // ticks into at most one reload per IDLE_SCAN_DEDUPE_MS. A failed page keeps
-  // the refresh queued: a refetch would clear that error, drop Try again and
-  // let a pending jump or deep link retry the page that just failed without
-  // the person asking.
+  // mid-page would throw away the pages already on screen, and doing it in a
+  // settled gap of a multi-page jump would be cancelled by its next request —
+  // so hold it until the jump is gone too. A later identical tick cannot
+  // replace a queued completion, and the throttle collapses only those ticks
+  // into at most one reload per IDLE_SCAN_DEDUPE_MS: a distinct scan completion
+  // earns its own reload however recently one ran. A failed page keeps the
+  // refresh queued: a refetch would clear that error, drop Try again and let a
+  // pending jump or deep link retry the page that just failed without the
+  // person asking.
   useEffect(() => {
-    if (!pendingIdleRefreshRef.current) return;
-    if (
-      photoQuery.isFetching
-      || photoQuery.isFetchingNextPage
-      || photoQuery.isFetchNextPageError
-      || photoQuery.isError
-    ) return;
+    const pending = pendingIdleRefreshRef.current;
+    if (!pending) return;
+    // A failed page owns the screen: a queued refresh would clear Try again
+    // and reload loaded pages after the person retries it.
+    if (photoQuery.isError || photoQuery.isFetchNextPageError) {
+      pendingIdleRefreshRef.current = null;
+      return;
+    }
+    if (photoQuery.isFetching || photoQuery.isFetchingNextPage) return;
     pendingIdleRefreshRef.current = null;
     const now = Date.now();
     if (now - lastIdleRefreshAtRef.current < IDLE_SCAN_DEDUPE_MS) return;
@@ -1710,17 +1759,18 @@ export default function PhotosPage() {
     /**
      * `trashed` is filled as each delete succeeds, so a partial failure can
      * retry only the items that are still there. `token` is the dialog this
-     * batch was started from. The returned snapshot goes to `onError` so a
-     * lost response can be matched against entries that were not in Trash
-     * when the batch began.
-     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], token?: number }} args
+     * batch was started from. `before` is the original pre-batch snapshot,
+     * carried by the retry list so a lost delete's Trash entry still counts as
+     * new on the next attempt. The returned snapshot goes to `onError` so the
+     * reconciliation probe can compare against it.
+     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], token?: number, before?: Record<string, Set<string>|null> }} args
      * @returns {Promise<Record<string, Set<string>|null>>}
      */
     // Mutation callbacks receive `onMutate`'s result as their third argument;
     // a value returned by mutationFn is not passed to onError. Capture the
     // pre-delete Trash snapshot here so the reconciliation probe can compare
     // against it.
-    onMutate: async ({ items }) => snapshotTrashEntries(items),
+    onMutate: async ({ items, before }) => snapshotForTrashBatch(items, before),
     mutationFn: async (args) => {
       const { items, trashed } = args;
       for (const photo of items) {
@@ -1785,7 +1835,10 @@ export default function PhotosPage() {
       // newer confirmation's selection with this batch's leftovers.
       if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) {
         trashBulkOpenRef.current = true;
-        setTrashBulk(retry);
+        // Keep each surviving photo paired with the snapshot taken before the
+        // first delete, so a landed-but-unconfirmed delete is not mistaken for
+        // an old Trash entry when the retry runs.
+        setTrashBulk({ items: retry, before });
         setError(apiErrorMessage(err));
       } else {
         // The dialog is gone, so there is no inline home for this failure.
@@ -3315,7 +3368,7 @@ export default function PhotosPage() {
         onTrash={() => {
           trashBulkTokenRef.current += 1;
           trashBulkOpenRef.current = true;
-          setTrashBulk(selection.selectedItems);
+          setTrashBulk({ items: selection.selectedItems });
         }}
       />
 
@@ -3388,13 +3441,14 @@ export default function PhotosPage() {
           // toast next to the success one.
           setError(null);
           trashMany.mutate({
-            items: trashBulk,
+            items: trashBulk.items,
             trashed: [],
             token: trashBulkTokenRef.current,
+            before: trashBulk.before,
           });
         }}
         title="Move selected to trash?"
-        message={`Luna will move ${trashBulk?.length || 0} items to Trash. You can restore them from Files later.`}
+        message={`Luna will move ${trashBulk?.items.length || 0} items to Trash. You can restore them from Files later.`}
         variant="danger-undoable"
         confirmLabel="Move to trash"
         loading={trashMany.isPending}
