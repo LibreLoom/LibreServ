@@ -32,7 +32,7 @@ function AppCatalogCard({ app, isInstalled, instance, onInstall, onManage, index
 
   return (
     <div className="animate-card-stagger" style={{ animationDelay: `${Math.min(index, 8) * 60}ms` }}>
-    <Card className="relative flex flex-col h-full" noHeightAnim noPopIn>
+    <Card className="relative flex flex-col h-full" noHeightAnim>
       {instance && statusConf && (
         <LayeredPill
           mono

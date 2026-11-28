@@ -165,13 +165,12 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
           style={/** @type {any} */ ({ "--day-photos": group.items.length })}
         >
           <div className={`grid gap-1 ${gridClass}`}>
-            {group.items.map(({ photo, index }) => {
+            {group.items.map(({ photo }) => {
               const key = photoSelectionKey(photo);
               return (
                 <PhotoThumb
                   key={key || `${photo.drive_id}/${photo.path}`}
                   photo={photo}
-                  index={index}
                   sizes={thumbSizes}
                   selected={!!selectedKeys?.has(key)}
                   selectMode={selectMode}

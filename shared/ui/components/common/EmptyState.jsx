@@ -20,7 +20,6 @@ export default function EmptyState({
   action,
   className = "",
   surface = "secondary",
-  = false,
 }) {
   const textClass = surface === "primary" ? "text-secondary" : "text-primary";
   return (

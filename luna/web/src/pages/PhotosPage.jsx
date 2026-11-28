@@ -2304,11 +2304,10 @@ export default function PhotosPage() {
                 </Button>
               </div>
               <div className="grid grid-cols-3 gap-1 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
-                {(group.items || []).map((photo, index) => (
+                {(group.items || []).map((photo) => (
                   <PhotoThumb
                     key={photoSelectionKey(photo)}
                     photo={photo}
-                    index={index}
                     selected={selection.selected.has(photoSelectionKey(photo))}
                     selectMode={selection.selectMode}
                     onOpen={selection.selectMode ? undefined : openPhoto}
@@ -2723,7 +2722,7 @@ function AlbumsPanel({
         />
       ) : (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
-          {sorted.map((album, index) => {
+          {sorted.map((album) => {
             const manage = canManageAlbum(album, currentUser);
             return (
             <div

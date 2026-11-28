@@ -25,7 +25,6 @@ function Card({
   children,
   className = "",
   late = false,
-  = false,
   noHeightAnim = false,
   icon: Icon,
   title,

@@ -240,7 +240,6 @@ export default function ExternalServicesCategory({
           onDeactivate={onDeactivateConnect}
           onOpenPlanPage={onOpenPlanPage}
           loading={loading}
-          noPopIn
         />
       </div>
 

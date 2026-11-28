@@ -6,7 +6,7 @@ import PhotoTimeline, { groupByDay } from "./PhotoTimeline.jsx";
 describe("PhotoThumb animation", () => {
   it("is still on first paint and keeps its reduced-motion classes", () => {
     const photo = { name: "beach.jpg", path: "beach.jpg", drive_id: "d1", thumb: "/t.jpg" };
-    render(<PhotoThumb photo={photo} index={2} />);
+    render(<PhotoThumb photo={photo} />);
 
     const button = screen.getByRole("button", { name: "beach.jpg" });
     expect(button.className).not.toContain("animate-cascade-in");
@@ -15,7 +15,7 @@ describe("PhotoThumb animation", () => {
 
   it("calculates animationDelay sequentially and sets animationFillMode backwards", () => {
     const photo = { name: "sunset.jpg", path: "sunset.jpg", drive_id: "d1" };
-    render(<PhotoThumb photo={photo} index={4} />);
+    render(<PhotoThumb photo={photo} />);
 
     const button = screen.getByRole("button", { name: "sunset.jpg" });
     // 4 * 35ms = 140ms
@@ -25,7 +25,7 @@ describe("PhotoThumb animation", () => {
 
   it("only cascades the first 30 items; later ones appear at once", () => {
     const photo = { name: "mountain.jpg", path: "mountain.jpg", drive_id: "d1" };
-    render(<PhotoThumb photo={photo} index={45} />);
+    render(<PhotoThumb photo={photo} />);
 
     const button = screen.getByRole("button", { name: "mountain.jpg" });
     // A page loaded after a scroll must not wait out the first screen's cascade.
@@ -35,7 +35,7 @@ describe("PhotoThumb animation", () => {
 
   it("marks the thumbnail loaded on load, without re-rendering the cell", () => {
     const photo = { name: "photo.jpg", path: "photo.jpg", drive_id: "d1", thumb: "/thumb.jpg" };
-    const { container } = render(<PhotoThumb photo={photo} index={0} />);
+    const { container } = render(<PhotoThumb photo={photo} />);
 
     const img = container.querySelector("img");
     expect(img).toBeInTheDocument();

@@ -24,7 +24,6 @@ export default function ConnectStatusCard({
   onDeactivate,
   onOpenPlanPage,
   loading = false,
-  noPopIn = false,
 }) {
   const [showTokenInput, setShowTokenInput] = useState(false);
   const [connectKey, setConnectKey] = useState("");
@@ -40,7 +39,7 @@ export default function ConnectStatusCard({
   if (!connected) {
     return (
       <>
-        <Card icon={Plug} title="Sol Connect" noHeightAnim noPopIn={noPopIn} data-slot="connect-status-card">
+        <Card icon={Plug} title="Sol Connect" noHeightAnim data-slot="connect-status-card">
           <div className="p-5 space-y-4">
           <p className="text-sm">
             Sol Connect handles the external services your server needs —
@@ -127,7 +126,7 @@ export default function ConnectStatusCard({
   }
 
   return (
-    <Card icon={PlugZap} title="Sol Connect" noHeightAnim noPopIn={noPopIn} data-slot="connect-status-card">
+    <Card icon={PlugZap} title="Sol Connect" noHeightAnim data-slot="connect-status-card">
       <div className="p-5 space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">

@@ -427,11 +427,10 @@ function PublicShareSession() {
                 />
               ) : (
                 <div className="grid grid-cols-3 gap-1 sm:grid-cols-4 md:grid-cols-5">
-                  {albumItems.map((photo, index) => (
+                  {albumItems.map((photo) => (
                     <PhotoThumb
                       key={photoSelectionKey(photo) || `${photo.drive_id}/${photo.path}`}
                       photo={photo}
-                      index={index}
                       selectMode={selection.selectMode}
                       selected={selection.selected.has(photoSelectionKey(photo))}
                       onToggle={selection.toggle}

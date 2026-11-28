@@ -117,7 +117,6 @@ function NoAppsCard() {
   return (
     <div className="xl:col-span-2 h-full">
       <Card
-        noPopIn
         noHeightAnim
         padding={false}
         className="h-full flex flex-col items-center justify-center text-center py-12 px-6"

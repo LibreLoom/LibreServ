@@ -25,15 +25,6 @@ function SettingsContent({ category }) {
     setSwitched(true);
   }
   const enter = switched ? "motion-safe:animate-in motion-safe:fade-in duration-150" : "";
-  // The first category is part of the page, so it just appears. Switching
-  // category is a change, so the new one fades in.
-  const [shown, setShown] = useState(category);
-  const [switched, setSwitched] = useState(false);
-  if (category !== shown) {
-    setShown(category);
-    setSwitched(true);
-  }
-  const enter = switched ? "motion-safe:animate-in motion-safe:fade-in duration-150" : "";
 
   return (
     <div data-slot="settings-content" className="space-y-4">

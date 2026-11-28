@@ -292,7 +292,7 @@ export default function LogsViewer({
           </div>
         </div>
 
-        <Card noPopIn padding={false} className="flex flex-col min-h-0 overflow-hidden border border-primary/15">
+        <Card padding={false} className="flex flex-col min-h-0 overflow-hidden border border-primary/15">
           <div
             ref={outputRef}
             className="overflow-auto px-2 sm:px-4 py-3 font-sans text-[11px] sm:text-xs leading-6 max-h-[50vh] sm:max-h-[60vh]"

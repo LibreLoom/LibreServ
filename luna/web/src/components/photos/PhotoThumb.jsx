@@ -54,8 +54,6 @@ const LONG_PRESS_MS = 450;
  *   onDragSelectEnter?: (photo: PhotosPhoto) => void,
  *   selected?: boolean,
  *   selectMode?: boolean,
- *   index?: number,
- *   staggerIndex?: number,
  *   style?: object,
  *   sizes?: string,
  * }} props
@@ -71,8 +69,6 @@ function PhotoThumb({
   onDragSelectEnter = undefined,
   selected = false,
   selectMode = false,
-  index = undefined,
-  staggerIndex = undefined,
   style = undefined,
   sizes = undefined,
 }) {
@@ -284,8 +280,6 @@ PhotoThumb.propTypes = {
   onDragSelectEnter: PropTypes.func,
   selected: PropTypes.bool,
   selectMode: PropTypes.bool,
-  index: PropTypes.number,
-  staggerIndex: PropTypes.number,
   style: PropTypes.object,
   sizes: PropTypes.string,
 };
@@ -298,8 +292,6 @@ PhotoThumb.defaultProps = {
   onDragSelectEnter: undefined,
   selected: false,
   selectMode: false,
-  index: undefined,
-  staggerIndex: undefined,
   style: undefined,
   sizes: undefined,
 };
