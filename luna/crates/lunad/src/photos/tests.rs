@@ -1469,7 +1469,11 @@ fn a_marked_folder_and_its_subfolders_stay_out_of_the_gallery() {
     assert!(rel_excluded(root, "Trips/Spain/plaza.jpg"));
     assert!(!rel_excluded(root, "Scans/receipt.jpg"));
     // A live-indexed photo in a marked folder is refused too.
-    assert!(index_one_meta("d1", root, "Trips/beach.jpg").unwrap().is_none());
+    assert!(
+        index_one_meta("d1", root, "Trips/beach.jpg")
+            .unwrap()
+            .is_none()
+    );
 
     set_folder_excluded(root, "Trips", false).unwrap();
     assert!(!rel_excluded(root, "Trips/Spain/plaza.jpg"));

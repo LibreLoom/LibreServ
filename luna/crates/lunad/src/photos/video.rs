@@ -55,9 +55,16 @@ fn run_ffprobe(src: &Path) -> Option<String> {
     io.limit_memory(super::DECODE_MEMORY);
     let input = io.input_path(src).ok()?;
     let mut cmd = std::process::Command::new(ffprobe);
-    cmd.args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
-        .arg(&input)
-        .stderr(std::process::Stdio::null());
+    cmd.args([
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+    ])
+    .arg(&input)
+    .stderr(std::process::Stdio::null());
     let out = crate::sandbox::output(&mut cmd, &io, std::time::Duration::from_secs(15)).ok()?;
     if !out.status.success() {
         return None;
@@ -71,10 +78,11 @@ pub(crate) fn parse_probe(json: &str) -> Option<VideoMeta> {
     let format = root.get("format");
     let mut meta = VideoMeta::default();
 
-    if let Some(secs) = format
-        .and_then(|f| f.get("duration"))
-        .and_then(|d| d.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| d.as_f64()))
-        && secs.is_finite()
+    if let Some(secs) = format.and_then(|f| f.get("duration")).and_then(|d| {
+        d.as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .or_else(|| d.as_f64())
+    }) && secs.is_finite()
         && secs > 0.0
     {
         meta.duration_secs = secs.round().clamp(0.0, u32::MAX as f64) as u32;
@@ -139,7 +147,10 @@ fn rotation_degrees(stream: &Value) -> i64 {
         .get("side_data_list")
         .and_then(Value::as_array)
         .and_then(|list| list.iter().find_map(|d| d.get("rotation")))
-        .and_then(|r| r.as_f64().or_else(|| r.as_str().and_then(|s| s.parse().ok())));
+        .and_then(|r| {
+            r.as_f64()
+                .or_else(|| r.as_str().and_then(|s| s.parse().ok()))
+        });
     let from_tag = stream
         .get("tags")
         .and_then(|t| tag(t, "rotate"))
@@ -156,7 +167,13 @@ pub(crate) fn parse_video_time(raw: &str) -> Option<i64> {
     if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b' ') {
         return None;
     }
-    let exif_style = format!("{}:{}:{} {}", s.get(0..4)?, s.get(5..7)?, s.get(8..10)?, s.get(11..19)?);
+    let exif_style = format!(
+        "{}:{}:{} {}",
+        s.get(0..4)?,
+        s.get(5..7)?,
+        s.get(8..10)?,
+        s.get(11..19)?
+    );
     let year: i32 = s.get(0..4)?.parse().ok()?;
     // Cameras with no clock write the container epoch.
     if year < 1971 {
@@ -194,8 +211,14 @@ mod tests {
 
     #[test]
     fn iso6709_reads_lat_lon_and_ignores_altitude() {
-        assert_eq!(parse_iso6709("+37.7749-122.4194+012.000/"), Some((37.7749, -122.4194)));
-        assert_eq!(parse_iso6709("-33.8688+151.2093/"), Some((-33.8688, 151.2093)));
+        assert_eq!(
+            parse_iso6709("+37.7749-122.4194+012.000/"),
+            Some((37.7749, -122.4194))
+        );
+        assert_eq!(
+            parse_iso6709("-33.8688+151.2093/"),
+            Some((-33.8688, 151.2093))
+        );
         assert_eq!(parse_iso6709("+0.0000+0.0000/"), None);
         assert_eq!(parse_iso6709("garbage"), None);
         assert_eq!(parse_iso6709("+95.0+10.0/"), None);
@@ -231,7 +254,10 @@ mod tests {
         let m = parse_probe(json).unwrap();
         assert_eq!((m.width, m.height), (1080, 1920));
         assert_eq!(m.duration_secs, 13);
-        assert_eq!(m.taken_at, super::super::exif::parse_exif_datetime("2024:05:01 12:34:56"));
+        assert_eq!(
+            m.taken_at,
+            super::super::exif::parse_exif_datetime("2024:05:01 12:34:56")
+        );
         assert_eq!((m.lat, m.lon), (Some(37.7749), Some(-122.4194)));
         assert_eq!(m.camera_make.as_deref(), Some("Apple"));
         assert_eq!(m.camera_model.as_deref(), Some("iPhone 15"));

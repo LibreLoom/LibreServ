@@ -1533,12 +1533,12 @@ async fn photos_excluded_get(
         check_inspect(&state, &user, &id, &rel)?;
         let root = photos_folder_root(&state, &id, &rel)?;
         let (dir, inherited) = (
-            crate::photos::folder_excluded(
-                &root.join(crate::private::disk_rel(&root, &rel)),
-            ),
+            crate::photos::folder_excluded(&root.join(crate::private::disk_rel(&root, &rel))),
             crate::photos::rel_dir_excluded(&root, parent_of(&rel)),
         );
-        Ok(Json(json!({ "excluded": dir, "inherited": inherited && !dir })))
+        Ok(Json(
+            json!({ "excluded": dir, "inherited": inherited && !dir }),
+        ))
     })
     .await
 }

@@ -579,7 +579,6 @@ mod tests {
             has_default_route: true,
             connect_hostname: Some("photos.luna.servers.libreloom.org".into()),
             problems: vec![],
-            ..Default::default()
         });
         assert!(!text.contains("Device token"));
         assert!(!text.contains("Verification code"));

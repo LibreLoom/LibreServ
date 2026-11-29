@@ -159,7 +159,7 @@ fn strings_text<R: Read>(input: &mut R, out: &mut TextSink) -> Result<()> {
     // Readable runs, ASCII/UTF-8 first, then UTF-16LE (Windows programs).
     let lossy = String::from_utf8_lossy(&bytes);
     let mut run = String::new();
-    let mut flush = |run: &mut String, out: &mut TextSink| {
+    let flush = |run: &mut String, out: &mut TextSink| {
         if run.chars().count() >= STRINGS_MIN_RUN
             && run.chars().filter(|c| c.is_alphabetic()).count() * 2 >= run.chars().count()
         {
@@ -179,7 +179,8 @@ fn strings_text<R: Read>(input: &mut R, out: &mut TextSink) -> Result<()> {
         }
     }
     flush(&mut run, out);
-    for pair in bytes.chunks_exact(2) {
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for pair in pairs {
         if out.is_full() {
             return Ok(());
         }
