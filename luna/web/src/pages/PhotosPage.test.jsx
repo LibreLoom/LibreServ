@@ -3701,7 +3701,7 @@ describe("PhotosPage", () => {
     fireEvent.click(await screen.findByRole("radio", { name: /^Albums$/i }));
     fireEvent.click(await screen.findByRole("button", { name: /Smart albums/i }));
     fireEvent.click(await screen.findByRole("option", { name: /Possible duplicates/i }));
-    expect(await screen.findByText("one.jpg · 1 copies")).toBeInTheDocument();
+    expect(await screen.findByText("one.jpg \u00b7 1 copies")).toBeInTheDocument();
 
     // Back on the Library timeline the stale row is still blocked; selecting
     // it must not offer another delete.
@@ -3728,6 +3728,152 @@ describe("PhotosPage", () => {
       .getByRole("button", { name: "Move to trash" }));
     await waitFor(() => expect(deletes).toHaveLength(2));
     expect(deletes[1].size).toBe("9999");
+  });
+
+  it("a response fetched before a block cannot release it with a new identity", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    const photos = [
+      { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+    ];
+    stubPhotosFetch({ photosItems: photos });
+    const baseFetch = globalThis.fetch;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    const deleted = [];
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
+        deleted.push(u);
+        return new Response(JSON.stringify({
+          error: "Luna can't check that move anymore. Refresh Photos and try again.",
+          code: "expired_receipt",
+        }), { status: 409, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+
+    fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Move to trash?" }))
+      .getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deleted).toHaveLength(1));
+    expect(await screen.findByText("Luna couldn't check that move.")).toBeInTheDocument();
+
+    const replacement = {
+      drive_id: "a", path: "one.jpg", name: "one.jpg", size: 9999,
+      taken_at: 1_700_000_300, thumb: "/t1b", kind: "image",
+    };
+    const putPage = (requestedAt) => {
+      client.setQueriesData({ queryKey: ["photos"] }, (old) =>
+        old?.pages
+          ? {
+              ...old,
+              pages: old.pages.map((page, i) =>
+                i === 0 ? { ...page, requestedAt, items: [replacement] } : page),
+            }
+          : old);
+    };
+
+    // Even with new bytes, a row from a request started before the block must
+    // not release it: dataUpdatedAt records only the later commit time.
+    await act(async () => {
+      putPage(now - 10);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Move to trash?" })).not.toBeInTheDocument(),
+    );
+    expect(deleted).toHaveLength(1);
+
+    // A request started after the block can release it with the same row.
+    now += 1000;
+    await act(async () => {
+      putPage(now);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Move to trash?" }))
+      .getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deleted).toHaveLength(2));
+    nowSpy.mockRestore();
+  });
+
+  it("a fresh Duplicates response releases a block made in Possible duplicates", async () => {
+    window.history.replaceState(null, "", "/photos#albums");
+    stubPhotosFetch();
+    const baseFetch = globalThis.fetch;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    const deleted = [];
+    let duplicateSize = 1200;
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
+        deleted.push(u);
+        return new Response(JSON.stringify({
+          error: "Luna can't check that move anymore. Refresh Photos and try again.",
+          code: "expired_receipt",
+        }), { status: 409, headers: jsonHeaders });
+      }
+      if (u.includes("/photos/duplicates")) {
+        return new Response(JSON.stringify({ groups: [{
+          key: "g1",
+          name: "one.jpg",
+          items: [{
+            drive_id: "a", path: "one.jpg", name: "one.jpg", size: duplicateSize,
+            taken_at: 1_700_000_300, thumb: "/t1b", kind: "image",
+          }],
+        }] }), { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Smart albums/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /Possible duplicates/i }));
+    expect(await screen.findByText("one.jpg \u00b7 1 copies")).toBeInTheDocument();
+
+    fireEvent.contextMenu((await screen.findAllByLabelText("one.jpg"))[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deleted).toHaveLength(1));
+    expect(await screen.findByText("Luna couldn't check that move.")).toBeInTheDocument();
+
+    // A Library refresh is a different query and cannot release this block.
+    fireEvent.click(await screen.findByRole("radio", { name: /^Library$/i }));
+    now += 1000;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["photos"] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.click(await screen.findByRole("radio", { name: /^Albums$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Smart albums/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /Possible duplicates/i }));
+    fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
+    expect(screen.queryByRole("dialog", { name: "Move to trash?" })).not.toBeInTheDocument();
+    expect(deleted).toHaveLength(1);
+
+    // A fresh response from the query that supplied the row releases it.
+    duplicateSize = 9999;
+    now += 1000;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["photos-duplicates"] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(await screen.findByText("one.jpg \u00b7 1 copies")).toBeInTheDocument();
+    fireEvent.contextMenu((await screen.findAllByLabelText("one.jpg"))[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Move selected to trash?" }))
+      .getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deleted).toHaveLength(2));
+    nowSpy.mockRestore();
   });
 
   it("blocks only the photo whose receipt expires mid-batch and moves the rest", async () => {
@@ -4595,6 +4741,7 @@ describe("PhotosPage", () => {
     expect(laterCalls).toBe(before);
     await act(async () => { releaseFirst(); });
     await waitFor(() => expect(firstCalls).toBeGreaterThan(1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
     await act(async () => {
       observerCallback?.([/** @type {any} */ ({ isIntersecting: true })], /** @type {any} */ ({}));
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));

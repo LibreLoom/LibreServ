@@ -77,6 +77,21 @@ import {
 
 /** @typedef {import("../components/photos/PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
+/** Blocks made in Possible duplicates release from that query, not the timeline. */
+const DUPLICATES_QUERY_KEY = "photos-duplicates";
+
+// Request starts live outside render scope: a look-ahead fetch stamps its URL
+// here, and the page that consumes that answer inherits the earlier start.
+const listingStarts = new Map();
+const rememberListingStart = (url) => {
+  if (!listingStarts.has(url)) listingStarts.set(url, Date.now());
+};
+const takeListingStamp = (url) => {
+  const startedAt = listingStarts.get(url) ?? Date.now();
+  listingStarts.delete(url);
+  return startedAt;
+};
+
 /**
  * A timeline refresh held until pagination settles. An unchanged poll tick
  * (`completion: false`) may be collapsed by the idle throttle; a real index
@@ -755,14 +770,14 @@ export default function PhotosPage() {
   // new id instead of one that may have aged past the receipt window.
   const trashOpRef = useRef(/** @type {Map<string, string>} */ (new Map()));
   // A path whose receipt can no longer prove a move stays blocked until a
-  // successful fetch started after the block supplies a row with a NEW
+  // successful fetch STARTED after the block supplies a row with a NEW
   // identity. Cancelling a dialog, waiting out a timer, or switching to a view
   // that merely has a cached row must not release it: the stale row can still
   // be selected, and a fresh id would then trash a same-size replacement.
-  // `updatedAt` is the timeline query's stamp at block time and `listKey`
-  // binds the release to the list that was actually open.
+  // `startedAt` is the request's start (not `dataUpdatedAt`, which records the
+  // commit), and `queryKey` binds the release to the view that supplied the row.
   const blockedTrashPathsRef = useRef(
-    /** @type {Map<string, { fingerprint: string, updatedAt: number, listKey: string }>} */ (
+    /** @type {Map<string, { fingerprint: string, startedAt: number, queryKey: string }>} */ (
       new Map()
     ),
   );
@@ -1300,8 +1315,16 @@ export default function PhotosPage() {
   const photoQuery = useInfiniteQuery({
     queryKey: listKey,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) =>
-      takeListingPage(photosUrl({ ...listOpts, offset: pageParam }), getJson, { first: !pageParam }),
+    queryFn: ({ pageParam }) => {
+      const url = photosUrl({ ...listOpts, offset: pageParam });
+      const first = !pageParam;
+      if (first) listingStarts.clear();
+      const requestedAt = takeListingStamp(url);
+      return takeListingPage(url, getJson, { first }).then((page) => ({
+        ...page,
+        requestedAt,
+      }));
+    },
     getNextPageParam: (last) => (last?.has_more ? last.next_offset : undefined),
     enabled: !placesMapOverview && !duplicatesView,
   });
@@ -1314,12 +1337,23 @@ export default function PhotosPage() {
       ? photosUrl({ ...listOpts, offset: lastListPage.next_offset })
       : "";
   useEffect(() => {
-    if (nextListUrl) fetchListingAhead(nextListUrl, (url) => getJson(url, { priority: "low" }));
+    if (nextListUrl) {
+      fetchListingAhead(nextListUrl, (url) => {
+        rememberListingStart(url);
+        return getJson(url, { priority: "low" });
+      });
+    }
   }, [nextListUrl]);
 
   const duplicates = useQuery({
-    queryKey: ["photos-duplicates"],
-    queryFn: () => getJson("/api/v1/photos/duplicates?limit=50"),
+    queryKey: [DUPLICATES_QUERY_KEY],
+    queryFn: () => {
+      const requestedAt = Date.now();
+      return getJson("/api/v1/photos/duplicates?limit=50").then((data) => ({
+        ...data,
+        requestedAt,
+      }));
+    },
     enabled: duplicatesView,
   });
 
@@ -1336,35 +1370,62 @@ export default function PhotosPage() {
     [duplicatesView, duplicatePhotos, photoQuery.data],
   );
 
-  // Only a successful fetch of the active timeline started AFTER the block may
-  // release it. A cached row from Duplicates (or another list) can show new
-  // facts without any refresh having landed, and a failed, paused or still
-  // running fetch leaves exactly the stale row we blocked. Keep the row that
-  // did release the block so confirmations use its facts, not a cached object.
+  // Only a successful fetch of the SAME view, started AFTER the block, may
+  // release it. A page fetched ahead of the scroll is stamped with its own
+  // request start, so consuming it later cannot pass this check. A cached row
+  // from another view can show new facts without any refresh landing, and a
+  // failed, paused or still running fetch leaves exactly the stale row we
+  // blocked. Keep the row that released the block so confirmations use its
+  // facts, not a cached object.
   useEffect(() => {
     const blocked = blockedTrashPathsRef.current;
+    if (!blocked.size) return;
+    /** @type {{ queryKey: string, startedAt: number, rows: PhotosPhoto[] }[]} */
+    const sources = [];
     if (
-      !blocked.size ||
-      duplicatesView ||
-      !photoQuery.isSuccess ||
-      photoQuery.isPaused ||
-      photoQuery.isFetching
-    ) return;
-    const updatedAt = photoQuery.dataUpdatedAt;
-    if (!updatedAt) return;
-    const timeline = photoQuery.data?.pages?.flatMap((p) => p.items || []) || [];
+      !duplicatesView &&
+      photoQuery.isSuccess &&
+      !photoQuery.isPaused &&
+      !photoQuery.isFetching
+    ) {
+      for (const page of photoQuery.data?.pages || []) {
+        if (!page?.requestedAt) continue;
+        sources.push({
+          queryKey: jumpListKey,
+          startedAt: page.requestedAt,
+          rows: page.items || [],
+        });
+      }
+    }
+    if (duplicatesView && duplicates.isSuccess && !duplicates.isFetching) {
+      const startedAt = duplicates.data?.requestedAt;
+      if (startedAt) {
+        sources.push({
+          queryKey: DUPLICATES_QUERY_KEY,
+          startedAt,
+          rows: duplicatePhotos,
+        });
+      }
+    }
+    if (!sources.length) return;
     for (const [key, entry] of blocked) {
-      if (entry.listKey !== jumpListKey || updatedAt <= entry.updatedAt) continue;
-      const fresh = timeline.find((p) => photoSelectionKey(p) === key);
-      if (!fresh || photoFingerprint(fresh) === entry.fingerprint) continue;
-      blocked.delete(key);
-      refreshedTrashRowsRef.current.set(key, fresh);
+      for (const source of sources) {
+        if (source.queryKey !== entry.queryKey || source.startedAt <= entry.startedAt) continue;
+        const fresh = source.rows.find((p) => photoSelectionKey(p) === key);
+        if (!fresh || photoFingerprint(fresh) === entry.fingerprint) continue;
+        blocked.delete(key);
+        refreshedTrashRowsRef.current.set(key, fresh);
+        break;
+      }
     }
   }, [
     duplicatesView,
+    duplicatePhotos,
+    duplicates.data,
+    duplicates.isSuccess,
+    duplicates.isFetching,
     jumpListKey,
     photoQuery.data,
-    photoQuery.dataUpdatedAt,
     photoQuery.isSuccess,
     photoQuery.isPaused,
     photoQuery.isFetching,
@@ -2136,17 +2197,24 @@ export default function PhotosPage() {
 
   /**
    * Block a path whose move can no longer be proved. Drop the retained id and
-   * the stale selection, but keep the path on the blocked list: only a
-   * successful fetch of this list started now, with a new identity, may
-   * release it.
+   * the stale selection, but keep the path on the blocked list: only a fresh
+   * response from the view that supplied this row, started now, may release
+   * it.
    * @param {PhotosPhoto} photo
    */
   const blockTrashPath = (photo) => {
     const key = photoSelectionKey(photo);
+    const sourcePage = duplicatesView
+      ? null
+      : (photoQuery.data?.pages || []).find((page) =>
+          (page?.items || []).some((item) => photoSelectionKey(item) === key));
+    const startedAt = duplicatesView
+      ? (duplicates.data?.requestedAt ?? Date.now())
+      : (sourcePage?.requestedAt ?? Date.now());
     blockedTrashPathsRef.current.set(key, {
       fingerprint: photoFingerprint(photo),
-      updatedAt: photoQuery.dataUpdatedAt,
-      listKey: jumpListKey,
+      startedAt,
+      queryKey: duplicatesView ? DUPLICATES_QUERY_KEY : jumpListKey,
     });
     refreshedTrashRowsRef.current.delete(key);
     forgetTrashMove(photo);

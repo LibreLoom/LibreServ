@@ -3873,10 +3873,12 @@ async fn a_failed_bookkeeping_keeps_the_rename_for_receipt_repair() {
     let moved = trash.join(format!("{leaf}.responses.sqlite"));
     assert!(moved.exists(), "the answers moved with the private row");
     assert!(!answers.exists());
-    assert!(
-        files::trash_meta_map(mount.path()).get(&entry).is_none(),
-        "provenance was not written"
-    );
+    // Provenance is written before the rename, so a failure in the rest of
+    // the bookkeeping cannot leave an entry an Admin would take for unowned.
+    let meta = files::trash_meta_map(mount.path());
+    let meta = meta.get(&entry).expect("provenance landed with the rename");
+    assert_eq!(meta.original_path, "family/rsvp.lunaform");
+    assert_eq!(meta.private_owner, sam_id);
     let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
     assert!(
         !crate::db::get_delete_receipt(&conn, op)
@@ -4317,12 +4319,14 @@ async fn an_old_untimestamped_receipt_still_refuses_a_replay() {
 
 /// Records the successful `GET .../files/delete-receipt` shape for the web
 /// contract fixture. A full `./ci run -p luna` writes that fixture; this test
-/// also pins the response a client uses to reconcile a lost delete answer.
+/// also pins the response a client uses to reconcile a lost delete answer. A
+/// completed receipt must answer without hashing the landed entry, even when
+/// that entry can no longer be read.
 #[tokio::test]
 async fn a_completed_delete_receipt_answers_a_get() {
     let mount = tempfile::tempdir().unwrap();
     std::fs::write(mount.path().join("receipt.txt"), b"hi").unwrap();
-    let (_dir, app) = test_app(mount.path());
+    let (_dir, app, state) = test_app_with_state(mount.path());
     let (cookie, csrf) = admin_cookie(&app).await;
 
     let deleted = call(
@@ -4342,6 +4346,13 @@ async fn a_completed_delete_receipt_answers_a_get() {
         .unwrap();
     let moved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let trash_path = moved["trash_path"].as_str().unwrap().to_string();
+    let landing = {
+        let conn = state.db.lock().unwrap();
+        files::trash_entry_disk_path(&conn, "photos", "receipt.txt", &trash_path)
+            .unwrap()
+            .unwrap()
+    };
+    files::fail_test_fingerprint(&landing);
 
     let res = call(
         &app,
@@ -4354,6 +4365,7 @@ async fn a_completed_delete_receipt_answers_a_get() {
         ),
     )
     .await;
+    files::clear_test_fingerprint_failures();
     assert_eq!(res.status(), 200);
     let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
         .await
@@ -4362,4 +4374,130 @@ async fn a_completed_delete_receipt_answers_a_get() {
     assert_eq!(receipt["completed"], true);
     assert_eq!(receipt["path"], "receipt.txt");
     assert_eq!(receipt["trash_path"], trash_path);
+}
+
+/// A delete with no receipt still writes provenance before the rename. A
+/// bookkeeping failure afterwards must not leave a private file in Trash with
+/// no owner, which is the case the listing would otherwise show to an Admin.
+#[tokio::test]
+async fn provenance_is_durable_before_a_no_receipt_rename() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("family")).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (_cookie, _csrf, sam_id) = admin_and_sam(&app).await;
+    crate::private::create(mount.path(), "family/secret.txt", &sam_id).unwrap();
+    let disk = crate::private::disk_rel(mount.path(), "family/secret.txt");
+    std::fs::write(mount.path().join(&disk), b"secret").unwrap();
+
+    let prefix = "1710000123-42";
+    let entry = format!("{prefix}-secret.txt");
+    files::fail_test_trash_bookkeeping(&entry);
+    let result = {
+        let conn = state.db.lock().unwrap();
+        files::delete_to_trash_prefixed(&conn, "photos", "family/secret.txt", Some(&prefix))
+    };
+    files::clear_test_trash_bookkeeping();
+    assert!(result.is_err(), "the later bookkeeping failure is reported");
+
+    let metas = files::trash_meta_map(mount.path());
+    let meta = metas
+        .get(&entry)
+        .expect("provenance landed before the rename");
+    assert_eq!(meta.original_path, "family/secret.txt");
+    assert_eq!(meta.private_owner, sam_id);
+    assert_eq!(meta.private_path, "family/secret.txt");
+}
+
+#[test]
+fn source_disk_path_refuses_a_symlink_outside_the_drive() {
+    let mount = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), b"secret").unwrap();
+    std::os::unix::fs::symlink(outside.path(), mount.path().join("escape")).unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    assert!(
+        files::source_disk_path(&conn, "photos", "escape/secret.txt").is_err(),
+        "the proof read must use the same confined resolver as the move"
+    );
+}
+
+/// A landed entry that still needs a byte comparison asks for a proof instead
+/// of hashing under the database mutex.
+#[test]
+fn a_landed_entry_asks_for_a_proof_outside_the_lock() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let op = "op-need-proof";
+    files::set_test_trash_nonce(op, 1_710_000_300);
+    let prefix = files::trash_entry_prefix(op);
+    let planned = format!(".luna-trash/{prefix}-photo.jpg");
+    {
+        let conn = state.db.lock().unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        assert!(snapshot.source_content().is_some());
+        files::delete_to_trash_prefixed(&conn, "photos", "photo.jpg", Some(&prefix)).unwrap();
+        assert_eq!(
+            files::trash_entry_matches_with_content(
+                &conn,
+                "photos",
+                "photo.jpg",
+                &planned,
+                op,
+                &snapshot,
+                None,
+            )
+            .unwrap(),
+            files::TrashEntryMatch::NeedContent
+        );
+    }
+    files::clear_test_trash_nonce(op);
+}
+
+/// An ordinary form has the same disk path before and after the rename, so an
+/// empty original path is what proves the recorded answers sidecar is ours.
+#[test]
+fn a_repair_moves_answers_for_an_ordinary_form() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"answers").unwrap();
+    let (dir, _app, _state) = test_app_with_state(mount.path());
+
+    let op = "op-ordinary-sidecar";
+    files::set_test_trash_nonce(op, 1_710_000_400);
+    let prefix = files::trash_entry_prefix(op);
+    let entry = format!("{prefix}-rsvp.lunaform");
+    let planned = format!(".luna-trash/{entry}");
+    let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+    let snapshot = files::trash_move_snapshot(&conn, "photos", "forms/rsvp.lunaform").unwrap();
+    assert_eq!(
+        snapshot.source_disk_path,
+        crate::private::disk_rel(mount.path(), "forms/rsvp.lunaform")
+    );
+    crate::db::begin_delete_receipt_with_snapshot(
+        &conn,
+        op,
+        "u1",
+        "photos",
+        "forms/rsvp.lunaform",
+        None,
+        &planned,
+        &snapshot,
+    )
+    .unwrap();
+
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let trash = layout.trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    files::rename_noreplace(&form, &trash.join(&entry)).unwrap();
+    files::repair_trash_move(&conn, "photos", "forms/rsvp.lunaform", &planned, &snapshot).unwrap();
+    files::clear_test_trash_nonce(op);
+
+    let moved = crate::api::forms::responses_db_for(mount.path(), &trash.join(&entry)).unwrap();
+    assert!(moved.exists(), "the sidecar followed the ordinary form");
+    assert!(!answers.exists());
 }

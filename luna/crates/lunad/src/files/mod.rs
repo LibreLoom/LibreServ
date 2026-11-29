@@ -1820,6 +1820,22 @@ pub fn entry_identity(meta: &std::fs::Metadata) -> (u64, u64) {
 /// regular file that cannot be read is refused rather than downgraded to
 /// filesystem identity alone.
 fn source_fingerprint(path: &Path) -> Result<(Option<String>, Option<u64>), FilesError> {
+    let meta = std::fs::symlink_metadata(path).map_err(FilesError::Io)?;
+    if !meta.is_file() {
+        return Ok((None, None));
+    }
+    let mut file = std::fs::File::open(path).map_err(FilesError::Io)?;
+    let (_dev, _ino, size, hash) = fingerprint_open(&mut file, path)?;
+    Ok((Some(hash), Some(size)))
+}
+
+/// Hash an open handle and take its identity from that SAME handle. A separate
+/// path lookup after the read confirms the path still names the file we read,
+/// so bytes from one file can never be paired with a replacement's dev/inode.
+fn fingerprint_open(
+    file: &mut std::fs::File,
+    path: &Path,
+) -> Result<(u64, u64, u64, String), FilesError> {
     use std::io::Read;
     #[cfg(test)]
     if TEST_FINGERPRINT_FAILURES
@@ -1831,11 +1847,9 @@ fn source_fingerprint(path: &Path) -> Result<(Option<String>, Option<u64>), File
             "test fingerprint read failure",
         )));
     }
-    let meta = std::fs::symlink_metadata(path).map_err(FilesError::Io)?;
-    if !meta.is_file() {
-        return Ok((None, None));
-    }
-    let mut file = std::fs::File::open(path).map_err(FilesError::Io)?;
+    let open_meta = file.metadata().map_err(FilesError::Io)?;
+    let (dev, ino) = entry_identity(&open_meta);
+    let size = open_meta.len();
     let mut hasher = blake3::Hasher::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -1845,10 +1859,15 @@ fn source_fingerprint(path: &Path) -> Result<(Option<String>, Option<u64>), File
         }
         hasher.update(&buf[..n]);
     }
-    Ok((
-        Some(hasher.finalize().to_hex().to_string()),
-        Some(meta.len()),
-    ))
+    let hash = hasher.finalize().to_hex().to_string();
+    let after = std::fs::symlink_metadata(path).map_err(FilesError::Io)?;
+    if !after.is_file() || entry_identity(&after) != (dev, ino) || after.len() != size {
+        return Err(FilesError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the file changed during the content read",
+        )));
+    }
+    Ok((dev, ino, size, hash))
 }
 
 /// Content identity read before the database lock is taken. The dev/inode and
@@ -1862,15 +1881,25 @@ pub struct SourceContent {
     pub hash: String,
 }
 
+/// Whether a landed trash entry belongs to a receipt. `NeedContent` means the
+/// proof has to be hashed outside the database lock: a large file must never
+/// be read while every other database request waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrashEntryMatch {
+    Yes,
+    No,
+    NeedContent,
+}
+
 /// Hash an on-disk entry without holding the database mutex. Folders and
 /// missing entries have nothing to hash and answer `None`.
 pub fn source_content_at(path: &Path) -> Result<Option<SourceContent>, FilesError> {
-    let (hash, size) = source_fingerprint(path)?;
-    let (Some(hash), Some(size)) = (hash, size) else {
-        return Ok(None);
-    };
     let meta = std::fs::symlink_metadata(path).map_err(FilesError::Io)?;
-    let (dev, ino) = entry_identity(&meta);
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    let mut file = std::fs::File::open(path).map_err(FilesError::Io)?;
+    let (dev, ino, size, hash) = fingerprint_open(&mut file, path)?;
     Ok(Some(SourceContent {
         dev,
         ino,
@@ -1898,14 +1927,26 @@ pub fn source_disk_path(
     let root = PathBuf::from(&drive.mount_point);
     let canonical = canonical_rel(rel)?;
     let real = real_rel(&root, &canonical);
-    let original = real.as_ref().trim().trim_matches('/');
-    Ok(root.join(crate::private::disk_rel(&root, original)))
+    // The move resolves with the same jail: an intermediate symlink must not
+    // send the proof read outside the drive root. `resolve_child` applies the
+    // private-name mapping itself, so pass the logical path, not a translated
+    // one (which would fail the private-boundary check).
+    resolve_child(&root, real.as_ref().trim().trim_matches('/')).map_err(FilesError::Path)
 }
 
 /// Where a receipt's planned destination actually lives on disk. Private
 /// entries keep an opaque `.luna-` name there, and a daemon that stopped just
 /// after the rename may still have their row at the original path, so both
 /// spellings are checked before concluding the move never landed.
+/// An on-disk candidate is only usable if following its symlinks still lands
+/// under the drive root. This is the same confinement `resolve_child` gives
+/// the move; opaque private names cannot go through the path jail directly.
+fn confined_existing(root: &Path, candidate: &Path) -> Option<PathBuf> {
+    let canonical_root = root.canonicalize().ok()?;
+    let resolved = candidate.canonicalize().ok()?;
+    resolved.starts_with(&canonical_root).then_some(resolved)
+}
+
 pub fn trash_entry_disk_path(
     conn: &rusqlite::Connection,
     drive_id: &str,
@@ -1918,8 +1959,8 @@ pub fn trash_entry_disk_path(
     let canonical_trash = canonical_rel(trash_path)?;
     let real = real_rel(&root, &canonical_trash);
     let direct = root.join(real.as_ref());
-    if direct.symlink_metadata().is_ok() {
-        return Ok(Some(direct));
+    if let Some(path) = confined_existing(&root, &direct) {
+        return Ok(Some(path));
     }
     let layout = crate::drives::layout::Layout::detect(&root).ok_or_else(|| {
         FilesError::Io(std::io::Error::new(
@@ -1934,8 +1975,8 @@ pub fn trash_entry_disk_path(
             continue;
         };
         let candidate = layout.trash_dir(&root).join(leaf);
-        if candidate.symlink_metadata().is_ok() {
-            return Ok(Some(candidate));
+        if let Some(path) = confined_existing(&root, &candidate) {
+            return Ok(Some(path));
         }
     }
     Ok(None)
@@ -1966,7 +2007,7 @@ pub fn trash_entry_matches(
     op_id: &str,
     snapshot: &db::DeleteSnapshot,
 ) -> Result<bool, FilesError> {
-    trash_entry_matches_with_content(
+    Ok(trash_entry_matches_with_content(
         conn,
         drive_id,
         original_rel,
@@ -1974,12 +2015,14 @@ pub fn trash_entry_matches(
         op_id,
         snapshot,
         None,
-    )
+    )? == TrashEntryMatch::Yes)
 }
 
 /// [`trash_entry_matches`] with the landed entry's fingerprint read before the
 /// DB lock. The proof's dev/inode and length are rechecked against the entry
-/// under the lock, so a swap during the read cannot satisfy the receipt.
+/// under the lock, so a swap during the read cannot satisfy the receipt. When
+/// no proof is supplied but bytes are needed, answer `NeedContent` instead of
+/// hashing here: the caller collects it outside the lock and retries.
 #[allow(clippy::too_many_arguments)]
 pub fn trash_entry_matches_with_content(
     conn: &rusqlite::Connection,
@@ -1989,41 +2032,44 @@ pub fn trash_entry_matches_with_content(
     op_id: &str,
     snapshot: &db::DeleteSnapshot,
     content: Option<&SourceContent>,
-) -> Result<bool, FilesError> {
+) -> Result<TrashEntryMatch, FilesError> {
     let Some(entry) = trash_path.strip_prefix(&format!("{TRASH_API_ALIAS}/")) else {
-        return Ok(false);
+        return Ok(TrashEntryMatch::No);
     };
     // Receipt moves name entries `{time-nonce}-{op-tag}[-{n}]-{name}`. The tag
     // is the second segment and stays the same across retries of one op.
     let tag = trash_op_tag(op_id).to_string();
     if entry.split('-').nth(1) != Some(tag.as_str()) {
-        return Ok(false);
+        return Ok(TrashEntryMatch::No);
     }
     let Some(expected) = snapshot.source_identity() else {
-        return Ok(false);
+        return Ok(TrashEntryMatch::No);
     };
     let Some(path) = trash_entry_disk_path(conn, drive_id, original_rel, trash_path)? else {
-        return Ok(false);
+        return Ok(TrashEntryMatch::No);
     };
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
-        return Ok(false);
+        return Ok(TrashEntryMatch::No);
     };
     if entry_identity(&meta) != expected {
-        return Ok(false);
+        return Ok(TrashEntryMatch::No);
     }
     match snapshot.source_content() {
         Some((hash, size)) => match content {
-            Some(proof) => Ok(proof.hash == hash
-                && proof.size == size
-                && entry_identity(&meta) == (proof.dev, proof.ino)),
-            None => Ok(source_fingerprint(&path)
-                .map(|(actual_hash, actual_size)| {
-                    actual_hash.as_deref() == Some(hash) && actual_size == Some(size)
-                })
-                .unwrap_or(false)),
+            Some(proof) => Ok(
+                if proof.hash == hash
+                    && proof.size == size
+                    && entry_identity(&meta) == (proof.dev, proof.ino)
+                {
+                    TrashEntryMatch::Yes
+                } else {
+                    TrashEntryMatch::No
+                },
+            ),
+            None => Ok(TrashEntryMatch::NeedContent),
         },
         // Folders have only their filesystem identity to go on.
-        None => Ok(true),
+        None => Ok(TrashEntryMatch::Yes),
     }
 }
 
@@ -2110,7 +2156,7 @@ pub fn trash_move_snapshot_with_content(
     // private row makes it impossible to translate from the logical path.
     let disk_path = crate::private::disk_rel(&root, &original);
     let source = root.join(&disk_path);
-    let (source_dev, source_ino) = std::fs::symlink_metadata(&source)
+    let (mut source_dev, mut source_ino) = std::fs::symlink_metadata(&source)
         .map(|meta| {
             let (dev, ino) = entry_identity(&meta);
             (Some(dev), Some(ino))
@@ -2124,6 +2170,10 @@ pub fn trash_move_snapshot_with_content(
                     "the source changed during the content read",
                 )));
             }
+            // The proof's identity came from the open handle that was hashed,
+            // not a later path lookup that might name a replacement.
+            source_dev = Some(proof.dev);
+            source_ino = Some(proof.ino);
             (Some(proof.hash.clone()), Some(proof.size))
         }
         None => match source_fingerprint(&source) {
@@ -2226,6 +2276,38 @@ pub fn delete_to_trash_prefixed(
     delete_to_trash_with_destination(conn, drive_id, rel, prefix, |_| Ok(()))
 }
 
+/// Provenance for an entry still at its original path. This is written to the
+/// drive's trash metadata before the rename, so an entry can never appear in
+/// Trash without the facts that decide who may see it -- not after a crash
+/// between the rename and the bookkeeping, and not when that bookkeeping fails.
+fn trash_meta_before_move(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    original_rel: &str,
+) -> Result<TrashMeta, FilesError> {
+    let drive = drive_root(conn, drive_id)?;
+    let root = PathBuf::from(&drive.mount_point);
+    let trash_rel = real_rel(&root, &canonical_rel(original_rel)?)
+        .into_owned()
+        .trim()
+        .trim_matches('/')
+        .to_string();
+    let provenance = crate::private::item_at(&root, &trash_rel)
+        .map(|item| crate::private::Boundary {
+            path: trash_rel.clone(),
+            owner: item.owner,
+        })
+        .or_else(|| crate::private::boundary_for(&root, &trash_rel));
+    Ok(TrashMeta {
+        original_path: trash_rel,
+        private_owner: provenance
+            .as_ref()
+            .map(|b| b.owner.clone())
+            .unwrap_or_default(),
+        private_path: provenance.map(|b| b.path).unwrap_or_default(),
+    })
+}
+
 /// As [`delete_to_trash_prefixed`], but calls `before_rename` with the exact
 /// API-alias destination immediately before every rename attempt. A receipt
 /// uses this so a crash leaves the name that was actually written: a collision
@@ -2256,9 +2338,21 @@ pub fn delete_to_trash_with_destination(
     let _dest = loop {
         let dest = trash.join(private_leaf.as_deref().unwrap_or(&entry));
         let logical = format!("{}/{entry}", layout.trash_name());
+        // An occupied destination is skipped before anything is written for
+        // it: otherwise a collision could overwrite an earlier entry's
+        // provenance with this file's facts.
         let taken = crate::private::item_at(&root, &logical).is_some()
-            || (private_leaf.is_some() && std::fs::symlink_metadata(trash.join(&entry)).is_ok());
+            || std::fs::symlink_metadata(&dest).is_ok();
         if !taken {
+            // Provenance lands before the rename. From the moment the entry is
+            // visible in Trash, admins can no longer mistake a private file
+            // for one with no owner, even if the daemon stops here or a later
+            // bookkeeping step fails.
+            write_trash_meta(
+                &root,
+                &entry,
+                &trash_meta_before_move(conn, drive_id, &trash_rel)?,
+            )?;
             // Persist the candidate just before the rename. If this candidate
             // loses a race, the next loop iteration overwrites it; if the
             // daemon stops at any other point, the receipt names the entry
@@ -2528,7 +2622,15 @@ pub fn repair_trash_move_with_content(
     // receipt without a recorded path needs the logical-path check.
     let sidecar_is_original = if snapshot.source_disk_path.is_empty() {
         original_free
+    } else if original_free {
+        // The original path is vacant, so nothing can own the recorded disk
+        // path now. An ordinary form's translated path equals that path, and
+        // its answers would otherwise be skipped just because no private
+        // rename changed the spelling.
+        true
     } else {
+        // A replacement holds the path. Only a private replacement gets a new
+        // opaque name, leaving the recorded sidecar ours to move.
         crate::private::disk_rel(&root, &trash_rel) != snapshot.source_disk_path
     };
     if sidecar_is_original {
