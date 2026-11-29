@@ -286,7 +286,16 @@ fn read_small(big: &Path, if_none_match: Option<&str>) -> Option<super::ThumbFet
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let etag = crate::drives::ram_cache::thumb_etag(meta.len(), mtime_secs);
+    // A rebuild deliberately preserves the source's change time. Two builds
+    // can therefore have the same length and mtime while showing different
+    // pixels. The revision stored in the WebP is what distinguishes them, so
+    // carry it in the validator instead of answering an old browser with 304.
+    let stamp = SourceStamp::from_webp(&small)?;
+    let mut revision = String::with_capacity(16);
+    for byte in &stamp.hash[..8] {
+        revision.push_str(&format!("{byte:02x}"));
+    }
+    let etag = format!("\"{:x}-{:x}-{revision}\"", meta.len(), mtime_secs);
     if if_none_match.is_some_and(|v| v.split(',').any(|c| c.trim() == etag)) {
         return Some(super::ThumbFetch::NotModified(etag));
     }
@@ -494,6 +503,10 @@ mod tests {
         let small = small_path(&big).unwrap();
         build_small(&big, &small).unwrap();
         let old_webp = std::fs::read(&small).unwrap();
+        let old_etag = match read_small(&big, None) {
+            Some(super::super::ThumbFetch::Bytes { etag, .. }) => etag,
+            _ => panic!("expected the small thumbnail"),
+        };
         assert!(is_fresh(&big, &small));
 
         solid(image::Rgb([20, 20, 220]));
@@ -515,6 +528,21 @@ mod tests {
         assert!(
             is_fresh(&big, &small),
             "a rebuild from the new bytes is fresh"
+        );
+        let new_etag = match read_small(&big, None) {
+            Some(super::super::ThumbFetch::Bytes { etag, .. }) => etag,
+            _ => panic!("expected the rebuilt small thumbnail"),
+        };
+        assert_ne!(
+            new_etag, old_etag,
+            "the validator must follow the stored source revision"
+        );
+        assert!(
+            matches!(
+                read_small(&big, Some(&old_etag)),
+                Some(super::super::ThumbFetch::Bytes { .. })
+            ),
+            "a browser holding the old pixels must not get 304"
         );
     }
 

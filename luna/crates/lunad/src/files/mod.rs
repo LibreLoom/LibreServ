@@ -3426,10 +3426,15 @@ pub fn reconcile_expired_form_staging(
     if !landed
         && !entry.is_empty()
         && let Some(expected) = snapshot.source_identity()
-        && let Ok(Some(disk)) = trash_entry_disk_path(conn, &drive_id, &original_rel, &trash_path)
+        && let Some(disk) = trash_entry_disk_path(conn, &drive_id, &original_rel, &trash_path)?
     {
-        landed =
-            std::fs::symlink_metadata(disk).is_ok_and(|meta| entry_identity(&meta) == expected);
+        // A read error is not proof the entry never landed. Keep the journal
+        // for a later pass instead of rolling companions back to the live form.
+        match std::fs::symlink_metadata(&disk) {
+            Ok(meta) => landed = entry_identity(&meta) == expected,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(FilesError::Io(e)),
+        }
     }
     if landed {
         // The landing was verified above against the owner recorded before the
@@ -3451,11 +3456,17 @@ pub fn reconcile_expired_form_staging(
                 clear_pending_photo_cleanup(conn, op_id)?;
                 crate::db::finish_delete_receipt(conn, op_id, &trash_path)
                     .map_err(FilesError::Db)?;
+                clear_trash_form_staging(conn, op_id)?;
+                return Ok(true);
             }
-            Err(e) => tracing::warn!(?e, op_id, "expired form move repair incomplete"),
+            Err(e) => {
+                // The companions are still at the Trash entry. Clearing the
+                // journal here would orphan them, so leave it for the next
+                // sweep and report that this move is not settled yet.
+                tracing::warn!(?e, op_id, "expired form move repair incomplete");
+                return Ok(false);
+            }
         }
-        clear_trash_form_staging(conn, op_id)?;
-        return Ok(true);
     }
     // The document never left: move its staged companions back. Hold the
     // form's write lock, as the original delete did, so this cannot race a
@@ -3467,12 +3478,18 @@ pub fn reconcile_expired_form_staging(
     let form = root.join(crate::private::disk_rel(&root, &canonical));
     let lock = crate::api::forms::form_write_lock(&form);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-    let source_ok = std::fs::symlink_metadata(&form).is_ok_and(|meta| {
-        meta.is_file()
-            && snapshot
-                .source_identity()
-                .is_none_or(|expected| entry_identity(&meta) == expected)
-    });
+    let source_ok = match std::fs::symlink_metadata(&form) {
+        Ok(meta) => {
+            meta.is_file()
+                && snapshot
+                    .source_identity()
+                    .is_none_or(|expected| entry_identity(&meta) == expected)
+        }
+        // Only a missing document says the move never landed. An I/O or
+        // permission error must not release the journal for its companions.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(FilesError::Io(e)),
+    };
     if source_ok && crate::api::forms::is_form_file(&form) {
         if let Some(sidecars) = trash_form_staging_sidecar_paths(conn, op_id)? {
             // Keep locating companions from the opaque disk path: a private
@@ -3576,6 +3593,55 @@ pub fn trash_form_staging_ops(
     Ok(rows)
 }
 
+/// The daemon-side recovery clock for staged form moves. A receipt owns a move
+/// for its whole retry window, so a sweep before expiry cannot settle the row
+/// and no later drive change is guaranteed to sweep again. Once a form request
+/// arms this, the clock keeps checking expiry whether or not a page is open.
+static FORM_STAGING_DB: std::sync::OnceLock<std::sync::Arc<crate::Db>> = std::sync::OnceLock::new();
+
+const FORM_STAGING_SWEEP_GAP: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub fn arm_form_staging_recovery(db: &std::sync::Arc<crate::Db>) {
+    if FORM_STAGING_DB.set(db.clone()).is_err() {
+        return;
+    }
+    crate::clock::every(FORM_STAGING_SWEEP_GAP, true, || {
+        let Some(db) = FORM_STAGING_DB.get() else {
+            return;
+        };
+        // The clock thread stays quick: only start a worker when a journal
+        // actually needs resolving.
+        let pending = db
+            .lock()
+            .ok()
+            .and_then(|conn| trash_form_staging_ops(&conn).ok())
+            .unwrap_or_default();
+        if pending.is_empty() {
+            return;
+        }
+        let db = db.clone();
+        let spawned = std::thread::Builder::new()
+            .name("luna-form-staging-sweep".into())
+            .spawn(move || {
+                let Ok(conn) = db.lock() else {
+                    return;
+                };
+                for (op_id, user_id) in pending {
+                    match reconcile_expired_form_staging(&conn, &op_id, &user_id) {
+                        Ok(true) => tracing::info!(op_id, "recovered an expired form move"),
+                        Ok(false) => {}
+                        Err(e) => {
+                            tracing::warn!(?e, op_id, "form staging needs another sweep");
+                        }
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "could not start the form staging sweep");
+        }
+    });
+}
+
 /// The two companions of a form document: its uploads folder and its answers
 /// database, each named from the document at `form`.
 fn form_sidecar_paths(
@@ -3632,8 +3698,11 @@ fn locate_form_sidecar(
 
 /// Move the uploads folder of a form on its own, so a crash between the two
 /// companion moves leaves the answers where the journal says it is and a replay
-/// can finish just the one still behind. A folder already at `to` is left in
-/// place: an earlier attempt may have completed this half before it stopped.
+/// can finish just the one still behind. A folder already at `to` with no
+/// folder left at `from` is left in place: an earlier attempt may have completed
+/// this half before it stopped. When both endpoints hold a folder, one may be
+/// a fresh set of attachments written while the move was staged; neither can
+/// be thrown away, so the caller keeps the journal and tries again later.
 fn move_form_uploads(
     root: &std::path::Path,
     from: &std::path::Path,
@@ -3642,16 +3711,29 @@ fn move_form_uploads(
     if from == to {
         return Ok(());
     }
-    if let (Some(a), Some(b)) = (
+    let (Some(a), Some(b)) = (
         crate::api::forms::files_dir_for(root, from),
         crate::api::forms::files_dir_for(root, to),
-    ) && std::fs::symlink_metadata(&a).is_ok()
-    {
-        if std::fs::symlink_metadata(&b).is_ok() {
-            return Ok(());
-        }
-        rename_noreplace(&a, &b).map_err(FilesError::Io)?;
+    ) else {
+        return Ok(());
+    };
+    match std::fs::symlink_metadata(&a) {
+        Ok(_) => {}
+        // A missing source means this half already landed, or never existed.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(FilesError::Io(e)),
     }
+    match std::fs::symlink_metadata(&b) {
+        Ok(_) => {
+            return Err(FilesError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "form uploads are present at both the staged and the live path",
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(FilesError::Io(e)),
+    }
+    rename_noreplace(&a, &b).map_err(FilesError::Io)?;
     Ok(())
 }
 
@@ -3676,13 +3758,26 @@ fn reconcile_form_answers(root: &Path, sources: &[PathBuf], dest: &Path) -> Resu
             let mut from = db.into_os_string();
             from.push(suffix);
             let from = PathBuf::from(from);
-            if from == to || std::fs::symlink_metadata(&from).is_err() {
+            if from == to {
                 continue;
             }
-            if std::fs::symlink_metadata(&to).is_ok() {
+            // Only a missing file says this endpoint has no copy. A read
+            // error must keep the journal so a later sweep can retry it.
+            match std::fs::symlink_metadata(&from) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(FilesError::Io(e)),
+            }
+            let landed = match std::fs::symlink_metadata(&to) {
+                Ok(_) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(FilesError::Io(e)),
+            };
+            if landed {
                 // This file already landed. A stale copy at an earlier
                 // endpoint must not replace the one this move put in place.
-                let _ = std::fs::remove_file(&from);
+                // If it cannot be removed, keep the journal too.
+                std::fs::remove_file(&from).map_err(FilesError::Io)?;
                 continue;
             }
             rename_noreplace(&from, &to).map_err(FilesError::Io)?;
@@ -5683,8 +5778,10 @@ pub fn reconcile_pending_photo_cleanups(
     for (op_id, user_id) in trash_form_staging_ops(conn)? {
         match reconcile_expired_form_staging(conn, &op_id, &user_id) {
             Ok(true) => result.settled += 1,
-            // A live receipt still owns the move; a later sweep or the retry
-            // itself will resolve it. Neither means a home is unavailable.
+            // A live receipt still owns the move. The daemon clock resolves it
+            // at expiry (see `arm_form_staging_recovery`), so this pass does
+            // not have to keep a client polling for a day. Neither a live
+            // receipt nor a foreign owner means a home is unavailable.
             Ok(false) => {}
             Err(_) => result.retry_needed = true,
         }

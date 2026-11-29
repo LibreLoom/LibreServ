@@ -133,6 +133,33 @@ fn form_busy() -> (StatusCode, Json<Value>) {
     )
 }
 
+/// A form whose delete is staged still owns its attachments at the Trash
+/// entry. An upload here would recreate the live folder and make recovery
+/// believe the move already finished, stranding the original files.
+fn form_move_busy() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::CONFLICT,
+        "This form is being moved to Trash. Try again in a moment.",
+    )
+}
+
+/// Refuse to write a form while its delete is staged. The caller holds the
+/// index lock from before the form lock (as saves and the trash move do), so
+/// no staging row can appear between this check and the write.
+fn refuse_staged_form(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let staging_rel = crate::files::canonical_rel(rel).map_err(|_| index_busy())?;
+    if crate::files::form_delete_staging_pending(conn, drive_id, &staging_rel, None)
+        .map_err(|_| index_busy())?
+    {
+        return Err(form_move_busy());
+    }
+    Ok(())
+}
+
 /// Upload and picture routes carry the file body; everything else is small.
 const PICTURE_BODY_BYTES: usize = MAX_IMAGE_BYTES as usize + 64 * 1024;
 
@@ -1961,6 +1988,7 @@ async fn respond_submit_inner(
     link: &db::AccessLinkRow,
     body: RespondSubmit,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::files::arm_form_staging_recovery(&state.db);
     if !state.form_respond_limiter.allow(&respond_key("submit", ip)) {
         return Err(too_many_tries());
     }
@@ -2434,6 +2462,9 @@ async fn respond_upload_inner(
     link: &db::AccessLinkRow,
     multipart: &mut Multipart,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    // Start the daemon-side expiry sweep on form traffic. It then runs
+    // without a page holding an operation id or watching the drive list.
+    crate::files::arm_form_staging_recovery(&state.db);
     if !state.form_respond_limiter.allow(&respond_key("upload", ip)) {
         return Err(too_many_tries());
     }
@@ -2484,10 +2515,16 @@ async fn respond_upload_inner(
     // The quota check and the write are one step, so two uploads cannot both
     // squeeze into the last few bytes of a form's allowance.
     let lock = form_write_lock(&form.path);
+    // Index before form, as a save and the trash move do. Holding the index
+    // lock across the guard keeps a delete from staging between the check and
+    // the write while both sides wait on the same form lock.
+    let conn = state.db.lock().map_err(|_| index_busy())?;
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
     if !form.path.is_file() {
         return Err(form_gone());
     }
+    refuse_staged_form(&conn, &link.drive_id, &link.path)?;
+    drop(conn);
     // Unsent: it waits in `pending` until an answer names it, and expires
     // if none does — an upload without an answer can't keep space.
     let pending = form.files.join(PENDING_DIR);
@@ -2898,14 +2935,20 @@ fn read_source_picture(source: &FsPath) -> Result<PickedFile, (StatusCode, Json<
 fn store_picture(
     state: &AppState,
     form: &FormLoc,
+    drive_id: &str,
+    rel: &str,
     ext: &str,
     bytes: &[u8],
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::files::arm_form_staging_recovery(&state.db);
     let lock = form_write_lock(&form.path);
+    let conn = state.db.lock().map_err(|_| index_busy())?;
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
     if !form.path.is_file() {
         return Err(form_gone());
     }
+    refuse_staged_form(&conn, drive_id, rel)?;
+    drop(conn);
     check_form_room(form, bytes.len() as u64)?;
     let name = write_new_file(state, &form.files, ext, bytes)?;
     Ok(Json(json!({ "ok": true, "name": name })))
@@ -2939,7 +2982,7 @@ async fn member_copy_picture(
             .0
     };
     let (ext, bytes) = read_source_picture(&source)?;
-    store_picture(&state, &form, ext, &bytes)
+    store_picture(&state, &form, &body.drive_id, &body.path, ext, &bytes)
 }
 
 /// `POST /api/v1/forms/picture-upload?drive_id=&path=` — a picture from
@@ -2958,7 +3001,7 @@ async fn member_upload_picture(
         PICTURE_KIND_MESSAGE,
     )
     .await?;
-    store_picture(&state, &form, ext, &bytes)
+    store_picture(&state, &form, &q.drive_id, &q.path, ext, &bytes)
 }
 
 /// `POST /s/{token}/form-picture` — the guest side of copying a picture.
@@ -2971,7 +3014,7 @@ async fn guest_copy_picture(
 ) -> Response {
     crate::api::access::run_public(&state, &addr, &token, &headers, move |state, link| {
         async move {
-            let (_, form) = guest_managed_form(&state, &link, &body.path)?;
+            let (path, form) = guest_managed_form(&state, &link, &body.path)?;
             // link_file only resolves paths the link can view.
             let source_rel = crate::api::access::link_file(&state, &link, &body.source)?;
             let source = {
@@ -2983,7 +3026,8 @@ async fn guest_copy_picture(
                     .0
             };
             let (ext, bytes) = read_source_picture(&source)?;
-            store_picture(&state, &form, ext, &bytes).map(IntoResponse::into_response)
+            store_picture(&state, &form, &link.drive_id, &path, ext, &bytes)
+                .map(IntoResponse::into_response)
         }
     })
     .await
@@ -3004,7 +3048,7 @@ async fn guest_upload_picture(
         &token,
         &headers,
         move |state, link| async move {
-            let (_, form) = guest_managed_form(&state, &link, &q.path)?;
+            let (path, form) = guest_managed_form(&state, &link, &q.path)?;
             let (ext, bytes) = read_multipart_file(
                 &mut multipart,
                 MAX_IMAGE_BYTES as usize,
@@ -3012,7 +3056,8 @@ async fn guest_upload_picture(
                 PICTURE_KIND_MESSAGE,
             )
             .await?;
-            store_picture(&state, &form, ext, &bytes).map(IntoResponse::into_response)
+            store_picture(&state, &form, &link.drive_id, &path, ext, &bytes)
+                .map(IntoResponse::into_response)
         },
     )
     .await

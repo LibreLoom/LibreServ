@@ -8421,6 +8421,159 @@ fn an_expired_staged_form_delete_restores_its_answers() {
     assert!(live.is_file(), "the document was never moved");
 }
 
+/// An upload that recreated the live folder while the delete was staged must
+/// not make recovery believe the companions already came back. Both folders
+/// hold attachments, so the journal stays and the original ones remain in the
+/// Trash entry instead of being silently left there.
+#[test]
+fn recovery_keeps_staging_when_both_upload_folders_exist() {
+    let mount = tempfile::tempdir().unwrap();
+    let live = mount.path().join("rsvp.lunaform");
+    std::fs::write(&live, b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let op = "expired-staged-form-upload-conflict";
+    let user = "u1";
+    let entry = "1-rsvp.lunaform";
+    let planned = format!("{}/{}", files::TRASH_API_ALIAS, entry);
+    let staged_answers = crate::api::forms::responses_db_for(mount.path(), &live).unwrap();
+    std::fs::write(&staged_answers, b"original answers").unwrap();
+    let trash = crate::drives::layout::Layout::detect(mount.path())
+        .unwrap()
+        .trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let landed = trash.join(entry);
+    let moved_answers = crate::api::forms::responses_db_for(mount.path(), &landed).unwrap();
+    std::fs::create_dir_all(moved_answers.parent().unwrap()).unwrap();
+    std::fs::rename(&staged_answers, &moved_answers).unwrap();
+    let live_uploads = crate::api::forms::files_dir_for(mount.path(), &live).unwrap();
+    let staged_uploads = crate::api::forms::files_dir_for(mount.path(), &landed).unwrap();
+    std::fs::create_dir_all(&live_uploads).unwrap();
+    std::fs::create_dir_all(&staged_uploads).unwrap();
+    std::fs::write(staged_uploads.join("old.txt"), b"original attachment").unwrap();
+    std::fs::write(live_uploads.join("fresh.txt"), b"new attachment").unwrap();
+
+    {
+        let conn = state.db.lock().unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "rsvp.lunaform").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            user,
+            "photos",
+            "rsvp.lunaform",
+            None,
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            op,
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            entry,
+            Some(&landed),
+            Some(&landed),
+            &[landed.clone()],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE delete_receipts SET created_at = ?1 WHERE op_id = ?2",
+            rusqlite::params![crate::db::now_unix() - 25 * 3600, op],
+        )
+        .unwrap();
+        assert!(
+            files::reconcile_expired_form_staging(&conn, op, user).is_err(),
+            "a conflict is not a completed recovery"
+        );
+        assert!(
+            files::trash_form_staging(&conn, op).unwrap().is_some(),
+            "the journal survives so a later sweep can finish"
+        );
+        assert!(
+            files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform", None).unwrap()
+        );
+    }
+    assert_eq!(
+        std::fs::read(staged_uploads.join("old.txt")).unwrap(),
+        b"original attachment"
+    );
+    assert!(live_uploads.join("fresh.txt").is_file());
+    assert_eq!(std::fs::read(&moved_answers).unwrap(), b"original answers");
+}
+
+/// A sweep before the receipt expires cannot settle a staged form. The daemon
+/// clock owns that recovery, so the sweep must not ask a client to poll for a
+/// day, and the same sweep resolves the row once the window has passed.
+#[test]
+fn a_live_staged_form_receipt_waits_for_the_daemon_clock() {
+    let mount = tempfile::tempdir().unwrap();
+    let live = mount.path().join("rsvp.lunaform");
+    std::fs::write(&live, b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let op = "live-staged-form";
+    let user = "u1";
+    let entry = "1-rsvp.lunaform";
+    let planned = format!("{}/{}", files::TRASH_API_ALIAS, entry);
+    let answers = crate::api::forms::responses_db_for(mount.path(), &live).unwrap();
+    std::fs::write(&answers, b"original answers").unwrap();
+    let trash = crate::drives::layout::Layout::detect(mount.path())
+        .unwrap()
+        .trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let landed = trash.join(entry);
+    let moved = crate::api::forms::responses_db_for(mount.path(), &landed).unwrap();
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(&answers, &moved).unwrap();
+
+    {
+        let conn = state.db.lock().unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "rsvp.lunaform").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            user,
+            "photos",
+            "rsvp.lunaform",
+            None,
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            op,
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            entry,
+            Some(&landed),
+            Some(&landed),
+            &[landed.clone()],
+        )
+        .unwrap();
+        let swept = files::reconcile_pending_photo_work(&conn).unwrap();
+        assert_eq!(swept.settled, 0);
+        assert!(
+            !swept.retry_needed,
+            "the receipt owns the move until it expires"
+        );
+        assert!(files::trash_form_staging(&conn, op).unwrap().is_some());
+
+        conn.execute(
+            "UPDATE delete_receipts SET created_at = ?1 WHERE op_id = ?2",
+            rusqlite::params![crate::db::now_unix() - 25 * 3600, op],
+        )
+        .unwrap();
+        let swept = files::reconcile_pending_photo_work(&conn).unwrap();
+        assert_eq!(swept.settled, 1, "expiry makes the staged move recoverable");
+        assert!(files::trash_form_staging(&conn, op).unwrap().is_none());
+    }
+    assert_eq!(std::fs::read(&answers).unwrap(), b"original answers");
+    assert!(!moved.exists());
+}
+
 /// A staged form inside a folder blocks trashing the folder too: moving it
 /// would strand the answers at the earlier Trash candidate.
 #[test]

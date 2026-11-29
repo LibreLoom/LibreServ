@@ -1867,6 +1867,11 @@ export default function PhotosPage() {
             return;
           }
           knownReadyHomesRef.current = readyHomesKey;
+          // A staged form with a live receipt is not retry work: lunad settles
+          // it at expiry on its own clock. Keep a slow sweep going anyway, so
+          // a page left open does not depend on the drive list changing or on
+          // the form being opened again.
+          timer = window.setTimeout(sweep, 60_000);
         })
         .catch(() => {
           if (active) timer = window.setTimeout(sweep, 2000);
