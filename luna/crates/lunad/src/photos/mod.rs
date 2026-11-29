@@ -656,13 +656,13 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
             };
 
             let dest = thumb_path_in(&thumb_dir, drive_id, &rel);
-            if let Ok(Some((old_size, old_mtime, old_has_thumb, old_has_generation))) =
+            if let Ok(Some((old_size, old_mtime, old_has_thumb, old_generation))) =
                 photo_cache_row(&conn, &rel)
                 && old_size == size
                 && old_mtime == mtime
                 && old_has_thumb
-                && old_has_generation
                 && dest.exists()
+                && crate::files::photo_index_capture_matches(&conn, &rel, &old_generation, &meta)?
             {
                 report.found += 1;
                 continue;
@@ -980,20 +980,17 @@ fn flush_batch(conn: &mut Connection, pending: &mut Vec<PendingUpsert>) -> anyho
     Ok(())
 }
 
-fn photo_cache_row(conn: &Connection, rel: &str) -> anyhow::Result<Option<(i64, i64, bool, bool)>> {
+fn photo_cache_row(
+    conn: &Connection,
+    rel: &str,
+) -> anyhow::Result<Option<(i64, i64, bool, String)>> {
     let mut stmt = conn.prepare(
         "SELECT size, mtime, has_thumb, COALESCE(generation, '') FROM photos WHERE path = ?1",
     )?;
     let mut rows = stmt.query(params![rel])?;
     if let Some(row) = rows.next()? {
         let has: i64 = row.get(2)?;
-        let generation: String = row.get::<_, Option<String>>(3)?.unwrap_or_default();
-        Ok(Some((
-            row.get(0)?,
-            row.get(1)?,
-            has != 0,
-            !generation.is_empty(),
-        )))
+        Ok(Some((row.get(0)?, row.get(1)?, has != 0, row.get(3)?)))
     } else {
         Ok(None)
     }
@@ -1021,14 +1018,14 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
         "image"
     };
     let mut conn = open_drive_db(root)?;
-    if let Ok(Some((old_size, old_mtime, old_has_thumb, old_has_generation))) =
+    if let Ok(Some((old_size, old_mtime, old_has_thumb, old_generation))) =
         photo_cache_row(&conn, rel)
         && let Some(dest) = thumb_path(root, drive_id, rel)
         && old_size == size
         && old_mtime == mtime
         && old_has_thumb
-        && old_has_generation
         && dest.exists()
+        && crate::files::photo_index_capture_matches(&conn, rel, &old_generation, &meta)?
     {
         return Ok(Some(()));
     }
@@ -1305,6 +1302,30 @@ pub fn rename_indexed_path(
             let _ = std::fs::create_dir_all(dir);
         }
         let _ = std::fs::rename(&old_thumb, &new_thumb);
+    }
+    // The proof was taken at the old path. Carry it over and rebuild it from
+    // the file now at the destination: a rename that also replaced the bytes
+    // must not keep a generation that no longer names them, and a rescan must
+    // not skip the row on size, whole-second mtime and thumbnail alone.
+    let dest_path = root.join(crate::private::disk_rel(root, to));
+    if dest_path.is_file() {
+        crate::files::move_photo_identity(&conn, from, to).map_err(anyhow::Error::new)?;
+        let token = crate::files::photo_index_identity_at(&conn, to)
+            .map_err(anyhow::Error::new)?
+            .map(|(token, _)| token)
+            .unwrap_or_default();
+        if let Ok(Some(proof)) = crate::files::source_content_at(&dest_path) {
+            let generation = crate::files::photo_generation(&proof);
+            conn.execute(
+                "UPDATE photos SET generation = ?1 WHERE path = ?2",
+                params![generation, to],
+            )?;
+            crate::files::record_indexed_photo_identity(&conn, to, &token, &proof)
+                .map_err(anyhow::Error::new)?;
+        }
+    } else {
+        crate::files::forget_photo_identity(&conn, from).map_err(anyhow::Error::new)?;
+        crate::files::forget_photo_identity(&conn, to).map_err(anyhow::Error::new)?;
     }
     if updated == 0 && should_reindex_after_rename(to) {
         drop(conn);
@@ -3501,30 +3522,34 @@ pub fn remove_album_item_membership(
     membership_id: &str,
     added_at: i64,
 ) -> anyhow::Result<()> {
-    let (cover_path, cover_drive_id): (String, String) = conn
+    // The delete and its cover repair are one transaction. Replay can reach
+    // here after a membership was re-added; a DELETE that removes no row must
+    // leave the cover of that replacement alone.
+    let tx = conn.unchecked_transaction()?;
+    let (cover_path, cover_drive_id): (String, String) = tx
         .query_row(
             "SELECT cover_path, cover_drive_id FROM albums WHERE id = ?1",
             params![album_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap_or_default();
-    if membership_id.is_empty() {
-        conn.execute(
+    let removed = if membership_id.is_empty() {
+        tx.execute(
             "DELETE FROM album_items
              WHERE album_id = ?1 AND drive_id = ?2 AND path = ?3
                AND membership_id = '' AND added_at = ?4",
             params![album_id, drive_id, path, added_at],
-        )?;
+        )?
     } else {
-        conn.execute(
+        tx.execute(
             "DELETE FROM album_items
              WHERE album_id = ?1 AND drive_id = ?2 AND path = ?3 AND membership_id = ?4",
             params![album_id, drive_id, path, membership_id],
-        )?;
-    }
+        )?
+    };
     let was_cover = cover_path == path && (cover_drive_id.is_empty() || cover_drive_id == drive_id);
-    if was_cover {
-        let next: Option<(String, String)> = conn
+    if removed > 0 && was_cover {
+        let next: Option<(String, String)> = tx
             .query_row(
                 "SELECT drive_id, path FROM album_items
                  WHERE album_id = ?1
@@ -3536,19 +3561,20 @@ pub fn remove_album_item_membership(
             .optional()?;
         match next {
             Some((next_drive, next_path)) => {
-                conn.execute(
+                tx.execute(
                     "UPDATE albums SET cover_path = ?1, cover_drive_id = ?2 WHERE id = ?3",
                     params![next_path, next_drive, album_id],
                 )?;
             }
             None => {
-                conn.execute(
+                tx.execute(
                     "UPDATE albums SET cover_path = '', cover_drive_id = '' WHERE id = ?1",
                     params![album_id],
                 )?;
             }
         }
     }
+    tx.commit()?;
     Ok(())
 }
 

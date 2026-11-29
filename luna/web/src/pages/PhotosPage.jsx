@@ -329,6 +329,7 @@ const DELETE_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 // path may now hold someone else's file, so the photo is reported as blocked
 // instead of being deleted again with a stale or freshly minted id.
 const EXPIRED_MOVE_MESSAGE = "Luna can't check that move anymore. Refresh Photos and try again.";
+const UNINDEXED_PHOTO_MESSAGE = "Luna can't check that photo yet. Refresh Photos and select it again.";
 
 /** @returns {string} a fresh id for one move, stable across its retries */
 function newOperationId() {
@@ -393,29 +394,6 @@ function photoIdentityToken(photo) {
  */
 function listedGeneration(photo) {
   return /** @type {{ generation?: string }} */ (photo).generation;
-}
-
-/**
- * Fallback for a listing row whose daemon did not supply a generation (an
- * older server, or a row added outside the indexer). Normal rows already carry
- * the indexed generation and never make this request.
- * @param {PhotosPhoto} photo
- * @returns {Promise<string|null>} the captured generation, when lunad returns one
- */
-async function capturePhotoIdentity(photo) {
-  if (typeof photo.size !== "number") return null;
-  const params = new URLSearchParams({ path: photo.path, ident: photoIdentityToken(photo) });
-  try {
-    const res = await apiFetch(
-      `/api/v1/drives/${encodeURIComponent(photo.drive_id)}/files/photo-identity?${params}`,
-    );
-    if (!res.ok) return null;
-    const body = await res.json();
-    return typeof body?.generation === "string" && body.generation ? body.generation : null;
-  } catch {
-    // No recorded generation leaves the index-token check as the fallback.
-    return null;
-  }
 }
 
 /**
@@ -2139,9 +2117,13 @@ export default function PhotosPage() {
         blockTrashPath(photo);
         throw new Error(EXPIRED_MOVE_MESSAGE);
       }
-      // The listing normally captured this row already. Only fall back to a
-      // delete-time capture when that response could not supply one.
-      if (!listedGeneration(photo)) await capturePhotoIdentity(photo);
+      // Only a generation recorded by the indexer can name this file. A
+      // delete-time capture would prove the replacement at a reused path,
+      // not the row the person selected.
+      if (!listedGeneration(photo)) {
+        blockTrashPath(photo);
+        throw new Error(UNINDEXED_PHOTO_MESSAGE);
+      }
       const key = photoSelectionKey(photo);
       // A prior confirm whose answer was lost keeps its baseline here. Probe
       // before another DELETE: the receipt alone settles a landed move even
@@ -2170,7 +2152,11 @@ export default function PhotosPage() {
     },
     onSuccess: ({ keepReceiptId }, { photo }) => finishSingleTrash(photo, { keepReceiptId }),
     onError: async (err, { photo, op }, before) => {
-      if (err.message === EXPIRED_MOVE_MESSAGE || isExpiredReceiptError(err)) {
+      if (
+        err.message === EXPIRED_MOVE_MESSAGE ||
+        err.message === UNINDEXED_PHOTO_MESSAGE ||
+        isExpiredReceiptError(err)
+      ) {
         // The photo may already be in Trash and the path may now hold someone
         // else's file. Close both dialogs and keep the path blocked so no
         // stale confirmation can send a fresh DELETE at that path.
@@ -2412,9 +2398,14 @@ export default function PhotosPage() {
           blocked.push(photo);
           continue;
         }
-        // The listing captured this row before it was selected. Only a row
-        // whose capture failed needs a delete-time fallback.
-        if (!listedGeneration(photo)) await capturePhotoIdentity(photo);
+        // Only a generation recorded by the indexer can name this file. A
+        // delete-time capture would vouch for a replacement at this path.
+        if (!listedGeneration(photo)) {
+          blockTrashPath(photo);
+          ops?.delete(key);
+          blocked.push(photo);
+          continue;
+        }
         // A photo whose first delete landed but whose answer was lost carries
         // its own pre-delete Trash baseline into this retry. Probe before
         // sending another DELETE: another client may have put a replacement at
@@ -4150,11 +4141,14 @@ export default function PhotosPage() {
         }}
         onDownload={() => downloadSelected(selection.selectedItems)}
         onTrash={() => {
-          // A stale row from a failed refresh can still be selected. Keep
-          // blocked paths out of the confirmation entirely.
-          const blocked = selection.selectedItems.filter(isTrashPathBlocked);
+          // A stale row from a failed refresh, or one the indexer has not
+          // given a generation, cannot name a file for a delete. Keep both
+          // out of the confirmation entirely.
+          const blocked = selection.selectedItems.filter(
+            (p) => isTrashPathBlocked(p) || !listedGeneration(p),
+          );
           const eligible = selection.selectedItems
-            .filter((p) => !isTrashPathBlocked(p))
+            .filter((p) => !isTrashPathBlocked(p) && listedGeneration(p))
             .map(freshTrashRow);
           if (blocked.length) {
             deselectMovedPhotos(blocked);
@@ -4195,7 +4189,7 @@ export default function PhotosPage() {
           onAlbum={(p) => setAlbumPick([p])}
           onTrash={(photo) => {
             const row = freshTrashRow(photo);
-            if (isTrashPathBlocked(row)) {
+            if (isTrashPathBlocked(row) || !listedGeneration(row)) {
               reportBlockedTrashPhotos([row]);
               return;
             }
@@ -4224,11 +4218,18 @@ export default function PhotosPage() {
         }}
         onConfirm={() => {
           if (!trashPhoto) return;
-          // Bind to the row the post-block fetch returned, not a cached object
-          // that may still carry the old size at a reused path.
-          const photo = freshTrashRow(trashPhoto.photo);
+          // Confirm the row this dialog opened with. A refresh that released a
+          // path block while it was open describes another generation, which
+          // needs its own confirmation from a freshly opened dialog.
+          const photo = trashPhoto.photo;
+          if (freshTrashRow(photo) !== photo) {
+            blockTrashPath(photo);
+            reportBlockedTrashPhotos([photo]);
+            setTrashPhoto(null);
+            return;
+          }
           // A receipt may have expired while the dialog was open.
-          if (isTrashPathBlocked(photo)) {
+          if (isTrashPathBlocked(photo) || !listedGeneration(photo)) {
             blockTrashPath(photo);
             reportBlockedTrashPhotos([photo]);
             setTrashPhoto(null);

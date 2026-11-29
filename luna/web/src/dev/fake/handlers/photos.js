@@ -10,6 +10,7 @@ import { hasDriveAccess } from "../policy.js";
 import { addFile, fsOf } from "../fsmodel.js";
 import { nextId } from "../world.js";
 import { makePhotos, photoKey } from "../photos.js";
+import { ensurePhotoGeneration } from "./files.js";
 
 const state = (w) => {
   if (!w.photos) w.photos = makePhotos(60, { videoEvery: 12, favEvery: 9, undatedEvery: 25 });
@@ -208,6 +209,9 @@ function listPhotos(world, user, query) {
   }
   const found = pool.filter((p) => matches(world, p, query));
   found.sort((a, b) => (b.taken_at ?? -1) - (a.taken_at ?? -1));
+  // Every listing row carries the generation recorded at index time. Trash
+  // refuses a row without one, so a same-token replacement cannot inherit it.
+  for (const photo of found) ensurePhotoGeneration(world, photo);
   return found;
 }
 
@@ -305,6 +309,7 @@ get("/api/v1/photos/duplicates", ({ world }) => {
     if (!world.fs[p.drive_id].nodes[p.path]) {
       addFile(world, p.drive_id, p.path, { size: p.size ?? 1200 });
     }
+    ensurePhotoGeneration(world, p);
   }
   const trashed = new Set();
   for (const driveId of Object.keys(world.fs || {})) {

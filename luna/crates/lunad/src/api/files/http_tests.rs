@@ -5024,13 +5024,15 @@ async fn a_matching_photo_identity_allows_the_delete() {
         .unwrap()
         .set_modified(stamp)
         .unwrap();
+    let proof = files::source_content_at(&source).unwrap().unwrap();
+    let generation = files::photo_generation(&proof);
     let (_dir, app, state) = test_app_with_state(mount.path());
     let (cookie, csrf) = admin_cookie(&app).await;
     {
         let conn = crate::photos::open_drive_db(mount.path()).unwrap();
         conn.execute(
-            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image')",
-            [],
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind, generation) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image', ?1)",
+            rusqlite::params![generation],
         )
         .unwrap();
     }
@@ -5042,8 +5044,9 @@ async fn a_matching_photo_identity_allows_the_delete() {
             .0
     };
     let uri = format!(
-        "/api/v1/drives/photos/files?path=photo.jpg&size=1200&ident={}",
-        token.replace('\0', "%00")
+        "/api/v1/drives/photos/files?path=photo.jpg&size=1200&ident={}&generation={}",
+        token.replace('\0', "%00"),
+        generation
     );
     let uncaptured = call(
         &app,
@@ -5056,7 +5059,6 @@ async fn a_matching_photo_identity_allows_the_delete() {
         "a token with no captured identity cannot prove the selection"
     );
     assert!(source.exists());
-    let proof = files::source_content_at(&source).unwrap().unwrap();
     {
         let conn = state.db.lock().unwrap();
         files::capture_photo_identity(&conn, "photos", "photo.jpg", &token, &proof).unwrap();
@@ -5142,13 +5144,15 @@ async fn a_same_second_replacement_cannot_reuse_a_captured_photo_identity() {
         .unwrap()
         .set_modified(stamp)
         .unwrap();
+    let proof = files::source_content_at(&source).unwrap().unwrap();
+    let generation = files::photo_generation(&proof);
     let (_dir, app, state) = test_app_with_state(mount.path());
     let (cookie, csrf) = admin_cookie(&app).await;
     {
         let conn = crate::photos::open_drive_db(mount.path()).unwrap();
         conn.execute(
-            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image')",
-            [],
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind, generation) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image', ?1)",
+            rusqlite::params![generation],
         )
         .unwrap();
     }
@@ -5159,7 +5163,6 @@ async fn a_same_second_replacement_cannot_reuse_a_captured_photo_identity() {
             .unwrap()
             .0
     };
-    let proof = files::source_content_at(&source).unwrap().unwrap();
     {
         let conn = state.db.lock().unwrap();
         files::capture_photo_identity(&conn, "photos", "photo.jpg", &token, &proof).unwrap();
@@ -5185,8 +5188,9 @@ async fn a_same_second_replacement_cannot_reuse_a_captured_photo_identity() {
     );
 
     let uri = format!(
-        "/api/v1/drives/photos/files?path=photo.jpg&size=1200&ident={}",
-        token.replace('\0', "%00")
+        "/api/v1/drives/photos/files?path=photo.jpg&size=1200&ident={}&generation={}",
+        token.replace('\0', "%00"),
+        generation
     );
     let res = call(
         &app,
@@ -5335,13 +5339,15 @@ async fn a_listing_capture_generation_blocks_a_same_second_replacement() {
         .unwrap()
         .set_modified(stamp)
         .unwrap();
+    let proof = files::source_content_at(&source).unwrap().unwrap();
+    let generation = files::photo_generation(&proof);
     let (_dir, app, state) = test_app_with_state(mount.path());
     let (cookie, csrf) = admin_cookie(&app).await;
     {
         let conn = crate::photos::open_drive_db(mount.path()).unwrap();
         conn.execute(
-            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image')",
-            [],
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind, generation) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image', ?1)",
+            rusqlite::params![generation],
         )
         .unwrap();
     }
@@ -5406,13 +5412,15 @@ async fn a_fresh_listing_supplies_a_new_photo_generation() {
         .unwrap()
         .set_modified(stamp)
         .unwrap();
+    let old_proof = files::source_content_at(&source).unwrap().unwrap();
+    let old_generation = files::photo_generation(&old_proof);
     let (_dir, app, state) = test_app_with_state(mount.path());
     let (cookie, csrf) = admin_cookie(&app).await;
     {
         let conn = crate::photos::open_drive_db(mount.path()).unwrap();
         conn.execute(
-            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image')",
-            [],
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind, generation) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image', ?1)",
+            rusqlite::params![old_generation],
         )
         .unwrap();
     }
@@ -5433,10 +5441,10 @@ async fn a_fresh_listing_supplies_a_new_photo_generation() {
     )
     .await;
     assert_eq!(captured.status(), StatusCode::OK);
-    let old_generation = body_json(captured).await["generation"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    assert_eq!(
+        body_json(captured).await["generation"].as_str().unwrap(),
+        old_generation
+    );
 
     // The file and its index row both change: a new listing gets a new token.
     std::fs::write(&source, vec![b'c'; 1300]).unwrap();
@@ -5446,11 +5454,13 @@ async fn a_fresh_listing_supplies_a_new_photo_generation() {
         .unwrap()
         .set_modified(stamp)
         .unwrap();
+    let fresh_proof = files::source_content_at(&source).unwrap().unwrap();
+    let fresh_generation = files::photo_generation(&fresh_proof);
     {
         let conn = crate::photos::open_drive_db(mount.path()).unwrap();
         conn.execute(
-            "UPDATE photos SET size = 1300, taken_at = 2 WHERE path = 'photo.jpg'",
-            [],
+            "UPDATE photos SET size = 1300, taken_at = 2, generation = ?1 WHERE path = 'photo.jpg'",
+            rusqlite::params![fresh_generation],
         )
         .unwrap();
     }
@@ -5472,10 +5482,10 @@ async fn a_fresh_listing_supplies_a_new_photo_generation() {
     )
     .await;
     assert_eq!(captured.status(), StatusCode::OK);
-    let fresh_generation = body_json(captured).await["generation"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    assert_eq!(
+        body_json(captured).await["generation"].as_str().unwrap(),
+        fresh_generation
+    );
     assert_ne!(fresh_generation, old_generation);
 
     let stale_uri = format!(
@@ -5938,4 +5948,352 @@ async fn a_no_receipt_cleanup_failure_reports_the_landed_move() {
     assert_eq!(body["cleanup"], "pending");
     assert!(body["trash_path"].as_str().is_some());
     assert!(!source.exists(), "the move landed before cleanup failed");
+}
+
+/// A row indexed before its thumbnail lands can carry a token whose dimensions
+/// and undated fallback differ from the index-time token. The recorded
+/// generation, not that display metadata, must still name the file on delete.
+#[tokio::test]
+async fn an_incremental_photo_can_be_trashed_after_its_display_row_changes() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    crate::photos::index_one_meta("photos", mount.path(), "photo.jpg")
+        .unwrap()
+        .unwrap();
+    {
+        let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+        conn.execute(
+            "UPDATE photos SET width = 4000, height = 3000 WHERE path = 'photo.jpg'",
+            [],
+        )
+        .unwrap();
+    }
+    let (token, generation) = {
+        let conn = state.db.lock().unwrap();
+        let token = files::photo_index_identity(&conn, "photos", "photo.jpg")
+            .unwrap()
+            .unwrap()
+            .0;
+        let generation = files::photo_index_generation(&conn, "photos", "photo.jpg")
+            .unwrap()
+            .unwrap();
+        (token, generation)
+    };
+    assert!(!generation.is_empty());
+    let uri = format!(
+        "/api/v1/drives/photos/files?path=photo.jpg&size=1200&ident={}&generation={}",
+        token.replace('\0', "%00"),
+        generation
+    );
+    let res = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!source.exists(), "the indexed row moved to Trash");
+
+    // A row the indexer never gave a generation cannot mint one at delete time.
+    std::fs::write(mount.path().join("other.jpg"), vec![b'b'; 1200]).unwrap();
+    {
+        let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('other.jpg', 'other.jpg', 1200, 1, 0, 'image')",
+            [],
+        )
+        .unwrap();
+    }
+    let other = {
+        let conn = state.db.lock().unwrap();
+        files::photo_index_identity(&conn, "photos", "other.jpg")
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let capture_uri = format!(
+        "/api/v1/drives/photos/files/photo-identity?path=other.jpg&ident={}",
+        other.replace('\0', "%00")
+    );
+    let captured = call(
+        &app,
+        json_req(Method::GET, &capture_uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert!(
+        !captured.status().is_success(),
+        "an unindexed row has no generation to capture"
+    );
+}
+
+#[test]
+fn a_renamed_photo_keeps_its_proof_and_reindexes_a_changed_file() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let stamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let (_dir, _app, _state) = test_app_with_state(mount.path());
+    crate::photos::index_one_meta("photos", mount.path(), "photo.jpg")
+        .unwrap()
+        .unwrap();
+    let dest = mount.path().join("moved.jpg");
+    std::fs::rename(&source, &dest).unwrap();
+    crate::photos::rename_indexed_path(mount.path(), "photos", "photo.jpg", "moved.jpg").unwrap();
+    let generation = {
+        let dconn = crate::drives::drive_db::open(mount.path()).unwrap();
+        dconn
+            .query_row(
+                "SELECT generation FROM photos WHERE path = 'moved.jpg'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+    assert!(!generation.is_empty());
+    let dconn = crate::drives::drive_db::open(mount.path()).unwrap();
+    let meta = std::fs::symlink_metadata(&dest).unwrap();
+    assert!(
+        files::photo_index_capture_matches(&dconn, "moved.jpg", &generation, &meta).unwrap(),
+        "rename rebuilt the proof at the new path"
+    );
+    assert!(
+        !files::photo_index_capture_matches(&dconn, "photo.jpg", &generation, &meta).unwrap(),
+        "the old path no longer vouches for this file"
+    );
+    // Same length and whole-second mtime, but different bytes and change times.
+    std::fs::write(&dest, vec![b'z'; 1200]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&dest)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let meta = std::fs::symlink_metadata(&dest).unwrap();
+    assert!(
+        !files::photo_index_capture_matches(&dconn, "moved.jpg", &generation, &meta).unwrap(),
+        "a rescan must not reuse the cache for a replaced file"
+    );
+}
+
+#[tokio::test]
+async fn a_replayed_re_add_membership_keeps_the_album_cover() {
+    let photos_mount = tempfile::tempdir().unwrap();
+    let albums_mount = tempfile::tempdir().unwrap();
+    std::fs::write(photos_mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(photos_mount.path());
+    let prefix = luna_core::marker::pick_prefix(albums_mount.path()).unwrap();
+    crate::drives::drive_db::create(
+        albums_mount.path(),
+        &luna_core::marker::Marker::new("albums", "Albums"),
+        &prefix,
+    )
+    .unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::upsert_drive(
+            &conn,
+            "albums",
+            "Albums",
+            "as_is",
+            "ext4",
+            "sdb",
+            albums_mount.path().to_str().unwrap(),
+        )
+        .unwrap();
+    }
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO albums (id, owner_user_id, name, created_at, cover_path, cover_drive_id) VALUES ('trip', 'u1', 'Trip', 1, 'photo.jpg', 'photos')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO album_items (album_id, drive_id, path, added_at, membership_id) VALUES ('trip', 'photos', 'photo.jpg', 1, 'a-old')",
+            [],
+        )
+        .unwrap();
+    }
+    let op = "op-readd-cover";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    let guard = files::fail_test_photo_cleanup("photo.jpg");
+    let first = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    drop(guard);
+    assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    {
+        let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO album_items (album_id, drive_id, path, added_at, membership_id) VALUES ('trip', 'photos', 'photo.jpg', 2, 'a-new')",
+            [],
+        )
+        .unwrap();
+    }
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+    let ids: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT membership_id FROM album_items WHERE album_id = 'trip'")
+            .unwrap();
+        stmt.query_map([], |row| row.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    assert_eq!(ids, vec!["a-new".to_string()]);
+    let (cover, drive): (String, String) = conn
+        .query_row(
+            "SELECT cover_path, cover_drive_id FROM albums WHERE id = 'trip'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((cover.as_str(), drive.as_str()), ("photo.jpg", "photos"));
+}
+
+#[tokio::test]
+async fn a_replay_waits_for_an_offline_album_home() {
+    let photos_mount = tempfile::tempdir().unwrap();
+    let albums_mount = tempfile::tempdir().unwrap();
+    std::fs::write(photos_mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(photos_mount.path());
+    let prefix = luna_core::marker::pick_prefix(albums_mount.path()).unwrap();
+    crate::drives::drive_db::create(
+        albums_mount.path(),
+        &luna_core::marker::Marker::new("albums", "Albums"),
+        &prefix,
+    )
+    .unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::upsert_drive(
+            &conn,
+            "albums",
+            "Albums",
+            "as_is",
+            "ext4",
+            "sdb",
+            albums_mount.path().to_str().unwrap(),
+        )
+        .unwrap();
+    }
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO albums (id, owner_user_id, name, created_at, cover_path, cover_drive_id) VALUES ('trip', 'u1', 'Trip', 1, 'photo.jpg', 'photos')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO album_items (album_id, drive_id, path, added_at, membership_id) VALUES ('trip', 'photos', 'photo.jpg', 1, 'a-old')",
+            [],
+        )
+        .unwrap();
+    }
+    let op = "op-offline-home";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    let guard = files::fail_test_photo_cleanup("photo.jpg");
+    let first = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    drop(guard);
+    assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    {
+        let conn = state.db.lock().unwrap();
+        conn.execute(
+            "UPDATE drives SET state = 'missing' WHERE id = 'albums'",
+            [],
+        )
+        .unwrap();
+    }
+    let offline = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert!(
+        !offline.status().is_success(),
+        "a recorded album home that is offline leaves cleanup pending"
+    );
+    {
+        let conn = state.db.lock().unwrap();
+        assert!(
+            !crate::db::get_delete_receipt(&conn, op)
+                .unwrap()
+                .unwrap()
+                .completed
+        );
+    }
+    {
+        let conn = state.db.lock().unwrap();
+        conn.execute("UPDATE drives SET state = 'as_is' WHERE id = 'albums'", [])
+            .unwrap();
+    }
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM album_items WHERE membership_id = 'a-old'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0, "the recorded membership was purged on replay");
+}
+
+#[test]
+fn a_failed_sidecar_move_leaves_a_preexisting_uploads_folder_alone() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let prefix = "1710001000-42";
+    let entry = format!("{prefix}-rsvp.lunaform");
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let landed = layout.trash_dir(mount.path()).join(&entry);
+    let destination = crate::api::forms::files_dir_for(mount.path(), &landed).unwrap();
+    std::fs::create_dir_all(&destination).unwrap();
+    std::fs::write(destination.join("note.txt"), b"newer upload").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let _bookkeeping = files::fail_test_trash_bookkeeping(&entry);
+    let _sidecar = crate::api::forms::fail_test_form_sidecar_move(&form);
+    let result = {
+        let conn = state.db.lock().unwrap();
+        files::delete_to_trash_prefixed(&conn, "photos", "forms/rsvp.lunaform", Some(prefix))
+    };
+    assert!(result.is_err());
+    assert!(
+        destination.join("note.txt").exists(),
+        "a destination this attempt never moved must not be pulled back"
+    );
+    let source_folder = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    assert!(
+        !source_folder.exists(),
+        "compensation must not invent a folder at the source"
+    );
 }

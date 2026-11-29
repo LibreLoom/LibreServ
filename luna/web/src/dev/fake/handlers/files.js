@@ -85,18 +85,24 @@ function photoInstanceGeneration(node, photo) {
   }
   return `${photo?.name}:${photo?.size}:${photo?.taken_at}`;
 }
+// Library photos are rows until a listing or a capture gives them a node.
+// Pin the indexed generation to the listing row so every later read names
+// the same file instance, as lunad records it when it indexes the row.
+export function ensurePhotoGeneration(world, photo) {
+  if (!photo) return null;
+  let node = fsOf(world, photo.drive_id).nodes[photo.path];
+  if (!node) {
+    addFile(world, photo.drive_id, photo.path, { size: photo.size ?? 1200 });
+    node = fsOf(world, photo.drive_id).nodes[photo.path];
+  }
+  photo.generation = photoInstanceGeneration(node, photo);
+  return photo.generation;
+}
 function capturePhotoIdentity(world, driveId, path, photo, node) {
   world.photoIdentities ??= {};
   const key = photoIdentityKey(driveId, path);
-  const token = photoToken(photo);
-  // Library photos have no fs node yet. Create the one every later read sees
-  // so capture and delete derive the generation from the same instance.
-  if (!node && photo) {
-    addFile(world, driveId, path, { size: photo.size ?? 1200 });
-    node = fsOf(world, driveId).nodes[path];
-  }
-  const generation = photoInstanceGeneration(node, photo);
-  world.photoIdentities[key] = { token, generation };
+  const generation = ensurePhotoGeneration(world, photo) || photoInstanceGeneration(node, null);
+  world.photoIdentities[key] = { token: photoToken(photo), generation };
   return generation;
 }
 const changedPhoto = () => fail(409, "This photo has changed since you opened it. Refresh Photos and try again.");
@@ -574,9 +580,10 @@ del("/api/v1/drives/:id/files", ({ world, user, params, query }) => {
     const generation = typeof query.generation === "string" && query.generation ? query.generation : null;
     // Compare against the instance at the path right now: a same-token
     // replacement has a different fakeIdentity even if nobody re-captured it.
+    // A delete without a generation cannot name the listed file at all.
     const currentGeneration = photoInstanceGeneration(fs.nodes[path], photo);
-    if (ident !== token || !captured || captured.token !== token ||
-        (generation && (captured.generation !== generation || currentGeneration !== generation))) {
+    if (ident !== token || !captured || !generation ||
+        captured.generation !== generation || currentGeneration !== generation) {
       throw changedPhoto();
     }
   }

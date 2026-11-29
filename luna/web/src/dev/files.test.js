@@ -52,12 +52,18 @@ describe("files fake", () => {
     });
     installFake({ world, scenario: {}, now: 0 });
     const p = encodeURIComponent(photo.path);
+    const listing = await call("GET", "/api/v1/photos");
+    expect(listing.data.items[0].generation).toBeTruthy();
+    expect(listing.data.items[0].generation).toBeTruthy();
     const token = ["same.jpg", 1200, 1700000000, "image", "", "", "", "", "", "", "", ""].join("\0");
     const ident = `ident=${encodeURIComponent(token)}`;
     const capture = await call("GET", `/api/v1/drives/d1/files/photo-identity?path=${p}&${ident}`);
     expect(capture.status).toBe(200);
     const stale = capture.data.generation;
     expect(stale).toBeTruthy();
+    const unindexed = await call("DELETE", `/api/v1/drives/d1/files?path=${p}&size=1200&${ident}`);
+    expect(unindexed.status).toBe(409);
+    expect(fsOf(world, "d1").nodes[photo.path]).toMatchObject({ size: 1200 });
 
     // Same listed metadata, different file instance at the same path.
     const fs = fsOf(world, "d1");

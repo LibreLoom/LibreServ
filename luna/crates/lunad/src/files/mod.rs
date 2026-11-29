@@ -656,10 +656,19 @@ pub fn photo_index_identity(
     drive_id: &str,
     rel: &str,
 ) -> Result<Option<(String, i64)>, FilesError> {
-    use rusqlite::OptionalExtension;
     let drive = drive_root(conn, drive_id)?;
     let root = PathBuf::from(&drive.mount_point);
     let dconn = crate::drives::drive_db::open(&root).map_err(files_error_from_drive_db)?;
+    photo_index_identity_at(&dconn, rel)
+}
+
+/// [`photo_index_identity`] for a drive database connection already in hand.
+/// The indexer uses this after a rename to rebuild the row's capture token.
+pub fn photo_index_identity_at(
+    dconn: &rusqlite::Connection,
+    rel: &str,
+) -> Result<Option<(String, i64)>, FilesError> {
+    use rusqlite::OptionalExtension;
     let mut stmt = dconn
         .prepare(
             "SELECT name, size, COALESCE(NULLIF(taken_at, 0), mtime), kind, width, height,
@@ -706,10 +715,11 @@ pub fn photo_index_identity(
 
 /// Full identity of the entry a listed photo row described, captured before
 /// the row could go stale. Display metadata can be copied onto a replacement;
-/// the device, inode and byte hash of the original cannot.
+/// the device, inode and byte hash of the original cannot. The row's listing
+/// token is deliberately not part of this proof: thumbnails and the undated
+/// fallback change that token after indexing without changing the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhotoEntryIdentity {
-    pub token: String,
     pub dev: u64,
     pub ino: u64,
     pub size: u64,
@@ -719,9 +729,8 @@ pub struct PhotoEntryIdentity {
 }
 
 impl PhotoEntryIdentity {
-    fn from_proof(token: String, proof: &SourceContent) -> Self {
+    fn from_proof(proof: &SourceContent) -> Self {
         Self {
-            token,
             dev: proof.dev,
             ino: proof.ino,
             size: proof.size,
@@ -729,6 +738,10 @@ impl PhotoEntryIdentity {
             mtime: proof.mtime,
             ctime: proof.ctime,
         }
+    }
+
+    fn matches_proof(&self, proof: &SourceContent) -> bool {
+        self == &Self::from_proof(proof)
     }
 }
 
@@ -773,6 +786,136 @@ fn photo_identity_table_exists(conn: &rusqlite::Connection) -> Result<bool, File
     )
     .map(|n| n > 0)
     .map_err(|e| FilesError::Db(e.into()))
+}
+
+/// Does the indexed capture still describe this file? Only metadata is read:
+/// the indexer asks before skipping a rescan, and hashing every cached photo
+/// would defeat the cache. A row moved to a new path has no capture there, so
+/// it is indexed again instead of keeping a proof recorded for the old path.
+pub fn photo_index_capture_matches(
+    dconn: &rusqlite::Connection,
+    rel: &str,
+    generation: &str,
+    meta: &std::fs::Metadata,
+) -> Result<bool, FilesError> {
+    use rusqlite::OptionalExtension;
+    if generation.is_empty() || !photo_identity_table_exists(dconn)? {
+        return Ok(false);
+    }
+    let stored: Option<(i64, i64, i64, i64, i64, i64, i64)> = dconn
+        .query_row(
+            "SELECT dev, ino, size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec
+             FROM photo_identities WHERE path = ?1 AND generation = ?2",
+            rusqlite::params![rel, generation],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| FilesError::Db(e.into()))?;
+    let Some((dev, ino, size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec)) = stored else {
+        return Ok(false);
+    };
+    let (now_dev, now_ino) = entry_identity(meta);
+    let ((now_mtime_sec, now_mtime_nsec), (now_ctime_sec, now_ctime_nsec)) = change_times(meta);
+    Ok(dev as u64 == now_dev
+        && ino as u64 == now_ino
+        && size as u64 == meta.len()
+        && (mtime_sec, mtime_nsec) == (now_mtime_sec, now_mtime_nsec)
+        && (ctime_sec, ctime_nsec) == (now_ctime_sec, now_ctime_nsec))
+}
+
+/// Drop captures for a path whose file is gone. A stale selection must not
+/// keep a proof that could vouch for a replacement written there later.
+pub fn forget_photo_identity(dconn: &rusqlite::Connection, rel: &str) -> Result<(), FilesError> {
+    if !photo_identity_table_exists(dconn)? {
+        return Ok(());
+    }
+    dconn
+        .execute(
+            "DELETE FROM photo_identities WHERE path = ?1",
+            rusqlite::params![rel],
+        )
+        .map_err(|e| FilesError::Db(e.into()))?;
+    Ok(())
+}
+
+/// Carry a photo's capture to its new path when the file is renamed. Rename
+/// keeps the same bytes and inode, so the recorded proof and generation still
+/// describe it; only the path the browser sends back changes.
+pub fn move_photo_identity(
+    dconn: &rusqlite::Connection,
+    from: &str,
+    to: &str,
+) -> Result<(), FilesError> {
+    use rusqlite::OptionalExtension;
+    if from == to || !photo_identity_table_exists(dconn)? {
+        return Ok(());
+    }
+    let stored: Option<(String, String, i64, i64, i64, String, i64, i64, i64, i64)> = dconn
+        .query_row(
+            "SELECT generation, token, dev, ino, size, hash, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec
+             FROM photo_identities WHERE path = ?1",
+            rusqlite::params![from],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| FilesError::Db(e.into()))?;
+    let Some((
+        generation,
+        token,
+        dev,
+        ino,
+        size,
+        hash,
+        mtime_sec,
+        mtime_nsec,
+        ctime_sec,
+        ctime_nsec,
+    )) = stored
+    else {
+        return Ok(());
+    };
+    let tx = dconn
+        .unchecked_transaction()
+        .map_err(|e| FilesError::Db(e.into()))?;
+    tx.execute(
+        "DELETE FROM photo_identities WHERE path = ?1",
+        rusqlite::params![from],
+    )
+    .map_err(|e| FilesError::Db(e.into()))?;
+    tx.execute(
+        "INSERT OR REPLACE INTO photo_identities
+             (path, generation, token, dev, ino, size, hash, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        rusqlite::params![
+            to, generation, token, dev, ino, size, hash, mtime_sec, mtime_nsec, ctime_sec,
+            ctime_nsec
+        ],
+    )
+    .map_err(|e| FilesError::Db(e.into()))?;
+    tx.commit().map_err(|e| FilesError::Db(e.into()))
 }
 
 /// Drop a capture table left by an older build. A row keyed by path alone
@@ -881,50 +1024,36 @@ pub fn record_indexed_photo_identity(
     Ok(generation)
 }
 
-/// The capture for a delete's generation, or, for an older client that did
-/// not send one, the first capture made for that listed token. Taking the
-/// first row keeps a later read from vouching for a replacement.
+/// The capture for a delete's generation. A token alone describes copyable
+/// display metadata, so it can no longer stand in for the generation: only a
+/// named generation can prove which file the listing described.
 fn captured_photo_identity(
     dconn: &rusqlite::Connection,
     rel: &str,
-    token: &str,
-    generation: Option<&str>,
-) -> Result<Option<(String, PhotoEntryIdentity)>, FilesError> {
+    generation: &str,
+) -> Result<Option<PhotoEntryIdentity>, FilesError> {
     use rusqlite::OptionalExtension;
-    if !photo_identity_table_exists(dconn)? {
+    if generation.is_empty() || !photo_identity_table_exists(dconn)? {
         return Ok(None);
     }
-    let read = |sql: &str, params: &[&dyn rusqlite::ToSql]| {
-        dconn
-            .query_row(sql, params, |row| {
-                Ok((
-                    row.get(0)?,
-                    PhotoEntryIdentity {
-                        token: row.get(1)?,
-                        dev: row.get::<_, i64>(2)? as u64,
-                        ino: row.get::<_, i64>(3)? as u64,
-                        size: row.get::<_, i64>(4)? as u64,
-                        hash: row.get(5)?,
-                        mtime: (row.get(6)?, row.get(7)?),
-                        ctime: (row.get(8)?, row.get(9)?),
-                    },
-                ))
-            })
-            .optional()
-            .map_err(|e| FilesError::Db(e.into()))
-    };
-    const COLUMNS: &str = "SELECT generation, token, dev, ino, size, hash, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec
-                           FROM photo_identities";
-    match generation {
-        Some(generation) => read(
-            &format!("{COLUMNS} WHERE path = ?1 AND generation = ?2"),
-            rusqlite::params![rel, generation].as_ref(),
-        ),
-        None => read(
-            &format!("{COLUMNS} WHERE path = ?1 AND token = ?2 ORDER BY rowid LIMIT 1"),
-            rusqlite::params![rel, token].as_ref(),
-        ),
-    }
+    dconn
+        .query_row(
+            "SELECT dev, ino, size, hash, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec
+             FROM photo_identities WHERE path = ?1 AND generation = ?2",
+            rusqlite::params![rel, generation],
+            |row| {
+                Ok(PhotoEntryIdentity {
+                    dev: row.get::<_, i64>(0)? as u64,
+                    ino: row.get::<_, i64>(1)? as u64,
+                    size: row.get::<_, i64>(2)? as u64,
+                    hash: row.get(3)?,
+                    mtime: (row.get(4)?, row.get(5)?),
+                    ctime: (row.get(6)?, row.get(7)?),
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| FilesError::Db(e.into()))
 }
 
 /// Record the on-disk identity of a photo row while the client still sees it.
@@ -948,12 +1077,12 @@ pub fn capture_photo_identity(
         )));
     }
     let generation = photo_generation(proof);
-    // A capture taken after a replacement must never vouch for the row the
-    // client listed. Indexed rows carry their generation, so a mismatch means
-    // the bytes at this path are not the bytes the listing described.
-    if photo_index_generation(conn, drive_id, rel)?
-        .as_deref()
-        .is_some_and(|indexed| !indexed.is_empty() && indexed != generation)
+    // Only an indexed row can be captured. A row without a generation cannot
+    // name the file it described: a later capture at that path would authorize
+    // a same-token replacement.
+    let indexed = photo_index_generation(conn, drive_id, rel)?;
+    if indexed.as_deref().is_none_or(|indexed| indexed.is_empty())
+        || indexed.as_deref() != Some(generation.as_str())
     {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -1016,24 +1145,21 @@ pub fn photo_identity_matches(
     {
         return Ok(false);
     }
-    // A fresh indexed row supplies the generation with the listing. A delete
-    // that cannot name it must not fall back to a capture made later at this
-    // path: that could be a same-size, same-second replacement.
-    if let Some(indexed) = photo_index_generation(conn, drive_id, rel)?
-        && !indexed.is_empty()
-        && generation != Some(indexed.as_str())
-    {
+    // A delete must name the generation the listing returned. Without it a
+    // same-size, same-second replacement could supply its own fresh proof for
+    // an indexed row left with an empty generation.
+    let Some(generation) = generation.filter(|g| !g.is_empty()) else {
+        return Ok(false);
+    };
+    if photo_index_generation(conn, drive_id, rel)?.as_deref() != Some(generation) {
         return Ok(false);
     }
     let (_, dconn) = photo_identity_conn(conn, drive_id)?;
-    let Some((stored, captured)) =
-        captured_photo_identity(&dconn, rel, expected_token, generation)?
-    else {
+    let Some(captured) = captured_photo_identity(&dconn, rel, generation)? else {
         return Ok(false);
     };
     Ok(proof.is_some_and(|proof| {
-        captured == PhotoEntryIdentity::from_proof(expected_token.to_string(), proof)
-            && stored == photo_generation(proof)
+        captured.matches_proof(proof) && generation == photo_generation(proof)
     }))
 }
 
@@ -3485,39 +3611,41 @@ fn reconcile_photo_cleanup_after_move(
             )
             .map_err(|e| FilesError::Db(e.into()))?;
     }
-    let homes: Vec<(String, PathBuf)> = crate::db::list_drives(conn)
+    let homes: std::collections::HashMap<String, PathBuf> = crate::db::list_drives(conn)
         .map_err(FilesError::Db)?
         .into_iter()
         .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
         .map(|d| (d.id, PathBuf::from(d.mount_point)))
         .collect();
-    for (home_id, home_root) in homes {
-        let items: Vec<_> = owner
-            .album_items
-            .iter()
-            .filter(|item| {
-                item.home_drive == home_id || (item.home_drive.is_empty() && home_id == drive_id)
-            })
-            .collect();
-        if items.is_empty() {
-            continue;
-        }
+    // Every home recorded on the source drive must be reconciled before this
+    // receipt completes. A home that is unplugged now still owns memberships
+    // from this generation; skipping them would leave them attached to a
+    // replacement and mark the move as fully repaired.
+    for item in &owner.album_items {
+        let home_id = if item.home_drive.is_empty() {
+            drive_id
+        } else {
+            item.home_drive.as_str()
+        };
+        let Some(home_root) = homes.get(home_id) else {
+            return Err(FilesError::Io(std::io::Error::other(format!(
+                "an album is on drive {home_id}, which is not available"
+            ))));
+        };
         let home_conn =
-            crate::drives::drive_db::open(&home_root).map_err(files_error_from_drive_db)?;
+            crate::drives::drive_db::open(home_root).map_err(files_error_from_drive_db)?;
         ensure_membership_ids(&home_conn)?;
-        for item in items {
-            // Removing a recorded membership can be the album's cover; the
-            // shared helper repairs the cover in the same database transaction.
-            crate::photos::remove_album_item_membership(
-                &home_conn,
-                &item.album_id,
-                &item.drive_id,
-                real.as_ref(),
-                &item.membership_id,
-                item.added_at,
-            )
-            .map_err(FilesError::Db)?;
-        }
+        // Removing a recorded membership can be the album's cover; the shared
+        // helper repairs the cover in the same database transaction.
+        crate::photos::remove_album_item_membership(
+            &home_conn,
+            &item.album_id,
+            &item.drive_id,
+            real.as_ref(),
+            &item.membership_id,
+            item.added_at,
+        )
+        .map_err(FilesError::Db)?;
     }
     // Previews and the index row belong to the replacement now. Leave them.
     Ok(())

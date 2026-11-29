@@ -310,16 +310,20 @@ pub fn responses_file_for(root: &FsPath, form_path: &FsPath) -> Option<PathBuf> 
     responses_db_for(root, form_path)
 }
 
-fn move_if_present(from: &FsPath, to: &FsPath) -> std::io::Result<()> {
+/// Move `from` to `to` when the source is there, and report whether *this*
+/// call moved it. Compensation may only undo a path it actually renamed: an
+/// absent source can leave a pre-existing destination belonging to a later
+/// upload, which a failure must not pull back over the source.
+fn move_if_present(from: &FsPath, to: &FsPath) -> std::io::Result<bool> {
     if from == to {
-        return Ok(());
+        return Ok(false);
     }
     match std::fs::symlink_metadata(from) {
-        Ok(_) => crate::files::rename_noreplace(from, to),
+        Ok(_) => crate::files::rename_noreplace(from, to).map(|()| true),
         // Only a missing source means there is nothing to carry over. A
         // permission or I/O error must reach the caller: treating it as
         // absence would complete a move that left uploads at the old path.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -478,8 +482,9 @@ pub fn repath_form_files_named_checked(
         files_dir_named(from_root, from, &from_folder),
         files_dir_named(to_root, to, &to_folder),
     ) {
-        move_if_present(&a, &b)?;
-        moved_files = Some((a, b));
+        if move_if_present(&a, &b)? {
+            moved_files = Some((a, b));
+        }
     }
     let mut sidecar_error: Option<std::io::Error> = None;
     #[cfg(test)]

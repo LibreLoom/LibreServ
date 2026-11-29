@@ -22,12 +22,26 @@ import { ShortcutsProvider } from "@libreloom/ui/context/ShortcutsContext.jsx";
 const STATUS_OK = { scanning: false, pending: 0, busy: false };
 
 /**
+ * Indexed rows always carry a generation. Tests override it explicitly when
+ * they exercise replacements; otherwise give each listed row a stable one so
+ * Trash has the same proof a real listing would supply.
+ * @param {any[]} items
+ */
+function withGenerations(items) {
+  return items.map((item, i) => ({
+    ...item,
+    generation: item.generation || `gen-${item.path || i}`,
+  }));
+}
+
+/**
  * @param {{
  *   places?: unknown[],
  *   albums?: unknown[],
  *   albumsHold?: Promise<void>,
  *   photosHold?: Promise<void>,
  *   photosItems?: unknown[] | null,
+ *   omitGenerations?: boolean,
  *   role?: string,
  *   drives?: unknown[] | null,
  * }} [options]
@@ -38,6 +52,7 @@ function stubPhotosFetch({
   albumsHold,
   photosHold,
   photosItems,
+  omitGenerations = false,
   role = "admin",
   drives = [
     { id: "a", label: "Family" },
@@ -98,10 +113,12 @@ function stubPhotosFetch({
       }
       if (u.includes("/photos")) {
         if (photosHold) await photosHold;
-        const items =
-          photosItems !== undefined
-            ? photosItems
-            : [
+        const items = omitGenerations
+          ? photosItems || []
+          : withGenerations(
+            photosItems !== undefined
+              ? photosItems
+              : [
                 {
                   drive_id: "a",
                   path: "one.jpg",
@@ -118,7 +135,8 @@ function stubPhotosFetch({
                   thumb: "/t2",
                   kind: "image",
                 },
-              ];
+              ],
+        );
         return new Response(
           JSON.stringify({
             items: items || [],
@@ -3739,7 +3757,7 @@ describe("PhotosPage", () => {
   it("a response fetched before a block cannot release it with a new identity", async () => {
     window.history.replaceState(null, "", "/photos#library");
     const photos = [
-      { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+      { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" , generation: "gen-one"},
     ];
     stubPhotosFetch({ photosItems: photos });
     const baseFetch = globalThis.fetch;
@@ -3769,7 +3787,7 @@ describe("PhotosPage", () => {
     expect(await screen.findByText("Luna couldn't check that move.")).toBeInTheDocument();
 
     const replacement = {
-      drive_id: "a", path: "one.jpg", name: "one.jpg", size: 9999,
+      drive_id: "a", path: "one.jpg", name: "one.jpg", size: 9999, generation: "gen-one",
       taken_at: 1_700_000_300, thumb: "/t1b", kind: "image",
     };
     const putPage = (requestedAt) => {
@@ -3812,7 +3830,7 @@ describe("PhotosPage", () => {
   it("a request in flight when a path is blocked cannot release it when it lands", async () => {
     window.history.replaceState(null, "", "/photos#library");
     const photos = [
-      { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+      { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" , generation: "gen-one"},
     ];
     stubPhotosFetch({ photosItems: photos });
     const baseFetch = globalThis.fetch;
@@ -3860,7 +3878,7 @@ describe("PhotosPage", () => {
                       ...page,
                       requestedAt,
                       items: [{
-                        drive_id: "a", path: "one.jpg", name: "one.jpg", size: 9999,
+                        drive_id: "a", path: "one.jpg", name: "one.jpg", size: 9999, generation: "gen-one",
                         taken_at: 1_700_000_300, thumb: "/t1b", kind: "image",
                       }],
                     }
@@ -3917,7 +3935,7 @@ describe("PhotosPage", () => {
           key: "g1",
           name: "one.jpg",
           items: [{
-            drive_id: "a", path: "one.jpg", name: "one.jpg", size: duplicateSize,
+            drive_id: "a", path: "one.jpg", name: "one.jpg", size: duplicateSize, generation: "gen-one",
             taken_at: 1_700_000_300, thumb: "/t1b", kind: "image",
           }],
         }] }), { status: 200, headers: jsonHeaders });
@@ -3972,8 +3990,8 @@ describe("PhotosPage", () => {
   it("blocks only the photo whose receipt expires mid-batch and moves the rest", async () => {
     window.history.replaceState(null, "", "/photos#library");
     const photos = [
-      { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
-      { drive_id: "a", path: "two.jpg", name: "two.jpg", size: 2300, taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+      { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" , generation: "gen-one"},
+      { drive_id: "a", path: "two.jpg", name: "two.jpg", size: 2300, taken_at: 1_700_000_100, thumb: "/t2", kind: "image" , generation: "gen-two"},
     ];
     stubPhotosFetch({ photosItems: photos });
     const baseFetch = globalThis.fetch;
@@ -4028,8 +4046,8 @@ describe("PhotosPage", () => {
     window.history.replaceState(null, "", "/photos#library");
     stubPhotosFetch({
       photosItems: [
-        { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
-        { drive_id: "a", path: "two.jpg", name: "two.jpg", size: 2300, taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" , generation: "gen-one"},
+        { drive_id: "a", path: "two.jpg", name: "two.jpg", size: 2300, taken_at: 1_700_000_100, thumb: "/t2", kind: "image" , generation: "gen-two"},
       ],
     });
     const baseFetch = globalThis.fetch;
@@ -4846,16 +4864,16 @@ describe("PhotosPage", () => {
     window.history.replaceState(null, "", "/photos#library");
     stubPhotosFetch({
       photosItems: [
-        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
-        { drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
-        { drive_id: "a", path: "three.jpg", name: "three.jpg", taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" , generation: "gen-one"},
+        { drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" , generation: "gen-two"},
+        { drive_id: "a", path: "three.jpg", name: "three.jpg", taken_at: 1_700_000_200, thumb: "/t3", kind: "image" , generation: "gen-three"},
       ],
     });
     const baseFetch = globalThis.fetch;
     const items = [
-      { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
-      { drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
-      { drive_id: "a", path: "three.jpg", name: "three.jpg", taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
+      { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" , generation: "gen-one"},
+      { drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" , generation: "gen-two"},
+      { drive_id: "a", path: "three.jpg", name: "three.jpg", taken_at: 1_700_000_200, thumb: "/t3", kind: "image" , generation: "gen-three"},
     ];
     const deleted = new Set();
     let failTwo = true;
@@ -4906,8 +4924,8 @@ describe("PhotosPage", () => {
     stubPhotosFetch({
       drives: [{ id: "a", label: "Family" }, { id: "b", label: "Travel" }],
       photosItems: [
-        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
-        { drive_id: "b", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" , generation: "gen-one"},
+        { drive_id: "b", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" , generation: "gen-two"},
       ],
     });
     const baseFetch = globalThis.fetch;
@@ -4948,8 +4966,8 @@ describe("PhotosPage", () => {
     stubPhotosFetch({
       drives: [{ id: "a", label: "Family" }, { id: "b", label: "Travel" }],
       photosItems: [
-        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
-        { drive_id: "b", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
+        { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" , generation: "gen-one"},
+        { drive_id: "b", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" , generation: "gen-two"},
       ],
     });
     const baseFetch = globalThis.fetch;
@@ -4997,9 +5015,9 @@ describe("PhotosPage", () => {
     stubPhotosFetch();
     const baseFetch = globalThis.fetch;
     const items = [
-      { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
-      { drive_id: "b", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" },
-      { drive_id: "b", path: "three.jpg", name: "three.jpg", taken_at: 1_700_000_200, thumb: "/t3", kind: "image" },
+      { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" , generation: "gen-one"},
+      { drive_id: "b", path: "two.jpg", name: "two.jpg", taken_at: 1_700_000_100, thumb: "/t2", kind: "image" , generation: "gen-two"},
+      { drive_id: "b", path: "three.jpg", name: "three.jpg", taken_at: 1_700_000_200, thumb: "/t3", kind: "image" , generation: "gen-three"},
     ];
     const deleted = new Set();
     let failTwo = true;
@@ -5112,9 +5130,9 @@ describe("PhotosPage", () => {
           if (firstCalls === 1 && holdFirst) await firstHold;
           return new Response(JSON.stringify({
             items: firstCalls === 1
-              ? [{ drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" }]
+              ? [{ drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image", generation: "gen-one" }]
               : [
-                { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+                { drive_id: "a", path: "one.jpg", name: "one.jpg", taken_at: 1_700_000_000, thumb: "/t1", kind: "image" , generation: "gen-one"},
                 { drive_id: "a", path: "new.jpg", name: "new.jpg", taken_at: 1_699_500_000, thumb: "/tn", kind: "image" },
               ],
             next_offset: 1,
@@ -5122,7 +5140,7 @@ describe("PhotosPage", () => {
           }), { status: 200, headers: jsonHeaders });
         }
         return new Response(JSON.stringify({
-          items: [{ drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 1_699_000_000, thumb: "/t2", kind: "image" }],
+          items: [{ drive_id: "a", path: "two.jpg", name: "two.jpg", taken_at: 1_699_000_000, thumb: "/t2", kind: "image", generation: "gen-two" }],
           next_offset: 2, has_more: false,
         }), { status: 200, headers: jsonHeaders });
       }
@@ -6185,9 +6203,10 @@ describe("PhotosPage", () => {
     await waitFor(() => expect(screen.queryByText("1 selected")).not.toBeInTheDocument());
   });
 
-  it("keeps the index token when the listing supplies no generation", async () => {
+  it("refuses to trash a listing row with no indexed generation", async () => {
     window.history.replaceState(null, "", "/photos#library");
     stubPhotosFetch({
+      omitGenerations: true,
       photosItems: [
         {
           drive_id: "a",
@@ -6204,11 +6223,16 @@ describe("PhotosPage", () => {
     const jsonHeaders = { "Content-Type": "application/json" };
     /** @type {{ident: string|null, generation: string|null}[]} */
     const deletes = [];
+    /** @type {string[]} */
+    const captures = [];
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
       const u = String(url);
       const method = (init?.method || "GET").toUpperCase();
       if (method === "GET" && u.includes("/files/photo-identity?")) {
-        return new Response("{}", { status: 200, headers: jsonHeaders });
+        captures.push(u);
+        return new Response(JSON.stringify({ ok: true, generation: "gen-late" }), {
+          status: 200, headers: jsonHeaders,
+        });
       }
       if (method === "DELETE") {
         const params = new URL(u, "http://luna.local").searchParams;
@@ -6219,13 +6243,18 @@ describe("PhotosPage", () => {
     }));
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    renderPhotos({ client });
+    renderPhotos({ client, withToaster: true });
     fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
     fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
-    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
-    await waitFor(() => expect(deletes).toHaveLength(1));
-    expect(deletes[0].ident).toBeTruthy();
-    expect(deletes[0].generation).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Move to trash?" })).not.toBeInTheDocument();
+    expect(screen.getByText("Luna couldn't check that move.")).toBeInTheDocument();
+    expect(deletes).toHaveLength(0);
+    expect(captures).toHaveLength(0);
+
+    // Opening a generationless row directly must not offer a Trash action either.
+    fireEvent.click(await screen.findByLabelText("one.jpg"));
+    expect(screen.queryByRole("button", { name: "Trash" })).not.toBeInTheDocument();
+    expect(deletes).toHaveLength(0);
   });
 
 });
