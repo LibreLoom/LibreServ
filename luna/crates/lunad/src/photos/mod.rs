@@ -1281,6 +1281,11 @@ pub fn rename_indexed_path(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(to);
+    // Read the generation before the row moves: the capture at the old path is
+    // what proves the entry now at the destination is the same file.
+    let prior_generation = photo_cache_row(&conn, from)?
+        .map(|(_, _, _, generation)| generation)
+        .unwrap_or_default();
     let updated = conn.execute(
         "UPDATE photos SET path = ?1, name = ?2 WHERE path = ?3",
         params![to, name, from],
@@ -1293,28 +1298,45 @@ pub fn rename_indexed_path(
         "UPDATE album_items SET path = ?1 WHERE drive_id = ?2 AND path = ?3",
         params![to, drive_id, from],
     )?;
+    let dest_path = root.join(crate::private::disk_rel(root, to));
+    // Only an indexed row has a proof to carry. A non-photo rename must not
+    // hash the file; the media indexer creates the row and its capture if the
+    // destination turns out to be media.
+    if updated == 0 {
+        return Ok(());
+    }
+    let dest_proof = crate::files::source_content_at(&dest_path).ok().flatten();
+    let carried = dest_proof.as_ref().is_some_and(|proof| {
+        crate::files::photo_capture_matches_content(&conn, from, &prior_generation, proof)
+            .unwrap_or(false)
+    });
     if let (Some(old_thumb), Some(new_thumb)) = (
         thumb_path(root, drive_id, from),
         thumb_path(root, drive_id, to),
-    ) && old_thumb.exists()
-    {
-        if let Some(dir) = thumbs_dir(root) {
-            let _ = std::fs::create_dir_all(dir);
+    ) {
+        if carried && old_thumb.exists() {
+            if let Some(dir) = thumbs_dir(root) {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::rename(&old_thumb, &new_thumb);
+        } else if !carried {
+            // Both previews describe the file that used to be at the old
+            // path. Drop them before reindexing: same size and whole-second
+            // mtime would otherwise let the cached row adopt a replacement.
+            for thumb in [&old_thumb, &new_thumb] {
+                if thumb.exists() {
+                    let _ = std::fs::remove_file(thumb);
+                }
+            }
         }
-        let _ = std::fs::rename(&old_thumb, &new_thumb);
     }
-    // The proof was taken at the old path. Carry it over and rebuild it from
-    // the file now at the destination: a rename that also replaced the bytes
-    // must not keep a generation that no longer names them, and a rescan must
-    // not skip the row on size, whole-second mtime and thumbnail alone.
-    let dest_path = root.join(crate::private::disk_rel(root, to));
-    if dest_path.is_file() {
+    if carried {
         crate::files::move_photo_identity(&conn, from, to).map_err(anyhow::Error::new)?;
         let token = crate::files::photo_index_identity_at(&conn, to)
             .map_err(anyhow::Error::new)?
             .map(|(token, _)| token)
             .unwrap_or_default();
-        if let Ok(Some(proof)) = crate::files::source_content_at(&dest_path) {
+        if let Some(proof) = dest_proof {
             let generation = crate::files::photo_generation(&proof);
             conn.execute(
                 "UPDATE photos SET generation = ?1 WHERE path = ?2",
@@ -1324,12 +1346,19 @@ pub fn rename_indexed_path(
                 .map_err(anyhow::Error::new)?;
         }
     } else {
+        // The entry at the destination is a replacement. Clear the capture
+        // and generation first, then reindex so a new proof is published for
+        // the file that is actually there.
         crate::files::forget_photo_identity(&conn, from).map_err(anyhow::Error::new)?;
         crate::files::forget_photo_identity(&conn, to).map_err(anyhow::Error::new)?;
-    }
-    if updated == 0 && should_reindex_after_rename(to) {
+        conn.execute(
+            "UPDATE photos SET generation = '' WHERE path = ?1",
+            params![to],
+        )?;
         drop(conn);
-        let _ = index_one_meta(drive_id, root, to);
+        if should_reindex_after_rename(to) {
+            let _ = index_one_meta(drive_id, root, to);
+        }
     }
     Ok(())
 }

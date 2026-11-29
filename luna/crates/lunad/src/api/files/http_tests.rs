@@ -6044,9 +6044,27 @@ fn a_renamed_photo_keeps_its_proof_and_reindexes_a_changed_file() {
     crate::photos::index_one_meta("photos", mount.path(), "photo.jpg")
         .unwrap()
         .unwrap();
+    let old_thumb = crate::photos::thumb_path(mount.path(), "photos", "photo.jpg").unwrap();
+    std::fs::create_dir_all(old_thumb.parent().unwrap()).unwrap();
+    std::fs::write(&old_thumb, b"preview of the renamed file").unwrap();
+    {
+        let dconn = crate::drives::drive_db::open(mount.path()).unwrap();
+        dconn
+            .execute(
+                "UPDATE photos SET has_thumb = 1 WHERE path = 'photo.jpg'",
+                [],
+            )
+            .unwrap();
+    }
     let dest = mount.path().join("moved.jpg");
     std::fs::rename(&source, &dest).unwrap();
     crate::photos::rename_indexed_path(mount.path(), "photos", "photo.jpg", "moved.jpg").unwrap();
+    let new_thumb = crate::photos::thumb_path(mount.path(), "photos", "moved.jpg").unwrap();
+    assert!(new_thumb.exists(), "the same file keeps its preview");
+    assert!(
+        !old_thumb.exists(),
+        "the old path no longer holds the preview"
+    );
     let generation = {
         let dconn = crate::drives::drive_db::open(mount.path()).unwrap();
         dconn
@@ -6081,6 +6099,102 @@ fn a_renamed_photo_keeps_its_proof_and_reindexes_a_changed_file() {
         !files::photo_index_capture_matches(&dconn, "moved.jpg", &generation, &meta).unwrap(),
         "a rescan must not reuse the cache for a replaced file"
     );
+}
+
+/// A rename onto a different entry must not carry the old thumbnail forward.
+/// With the same size and whole-second mtime, the cached row would otherwise
+/// let the replacement inherit the preview and a proof at the next index pass.
+#[test]
+fn a_rename_onto_a_replacement_drops_the_stale_thumbnail() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let stamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let (_dir, _app, _state) = test_app_with_state(mount.path());
+    crate::photos::index_one_meta("photos", mount.path(), "photo.jpg")
+        .unwrap()
+        .unwrap();
+    let old_thumb = crate::photos::thumb_path(mount.path(), "photos", "photo.jpg").unwrap();
+    std::fs::create_dir_all(old_thumb.parent().unwrap()).unwrap();
+    std::fs::write(&old_thumb, b"preview of the old file").unwrap();
+    {
+        let dconn = crate::drives::drive_db::open(mount.path()).unwrap();
+        dconn
+            .execute(
+                "UPDATE photos SET has_thumb = 1 WHERE path = 'photo.jpg'",
+                [],
+            )
+            .unwrap();
+    }
+    // The rename lands on a different file of the same size and mtime.
+    std::fs::remove_file(&source).unwrap();
+    let dest = mount.path().join("moved.jpg");
+    std::fs::write(&dest, vec![b'z'; 1200]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&dest)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    crate::photos::rename_indexed_path(mount.path(), "photos", "photo.jpg", "moved.jpg").unwrap();
+    crate::photos::index_one_meta("photos", mount.path(), "moved.jpg").unwrap();
+    let new_thumb = crate::photos::thumb_path(mount.path(), "photos", "moved.jpg").unwrap();
+    assert!(
+        !new_thumb.exists(),
+        "the old preview must not be carried onto a replacement"
+    );
+    let dconn = crate::drives::drive_db::open(mount.path()).unwrap();
+    let generation: String = dconn
+        .query_row(
+            "SELECT generation FROM photos WHERE path = 'moved.jpg'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let proof = files::source_content_at(&dest).unwrap().unwrap();
+    assert_eq!(
+        generation,
+        files::photo_generation(&proof),
+        "the published generation names the replacement"
+    );
+    assert!(
+        files::photo_index_capture_matches(
+            &dconn,
+            "moved.jpg",
+            &generation,
+            &std::fs::symlink_metadata(&dest).unwrap()
+        )
+        .unwrap(),
+        "the replacement is indexed before its proof is published"
+    );
+}
+
+/// A rename with no indexed row has nothing to prove. It must not hash the
+/// file and leave a capture behind for a path the media indexer may not claim.
+#[test]
+fn renaming_a_non_photo_does_not_publish_a_photo_capture() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("note.txt");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let dest = mount.path().join("moved.txt");
+    std::fs::rename(&source, &dest).unwrap();
+    let (_dir, _app, _state) = test_app_with_state(mount.path());
+    crate::photos::rename_indexed_path(mount.path(), "photos", "note.txt", "moved.txt").unwrap();
+    let dconn = crate::drives::drive_db::open(mount.path()).unwrap();
+    let captures: i64 = dconn
+        .query_row(
+            "SELECT COUNT(*) FROM photo_identities WHERE path = 'moved.txt'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(captures, 0, "no photo row means there is nothing to prove");
 }
 
 #[tokio::test]
@@ -6235,6 +6349,10 @@ async fn a_replay_waits_for_an_offline_album_home() {
         !offline.status().is_success(),
         "a recorded album home that is offline leaves cleanup pending"
     );
+    assert!(
+        !photos_mount.path().join("photo.jpg").exists(),
+        "the original path is vacant, so this replay takes the cleanup path"
+    );
     {
         let conn = state.db.lock().unwrap();
         assert!(
@@ -6242,6 +6360,153 @@ async fn a_replay_waits_for_an_offline_album_home() {
                 .unwrap()
                 .unwrap()
                 .completed
+        );
+    }
+    {
+        let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM album_items WHERE membership_id = 'a-old'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            remaining, 1,
+            "the offline home still owns the old membership"
+        );
+    }
+    {
+        let conn = state.db.lock().unwrap();
+        conn.execute("UPDATE drives SET state = 'as_is' WHERE id = 'albums'", [])
+            .unwrap();
+    }
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM album_items WHERE membership_id = 'a-old'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0, "the recorded membership was purged on replay");
+}
+
+/// The occupied-path replay checks recorded homes when it purges membership by
+/// id. It must refuse to settle while one of those homes is offline, just as
+/// the vacant-path replay does.
+#[tokio::test]
+async fn a_replay_with_a_replacement_waits_for_an_offline_album_home() {
+    let photos_mount = tempfile::tempdir().unwrap();
+    let albums_mount = tempfile::tempdir().unwrap();
+    std::fs::write(photos_mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(photos_mount.path());
+    let prefix = luna_core::marker::pick_prefix(albums_mount.path()).unwrap();
+    crate::drives::drive_db::create(
+        albums_mount.path(),
+        &luna_core::marker::Marker::new("albums", "Albums"),
+        &prefix,
+    )
+    .unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::upsert_drive(
+            &conn,
+            "albums",
+            "Albums",
+            "as_is",
+            "ext4",
+            "sdb",
+            albums_mount.path().to_str().unwrap(),
+        )
+        .unwrap();
+    }
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO albums (id, owner_user_id, name, created_at, cover_path, cover_drive_id) VALUES ('trip', 'u1', 'Trip', 1, 'photo.jpg', 'photos')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO album_items (album_id, drive_id, path, added_at, membership_id) VALUES ('trip', 'photos', 'photo.jpg', 1, 'a-old')",
+            [],
+        )
+        .unwrap();
+    }
+    let op = "op-offline-home-replacement";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    {
+        let conn = state.db.lock().unwrap();
+        let user = crate::db::get_user_by_username(&conn, "max")
+            .unwrap()
+            .unwrap();
+        let entry_prefix = files::trash_entry_prefix(op);
+        let planned =
+            files::planned_trash_path(&conn, "photos", "photo.jpg", &entry_prefix).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        files::record_photo_cleanup_owner(&conn, "photos", op, "photo.jpg", None).unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &user.id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        files::delete_to_trash_prefixed(&conn, "photos", "photo.jpg", Some(&entry_prefix)).unwrap();
+    }
+    // A replacement holds the original path, so the replay takes the branch
+    // that purges the exact recorded memberships.
+    std::fs::write(photos_mount.path().join("photo.jpg"), vec![b'b'; 1200]).unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        conn.execute(
+            "UPDATE drives SET state = 'missing' WHERE id = 'albums'",
+            [],
+        )
+        .unwrap();
+    }
+    let offline = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert!(
+        !offline.status().is_success(),
+        "a replacement at the original path cannot settle with an offline home"
+    );
+    {
+        let conn = state.db.lock().unwrap();
+        assert!(
+            !crate::db::get_delete_receipt(&conn, op)
+                .unwrap()
+                .unwrap()
+                .completed
+        );
+    }
+    {
+        let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM album_items WHERE membership_id = 'a-old'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            remaining, 1,
+            "the offline home still owns the old membership"
         );
     }
     {

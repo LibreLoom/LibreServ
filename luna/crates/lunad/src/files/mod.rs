@@ -833,6 +833,36 @@ pub fn photo_index_capture_matches(
         && (ctime_sec, ctime_nsec) == (now_ctime_sec, now_ctime_nsec))
 }
 
+/// Does the capture recorded for `rel`/`generation` name the same bytes as
+/// `proof`? A rename keeps device, inode, length and content but changes ctime,
+/// so the indexer uses this before carrying a thumbnail onto the new path. A
+/// replacement of the same size cannot pass it.
+pub fn photo_capture_matches_content(
+    dconn: &rusqlite::Connection,
+    rel: &str,
+    generation: &str,
+    proof: &SourceContent,
+) -> Result<bool, FilesError> {
+    use rusqlite::OptionalExtension;
+    if generation.is_empty() || !photo_identity_table_exists(dconn)? {
+        return Ok(false);
+    }
+    let stored: Option<(i64, i64, i64, String)> = dconn
+        .query_row(
+            "SELECT dev, ino, size, hash FROM photo_identities WHERE path = ?1 AND generation = ?2",
+            rusqlite::params![rel, generation],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(|e| FilesError::Db(e.into()))?;
+    Ok(stored.is_some_and(|(dev, ino, size, hash)| {
+        dev as u64 == proof.dev
+            && ino as u64 == proof.ino
+            && size as u64 == proof.size
+            && hash == proof.hash
+    }))
+}
+
 /// Drop captures for a path whose file is gone. A stale selection must not
 /// keep a proof that could vouch for a replacement written there later.
 pub fn forget_photo_identity(dconn: &rusqlite::Connection, rel: &str) -> Result<(), FilesError> {
@@ -3563,6 +3593,36 @@ fn photo_cleanup_owner(
     )
 }
 
+/// A replay must not settle while a home named by the receipt is unreachable.
+/// The ordinary cleanup only purges the drives mounted right now, so an
+/// unplugged home would keep the deleted generation's membership while the
+/// receipt claimed the move had been fully repaired.
+fn ensure_recorded_album_homes_available(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    owner: &PhotoCleanupOwner,
+) -> Result<(), FilesError> {
+    let mounted: std::collections::HashSet<String> = crate::db::list_drives(conn)
+        .map_err(FilesError::Db)?
+        .into_iter()
+        .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
+        .map(|d| d.id)
+        .collect();
+    for item in &owner.album_items {
+        let home_id = if item.home_drive.is_empty() {
+            drive_id
+        } else {
+            item.home_drive.as_str()
+        };
+        if home_id != drive_id && !mounted.contains(home_id) {
+            return Err(FilesError::Io(std::io::Error::other(format!(
+                "an album is on drive {home_id}, which is not available"
+            ))));
+        }
+    }
+    Ok(())
+}
+
 /// Reconcile photo records before a receipt completes. With an empty original
 /// path this is the ordinary checked cleanup. When a replacement took the path,
 /// purge only the exact favorites and album refs the receipt recorded as
@@ -3577,12 +3637,20 @@ fn reconcile_photo_cleanup_after_move(
     op_id: &str,
     original_free: bool,
 ) -> Result<(), FilesError> {
+    let Some(owner) = photo_cleanup_owner(conn, drive_id, op_id)? else {
+        return if original_free {
+            cleanup_photo_after_move(conn, drive_id, rel, was_dir)
+        } else {
+            Ok(())
+        };
+    };
+    // Both replay paths below must wait for every home the receipt recorded.
+    // On a vacant path the ordinary cleanup scans only the mounted drives; a
+    // home that is offline now still owns memberships from this generation.
+    ensure_recorded_album_homes_available(conn, drive_id, &owner)?;
     if original_free {
         return cleanup_photo_after_move(conn, drive_id, rel, was_dir);
     }
-    let Some(owner) = photo_cleanup_owner(conn, drive_id, op_id)? else {
-        return Ok(());
-    };
     let (root, _) = photo_identity_conn(conn, drive_id)?;
     let canonical = canonical_rel(rel)?;
     let real = real_rel(&root, &canonical);
