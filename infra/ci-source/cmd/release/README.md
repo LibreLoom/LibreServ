@@ -1,10 +1,11 @@
 # ./release — the release tool
 
-One Go program. **Podman is the only host dependency**: the root `./release`
-launcher builds the tool in a pinned Go container, the tool runs on the host,
-and every build step runs in a container. Everything is **rootless**; when a
-step fights that, work around it rather than using sudo or rootful podman.
-Interactive TUI by default, plain CLI for scripts and agents.
+One Go program. **Podman and git are the only host dependencies** (git is what
+the launcher's release-audit check reads and what a cut pushes with): the root
+`./release` launcher builds the tool in a pinned Go container, the tool runs on
+the host, and every build step runs in a container. Everything is **rootless**;
+when a step fights that, work around it rather than using sudo or rootful
+podman. Interactive TUI by default, plain CLI for scripts and agents.
 
 Units, versions, tags, feed format and receiver rules:
 `internal/feed/README.md`.
@@ -42,7 +43,7 @@ laptop.
 
 Bots merge to `main` daily, and only the mirror may move commits to Forgejo:
 
-1. Preflight: secrets proven, clean tree, release audit (its marker must name HEAD), on `main`, tag free. The audit rows block a cut like any failing check; the launcher does not gate, so the tool always opens.
+1. The launcher checks the release audit before it builds or runs anything: the tree must be clean and `$AUDIT_FILE` (the audit marker) must name HEAD. Then preflight: secrets proven, clean tree, release audit (its marker must name HEAD), on `main`, tag free. The audit rows block a cut like any failing check.
    Then `./ci run --profile cut-<unit> --session`: one scoped gate for the
    selected release unit, with inexpensive CI/release tool unit tests included.
    `--session` removes resource limits. A failure stops the cut before any push.

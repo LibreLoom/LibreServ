@@ -11,10 +11,10 @@ import (
 )
 
 // DefaultAuditFile is where the release audit records the commit it audited
-// and found nothing blocking in. The cut preflight shows it as the "clean tree"
-// and "release audit" rows and blocks a cut on them, in the TUI and the CLI
-// alike. The root ./release launcher does not gate on it, so the tool still
-// opens.
+// and found nothing blocking in. The root ./release launcher refuses to build
+// or run the tool unless this file names HEAD and the tree is clean, and the
+// cut preflight shows the same two facts as the "clean tree" and "release
+// audit" rows, so a cut is blocked on them in the TUI and the CLI alike.
 const DefaultAuditFile = "/tmp/LIBRESERV_RELEASE_AUDIT_COMPLETE"
 
 // auditHint ends every audit failure.

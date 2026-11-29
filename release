@@ -32,14 +32,49 @@ esac
 
 BIN="$BIN_DIR/release-linux-$GOARCH"
 
-# No release-audit gate here on purpose. The audit and clean-tree checks are
-# ordinary rows in the tool's preflight (app.CheckReleaseAudit), so they block
-# a cut or publish like any failing check yet leave the tool openable to browse
-# status. A launcher gate would add little: the launcher lives in the same
-# checkout as the tool, so whoever can tamper with one can tamper with the
-# other. The real defence is the audit itself (/release-audit in Claude Code),
-# which reviews this launcher and the tool's source before it writes the
-# marker the preflight reads.
+# Release integrity gate, before anything is built or run: the tool below is
+# compiled from this tree and then runs as this user with the signing keys, so
+# it may only run for a commit that passed the release audit. That means a
+# clean tree (what gets built is what was audited) and the audit marker naming
+# exactly this HEAD. The tool's preflight shows the same two facts as rows; the
+# gate here is what keeps unaudited tool code from ever executing, since a
+# check inside the tool cannot protect against the tool.
+AUDIT_FILE=/tmp/LIBRESERV_RELEASE_AUDIT_COMPLETE
+if ! command -v git >/dev/null 2>&1; then
+  echo "release: git is not installed. It is needed to check the release audit." >&2
+  exit 1
+fi
+if [ -n "$(git -C "$SELF" status --porcelain)" ]; then
+  echo "release: the working tree has uncommitted or untracked changes." >&2
+  echo "release: commit or remove them, then run the release audit on that commit." >&2
+  exit 1
+fi
+HEAD_COMMIT="$(git -C "$SELF" rev-parse HEAD)"
+if [ -L "$AUDIT_FILE" ] || [ ! -f "$AUDIT_FILE" ]; then
+  echo "release: no release audit for this commit. Run the release audit on this" >&2
+  echo "release: commit, then try again." >&2
+  exit 1
+fi
+if [ "$(find "$AUDIT_FILE" -uid "$(id -u)" 2>/dev/null)" != "$AUDIT_FILE" ]; then
+  echo "release: $AUDIT_FILE belongs to another user, so it does not count as" >&2
+  echo "release: an audit. Run the release audit on this commit, then try again." >&2
+  exit 1
+fi
+# Exactly one full lower-case hash, one trailing newline allowed.
+AUDITED="$(cat "$AUDIT_FILE")"
+case "$(wc -c < "$AUDIT_FILE" | tr -d '[:space:]')" in
+  40|41) ;;
+  *) AUDITED="" ;;
+esac
+case "$AUDITED" in
+  *[!0-9a-f]*) AUDITED="" ;;
+esac
+[ "${#AUDITED}" -eq 40 ] || AUDITED=""
+if [ "$AUDITED" != "$HEAD_COMMIT" ]; then
+  echo "release: not audited: $AUDIT_FILE must hold exactly the full hash of" >&2
+  echo "release: $HEAD_COMMIT. Run the release audit on this commit, then try again." >&2
+  exit 1
+fi
 
 needs_build() {
   [ ! -f "$BIN" ] && return 0
