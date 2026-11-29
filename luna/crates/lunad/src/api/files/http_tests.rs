@@ -8226,29 +8226,187 @@ async fn a_split_form_sidecar_transfer_replays_each_companion() {
     files::clear_test_trash_nonce(op);
 }
 
-/// A staged form delete is still in flight until its receipt completes. New
+/// A staged form delete is still in flight until its move is resolved. New
 /// submissions must not open a fresh answers database at the live path: replay
 /// would treat the staged database as the only one and retire the new answers.
+/// The guard lives on the staging row, so pruning the receipt cannot reopen
+/// intake while the companions are still staged.
 #[test]
 fn staged_form_delete_blocks_new_answers() {
     let mount = tempfile::tempdir().unwrap();
     std::fs::write(mount.path().join("rsvp.lunaform"), b"{}").unwrap();
     let (_dir, _app, state) = test_app_with_state(mount.path());
     let op = "op-staged-form-intake";
+    let pending = |conn: &rusqlite::Connection, drive: &str| {
+        files::form_delete_staging_pending(conn, drive, "rsvp.lunaform", None)
+    };
     {
         let conn = state.db.lock().unwrap();
-        assert!(!files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform").unwrap());
+        assert!(!pending(&conn, "photos").unwrap());
         crate::db::begin_delete_receipt(&conn, op, "u1", "photos", "rsvp.lunaform", None, "")
             .unwrap();
-        files::note_trash_form_staging(&conn, op, "1-rsvp.lunaform").unwrap();
-        assert!(files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform").unwrap());
-        assert!(!files::form_delete_staging_pending(&conn, "albums", "rsvp.lunaform").unwrap());
+        files::note_trash_form_staging_state(
+            &conn,
+            op,
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+        assert!(pending(&conn, "photos").unwrap());
+        assert!(!pending(&conn, "albums").unwrap());
+        // Simulate the receipt's identity being pruned at expiry. The staging
+        // row still names the drive and path, so intake stays closed.
+        conn.execute(
+            "UPDATE delete_receipts SET user_id = '', drive_id = '', path = '', trash_path = '' WHERE op_id = ?1",
+            [op],
+        )
+        .unwrap();
+        assert!(pending(&conn, "photos").unwrap());
         files::clear_trash_form_staging(&conn, op).unwrap();
-        assert!(!files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform").unwrap());
-        files::note_trash_form_staging(&conn, op, "1-rsvp.lunaform").unwrap();
+        assert!(!pending(&conn, "photos").unwrap());
+        // The operation that owns the row can retry while it is still staged;
+        // another operation cannot.
+        files::note_trash_form_staging_state(
+            &conn,
+            op,
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+        assert!(
+            !files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform", Some(op))
+                .unwrap()
+        );
+        assert!(
+            files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform", Some("other"))
+                .unwrap()
+        );
         crate::db::finish_delete_receipt(&conn, op, ".luna-trash/1-rsvp.lunaform").unwrap();
-        assert!(!files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform").unwrap());
+        assert!(
+            pending(&conn, "photos").unwrap(),
+            "intake follows the staging row, not the receipt"
+        );
+        files::clear_trash_form_staging(&conn, op).unwrap();
+        assert!(
+            !pending(&conn, "photos").unwrap(),
+            "intake reopens once the move is resolved"
+        );
     }
+}
+
+/// A delete with its own operation id must not move a form whose answers are
+/// still staged by an earlier delete. Those answers would be left at the
+/// earlier trash candidate, so restoring the document could not bring them
+/// back with it.
+#[tokio::test]
+async fn a_fresh_delete_refuses_a_staged_form_move() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("rsvp.lunaform"), b"{}").unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-staged",
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    }
+    for uri in [
+        "/api/v1/drives/photos/files?path=rsvp.lunaform&op=op-fresh",
+        "/api/v1/drives/photos/files?path=rsvp.lunaform",
+    ] {
+        let result = call(
+            &app,
+            json_req(Method::DELETE, uri, "", Some(&cookie), Some(&csrf)),
+        )
+        .await;
+        assert_eq!(result.status(), StatusCode::CONFLICT);
+        assert!(
+            mount.path().join("rsvp.lunaform").exists(),
+            "the document stayed put while its answers were staged"
+        );
+    }
+}
+
+/// A verified purge settles the receipt while its entry is still present to
+/// match the snapshot. Without that, emptying Trash leaves a landed move that
+/// every later probe reports as incomplete.
+#[test]
+fn a_verified_purge_settles_the_landed_receipt() {
+    let mount = tempfile::tempdir().unwrap();
+    let photo = mount.path().join("photo.jpg");
+    std::fs::write(&photo, vec![b'a'; 1200]).unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let op = "op-purge-settles-receipt";
+    files::set_test_trash_nonce(op, 1_710_000_700);
+    let entry_name = format!("{}-photo.jpg", files::trash_entry_prefix(op));
+    let entry = format!("{}/{}", files::TRASH_API_ALIAS, entry_name);
+    let (user_id, snapshot) = {
+        let conn = state.db.lock().unwrap();
+        let proof = files::source_content_at(&photo).unwrap().unwrap();
+        files::record_photo_cleanup_owner(&conn, "photos", op, "photo.jpg", Some(&proof)).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        let user = crate::db::get_user_by_username(&conn, "max")
+            .unwrap()
+            .unwrap();
+        (user.id, snapshot)
+    };
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &user_id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            &entry,
+            &snapshot,
+        )
+        .unwrap();
+        files::note_pending_photo_cleanup(&conn, op, &user_id, "photos", "photo.jpg").unwrap();
+        files::note_pending_photo_cleanup_entry(&conn, op, &entry).unwrap();
+    }
+    let trash = crate::drives::layout::Layout::detect(mount.path())
+        .unwrap()
+        .trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    // A rename keeps the inode the snapshot recorded.
+    std::fs::rename(&photo, trash.join(&entry_name)).unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_landed_cleanups_for_purge(&conn, "photos", &entry).unwrap();
+        let receipt = crate::db::get_delete_receipt(&conn, op).unwrap().unwrap();
+        assert!(
+            receipt.completed,
+            "the receipt settled before the proof was destroyed"
+        );
+        assert!(
+            files::pending_photo_cleanup(&conn, op)
+                .unwrap()
+                .unwrap()
+                .move_landed
+        );
+    }
+    files::clear_test_trash_nonce(op);
 }
 
 /// Cleanup intent lands before the rename; the entry it names is filled in at
@@ -8353,10 +8511,13 @@ fn staging_state_keeps_both_companion_sources_across_a_candidate_change() {
     files::note_trash_form_staging_state(
         &conn,
         "op",
+        "photos",
+        "forms/rsvp.lunaform",
         "old-rsvp.lunaform",
         "1-rsvp.lunaform",
         Some(uploads),
         Some(answers),
+        &[],
     )
     .unwrap();
     // Record the next candidate while naming the same first source. The
@@ -8375,38 +8536,40 @@ fn staging_state_keeps_both_companion_sources_across_a_candidate_change() {
     assert_eq!(sidecars.answers_from.as_deref(), Some(answers));
 }
 
-/// Every endpoint that may hold part of an answers database stays in the
-/// journal. A later candidate must not erase an earlier one, or a split WAL
-/// left behind by an interrupted move would never be replayed.
+/// Every endpoint that may hold part of an answers database goes into the
+/// candidate write itself. A later candidate must not erase an earlier one,
+/// and a crash before any separate note must not hide a split WAL from replay.
 #[test]
 fn staging_answer_sources_survive_a_candidate_change() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     let live = std::path::Path::new("/drive/forms/rsvp.lunaform");
     let first = std::path::Path::new("/drive/.luna-trash/1-rsvp.lunaform");
     let second = std::path::Path::new("/drive/.luna-trash/2-rsvp.lunaform");
-    files::note_trash_form_staging(&conn, "op", "1-rsvp.lunaform").unwrap();
-    files::note_trash_form_staging_answer_sources(&conn, "op", &[live.to_path_buf()]).unwrap();
-    let mut sources = files::trash_form_staging_answer_sources(&conn, "op").unwrap();
-    sources.push(first.to_path_buf());
-    // The state note replaces the row; write the endpoints back after it.
+    let sources = vec![
+        live.to_path_buf(),
+        first.to_path_buf(),
+        second.to_path_buf(),
+    ];
     files::note_trash_form_staging_state(
         &conn,
         "op",
+        "photos",
+        "forms/rsvp.lunaform",
         "1-rsvp.lunaform",
         "2-rsvp.lunaform",
         Some(first),
         Some(live),
+        &sources,
     )
     .unwrap();
-    sources.push(second.to_path_buf());
-    files::note_trash_form_staging_answer_sources(&conn, "op", &sources).unwrap();
     assert_eq!(
         files::trash_form_staging_answer_sources(&conn, "op").unwrap(),
-        vec![
-            live.to_path_buf(),
-            first.to_path_buf(),
-            second.to_path_buf()
-        ]
+        sources,
+        "the endpoints and the new candidate landed in one write"
+    );
+    assert_eq!(
+        files::trash_form_staging(&conn, "op").unwrap().as_deref(),
+        Some("2-rsvp.lunaform")
     );
 }
 

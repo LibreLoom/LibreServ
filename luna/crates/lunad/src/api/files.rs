@@ -1989,6 +1989,9 @@ async fn delete_entry(
         /// The caller lost Write while the unlocked proof was being read.
         NoWrite,
         HoldsPrivate,
+        /// A different operation has a form's answers staged for this path and
+        /// has not finished moving the document.
+        StagingPending,
     }
     let mut retried_proof = false;
     let mut retried_source_proof = false;
@@ -2077,6 +2080,16 @@ async fn delete_entry(
                                 }
                             }
                         }
+                    }
+                    // A form delete that stopped after staging left its answers
+                    // and uploads at a Trash candidate while the document is
+                    // still here. Moving it with a different operation (or
+                    // none) would strand those companions, and a restore could
+                    // not bring them back with the document. The staging row
+                    // outlives receipt pruning, so only the operation that owns
+                    // it may continue its own retry.
+                    if files::form_delete_staging_pending(conn, &drive, &path, op_in.as_deref())? {
+                        return Ok(Deleted::StagingPending);
                     }
                     // A fresh receipt-backed delete also needs the unlocked
                     // proof: a regular file that appeared after the read must
@@ -2314,6 +2327,12 @@ async fn delete_entry(
             return Err(json_error(
                 StatusCode::FORBIDDEN,
                 "This folder holds private items that only their owners can delete.",
+            ));
+        }
+        Ok(Deleted::StagingPending) => {
+            return Err(json_error(
+                StatusCode::CONFLICT,
+                "This form is still being moved to the trash. Try again in a moment.",
             ));
         }
         Err(FilesError::HoldsPrivate(items)) => {

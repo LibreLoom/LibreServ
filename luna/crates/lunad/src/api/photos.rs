@@ -1146,6 +1146,13 @@ async fn thumb(
         })?;
     }
     if small && let Some(resp) = small_thumb::serve_if_built(thumb_path.clone(), &headers).await? {
+        // The read ran on a blocking thread. A reindex in that time can
+        // supersede the generation this URL was built for; both the bytes and
+        // the 304 carry that URL's validators, so neither may be answered once
+        // the generation has moved on.
+        if !requested_generation_matches(&root, &query.path, query.generation.as_deref()) {
+            return Err(stale_thumb_error());
+        }
         return Ok(resp);
     }
     // The listing URL carries the generation this request was made for. An

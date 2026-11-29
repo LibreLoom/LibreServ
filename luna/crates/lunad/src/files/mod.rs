@@ -2941,7 +2941,9 @@ const TRASH_FORM_STAGING_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS trash_form_s
      source_entry TEXT NOT NULL DEFAULT '',
      uploads_from TEXT NOT NULL DEFAULT '',
      answers_from TEXT NOT NULL DEFAULT '',
-     answers_sources TEXT NOT NULL DEFAULT ''
+     answers_sources TEXT NOT NULL DEFAULT '',
+     drive_id TEXT NOT NULL DEFAULT '',
+     path TEXT NOT NULL DEFAULT ''
   )";
 
 fn ensure_trash_form_staging_source(conn: &rusqlite::Connection) -> Result<(), FilesError> {
@@ -2952,6 +2954,8 @@ fn ensure_trash_form_staging_source(conn: &rusqlite::Connection) -> Result<(), F
         "uploads_from",
         "answers_from",
         "answers_sources",
+        "drive_id",
+        "path",
     ] {
         let has: i64 = conn
             .query_row(
@@ -2992,17 +2996,23 @@ pub fn note_trash_form_staging_transfer(
     Ok(())
 }
 
-/// Record the candidate and each companion's current source in one write. A
-/// collision retry advances the candidate; writing both endpoints of the
-/// transfer together means a reader never sees the new candidate with the
-/// previous candidate's sources erased, and a crash leaves one whole state.
+/// Record the candidate, both companion sources and every endpoint that may
+/// still hold part of the answers SQLite family in one write. A collision retry
+/// advances the candidate; replacing the row without the accumulated endpoints
+/// would leave a later replay looking only at the new candidate and stranding a
+/// WAL or journal at an earlier one. The staging identity is written here too,
+/// so intake and other deletes can find a pending move without a receipt.
+#[allow(clippy::too_many_arguments)]
 pub fn note_trash_form_staging_state(
     conn: &rusqlite::Connection,
     op_id: &str,
+    drive_id: &str,
+    path: &str,
     source_entry: &str,
     entry: &str,
     uploads_from: Option<&std::path::Path>,
     answers_from: Option<&std::path::Path>,
+    answer_sources: &[PathBuf],
 ) -> Result<(), FilesError> {
     ensure_trash_form_staging_source(conn)?;
     let uploads = uploads_from
@@ -3011,11 +3021,26 @@ pub fn note_trash_form_staging_state(
     let answers = answers_from
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let sources: Vec<String> = answer_sources
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let json = serde_json::to_string(&sources).unwrap_or_else(|_| "[]".to_string());
     conn.execute(
         "INSERT OR REPLACE INTO trash_form_staging
-             (op_id, entry, source_entry, uploads_from, answers_from)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![op_id, entry, source_entry, uploads, answers],
+             (op_id, entry, source_entry, uploads_from, answers_from, answers_sources,
+              drive_id, path)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![
+            op_id,
+            entry,
+            source_entry,
+            uploads,
+            answers,
+            json,
+            drive_id,
+            path
+        ],
     )
     .map_err(|e| FilesError::Db(e.into()))?;
     Ok(())
@@ -3213,10 +3238,14 @@ pub fn trash_form_staging(
 /// a submission arriving then would open a fresh answers database at that path.
 /// Replay would trust the staged database and retire the new one, losing every
 /// answer taken after the crash, so intake refuses while this row is pending.
+/// The identity lives on the staging row itself: pruning an old receipt clears
+/// its drive and path but must not reopen intake for a still-staged form.
+/// `except_op` lets the delete that owns the staging row finish its own retry.
 pub fn form_delete_staging_pending(
     conn: &rusqlite::Connection,
     drive_id: &str,
     rel: &str,
+    except_op: Option<&str>,
 ) -> Result<bool, FilesError> {
     let has_staging = conn
         .query_row(
@@ -3229,12 +3258,12 @@ pub fn form_delete_staging_pending(
     if !has_staging {
         return Ok(false);
     }
+    let except = except_op.unwrap_or("");
     let pending = conn
         .query_row(
-            "SELECT COUNT(*) FROM delete_receipts d
-             JOIN trash_form_staging s ON s.op_id = d.op_id
-             WHERE d.drive_id = ?1 AND d.path = ?2 AND d.completed = 0",
-            rusqlite::params![drive_id, rel],
+            "SELECT COUNT(*) FROM trash_form_staging
+             WHERE drive_id = ?1 AND path = ?2 AND (?3 = '' OR op_id != ?3)",
+            rusqlite::params![drive_id, rel, except],
             |row| row.get::<_, i64>(0),
         )
         .map_err(|e| FilesError::Db(e.into()))?
@@ -3495,18 +3524,28 @@ pub fn delete_to_trash_with_destination(
                 };
                 let mut uploads_from = locate(false);
                 let mut answers_from = locate(true);
-                // The state note below replaces the whole row, so read the
-                // endpoints previous attempts left behind before it writes.
+                // Read the endpoints previous attempts left behind and add
+                // every candidate for this attempt before the state note. That
+                // note replaces the whole row, so the accumulated set has to be
+                // part of the same write: a crash between it and a later note
+                // would pair the new candidate with an empty replay history and
+                // strand a WAL or journal at an earlier endpoint.
                 let mut answer_sources = if let Some(op) = op_id {
                     trash_form_staging_answer_sources(conn, op)?
                 } else {
                     Vec::new()
                 };
-                // Journal the candidate and both of its companion sources in
-                // one write. A collision retry never leaves the new candidate
-                // paired with the previous candidate's erased sources, and a
-                // crash during a later sidecar move replay can locate the one
-                // that is still behind.
+                for (candidate, _) in &candidates {
+                    if !answer_sources.contains(candidate) {
+                        answer_sources.push(candidate.clone());
+                    }
+                }
+                if !answer_sources.contains(&answers_from) {
+                    answer_sources.push(answers_from.clone());
+                }
+                // Journal the candidate, both companion sources and every
+                // answer endpoint in one write. A retry can then resume from a
+                // crash at any point below without losing a split SQLite file.
                 if let Some(op) = op_id {
                     let source_entry = recorded_pair
                         .as_ref()
@@ -3515,10 +3554,13 @@ pub fn delete_to_trash_with_destination(
                     note_trash_form_staging_state(
                         conn,
                         op,
+                        drive_id,
+                        &trash_rel,
                         &source_entry,
                         &entry,
                         Some(&uploads_from),
                         Some(&answers_from),
+                        &answer_sources,
                     )?;
                 }
                 move_form_uploads(&root, &uploads_from, &dest)?;
@@ -3538,19 +3580,7 @@ pub fn delete_to_trash_with_destination(
                 // kept even when a collision advanced the candidate past it:
                 // rebuilding the list from candidates would drop a split WAL
                 // that still sits at the recorded source.
-                let sources = &mut answer_sources;
-                for (candidate, _) in &candidates {
-                    if !sources.contains(candidate) {
-                        sources.push(candidate.clone());
-                    }
-                }
-                if !sources.contains(&answers_from) {
-                    sources.push(answers_from.clone());
-                }
-                if let Some(op) = op_id {
-                    note_trash_form_staging_answer_sources(conn, op, sources)?;
-                }
-                reconcile_form_answers(&root, sources, &dest)?;
+                reconcile_form_answers(&root, &answer_sources, &dest)?;
                 answers_from = dest.clone();
                 if let Some(op) = op_id {
                     note_trash_form_staging_sidecar_paths(
@@ -4226,7 +4256,10 @@ fn cleanup_entry_landed(
 /// into a doubtful one. Only an entry verified against the owner recorded
 /// before the move counts: a collision can put an unrelated file at that path.
 /// A verified landing that cannot be written is reported so the caller keeps
-/// the entry as proof instead of destroying it.
+/// the entry as proof instead of destroying it. The receipt is settled here as
+/// well, while its snapshot can still be matched against the entry: otherwise
+/// a later probe would see no on-disk entry and keep reporting a landed move as
+/// incomplete.
 pub fn note_landed_cleanups_for_purge(
     conn: &rusqlite::Connection,
     drive_id: &str,
@@ -4273,9 +4306,38 @@ pub fn note_landed_cleanups_for_purge(
     }
     let (root, _) = photo_identity_conn(conn, drive_id)?;
     for op in ops {
-        if cleanup_entry_landed(conn, drive_id, &op, &root, entry)? {
-            note_pending_photo_cleanup_landed(conn, &op)?;
+        if !cleanup_entry_landed(conn, drive_id, &op, &root, entry)? {
+            continue;
         }
+        // Settle the receipt before the entry disappears. Reconciliation
+        // needs the entry to match its snapshot; once the purge removes it,
+        // every later probe would answer that this landed move is unfinished.
+        // An expired receipt has no payload left to verify and only its
+        // pending cleanup survives, so it needs no settlement here. Marking
+        // the cleanup landed comes last: a failed repair must leave the row
+        // selectable for the next attempt while the entry is still there.
+        if let Some(receipt) = crate::db::get_delete_receipt(conn, &op).map_err(FilesError::Db)?
+            && !receipt.completed
+            && !receipt.expired()
+            && receipt.drive_id == drive_id
+            && receipt.trash_path == recorded
+        {
+            let path = pending_photo_cleanup(conn, &op)?
+                .map(|pending| pending.path)
+                .unwrap_or_default();
+            repair_trash_move_with_content(
+                conn,
+                drive_id,
+                &path,
+                &recorded,
+                &op,
+                &receipt.snapshot,
+                None,
+            )?;
+            clear_trash_form_staging(conn, &op)?;
+            crate::db::finish_delete_receipt(conn, &op, &recorded).map_err(FilesError::Db)?;
+        }
+        note_pending_photo_cleanup_landed(conn, &op)?;
     }
     Ok(())
 }

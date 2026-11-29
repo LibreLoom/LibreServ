@@ -2042,7 +2042,7 @@ async fn respond_submit_inner(
         if !form_path.is_file() {
             return Err(form_gone());
         }
-        if crate::files::form_delete_staging_pending(&conn, &link.drive_id, &link.path)
+        if crate::files::form_delete_staging_pending(&conn, &link.drive_id, &link.path, None)
             .map_err(|_| index_busy())?
         {
             return Err(json_error(
