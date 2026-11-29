@@ -64,6 +64,11 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 .sheet { position: absolute; left: 0; right: 0; bottom: 48px; background: var(--cd); color: var(--cdt); border-radius: 20px 20px 0 0; padding: 10px; display: flex; flex-direction: column; gap: 2px; }
 .pop { position: absolute; right: 8px; top: 44px; background: var(--cd); color: var(--cdt); border-radius: 16px; padding: 6px; display: flex; flex-direction: column; width: 150px; }
 .pop .row, .sheet .row { padding: 8px 10px; }
+.tg { width: 34px; height: 20px; border-radius: 999px; border: 1px solid var(--ac); position: relative; flex: none; }
+.tg::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--cd); }
+.tg.on { background: var(--cd); }
+.tg.on::after { left: 16px; background: var(--cdt); }
+[data-step], [data-go], [role="button"] { cursor: pointer; }
 .view { padding: 14px; display: flex; gap: 12px; min-width: 0; min-height: 0; }
 .col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 16px; min-width: 0; }
@@ -144,12 +149,16 @@ const P = {
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   share: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8 11 8-4M8 13l8 4"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  check: '<path d="m5 12 5 5 9-10"/>',
   phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
 };
 const ico = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
 const pill = (t, on) => `<span class="pill${on ? ' on' : ''}">${t}</span>`;
 const btn = (t, i, o) => `<span class="btn${o ? ' o' : ''}">${i ? ico(i) : ''}${t}</span>`;
 const av = t => `<span class="avatar">${t}</span>`;
+const pend = t => `<div class="card" style="padding:8px 14px;display:flex;gap:8px;align-items:center">${ico('trash')}<span style="flex:1">${t}</span><span class="pill" style="border-color:var(--cdt)">Undo</span></div>`;
+const tg = on => `<span class="tg${on ? ' on' : ''}"></span>`;
+const setRow = (label, val, extra) => `<div class="row" style="padding:8px 4px"><span class="grow">${label}</span>${val ? `<span class="sub">${val}</span>` : ''}${extra || ''}</div>`;
 
 const VIEWS = [
   { id: 'mail', label: 'Mail', icon: 'mail', group: 'Read' },
@@ -225,8 +234,9 @@ function subsView() {
   const r = [['The Daily Brief', 'news@dailybrief.example', 1840, '212 MB', 'Today'], ['ShopRight Deals', 'offers@shopright.example', 1203, '388 MB', 'Yesterday'], ['Climbing Gym', 'hello@climbgym.example', 311, '24 MB', 'Nov 20'], ['GitHub notifications', 'noreply@github.example', 2790, '96 MB', 'Today'], ['Local Library', 'news@library.example', 74, '3 MB', 'Nov 5']];
   return `<div class="col" style="flex:1;gap:10px">
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${pill('By space', 1)}${pill('By count')}${pill('By last received')}<span style="flex:1"></span><span class="sub">Found from the List-Id and List-Unsubscribe headers in your mail.</span></div>
+    ${pend('All 311 messages from Climbing Gym will be deleted when you save')}
     <div class="inner" style="padding:6px"><table><thead><tr><th>Sender</th><th class="right">Messages</th><th class="right">Space</th><th>Last</th><th></th></tr></thead><tbody>
-    ${r.map(x => `<tr><td><div>${x[0]}</div><div class="sub">${x[1]}</div></td><td class="right">${x[2].toLocaleString('en-US')}</td><td class="right">${x[3]}</td><td>${x[4]}</td><td class="right" style="white-space:nowrap">${btn('Unsubscribe page', 'link', 1)} ${btn('Delete from backup', 'trash', 1)}</td></tr>`).join('')}
+    ${r.map(x => `<tr><td><div style="${x[0] === 'Climbing Gym' ? 'text-decoration:line-through' : ''}">${x[0]}</div><div class="sub">${x[0] === 'Climbing Gym' ? 'Deleted from this backup when you save' : x[1]}</div></td><td class="right">${x[2].toLocaleString('en-US')}</td><td class="right">${x[3]}</td><td>${x[4]}</td><td class="right" style="white-space:nowrap">${btn('Unsubscribe page', 'link', 1)} ${btn('Delete from backup', 'trash', 1)}</td></tr>`).join('')}
     </tbody></table></div>
     <div class="sub">Luna can't unsubscribe for you. The link opens the sender's own page.</div>
   </div>`;
@@ -256,8 +266,9 @@ function storageView() {
       <div style="flex:1;min-width:200px"><h3>12.4 GB used</h3><div class="sub" style="color:inherit">48,212 messages and 9,730 attachments in this file</div></div>
       <div style="flex:1;min-width:200px"><div class="sub" style="color:inherit">Deleted messages still take up 1.1 GB until you free up space.</div></div>${btn('Free up space', 'trash')}
     </div>
+    ${pend('1,840 messages from The Daily Brief (212 MB) will be deleted when you save. The space is freed after that.')}
     <div style="display:flex;gap:6px">${pill('By sender', 1)}${pill('By year')}${pill('By folder')}${pill('Largest messages')}</div>
-    <div class="inner col" style="gap:10px">${rows.map(r => `<div style="display:flex;align-items:center;gap:12px"><span style="width:170px" class="clip">${r[0]}</span><div class="track" style="flex:1"><div class="bar" style="width:${r[2]}%"></div></div><span style="width:70px" class="right">${r[1]} MB</span>${btn('Delete', 'trash', 1)}</div>`).join('')}</div>
+    <div class="inner col" style="gap:10px">${rows.map(r => `<div style="display:flex;align-items:center;gap:12px"><span style="width:170px;${r[0] === 'The Daily Brief' ? 'text-decoration:line-through' : ''}" class="clip">${r[0]}</span><div class="track" style="flex:1"><div class="bar" style="width:${r[2]}%"></div></div><span style="width:70px" class="right">${r[1]} MB</span>${btn('Delete', 'trash', 1)}</div>`).join('')}</div>
     <div class="sub">Deleting here removes the copy in this backup only. It never touches the email account.</div>
   </div>`;
 }
@@ -266,22 +277,49 @@ function goneView() {
   const g = [['Landlord', 'LD', 'Notice of rent change', 'Deleted Oct 3', 'Inbox'], ['Dev Patel', 'DP', 'Old trip plan', 'Deleted Sep 18', 'Archive'], ['Bank', 'BK', 'Statement, August', 'Removed by provider Sep 2', 'Inbox'], ['Sam Okafor', 'SO', 'Re: Lease draft', 'Deleted Aug 22', 'Sent']];
   return `<div class="col" style="flex:1;gap:10px">
     <div class="card" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:220px"><h3>214 messages are gone from your account</h3><div class="sub" style="color:inherit">They are still safe in this backup.</div></div>${btn('Delete all from backup', 'trash')}</div>
+    ${pend('1 message will be deleted from this backup when you save')}
     <div style="display:flex;gap:6px;flex-wrap:wrap">${pill('All', 1)}${pill('Deleted by you')}${pill('Removed by provider')}${pill('Folder: any')}</div>
-    ${g.map((m, i) => `<div class="row${i === 0 ? ' sel' : ''}">${av(m[1])}<div class="grow"><div class="clip">${m[0]}</div><div class="clip">${m[2]}</div></div><span class="pill${i === 0 ? '' : ''}" style="${i === 0 ? 'border-color:var(--cdt)' : ''}">${ico('ghost')}${m[3]}</span><span class="sub">${m[4]}</span></div>`).join('')}
+    ${g.map((m, i) => `<div class="row${i === 0 ? ' sel' : ''}">${av(m[1])}<div class="grow"><div class="clip">${m[0]}</div><div class="clip" style="${i === 1 ? 'text-decoration:line-through' : ''}">${m[2]}</div></div><span class="pill${i === 0 ? '' : ''}" style="${i === 0 ? 'border-color:var(--cdt)' : ''}">${ico('ghost')}${m[3]}</span><span class="sub">${m[4]}</span></div>`).join('')}
     <div class="sub">Pick a message to read it. Deleting from backup asks first, and sync will not bring it back even if the server still has it.</div>
   </div>`;
 }
 
+let wizStep = 2;
 function setupView() {
-  const steps = ['Email address', 'App password', 'Test', 'Folders', 'Schedule', 'Start'];
+  const names = ['Email address', 'App password', 'Test', 'Folders', 'Schedule', 'Start'];
+  const fld = t => `<div class="field" style="border-color:var(--cdt)">${t}</div>`;
+  const body = {
+    1: `<h3>Which email account?</h3>${fld('you@example.com')}<div class="inner">${pill(ico('mail') + ' Fastmail found', 1)}<div class="sub" style="margin-top:6px">Luna works out the server from your address.</div></div>`,
+    2: `<h3>Add your app password</h3><div class="sub" style="color:inherit">Fastmail needs a separate password for apps. Create one at fastmail.com, Settings, Privacy and Security, App passwords.</div>${fld('App password')}<div class="inner sub">Luna keeps this password on this Luna only. It is not stored in the backup file.</div><div class="inner col" style="gap:4px"><div class="sub">Other providers</div><div>Outlook: Luna shows a short code to enter at microsoft.com/devicelogin.</div><div>Gmail: use an app password. Google can change this rule.</div></div>`,
+    3: `<h3>Testing the connection</h3><div class="inner">${['Reached the server', 'Signed in', 'Found 9 folders'].map(t => setRow(t, '', ico('check'))).join('')}</div>`,
+    4: `<h3>Which folders?</h3><div class="inner">${[['Inbox', '12,408', 1], ['Sent', '5,120', 1], ['Archive', '24,011', 0], ['Projects', '1,330', 0], ['Junk', '3,911', 0]].map(f => setRow(f[0], f[1], tg(f[2]))).join('')}</div><div class="sub" style="color:inherit">You can change this any time in Settings.</div>`,
+    5: `<h3>How often should Luna check?</h3><div style="display:flex;gap:6px;flex-wrap:wrap">${pill('15 minutes')}${pill('Hour', 1)}${pill('6 hours')}${pill('Day')}</div><div class="inner sub">The first backup of a large mailbox can take hours. You can close this window while it runs.</div>`,
+    6: `<h3>Ready to start</h3><div class="inner">${setRow('Account', 'maria@fastmail.example')}${setRow('Folders', 'Inbox, Sent')}${setRow('Check', 'Every hour')}${setRow('In search and Photos', 'On')}</div><div class="sub" style="color:inherit">Mail will show up in search and Photos. Change this in Settings.</div>`,
+  }[wizStep];
+  const back = wizStep > 1 ? `<span class="btn o" data-step="${wizStep - 1}" style="color:var(--cdt);border-color:var(--cdt)">Back</span>` : '';
   return `<div class="col" style="flex:1;align-items:center;justify-content:center"><div class="card col" style="width:min(560px,100%);gap:14px">
-    <div class="steps">${steps.map((s, i) => `<span class="pill${i === 1 ? ' on' : ''}" style="${i === 1 ? '' : 'border-color:var(--cdt)'}">${i + 1}. ${s}</span>`).join('')}</div>
-    <h3>Add your app password</h3>
-    <div class="sub" style="color:inherit">Fastmail needs a separate password for apps. Create one at fastmail.com, Settings, Privacy and Security, App passwords.</div>
-    <div class="field" style="border-color:var(--cdt)">App password</div>
-    <div class="inner sub">Luna keeps this password on this Luna only. It is not stored in the backup file.</div>
-    <div style="display:flex;gap:8px;justify-content:flex-end">${btn('Back', '', 1).replace('class="btn o"', 'class="btn o" style="color:var(--cdt);border-color:var(--cdt)"')}<span class="btn" style="background:var(--pg);color:var(--pgt)">Continue</span></div>
+    <div class="steps">${names.map((s, i) => `<span class="pill${i + 1 === wizStep ? ' on' : ''}" data-step="${i + 1}" style="${i + 1 === wizStep ? '' : 'border-color:var(--cdt)'}">${i + 1}. ${s}</span>`).join('')}</div>
+    ${body}
+    <div style="display:flex;gap:8px;justify-content:flex-end">${back}<span class="btn" data-step="${Math.min(6, wizStep + 1)}" style="background:var(--pg);color:var(--pgt)">${wizStep === 6 ? 'Start backup' : 'Continue'}</span></div>
   </div></div>`;
+}
+
+function settingsView() {
+  const card = (title, body) => `<div class="card col" style="gap:8px"><h3>${title}</h3><div class="inner">${body}</div></div>`;
+  return `<div class="col" style="flex:1;gap:12px">
+    <div style="display:flex;gap:8px;align-items:center" data-go="mail">${ico('back')}<h3>Settings</h3></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;min-width:0">
+      <div class="col" style="gap:12px">
+        ${card('Account', setRow('maria@fastmail.example', '', pill('Connected', 1)) + setRow('Provider', 'Fastmail, app password') + setRow('Last checked', '4 min ago') + `<div style="display:flex;gap:8px;padding:8px 0 4px">${btn('Test connection', 'sync', 1)}${btn('Change app password', '', 1)}</div>`)}
+        ${card('Folders', [['Inbox', '12,408', 1], ['Sent', '5,120', 1], ['Archive', '24,011', 0], ['Projects', '1,330', 0], ['Junk', '3,911', 0]].map(f => setRow(f[0], f[1], tg(f[2]))).join(''))}
+        ${card('Schedule', setRow('Check every', '', pill('Hour')) + setRow('Pause syncing', '', tg(0)) + setRow('Check now', '', btn('Sync', 'sync', 1)))}
+      </div>
+      <div class="col" style="gap:12px">
+        ${card('Search and Photos', setRow('Search this backup from anywhere', '', tg(1)) + setRow('Read text in attachments', '', tg(1)) + setRow('Show attachment photos in Photos', '', tg(1)) + `<div class="sub" style="padding:4px 4px 0">Turn these off to keep this mail out of search and Photos.</div>`)}
+        ${card('Backup file', setRow('Size', '12.4 GB') + setRow('Messages', '48,212') + setRow('Attachments', '9,730') + setRow('Gone from your account', '214') + setRow('Deleted, not yet freed', '1.1 GB', btn('Free up space', 'trash', 1)))}
+        ${card('Stop syncing', `<div class="sub" style="padding:4px">Luna forgets the password and stops checking. Your backed-up mail stays in the file.</div><div style="padding:6px 4px">${btn('Stop syncing', 'x', 1)}</div>`)}
+      </div>
+    </div></div>`;
 }
 
 function phoneView() {
@@ -294,10 +332,12 @@ function phoneView() {
   const s3 = wrap('Attachments', bar + `<div class="pbody"><div style="display:flex;gap:4px;overflow:hidden">${pill('All', 1)}${pill('PDFs')}${pill('Images')}</div><div class="grid" style="grid-template-columns:1fr 1fr">${[['quote-v2.pdf', 'PDF'], ['layout.png', 'IMG'], ['receipt.pdf', 'PDF'], ['IMG_4821.jpg', 'IMG']].map(x => `<div class="tile"><div class="th" style="aspect-ratio:1">${x[1]}</div><div class="tx clip" style="padding:4px 8px">${x[0]}</div></div>`).join('')}</div></div>` + nav('attachments'));
   const s4 = wrap('More sheet', bar + `<div class="pbody">${list(4)}</div><div class="sheet">${[['news', 'Subscriptions', ''], ['cal', 'Calendar', ''], ['disk', 'Storage', ''], ['ghost', 'Gone from your account', '214']].map(x => `<div class="row">${ico(x[0])}<span class="grow">${x[1]}</span><span class="sub">${x[2]}</span></div>`).join('')}</div>` + nav('more'));
   const s5 = wrap('Three-dot menu', bar + `<div class="pbody">${[['Maria Chen', 'MC', 412], ['Dev Patel', 'DP', 287], ['Anna Lindqvist', 'AL', 241], ['Fastmail', 'FM', 190]].map(p => `<div class="row" style="padding:4px 6px">${av(p[1])}<span class="grow clip">${p[0]}</span><span class="sub">${p[2]}</span></div>`).join('')}</div><div class="pop">${[['floppy', 'Save changes'], ['gear', 'Settings'], ['sync', 'Sync now'], ['share', 'Share'], ['x', 'Close']].map(x => `<div class="row">${ico(x[0])}<span>${x[1]}</span></div>`).join('')}</div>` + nav('people'));
-  return s1 + s2 + s3 + s4 + s5;
+  const s6 = wrap('Settings', bar + `<div class="pbody"><div style="display:flex;gap:8px;align-items:center">${ico('back')}<span class="mono">Settings</span></div><div class="card col" style="gap:6px;padding:12px"><h4>Account</h4><div class="inner">${setRow('maria@fastmail.example', '')}${setRow('Status', '', pill('Connected', 1))}</div></div><div class="card col" style="gap:6px;padding:12px"><h4>Search and Photos</h4><div class="inner">${setRow('Search from anywhere', '', tg(1))}${setRow('Photos from attachments', '', tg(1))}</div></div><div class="card" style="padding:12px"><h4>Folders, Schedule, Backup file, Stop syncing</h4></div></div>` + nav('more'));
+  return s1 + s2 + s3 + s4 + s5 + s6;
 }
 
 const CAPTIONS = {
+  settings: ['Settings', ['Opened from the gear. It uses the same step components as the wizard, shown as cards so each can be edited alone.', 'Account shows connection status with Test connection and Change app password. Outlook shows Sign in again instead.', 'Search and Photos toggles keep this mail out of global search, text reading and Photos.', 'Backup file shows size and the gone-from-account count, and offers Free up space.']],
   phone: ['Phone layout (under 768px)', ['The frame becomes a 40px top bar with the filename and a three-dot menu. Save changes, Settings and Sync now join Share and Close there, which needs an optional menu items prop on the frame.', 'A bottom bar holds Mail, People, Attachments and More. More opens the other four views.', 'Mail is a stack: the folder drawer, then the list, then the message full screen with a back control. People and the others follow the same list-then-detail pattern.']],
   mail: ['Mail', ['Folders on the left show only what the setup picked.', 'Conversations by default, with a flat-list toggle.', 'Reading pane actions: Save to Files, Export .eml, Delete from backup.', 'Deleting stages the change: the message is struck through and the frame Save button turns solid. Nothing is removed until Save.', 'Names in the message header open that person in People.']],
   people: ['People', ['Built from From, To and Cc in the backed-up mail. No address book is read.', 'Each person shows counts, first and last contact, and years of activity.', 'Their mail and attachments are one click away. Separate addresses can be merged by hand.']],
@@ -306,11 +346,11 @@ const CAPTIONS = {
   calendar: ['Calendar', ['Month and agenda views of events found in .ics attachments.', 'Each event links back to its message.', 'Read-only: nothing is added to any account calendar.']],
   storage: ['Storage', ['Total size with a Free up space action that compacts the file.', 'Breakdown by sender, year, folder, or single largest messages.', 'Each row can delete from the backup, with a confirmation that says what goes.']],
   gone: ['Gone from your account', ['Messages the server no longer has. Sync never deletes them, only marks them.', 'Split by who removed them where the server tells us.', 'Deleting leaves a tombstone so sync will not download the message again.']],
-  setup: ['Setup wizard (first open)', ['The frame shows only the wizard and Close. Search, tabs, sync status and Save appear once setup finishes.', 'Six steps: email, app password, test, folders, schedule, start.', 'Folders step pre-selects Inbox and Sent only.', 'The password step says where to create an app password for the detected provider.']],
+  setup: ['Setup wizard (first open)', ['The frame shows only the wizard and Close. Search, tabs, sync status and Save appear once setup finishes.', 'Six steps: email, app password, test, folders, schedule, start. Click a step to see it.', 'Folders step pre-selects Inbox and Sent only.', 'The password step says where to create an app password for the detected provider.']],
 };
 
-const ALL = [...VIEWS, { id: 'setup', label: 'First-open setup', icon: 'gear' }, { id: 'phone', label: 'Phone', icon: 'phone' }];
-const FN = { mail: mailView, people: peopleView, attachments: attachmentsView, subscriptions: subsView, calendar: calView, storage: storageView, gone: goneView, setup: setupView, phone: phoneView };
+const ALL = [...VIEWS, { id: 'settings', label: 'Settings', icon: 'gear' }, { id: 'setup', label: 'First-open setup', icon: 'gear' }, { id: 'phone', label: 'Phone', icon: 'phone' }];
+const FN = { mail: mailView, people: peopleView, attachments: attachmentsView, subscriptions: subsView, calendar: calView, storage: storageView, gone: goneView, setup: setupView, settings: settingsView, phone: phoneView };
 
 function render(id) {
   if (!FN[id]) id = 'mail';
@@ -320,18 +360,26 @@ function render(id) {
   
   fr.className = id === 'phone' ? 'phones' : 'frame';
   fr.innerHTML = id === 'phone' ? phoneView() : `
-    <aside class="spine"><span class="vname">Fastmail.lunamailbak</span><span class="sbtn" data-k="share" aria-label="Share">${ico('share')}</span><span class="sbtn${id === 'mail' ? ' dirty' : ''}" data-k="save" aria-label="Save">${ico('floppy')}</span><span class="sbtn" aria-label="Close">${ico('x')}</span></aside>
+    <aside class="spine"><span class="vname">Fastmail.lunamailbak</span><span class="sbtn" data-k="share" aria-label="Share">${ico('share')}</span><span class="sbtn${['mail', 'subscriptions', 'storage', 'gone'].includes(id) ? ' dirty' : ''}" data-k="save" aria-label="Save">${ico('floppy')}</span><span class="sbtn" aria-label="Close">${ico('x')}</span></aside>
     <div class="main"><div class="top">
       <div class="search">${ico('search')}<span>Search all mail</span></div>
       ${pill(ico('sync') + ' Synced 4 min ago, 48,212 messages')}
       <span class="sbtn" role="button" aria-label="Settings" title="Settings">${ico('gear')}</span></div>
     <div class="vtabs">${tabsRow}</div>
     <div class="view">${FN[id]()}</div></div>`;
+  if (id === 'settings') fr.querySelectorAll('.vtabs').forEach(n => n.remove());
   if (id === 'setup') fr.querySelectorAll('.top,.vtabs,[data-k="share"],[data-k="save"]').forEach(n => n.remove());
   const c = CAPTIONS[id];
   document.getElementById('caption').innerHTML = `<h3>${c[0]}</h3><ul>${c[1].map(x => `<li>${x}</li>`).join('')}</ul>`;
 }
 document.getElementById('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { location.hash = b.dataset.id; } });
+document.getElementById('frame').addEventListener('click', e => {
+  const s = e.target.closest('[data-step]');
+  if (s) { wizStep = +s.dataset.step; render('setup'); return; }
+  const g = e.target.closest('[data-go]');
+  if (g) { location.hash = g.dataset.go; return; }
+  if (e.target.closest('[aria-label="Settings"]')) location.hash = 'settings';
+});
 window.addEventListener('hashchange', () => render(location.hash.slice(1)));
 render(location.hash.slice(1));
 </script>
