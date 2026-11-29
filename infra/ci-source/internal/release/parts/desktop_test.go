@@ -16,11 +16,11 @@ func TestFlatpakBundles(t *testing.T) {
 		ver  string
 		want string
 	}{
-		{Flatpak{}, "0.4.0", "stable:luna-desktop-x86_64.flatpak beta:luna-desktop-beta-x86_64.flatpak"},
-		{Flatpak{SkipBeta: true}, "0.4.0", "stable:luna-desktop-x86_64.flatpak"},
-		{Flatpak{}, "0.4.1-beta.2", "beta:luna-desktop-x86_64.flatpak"},
-		{Flatpak{}, "0.4.1-0.dev.12", "beta:luna-desktop-x86_64.flatpak"},
-		{Flatpak{Channel: "beta"}, "0.4.0", "beta:luna-desktop-x86_64.flatpak"},
+		{Flatpak{}, "0.4.0", "stable:luna-desktop-server-input-x86_64.flatpak beta:luna-desktop-beta-server-input-x86_64.flatpak"},
+		{Flatpak{SkipBeta: true}, "0.4.0", "stable:luna-desktop-server-input-x86_64.flatpak"},
+		{Flatpak{}, "0.4.1-beta.2", "beta:luna-desktop-server-input-x86_64.flatpak"},
+		{Flatpak{}, "0.4.1-0.dev.12", "beta:luna-desktop-server-input-x86_64.flatpak"},
+		{Flatpak{Channel: "beta"}, "0.4.0", "beta:luna-desktop-server-input-x86_64.flatpak"},
 	}
 	for _, c := range cases {
 		bs, err := c.f.Bundles(c.ver)

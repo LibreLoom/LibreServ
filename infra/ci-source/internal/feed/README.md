@@ -113,14 +113,14 @@ which produced a release whose package held only a daemon binary.)
 | | `web` | any | any | `<unit>-web.tar.gz` |
 | `luna` | `os` | linux | amd64 | `luna-os-x86_64.img.zst` |
 | | `installer` | linux | amd64 | `luna-rapidinstall-x86_64.iso.xz` |
-| `luna-desktop` | `flatpak` | linux | amd64 | `luna-desktop-x86_64.flatpak` |
+| `luna-desktop` | `flatpak` | linux | amd64 | `luna-desktop-server-input-x86_64.flatpak` |
 | | `windows` | windows | amd64 | `Luna-Desktop-Setup-x86_64.exe` |
 | `luna-android` | `apk` | android | any | `luna-android.apk` |
 
 Web bundle layout: `admin/` and `customer/` at the top for `sol-connect`; the
 site files (`index.html` …) at the top for `luna-connect`
 (`infra/connect-deploy` checks this). The beta Flatpak
-(`luna-desktop-beta-x86_64.flatpak`) is listed only in the beta feed.
+(`luna-desktop-beta-server-input-x86_64.flatpak`) is listed only in the beta feed.
 
 ### Rules for every receiver
 

@@ -591,7 +591,7 @@ func TestResolveSpecs(t *testing.T) {
 		t.Fatalf("missing: %v", err)
 	}
 	// desktop: a beta cut needs only the beta flatpak and the installer
-	must(t, os.WriteFile(filepath.Join(dir, "luna-desktop-beta-x86_64.flatpak"), []byte("x"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "luna-desktop-beta-server-input-x86_64.flatpak"), []byte("x"), 0o644))
 	must(t, os.WriteFile(filepath.Join(dir, "Luna-Desktop-Setup-x86_64.exe"), []byte("x"), 0o644))
 	parts, err = resolveSpecs("luna-desktop", "beta", dir, DefaultFileSpecs("luna-desktop"))
 	must(t, err)

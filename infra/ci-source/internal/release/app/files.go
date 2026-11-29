@@ -54,7 +54,7 @@ func DefaultFileSpecs(unit string) []FileSpec {
 			spec("installer", "linux", "amd64", "luna-rapidinstall-x86_64.iso.xz"),
 		}
 	case "luna-desktop":
-		stable, beta := spec("flatpak", "linux", "amd64", "luna-desktop-x86_64.flatpak"), spec("flatpak", "linux", "amd64", "luna-desktop-beta-x86_64.flatpak")
+		stable, beta := spec("flatpak", "linux", "amd64", "luna-desktop-server-input-x86_64.flatpak"), spec("flatpak", "linux", "amd64", "luna-desktop-beta-server-input-x86_64.flatpak")
 		stable.Channel, beta.Channel = publish.Stable, publish.Beta
 		return []FileSpec{stable, beta, spec("windows", "windows", "amd64", "Luna-Desktop-Setup-x86_64.exe")}
 	case "luna-android":

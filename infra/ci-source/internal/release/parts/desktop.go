@@ -27,8 +27,8 @@ func init() {
 
 // File names, exactly as in the plan's parts table.
 const (
-	FlatpakFile     = "luna-desktop-x86_64.flatpak"
-	FlatpakBetaFile = "luna-desktop-beta-x86_64.flatpak"
+	FlatpakFile     = "luna-desktop-server-input-x86_64.flatpak"
+	FlatpakBetaFile = "luna-desktop-beta-server-input-x86_64.flatpak"
 	WindowsFile     = "Luna-Desktop-Setup-x86_64.exe"
 	FlatpakJob      = "luna-desktop/flatpak"
 	WindowsJob      = "luna-desktop/windows"
@@ -40,8 +40,8 @@ const (
 //
 // By default the channel follows the version: X.Y.Z is "stable", anything with
 // a pre-release (X.Y.Z-beta.N, dev builds) is "beta". The bundle for the
-// channel is luna-desktop-x86_64.flatpak. A stable release also builds
-// luna-desktop-beta-x86_64.flatpak (branch beta), because a stable release
+// channel is luna-desktop-server-input-x86_64.flatpak. A stable release also builds
+// luna-desktop-beta-server-input-x86_64.flatpak (branch beta), because a stable release
 // that is newer than beta's current version updates the beta feed too.
 type Flatpak struct {
 	// Channel forces "stable" or "beta" instead of deriving it from the version.

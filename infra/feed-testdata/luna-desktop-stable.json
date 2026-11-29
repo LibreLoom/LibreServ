@@ -10,11 +10,11 @@
       "name": "flatpak",
       "os": "linux",
       "arch": "amd64",
-      "file": "luna-desktop-x86_64.flatpak",
+      "file": "luna-desktop-server-input-x86_64.flatpak",
       "size": 370,
-      "sha256": "023d0c0c33c2b8c53d529b7909a17abb041103ad3c4d383506a36baf69106c9d",
+      "sha256": "02d471d593af82494fb3c099ad842eff5ce1ce4e6556fab7fee9ad24b664bd72",
       "urls": [
-        "http://feed-test.invalid/generic/luna-desktop/0.4.0/luna-desktop-x86_64.flatpak"
+        "http://feed-test.invalid/generic/luna-desktop/0.4.0/luna-desktop-server-input-x86_64.flatpak"
       ]
     },
     {

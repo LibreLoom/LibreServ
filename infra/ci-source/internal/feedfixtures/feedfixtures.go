@@ -230,7 +230,7 @@ func Generate(dir string) error {
 	g.feedFile("sol-connect-stable.json", base("sol-connect", "stable", "0.2.0", srv, web))
 	g.add("any-any-part-matches", "sol-connect-stable.json", "", req{"sol-connect", "stable", "linux", "amd64", "web", "0.1.0", ""}, "update")
 	win := g.part("luna-desktop", "0.4.0", "windows", "windows", "amd64", "Luna-Desktop-Setup-x86_64.exe", 380)
-	fp := g.part("luna-desktop", "0.4.0", "flatpak", "linux", "amd64", "luna-desktop-x86_64.flatpak", 370)
+	fp := g.part("luna-desktop", "0.4.0", "flatpak", "linux", "amd64", "luna-desktop-server-input-x86_64.flatpak", 370)
 	g.feedFile("luna-desktop-stable.json", base("luna-desktop", "stable", "0.4.0", fp, win))
 	g.add("desktop-windows-update", "luna-desktop-stable.json", "", req{"luna-desktop", "stable", "windows", "amd64", "windows", "0.3.0", ""}, "update")
 	apk := g.part("luna-android", "0.4.0", "apk", "android", "any", "luna-android.apk", 390)
