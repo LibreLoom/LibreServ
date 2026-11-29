@@ -150,8 +150,7 @@ function SetupCard({ children, className = "", header = null, loading = false })
   return (
     <div
       ref={outerRef}
-      className="relative w-full max-w-md surface-secondary rounded-large-element shadow-[0_32px_80px_rgba(0,0,0,0.12)] overflow-hidden motion-safe:transition-[height] ease-[var(--motion-easing-emphasized-decelerate)]"
-      style={{ transitionDuration: "var(--motion-duration-medium2)" }}
+      className="relative w-full max-w-md surface-secondary rounded-large-element shadow-[0_32px_80px_rgba(0,0,0,0.12)] overflow-hidden"
     >
       <div
         ref={innerRef}

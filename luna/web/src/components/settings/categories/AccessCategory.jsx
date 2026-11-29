@@ -54,8 +54,7 @@ function AccessTokenItem({ token, nowUnix, usageFor, usageRows, usagePending, re
   return (
     <li
       ref={outerRef}
-      className="overflow-hidden transition-[height] ease-[var(--motion-easing-emphasized-decelerate)]"
-      style={{ transitionDuration: "var(--motion-duration-medium2)" }}
+      className="overflow-hidden"
     >
       <div ref={innerRef}>
         <div className="flex items-center gap-2 px-4 py-1.5">

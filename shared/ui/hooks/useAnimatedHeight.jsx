@@ -1,7 +1,21 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
-/** Matches `--motion-duration-short4` plus a little slack for transitionend miss. */
-export const HEIGHT_SETTLE_MS = 250;
+/**
+ * Resize timing. Duration grows with the distance travelled so a 30px nudge is
+ * quick and a 400px reveal still reads as one even glide, never a snap.
+ */
+export const HEIGHT_MIN_MS = 180;
+export const HEIGHT_MAX_MS = 360;
+/** Standard emphasized curve: eases in over a few frames, then settles. A
+ * decelerate-only curve moved most of the distance in the first frames. */
+export const HEIGHT_EASING = "cubic-bezier(0.2, 0, 0, 1)";
+/** Attribute set on the outer element while a resize is in flight. */
+export const HEIGHT_ANIMATING_ATTR = "data-height-animating";
+
+/** @param {number} distance */
+export function heightDurationMs(distance) {
+  return Math.round(Math.min(HEIGHT_MAX_MS, Math.max(HEIGHT_MIN_MS, 140 + Math.abs(distance) * 0.5)));
+}
 
 function prefersReducedMotion() {
   return typeof window !== "undefined"
@@ -28,11 +42,18 @@ export function resolvedMaxHeightPx(outer) {
  * useAnimatedHeight - smooth height transitions for cards and modals with changing content.
  *
  * CSS `transition` cannot animate `height: auto`. This hook measures the inner
- * content with ResizeObserver and sets an explicit pixel height on the outer
- * container so the browser can transition px -> px when content grows or shrinks.
+ * content with ResizeObserver, pins the outer container to the new pixel height,
+ * and plays one Web Animation from the height currently on screen to it. The
+ * hook owns the whole animation (timing, easing, interruption), so callers add
+ * no transition classes of their own: they only need `overflow-hidden`.
  *
- * `isAnimating` is true while a px->px height change is in flight — ModalCard uses
- * this to keep overflow clipped so scrollbars do not flash during the resize.
+ * Starting from the rendered height (not the last target) means a resize that
+ * is interrupted by another one continues from where it is, with no jump.
+ * Nothing in the animation path touches React state, so the modal's children
+ * do not re-render while it plays.
+ *
+ * While a resize is in flight the outer carries `data-height-animating`; CSS
+ * (ModalCard) uses it to keep overflow clipped so scrollbars do not flash.
  *
  * `needsVerticalScroll` is true only when content is taller than the outer's CSS
  * max-height (modal already at its viewport cap). ModalCard enables overflow-y
@@ -43,15 +64,13 @@ export function resolvedMaxHeightPx(outer) {
 export function useAnimatedHeight(enabled = true) {
   const outerRef = useRef(null);
   const innerRef = useRef(null);
-  const [isAnimating, setIsAnimating] = useState(false);
   const [needsVerticalScroll, setNeedsVerticalScroll] = useState(false);
-  const settleTimerRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
+  const animationRef = useRef(/** @type {Animation | null} */ (null));
 
   useLayoutEffect(() => {
     if (!enabled) {
       if (outerRef.current) outerRef.current.style.height = "";
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- sync flags when disabled
-      setIsAnimating(false);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- sync flag when disabled
       setNeedsVerticalScroll(false);
       return undefined;
     }
@@ -66,26 +85,39 @@ export function useAnimatedHeight(enabled = true) {
     /** @type {HTMLElement | null} */
     let outerAtBind = null;
 
-    const clearSettleTimer = () => {
-      if (settleTimerRef.current != null) {
-        clearTimeout(settleTimerRef.current);
-        settleTimerRef.current = null;
+    const stopAnimation = () => {
+      const running = animationRef.current;
+      animationRef.current = null;
+      // Detach first: cancel() fires oncancel, which must not clear the flag
+      // of a newer animation.
+      if (running) {
+        running.onfinish = null;
+        running.oncancel = null;
+        running.cancel();
       }
+      outerRef.current?.removeAttribute(HEIGHT_ANIMATING_ATTR);
     };
 
-    const markSettled = () => {
-      clearSettleTimer();
-      if (!cancelled) setIsAnimating(false);
-    };
-
-    const markAnimating = () => {
-      if (prefersReducedMotion()) {
-        markSettled();
-        return;
-      }
-      if (!cancelled) setIsAnimating(true);
-      clearSettleTimer();
-      settleTimerRef.current = setTimeout(markSettled, HEIGHT_SETTLE_MS);
+    /**
+     * Glide from `from` to `to` px. The inline height is already `to`, so the
+     * animation is purely visual and a cancelled or unsupported one still
+     * leaves the box at the right size.
+     */
+    const play = (/** @type {HTMLElement} */ outer, /** @type {number} */ from, /** @type {number} */ to) => {
+      if (prefersReducedMotion() || typeof outer.animate !== "function") return;
+      const animation = outer.animate(
+        [{ height: `${from}px` }, { height: `${to}px` }],
+        { duration: heightDurationMs(to - from), easing: HEIGHT_EASING },
+      );
+      animationRef.current = animation;
+      outer.setAttribute(HEIGHT_ANIMATING_ATTR, "");
+      const done = () => {
+        if (animationRef.current !== animation) return;
+        animationRef.current = null;
+        outer.removeAttribute(HEIGHT_ANIMATING_ATTR);
+      };
+      animation.onfinish = done;
+      animation.oncancel = done;
     };
 
     const applyHeight = (/** @type {number | undefined} */ measuredHeight = undefined) => {
@@ -113,19 +145,20 @@ export function useAnimatedHeight(enabled = true) {
 
       const prevHeight = outer.style.height ? parseFloat(outer.style.height) : Number.NaN;
       if (prevHeight === targetHeight) return;
+
+      // The height on screen right now, which differs from `prevHeight` when an
+      // earlier glide is still in flight. Read it before pinning the new height.
+      const shownHeight = Number.isNaN(prevHeight)
+        ? Number.NaN
+        : parseFloat(getComputedStyle(outer).height);
+      stopAnimation();
       outer.style.height = `${targetHeight}px`;
 
-      // First paint (no prior px height) should not flag animating — pop-in / scrollReady
-      // already covers open. Later px->px changes are the scrollbar-flash case.
-      if (!Number.isNaN(prevHeight) && Math.abs(prevHeight - targetHeight) > 0.5) {
-        markAnimating();
-      }
-    };
-
-    const onTransitionEnd = (event) => {
-      if (event.target !== outerRef.current) return;
-      if (event.propertyName !== "height") return;
-      markSettled();
+      // First paint (no prior px height) does not glide — the dialog's pop-in
+      // covers open. Later px -> px changes do.
+      if (Number.isNaN(prevHeight)) return;
+      const from = Number.isFinite(shownHeight) ? shownHeight : prevHeight;
+      if (Math.abs(from - targetHeight) > 0.5) play(outer, from, targetHeight);
     };
 
     const onWindowResize = () => {
@@ -145,7 +178,6 @@ export function useAnimatedHeight(enabled = true) {
         return;
       }
       outerAtBind = outer;
-      outer.addEventListener("transitionend", onTransitionEnd);
       applyHeight();
       if (typeof ResizeObserver !== "undefined") {
         ro = new ResizeObserver(([entry]) => {
@@ -160,19 +192,15 @@ export function useAnimatedHeight(enabled = true) {
 
     return () => {
       cancelled = true;
-      clearSettleTimer();
+      stopAnimation();
       ro?.disconnect();
       window.removeEventListener("resize", onWindowResize);
       if (resizeRaf != null) cancelAnimationFrame(resizeRaf);
       if (bindRaf) cancelAnimationFrame(bindRaf);
-      if (outerAtBind) {
-        outerAtBind.removeEventListener("transitionend", onTransitionEnd);
-        outerAtBind.style.height = "";
-      }
-      setIsAnimating(false);
+      if (outerAtBind) outerAtBind.style.height = "";
       setNeedsVerticalScroll(false);
     };
   }, [enabled]);
 
-  return { outerRef, innerRef, isAnimating, needsVerticalScroll };
+  return { outerRef, innerRef, needsVerticalScroll };
 }

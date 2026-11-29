@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useRef } from "react";
 import { render, act, renderHook } from "@testing-library/react";
-import { HEIGHT_SETTLE_MS, resolvedMaxHeightPx, useAnimatedHeight } from "./useAnimatedHeight.jsx";
+import { HEIGHT_ANIMATING_ATTR, HEIGHT_MAX_MS, HEIGHT_MIN_MS, heightDurationMs, resolvedMaxHeightPx, useAnimatedHeight } from "./useAnimatedHeight.jsx";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -12,14 +12,13 @@ afterEach(() => {
  * @param {{ enabled?: boolean, innerHeight?: number, maxHeight?: string }} props
  */
 function Probe({ enabled = true, innerHeight = 80, maxHeight }) {
-  const { outerRef, innerRef, isAnimating, needsVerticalScroll } = useAnimatedHeight(enabled);
+  const { outerRef, innerRef, needsVerticalScroll } = useAnimatedHeight(enabled);
   const heightRef = useRef(innerHeight);
   heightRef.current = innerHeight;
   return (
     <div
       ref={outerRef}
       data-testid="outer"
-      data-animating={isAnimating ? "1" : "0"}
       data-needs-scroll={needsVerticalScroll ? "1" : "0"}
       style={maxHeight ? { maxHeight } : undefined}
     >
@@ -40,15 +39,13 @@ function Probe({ enabled = true, innerHeight = 80, maxHeight }) {
 }
 
 describe("useAnimatedHeight", () => {
-  it("returns outerRef, innerRef, isAnimating, and needsVerticalScroll", () => {
+  it("returns outerRef, innerRef, and needsVerticalScroll", () => {
     const { result } = renderHook(() => useAnimatedHeight());
     expect(result.current).toHaveProperty("outerRef");
     expect(result.current).toHaveProperty("innerRef");
-    expect(result.current).toHaveProperty("isAnimating");
     expect(result.current).toHaveProperty("needsVerticalScroll");
     expect(result.current.outerRef.current).toBeNull();
     expect(result.current.innerRef.current).toBeNull();
-    expect(result.current.isAnimating).toBe(false);
     expect(result.current.needsVerticalScroll).toBe(false);
   });
 
@@ -73,7 +70,7 @@ describe("useAnimatedHeight", () => {
       await new Promise((r) => requestAnimationFrame(r));
     });
     expect(getByTestId("outer").style.height).toBe("96px");
-    expect(getByTestId("outer").getAttribute("data-animating")).toBe("0");
+    expect(getByTestId("outer").hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(false);
     expect(getByTestId("outer").getAttribute("data-needs-scroll")).toBe("0");
   });
 
@@ -110,8 +107,7 @@ describe("useAnimatedHeight", () => {
     expect(getByTestId("outer").getAttribute("data-needs-scroll")).toBe("0");
   });
 
-  it("flags isAnimating during px->px height changes until settle timeout", async () => {
-    vi.useFakeTimers();
+  it("glides from the height on screen to the new height and flags the outer while it plays", async () => {
     /** @type {ResizeObserverCallback[]} */
     const callbacks = [];
     vi.stubGlobal(
@@ -129,24 +125,45 @@ describe("useAnimatedHeight", () => {
         unobserve() {}
       },
     );
-
-    const { getByTestId, rerender } = render(<Probe innerHeight={64} />);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
+    /** @type {{ frames: Keyframe[], options: any, onfinish: (() => void) | null, oncancel: (() => void) | null, cancel: () => void }[]} */
+    const played = [];
+    HTMLElement.prototype.animate = /** @type {any} */ (function animate(frames, options) {
+      const anim = { frames, options, onfinish: null, oncancel: null, cancel() {} };
+      played.push(anim);
+      return anim;
     });
-    expect(getByTestId("outer").getAttribute("data-animating")).toBe("0");
 
-    rerender(<Probe innerHeight={240} />);
-    act(() => {
-      callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({})));
-    });
-    expect(getByTestId("outer").style.height).toBe("240px");
-    expect(getByTestId("outer").getAttribute("data-animating")).toBe("1");
+    try {
+      const { getByTestId, rerender } = render(<Probe innerHeight={64} />);
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(r));
+      });
+      // First paint pins the height without a glide.
+      expect(played).toHaveLength(0);
+      expect(getByTestId("outer").hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(false);
 
-    act(() => {
-      vi.advanceTimersByTime(HEIGHT_SETTLE_MS);
-    });
-    expect(getByTestId("outer").getAttribute("data-animating")).toBe("0");
+      rerender(<Probe innerHeight={240} />);
+      act(() => {
+        callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({})));
+      });
+      const outer = getByTestId("outer");
+      expect(outer.style.height).toBe("240px");
+      expect(played).toHaveLength(1);
+      expect(played[0].frames).toEqual([{ height: "64px" }, { height: "240px" }]);
+      expect(played[0].options.duration).toBe(heightDurationMs(176));
+      expect(outer.hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(true);
+
+      played[0].onfinish?.();
+      expect(outer.hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(false);
+    } finally {
+      delete (/** @type {any} */ (HTMLElement.prototype)).animate;
+    }
+  });
+
+  it("scales the glide duration with distance within its bounds", () => {
+    expect(heightDurationMs(1)).toBe(HEIGHT_MIN_MS);
+    expect(heightDurationMs(10_000)).toBe(HEIGHT_MAX_MS);
+    expect(heightDurationMs(-300)).toBeGreaterThan(heightDurationMs(60));
   });
 
   it("rebinds observation when enabled flips back to true", async () => {

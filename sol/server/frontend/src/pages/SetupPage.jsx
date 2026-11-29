@@ -80,8 +80,7 @@ function SetupCard({ children, className = "", header = null }) {
   return (
     <div
       ref={outerRef}
-      className="w-full max-w-md surface-secondary rounded-large-element shadow-[0_32px_80px_rgba(0,0,0,0.12)] overflow-hidden transition-[height] ease-[var(--motion-easing-emphasized-decelerate)]"
-      style={{ transitionDuration: "var(--motion-duration-medium2)" }}
+      className="w-full max-w-md surface-secondary rounded-large-element shadow-[0_32px_80px_rgba(0,0,0,0.12)] overflow-hidden"
     >
       <div ref={innerRef} className="px-10 py-10">
         {header}

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen, act, fireEvent } from "@testing-library/react";
 import ModalCard, { useModalClose, EXIT_ANIMATION_MS, POP_IN_ANIMATION_MS } from "./ModalCard";
-import { HEIGHT_SETTLE_MS } from "../../hooks/useAnimatedHeight.jsx";
+import { HEIGHT_MAX_MS } from "../../hooks/useAnimatedHeight.jsx";
 import { ShortcutsProvider } from "../../context/ShortcutsContext.jsx";
 
 afterEach(() => {
@@ -163,7 +163,7 @@ describe("ModalCard", () => {
       callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({})));
     });
     act(() => {
-      vi.advanceTimersByTime(Math.max(POP_IN_ANIMATION_MS, HEIGHT_SETTLE_MS));
+      vi.advanceTimersByTime(Math.max(POP_IN_ANIMATION_MS, HEIGHT_MAX_MS));
     });
 
     const scroller = dialog.querySelector("[data-slot=dialog-scroller]");
@@ -206,7 +206,7 @@ describe("ModalCard", () => {
       callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({})));
     });
     act(() => {
-      vi.advanceTimersByTime(Math.max(POP_IN_ANIMATION_MS, HEIGHT_SETTLE_MS));
+      vi.advanceTimersByTime(Math.max(POP_IN_ANIMATION_MS, HEIGHT_MAX_MS));
     });
 
     const scroller = dialog.querySelector("[data-slot=dialog-scroller]");
@@ -261,7 +261,7 @@ describe("ModalCard", () => {
       callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({})));
     });
     act(() => {
-      vi.advanceTimersByTime(Math.max(POP_IN_ANIMATION_MS, HEIGHT_SETTLE_MS));
+      vi.advanceTimersByTime(Math.max(POP_IN_ANIMATION_MS, HEIGHT_MAX_MS));
     });
 
     expect(scroller).toHaveClass("overflow-y-auto");
@@ -288,7 +288,7 @@ describe("ModalCard", () => {
       callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({})));
     });
     act(() => {
-      vi.advanceTimersByTime(Math.max(POP_IN_ANIMATION_MS, HEIGHT_SETTLE_MS));
+      vi.advanceTimersByTime(Math.max(POP_IN_ANIMATION_MS, HEIGHT_MAX_MS));
     });
 
     const scroller = dialog.querySelector("[data-slot=dialog-scroller]");
@@ -303,7 +303,7 @@ describe("ModalCard", () => {
     expect(scroller).not.toHaveClass("overflow-y-auto");
 
     act(() => {
-      vi.advanceTimersByTime(HEIGHT_SETTLE_MS);
+      vi.advanceTimersByTime(HEIGHT_MAX_MS);
     });
     expect(scroller).toHaveClass("overflow-hidden");
     expect(scroller).not.toHaveClass("overflow-y-auto");
@@ -327,7 +327,7 @@ describe("ModalCard", () => {
       callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({})));
     });
     act(() => {
-      vi.advanceTimersByTime(Math.max(POP_IN_ANIMATION_MS, HEIGHT_SETTLE_MS));
+      vi.advanceTimersByTime(Math.max(POP_IN_ANIMATION_MS, HEIGHT_MAX_MS));
     });
 
     const scroller = dialog.querySelector("[data-slot=dialog-scroller]");
@@ -341,7 +341,7 @@ describe("ModalCard", () => {
     expect(scroller).not.toHaveClass("overflow-y-auto");
 
     act(() => {
-      vi.advanceTimersByTime(HEIGHT_SETTLE_MS);
+      vi.advanceTimersByTime(HEIGHT_MAX_MS);
     });
     expect(scroller).toHaveClass("overflow-y-auto");
     expect(scroller).toHaveClass("overflow-x-hidden");

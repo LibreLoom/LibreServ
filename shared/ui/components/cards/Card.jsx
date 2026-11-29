@@ -50,9 +50,23 @@ function Card({
   // curve. Tailwind does not treat rounded-pill as conflicting with
   // rounded-large-element, so skip the default when className sets one.
   const hasCustomRadius = /\brounded-/.test(className);
+  // The radius utility itself, for the noHeightAnim clip that carries the
+  // shape (see below).
+  const customRadiusClass = className.match(/(?:^|\s)(rounded-[^\s]+)/)?.[1];
+
+  const headerNode = hasHeader ? (
+    <div className={cn("flex items-center justify-between px-4 py-3 border-b", headerBorder)}>
+      <div className="flex items-center gap-2">
+        {Icon && <Icon size={ICON_SIZE.lg} />}
+        {/* surface-scan: ignore-next-line -- card title, mono is the heading face */}
+        {title && <h2 className="font-mono font-normal">{title}</h2>}
+      </div>
+      {headerActions && <div className="flex items-center gap-2">{headerActions}</div>}
+    </div>
+  ) : null;
 
   if (noHeightAnim) {
-    return (
+    const card = (
       <As
         data-slot="card"
         data-surface={surface}
@@ -60,24 +74,33 @@ function Card({
           !hasCustomRadius && "rounded-large-element",
           surfaceClasses,
           padding && "p-5",
-          animationClass,
+          !hasCustomRadius && animationClass,
           className
         )}
         onAnimationEnd={onAnimationEnd}
         {...rest}
       >
-        {hasHeader && (
-          <div className={cn("flex items-center justify-between px-4 py-3 border-b", headerBorder)}>
-            <div className="flex items-center gap-2">
-              {Icon && <Icon size={ICON_SIZE.lg} />}
-              {/* surface-scan: ignore-next-line -- card title, mono is the heading face */}
-              {title && <h2 className="font-mono font-normal">{title}</h2>}
-            </div>
-            {headerActions && <div className="flex items-center gap-2">{headerActions}</div>}
-          </div>
-        )}
+        {headerNode}
         {children}
       </As>
+    );
+    if (!hasCustomRadius) {
+      return card;
+    }
+    // A custom radius is its own clip, exactly as on the animated path, so the
+    // header's pill never falls back to rounded-large-element. This wrapper
+    // deliberately keeps the layout className on the surface: without a height
+    // animation there is no square-corner flash to clip, and moving padding or
+    // flex sizing (HeaderCard consumers pass both) onto a new box would change
+    // their layout. No overflow-hidden, so a ring on the surface is not cut
+    // off; the surface already carries the same radius.
+    return (
+      <div
+        data-slot="card-clip"
+        className={cn(customRadiusClass, surfaceClasses, animationClass)}
+      >
+        {card}
+      </div>
     );
   }
 
@@ -100,13 +123,12 @@ function Card({
       ref={outerRef}
       data-slot="card-clip"
       className={cn(
-        "overflow-hidden transition-[height] ease-[var(--motion-easing-emphasized-decelerate)] motion-reduce:transition-none",
+        "overflow-hidden",
         !hasCustomRadius && "rounded-large-element",
         surfaceClasses,
         animationClass,
         className,
       )}
-      style={{ transitionDuration: "var(--motion-duration-short4)" }}
       onAnimationEnd={onAnimationEnd}
     >
       <As
@@ -115,16 +137,7 @@ function Card({
         data-surface={surface}
         {...rest}
       >
-        {hasHeader && (
-          <div className={cn("flex items-center justify-between px-4 py-3 border-b", headerBorder)}>
-            <div className="flex items-center gap-2">
-              {Icon && <Icon size={ICON_SIZE.lg} />}
-              {/* surface-scan: ignore-next-line -- card title, mono is the heading face */}
-              {title && <h2 className="font-mono font-normal">{title}</h2>}
-            </div>
-            {headerActions && <div className="flex items-center gap-2">{headerActions}</div>}
-          </div>
-        )}
+        {headerNode}
         {padding ? <div className="p-5">{children}</div> : children}
       </As>
     </div>

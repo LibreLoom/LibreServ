@@ -603,8 +603,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
           {showCloudSection && (
           <section
             ref={cloudOuterRef}
-            className="overflow-hidden rounded-large-element surface-primary transition-[height] ease-[var(--motion-easing-emphasized-decelerate)]"
-            style={{ transitionDuration: "var(--motion-duration-medium2)" }}
+            className="overflow-hidden rounded-large-element surface-primary"
           >
             <div ref={cloudInnerRef} className="p-4 space-y-3">
               <DestinationHeader

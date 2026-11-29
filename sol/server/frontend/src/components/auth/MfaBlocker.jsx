@@ -32,8 +32,7 @@ export default function MfaBlocker() {
     >
       <div
         ref={outerRef}
-        className="relative w-full max-w-lg overflow-hidden surface-secondary rounded-large-element pop-in my-8 transition-[height] ease-[var(--motion-easing-emphasized-decelerate)]"
-        style={{ transitionDuration: "var(--motion-duration-medium2)" }}
+        className="relative w-full max-w-lg overflow-hidden surface-secondary rounded-large-element pop-in my-8"
       >
         <div ref={innerRef} className="p-8">
           <span className="text-primary font-mono text-2xl block text-center">

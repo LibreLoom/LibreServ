@@ -94,15 +94,11 @@ export default function ModalCard({
   const prevOpenRef = useRef(false);
   // Rebind when the portal remounts after exit — a mount-only observer would
   // miss the second open and leave height:auto (content jumps instead of easing).
-  // isAnimating: keep overflow clipped while height eases to new content.
+  // While the hook glides the height it sets data-height-animating on the dialog
+  // and CSS keeps overflow clipped (no React state, so no re-render per resize).
   // needsVerticalScroll: only enable overflow-y when content exceeds the modal's
   // CSS max-height (already at the viewport cap) — never while it can still grow.
-  const {
-    outerRef,
-    innerRef,
-    isAnimating: isAnimatingHeight,
-    needsVerticalScroll,
-  } = useAnimatedHeight(present);
+  const { outerRef, innerRef, needsVerticalScroll } = useAnimatedHeight(present);
 
   // Remember what had focus before the dialog's children mount: a child
   // with autoFocus takes focus during that same commit, before any effect.
@@ -375,7 +371,8 @@ export default function ModalCard({
           // `transform: none`, so no compositing layer is left behind; the
           // backdrop blur lives outside this element and never moves.
           isClosing ? "pop-out" : "modal-pop-in",
-          "transition-[height,max-width,max-height,width] ease-[var(--motion-easing-emphasized-decelerate)] motion-reduce:transition-none",
+          // Height is animated by useAnimatedHeight; only the size presets ease here.
+          "transition-[max-width,max-height,width] ease-[var(--motion-easing-emphasized-decelerate)] motion-reduce:transition-none",
           widthClasses,
           maxHeightClasses
         )}
@@ -395,9 +392,10 @@ export default function ModalCard({
             "h-full max-h-full overscroll-contain",
             // Vertical scroll only when at max-height with genuine overflow.
             // overflow-x-hidden when scrolling: a vertical bar must not create a
-            // horizontal one. Otherwise overflow-hidden (incl. while animating).
-            scrollReady && !isClosing && !isAnimatingHeight && needsVerticalScroll
-              ? "overflow-y-auto overflow-x-hidden"
+            // horizontal one. Otherwise overflow-hidden, and always while the
+            // height glides (the hook flags the dialog with data-height-animating).
+            scrollReady && !isClosing && needsVerticalScroll
+              ? "overflow-y-auto overflow-x-hidden [[data-height-animating]_&]:overflow-hidden"
               : "overflow-hidden",
           )}
           inert={isClosing || undefined}
