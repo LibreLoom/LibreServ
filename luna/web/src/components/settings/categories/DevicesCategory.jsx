@@ -3,9 +3,9 @@ import { Link } from "react-router-dom";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 
-/** Official app downloads. No other public URLs exist in this repo yet. */
-export const MOBILE_APP_DOWNLOAD_URL = "https://luna.libreloom.org/downloads/mobile";
-export const DESKTOP_APP_DOWNLOAD_URL = "https://luna.libreloom.org/downloads/desktop";
+import { DESKTOP_APP_DOWNLOAD_URL, MOBILE_APP_DOWNLOAD_URL } from "../../../lib/appDownloads.js";
+
+export { DESKTOP_APP_DOWNLOAD_URL, MOBILE_APP_DOWNLOAD_URL };
 
 export default function DevicesCategory() {
   return (

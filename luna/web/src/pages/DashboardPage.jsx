@@ -32,6 +32,7 @@ import { pillChecks } from "../lib/needsYouChecks.js";
 import NeedsYou from "../components/dashboard/NeedsYou.jsx";
 import RecentsCard from "../components/dashboard/RecentsCard.jsx";
 import DriveHomeCard from "../components/dashboard/DriveHomeCard.jsx";
+import DevicesCard from "../components/dashboard/DevicesCard.jsx";
 import NewDriveCard from "../components/dashboard/NewDriveCard.jsx";
 import SharedAlbumsCard from "../components/dashboard/SharedAlbumsCard.jsx";
 import BackupsLine from "../components/dashboard/BackupsLine.jsx";
@@ -255,6 +256,10 @@ export default function DashboardPage() {
             <NeedsYouCard items={items} onAction={handleAction} />
           </div>
         )}
+
+        <div className="px-8 empty:hidden">
+          <DevicesCard />
+        </div>
 
         {rows.length > 0 && (
           <div className="px-8">
