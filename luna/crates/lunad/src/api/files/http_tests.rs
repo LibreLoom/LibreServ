@@ -8421,6 +8421,162 @@ fn an_expired_staged_form_delete_restores_its_answers() {
     assert!(live.is_file(), "the document was never moved");
 }
 
+/// A crash after a companion moved to the Trash entry but before its journaled
+/// source was updated must not strand it there. The document moves last, so
+/// recovery has to check the destination the staging row recorded even while
+/// the document is still live.
+#[test]
+fn recovery_restores_companions_staged_at_the_recorded_destination() {
+    let mount = tempfile::tempdir().unwrap();
+    let live = mount.path().join("rsvp.lunaform");
+    std::fs::write(&live, b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let op = "expired-staged-form-late-journal";
+    let user = "u1";
+    let entry = "1-rsvp.lunaform";
+    let planned = format!("{}/{}", files::TRASH_API_ALIAS, entry);
+    let live_answers = crate::api::forms::responses_db_for(mount.path(), &live).unwrap();
+    std::fs::write(&live_answers, b"original answers").unwrap();
+    let live_uploads = crate::api::forms::files_dir_for(mount.path(), &live).unwrap();
+    std::fs::create_dir_all(&live_uploads).unwrap();
+    std::fs::write(live_uploads.join("upload.txt"), b"attachment").unwrap();
+    let trash = crate::drives::layout::Layout::detect(mount.path())
+        .unwrap()
+        .trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let landed = trash.join(entry);
+    let staged_answers = crate::api::forms::responses_db_for(mount.path(), &landed).unwrap();
+    let staged_uploads = crate::api::forms::files_dir_for(mount.path(), &landed).unwrap();
+    std::fs::create_dir_all(staged_answers.parent().unwrap()).unwrap();
+    std::fs::rename(&live_answers, &staged_answers).unwrap();
+    std::fs::rename(&live_uploads, &staged_uploads).unwrap();
+    let snapshot = {
+        let conn = state.db.lock().unwrap();
+        files::trash_move_snapshot(&conn, "photos", "rsvp.lunaform").unwrap()
+    };
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            user,
+            "photos",
+            "rsvp.lunaform",
+            None,
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        files::note_pending_photo_cleanup(&conn, op, user, "photos", "rsvp.lunaform").unwrap();
+        files::note_pending_photo_cleanup_entry(&conn, op, &planned).unwrap();
+        // Both companions are at the entry, but the daemon stopped before it
+        // could record the moves: the journal still names the live form.
+        files::note_trash_form_staging_state(
+            &conn,
+            op,
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            entry,
+            Some(&live),
+            Some(&live),
+            &[live.clone()],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE delete_receipts SET created_at = ?1 WHERE op_id = ?2",
+            rusqlite::params![crate::db::now_unix() - 25 * 3600, op],
+        )
+        .unwrap();
+        assert!(
+            files::reconcile_expired_form_staging(&conn, op, user).unwrap(),
+            "the companions at the recorded destination were restored"
+        );
+        assert!(files::trash_form_staging(&conn, op).unwrap().is_none());
+    }
+    assert_eq!(std::fs::read(&live_answers).unwrap(), b"original answers");
+    assert_eq!(
+        std::fs::read(live_uploads.join("upload.txt")).unwrap(),
+        b"attachment"
+    );
+    assert!(!staged_answers.exists());
+    assert!(!staged_uploads.exists());
+    assert!(live.is_file(), "the document never moved");
+}
+
+/// An unreadable uploads path is not proof the companion is absent. Recovery
+/// must keep the journal instead of treating a lookup error as a missing
+/// folder and releasing a form whose answers may still be staged.
+#[test]
+fn recovery_keeps_the_journal_when_an_uploads_lookup_fails() {
+    let mount = tempfile::tempdir().unwrap();
+    let live = mount.path().join("rsvp.lunaform");
+    std::fs::write(&live, b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let op = "expired-staged-form-unreadable-uploads";
+    let user = "u1";
+    let entry = "1-rsvp.lunaform";
+    let planned = format!("{}/{}", files::TRASH_API_ALIAS, entry);
+    let answers = crate::api::forms::responses_db_for(mount.path(), &live).unwrap();
+    std::fs::write(&answers, b"original answers").unwrap();
+    // A self-referential symlink in an intermediate component makes the
+    // uploads lookup fail with ELOOP instead of NotFound, standing in for a
+    // path that cannot be read right now.
+    let loop_dir = mount.path().join("loop");
+    std::fs::create_dir_all(&loop_dir).unwrap();
+    std::os::unix::fs::symlink("loop", loop_dir.join("loop")).unwrap();
+    let unreadable_form = loop_dir.join("loop").join("rsvp.lunaform");
+    let snapshot = {
+        let conn = state.db.lock().unwrap();
+        files::trash_move_snapshot(&conn, "photos", "rsvp.lunaform").unwrap()
+    };
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            user,
+            "photos",
+            "rsvp.lunaform",
+            None,
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        files::note_pending_photo_cleanup(&conn, op, user, "photos", "rsvp.lunaform").unwrap();
+        files::note_pending_photo_cleanup_entry(&conn, op, &planned).unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            op,
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            entry,
+            Some(&unreadable_form),
+            Some(&live),
+            &[live.clone()],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE delete_receipts SET created_at = ?1 WHERE op_id = ?2",
+            rusqlite::params![crate::db::now_unix() - 25 * 3600, op],
+        )
+        .unwrap();
+        assert!(
+            files::reconcile_expired_form_staging(&conn, op, user).is_err(),
+            "an unreadable companion path is not a completed recovery"
+        );
+        assert!(
+            files::trash_form_staging(&conn, op).unwrap().is_some(),
+            "the journal survives until the path can be checked again"
+        );
+        assert!(
+            files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform", None).unwrap()
+        );
+    }
+    assert!(answers.is_file(), "the live answers were left alone");
+}
+
 /// A Trash entry whose lookup fails with something other than NotFound is not
 /// proof that the document never landed. Recovery must keep the journal and
 /// the staging guard instead of releasing a form whose companions may still
@@ -9523,6 +9679,59 @@ async fn a_staged_form_refuses_an_editor_save_through_a_dot_path() {
         .unwrap();
     req.extensions_mut().insert(ConnectInfo(CLIENT));
     assert_eq!(call(&app, req).await.status(), StatusCode::CONFLICT);
+}
+
+/// A reset must refuse a form whose delete is staged. With the document still
+/// live and its answers already in Trash, the reset used to report success at
+/// revision 0 while expiry recovery could bring those answers back.
+#[tokio::test]
+async fn a_staged_form_refuses_an_answers_reset() {
+    let mount = tempfile::tempdir().unwrap();
+    let live = mount.path().join("rsvp.lunaform");
+    std::fs::write(&live, b"{}").unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let live_answers = crate::api::forms::responses_db_for(mount.path(), &live).unwrap();
+    std::fs::write(&live_answers, b"answers").unwrap();
+    let trash = crate::drives::layout::Layout::detect(mount.path())
+        .unwrap()
+        .trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let landed = trash.join("1-rsvp.lunaform");
+    let staged_answers = crate::api::forms::responses_db_for(mount.path(), &landed).unwrap();
+    std::fs::create_dir_all(staged_answers.parent().unwrap()).unwrap();
+    std::fs::rename(&live_answers, &staged_answers).unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-staged-clear",
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            Some(&landed),
+            Some(&landed),
+            &[landed.clone()],
+        )
+        .unwrap();
+    }
+    let res = call(
+        &app,
+        json_req(
+            Method::DELETE,
+            "/api/v1/forms/responses?drive_id=photos&path=rsvp.lunaform&clear=1",
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(
+        staged_answers.is_file(),
+        "the staged answers were not cleared"
+    );
 }
 
 /// Empty Trash must not hash every file it is about to remove. Only an entry

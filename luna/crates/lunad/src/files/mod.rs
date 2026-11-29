@@ -3503,24 +3503,35 @@ pub fn reconcile_expired_form_staging(
             // the logical rel the receipt recorded.
             let fallback = trash_entry_disk_path(conn, &drive_id, &original_rel, &trash_path)?
                 .unwrap_or_else(|| form.clone());
-            let candidates = vec![
+            let mut candidates = vec![
                 (form.clone(), original_rel.clone()),
                 (fallback.clone(), entry.clone()),
             ];
+            // The staging row recorded the destination before either companion
+            // moved, while the document is renamed last. A crash between a
+            // companion move and the note that records it leaves the journal
+            // pointing at the old path, so check the recorded destination on
+            // its own instead of only through the document's landing.
+            if !entry.is_empty() {
+                let destination = trash_form_staging_destination(&root, &original_rel, &entry)?;
+                if !candidates.iter().any(|(path, _)| path == &destination) {
+                    candidates.push((destination, entry.clone()));
+                }
+            }
             let uploads_from = locate_form_sidecar(
                 &root,
                 sidecars.uploads_from.as_ref(),
                 &candidates,
                 &fallback,
                 false,
-            );
+            )?;
             let answers_from = locate_form_sidecar(
                 &root,
                 sidecars.answers_from.as_ref(),
                 &candidates,
                 &fallback,
                 true,
-            );
+            )?;
             // A crash can split the work: uploads may have moved while only
             // part of the SQLite family did. Recover each on its own; a file
             // already at the live path is left there by the movers below.
@@ -3666,41 +3677,79 @@ fn form_sidecar_paths(
 /// file has to be accounted for on its own.
 const ANSWERS_DB_SUFFIXES: [&str; 5] = ["", "-journal", "-wal", "-shm", ".bak"];
 
+/// The on-disk path of the Trash entry a staging row named as the companion
+/// destination. The journal records that entry before either companion moves,
+/// so recovery can look there while the document is still live: the document
+/// is renamed last, and its absence proves nothing about staged sidecars.
+fn trash_form_staging_destination(
+    root: &Path,
+    original_rel: &str,
+    entry: &str,
+) -> Result<PathBuf, FilesError> {
+    let layout = crate::drives::layout::Layout::detect(root).ok_or_else(|| {
+        FilesError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "drive is not adopted",
+        ))
+    })?;
+    let canonical = canonical_rel(original_rel)?;
+    let real = real_rel(root, &canonical);
+    let leaf = crate::private::disk_leaf(root, real.as_ref()).unwrap_or_else(|| entry.to_string());
+    Ok(layout.trash_dir(root).join(leaf))
+}
+
 /// Where a companion still is. A journalled path can be empty because a crash
 /// landed its rename before the journal update, so verify the note against the
 /// disk before trusting it and fall back to the other candidates. An answers
 /// endpoint counts as occupied when any of its SQLite files is there, not just
-/// the main database: a replay has to find a half-moved family too.
+/// the main database: a replay has to find a half-moved family too. Only a
+/// missing file says an endpoint is empty; a permission or I/O error keeps the
+/// journal for a later sweep instead of looking like an absent companion.
 fn locate_form_sidecar(
     root: &Path,
     recorded: Option<&PathBuf>,
     candidates: &[(PathBuf, String)],
     fallback: &Path,
     answers: bool,
-) -> PathBuf {
-    let holds = |form: &Path| {
+) -> Result<PathBuf, FilesError> {
+    let holds = |form: &Path| -> Result<bool, FilesError> {
         let (uploads, db) = form_sidecar_paths(root, form);
         if answers {
-            db.is_some_and(|db| {
-                ANSWERS_DB_SUFFIXES.iter().any(|suffix| {
-                    let mut side = db.clone().into_os_string();
-                    side.push(suffix);
-                    std::fs::symlink_metadata(PathBuf::from(side)).is_ok()
-                })
-            })
+            let Some(db) = db else {
+                return Ok(false);
+            };
+            for suffix in ANSWERS_DB_SUFFIXES {
+                let mut side = db.clone().into_os_string();
+                side.push(suffix);
+                match std::fs::symlink_metadata(PathBuf::from(side)) {
+                    Ok(_) => return Ok(true),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(FilesError::Io(e)),
+                }
+            }
+            Ok(false)
         } else {
-            uploads.is_some_and(|p| p.exists())
+            let Some(uploads) = uploads else {
+                return Ok(false);
+            };
+            match std::fs::symlink_metadata(uploads) {
+                Ok(_) => Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(FilesError::Io(e)),
+            }
         }
     };
     if let Some(recorded) = recorded
-        && holds(recorded)
+        && holds(recorded)?
     {
-        return recorded.clone();
+        return Ok(recorded.clone());
     }
-    if let Some((form, _)) = candidates.iter().find(|(form, _)| holds(form)) {
-        return form.clone();
+    for (form, _) in candidates {
+        if holds(form)? {
+            return Ok(form.clone());
+        }
     }
-    fallback.to_path_buf()
+    Ok(fallback.to_path_buf())
 }
 
 /// Move the uploads folder of a form on its own, so a crash between the two
@@ -3900,7 +3949,7 @@ pub fn delete_to_trash_with_destination(
                         candidates.push((disk_at(candidate), candidate.clone()));
                     }
                 }
-                let locate = |answers: bool| -> PathBuf {
+                let locate = |answers: bool| -> Result<PathBuf, FilesError> {
                     let recorded = recorded_sidecars.as_ref().and_then(|sidecars| {
                         if answers {
                             sidecars.answers_from.as_ref()
@@ -3910,8 +3959,8 @@ pub fn delete_to_trash_with_destination(
                     });
                     locate_form_sidecar(&root, recorded, &candidates, &path, answers)
                 };
-                let mut uploads_from = locate(false);
-                let mut answers_from = locate(true);
+                let mut uploads_from = locate(false)?;
+                let mut answers_from = locate(true)?;
                 // Read the endpoints previous attempts left behind and add
                 // every candidate for this attempt before the state note. That
                 // note replaces the whole row, so the accumulated set has to be
@@ -3932,8 +3981,11 @@ pub fn delete_to_trash_with_destination(
                     answer_sources.push(answers_from.clone());
                 }
                 // Journal the candidate, both companion sources and every
-                // answer endpoint in one write. A retry can then resume from a
-                // crash at any point below without losing a split SQLite file.
+                // answer endpoint in one write. The candidate is the companions'
+                // destination, recorded before either move: expiry recovery can
+                // then find them there even while the document is still live.
+                // A retry can then resume from a crash at any point below
+                // without losing a split SQLite file.
                 if let Some(op) = op_id {
                     let source_entry = recorded_pair
                         .as_ref()
@@ -6260,14 +6312,14 @@ pub fn repair_trash_move_with_content(
                 &candidates,
                 &from,
                 false,
-            );
+            )?;
             let mut answers_from = locate_form_sidecar(
                 &root,
                 sidecars.answers_from.as_ref(),
                 &candidates,
                 &from,
                 true,
-            );
+            )?;
             move_form_uploads(&root, &uploads_from, &dest)?;
             uploads_from = dest.clone();
             note_trash_form_staging_sidecar_paths(

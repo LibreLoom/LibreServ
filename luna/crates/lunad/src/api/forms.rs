@@ -964,7 +964,7 @@ async fn member_delete_response(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let form = member_managed_form(&state, &user, &q.drive_id, &q.path)?;
     if q.clear.as_deref() == Some("1") {
-        return clear_responses(&state, &form);
+        return clear_responses(&state, &form, &q.drive_id, &q.path);
     }
     delete_response(&state, &q.drive_id, &form, q.id.as_deref())
 }
@@ -1405,12 +1405,21 @@ fn delete_response(
 fn clear_responses(
     state: &AppState,
     form: &FormLoc,
+    drive_id: &str,
+    rel: &str,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let lock = form_write_lock(&form.path);
+    // Take the index lock before the form lock, as saves and uploads do. A
+    // staged delete can leave the document live with its answers already at a
+    // Trash candidate; a reset here would look like an empty form and report
+    // success while recovery can still bring those answers back.
+    let conn = state.db.lock().map_err(|_| index_busy())?;
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
     if !form.path.is_file() {
         return Err(form_gone());
     }
+    refuse_staged_form(&conn, drive_id, rel)?;
+    drop(conn);
     let Some(mut store) = open_store(&form.db)? else {
         return Ok(Json(json!({ "ok": true, "revision": 0 })));
     };
