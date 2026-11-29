@@ -613,6 +613,7 @@ impl Store {
                 removed |= remove_file_if_exists(&stale)?;
             }
         }
+        prune_empty_parents(&entry.path, &self.versions_dir());
         Ok(removed)
     }
 
@@ -744,12 +745,17 @@ impl Store {
             ranges
         };
         let Some(ranges) = ranges else {
+            // Too much changed: leave nothing behind, the caller copies whole.
+            drop(staged);
+            prune_empty_parents(&final_path, &self.versions_dir());
             return Ok(None);
         };
         if ranges.is_empty() && old_len == new_len {
             // The bytes are the same and only the date differs: nothing to
             // keep, just remember the new date.
             dst_file.set_modified(src_mtime)?;
+            drop(staged);
+            prune_empty_parents(&final_path, &self.versions_dir());
             return Ok(Some(Put::Unchanged));
         }
         staged.file().sync_all()?;

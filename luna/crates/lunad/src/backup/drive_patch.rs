@@ -502,7 +502,7 @@ mod tests {
         assert_eq!(restore(dir.path(), &grew, &big), small);
         // The file shrank: the patch restores the tail.
         let mut shrunk = big.clone();
-        shrunk.truncate(40_000);
+        shrunk.truncate(120_000);
         shrunk[5] ^= 1;
         let shrank = patch_for(dir.path(), "shrank", &big, &shrunk, CURRENT);
         assert_eq!(restore(dir.path(), &shrank, &shrunk), big);
