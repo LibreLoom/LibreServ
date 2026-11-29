@@ -221,8 +221,8 @@ Not tested:
   cloud copies right away; the 30-day countdown is only for failed payments. Not tested against
   Stripe yet: worth one run in test mode, since meter events are processed asynchronously and a
   final invoice might miss the last hourly report.
-- `luna/web/src/dev/contract/known-gaps.js` has two temporary `connect/status` entries; remove them
-  after the next full `./ci run -p luna`.
+- `luna/web/src/dev/contract/known-gaps.js` has one temporary `connect/status` entry
+  (`$.connect_error`) after `91a1368f`; remove it after the next full `./ci run -p luna`.
 
 ## Sources
 
