@@ -108,14 +108,17 @@ describe("PlacesMap", () => {
     expect(document.querySelector(".places-map")).toBeTruthy();
   });
 
-  it("uses EmptyState, entering with cascade-in, when there are no places", () => {
+  it("uses EmptyState, entering with the late fade, when there are no places", () => {
     render(<PlacesMap places={[]} onSelect={vi.fn()} />);
     expect(screen.getByText(/No places yet/i)).toBeInTheDocument();
     expect(screen.getByText(/location from the phone or camera/i)).toBeInTheDocument();
     const empty = document.querySelector("[data-slot=empty-state]");
     expect(empty).toBeTruthy();
     const clip = empty?.closest("[data-slot=card-clip]") || empty?.closest("[data-slot=card]");
-    expect(clip?.className).not.toMatch(/\bpop-in\b/);
+    // The empty state arrives after the places request, so it takes the shared
+    // late-content fade, never a per-cell cascade.
+    expect(clip?.className).toMatch(/\bpop-in\b/);
+    expect(clip?.className).not.toMatch(/\banimate-cascade-in\b/);
   });
 
   it("wraps the map in a Card that is still on first paint", () => {

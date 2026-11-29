@@ -71,7 +71,7 @@ describe("AppearanceCategory", () => {
     expect(screen.queryByLabelText("Background hex value")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: /Apply Ocean preset/i }));
-    expect((/** @type {HTMLInputElement} */ (screen.getByLabelText("Background hex value"))).value).toBe("#cce7f5");
+    expect((/** @type {HTMLInputElement} */ (screen.getByLabelText("Background hex value"))).value).toBe("#cce7f5"); // color-scan: ignore-line Ocean preset value
     expect(screen.getByLabelText("Text hex value")).toBeTruthy();
     expect(screen.getByLabelText("Accent hex value")).toBeTruthy();
   });
@@ -94,7 +94,7 @@ describe("AppearanceCategory", () => {
     await user.click(screen.getByRole("button", { name: /Make your own colors/i }));
     const text = screen.getByLabelText("Text hex value");
     await user.clear(text);
-    await user.type(text, "#eeeeee");
+    await user.type(text, "#eeeeee"); // color-scan: ignore-line typed test value
     expect(screen.getByText(/hard to read/i)).toBeTruthy();
   });
 

@@ -164,7 +164,10 @@ describe("useNeedsYou for an Admin", () => {
       adminRoutes({
         "/api/v1/drives": answer([{ id: "d1", label: "Backup drive", state: "as_is", mounted: false }]),
         "/api/v1/backups": answer([backup({ id: "b1", state: "failing", last_error: "Disk full" })]),
-        "/api/v1/connect/status": answer({ state: "revoked", connect_error: "This Luna's Connect access was revoked." }),
+        "/api/v1/connect/status": answer({
+          state: "revoked",
+          connect_error: "Luna Connect no longer accepts this Luna's connection. Open Luna Connect to reconnect this Luna.",
+        }),
         "/api/v1/network/status": answer({ has_default_route: false }),
         "/api/v1/drives/detected": answer([{ name: "sdb1", model: "USB", size_bytes: 1 }]),
       }),
@@ -187,8 +190,8 @@ describe("useNeedsYou for an Admin", () => {
       action: { label: "Open", intent: "open-backup" },
     });
     expect(result.current.items[2]).toMatchObject({
-      detail: "This Luna's Connect access was revoked.",
-      action: { label: "Open Device token", href: "/settings#about" },
+      detail: "Luna Connect revoked this Luna. Reconnect it on the Luna Connect website.",
+      action: { label: "Open Luna Connect", href: "https://connect.luna.libreloom.org" },
     });
     expect(result.current.items[3]).toMatchObject({
       detail: "Check that your router or modem is online.",

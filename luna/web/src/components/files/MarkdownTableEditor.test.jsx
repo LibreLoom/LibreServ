@@ -1,9 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { markdown } from "@codemirror/lang-markdown";
 import { GFM } from "@lezer/markdown";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, within } from "@testing-library/react";
 import { markdownLivePreview } from "./markdownLivePreview.js";
 
 // CodeMirror measures on animation frames, and a loaded machine can miss
@@ -13,17 +13,36 @@ const waitFor = (fn) => vi.waitFor(fn, { timeout: 8000, interval: 10 });
 
 const TABLE_DOC = "intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\nafter";
 
+/** Every view a test mounted, so a failed assertion cannot leak its DOM. */
+const mounted = [];
+
+/** The menu element the last openMenu returned; choose() acts inside it. */
+let currentMenu = null;
+
 function mount(doc) {
   const parent = document.createElement("div");
   document.body.appendChild(parent);
-  return new EditorView({
+  const view = new EditorView({
     parent,
     state: EditorState.create({
       doc,
       extensions: [markdown({ extensions: [GFM] }), markdownLivePreview()],
     }),
   });
+  mounted.push(view);
+  return view;
 }
+
+// Testing Library only cleans up containers it created itself; these views
+// belong to the test. Without this, a test that fails before its own
+// view.destroy() leaves its table — and any menu it left open — in the
+// document, where the next test's role queries find it too.
+afterEach(() => {
+  for (const view of mounted.splice(0)) {
+    if (view.dom.isConnected) view.destroy();
+  }
+  currentMenu = null;
+});
 
 async function settled(view) {
   await waitFor(() => {
@@ -40,24 +59,28 @@ async function openMenu(view, label) {
   // instead of reading a frame that caught the gap between two widgets.
   const trigger = await waitFor(() => within(view.dom).getByRole("button", { name: label }));
   fireEvent.click(trigger);
-  const menu = await waitFor(() => {
-    const el = document.querySelector("[data-slot='dropdown-menu']");
+  // Take the newest menu: a menu that is already on its way out must never
+  // be mistaken for the one this click just opened.
+  currentMenu = await waitFor(() => {
+    const menus = document.querySelectorAll("[data-slot='dropdown-menu']");
+    const el = menus[menus.length - 1];
     if (!(el instanceof HTMLElement)) throw new Error("menu not open");
     return el;
   });
-  return within(menu)
+  return within(currentMenu)
     .getAllByRole("option")
     .map((o) => o.textContent);
 }
 
 async function choose(label) {
-  fireEvent.click(screen.getByRole("option", { name: label }));
+  if (!currentMenu) throw new Error("choose() needs an open menu");
+  const menu = currentMenu;
+  fireEvent.click(within(menu).getByRole("option", { name: label }));
   // The dropdown plays a short close animation before unmounting.
   await waitFor(() => {
-    if (document.querySelector("[data-slot='dropdown-menu']")) {
-      throw new Error("menu still open");
-    }
+    if (menu.isConnected) throw new Error("menu still open");
   });
+  currentMenu = null;
 }
 
 function table(view) {
@@ -73,8 +96,8 @@ describe("column menu (header cells)", () => {
       "Align left",
       "Align center",
       "Align right",
-      "Sort A -> Z",
-      "Sort Z -> A",
+      "Sort A to Z",
+      "Sort Z to A",
       "Add column left",
       "Add column right",
       "Delete this column",
@@ -88,7 +111,7 @@ describe("column menu (header cells)", () => {
     const view = mount(TABLE_DOC);
     await settled(view);
     await openMenu(view, "Column 2 options");
-    await choose("Sort Z -> A");
+    await choose("Sort Z to A");
     expect(table(view)).toBe("| A | B |\n| --- | --- |\n| 3 | 4 |\n| 1 | 2 |");
     view.destroy();
   });

@@ -622,8 +622,10 @@ describe("PhotosPage", () => {
     const empty = document.querySelector("[data-slot=empty-state]");
     expect(empty).toBeTruthy();
     const clip = empty?.closest("[data-slot=card-clip]") || empty?.closest("[data-slot=card]");
-    // First paint is still: no entrance class.
-    expect(clip?.className).not.toMatch(/\bpop-in\b/);
+    // The empty state arrives after the places request, so it takes the shared
+    // late-content fade, never a per-cell cascade.
+    expect(clip?.className).toMatch(/\bpop-in\b/);
+    expect(clip?.className).not.toMatch(/\banimate-cascade-in\b/);
   });
 
   it("updates the hash when a segment is selected", async () => {
@@ -911,7 +913,7 @@ describe("PhotosPage", () => {
 
     fireEvent.click(screen.getByRole("radio", { name: /Favorites/i }));
 
-    expect(await screen.findByLabelText("fav.jpg")).toBeInTheDocument();
+    expect(await screen.findByLabelText("fav.jpg, favorite")).toBeInTheDocument();
     // The outgoing page animates out, so wait for it to leave the DOM.
     await waitFor(() => expect(screen.queryByLabelText("other.jpg")).not.toBeInTheDocument());
     await waitFor(() => {

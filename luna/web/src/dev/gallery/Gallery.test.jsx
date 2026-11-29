@@ -50,7 +50,7 @@ describe("FaultPanel", () => {
     const c = fakeControl();
     const snap = snapshot({ faults: [{ id: "f1", match: "GET /api/v1/drives", mode: "500", on: true, hits: 3 }] });
     render(<FaultPanel snap={snap} getControl={() => c} onSignedIn={() => {}} />);
-    expect(screen.getByText(/GET \/api\/v1\/drives -> 500 · caught 3/)).toBeInTheDocument();
+    expect(screen.getByText(/GET \/api\/v1\/drives to 500 · caught 3/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("checkbox", { name: "Rule GET /api/v1/drives is on" }));
     expect(c.setFaultOn).toHaveBeenCalledWith("f1", false);
   });

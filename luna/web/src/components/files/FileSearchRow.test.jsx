@@ -18,7 +18,7 @@ function renderRow(props = {}) {
     memberAccess: undefined,
     index: 0,
     isSmUp: true,
-    iconColor: "#123456",
+    iconColor: "#123456", // color-scan: ignore-line test color
     actionsLive: false,
     onNavigate: vi.fn(),
     onShare: vi.fn(),

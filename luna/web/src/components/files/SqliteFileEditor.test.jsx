@@ -61,7 +61,13 @@ describe("SqliteFileEditor", () => {
     expect(session).toHaveTextContent("3 bytes");
     expect(session.dataset.revision).toBe("100:3");
     expect(session.dataset.readonly).toBe("true");
-    expect(source.fetchBytes).toHaveBeenCalledWith("d1", "db/luna-demo.sqlite");
+    // Hydration is abortable: the fetch carries the effect's signal so an
+    // unmount cancels the download instead of resolving into a dead state.
+    expect(source.fetchBytes).toHaveBeenCalledWith(
+      "d1",
+      "db/luna-demo.sqlite",
+      expect.any(AbortSignal),
+    );
   });
 
   it("shows the server's message when the file cannot be read", async () => {
@@ -140,6 +146,7 @@ describe("SqliteFileEditor", () => {
     expect(source.fetchBytes).toHaveBeenCalledWith(
       "d1",
       "db/.luna-demo.lunaform.responses.sqlite",
+      expect.any(AbortSignal),
     );
   });
 

@@ -1093,9 +1093,9 @@ describe("FileViewer fullscreen office overlay", () => {
 
     // Close, from the menu, still funnels through the unsaved-changes guard.
     fireEvent.click(menuButton);
-    const menu = await screen.findByRole("dialog", { name: "report.docx" });
-    expect(within(menu).getByRole("button", { name: "Save" })).toBeInTheDocument();
-    fireEvent.click(within(menu).getByRole("button", { name: "Close" }));
+    const menu = await screen.findByRole("menu", { name: "Document options" });
+    expect(within(menu).getByRole("menuitem", { name: /^Save/ })).toBeInTheDocument();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /^Close/ }));
     expect(onClose).not.toHaveBeenCalled();
     expect(await screen.findByText("Document unsaved")).toBeInTheDocument();
 

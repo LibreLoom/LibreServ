@@ -3,17 +3,20 @@ import { CREATE_KINDS, createKindsFor, groupedCreateKinds } from "./createKinds.
 
 describe("createKinds", () => {
   it("lists folder, text, office types, and forms", () => {
+    // Files (text, database) sit below Office on purpose, so the New menu's
+    // groups read Organize, Office, Files (efd05de7). The grouping test below
+    // asserts that same order.
     expect(CREATE_KINDS.map((kind) => kind.id)).toEqual([
       "folder",
       "private-folder",
-      "text",
-      "database",
       "document",
       "spreadsheet",
       "presentation",
       "diagram",
       "whiteboard",
       "form",
+      "text",
+      "database",
     ]);
   });
 

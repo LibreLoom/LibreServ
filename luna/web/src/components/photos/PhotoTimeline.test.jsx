@@ -13,24 +13,25 @@ describe("PhotoThumb animation", () => {
     expect(button.className).toContain("motion-reduce:transition-none");
   });
 
-  it("calculates animationDelay sequentially and sets animationFillMode backwards", () => {
+  it("keeps every thumbnail still instead of staggering an animation delay", () => {
     const photo = { name: "sunset.jpg", path: "sunset.jpg", drive_id: "d1" };
     render(<PhotoThumb photo={photo} />);
 
     const button = screen.getByRole("button", { name: "sunset.jpg" });
-    // 4 * 35ms = 140ms
-    expect(button.style.animationDelay).toBe("140ms");
-    expect(button.style.animationFillMode).toBe("backwards");
+    // First paint is still: no cascade and no per-cell stagger.
+    expect(button.style.animationDelay).toBe("");
+    expect(button.style.animationFillMode).toBe("");
+    expect(button.className).not.toContain("animate-cascade-in");
   });
 
-  it("only cascades the first 30 items; later ones appear at once", () => {
+  it("draws a thumbnail still wherever it lands, with no cascade cap", () => {
     const photo = { name: "mountain.jpg", path: "mountain.jpg", drive_id: "d1" };
     render(<PhotoThumb photo={photo} />);
 
     const button = screen.getByRole("button", { name: "mountain.jpg" });
-    // A page loaded after a scroll must not wait out the first screen's cascade.
-    expect(button.style.animationDelay).toBe("0ms");
-    expect(button.style.animationFillMode).toBe("backwards");
+    // A page loaded after a scroll never waits out a cascade either.
+    expect(button.style.animationDelay).toBe("");
+    expect(button.className).not.toContain("animate-cascade-in");
   });
 
   it("marks the thumbnail loaded on load, without re-rendering the cell", () => {
@@ -48,8 +49,8 @@ describe("PhotoThumb animation", () => {
   });
 });
 
-describe("PhotoTimeline cascading stagger", () => {
-  it("passes sequential index offsets across multiple date groups", () => {
+describe("PhotoTimeline thumbnails", () => {
+  it("keeps every day's thumbnails still, with no stagger across date groups", () => {
     const photos = [
       { name: "p1.jpg", path: "p1.jpg", drive_id: "d1", taken_at: 1_700_000_000 },
       { name: "p2.jpg", path: "p2.jpg", drive_id: "d1", taken_at: 1_700_000_000 },
@@ -58,13 +59,11 @@ describe("PhotoTimeline cascading stagger", () => {
 
     render(<PhotoTimeline photos={photos} onOpen={vi.fn()} />);
 
-    const b1 = screen.getByRole("button", { name: "p1.jpg" });
-    const b2 = screen.getByRole("button", { name: "p2.jpg" });
-    const b3 = screen.getByRole("button", { name: "p3.jpg" });
-
-    expect(b1.style.animationDelay).toBe("0ms");
-    expect(b2.style.animationDelay).toBe("35ms");
-    expect(b3.style.animationDelay).toBe("70ms");
+    for (const name of ["p1.jpg", "p2.jpg", "p3.jpg"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button.style.animationDelay).toBe("");
+      expect(button.className).not.toContain("animate-cascade-in");
+    }
   });
 
   it("enters selection on long-press path via onToggle when selectMode", () => {

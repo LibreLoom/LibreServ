@@ -13,18 +13,18 @@ vi.mock("./categories/AboutCategory.jsx", () => ({ default: () => <section aria-
 import SettingsContent from "./SettingsContent.jsx";
 
 describe("SettingsContent", () => {
-  it("sends the retired Cloud backup id to the merged Luna Connect entry", () => {
+  it("sends the retired Cloud backup id to the merged Luna Connect entry", async () => {
     render(<SettingsContent category="cloud_backup" />);
     expect(screen.getByRole("heading", { level: 1, name: "Luna Connect" })).toBeTruthy();
-    expect(screen.getByRole("region", { name: "pairing" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "pairing" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "luna connect" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "cloud backup" })).toBeTruthy();
   });
 
-  it("titles and draws the Luna Connect category with cloud backup inside", () => {
+  it("titles and draws the Luna Connect category with cloud backup inside", async () => {
     render(<SettingsContent category="luna_connect" />);
     expect(screen.getByRole("heading", { level: 1, name: "Luna Connect" })).toBeTruthy();
-    expect(screen.getByRole("region", { name: "pairing" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "pairing" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "luna connect" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "cloud backup" })).toBeTruthy();
   });

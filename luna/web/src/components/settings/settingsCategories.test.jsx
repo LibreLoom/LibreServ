@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 
@@ -44,16 +45,23 @@ describe("visibleCategories", () => {
 });
 
 describe("category components", () => {
-  it("maps the merged entry and the old Cloud backup id to the same component", () => {
-    expect(CATEGORY_COMPONENTS.cloud_backup).toBe(LunaConnectCategory);
-    expect(CATEGORY_COMPONENTS.luna_connect).toBe(LunaConnectCategory);
+  it("maps the merged entry and the old Cloud backup id to the same component", async () => {
+    expect(CATEGORY_COMPONENTS.cloud_backup).toBe(CATEGORY_COMPONENTS.luna_connect);
+    expect(CATEGORY_COMPONENTS.luna_connect).toBeTruthy();
     expect(CATEGORY_COMPONENTS.external_services).toBeUndefined();
+    await expect(CATEGORY_COMPONENTS.luna_connect.preload()).resolves.toMatchObject({
+      default: LunaConnectCategory,
+    });
   });
 
-  it("draws the connect card and the cloud backup card together", () => {
+  it("draws the connect card and the cloud backup card together", async () => {
     const Connect = CATEGORY_COMPONENTS.luna_connect;
-    render(<Connect />);
-    expect(screen.getByRole("region", { name: "luna connect" })).toBeTruthy();
+    render(
+      <Suspense fallback={null}>
+        <Connect />
+      </Suspense>,
+    );
+    expect(await screen.findByRole("region", { name: "luna connect" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "cloud backup" })).toBeTruthy();
   });
 });

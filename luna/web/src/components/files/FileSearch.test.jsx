@@ -719,8 +719,12 @@ describe("FileSearch", () => {
     renderSearch([], { scan: { scanning: true, drives_total: 1, drives_done: 0, dirs_indexed: 5 } });
     await openSearchOverlay();
     fireEvent.change(screen.getByRole("textbox", { name: "Search for a file" }), { target: { value: "zz" } });
-    expect(await screen.findByText("Nothing yet")).toBeInTheDocument();
-    expect(screen.getByText(/still reading your drives/i)).toBeInTheDocument();
+    const empty = await screen.findByText("Nothing yet");
+    expect(empty).toBeInTheDocument();
+    // Scope to the empty state: the status pill carries similar words.
+    expect(empty.closest('[data-slot="empty-state"]')).toHaveTextContent(
+      /still reading your drives/i,
+    );
   });
 
   it("opens the best match when Enter is pressed in the search box", async () => {
@@ -811,7 +815,7 @@ describe("FileSearch", () => {
 
   it("mounts every row's action buttons once a long answer has painted", async () => {
     // A theme color lets the first rows draw their icons as a picture.
-    document.documentElement.style.setProperty("--secondary", "#123456");
+    document.documentElement.style.setProperty("--secondary", "#123456"); // color-scan: ignore-line test theme value
     try {
       const hits = Array.from({ length: 30 }, (_, i) => ({
         drive_id: "d1", path: `report-${i}.txt`, parent: "", name: `report-${i}.txt`, kind: "file", size: 1, modified: 1,

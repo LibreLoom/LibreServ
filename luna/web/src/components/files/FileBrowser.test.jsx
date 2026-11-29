@@ -34,13 +34,15 @@ function stubListing(byPath) {
 function renderBrowser(props = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
-    <ShortcutsProvider>
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <FileBrowser driveId="d1" driveLabel="Photos" {...props} />
-        </MemoryRouter>
-      </QueryClientProvider>
-    </ShortcutsProvider>,
+    <ToastProvider>
+      <ShortcutsProvider>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <FileBrowser driveId="d1" driveLabel="Photos" {...props} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </ShortcutsProvider>
+    </ToastProvider>,
   );
 }
 
@@ -524,7 +526,7 @@ describe("FileBrowser", () => {
     expect(await screen.findByText("beach.jpg")).toBeInTheDocument();
     const row = document.querySelector('[data-file-path="album/beach.jpg"]');
     expect(row).toBeTruthy();
-    expect(row?.className).toMatch(/bg-current\/10/);
+    expect(row).toHaveAttribute("data-selected", "true");
     expect(screen.getByLabelText("Select beach.jpg")).toBeChecked();
     expect(onSelectPathApplied).toHaveBeenCalled();
     await waitFor(() => {

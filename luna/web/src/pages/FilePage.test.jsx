@@ -477,8 +477,9 @@ describe("FilePage", () => {
     await waitFor(() => {
       expect(screen.getByLabelText("Select beach.jpg")).toBeChecked();
     });
-    expect(document.querySelector('[data-file-path="album/beach.jpg"]')?.className).toMatch(
-      /bg-current\/10/,
+    expect(document.querySelector('[data-file-path="album/beach.jpg"]')).toHaveAttribute(
+      "data-selected",
+      "true",
     );
   });
 

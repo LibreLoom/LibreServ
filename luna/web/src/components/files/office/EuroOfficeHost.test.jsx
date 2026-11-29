@@ -186,7 +186,14 @@ describe("EuroOfficeHost source plumbing", () => {
         onRegisterSave={onRegisterSave}
       />,
     );
-    await waitFor(() => expect(onRegisterSave).toHaveBeenCalledWith(expect.any(Function)));
+    // The host registers the save thunk plus the recovery options the
+    // failure card offers (download the live document).
+    await waitFor(() =>
+      expect(onRegisterSave).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({ download: expect.any(Function) }),
+      ),
+    );
     const save = onRegisterSave.mock.calls.at(-1)[0];
     const edit = () => lastEditor().events.onDocumentStateChange({ data: true });
 
@@ -217,7 +224,12 @@ describe("EuroOfficeHost source plumbing", () => {
         onRegisterSave={onRegisterSave}
       />,
     );
-    await waitFor(() => expect(onRegisterSave).toHaveBeenCalledWith(expect.any(Function)));
+    await waitFor(() =>
+      expect(onRegisterSave).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({ download: expect.any(Function) }),
+      ),
+    );
     const save = onRegisterSave.mock.calls.at(-1)[0];
     act(() => lastEditor().events.onDocumentStateChange({ data: true }));
     await act(async () => { await save(); });
