@@ -31,5 +31,17 @@ export default defineConfig({
     fs: { allow: ["../../.."] },
     proxy: { "/api": { target: "http://localhost:8092", changeOrigin: true } },
   },
-  test: { environment: "jsdom", globals: true, setupFiles: ["./src/test/setup.js"] },
+  test: {
+    environment: "jsdom",
+    globals: true,
+    setupFiles: ["./src/test/setup.js"],
+    // Heavy pages take about a second alone and several times that when every
+    // worker is busy; the 5s vitest default flaked the release gate while
+    // builds shared the machine. Luna web uses the same 20s budget.
+    testTimeout: 20_000,
+    hookTimeout: 20_000,
+    // Fewer forks beat many forks fighting for the CPU when the gate shares
+    // the box. This suite never needs more than four at a time.
+    maxWorkers: 4,
+  },
 });

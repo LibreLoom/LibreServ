@@ -8,6 +8,9 @@ export default defineConfig({
   // The first page load compiles the app in Vite while the box is busy; the
   // default 5s expectation can lose that race even though the page is fine.
   expect: { timeout: 15_000 },
+  // Playwright's 30s per-test default is too short for that same first load
+  // when release builds share the machine.
+  timeout: 90_000,
   use: {
     baseURL: "http://127.0.0.1:19400",
     browserName: "chromium",

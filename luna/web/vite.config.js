@@ -245,5 +245,9 @@ export default defineConfig({
     // Heavy jsdom pages (Settings, Files) take 1-2s alone and several times
     // that when every worker is busy; the 5s default flaked on a loaded machine.
     testTimeout: 20000,
+    hookTimeout: 20000,
+    // Four forks is the sweet spot on an 8-core box; more only queue behind
+    // the CPU when a release build shares it.
+    maxWorkers: 4,
   },
 });

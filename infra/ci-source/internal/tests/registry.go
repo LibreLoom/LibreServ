@@ -403,7 +403,9 @@ func addConnectWebTests() {
 		Container:   "node:26-alpine",
 		Command:     "npm test",
 		WorkDir:     "/repo/luna/connect/web",
-		Timeout:     10 * time.Minute,
+		// 1m35s idle; 9m31s when release builds share the box. 10 minutes was
+		// 29 seconds from killing that run, so give a loaded suite room.
+		Timeout: 20 * time.Minute,
 	})
 
 	DefaultRegistry.Add(&Test{
