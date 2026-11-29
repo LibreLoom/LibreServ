@@ -219,6 +219,7 @@ function EditUserBody({ target, onClose }) {
             placeholder="Leave blank to keep the current password"
             autoComplete="new-password"
             surface="primary"
+            error={passwordProblem}
           />
           {password ? <PasswordStrengthChecklist password={password} surface="primary" /> : null}
           {password ? (

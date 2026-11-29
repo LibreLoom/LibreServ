@@ -97,7 +97,10 @@ export default function StorageBreakdown({ enabled = true }) {
         <p className="text-sm text-secondary">
           {formatBytes(free)} free of {formatBytes(total)} on Luna&apos;s own
           disk.{" "}
-          <InfoHint content="Luna keeps its software, its settings, and the editors for documents and diagrams on this disk. Your files are on your drives." />
+          <InfoHint
+            surface="primary"
+            content="Luna keeps its software, its settings, and the editors for documents and diagrams on this disk. Your files are on your drives."
+          />
         </p>
 
         {items.length > 0 && (

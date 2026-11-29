@@ -345,6 +345,7 @@ function FileRow({
       aria-setsize={setSize}
       aria-posinset={setSize != null && dataIndex != null ? dataIndex + 1 : undefined}
       data-file-path={fullPath}
+      data-selected={isSelected ? "true" : undefined}
       className={[
         "flex items-center gap-2 px-3",
         padY,

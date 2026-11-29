@@ -67,6 +67,10 @@ export default function CreateUserForm({
     role: "user",
   });
   const [errors, setErrors] = useState(/** @type {Record<string, string>} */ ({}));
+  // The field's blur starts the breach check, and the submit button must stay
+  // clickable through that check: disabling it on blur would swallow the very
+  // click that pressed Add user. This only covers the submit itself.
+  const [checkingSubmit, setCheckingSubmit] = useState(false);
   // Asked when the password is first entered (leaving the field), not after Add user.
   const breach = usePasswordBreachCheck(checkPasswordBreach);
 
@@ -108,6 +112,7 @@ export default function CreateUserForm({
   const handleSubmit = useCallback(
     async (e) => {
       e.preventDefault();
+      if (checkingSubmit) return;
       const validationErrors = validateForm();
       if (Object.keys(validationErrors).length > 0) {
         haptic("error");
@@ -115,19 +120,24 @@ export default function CreateUserForm({
         return;
       }
       setErrors({});
-      if ((await breach.run(formData.password)) === "breached") {
-        haptic("error");
-        return;
+      setCheckingSubmit(true);
+      try {
+        if ((await breach.run(formData.password)) === "breached") {
+          haptic("error");
+          return;
+        }
+        const username = formData.username.trim();
+        onSubmit({
+          username,
+          display_name: formData.displayName.trim() || username,
+          password: formData.password,
+          role: formData.role,
+        });
+      } finally {
+        setCheckingSubmit(false);
       }
-      const username = formData.username.trim();
-      onSubmit({
-        username,
-        display_name: formData.displayName.trim() || username,
-        password: formData.password,
-        role: formData.role,
-      });
     },
-    [formData, onSubmit, validateForm, breach],
+    [formData, onSubmit, validateForm, breach, checkingSubmit],
   );
 
   // Live unmet requirements are shown by the checklist. Hide the duplicate
@@ -220,7 +230,7 @@ export default function CreateUserForm({
       <ModalErrorNotice error={errors.form || null} />
 
       <div className="flex gap-3 pt-1">
-        <Button type="submit" variant="primary" loading={busy || breach.checkingFor(formData.password)} className="flex-1 py-3">
+        <Button type="submit" variant="primary" loading={busy || checkingSubmit} className="flex-1 py-3">
           {busy ? (
             "Adding…"
           ) : (

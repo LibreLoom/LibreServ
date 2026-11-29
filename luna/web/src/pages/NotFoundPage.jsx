@@ -313,7 +313,7 @@ function FindFile({ initialTerm, user, className }) {
 
         {hits.length > 0 && (
           <ul className="mt-3 grid gap-2">
-            {hits.map((item, index) => {
+            {hits.map((item) => {
               const isDir = item.kind === "dir";
               const Icon = isDir ? Folder : FileIcon;
               const href =

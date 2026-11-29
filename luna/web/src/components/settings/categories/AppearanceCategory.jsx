@@ -142,7 +142,7 @@ function PaletteChip({ label, dots, selected, onSelect, ariaLabel }) {
 }
 
 /** One color: round swatch (opens the picker), its name, and a hex field. */
-function ColorSwatch({ label, value, onChange }) {
+function ColorSwatch({ label, value, onChange, onTextChange = onChange }) {
   const [draft, setDraft] = useState(value);
   const [seen, setSeen] = useState(value);
   if (value !== seen) {
@@ -172,7 +172,7 @@ function ColorSwatch({ label, value, onChange }) {
         value={draft}
         onChange={(e) => {
           setDraft(e.target.value);
-          if (HEX.test(e.target.value)) onChange(e.target.value);
+          if (HEX.test(e.target.value)) onTextChange(e.target.value);
         }}
         placeholder="#000000"
         aria-label={`${label} hex value`}
@@ -324,20 +324,27 @@ export default function AppearanceCategory() {
                 )}
               </div>
               <div className="grid grid-cols-3 gap-3">
+                {/* A typed hex is one discrete change, so it applies at once:
+                    the per-frame saveLive throttle is for the color picker's
+                    drag stream. Deferring the hex field made the readability
+                    warning lag a frame behind the value. */}
                 <ColorSwatch
                   label="Background"
                   value={palette.primary}
                   onChange={(v) => saveLive({ ...palette, primary: v })}
+                  onTextChange={(v) => save({ ...palette, primary: v })}
                 />
                 <ColorSwatch
                   label="Text"
                   value={palette.secondary}
                   onChange={(v) => saveLive({ ...palette, secondary: v })}
+                  onTextChange={(v) => save({ ...palette, secondary: v })}
                 />
                 <ColorSwatch
                   label="Accent"
                   value={palette.accent}
                   onChange={(v) => saveLive({ ...palette, accent: v })}
+                  onTextChange={(v) => save({ ...palette, accent: v })}
                 />
               </div>
             </div>

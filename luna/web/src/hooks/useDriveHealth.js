@@ -14,6 +14,10 @@ export function driveHealthQueryOptions(drive, isAdmin) {
     queryKey: ["drive-health", drive.id],
     queryFn: () => getJson(`/api/v1/drives/${drive.id}/health`),
     retry: false,
+    // The Needs you zone and a drive's card observe the same entry. Fresh for
+    // as long as a drive summary is, so the card mounting later reads the
+    // answer instead of asking again.
+    staleTime: 30_000,
     enabled:
       Boolean(isAdmin) &&
       (drive.state === "as_is" || drive.state === "readonly") &&

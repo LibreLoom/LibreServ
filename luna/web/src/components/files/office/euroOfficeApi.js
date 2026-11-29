@@ -320,6 +320,15 @@ export async function ensureOfficeBundle(driveId, path, session, source = driveS
       "Luna couldn't convert this file for editing. It may be damaged or password-protected.",
     );
   }
+  // An empty conversion must fail before any PUT starts: the uploads below
+  // run side by side, so a guard that only ran inside putBundle's Editor.bin
+  // call would reject after origin/media already landed — a half-written
+  // bundle with no usable document.
+  if (!conv.out || (conv.out.byteLength ?? 0) === 0) {
+    throw new Error(
+      "The converted document came out empty, so Luna didn't store it. Try again.",
+    );
+  }
   // Uploads go up side by side: on a slow link the round trips, not the
   // bytes, were what made a document with many images crawl.
   await Promise.all([
