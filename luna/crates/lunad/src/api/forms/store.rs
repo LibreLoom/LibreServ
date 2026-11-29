@@ -135,6 +135,24 @@ pub fn move_db_files(from: &Path, to: &Path) {
     }
 }
 
+/// As [`move_db_files`], but report a sidecar that still needs to move instead
+/// of only logging it. A receipt repair calls this after the best-effort move:
+/// an entry already carried over is a no-op, while one left behind keeps the
+/// receipt incomplete so the next replay can try again.
+pub fn move_db_files_checked(from: &Path, to: &Path) -> std::io::Result<()> {
+    for suffix in ["", "-journal", "-wal", "-shm", ".bak"] {
+        let mut a = from.as_os_str().to_os_string();
+        let mut b = to.as_os_str().to_os_string();
+        a.push(suffix);
+        b.push(suffix);
+        let (a, b) = (PathBuf::from(a), PathBuf::from(b));
+        if a != b && std::fs::symlink_metadata(&a).is_ok() {
+            crate::files::rename_noreplace(&a, &b)?;
+        }
+    }
+    Ok(())
+}
+
 /// A consistent copy of a form database. `VACUUM INTO` opens the source
 /// read-only and writes a complete database, so a hot journal or an active
 /// writer cannot leave the copy torn. The destination must not exist.

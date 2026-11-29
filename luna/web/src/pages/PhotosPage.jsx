@@ -1319,11 +1319,16 @@ export default function PhotosPage() {
       const url = photosUrl({ ...listOpts, offset: pageParam });
       const first = !pageParam;
       if (first) listingStarts.clear();
+      // Stamp every real request as it starts: a look-ahead already stamped
+      // its URL, and a fallback after a lost look-ahead must stamp its own
+      // start instead of inheriting the time the answer was consumed.
+      const fetchPage = (fetchUrl) => {
+        rememberListingStart(fetchUrl);
+        return getJson(fetchUrl);
+      };
+      const page = takeListingPage(url, fetchPage, { first });
       const requestedAt = takeListingStamp(url);
-      return takeListingPage(url, getJson, { first }).then((page) => ({
-        ...page,
-        requestedAt,
-      }));
+      return page.then((data) => ({ ...data, requestedAt }));
     },
     getNextPageParam: (last) => (last?.has_more ? last.next_offset : undefined),
     enabled: !placesMapOverview && !duplicatesView,
@@ -1370,9 +1375,10 @@ export default function PhotosPage() {
     [duplicatesView, duplicatePhotos, photoQuery.data],
   );
 
-  // Only a successful fetch of the SAME view, started AFTER the block, may
-  // release it. A page fetched ahead of the scroll is stamped with its own
-  // request start, so consuming it later cannot pass this check. A cached row
+  // Only a successful fetch of the SAME view, started AFTER the block cutoff,
+  // may release it. The block records the moment it was made, and every fetch
+  // is stamped at its own start -- including look-ahead and fallback requests
+  // -- so a response already in flight at block time cannot pass. A cached row
   // from another view can show new facts without any refresh landing, and a
   // failed, paused or still running fetch leaves exactly the stale row we
   // blocked. Keep the row that released the block so confirmations use its
@@ -2197,23 +2203,17 @@ export default function PhotosPage() {
 
   /**
    * Block a path whose move can no longer be proved. Drop the retained id and
-   * the stale selection, but keep the path on the blocked list: only a fresh
-   * response from the view that supplied this row, started now, may release
-   * it.
+   * the stale selection, but keep the path on the blocked list: only a fetch
+   * from this view started after this moment may release it. The cutoff is
+   * the block time, not the stamp of the row that supplied the photo -- a
+   * request already in flight then must not release the block when it lands.
    * @param {PhotosPhoto} photo
    */
   const blockTrashPath = (photo) => {
     const key = photoSelectionKey(photo);
-    const sourcePage = duplicatesView
-      ? null
-      : (photoQuery.data?.pages || []).find((page) =>
-          (page?.items || []).some((item) => photoSelectionKey(item) === key));
-    const startedAt = duplicatesView
-      ? (duplicates.data?.requestedAt ?? Date.now())
-      : (sourcePage?.requestedAt ?? Date.now());
     blockedTrashPathsRef.current.set(key, {
       fingerprint: photoFingerprint(photo),
-      startedAt,
+      startedAt: Date.now(),
       queryKey: duplicatesView ? DUPLICATES_QUERY_KEY : jumpListKey,
     });
     refreshedTrashRowsRef.current.delete(key);

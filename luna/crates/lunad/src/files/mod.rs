@@ -1825,17 +1825,31 @@ fn source_fingerprint(path: &Path) -> Result<(Option<String>, Option<u64>), File
         return Ok((None, None));
     }
     let mut file = std::fs::File::open(path).map_err(FilesError::Io)?;
-    let (_dev, _ino, size, hash) = fingerprint_open(&mut file, path)?;
-    Ok((Some(hash), Some(size)))
+    let proof = fingerprint_open(&mut file, path)?;
+    Ok((Some(proof.hash), Some(proof.size)))
+}
+
+/// Change times from one handle, as (seconds, nanoseconds). A same-length
+/// rewrite leaves dev, inode and length untouched but moves both timestamps.
+fn change_times(meta: &std::fs::Metadata) -> ((i64, i64), (i64, i64)) {
+    use std::os::unix::fs::MetadataExt;
+    (
+        (meta.mtime(), meta.mtime_nsec()),
+        (meta.ctime(), meta.ctime_nsec()),
+    )
+}
+
+/// Does an entry still have the length and change times the proof was taken
+/// from? Called on the same entry whose bytes the proof describes.
+fn source_meta_matches(meta: &std::fs::Metadata, proof: &SourceContent) -> bool {
+    meta.len() == proof.size && change_times(meta) == (proof.mtime, proof.ctime)
 }
 
 /// Hash an open handle and take its identity from that SAME handle. A separate
-/// path lookup after the read confirms the path still names the file we read,
-/// so bytes from one file can never be paired with a replacement's dev/inode.
-fn fingerprint_open(
-    file: &mut std::fs::File,
-    path: &Path,
-) -> Result<(u64, u64, u64, String), FilesError> {
+/// path lookup after the read confirms the path still names the unchanged file
+/// we read, so bytes from one file can never be paired with a replacement's
+/// dev/inode, even when the rewrite kept the length.
+fn fingerprint_open(file: &mut std::fs::File, path: &Path) -> Result<SourceContent, FilesError> {
     use std::io::Read;
     #[cfg(test)]
     if TEST_FINGERPRINT_FAILURES
@@ -1850,6 +1864,7 @@ fn fingerprint_open(
     let open_meta = file.metadata().map_err(FilesError::Io)?;
     let (dev, ino) = entry_identity(&open_meta);
     let size = open_meta.len();
+    let (mtime, ctime) = change_times(&open_meta);
     let mut hasher = blake3::Hasher::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -1861,24 +1876,40 @@ fn fingerprint_open(
     }
     let hash = hasher.finalize().to_hex().to_string();
     let after = std::fs::symlink_metadata(path).map_err(FilesError::Io)?;
-    if !after.is_file() || entry_identity(&after) != (dev, ino) || after.len() != size {
+    if !after.is_file()
+        || entry_identity(&after) != (dev, ino)
+        || change_times(&after) != (mtime, ctime)
+        || after.len() != size
+    {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "the file changed during the content read",
         )));
     }
-    Ok((dev, ino, size, hash))
+    Ok(SourceContent {
+        dev,
+        ino,
+        size,
+        hash,
+        mtime,
+        ctime,
+    })
 }
 
-/// Content identity read before the database lock is taken. The dev/inode and
-/// length are checked again under the lock before the hash is used, so a file
-/// swapped in while the read was running cannot inherit this proof.
+/// Content identity read before the database lock is taken. The dev/inode,
+/// length and change times are checked again under the lock before the hash is
+/// used, so a same-length rewrite cannot inherit this proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceContent {
     pub dev: u64,
     pub ino: u64,
     pub size: u64,
     pub hash: String,
+    /// (seconds, nanoseconds) of the open handle's mtime.
+    pub mtime: (i64, i64),
+    /// (seconds, nanoseconds) of the open handle's ctime. An mtime restored by
+    /// a writer still leaves this changed.
+    pub ctime: (i64, i64),
 }
 
 /// Whether a landed trash entry belongs to a receipt. `NeedContent` means the
@@ -1899,20 +1930,18 @@ pub fn source_content_at(path: &Path) -> Result<Option<SourceContent>, FilesErro
         return Ok(None);
     }
     let mut file = std::fs::File::open(path).map_err(FilesError::Io)?;
-    let (dev, ino, size, hash) = fingerprint_open(&mut file, path)?;
-    Ok(Some(SourceContent {
-        dev,
-        ino,
-        size,
-        hash,
-    }))
+    Ok(Some(fingerprint_open(&mut file, path)?))
 }
 
-/// Does the entry still have the identity the unlocked read saw? Called under
-/// the database lock just before the receipt is committed or the file moves.
+/// Does the entry still have the identity and change times the unlocked read
+/// saw? Called under the database lock just before the receipt is committed or
+/// the file moves. A rewrite of the same bytes at the same length changes the
+/// timestamps, so it cannot reuse a proof taken before the rewrite.
 pub fn source_content_still_matches(path: &Path, proof: &SourceContent) -> bool {
     std::fs::symlink_metadata(path)
-        .map(|meta| entry_identity(&meta) == (proof.dev, proof.ino) && meta.len() == proof.size)
+        .map(|meta| {
+            entry_identity(&meta) == (proof.dev, proof.ino) && source_meta_matches(&meta, proof)
+        })
         .unwrap_or(false)
 }
 
@@ -1932,6 +1961,25 @@ pub fn source_disk_path(
     // private-name mapping itself, so pass the logical path, not a translated
     // one (which would fail the private-boundary check).
     resolve_child(&root, real.as_ref().trim().trim_matches('/')).map_err(FilesError::Path)
+}
+
+/// Whether a regular file currently sits at the source path. The HTTP path
+/// calls this under the database lock: when an unlocked read found no proof,
+/// it must ask for a fresh one outside the lock rather than hash here and
+/// stall every other database request. Folders and missing entries need no
+/// hash.
+pub fn source_needs_proof(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+) -> Result<bool, FilesError> {
+    let drive = drive_root(conn, drive_id)?;
+    let root = PathBuf::from(&drive.mount_point);
+    let canonical = canonical_rel(rel)?;
+    let real = real_rel(&root, &canonical);
+    let original = real.as_ref().trim().trim_matches('/');
+    let source = root.join(crate::private::disk_rel(&root, original));
+    Ok(std::fs::symlink_metadata(source).is_ok_and(|meta| meta.is_file()))
 }
 
 /// Where a receipt's planned destination actually lives on disk. Private
@@ -2059,7 +2107,7 @@ pub fn trash_entry_matches_with_content(
             Some(proof) => Ok(
                 if proof.hash == hash
                     && proof.size == size
-                    && entry_identity(&meta) == (proof.dev, proof.ino)
+                    && source_content_still_matches(&path, proof)
                 {
                     TrashEntryMatch::Yes
                 } else {
@@ -2395,6 +2443,20 @@ pub fn delete_to_trash_with_destination(
     Ok(trash_path)
 }
 
+/// A form's answers must not be stranded at the original path when its file
+/// has moved. The shared repath logs a failed sidecar rename; a receipt's
+/// bookkeeping has to report it so the receipt stays incomplete and a replay
+/// can try again. Sidecars already carried over need no work.
+fn form_answers_followed(root: &Path, from: &Path, to: &Path) -> Result<(), FilesError> {
+    if let (Some(a), Some(b)) = (
+        crate::api::forms::store::db_path_for_root(root, from),
+        crate::api::forms::store::db_path_for_root(root, to),
+    ) {
+        crate::api::forms::store::move_db_files_checked(&a, &b).map_err(FilesError::Io)?;
+    }
+    Ok(())
+}
+
 /// Do the bookkeeping that follows a rename into Trash: private row, form
 /// answers, provenance, grants and previews. Split out so a replay of a
 /// receipt that stopped between the rename and the completion runs the exact
@@ -2462,6 +2524,7 @@ pub fn finish_trash_move(
         return Err(FilesError::Db(e));
     }
     crate::api::forms::repath_form_files_named(&root, &from, &name, &root, &dest, entry);
+    form_answers_followed(&root, &from, &dest)?;
     #[cfg(test)]
     if TEST_TRASH_BOOKKEEPING_FAILURES
         .lock()
@@ -2640,6 +2703,7 @@ pub fn repair_trash_move_with_content(
             .unwrap_or(&trash_rel)
             .to_string();
         crate::api::forms::repath_form_files_named(&root, &from, &name, &root, &dest, entry);
+        form_answers_followed(&root, &from, &dest)?;
     }
     // Provenance comes from the snapshot, not from whatever sits at the path
     // now: the private boundary that protected the deleted item may be gone.

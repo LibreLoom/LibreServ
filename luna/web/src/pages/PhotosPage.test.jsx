@@ -3444,6 +3444,7 @@ describe("PhotosPage", () => {
       drive_id: "a", path: "two.jpg", name: "two.jpg", size: 9999,
       taken_at: 1_700_000_300, thumb: "/t2b", kind: "image",
     });
+    now += 1000;
     await act(async () => {
       await client.invalidateQueries({ queryKey: ["photos"] });
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -3629,8 +3630,9 @@ describe("PhotosPage", () => {
     ).not.toBeInTheDocument();
     expect(deletes).toHaveLength(1);
 
-    // A successful refresh with a new identity releases the path, and a
+    // A successful refresh started after the block releases the path, and a
     // fresh confirmation gets a new id.
+    now += 1000;
     photos.splice(0, photos.length, {
       drive_id: "a", path: "one.jpg", name: "one.jpg", size: 9999,
       taken_at: 1_700_000_300, thumb: "/t1b", kind: "image",
@@ -3660,6 +3662,8 @@ describe("PhotosPage", () => {
     /** @type {{ op: string|null, size: string|null }[]} */
     const deletes = [];
     const jsonHeaders = { "Content-Type": "application/json" };
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
       const u = String(url);
       const method = (init?.method || "GET").toUpperCase();
@@ -3712,8 +3716,9 @@ describe("PhotosPage", () => {
     ).not.toBeInTheDocument();
     expect(deletes).toHaveLength(1);
 
-    // A successful refresh of this list releases the block. The confirmation
-    // then carries the exact row the fetch returned, including its new size.
+    // A successful refresh started after the block releases it. The
+    // confirmation then carries the exact row the fetch returned.
+    now += 1000;
     photos.splice(0, photos.length, {
       drive_id: "a", path: "one.jpg", name: "one.jpg", size: 9999,
       taken_at: 1_700_000_300, thumb: "/t1b", kind: "image",
@@ -3728,6 +3733,7 @@ describe("PhotosPage", () => {
       .getByRole("button", { name: "Move to trash" }));
     await waitFor(() => expect(deletes).toHaveLength(2));
     expect(deletes[1].size).toBe("9999");
+    nowSpy.mockRestore();
   });
 
   it("a response fetched before a block cannot release it with a new identity", async () => {
@@ -3803,6 +3809,91 @@ describe("PhotosPage", () => {
     nowSpy.mockRestore();
   });
 
+  it("a request in flight when a path is blocked cannot release it when it lands", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    const photos = [
+      { drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200, taken_at: 1_700_000_000, thumb: "/t1", kind: "image" },
+    ];
+    stubPhotosFetch({ photosItems: photos });
+    const baseFetch = globalThis.fetch;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    const deleted = [];
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      if ((init?.method || "GET").toUpperCase() === "DELETE" && u.includes("?path=")) {
+        deleted.push(u);
+        return new Response(JSON.stringify({
+          error: "Luna can't check that move anymore. Refresh Photos and try again.",
+          code: "expired_receipt",
+        }), { status: 409, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+
+    fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    // The block is made at T0 + 20. The row on screen came from the fetch at
+    // T0, so recording T0 as the cutoff would let the T0 + 10 request below
+    // release it even though that request started before the block.
+    now += 20;
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Move to trash?" }))
+      .getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deleted).toHaveLength(1));
+    expect(await screen.findByText("Luna couldn't check that move.")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Move to trash?" })).not.toBeInTheDocument(),
+    );
+
+    const putPage = (requestedAt) => {
+      client.setQueriesData({ queryKey: ["photos"] }, (old) =>
+        old?.pages
+          ? {
+              ...old,
+              pages: old.pages.map((page, i) =>
+                i === 0
+                  ? {
+                      ...page,
+                      requestedAt,
+                      items: [{
+                        drive_id: "a", path: "one.jpg", name: "one.jpg", size: 9999,
+                        taken_at: 1_700_000_300, thumb: "/t1b", kind: "image",
+                      }],
+                    }
+                  : page),
+            }
+          : old);
+    };
+
+    // That earlier request resolves with entirely new bytes, but its start is
+    // still before the block: the stale selection must stay blocked.
+    await act(async () => {
+      putPage(now - 10);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
+    expect(screen.queryByRole("dialog", { name: "Move to trash?" })).not.toBeInTheDocument();
+    expect(deleted).toHaveLength(1);
+
+    // A fetch started after the block can release it with the same row.
+    now += 1000;
+    await act(async () => {
+      putPage(now);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Move to trash?" }))
+      .getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deleted).toHaveLength(2));
+    expect(deleted[1]).toContain("size=9999");
+    nowSpy.mockRestore();
+  });
+
   it("a fresh Duplicates response releases a block made in Possible duplicates", async () => {
     window.history.replaceState(null, "", "/photos#albums");
     stubPhotosFetch();
@@ -3857,7 +3948,9 @@ describe("PhotosPage", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Smart albums/i }));
     fireEvent.click(await screen.findByRole("option", { name: /Possible duplicates/i }));
     fireEvent.click((await screen.findAllByLabelText("one.jpg"))[0]);
-    expect(screen.queryByRole("dialog", { name: "Move to trash?" })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Move to trash?" })).not.toBeInTheDocument(),
+    );
     expect(deleted).toHaveLength(1);
 
     // A fresh response from the query that supplied the row releases it.

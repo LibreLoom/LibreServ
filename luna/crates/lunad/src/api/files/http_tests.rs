@@ -3387,6 +3387,196 @@ async fn an_incomplete_receipt_refuses_a_same_inode_replacement_with_new_bytes()
     drop(held);
 }
 
+/// Once the rename landed, the receipt answers a replay on its own: the move
+/// may have revoked the member's Write grant, but there is nothing left at the
+/// original path for them to change.
+#[tokio::test]
+async fn a_landed_receipt_settles_after_the_write_grant_is_revoked() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let (dir, app, state) = test_app_with_state(mount.path());
+    let (sam_cookie, sam_csrf, sam_id) = admin_and_sam(&app).await;
+    grant_path(&dir, &sam_id, "photo.jpg", crate::access::CAP_ALL);
+    let op = "op-landed-no-grant";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    let prefix = files::trash_entry_prefix(op);
+    let planned = {
+        let conn = state.db.lock().unwrap();
+        let planned = files::planned_trash_path(&conn, "photos", "photo.jpg", &prefix).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &sam_id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        files::delete_to_trash_prefixed(&conn, "photos", "photo.jpg", Some(&prefix)).unwrap();
+        planned
+    };
+    // Another client's file now holds the original path. The replay must
+    // report the landed entry instead of trashing that file.
+    std::fs::write(&source, vec![b'b'; 1200]).unwrap();
+    state
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch("DELETE FROM access_members")
+        .unwrap();
+
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&sam_cookie), Some(&sam_csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    let answer = body_json(replay).await;
+    assert_eq!(answer["receipt"], "completed");
+    assert_eq!(answer["trash_path"], planned);
+    assert_eq!(std::fs::read(&source).unwrap(), vec![b'b'; 1200]);
+}
+
+/// A receipt that stopped before the rename has no landed entry to reconcile.
+/// Resuming it reads and moves the original, so the caller needs Write even
+/// though the operation id is theirs.
+#[tokio::test]
+async fn an_unlanded_receipt_needs_write_on_replay() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let (dir, app, state) = test_app_with_state(mount.path());
+    let (sam_cookie, sam_csrf, sam_id) = admin_and_sam(&app).await;
+    grant_path(&dir, &sam_id, "photo.jpg", crate::access::CAP_ALL);
+    let op = "op-unlanded-no-grant";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    let prefix = files::trash_entry_prefix(op);
+    let planned = {
+        let conn = state.db.lock().unwrap();
+        let planned = files::planned_trash_path(&conn, "photos", "photo.jpg", &prefix).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &sam_id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        planned
+    };
+    state
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch("DELETE FROM access_members")
+        .unwrap();
+
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&sam_cookie), Some(&sam_csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::FORBIDDEN);
+    assert_eq!(std::fs::read(&source).unwrap(), vec![b'a'; 1200]);
+    let conn = state.db.lock().unwrap();
+    let receipt = crate::db::get_delete_receipt(&conn, op).unwrap().unwrap();
+    assert!(!receipt.completed);
+    assert_eq!(receipt.trash_path, planned);
+}
+
+/// A replay that reconciles a landed move must not look up the source first:
+/// with no replacement at the original path, that lookup would answer 404
+/// after the rename already succeeded.
+#[tokio::test]
+async fn a_landed_receipt_replays_when_the_source_is_gone() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let op = "op-source-gone";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    let prefix = files::trash_entry_prefix(op);
+    let planned = {
+        let conn = state.db.lock().unwrap();
+        let user = crate::db::get_user_by_username(&conn, "max")
+            .unwrap()
+            .unwrap();
+        let planned = files::planned_trash_path(&conn, "photos", "photo.jpg", &prefix).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &user.id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        files::delete_to_trash_prefixed(&conn, "photos", "photo.jpg", Some(&prefix)).unwrap();
+        planned
+    };
+    assert!(!mount.path().join("photo.jpg").exists());
+
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    let answer = body_json(replay).await;
+    assert_eq!(answer["receipt"], "completed");
+    assert_eq!(answer["trash_path"], planned);
+}
+
+/// A same-length rewrite keeps dev, inode and length but changes mtime and
+/// ctime. An unlocked proof taken before it must not seed a snapshot or pass
+/// revalidation under the database lock.
+#[test]
+fn a_same_length_rewrite_invalidates_an_unlocked_proof() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let proof = files::source_content_at(&source).unwrap().unwrap();
+    std::fs::write(&source, vec![b'b'; 1200]).unwrap();
+    let meta = std::fs::symlink_metadata(&source).unwrap();
+    assert_eq!(files::entry_identity(&meta), (proof.dev, proof.ino));
+    assert_eq!(meta.len(), proof.size);
+    assert!(!files::source_content_still_matches(&source, &proof));
+
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    assert!(
+        files::trash_move_snapshot_with_content(&conn, "photos", "photo.jpg", Some(&proof))
+            .is_err(),
+        "a stale proof must not seed the receipt snapshot"
+    );
+}
+
+/// The HTTP path checks for a source without a proof under the database lock.
+/// It needs that answer to request a fresh unlocked proof instead of hashing
+/// a regular file while every other database request waits.
+#[test]
+fn a_regular_source_without_a_proof_asks_for_one() {
+    let mount = tempfile::tempdir().unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let conn = state.db.lock().unwrap();
+    assert!(files::source_needs_proof(&conn, "photos", "photo.jpg").unwrap());
+    std::fs::remove_file(&source).unwrap();
+    assert!(!files::source_needs_proof(&conn, "photos", "photo.jpg").unwrap());
+}
+
 /// A destination already taken by an earlier delete makes the rename choose a
 /// suffixed entry. An incomplete receipt seeded with the first candidate must
 /// not treat that unrelated entry as proof of this move: replay verifies the
@@ -4460,12 +4650,14 @@ fn a_landed_entry_asks_for_a_proof_outside_the_lock() {
 #[test]
 fn a_repair_moves_answers_for_an_ordinary_form() {
     let mount = tempfile::tempdir().unwrap();
+    // The answers path is derived from the drive layout, so the fixture must
+    // adopt the drive before it can be resolved.
+    let (dir, _app, _state) = test_app_with_state(mount.path());
     std::fs::create_dir_all(mount.path().join("forms")).unwrap();
     let form = mount.path().join("forms/rsvp.lunaform");
     std::fs::write(&form, b"{}").unwrap();
     let answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
     std::fs::write(&answers, b"answers").unwrap();
-    let (dir, _app, _state) = test_app_with_state(mount.path());
 
     let op = "op-ordinary-sidecar";
     files::set_test_trash_nonce(op, 1_710_000_400);
@@ -4500,4 +4692,70 @@ fn a_repair_moves_answers_for_an_ordinary_form() {
     let moved = crate::api::forms::responses_db_for(mount.path(), &trash.join(&entry)).unwrap();
     assert!(moved.exists(), "the sidecar followed the ordinary form");
     assert!(!answers.exists());
+}
+
+/// A sidecar that cannot follow the form must keep the receipt repairable.
+/// Reporting the failure here is what stops a replay from settling while the
+/// answers are still stranded at the original path.
+#[test]
+fn a_stranded_answers_sidecar_keeps_the_receipt_repairable() {
+    let mount = tempfile::tempdir().unwrap();
+    let (dir, _app, _state) = test_app_with_state(mount.path());
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"answers").unwrap();
+
+    let op = "op-stranded-sidecar";
+    files::set_test_trash_nonce(op, 1_710_000_500);
+    let prefix = files::trash_entry_prefix(op);
+    let entry = format!("{prefix}-rsvp.lunaform");
+    let planned = format!(".luna-trash/{entry}");
+    let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+    let snapshot = files::trash_move_snapshot(&conn, "photos", "forms/rsvp.lunaform").unwrap();
+    crate::db::begin_delete_receipt_with_snapshot(
+        &conn,
+        op,
+        "u1",
+        "photos",
+        "forms/rsvp.lunaform",
+        None,
+        &planned,
+        &snapshot,
+    )
+    .unwrap();
+
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let trash = layout.trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let landed = trash.join(&entry);
+    files::rename_noreplace(&form, &landed).unwrap();
+    // Occupy the destination so the sidecar cannot move.
+    let moved = crate::api::forms::responses_db_for(mount.path(), &landed).unwrap();
+    std::fs::write(&moved, b"unrelated").unwrap();
+
+    assert!(
+        files::repair_trash_move(&conn, "photos", "forms/rsvp.lunaform", &planned, &snapshot)
+            .is_err(),
+        "a stranded sidecar must fail the repair"
+    );
+    assert!(
+        answers.exists(),
+        "the answers are still at the original path"
+    );
+    assert!(
+        !crate::db::get_delete_receipt(&conn, op)
+            .unwrap()
+            .unwrap()
+            .completed,
+        "the replay that settles the receipt owns completion, not the repair"
+    );
+
+    // The same receipt can be repaired once the destination is free.
+    std::fs::remove_file(&moved).unwrap();
+    files::repair_trash_move(&conn, "photos", "forms/rsvp.lunaform", &planned, &snapshot).unwrap();
+    assert!(!answers.exists());
+    assert!(moved.exists());
+    files::clear_test_trash_nonce(op);
 }

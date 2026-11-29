@@ -1782,28 +1782,23 @@ async fn delete_entry(
     let settled = receipt
         .as_ref()
         .is_some_and(|r| (r.completed || r.expired()) && owned_by_caller(r));
+    // No receipt, or a receipt that belongs to another file or person, gives
+    // this caller no shortcut: authorize before any work at all.
     if !owned && !settled {
         check_access(&state, &user, &id, &rel, crate::access::CAP_EDIT)?;
     }
-    // Hash outside the DB lock, but only when a proof can still matter. A
-    // completed or expired receipt settles without reading an unreadable
-    // replacement, and an id past its window can never authorize a new move.
-    let expired_id = op.as_deref().is_some_and(crate::db::operation_id_expired);
-    let source_content = if op.is_some() && !settled && !expired_id {
-        source_content_for(&state, &id, &rel)
-            .await
-            .map_err(map_files_err)?
-    } else {
-        None
-    };
+    // Fingerprint the entry a receipt says it moved to, outside the DB lock.
+    // Hashing the landed entry needs no grant on the original path and lets a
+    // replay settle without ever looking at a replacement there.
     let mut receipt_content = match receipt.as_ref() {
         Some(r) if owned => receipt_content_for(&state, r)
             .await
             .map_err(map_files_err)?,
         _ => None,
     };
-    // Replay first: a second DELETE at this path could remove a replacement
-    // another client put there after the first move landed.
+    // Replay first, before resolving or hashing the source: a DELETE whose
+    // rename landed can answer from the receipt even when the original path
+    // is gone. Otherwise the source lookup could 404 after a successful move.
     if let Some(op_id) = op.as_deref()
         && let Some(trash_path) =
             replayed_delete(&state, &user, &id, &rel, op_id, receipt_content.as_ref()).await?
@@ -1812,6 +1807,24 @@ async fn delete_entry(
             "ok": true, "trash_path": trash_path, "receipt": "completed",
         })));
     }
+    // The receipt did not settle, so this request will read and move the
+    // original entry again. A retry needs Write even when the receipt belongs
+    // to the caller: the first move may have revoked that grant before it
+    // stopped, and reconciliation must not reopen the path for them.
+    if owned && !settled {
+        check_access(&state, &user, &id, &rel, crate::access::CAP_EDIT)?;
+    }
+    // Hash outside the DB lock, but only when a proof can still matter. A
+    // completed or expired receipt settles without reading an unreadable
+    // replacement, and an id past its window can never authorize a new move.
+    let expired_id = op.as_deref().is_some_and(crate::db::operation_id_expired);
+    let mut source_content = if op.is_some() && !settled && !expired_id {
+        source_content_for(&state, &id, &rel)
+            .await
+            .map_err(map_files_err)?
+    } else {
+        None
+    };
     // The "someone else's private items" guard runs inside the same drive
     // lock and DB lock as the delete itself: a private item created between
     // a separate check and the unlink can no longer be destroyed unseen.
@@ -1828,16 +1841,21 @@ async fn delete_entry(
         /// A landed entry appeared after the proof read; collect a fingerprint
         /// outside the locks and retry the whole operation once.
         NeedProof,
+        /// An unlocked source read found no file, but a regular file is there
+        /// now. Hashing it under the global lock would stall every other
+        /// database request, so ask for a fresh proof outside the lock.
+        NeedSourceProof,
         HoldsPrivate,
     }
     let mut retried_proof = false;
+    let mut retried_source_proof = false;
     let outcome = loop {
         let drive = id.clone();
         let path = rel.clone();
         let op_in = op.clone();
         let size = query.size;
         let user = user.clone();
-        let source_content = source_content.clone();
+        let source_for_attempt = source_content.clone();
         let proof = receipt_content.clone();
         let guard = state.db.drive_lock(&drive).lock_owned().await;
         let loop_state = state.clone();
@@ -1847,6 +1865,16 @@ async fn delete_entry(
                 &loop_state.db,
                 || FilesError::UnknownDrive,
                 |conn| {
+                    // The unlocked proof may have missed a file that appeared
+                    // before this commit lock. Check before any identity work:
+                    // hashing that file here would stall every other database
+                    // request. The caller collects a fresh proof outside the
+                    // lock and redoes the whole operation.
+                    if source_for_attempt.is_none()
+                        && files::source_needs_proof(conn, &drive, &path)?
+                    {
+                        return Ok(Deleted::NeedSourceProof);
+                    }
                     if let Some(op_id) = op_in.as_deref() {
                         match crate::db::get_delete_receipt(conn, op_id).map_err(FilesError::Db)? {
                             Some(r) if r.expired() => {
@@ -1883,7 +1911,7 @@ async fn delete_entry(
                                         &drive,
                                         &path,
                                         &r.snapshot,
-                                        source_content.as_ref(),
+                                        source_for_attempt.as_ref(),
                                     )?
                                 {
                                     return Ok(Deleted::Changed);
@@ -1932,7 +1960,7 @@ async fn delete_entry(
                             conn,
                             &drive,
                             &path,
-                            source_content.as_ref(),
+                            source_for_attempt.as_ref(),
                         )?;
                         crate::db::begin_delete_receipt_with_snapshot(
                             conn, op_id, &user.id, &drive, &path, size, &planned, &snapshot,
@@ -1980,6 +2008,16 @@ async fn delete_entry(
             }
             continue;
         }
+        if matches!(outcome, Ok(Deleted::NeedSourceProof)) && !retried_source_proof {
+            // A source appeared after the first unlocked read. Fingerprint it
+            // now, still with no database lock held, and retry once: the
+            // receipt's snapshot then decides whether it is the same entry.
+            retried_source_proof = true;
+            source_content = source_content_for(&state, &id, &rel)
+                .await
+                .map_err(map_files_err)?;
+            continue;
+        }
         break outcome;
     };
     let (trash_path, replayed) = match outcome {
@@ -1998,6 +2036,12 @@ async fn delete_entry(
             return Err(json_error(
                 StatusCode::CONFLICT,
                 "Luna couldn't check that move. Refresh Photos and try again.",
+            ));
+        }
+        Ok(Deleted::NeedSourceProof) => {
+            return Err(json_error(
+                StatusCode::CONFLICT,
+                "This photo changed while Luna was checking it. Refresh Photos and try again.",
             ));
         }
         Ok(Deleted::Changed) => {
