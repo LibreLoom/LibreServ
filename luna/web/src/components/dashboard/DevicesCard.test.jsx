@@ -26,12 +26,12 @@ describe("DevicesCard", () => {
     getJson.mockReset();
   });
 
-  it("offers both downloads and Devices when the person has no access token", async () => {
+  it("offers both downloads and token creation when the person has no access token", async () => {
     getJson.mockResolvedValue([]);
     renderCard();
     expect(await screen.findByRole("link", { name: "Download for Android" })).toHaveAttribute("href", MOBILE_APP_DOWNLOAD_URL);
     expect(screen.getByRole("link", { name: "Download Luna Desktop" })).toHaveAttribute("href", DESKTOP_APP_DOWNLOAD_URL);
-    expect(screen.getByRole("link", { name: "See all in Devices" })).toHaveAttribute("href", "/settings#devices");
+    expect(screen.getByRole("link", { name: "Create an access token" })).toHaveAttribute("href", "/settings#security");
   });
 
   it("stays away once an access token exists", async () => {

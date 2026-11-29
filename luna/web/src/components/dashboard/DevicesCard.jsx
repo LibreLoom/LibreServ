@@ -52,7 +52,7 @@ export default function DevicesCard() {
       <Card icon={Smartphone} title="Luna apps">
         <div className="space-y-4">
           <p className="text-primary text-sm">
-            Back up your phone and computer to Luna. Each app signs in with an access token you create in Security.
+            Back up your phone and computer to Luna. Each app signs in with an access token you create here or in Settings, Security.
           </p>
           <div className="grid gap-3 sm:grid-cols-2">
             <AppRow
@@ -72,7 +72,7 @@ export default function DevicesCard() {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="primary" asChild>
-              <Link to="/settings#devices">See all in Devices</Link>
+              <Link to="/settings#security" state={{ openCreateToken: true }}>Create an access token</Link>
             </Button>
             <Button size="sm" variant="outline" onClick={dismiss}>
               Not now

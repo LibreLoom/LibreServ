@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
+import { useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Globe2, History, Plus, Shield, Smartphone, Trash2, User, UserRound } from "lucide-react";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -413,6 +414,16 @@ export default function AccessCategory() {
   const [showQr, setShowQr] = useState(false);
   const [usageFor, setUsageFor] = useState(null);
   const [nowUnix] = useState(() => Math.floor(Date.now() / 1000));
+
+  // The dashboard's "Create an access token" button asks for the window straight away, once.
+  const location = useLocation();
+  const openedFor = useRef("");
+  useEffect(() => {
+    if (!location.state?.openCreateToken || openedFor.current === location.key) return;
+    openedFor.current = location.key;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- opens the window the dashboard asked for
+    setCreating(true);
+  }, [location.state, location.key]);
 
   const tokens = useQuery({
     queryKey: ["device-tokens"],

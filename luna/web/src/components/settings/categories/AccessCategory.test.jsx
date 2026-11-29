@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import AccessCategory from "./AccessCategory.jsx";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
@@ -30,14 +31,17 @@ function stubFetch(tokens = []) {
   }));
 }
 
-function renderAccess() {
+/** @param {string | { pathname: string, hash?: string, state?: unknown }} [entry] */
+function renderAccess(entry = "/settings#security") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
+    <MemoryRouter initialEntries={[entry]}>
     <ToastProvider>
     <QueryClientProvider client={client}>
       <AccessCategory />
     </QueryClientProvider>
-    </ToastProvider>,
+    </ToastProvider>
+    </MemoryRouter>,
   );
 }
 
@@ -48,6 +52,11 @@ describe("AccessCategory", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("opens the new access token window when the dashboard asks for it", async () => {
+    renderAccess({ pathname: "/settings", hash: "#security", state: { openCreateToken: true } });
+    expect(await screen.findByRole("dialog")).toBeTruthy();
   });
 
   it("shows browser sign-out without bulk app revoke", async () => {
