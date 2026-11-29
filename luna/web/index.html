@@ -9,15 +9,17 @@
     <title>Luna</title>
     <link rel="preload" as="font" type="font/woff2" href="/fonts/FreeMono.woff2" crossorigin />
     <script>
+      // The first-paint icon: the default light or dark mark, from the saved
+      // theme. Once the app loads, useFaviconColor repaints it in the theme's
+      // secondary (text) color, so presets and custom palettes reach the tab.
       (function () {
         try {
           var f = document.getElementById("favicon");
           if (!f) return;
-          function sync() {
-            f.href = (document.documentElement.classList.contains("dark")) ? "/favicon-dark.svg" : "/favicon.svg";
-          }
-          sync();
-          new MutationObserver(sync).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+          var theme = localStorage.getItem("theme");
+          var dark = theme === "dark"
+            || (theme !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (dark) f.href = "/favicon-dark.svg";
         } catch (e) {}
       })();
     </script>

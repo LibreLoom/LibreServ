@@ -46,7 +46,11 @@ function getStoredValue(key, defaultValue) {
   return defaultValue;
 }
 
-function resolveColors(isDark, customColors, darkColors, useSeparateDarkColors) {
+/**
+ * The palette actually painted in this mode: the custom colors with dark
+ * mode's swap (or its own separate palette) applied, or the defaults.
+ */
+export function resolveColors(isDark, customColors, darkColors, useSeparateDarkColors) {
   if (customColors) {
     if (isDark && useSeparateDarkColors && darkColors) {
       return sanitizeColors(darkColors, DEFAULT_DARK_COLORS);

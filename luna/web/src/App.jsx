@@ -15,6 +15,7 @@ import Navbar from "./components/ui/Navbar";
 import LoadingBar from "@libreloom/ui/components/common/LoadingBar.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import useRecentItemsTracker from "./hooks/useRecentItemsTracker";
+import useFaviconColor from "./hooks/useFaviconColor.js";
 import { perfEndAfterPaint, perfStart } from "./lib/perf.js";
 import lazyWithPreload from "./lib/lazyWithPreload.js";
 import { whenIdleAndStill } from "./lib/whenStill.js";
@@ -83,6 +84,12 @@ function RequireAuth({ children }) {
 /** Feeds the dashboard "Recents" card from wherever the user browses. */
 function RecentItemsTracker() {
   useRecentItemsTracker();
+  return null;
+}
+
+/** Keeps the tab icon in the current theme's text color. */
+function FaviconColor() {
+  useFaviconColor();
   return null;
 }
 
@@ -227,6 +234,7 @@ function GalleryToPhotosRedirect() {
 export default function App() {
   return (
     <ThemeProvider>
+      <FaviconColor />
       {/* Dev-only annotation toolbar; tree-shaken out of production builds. */}
       {import.meta.env.DEV && <Agentation />}
       <QueryClientProvider client={queryClient}>
