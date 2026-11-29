@@ -1217,16 +1217,14 @@ pub(super) fn guest_child_for_create(link: &AccessLinkRow, rel: &str) -> Result<
 pub(super) fn map_guest_files_err(err: files::FilesError) -> ApiError {
     use std::io::ErrorKind;
     match err {
-        uploads::UploadError::BadName => crate::api::uploads::map_upload_err(err),
-        uploads::UploadError::Files(crate::files::FilesError::Io(e))
-            if e.kind() == ErrorKind::InvalidFilename =>
-        {
-            crate::api::uploads::map_upload_err(uploads::UploadError::Files(
-                crate::files::FilesError::Io(e),
-            ))
-        }
-        uploads::UploadError::Io(e) if e.kind() == ErrorKind::InvalidFilename => {
-            crate::api::uploads::map_upload_err(uploads::UploadError::Io(e))
+        // A name the drive refuses is the name's fault: the upload card offers
+        // a rename on `bad_name`, so send the same code the upload path uses.
+        files::FilesError::Io(ref e) if e.kind() == ErrorKind::InvalidFilename => {
+            crate::api::response::json_error_code(
+                StatusCode::BAD_REQUEST,
+                "bad_name",
+                "This drive can't use that name. Try a shorter name without special characters.",
+            )
         }
         files::FilesError::Io(ref e) if e.kind() == ErrorKind::AlreadyExists => json_error(
             StatusCode::CONFLICT,
