@@ -625,6 +625,15 @@ fn walk_total(
     Ok(total)
 }
 
+/// A form companion this job wrote beside a copied document. The document's
+/// answers database and uploads folder are siblings, not children, so removing
+/// a failed copy's document does not remove them. Track only what this job
+/// created: a form that arrived later at the same path owns its companions.
+enum FormCompanion {
+    Db(PathBuf),
+    Uploads(PathBuf),
+}
+
 /// Mutable state threaded through a copy: bytes copied so far and whether
 /// this job created the destination root (only then may the failure cleanup
 /// below delete it — otherwise a concurrent writer that claimed the name
@@ -636,6 +645,8 @@ struct CopyState<'a> {
     job_id: &'a str,
     total: u64,
     cancel: &'a AtomicBool,
+    /// Companions this job copied for forms at the destination.
+    form_companions: Vec<FormCompanion>,
     /// When progress was last written to the DB (see [`PROGRESS_EVERY`]).
     last_progress: std::time::Instant,
 }
@@ -733,6 +744,14 @@ fn run_job(
         // so a staging row cannot appear between the check and the commit.
         let drive_lock = db.drive_lock(&prepared.row.from_drive);
         let _drive_guard = drive_lock.blocking_lock();
+        // The queue-level check ran before the wait. A cancel that arrived
+        // while this job waited for another writer must still stop the rename.
+        if cancel.load(Ordering::Relaxed) {
+            if let Ok(conn) = db.lock() {
+                let _ = db::set_job_state(&conn, &prepared.row.id, "cancelled", "");
+            }
+            return;
+        }
         let staged = db
             .lock()
             .map_err(|_| index_busy())
@@ -841,6 +860,7 @@ fn run_job(
         job_id: &prepared.row.id,
         total: prepared.total,
         cancel: &cancel,
+        form_companions: Vec::new(),
         last_progress: std::time::Instant::now(),
     };
     let mut created_private_root = false;
@@ -885,6 +905,14 @@ fn run_job(
             // the database lock, like every other writer.
             let drive_lock = db.drive_lock(&prepared.row.from_drive);
             let _drive_guard = drive_lock.blocking_lock();
+            // Cancellation during this wait must stop the commit too. Returning
+            // here lets the normal cleanup remove the partial destination copy.
+            if cancel.load(Ordering::Relaxed) {
+                return Err(JobError::Io(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "cancelled",
+                )));
+            }
             let conn = db.lock().map_err(|_| index_busy())?;
             // The form may still have answers and uploads staged at a Trash
             // candidate. Trashing the source here would strand them there;
@@ -978,6 +1006,18 @@ fn run_job(
     if (state == "cancelled" || state == "error") && st.owned_dest {
         let _ = std::fs::remove_file(&prepared.dest);
         let _ = std::fs::remove_dir_all(&prepared.dest);
+        // A copied form's companions are siblings of the document, so removing
+        // the destination leaf leaves its answers and uploads behind for a
+        // later form at the same path to inherit. Remove exactly what this job
+        // wrote; a companion put there by someone else stays theirs.
+        for companion in &st.form_companions {
+            match companion {
+                FormCompanion::Db(db) => crate::api::forms::store::remove_db_files(db),
+                FormCompanion::Uploads(dir) => {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
     }
     if (state == "cancelled" || state == "error")
         && (st.owned_dest || created_private_root)
@@ -1280,9 +1320,11 @@ fn copy_form_files(
         crate::api::forms::responses_db_for(&ctx.src_root, src),
         crate::api::forms::responses_db_for(&to_root, dest),
     ) && from_db.is_file()
-        && let Err(e) = crate::api::forms::store::snapshot_db(&from_db, &to_db)
     {
-        return Err(JobError::Io(std::io::Error::other(e)));
+        if let Err(e) = crate::api::forms::store::snapshot_db(&from_db, &to_db) {
+            return Err(JobError::Io(std::io::Error::other(e)));
+        }
+        st.form_companions.push(FormCompanion::Db(to_db));
     }
     let Some(from_dir) = crate::api::forms::files_dir_for(&ctx.src_root, src) else {
         return Ok(());
@@ -1301,6 +1343,8 @@ fn copy_form_files(
         if let Some(db) = crate::api::forms::responses_db_for(&to_root, dest) {
             crate::api::forms::store::remove_db_files(&db);
         }
+    } else {
+        st.form_companions.push(FormCompanion::Uploads(to_dir));
     }
     result
 }

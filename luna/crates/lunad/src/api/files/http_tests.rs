@@ -9940,3 +9940,443 @@ async fn a_single_response_delete_refuses_a_staged_form() {
         );
     }
 }
+
+/// Shared-link and WebDAV deletes reach the same Trash helper as member
+/// deletes. Without the guard there, either could move a form (or its parent)
+/// while the answers stayed at an earlier Trash candidate. The operation that
+/// owns the staging row must still be able to finish its own retry.
+#[test]
+fn the_shared_trash_helper_refuses_a_staged_form() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    files::note_trash_form_staging_state(
+        &conn,
+        "op-shared-helper",
+        "photos",
+        "forms/rsvp.lunaform",
+        "forms/rsvp.lunaform",
+        "1-rsvp.lunaform",
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    for rel in ["forms/rsvp.lunaform", "forms"] {
+        match files::delete_to_trash(&conn, "photos", rel) {
+            Err(FilesError::Io(e)) => {
+                assert_eq!(
+                    e.kind(),
+                    std::io::ErrorKind::ResourceBusy,
+                    "delete of {rel} was not refused as busy"
+                );
+            }
+            other => panic!("delete of {rel} should be refused: {other:?}"),
+        }
+    }
+    assert!(form.exists(), "neither delete moved the staged form");
+
+    // The receipt that owns the row may still move its own form.
+    let landed = files::delete_to_trash_with_destination(
+        &conn,
+        "photos",
+        "forms/rsvp.lunaform",
+        Some("1"),
+        true,
+        Some("op-shared-helper"),
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(landed, ".luna-trash/1-rsvp.lunaform");
+    assert!(!form.exists());
+}
+
+/// The form builder saves through the generic upload endpoint. Small files
+/// buffer in RAM, where accepting the buffer commits the replacement: a staged
+/// delete must refuse that commit so expiry recovery still finds its document.
+#[tokio::test]
+async fn a_staged_form_refuses_a_buffered_overwrite_save() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("rsvp.lunaform"), b"original").unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-buffered-save",
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    }
+    let boundary = "----luna";
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"rsvp.lunaform\"\r\nContent-Type: text/plain\r\n\r\nreplacement\r\n--{boundary}--\r\n"
+    );
+    let mut http = HttpReq::builder()
+        .method(Method::POST)
+        .uri("/api/v1/drives/photos/files/upload?overwrite=1")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .header("cookie", &cookie)
+        .header("x-csrf-token", &csrf)
+        .body(Body::from(body.clone()))
+        .unwrap();
+    http.extensions_mut().insert(ConnectInfo(CLIENT));
+    let res = call(&app, http).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        std::fs::read(mount.path().join("rsvp.lunaform")).unwrap(),
+        b"original",
+        "the staged document was not replaced"
+    );
+    assert!(
+        state
+            .ram_cache
+            .get_dirty("photos", "rsvp.lunaform")
+            .is_none(),
+        "no replacement buffer was accepted"
+    );
+
+    // Once the staging row is gone the same save succeeds.
+    {
+        let conn = state.db.lock().unwrap();
+        files::clear_trash_form_staging(&conn, "op-buffered-save").unwrap();
+    }
+    let mut http = HttpReq::builder()
+        .method(Method::POST)
+        .uri("/api/v1/drives/photos/files/upload?overwrite=1")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .header("cookie", &cookie)
+        .header("x-csrf-token", &csrf)
+        .body(Body::from(body))
+        .unwrap();
+    http.extensions_mut().insert(ConnectInfo(CLIENT));
+    assert_eq!(call(&app, http).await.status(), 200);
+    let res = call(
+        &app,
+        json_req(
+            Method::GET,
+            "/api/v1/drives/photos/files/content?path=rsvp.lunaform",
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"replacement");
+}
+
+/// A form builder may also take the direct-to-disk upload path when the RAM
+/// budget refuses the buffer. The staging check must guard that commit too.
+#[tokio::test]
+async fn a_staged_form_refuses_a_direct_overwrite_save() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("rsvp.lunaform"), b"original").unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-direct-save",
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    }
+    // Force the spill path without allocating a multi-megabyte request body.
+    state.ram_cache.begin_close("photos");
+    let boundary = "----luna";
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"rsvp.lunaform\"\r\nContent-Type: text/plain\r\n\r\nreplacement\r\n--{boundary}--\r\n"
+    );
+    let mut http = HttpReq::builder()
+        .method(Method::POST)
+        .uri("/api/v1/drives/photos/files/upload?overwrite=1")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .header("cookie", &cookie)
+        .header("x-csrf-token", &csrf)
+        .body(Body::from(body))
+        .unwrap();
+    http.extensions_mut().insert(ConnectInfo(CLIENT));
+    let res = call(&app, http).await;
+    state.ram_cache.end_close("photos");
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        std::fs::read(mount.path().join("rsvp.lunaform")).unwrap(),
+        b"original",
+        "the staged document was not replaced on disk"
+    );
+}
+
+/// Two adopted drives on different filesystems, so a move falls back to
+/// copy-then-trash. Mirrors the setup used by the job tests.
+fn cross_fs_test_app() -> Option<(
+    tempfile::TempDir,
+    tempfile::TempDir,
+    axum::Router,
+    crate::AppState,
+)> {
+    use std::os::unix::fs::MetadataExt;
+    let shm = std::path::PathBuf::from("/dev/shm");
+    if std::fs::metadata(&shm).ok()?.dev() == std::fs::metadata(std::env::temp_dir()).ok()?.dev() {
+        return None;
+    }
+    let dir_a = tempfile::tempdir().ok()?;
+    let dir_b = tempfile::TempDir::new_in(&shm).ok()?;
+    let conn = crate::db::open(&dir_a.path().join("luna.db")).ok()?;
+    let root_a = dir_a.path().join("a");
+    std::fs::create_dir_all(&root_a).ok()?;
+    let prefix_a = luna_core::marker::pick_prefix(&root_a).ok()?;
+    crate::drives::drive_db::create(
+        &root_a,
+        &luna_core::marker::Marker::new("a", "A"),
+        &prefix_a,
+    )
+    .ok()?;
+    crate::db::upsert_drive(&conn, "a", "A", "as_is", "ext4", "sda", root_a.to_str()?).ok()?;
+    let root_b = dir_b.path().join("b");
+    std::fs::create_dir_all(&root_b).ok()?;
+    let prefix_b = luna_core::marker::pick_prefix(&root_b).ok()?;
+    crate::drives::drive_db::create(
+        &root_b,
+        &luna_core::marker::Marker::new("b", "B"),
+        &prefix_b,
+    )
+    .ok()?;
+    crate::db::upsert_drive(&conn, "b", "B", "as_is", "ext4", "sdb", root_b.to_str()?).ok()?;
+    let drive_manager = std::sync::Arc::new(DriveManager::new(shared_mock(), dir_a.path()));
+    let state = crate::AppState::new(conn, drive_manager, dir_a.path());
+    let app = api::router()
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::guard,
+        ))
+        .with_state(state.clone());
+    Some((dir_a, dir_b, app, state))
+}
+
+/// Refusing a cross-drive move at commit must not leave the copied answers and
+/// attachments beside the removed destination document: a form created there
+/// later would inherit them.
+#[tokio::test]
+async fn a_refused_cross_drive_move_removes_copied_form_companions() {
+    let Some((dir_a, dir_b, app, state)) = cross_fs_test_app() else {
+        eprintln!("skip: no distinct /dev/shm filesystem for EXDEV test");
+        return;
+    };
+    let root_a = dir_a.path().join("a");
+    let root_b = dir_b.path().join("b");
+    let form = root_a.join("rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_db_for(&root_a, &form).unwrap();
+    {
+        let mut store = crate::api::forms::store::FormStore::open(&answers).unwrap();
+        store
+            .insert("r1", "", crate::db::now_unix(), &serde_json::Map::new())
+            .unwrap();
+    }
+    let uploads = crate::api::forms::files_dir_for(&root_a, &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-staged-cross",
+            "a",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    }
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "a",
+                "from_path": "rsvp.lunaform",
+                "to_drive": "b",
+                "to_path": "",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut final_state = String::new();
+    for _ in 0..200 {
+        let res = call(
+            &app,
+            json_req(
+                Method::GET,
+                &format!("/api/v1/jobs/{id}"),
+                "",
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        final_state = v["state"].as_str().unwrap_or("").to_string();
+        if final_state != "running" {
+            assert_eq!(final_state, "error", "{}", v["error"]);
+            assert!(
+                v["error"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("This form is still being moved to the trash"),
+                "unexpected job error: {}",
+                v["error"]
+            );
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(final_state, "error", "the move never settled");
+    assert!(form.exists(), "the staged source stayed put");
+
+    let dest = root_b.join("rsvp.lunaform");
+    assert!(!dest.exists(), "the partial document was removed");
+    let dest_answers = crate::api::forms::responses_db_for(&root_b, &dest).unwrap();
+    assert!(
+        !dest_answers.exists(),
+        "the copied answers database was left behind"
+    );
+    let dest_uploads = crate::api::forms::files_dir_for(&root_b, &dest).unwrap();
+    assert!(
+        !dest_uploads.exists(),
+        "the copied uploads folder was left behind"
+    );
+}
+
+/// A cancel that arrives while a queued move waits for the drive lock must
+/// stop it before the rename commits.
+#[tokio::test]
+async fn a_cancel_while_waiting_for_the_drive_lock_stops_a_rename() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("archive")).unwrap();
+    std::fs::write(mount.path().join("note.txt"), b"stay put").unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    // Hold the lock the move needs while it is already queued.
+    let guard = state.db.drive_lock("photos").lock_owned().await;
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "photos",
+                "from_path": "note.txt",
+                "to_drive": "photos",
+                "to_path": "archive",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let cancelled = call(
+        &app,
+        json_req(
+            Method::DELETE,
+            &format!("/api/v1/jobs/{id}"),
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(cancelled.status(), 200);
+    drop(guard);
+
+    let mut final_state = String::new();
+    for _ in 0..200 {
+        let res = call(
+            &app,
+            json_req(
+                Method::GET,
+                &format!("/api/v1/jobs/{id}"),
+                "",
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        final_state = v["state"].as_str().unwrap_or("").to_string();
+        if final_state != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(final_state, "cancelled");
+    assert_eq!(
+        std::fs::read(mount.path().join("note.txt")).unwrap(),
+        b"stay put",
+        "the cancelled move never renamed the file"
+    );
+    assert!(!mount.path().join("archive/note.txt").exists());
+}

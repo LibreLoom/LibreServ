@@ -2703,6 +2703,32 @@ async fn purge_entry(
     }
 }
 
+/// Would this overwrite replace a form whose delete is still staged?
+///
+/// The staging journal remembers the document's identity. A different document
+/// at that path makes expiry recovery clear the journal without moving the
+/// staged answers back, so an overwrite must not commit while the row is live.
+/// Every save path checks: the RAM accept, that buffer's later flush, and the
+/// direct disk install.
+fn form_staging_blocks_overwrite(
+    state: &AppState,
+    drive_id: &str,
+    rel: &str,
+) -> Result<bool, FilesError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| FilesError::Db(anyhow::anyhow!("Luna's index is busy")))?;
+    files::form_delete_staging_pending(&conn, drive_id, rel, None)
+}
+
+fn staged_form_save_conflict() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::CONFLICT,
+        "This form is still being moved to the trash. Try again in a moment.",
+    )
+}
+
 async fn upload(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
@@ -2811,6 +2837,14 @@ async fn upload(
 
                 match buffer_field_up_to(&mut field, max_dirty, &temp).await {
                     Ok(Some(bytes)) => {
+                        // Accepting a dirty buffer is this save's commit: the
+                        // background flush will replace the document on disk.
+                        if may_overwrite
+                            && form_staging_blocks_overwrite(&state, &id, &rel)
+                                .map_err(map_files_err)?
+                        {
+                            return Err(staged_form_save_conflict());
+                        }
                         if state
                             .ram_cache
                             .accept_dirty(&id, &rel, &name, bytes.clone(), may_overwrite)
@@ -2834,6 +2868,24 @@ async fn upload(
                                         flush_state.ram_cache.mark_failed(&flush_id, &flush_rel);
                                         return;
                                     };
+                                    // A delete can stage the form after its
+                                    // buffer was accepted. Check again just
+                                    // before the disk commit and drop the
+                                    // buffer if a staged move owns this path:
+                                    // landing it would make expiry recovery
+                                    // clear the journal without restoring the
+                                    // companions.
+                                    match files::form_delete_staging_pending(
+                                        &conn, &flush_id, &flush_rel, None,
+                                    ) {
+                                        Ok(false) => {}
+                                        Ok(true) | Err(_) => {
+                                            flush_state
+                                                .ram_cache
+                                                .mark_failed(&flush_id, &flush_rel);
+                                            return;
+                                        }
+                                    }
                                     match crate::files::drive_root(&conn, &flush_id) {
                                         Ok(d) => std::path::PathBuf::from(d.mount_point),
                                         Err(_) => {
@@ -2941,6 +2993,15 @@ async fn upload(
                     }
                 }
 
+                // Direct-to-disk saves commit here. A staged form's document
+                // must stay the one the journal recorded, or recovery clears
+                // the journal while the answers remain in Trash.
+                if may_overwrite
+                    && form_staging_blocks_overwrite(&state, &id, &rel).map_err(map_files_err)?
+                {
+                    let _ = tokio::fs::remove_file(&temp).await;
+                    return Err(staged_form_save_conflict());
+                }
                 if let Err(e) = files::install_temp(&temp, &dest, may_overwrite) {
                     let _ = tokio::fs::remove_file(&temp).await;
                     if let Ok(conn) = state.db.lock() {

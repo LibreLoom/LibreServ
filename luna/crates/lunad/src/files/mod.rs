@@ -3879,6 +3879,15 @@ pub fn delete_to_trash_with_destination(
     mut before_rename: impl FnMut(&str) -> Result<(), FilesError>,
 ) -> Result<String, FilesError> {
     let (root, path, trash_rel, prefix, name, _) = trash_move_parts(conn, drive_id, rel, prefix)?;
+    // The delete endpoints (member, WebDAV and shared link) all reach this
+    // helper. A form whose delete is still staged owns companions at an
+    // earlier Trash candidate; moving the form or a folder holding it here
+    // would leave those answers there, and expiry recovery clears the journal
+    // once the original path is gone. The operation that owns the staging row
+    // may retry its own form; every other delete must wait.
+    if form_delete_staging_pending(conn, drive_id, &trash_rel, op_id)? {
+        return Err(form_staging_busy());
+    }
     // Hold the form's answers lock across staging and the document rename. A
     // submission that got the lock first finishes before its answers are
     // staged; one that arrives while we hold it blocks, then sees the document
