@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { Home } from "lucide-react";
@@ -35,6 +35,18 @@ async function setEditorOpen(open) {
 }
 
 describe("Navbar mobile FAB vs fullscreen editor", () => {
+  // jsdom defaults to 1024px, which is the desktop breakpoint where the FAB is
+  // hidden and dragging is off. These tests are a phone.
+  beforeEach(() => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 768 });
+  });
+
   it("hides the menu button while the fullscreen editor is open", async () => {
     renderNavbar();
     const fab = await screen.findByLabelText("Toggle menu");
