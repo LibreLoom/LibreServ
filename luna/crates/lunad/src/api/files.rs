@@ -2178,6 +2178,19 @@ async fn delete_entry(
                             conn, op_id, &user.id, &drive, &path, size, &planned, &snapshot,
                         )
                         .map_err(FilesError::Db)?;
+                        // Record the cleanup intent before the rename. The
+                        // receipt payload is dropped at expiry; a crash after
+                        // the move must not leave a landed delete with no way
+                        // to finish an album home's cleanup. The replay checks
+                        // the named entry and the source generation, so an
+                        // intent left by a failed rename is harmless.
+                        files::note_pending_photo_cleanup(
+                            conn,
+                            op_id,
+                            &user.id,
+                            &drive,
+                            &path,
+                        )?;
                         let trash_path = files::delete_to_trash_with_destination(
                             conn,
                             &drive,
@@ -2187,19 +2200,9 @@ async fn delete_entry(
                             Some(op_id),
                             |planned| {
                                 crate::db::set_delete_receipt_path(conn, op_id, planned)
-                                    .map_err(FilesError::Db)
+                                    .map_err(FilesError::Db)?;
+                                files::note_pending_photo_cleanup_entry(conn, op_id, planned)
                             },
-                        )?;
-                        // Only a landed rename may leave a pending cleanup.
-                        // Had this row been written before the rename, a failed
-                        // move would make expiry strip favorites and album
-                        // memberships from a photo that never left its path.
-                        files::note_pending_photo_cleanup(
-                            conn,
-                            op_id,
-                            &user.id,
-                            &drive,
-                            &path,
                         )?;
                         // Checked cleanup runs under the drive lock before the
                         // receipt completes. A failure leaves the receipt

@@ -1013,6 +1013,19 @@ fn photo_cache_row(
     }
 }
 
+/// Generation currently indexed for `rel`. A thumbnail request carries the
+/// generation from its listing URL; a fill started before a reindex must not
+/// put the old bytes back into the RAM cache after that reindex evicted them.
+pub fn indexed_generation(root: &Path, rel: &str) -> Option<String> {
+    let conn = open_drive_db(root).ok()?;
+    conn.query_row(
+        "SELECT COALESCE(generation, '') FROM photos WHERE path = ?1",
+        params![rel],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+}
+
 /// Fast path: EXIF + DB row so the photo shows in the timeline immediately.
 /// Thumbnails are filled in by [`finish_thumb`].
 pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<Option<()>> {
@@ -1356,10 +1369,14 @@ pub fn rename_indexed_path(
             "UPDATE favorites SET path = ?1 WHERE path = ?2",
             params![to, from],
         )?;
-        let mut homes =
-            crate::files::album_ref_home_roots(&conn, from).map_err(anyhow::Error::new)?;
-        if !homes.iter().any(|(id, _)| id == drive_id) {
-            homes.push((drive_id.to_string(), root.to_string_lossy().into_owned()));
+        let mut recorded_homes = crate::files::album_ref_home_roots_with_generation(&conn, from)
+            .map_err(anyhow::Error::new)?;
+        if !recorded_homes.iter().any(|(id, _, _)| id == drive_id) {
+            recorded_homes.push((
+                drive_id.to_string(),
+                root.to_string_lossy().into_owned(),
+                prior_generation.clone(),
+            ));
         }
         // The verified file has a new ctime, hence a new generation. Carry it
         // into the memberships and covers as well as the photos row, so a
@@ -1368,6 +1385,18 @@ pub fn rename_indexed_path(
             .as_ref()
             .map(crate::files::photo_generation)
             .unwrap_or_else(|| prior_generation.clone());
+        // A home that was away for an earlier rename still owns a membership at
+        // the original path. Carry that deferred work forward to this
+        // destination; replaying it at an intermediate, now-vacant path would
+        // strand the membership there.
+        crate::files::carry_pending_album_ref_renames_forward(
+            &conn,
+            drive_id,
+            from,
+            to,
+            &generation,
+        )
+        .map_err(anyhow::Error::new)?;
         // The file at `to` has a new generation; any cached bytes under either
         // name describe the old capture.
         crate::drives::ram_cache::thumb_replaced(drive_id, from);
@@ -1377,8 +1406,12 @@ pub fn rename_indexed_path(
         // would miss albums whose home is another drive. A home that cannot be
         // updated now stays recorded at the old path with a pending note, and
         // is replayed when it comes back.
+        let homes: Vec<(String, String)> = recorded_homes
+            .iter()
+            .map(|(id, home_root, _)| (id.clone(), home_root.clone()))
+            .collect();
         let failed = rename_album_item_refs_on_homes(&homes, drive_id, from, to, &generation);
-        for (home_drive, _) in &homes {
+        for (home_drive, _, source_generation) in &recorded_homes {
             if failed.iter().any(|(id, _)| id == home_drive) {
                 crate::files::note_pending_album_ref_rename(
                     &conn,
@@ -1387,11 +1420,16 @@ pub fn rename_indexed_path(
                     to,
                     home_drive,
                     &generation,
+                    source_generation,
                 )
                 .map_err(anyhow::Error::new)?;
                 continue;
             }
             crate::files::rename_album_ref_home_root(&conn, from, to, &generation, home_drive)
+                .map_err(anyhow::Error::new)?;
+            // Delete snapshots read the host index. Leaving its home note at
+            // the old path would record a home that no longer owns this ref.
+            crate::files::rename_album_ref_home(&conn, drive_id, from, to, home_drive)
                 .map_err(anyhow::Error::new)?;
         }
         crate::files::move_photo_identity(&conn, from, to).map_err(anyhow::Error::new)?;
@@ -3822,37 +3860,64 @@ pub fn remove_album_items_for_path_of_generation(
 
 /// Carry a verified rename across album memberships and covers in one home.
 /// The rows and the covers they may back change in the same transaction, so a
-/// manager never sees an album cover pointing at the old path.
+/// manager never sees an album cover pointing at the old path. On a deferred
+/// replay `source_generation` names the generation that still sits at `from`:
+/// a replacement added there meanwhile keeps its own membership and cover.
 pub fn rename_album_item_refs_on_home(
     root: &Path,
     drive_id: &str,
     from: &str,
     to: &str,
     generation: &str,
+    source_generation: &str,
 ) -> anyhow::Result<()> {
     let conn = open_drive_db(root)?;
     let tx = conn.unchecked_transaction()?;
     let covers: Vec<String> = {
-        let mut stmt = tx.prepare(
-            "SELECT id FROM albums
-             WHERE cover_path = ?1 AND (cover_drive_id = ?2 OR cover_drive_id = '')",
-        )?;
-        let rows = stmt.query_map(params![from, drive_id], |row| row.get(0))?;
+        let (sql, values) = if source_generation.is_empty() {
+            (
+                "SELECT id FROM albums
+                 WHERE cover_path = ?1 AND (cover_drive_id = ?2 OR cover_drive_id = '')",
+                vec![from.to_string(), drive_id.to_string()],
+            )
+        } else {
+            (
+                "SELECT DISTINCT album_id FROM album_items
+                 WHERE drive_id = ?1 AND path = ?2 AND generation = ?3",
+                vec![
+                    drive_id.to_string(),
+                    from.to_string(),
+                    source_generation.to_string(),
+                ],
+            )
+        };
+        let mut stmt = tx.prepare(sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| row.get(0))?;
         rows.filter_map(|r| r.ok()).collect()
     };
     // A verified rename changes the file's ctime, so its generation changes
     // too. Both the membership and the cover must describe the new capture:
     // a later delete replays by generation to avoid purging a replacement's
     // row, and a stale generation would make that replay miss this one.
-    tx.execute(
-        "UPDATE album_items SET path = ?1, generation = ?2
-         WHERE drive_id = ?3 AND path = ?4",
-        params![to, generation, drive_id, from],
-    )?;
+    if source_generation.is_empty() {
+        tx.execute(
+            "UPDATE album_items SET path = ?1, generation = ?2
+             WHERE drive_id = ?3 AND path = ?4",
+            params![to, generation, drive_id, from],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE album_items SET path = ?1, generation = ?2
+             WHERE drive_id = ?3 AND path = ?4 AND generation = ?5",
+            params![to, generation, drive_id, from, source_generation],
+        )?;
+    }
     for album_id in covers {
         tx.execute(
-            "UPDATE albums SET cover_path = ?1 WHERE id = ?2",
-            params![to, album_id],
+            "UPDATE albums SET cover_path = ?1
+             WHERE id = ?2 AND cover_path = ?3
+               AND (cover_drive_id = ?4 OR cover_drive_id = '')",
+            params![to, album_id, from, drive_id],
         )?;
     }
     tx.commit()?;
@@ -3877,7 +3942,7 @@ pub fn rename_album_item_refs_on_homes(
         }
         let root = std::path::Path::new(home_root);
         if photos_db_path(root).is_none()
-            || rename_album_item_refs_on_home(root, drive_id, from, to, generation).is_err()
+            || rename_album_item_refs_on_home(root, drive_id, from, to, generation, "").is_err()
         {
             failed.push((home_drive.clone(), home_root.clone()));
         }

@@ -64,6 +64,7 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { perfCancel, perfDetailed, perfStart, perfWhenImagesShown } from "../lib/perf.js";
 import { INDEXING_REFRESH_MAX_MS, INDEXING_REFRESH_MS, indexingRefreshDelay } from "../lib/photosIndexing.js";
 import { useShortcut, useShortcutsSheet } from "@libreloom/ui/context/ShortcutsContext.jsx";
+import { DRIVE_POLL_MS } from "../hooks/detectedDrives.js";
 import {
   apiErrorMessage,
   apiFetch,
@@ -350,12 +351,14 @@ function operationIdExpired(opId) {
 /**
  * The identity a refresh must change before a blocked path may be tried
  * again. A confirmation can still hold the row from a stale grid after a
- * failed refresh; size, name and taken-at are the row's own facts.
+ * failed refresh; size, name, taken-at and the indexed generation are the
+ * row's own facts. A reindex keeps the display facts but publishes a new
+ * generation, which is what proves the stale row is gone.
  * @param {PhotosPhoto} photo
  * @returns {string}
  */
 function photoFingerprint(photo) {
-  return [photo.name, photo.size, photo.taken_at].join("\0");
+  return [photo.name, photo.size, photo.taken_at, listedGeneration(photo)].join("\0");
 }
 
 /**
@@ -1139,7 +1142,13 @@ export default function PhotosPage() {
     [activeSegment, setPlacesDrawMode, setAlbumView, setViewLabel, setDuplicatesView, setFilters, setSegment, setQ, setSearch],
   );
 
-  const drives = useQuery({ queryKey: ["drives"], queryFn: getDrives });
+  const drives = useQuery({
+    queryKey: ["drives"],
+    queryFn: getDrives,
+    // Photos stays open while a drive is plugged back in. Poll so a sweep for
+    // cleanup left by that home runs without a reload or a page switch.
+    refetchInterval: DRIVE_POLL_MS,
+  });
   const photosStatus = useQuery({
     queryKey: ["photos-status"],
     queryFn: () => getJson("/api/v1/photos/status"),
@@ -1844,9 +1853,19 @@ export default function PhotosPage() {
   useEffect(() => {
     if (!drives.isSuccess) return;
     if (readyHomesKey === knownReadyHomesRef.current) return;
-    knownReadyHomesRef.current = readyHomesKey;
-    postJson("/api/v1/photos/reconcile", {}).catch(() => {});
-  }, [drives.isSuccess, readyHomesKey]);
+    let active = true;
+    // Record the key only after the sweep succeeds. A failed request leaves
+    // the key unset, so the next drive refresh retries instead of losing the
+    // cleanup when the client drops its operation id.
+    postJson("/api/v1/photos/reconcile", {})
+      .then(() => {
+        if (active) knownReadyHomesRef.current = readyHomesKey;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [drives.isSuccess, drives.dataUpdatedAt, readyHomesKey]);
 
   // A `#albums/<home>/<id>` hash names an album, not an object — resolve it
   // once the list arrives (deep link on load, or a back/forward nav that

@@ -6935,8 +6935,15 @@ async fn an_offline_home_replay_keeps_the_replacements_membership() {
     }
     let op = "op-offline-home-generation";
     let generation = {
-        let conn = state.db.lock().unwrap();
-        files::record_photo_cleanup_owner(&conn, "photos", op, "photo.jpg", None).unwrap();
+        let proof = files::source_content_at(&photos_mount.path().join("photo.jpg"))
+            .unwrap()
+            .unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            files::record_photo_cleanup_owner(&conn, "photos", op, "photo.jpg", Some(&proof))
+                .unwrap();
+        }
+        let conn = crate::photos::open_drive_db(photos_mount.path()).unwrap();
         conn.query_row(
             "SELECT generation FROM photo_cleanup_owners WHERE op_id = ?1",
             [op],
@@ -7153,8 +7160,22 @@ fn setup_expired_cleanup(
         files::note_album_ref_home(&conn, "photos", "photo.jpg", "albums").unwrap();
     }
     let generation = {
-        let conn = app_state.db.lock().unwrap();
-        files::record_photo_cleanup_owner(&conn, "photos", op, "photo.jpg", None).unwrap();
+        let (root, proof) = {
+            let conn = app_state.db.lock().unwrap();
+            let root =
+                std::path::PathBuf::from(files::drive_root(&conn, "photos").unwrap().mount_point);
+            let proof = files::source_content_at(&root.join("photo.jpg"))
+                .unwrap()
+                .unwrap();
+            (root, proof)
+        };
+        {
+            let conn = app_state.db.lock().unwrap();
+            files::record_photo_cleanup_owner(&conn, "photos", op, "photo.jpg", Some(&proof))
+                .unwrap();
+        }
+        // The owner payload lives on the source drive, not in the host index.
+        let conn = crate::photos::open_drive_db(&root).unwrap();
         conn.query_row(
             "SELECT generation FROM photo_cleanup_owners WHERE op_id = ?1",
             [op],
@@ -7498,8 +7519,19 @@ async fn an_expired_cleanup_does_not_strip_a_photo_that_never_moved() {
         .unwrap();
     }
     let generation = {
-        let conn = state.db.lock().unwrap();
-        files::record_photo_cleanup_owner(&conn, "photos", op, "photo.jpg", None).unwrap();
+        // A real proof makes the recorded generation carry the content hash,
+        // exactly like a listing row's. The guard must still recognise the
+        // live file from its metadata alone.
+        let proof = files::source_content_at(&photos_mount.path().join("photo.jpg"))
+            .unwrap()
+            .unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            files::record_photo_cleanup_owner(&conn, "photos", op, "photo.jpg", Some(&proof))
+                .unwrap();
+        }
+        // The owner payload lives on the source drive, not in the host index.
+        let conn = crate::photos::open_drive_db(photos_mount.path()).unwrap();
         conn.query_row(
             "SELECT generation FROM photo_cleanup_owners WHERE op_id = ?1",
             [op],
@@ -7595,12 +7627,15 @@ fn a_reindex_evicts_the_cached_thumbnail_bytes() {
     let bytes = std::fs::read(&thumb_path).unwrap();
     state.ram_cache.put_thumb("photos", "photo.png", bytes, 1);
     assert!(state.ram_cache.get_thumb("photos", "photo.png").is_some());
+    let before = crate::photos::indexed_generation(mount.path(), "photo.png").unwrap();
     image::RgbaImage::from_pixel(800, 600, image::Rgba([10, 200, 10, 255]))
         .save(&path)
         .unwrap();
     crate::photos::index_one_meta("photos", mount.path(), "photo.png")
         .unwrap()
         .unwrap();
+    let after = crate::photos::indexed_generation(mount.path(), "photo.png").unwrap();
+    assert_ne!(before, after, "the reindex published a fresh generation");
     assert!(
         state.ram_cache.get_thumb("photos", "photo.png").is_none(),
         "the new generation must not reuse the old bytes"
@@ -7874,4 +7909,89 @@ fn a_rename_with_an_away_album_home_is_pending_then_replayed() {
         path, "moved.jpg",
         "the returning home's membership was moved"
     );
+}
+
+/// A collision moves companions between candidates. The journal keeps both
+/// ends so a retry that resumes before the transfer finishes knows where the
+/// answers still are, and completing it collapses the row to one entry.
+#[test]
+fn trash_form_staging_journals_both_ends_of_a_transfer() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    files::note_trash_form_staging_transfer(&conn, "op", "old-rsvp.lunaform", "1-rsvp.lunaform")
+        .unwrap();
+    let pair = files::trash_form_staging_pair(&conn, "op")
+        .unwrap()
+        .unwrap();
+    assert_eq!(pair.0, "old-rsvp.lunaform", "the source is recoverable");
+    assert_eq!(pair.1, "1-rsvp.lunaform", "the candidate is recorded");
+    files::note_trash_form_staging_transfer(&conn, "op", "1-rsvp.lunaform", "1-rsvp.lunaform")
+        .unwrap();
+    let pair = files::trash_form_staging_pair(&conn, "op")
+        .unwrap()
+        .unwrap();
+    assert_eq!(pair.0, pair.1, "a completed transfer has one location");
+}
+
+/// Cleanup intent lands before the rename; the entry it names is filled in at
+/// the same moment as the receipt destination, not after the move returns.
+#[test]
+fn pending_cleanup_records_its_entry_before_replay() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    files::note_pending_photo_cleanup(&conn, "op", "u1", "photos", "photo.jpg").unwrap();
+    assert!(
+        files::pending_photo_cleanup(&conn, "op")
+            .unwrap()
+            .unwrap()
+            .trash_path
+            .is_empty()
+    );
+    files::note_pending_photo_cleanup_entry(&conn, "op", ".luna-trash/1-photo.jpg").unwrap();
+    assert_eq!(
+        files::pending_photo_cleanup(&conn, "op")
+            .unwrap()
+            .unwrap()
+            .trash_path,
+        ".luna-trash/1-photo.jpg"
+    );
+}
+
+/// A second rename while the home is away must carry the deferred membership
+/// to the final destination, keeping the original generation as the replay's
+/// scope so a replacement at the old path is left alone.
+#[test]
+fn a_second_rename_carries_the_deferred_membership_forward() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    files::note_pending_album_ref_rename(
+        &conn, "photos", "a.jpg", "b.jpg", "albums", "gen-b", "gen-a",
+    )
+    .unwrap();
+    files::carry_pending_album_ref_renames_forward(&conn, "photos", "b.jpg", "c.jpg", "gen-c")
+        .unwrap();
+    let pending = files::pending_album_ref_renames(&conn).unwrap();
+    assert_eq!(pending.len(), 1, "the note moved forward, not duplicated");
+    assert_eq!(pending[0].from_path, "a.jpg", "membership is still there");
+    assert_eq!(
+        pending[0].to_path, "c.jpg",
+        "the vacant middle path is skipped"
+    );
+    assert_eq!(pending[0].generation, "gen-c");
+    assert_eq!(pending[0].source_generation, "gen-a", "replay stays scoped");
+}
+
+/// The host index is what delete snapshots read for album homes, so a verified
+/// rename must advance that note as well as the source drive's copy.
+#[test]
+fn a_verified_rename_moves_the_host_home_note_too() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    files::note_album_ref_home(&conn, "photos", "a.jpg", "albums").unwrap();
+    files::rename_album_ref_home(&conn, "photos", "a.jpg", "b.jpg", "albums").unwrap();
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM photo_album_ref_homes
+             WHERE drive_id = 'photos' AND path = 'b.jpg' AND home_drive = 'albums'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "the host note followed the rename");
 }

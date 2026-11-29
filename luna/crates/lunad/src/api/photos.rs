@@ -1033,8 +1033,20 @@ async fn thumb(
     if small && let Some(resp) = small_thumb::serve_if_built(thumb_path.clone(), &headers).await? {
         return Ok(resp);
     }
-    let mut resp =
-        serve_thumb_file(&state, &query.drive_id, &query.path, thumb_path, &headers).await?;
+    // The listing URL carries the generation this request was made for. An
+    // in-flight read that started before a reindex must not refill the cache
+    // with the previous capture's bytes after its eviction.
+    let requested_generation = query._generation.clone();
+    let mut resp = serve_thumb_file_with_generation(
+        &state,
+        &query.drive_id,
+        &query.path,
+        thumb_path,
+        &headers,
+        Some(&root),
+        requested_generation.as_deref(),
+    )
+    .await?;
     if small {
         small_thumb::mark_stand_in(&mut resp);
     }
@@ -1048,6 +1060,18 @@ async fn serve_thumb_file(
     path: PathBuf,
     headers: &axum::http::HeaderMap,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
+    serve_thumb_file_with_generation(state, drive_id, rel, path, headers, None, None).await
+}
+
+async fn serve_thumb_file_with_generation(
+    state: &AppState,
+    drive_id: &str,
+    rel: &str,
+    path: PathBuf,
+    headers: &axum::http::HeaderMap,
+    root: Option<&std::path::Path>,
+    requested_generation: Option<&str>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
     // Verified open: the thumb path was resolved by `thumb_path` — this
     // guards against the leaf being swapped for a symlink in between.
     // The open + read runs off the async workers: with a small worker pool
@@ -1060,8 +1084,22 @@ async fn serve_thumb_file(
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
+    // A full-quality upgrade evicts the cache without changing the indexed
+    // generation. Stamp the fill with the file it started from so a read that
+    // began before that swap cannot repopulate the cache afterwards.
+    let disk_stamp = std::fs::metadata(&path).ok().map(|meta| {
+        (
+            meta.len(),
+            meta.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0),
+        )
+    });
+    let read_path = path.clone();
     let fetched = tokio::task::spawn_blocking(move || {
-        let mut file = open_checked(&path)
+        let mut file = open_checked(&read_path)
             .map_err(|_| json_error(StatusCode::NOT_FOUND, "This thumbnail isn't ready yet."))?;
         let meta = file
             .metadata()
@@ -1105,11 +1143,30 @@ async fn serve_thumb_file(
             etag,
         } => (bytes, mtime_secs, etag),
     };
+    let current_stamp = std::fs::metadata(&path).ok().map(|meta| {
+        (
+            meta.len(),
+            meta.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0),
+        )
+    });
+    let still_same_file = disk_stamp.is_some() && disk_stamp == current_stamp;
+    let still_same_generation = match (root, requested_generation) {
+        (Some(root), Some(generation)) => {
+            photos::indexed_generation(root, rel).is_some_and(|current| current == generation)
+        }
+        _ => true,
+    };
     // One allocation, shared with the cache — no second copy of the bytes.
     let arc: std::sync::Arc<[u8]> = std::sync::Arc::from(bytes.into_boxed_slice());
-    state
-        .ram_cache
-        .put_thumb_arc(drive_id, rel, arc.clone(), mtime_secs);
+    if still_same_file && still_same_generation {
+        state
+            .ram_cache
+            .put_thumb_arc(drive_id, rel, arc.clone(), mtime_secs);
+    }
     serve_thumb_bytes(arc, "image/jpeg", mtime_secs, etag, headers)
 }
 
