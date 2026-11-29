@@ -307,7 +307,7 @@ func (a *App) preflight(ctx context.Context, req CutRequest, lk *feedLookup, unl
 		if err := CheckAuditFile(ctx, a.cfg.Repo, a.cfg.AuditFile); err != nil {
 			add("release audit", CheckFail, err.Error())
 		} else {
-			add("release audit", CheckOK, "this commit passed /release-audit")
+			add("release audit", CheckOK, "this commit passed the release audit")
 		}
 	}
 	tag := publish.Tag(req.Unit, next.String())

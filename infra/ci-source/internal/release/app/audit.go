@@ -10,15 +10,15 @@ import (
 	"syscall"
 )
 
-// DefaultAuditFile is where the release-audit skill (/release-audit in Claude
-// Code, .claude/skills/release-audit) records the commit it audited and found
-// nothing blocking in. The cut preflight shows it as the "clean tree" and
-// "release audit" rows and blocks a cut on them, in the TUI and the CLI alike.
-// The root ./release launcher does not gate on it, so the tool still opens.
+// DefaultAuditFile is where the release audit records the commit it audited
+// and found nothing blocking in. The cut preflight shows it as the "clean tree"
+// and "release audit" rows and blocks a cut on them, in the TUI and the CLI
+// alike. The root ./release launcher does not gate on it, so the tool still
+// opens.
 const DefaultAuditFile = "/tmp/LIBRESERV_RELEASE_AUDIT_COMPLETE"
 
 // auditHint ends every audit failure.
-const auditHint = "Run /release-audit in Claude Code on this commit, then try again."
+const auditHint = "Run the release audit on this commit, then try again."
 
 // CheckReleaseAudit returns nil when file names the repo's HEAD commit: it is
 // a regular file owned by this user (not a link), holding exactly one full
@@ -41,7 +41,7 @@ func CheckCleanTree(ctx context.Context, repo string) error {
 		return fmt.Errorf("cannot read the working tree: %v", err)
 	}
 	if status != "" {
-		return errors.New("uncommitted or untracked changes. Commit or remove them, then run /release-audit in Claude Code on that commit")
+		return errors.New("uncommitted or untracked changes. Commit or remove them, then run the release audit on that commit")
 	}
 	return nil
 }

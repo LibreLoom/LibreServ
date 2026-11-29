@@ -56,8 +56,8 @@ func TestCheckReleaseAudit(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err %v, want %q", name, err, want)
 		}
-		if err != nil && !strings.Contains(err.Error(), "/release-audit") {
-			t.Errorf("%s: message does not say to run /release-audit: %v", name, err)
+		if err != nil && !strings.Contains(err.Error(), "release audit") {
+			t.Errorf("%s: message does not say to run the release audit: %v", name, err)
 		}
 	}
 
@@ -122,7 +122,7 @@ func TestPreflightChecksReleaseAudit(t *testing.T) {
 		t.Fatalf("no release audit check in %+v", rep.Checks)
 		return "", ""
 	}
-	if st, d := state(); st != CheckFail || !strings.Contains(d, "/release-audit") {
+	if st, d := state(); st != CheckFail || !strings.Contains(d, "release audit") {
 		t.Fatalf("missing marker: %s %s", st, d)
 	}
 	must(t, os.WriteFile(file, []byte(git(t, w.repo, "rev-parse", "HEAD")+"\n"), 0o600))
