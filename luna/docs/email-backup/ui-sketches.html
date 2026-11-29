@@ -287,20 +287,23 @@ function goneView() {
 
 let wizStep = 1, wizProv = 'fastmail', wizTest = 'ok';
 const PROV = {
-  fastmail: { name: 'Fastmail', email: 'maria@chenfamily.example', domain: 'chenfamily.example', auth: 'app' },
-  gmail: { name: 'Gmail', email: 'maria@gmail.com', domain: 'gmail.com', auth: 'app', warn: 1 },
+  fastmail: { name: 'Fastmail', email: 'maria@chenfamily.example', domain: 'chenfamily.example', auth: 'app', doc: 'https://www.fastmail.help/hc/articles/360058752854' },
+  gmail: { name: 'Gmail', email: 'maria@gmail.com', domain: 'gmail.com', auth: 'app', warn: 1, doc: 'https://support.google.com/accounts/answer/185833' },
+  icloud: { name: 'iCloud Mail', email: 'maria@icloud.com', domain: 'icloud.com', auth: 'app', doc: 'https://support.apple.com/102654' },
+  yahoo: { name: 'Yahoo Mail', email: 'maria@yahoo.com', domain: 'yahoo.com', auth: 'app', doc: 'https://help.yahoo.com/kb/sln15241.html' },
   outlook: { name: 'Outlook', email: 'maria@outlook.com', domain: 'outlook.com', auth: 'ms' },
   generic: { name: 'selfhosted.example', email: 'maria@selfhosted.example', domain: 'selfhosted.example', auth: 'generic' },
   proton: { name: 'Proton Mail', email: 'maria@proton.me', domain: 'proton.me', auth: 'none' },
   invalid: { name: '', email: 'maria@notarealdomain.invalid', domain: 'notarealdomain.invalid', auth: 'bad' },
 };
 const gptLink = who => `<a class="pill" href="https://chatgpt.com/?prompt=how%20to%20get%20imap%20app%20password%20${encodeURIComponent(who)}" target="_blank" rel="noopener" style="border-color:var(--cdt);color:inherit;text-decoration:none;align-self:flex-start">${ico('link')} Ask ChatGPT how to get one</a>`;
+const docLink = (t, href) => `<a class="pill" href="${href}" target="_blank" rel="noopener" style="border-color:var(--cdt);color:inherit;text-decoration:none;align-self:flex-start">${ico('link')} ${t}</a>`;
 const fld = t => `<div class="field" style="border-color:var(--cdt)">${t}</div>`;
 const lf = (label, val) => `<div class="col" style="gap:3px;flex:1"><span class="sub" style="color:inherit">${label}</span>${fld(val)}</div>`;
 
 function ctlHtml(id) {
   if (id !== 'setup' && id !== 'settings') return '';
-  const p = [['fastmail', 'Fastmail (custom domain)'], ['gmail', 'Gmail'], ['outlook', 'Outlook'], ['generic', 'Other provider'], ['proton', 'Proton Mail'], ['invalid', 'Bad domain']];
+  const p = [['fastmail', 'Fastmail (custom domain)'], ['gmail', 'Gmail'], ['icloud', 'iCloud'], ['yahoo', 'Yahoo'], ['outlook', 'Outlook'], ['generic', 'Other provider'], ['proton', 'Proton Mail'], ['invalid', 'Bad domain']];
   const t = [['ok', 'Test passes'], ['pass', 'Wrong password'], ['host', 'Cannot reach server'], ['cert', 'Untrusted certificate']];
   const b = (k, v, l, cur) => `<button type="button" data-${k}="${v}" aria-pressed="${cur === v}">${l}</button>`;
   return `<span class="sub">Sketch controls. Provider:</span>` + p.map(x => b('prov', x[0], x[1], wizProv)).join('') + (id === 'setup' ? `<span class="sub">Test result:</span>` + t.map(x => b('test', x[0], x[1], wizTest)).join('') : '');
@@ -320,9 +323,9 @@ function setupView() {
   if (P.auth === 'ms') {
     signin = `<h3>Sign in with Microsoft</h3><div class="inner col" style="align-items:center;gap:6px;padding:16px"><span class="mono" style="font-size:26px;letter-spacing:2px">K7QP-M2XD</span><div class="sub" style="text-align:center">On any phone or computer, go to microsoft.com/devicelogin and enter this code.</div>${pill(ico('sync') + ' Waiting for you to sign in', 1)}</div><div class="sub" style="color:inherit">Microsoft may email you that a new app was connected. That is this backup.</div>`;
   } else if (P.auth === 'generic') {
-    signin = `<h3>Enter your mail server</h3><div class="sub" style="color:inherit">Luna's best guess from your domain. Change anything that is wrong.</div><div style="display:flex;gap:8px">${lf('Server', 'imap.selfhosted.example')}<div style="width:90px" class="col">${lf('Port', '993')}</div></div><div style="display:flex;gap:8px">${lf('Security', 'SSL/TLS')}${lf('Username', 'maria@selfhosted.example')}</div>${lf('Password', 'Password')}${gptLink(P.name)}<div class="sub" style="color:inherit">Opens chatgpt.com in a new tab. Only the server's domain is sent, never your address.</div>`;
+    signin = `<h3>Enter your mail server</h3><div class="sub" style="color:inherit">Luna's best guess from your domain. Change anything that is wrong.</div><div style="display:flex;gap:8px">${lf('Server', 'imap.selfhosted.example')}<div style="width:90px" class="col">${lf('Port', '993')}</div></div><div style="display:flex;gap:8px">${lf('Security', 'SSL/TLS')}${lf('Username', 'maria@selfhosted.example')}</div>${lf('Password', 'Password')}${gptLink(P.name)}`;
   } else {
-    signin = `<h3>Add an app password</h3><div class="sub" style="color:inherit">${P.name} needs a separate password for apps, not your usual one.</div>${gptLink(P.name)}<div class="sub" style="color:inherit">Opens chatgpt.com in a new tab. Only ${P.name} is sent, never your address.</div>${fld('App password')}<div class="inner sub">Luna keeps this password on this Luna only. It is not stored in the backup file.</div>${P.warn ? `<div class="inner">${ico('gear')} App passwords need 2-step verification on your Google account. Google can stop allowing them, and then new mail stops syncing. Everything already backed up stays.</div>` : ''}`;
+    signin = `<h3>Add an app password</h3><div class="sub" style="color:inherit">${P.name} needs a separate password for apps, not your usual one.</div>${P.doc ? docLink(`How to get one from ${P.name}`, P.doc) : gptLink(P.name)}${fld('App password')}<div class="inner sub">Luna keeps this password on this Luna only. It is not stored in the backup file.</div>${P.warn ? `<div class="inner">${ico('gear')} App passwords need 2-step verification on your Google account. Google can stop allowing them, and then new mail stops syncing. Everything already backed up stays.</div>` : ''}`;
   }
 
   let rows, msg = '', extra = '';
@@ -400,7 +403,7 @@ const CAPTIONS = {
   calendar: ['Calendar', ['Month and agenda views of events found in .ics attachments.', 'Each event links back to its message.', 'Read-only: nothing is added to any account calendar.']],
   storage: ['Storage', ['Total size with a Free up space action that compacts the file.', 'Breakdown by sender, year, folder, or single largest messages.', 'Each row can delete from the backup, with a confirmation that says what goes.']],
   gone: ['Gone from your account', ['Messages the server no longer has. Sync never deletes them, only marks them.', 'Split by who removed them where the server tells us.', 'Deleting leaves a tombstone so sync will not download the message again.']],
-  setup: ['Setup wizard (first open)', ['The frame shows only the wizard and Close. Search, tabs, sync status and Save appear once setup finishes.', 'Step 1 looks up the domain mail (MX) records. No mail records means the address is rejected. A known host (Fastmail, Gmail, Outlook) picks its sign-in; an unknown one falls back to the generic provider.', 'Step 2 adapts: app password with a how-to link, Microsoft code sign-in, or server details for any other provider. Step 3 shows plain-language failures.', 'Use the sketch controls above the frame to switch provider and test result.', 'Folders step pre-selects Inbox and Sent only.', 'The password step says where to create an app password for the detected provider.']],
+  setup: ['Setup wizard (first open)', ['The frame shows only the wizard and Close. Search, tabs, sync status and Save appear once setup finishes.', 'Step 1 looks up the domain mail (MX) records. No mail records means the address is rejected. A known host (Fastmail, Gmail, Outlook) picks its sign-in; an unknown one falls back to the generic provider.', 'Step 2 adapts: app password with a link to the provider's own help page (ChatGPT only for unknown providers), Microsoft code sign-in, or server details for any other provider. Step 3 shows plain-language failures.', 'Use the sketch controls above the frame to switch provider and test result.', 'Folders step pre-selects Inbox and Sent only.', 'The password step says where to create an app password for the detected provider.']],
 };
 
 const ALL = [...VIEWS, { id: 'settings', label: 'Settings', icon: 'gear' }, { id: 'setup', label: 'First-open setup', icon: 'gear' }, { id: 'phone', label: 'Phone', icon: 'phone' }];
