@@ -12,7 +12,7 @@ DRAWIO_SHA256 ?= abd58ad15baef57f43acb79a56350ba8900a8b6fabe94391d8906148fe64e26
 include $(ROOT)/../shared/js-pm.mk
 MAKEFLAGS += --no-print-directory
 
-.PHONY: web build test run dev dev-daemon daemon-dev dev-web lint clean os-image iso desktop desktop-bundle desktop-dev desktop-dev-login desktop-appimage desktop-flatpak ensure-web-dist mock-drive mock-connect mobile-dev mobile-dev-repair companion-dev eurooffice eurooffice-assets eurooffice-pack drawio drawio-pack models models-pack
+.PHONY: web build test run dev dev-daemon daemon-dev dev-web lint clean os-image iso desktop desktop-bundle desktop-dev desktop-dev-login desktop-appimage desktop-flatpak ensure-web-dist mock-drive mock-connect mobile-dev mobile-dev-repair companion-dev eurooffice eurooffice-assets eurooffice-pack drawio drawio-pack models models-pack dev-tools
 
 web:
 	cd ../shared/ui && $(PM_INSTALL)
@@ -36,10 +36,15 @@ run: build
 # session's stdin pipe closes, read gets EOF, and the group is killed.
 # (Backgrounded jobs get stdin=/dev/null, hence the explicit <&0 and the -p
 # guard so a headless `make dev </dev/null` doesn't self-kill instantly.)
+# Dev lunad's PATH gets the dev tools (make dev-tools) so the System check passes.
+DEV_ENV = PATH="$(DATA_DIR)/tools/bin:$$PATH" LUNA_CLIP_BIN="$(DATA_DIR)/tools/bin/luna-clip" LUNA_DATA_DIR="$(DATA_DIR)"
+
 dev: build-daemon
 	@echo "==> luna dev — daemon http://localhost:$(PORT) + UI http://localhost:3001"
 	@echo "    Tip: spawn test drives with: make mock-drive ARGS=\"spawn <name> <preset>\""
 	@echo "    Tip: dev lists only mock drives. LUNA_MOCK_DRIVES=1 adds real hardware, =0 turns mocks off"
+	@[ -x "$(DATA_DIR)/tools/bin/luna-clip" ] || \
+	  echo "    Tip: drive health, iPhone photos and smart search need: make dev-tools"
 	@[ -d "$(DATA_DIR)/eurooffice" ] || \
 	  echo "    Tip: office editing needs the EuroOffice pack: make eurooffice"
 	@[ -d "$(DATA_DIR)/drawio" ] || \
@@ -48,7 +53,7 @@ dev: build-daemon
 	  if [ -p /dev/stdin ]; then \
 	    ( while read -r _; do :; done; kill 0 2>/dev/null ) <&0 & \
 	  fi; \
-	  LUNA_DATA_DIR="$(DATA_DIR)" ./target/debug/lunad --port $(PORT) & \
+	  $(DEV_ENV) ./target/debug/lunad --port $(PORT) & \
 	  (cd web && $(PM_INSTALL) >/dev/null && $(PM) run dev) & \
 	  wait -n
 
@@ -115,8 +120,12 @@ models: models-pack
 	mkdir -p "$(DATA_DIR)"
 	zstd -dc os/dist/models-pack.tar.zst | tar -x -C "$(DATA_DIR)"
 
+# smartctl, heif-convert, luna-clip and the search models, no root needed.
+dev-tools:
+	LUNA_DATA_DIR="$(DATA_DIR)" bash scripts/install-dev-tools.sh
+
 dev-daemon: build-daemon
-	LUNA_DATA_DIR="$(DATA_DIR)" ./target/debug/lunad --port $(PORT)
+	$(DEV_ENV) ./target/debug/lunad --port $(PORT)
 
 dev-web:
 	cd web && $(PM_INSTALL)

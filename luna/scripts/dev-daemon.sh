@@ -28,6 +28,9 @@ echo "    Save under crates/ to rebuild and restart."
 echo "    Ctrl-C stops the watcher."
 
 export LUNA_DATA_DIR="$DATA_DIR"
+# Dev tools from `make dev-tools` (drive health, iPhone photos, smart search).
+export PATH="$DATA_DIR/tools/bin:$PATH"
+[ -x "$DATA_DIR/tools/bin/luna-clip" ] && export LUNA_CLIP_BIN="$DATA_DIR/tools/bin/luna-clip"
 # No --clear: cargo-watch's clearscreen fails in headless/CI terminals (no terminfo).
 exec cargo watch \
   -w crates \
