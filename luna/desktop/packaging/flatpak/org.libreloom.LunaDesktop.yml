@@ -20,6 +20,10 @@ finish-args:
   # FileChooser directly — the org.freedesktop.portal.Desktop umbrella would
   # grant every portal interface (screenshots, camera, location, …).
   - --talk-name=org.freedesktop.portal.FileChooser
+  # The tray icon lives on D-Bus: the app registers itself with the
+  # StatusNotifierWatcher. It cannot own the usual item bus name in a sandbox,
+  # so it registers under its connection's unique name instead (see tray.rs).
+  - --talk-name=org.kde.StatusNotifierWatcher
 modules:
   - name: luna-desktop
     buildsystem: simple

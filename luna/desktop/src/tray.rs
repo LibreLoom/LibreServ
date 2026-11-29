@@ -135,16 +135,28 @@ fn nearby_icon_theme_path() -> String {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn spawn_backend(tx: std::sync::mpsc::Sender<TrayCmd>) -> Option<TrayHandle> {
     let (icon_name, icon_theme_path) = resolve_icon();
-    let tray = LunaTray {
-        tx,
-        icon_name,
-        icon_theme_path,
+    let new_tray = || LunaTray {
+        tx: tx.clone(),
+        icon_name: icon_name.clone(),
+        icon_theme_path: icon_theme_path.clone(),
     };
-    match tray.assume_sni_available(true).spawn() {
+    // Outside a sandbox the tray owns `org.kde.StatusNotifierItem-<pid>-<n>`.
+    // Flatpak and Snap only grant bus names the manifest lists, and that name
+    // is generated at run time, so claiming it is refused. The watcher accepts
+    // the connection's unique name just as well (Element and Steam do this),
+    // so fall back to registering without a well-known name.
+    let spawned = match new_tray().assume_sni_available(true).spawn() {
+        Err(ksni::Error::Dbus(_)) => new_tray()
+            .disable_dbus_name(true)
+            .assume_sni_available(true)
+            .spawn(),
+        other => other,
+    };
+    match spawned {
         Ok(h) => Some(TrayHandle { _handle: h }),
         Err(e) => {
             eprintln!(
-                "luna-desktop: system tray unavailable ({e}); window close hides — use Settings -> Quit {} to stop",
+                "luna-desktop: system tray unavailable ({e}); window close minimizes — use Settings -> Quit {} to stop",
                 crate::product_name()
             );
             None
