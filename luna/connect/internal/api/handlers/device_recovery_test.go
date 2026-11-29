@@ -416,7 +416,16 @@ func TestReopenPairingRefusesRevokedUnboundAndOtherAccounts(t *testing.T) {
 	}
 }
 
-func assertLinkedWithoutCredential(t *testing.T, d Deps, deviceID, accountID string) {
+// wantRemote is what a test wrote into a device's name, address, tunnel, and
+// port through insertDeviceRemoteDetails.
+type wantRemote struct {
+	name, subdomain, tunnelID, tunnelToken string
+	localPort                              int
+}
+
+var atticRemote = wantRemote{"Attic Luna", "attic-luna", "tun_attic", "sealed_attic", 8123}
+
+func assertLinkedWithoutCredential(t *testing.T, d Deps, deviceID, accountID string, want wantRemote) {
 	t.Helper()
 	var state, owner, name, sub, tunnelID, tunnelToken, hash, sealed string
 	var localPort int
@@ -430,8 +439,8 @@ func assertLinkedWithoutCredential(t *testing.T, d Deps, deviceID, accountID str
 	if state != "bound" || owner != accountID || hash != "" || sealed != "" {
 		t.Fatalf("closed window: state=%q owner=%q hash=%q sealed=%q", state, owner, hash, sealed)
 	}
-	if name != "Attic Luna" || sub != "attic-luna" || tunnelID != "tun_attic" ||
-		tunnelToken != "sealed_attic" || localPort != 8123 {
+	if name != want.name || sub != want.subdomain || tunnelID != want.tunnelID ||
+		tunnelToken != want.tunnelToken || localPort != want.localPort {
 		t.Fatalf("closed window lost details: name=%q sub=%q tunnel=%q token=%q port=%d",
 			name, sub, tunnelID, tunnelToken, localPort)
 	}
@@ -587,7 +596,7 @@ func TestReopenWindowEndsWithoutUnlinking(t *testing.T) {
 				}
 			}
 
-			assertLinkedWithoutCredential(t, d, devID, accountID)
+			assertLinkedWithoutCredential(t, d, devID, accountID, atticRemote)
 			// The old credential never comes back.
 			assertDeviceCredentialError(t, statusWithToken(devH, token), http.StatusUnauthorized, "")
 			// The person can simply open another window.
@@ -639,7 +648,7 @@ func TestSecondReopenWindowEndsWithoutUnlinking(t *testing.T) {
 				!strings.Contains(rec.Body.String(), `"status":"expired"`) {
 				t.Fatalf("first lapse %d %s", rec.Code, rec.Body.String())
 			}
-			assertLinkedWithoutCredential(t, d, devID, accountID)
+			assertLinkedWithoutCredential(t, d, devID, accountID, atticRemote)
 
 			second := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
 			if got := pairingReopenFlag(t, d, second); got != 1 {
@@ -661,7 +670,7 @@ func TestSecondReopenWindowEndsWithoutUnlinking(t *testing.T) {
 				}
 			}
 
-			assertLinkedWithoutCredential(t, d, devID, accountID)
+			assertLinkedWithoutCredential(t, d, devID, accountID, atticRemote)
 			assertDeviceCredentialError(t, statusWithToken(devH, token), http.StatusUnauthorized, "")
 			// A third window is still possible, and still keeps the link.
 			third := reopenPairingID(t, reopenPairingRequest(t, acctH, devH, cookie, devID, "hunter22hunter1"))
@@ -700,9 +709,17 @@ FROM devices WHERE id = ?`, devID).Scan(&state, &name, &sub); err != nil {
 		t.Fatalf("refused reopen changed the device: state=%q name=%q sub=%q", state, name, sub)
 	}
 	assertDeviceBearerAccepted(t, devH, token)
+	// The onboarding attempt row is kept after a claim so the account's poll
+	// keeps answering "bound"; a refused reopen must not add to it or turn it
+	// into a reopen window.
+	var reopenRows int
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM device_pairings WHERE device_id = ? AND COALESCE(reopen,0) = 1`, devID).
+		Scan(&reopenRows); err != nil || reopenRows != 0 {
+		t.Fatalf("refused reopen opened %d reopen windows (err=%v)", reopenRows, err)
+	}
 	var pairings int
-	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM device_pairings WHERE device_id = ?`, devID).Scan(&pairings); err != nil || pairings != 0 {
-		t.Fatalf("refused reopen left %d pairing rows (err=%v)", pairings, err)
+	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM device_pairings WHERE device_id = ?`, devID).Scan(&pairings); err != nil || pairings != 1 {
+		t.Fatalf("refused reopen changed the pairing rows: %d (err=%v)", pairings, err)
 	}
 }
 
@@ -732,7 +749,7 @@ func TestReopenPairStatusKeepsReportingExpired(t *testing.T) {
 	if err := d.DB.QueryRow(`SELECT COUNT(*) FROM device_pairings WHERE id = ?`, pairingID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("expired reopen row=%d err=%v", count, err)
 	}
-	assertLinkedWithoutCredential(t, d, devID, accountID)
+	assertLinkedWithoutCredential(t, d, devID, accountID, atticRemote)
 }
 
 // Cancelling from Luna's side is the same intent test as the account route: a
@@ -772,7 +789,7 @@ func TestCancelPairClaimRespectsTheWindowIntent(t *testing.T) {
 				if state != "bound" || owner != accountID {
 					t.Fatalf("cancelled reopen: state=%q owner=%q", state, owner)
 				}
-				assertLinkedWithoutCredential(t, d, devID, accountID)
+				assertLinkedWithoutCredential(t, d, devID, accountID, atticRemote)
 			} else if state != "unbound" || owner != "" {
 				t.Fatalf("cancelled fresh attempt: state=%q owner=%q", state, owner)
 			}

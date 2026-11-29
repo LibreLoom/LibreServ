@@ -118,7 +118,7 @@ describe("AdminTokensPage", () => {
         <AdminTokensPage />
       </MemoryRouter>,
     );
-    await screen.findByText("7K4M-2Q9X-R8N3-6T5W-1PZH");
+    await screen.findByText("7K4M-…");
     const searchInput = screen.getByLabelText(/Search devices/i);
     fireEvent.change(searchInput, { target: { value: "mydevice" } });
     fireEvent.click(screen.getByRole("button", { name: /^Search$/i }));

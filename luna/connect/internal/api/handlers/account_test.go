@@ -127,7 +127,9 @@ func TestAccountDevicesCloseLapsedReopenWindow(t *testing.T) {
 	if item["name"] != "Kitchen Luna" || item["subdomain"] != "kitchen-luna" {
 		t.Fatalf("lapsed reopen list lost details: %v", item)
 	}
-	assertLinkedWithoutCredential(t, d, devID, accountID)
+	assertLinkedWithoutCredential(t, d, devID, accountID, wantRemote{
+		"Kitchen Luna", "kitchen-luna", "tun_kitchen", "sealed_kitchen", 8123,
+	})
 
 	// The row stays so the open pairing tab keeps hearing "expired", not a 404.
 	rec := pairingStatusRequest(t, acctH, devH, cookie, pairingID)
