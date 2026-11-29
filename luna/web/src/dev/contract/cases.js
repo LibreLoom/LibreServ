@@ -71,6 +71,8 @@ export const CASES = {
   // Files
   "GET /api/v1/drives/:id/files": onDrive((w, d) => `/api/v1/drives/${q(d)}/files?path=`),
   "GET /api/v1/drives/:id/files/stat": onDrive((w, d) => `/api/v1/drives/${q(d)}/files/stat?path=`),
+  // Only folders can be asked; the base world's drive has Photos.
+  "GET /api/v1/drives/:id/files/photos-excluded": onDrive((w, d) => (fsOf(w, d).nodes.Photos?.kind === "dir" ? `/api/v1/drives/${q(d)}/files/photos-excluded?path=Photos` : null)),
   "GET /api/v1/drives/:id/files/resolve": {
     // Needs a remembered move; the fake only has one after something was renamed.
     prepare: (w) => { const d = driveId(w); if (d) { (w.moves ??= []).push({ drive_id: d, old_path: "old-name.txt", new_drive: d, new_path: "Documents" }); } },

@@ -144,14 +144,18 @@ export function healthyPreflight() {
       logs_path_writable: ok("storage", "Luna can write to its log folder."),
       meaning_search: ok("features", "Search also finds documents about what you type, in other words.", { more: "" }),
       network: ok("network", "Connected to your router or modem, with a path to the internet."),
-      ntfs_support: ok("drives", "Luna can open drives formatted as NTFS, the format Windows uses for its own drives.", { details: { missing: [] }, more: "" }),
+      // ntfs_support, search_inside and video_tools pass in lunad's recorded
+      // answer, and a passing check carries no `details` and no `more`. The
+      // setup warning scenario adds `more` to video_tools, which the recording
+      // never saw (see contract/known-gaps.js).
+      ntfs_support: ok("drives", "Luna can open drives formatted as NTFS, the format Windows uses for its own drives."),
       office_pack: ok("features", "Document pack installed.", { details: { missing: [] }, more: "" }),
       photo_search: ok("features", "Search finds photos by what they show.", { more: "" }),
-      search_inside: ok("features", "Search finds words inside documents, scans, and screenshots.", { details: { missing: [] }, more: "" }),
+      search_inside: ok("features", "Search finds words inside documents, scans, and screenshots."),
       smart_tool: ok("drives", "Drive health checks are available.", { details: { missing: [] }, more: "" }),
       trim_tool: ok("drives", "Luna can run its weekly SSD (solid-state drive) upkeep."),
       update_signing: ok("system", "Updates are checked against Luna's signing key."),
-      video_tools: ok("features", "Video previews installed.", { details: { missing: [] }, more: "" }),
+      video_tools: ok("features", "Video previews installed."),
       whiteboard: ok("features", "Whiteboard tools are installed."),
     },
   };
