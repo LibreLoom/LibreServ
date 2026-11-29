@@ -128,9 +128,9 @@ const DIAGRAM_EXT = new Set(["drawio"]);
 // write the embedded-scene variants back, so they never open the editor.
 const WHITEBOARD_EXT = new Set(["excalidraw"]);
 
-// 3D models. Only STL (binary or ASCII) has a viewer; obj/gltf/step and the
-// rest are still unopenable.
-const MODEL_EXT = new Set(["stl"]);
+// 3D models the viewer can draw (three.js loaders). STEP/IGES/Blender/etc.
+// have no browser loader and stay unopenable.
+const MODEL_EXT = new Set(["stl", "obj", "glb", "gltf", "3mf", "ply", "fbx", "dae"]);
 
 /** @param {string} name */
 export function fileExtension(name) {

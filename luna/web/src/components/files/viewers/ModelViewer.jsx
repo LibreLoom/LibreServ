@@ -2,15 +2,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { BytesLoader } from "./bytesLoader.jsx";
+import { fileExtension } from "../../../lib/fileKinds.js";
 
 /**
- * 3D model preview (STL, binary or ASCII). three.js is imported on demand so
- * it only downloads when someone opens a model.
+ * 3D model preview (STL, OBJ, glTF/GLB, 3MF, PLY, FBX, Collada). three.js and
+ * the loader for the file's format are imported on demand, so they only
+ * download when someone opens a model.
  */
 export default function ModelViewer({ driveId, path }) {
   return (
     <BytesLoader driveId={driveId} path={path} loadingLabel="Opening 3D model…">
-      {({ bytes }) => <ModelStage bytes={bytes} />}
+      {({ bytes }) => <ModelStage bytes={bytes} ext={fileExtension(path)} />}
     </BytesLoader>
   );
 }
@@ -25,7 +27,74 @@ function formatSize(n) {
   return `${Number(n.toPrecision(3))}`;
 }
 
-function ModelStage({ bytes }) {
+const decodeText = (/** @type {ArrayBuffer} */ bytes) => new TextDecoder().decode(bytes);
+
+/**
+ * Parse model bytes into something three.js can draw. Formats that carry no
+ * material of their own (STL, PLY without colours, OBJ) come back with the
+ * plain `tone` material; glTF, 3MF, FBX and Collada keep theirs.
+ * @param {any} THREE
+ * @param {string} ext
+ * @param {ArrayBuffer} bytes
+ * @param {any} plain
+ * @returns {Promise<any>}
+ */
+async function parseModel(THREE, ext, bytes, plain) {
+  switch (ext) {
+    case "stl": {
+      const { STLLoader } = await import("three/examples/jsm/loaders/STLLoader.js");
+      return new THREE.Mesh(new STLLoader().parse(bytes), plain);
+    }
+    case "ply": {
+      const { PLYLoader } = await import("three/examples/jsm/loaders/PLYLoader.js");
+      const geometry = new PLYLoader().parse(bytes);
+      if (!geometry.getAttribute("normal") && geometry.getIndex()) geometry.computeVertexNormals();
+      if (geometry.getAttribute("color")) {
+        return new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
+          vertexColors: true, roughness: 0.6, metalness: 0.1, side: THREE.DoubleSide,
+        }));
+      }
+      if (!geometry.getIndex()) {
+        // A point cloud with no faces.
+        return new THREE.Points(geometry, new THREE.PointsMaterial({ color: plain.color, size: 0.01 }));
+      }
+      return new THREE.Mesh(geometry, plain);
+    }
+    case "obj": {
+      const { OBJLoader } = await import("three/examples/jsm/loaders/OBJLoader.js");
+      const group = new OBJLoader().parse(decodeText(bytes));
+      group.traverse((o) => { if (o.isMesh) o.material = plain; });
+      return group;
+    }
+    case "glb":
+    case "gltf": {
+      const { GLTFLoader } = await import("three/examples/jsm/loaders/GLTFLoader.js");
+      const data = ext === "gltf" ? decodeText(bytes) : bytes;
+      const gltf = await new Promise((resolve, reject) => {
+        new GLTFLoader().parse(data, "", resolve, reject);
+      });
+      return gltf.scene;
+    }
+    case "3mf": {
+      const { ThreeMFLoader } = await import("three/examples/jsm/loaders/3MFLoader.js");
+      return new ThreeMFLoader().parse(bytes);
+    }
+    case "fbx": {
+      const { FBXLoader } = await import("three/examples/jsm/loaders/FBXLoader.js");
+      return new FBXLoader().parse(bytes, "");
+    }
+    case "dae": {
+      const { ColladaLoader } = await import("three/examples/jsm/loaders/ColladaLoader.js");
+      const result = new ColladaLoader().parse(decodeText(bytes), "");
+      if (!result) throw new Error("empty");
+      return result.scene;
+    }
+    default:
+      throw new Error("unsupported");
+  }
+}
+
+function ModelStage({ bytes, ext }) {
   const hostRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   const resetRef = useRef(/** @type {(() => void)|null} */ (null));
   const [info, setInfo] = useState(
@@ -43,31 +112,44 @@ function ModelStage({ bytes }) {
     (async () => {
       try {
         const THREE = await import("three");
-        const { STLLoader } = await import("three/examples/jsm/loaders/STLLoader.js");
         const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
         if (cancelled) return;
 
-        const geometry = new STLLoader().parse(bytes);
-        const position = geometry.getAttribute("position");
-        if (!position || position.count === 0) throw new Error("empty");
-        if (!geometry.getAttribute("normal")) geometry.computeVertexNormals();
-        geometry.computeBoundingBox();
-        const box = geometry.boundingBox;
-        if (!box) throw new Error("empty");
-        const size = box.getSize(new THREE.Vector3());
-        const center = box.getCenter(new THREE.Vector3());
-        geometry.translate(-center.x, -center.y, -center.z);
-
-        // The mesh takes the text colour of its surface, so it contrasts in
-        // both light and dark mode; the canvas itself stays transparent.
-        const tone = getComputedStyle(host).color;
-        const material = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(tone),
+        // The plain material takes the text colour of its surface, so it
+        // contrasts in both light and dark mode; the canvas stays transparent.
+        const plain = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(getComputedStyle(host).color),
           roughness: 0.6,
           metalness: 0.1,
           side: THREE.DoubleSide,
         });
-        const mesh = new THREE.Mesh(geometry, material);
+        const parsed = await parseModel(THREE, ext, bytes, plain);
+        if (cancelled) return;
+
+        let triangles = 0;
+        parsed.traverse((o) => {
+          if (o.isMesh && o.geometry) {
+            const g = o.geometry;
+            if (!g.getAttribute("normal") && !o.material?.flatShading) g.computeVertexNormals();
+            const count = g.getIndex() ? g.getIndex().count : g.getAttribute("position")?.count ?? 0;
+            triangles += Math.floor(count / 3);
+          }
+        });
+        const hasPoints = (() => {
+          let found = false;
+          parsed.traverse((o) => { if (o.isPoints) found = true; });
+          return found;
+        })();
+        if (triangles === 0 && !hasPoints) throw new Error("empty");
+
+        const model = new THREE.Group();
+        model.add(parsed);
+        const box = new THREE.Box3().setFromObject(model);
+        if (box.isEmpty()) throw new Error("empty");
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+        parsed.position.sub(center);
+        const mesh = model;
 
         const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
         renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -114,14 +196,18 @@ function ModelStage({ bytes }) {
           renderer.render(scene, camera);
         });
 
-        setInfo({ triangles: Math.floor(position.count / 3), size: [size.x, size.y, size.z] });
+        setInfo({ triangles, size: [size.x, size.y, size.z] });
 
         dispose = () => {
           renderer.setAnimationLoop(null);
           observer.disconnect();
           controls.dispose();
-          geometry.dispose();
-          material.dispose();
+          model.traverse((o) => {
+            o.geometry?.dispose?.();
+            const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+            mats.forEach((m) => m.dispose());
+          });
+          plain.dispose();
           renderer.dispose();
           renderer.domElement.remove();
           resetRef.current = null;
@@ -138,7 +224,7 @@ function ModelStage({ bytes }) {
       cancelled = true;
       if (dispose) dispose();
     };
-  }, [bytes]);
+  }, [bytes, ext]);
 
   const resetView = useCallback(() => resetRef.current?.(), []);
 
@@ -171,4 +257,5 @@ function ModelStage({ bytes }) {
 
 ModelStage.propTypes = {
   bytes: PropTypes.any.isRequired,
+  ext: PropTypes.string.isRequired,
 };
