@@ -169,6 +169,10 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
     // resumable state behind. Runs after the migration above so rows that
     // just moved into drive microdbs are swept too.
     lunad::files::uploads::sweep_orphans(&state.db);
+    // A form move staged before a restart has no browser left to ask for
+    // recovery. Start the expiry clock now so its journal settles even when
+    // nobody opens the Photos page or submits another form.
+    lunad::files::arm_form_staging_recovery(&state.db);
     // Luna is left on for weeks: an upload someone abandoned must not hold a
     // drive's space until the next restart.
     {

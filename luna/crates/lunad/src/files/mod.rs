@@ -2570,10 +2570,16 @@ pub fn source_needs_proof(
 /// An on-disk candidate is only usable if following its symlinks still lands
 /// under the drive root. This is the same confinement `resolve_child` gives
 /// the move; opaque private names cannot go through the path jail directly.
-fn confined_existing(root: &Path, candidate: &Path) -> Option<PathBuf> {
-    let canonical_root = root.canonicalize().ok()?;
-    let resolved = candidate.canonicalize().ok()?;
-    resolved.starts_with(&canonical_root).then_some(resolved)
+/// Only a missing entry yields `None`. Any other lookup failure is returned:
+/// a Trash path that is temporarily unreadable is not proof that the document
+/// never landed, and recovery must keep its journal until it can look again.
+fn confined_existing(root: &Path, candidate: &Path) -> Result<Option<PathBuf>, FilesError> {
+    let canonical_root = root.canonicalize().map_err(FilesError::Io)?;
+    match candidate.canonicalize() {
+        Ok(resolved) => Ok(resolved.starts_with(&canonical_root).then_some(resolved)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(FilesError::Io(e)),
+    }
 }
 
 pub fn trash_entry_disk_path(
@@ -2588,7 +2594,7 @@ pub fn trash_entry_disk_path(
     let canonical_trash = canonical_rel(trash_path)?;
     let real = real_rel(&root, &canonical_trash);
     let direct = root.join(real.as_ref());
-    if let Some(path) = confined_existing(&root, &direct) {
+    if let Some(path) = confined_existing(&root, &direct)? {
         return Ok(Some(path));
     }
     let layout = crate::drives::layout::Layout::detect(&root).ok_or_else(|| {
@@ -2604,7 +2610,7 @@ pub fn trash_entry_disk_path(
             continue;
         };
         let candidate = layout.trash_dir(&root).join(leaf);
-        if let Some(path) = confined_existing(&root, &candidate) {
+        if let Some(path) = confined_existing(&root, &candidate)? {
             return Ok(Some(path));
         }
     }
@@ -3595,8 +3601,9 @@ pub fn trash_form_staging_ops(
 
 /// The daemon-side recovery clock for staged form moves. A receipt owns a move
 /// for its whole retry window, so a sweep before expiry cannot settle the row
-/// and no later drive change is guaranteed to sweep again. Once a form request
-/// arms this, the clock keeps checking expiry whether or not a page is open.
+/// and no later drive change is guaranteed to sweep again. The daemon arms this
+/// at startup, so a journal left by a crash or a restart settles on its own
+/// clock even when nobody opens a form or a page again.
 static FORM_STAGING_DB: std::sync::OnceLock<std::sync::Arc<crate::Db>> = std::sync::OnceLock::new();
 
 const FORM_STAGING_SWEEP_GAP: std::time::Duration = std::time::Duration::from_secs(60);

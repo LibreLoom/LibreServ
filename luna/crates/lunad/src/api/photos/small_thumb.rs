@@ -128,8 +128,10 @@ impl SourceStamp {
         out
     }
 
-    fn from_webp(path: &Path) -> Option<Self> {
-        let bytes = std::fs::read(path).ok()?;
+    /// Parse the stamp from bytes already read from the WebP. Readers serving
+    /// the artifact must pass the very bytes they will send, so the validator
+    /// cannot describe a different file than the response body.
+    fn from_webp_bytes(bytes: &[u8]) -> Option<Self> {
         if bytes.len() < 12 + 8 + STAMP_PAYLOAD {
             return None;
         }
@@ -262,7 +264,10 @@ fn is_fresh(big: &Path, small: &Path) -> bool {
     if modified(&small_meta).is_none_or(|t| t < big_time) {
         return false;
     }
-    let Some(stamp) = SourceStamp::from_webp(small) else {
+    let Some(bytes) = std::fs::read(small).ok() else {
+        return false;
+    };
+    let Some(stamp) = SourceStamp::from_webp_bytes(&bytes) else {
         return false;
     };
     if !stamp.matches(&big_meta) {
@@ -286,11 +291,16 @@ fn read_small(big: &Path, if_none_match: Option<&str>) -> Option<super::ThumbFet
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
     // A rebuild deliberately preserves the source's change time. Two builds
     // can therefore have the same length and mtime while showing different
     // pixels. The revision stored in the WebP is what distinguishes them, so
     // carry it in the validator instead of answering an old browser with 304.
-    let stamp = SourceStamp::from_webp(&small)?;
+    // Parse it from the bytes read above, not by reopening `small`: an atomic
+    // rebuild between the two opens would pair new pixels' revision with this
+    // descriptor's older body, and a later 304 would keep the old pixels.
+    let stamp = SourceStamp::from_webp_bytes(&bytes)?;
     let mut revision = String::with_capacity(16);
     for byte in &stamp.hash[..8] {
         revision.push_str(&format!("{byte:02x}"));
@@ -299,8 +309,6 @@ fn read_small(big: &Path, if_none_match: Option<&str>) -> Option<super::ThumbFet
     if if_none_match.is_some_and(|v| v.split(',').any(|c| c.trim() == etag)) {
         return Some(super::ThumbFetch::NotModified(etag));
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
     Some(super::ThumbFetch::Bytes {
         bytes,
         mtime_secs,
@@ -629,5 +637,29 @@ mod tests {
             read_small(&big, Some(&etag)),
             Some(super::super::ThumbFetch::NotModified(_))
         ));
+    }
+
+    /// The validator must describe the bytes actually returned. Reading the
+    /// stamp through a second open could pick up a rebuild that replaced the
+    /// WebP after the first descriptor was opened, leaving a validator for new
+    /// pixels on top of an older response body.
+    #[test]
+    fn validator_revision_comes_from_the_served_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("h.v2.jpg");
+        write_jpeg(&big, 640, 480);
+        let small = small_path(&big).unwrap();
+        build_small(&big, &small).unwrap();
+        let (etag, served) = match read_small(&big, None) {
+            Some(super::super::ThumbFetch::Bytes { etag, bytes, .. }) => (etag, bytes),
+            _ => panic!("expected the small thumbnail"),
+        };
+        assert_eq!(served, std::fs::read(&small).unwrap());
+        let stamp = super::SourceStamp::from_webp_bytes(&served).unwrap();
+        let revision: String = stamp.hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+        assert!(
+            etag.contains(&revision),
+            "the validator carries the revision of the bytes we serve"
+        );
     }
 }

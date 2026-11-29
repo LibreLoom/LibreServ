@@ -8421,6 +8421,79 @@ fn an_expired_staged_form_delete_restores_its_answers() {
     assert!(live.is_file(), "the document was never moved");
 }
 
+/// A Trash entry whose lookup fails with something other than NotFound is not
+/// proof that the document never landed. Recovery must keep the journal and
+/// the staging guard instead of releasing a form whose companions may still
+/// be at that entry.
+#[test]
+fn recovery_keeps_the_journal_when_the_trash_lookup_fails() {
+    let mount = tempfile::tempdir().unwrap();
+    let live = mount.path().join("rsvp.lunaform");
+    std::fs::write(&live, b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let op = "expired-staged-form-unreadable-trash";
+    let user = "u1";
+    let entry = "1-rsvp.lunaform";
+    let planned = format!("{}/{}", files::TRASH_API_ALIAS, entry);
+    let trash = crate::drives::layout::Layout::detect(mount.path())
+        .unwrap()
+        .trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let landed = trash.join(entry);
+    // A self-referential symlink makes canonicalization fail with an I/O error
+    // instead of NotFound. It stands in for a Trash path that is temporarily
+    // unreadable after the document landed.
+    std::os::unix::fs::symlink(entry, &landed).unwrap();
+    let snapshot = {
+        let conn = state.db.lock().unwrap();
+        files::trash_move_snapshot(&conn, "photos", "rsvp.lunaform").unwrap()
+    };
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            user,
+            "photos",
+            "rsvp.lunaform",
+            None,
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        files::note_pending_photo_cleanup(&conn, op, user, "photos", "rsvp.lunaform").unwrap();
+        files::note_pending_photo_cleanup_entry(&conn, op, &planned).unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            op,
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            entry,
+            Some(&landed),
+            Some(&landed),
+            &[landed.clone()],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE delete_receipts SET created_at = ?1 WHERE op_id = ?2",
+            rusqlite::params![crate::db::now_unix() - 25 * 3600, op],
+        )
+        .unwrap();
+        assert!(
+            files::reconcile_expired_form_staging(&conn, op, user).is_err(),
+            "an unreadable Trash entry is not a completed recovery"
+        );
+        assert!(
+            files::trash_form_staging(&conn, op).unwrap().is_some(),
+            "the journal survives until the entry can be checked again"
+        );
+        assert!(
+            files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform", None).unwrap()
+        );
+    }
+}
+
 /// An upload that recreated the live folder while the delete was staged must
 /// not make recovery believe the companions already came back. Both folders
 /// hold attachments, so the journal stays and the original ones remain in the

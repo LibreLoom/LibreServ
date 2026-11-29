@@ -1867,11 +1867,6 @@ export default function PhotosPage() {
             return;
           }
           knownReadyHomesRef.current = readyHomesKey;
-          // A staged form with a live receipt is not retry work: lunad settles
-          // it at expiry on its own clock. Keep a slow sweep going anyway, so
-          // a page left open does not depend on the drive list changing or on
-          // the form being opened again.
-          timer = window.setTimeout(sweep, 60_000);
         })
         .catch(() => {
           if (active) timer = window.setTimeout(sweep, 2000);
@@ -1882,7 +1877,33 @@ export default function PhotosPage() {
       active = false;
       if (timer) window.clearTimeout(timer);
     };
-  }, [drives.isSuccess, drives.dataUpdatedAt, readyHomesKey]);
+  }, [drives.isSuccess, readyHomesKey]);
+
+  // A staged form with a live receipt is not retry work: lunad settles it at
+  // expiry on its own clock. Keep a slow safety sweep going anyway, so a page
+  // left open does not depend on the drive list changing or on the form being
+  // opened again. This timer lives apart from the ready-home effect above:
+  // a normal drive poll updates dataUpdatedAt, which re-runs that effect with
+  // an unchanged key and would otherwise cancel its pending sweep.
+  useEffect(() => {
+    if (!drives.isSuccess) return;
+    let active = true;
+    let timer;
+    const sweep = () => {
+      postJson("/api/v1/photos/reconcile", {})
+        .then(() => {
+          if (active) timer = window.setTimeout(sweep, 60_000);
+        })
+        .catch(() => {
+          if (active) timer = window.setTimeout(sweep, 60_000);
+        });
+    };
+    timer = window.setTimeout(sweep, 60_000);
+    return () => {
+      active = false;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [drives.isSuccess]);
 
   // A `#albums/<home>/<id>` hash names an album, not an object — resolve it
   // once the list arrives (deep link on load, or a back/forward nav that
