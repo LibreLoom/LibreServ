@@ -123,9 +123,14 @@ describe("fileKinds", () => {
     }
   });
 
+  it("opens STL models in the 3D viewer", () => {
+    expect(openableKind("part.stl")).toBe("model");
+    expect(openableKind("PART.STL")).toBe("model");
+  });
+
   it("rejects formats Luna has no implemented support for", () => {
-    // 3D/CAD — no renderer, previously a dead "cad" kind.
-    for (const name of ["part.stl", "a.obj", "a.gltf", "a.step"]) {
+    // 3D/CAD formats beyond STL — no renderer.
+    for (const name of ["a.obj", "a.gltf", "a.step"]) {
       expect(openableKind(name), name).toBe(null);
     }
     // Office formats the bundled x2t can't read: doc, the cloud pointers,

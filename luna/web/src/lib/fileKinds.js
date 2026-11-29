@@ -128,8 +128,9 @@ const DIAGRAM_EXT = new Set(["drawio"]);
 // write the embedded-scene variants back, so they never open the editor.
 const WHITEBOARD_EXT = new Set(["excalidraw"]);
 
-// There is deliberately no "cad" kind: nothing in Luna can render 3D
-// formats, so stl/obj/gltf/etc. are simply unopenable.
+// 3D models. Only STL (binary or ASCII) has a viewer; obj/gltf/step and the
+// rest are still unopenable.
+const MODEL_EXT = new Set(["stl"]);
 
 /** @param {string} name */
 export function fileExtension(name) {
@@ -234,6 +235,11 @@ export function isContactFile(name) {
 }
 
 /** @param {string} name */
+export function isModelFile(name) {
+  return MODEL_EXT.has(fileExtension(name));
+}
+
+/** @param {string} name */
 export function isOfficeFile(name) {
   return fileExtension(name) in OFFICE_FORMATS;
 }
@@ -285,7 +291,7 @@ export function viewerNeedsSession(name) {
 }
 
 /**
- * @typedef {"image"|"video"|"text"|"markdown"|"pdf"|"audio"|"archive"|"ebook"|"comic"|"font"|"notebook"|"geo"|"calendar"|"contact"|"office"|"csv"|"form"|"diagram"|"whiteboard"|"sqlite"} OpenableKind
+ * @typedef {"image"|"video"|"text"|"markdown"|"pdf"|"audio"|"archive"|"ebook"|"comic"|"font"|"notebook"|"geo"|"calendar"|"contact"|"office"|"csv"|"form"|"diagram"|"whiteboard"|"sqlite"|"model"} OpenableKind
  */
 
 /**
@@ -310,6 +316,7 @@ export function openableKind(name) {
   if (isEbookFile(name)) return "ebook";
   if (isComicFile(name)) return "comic";
   if (isFontFile(name)) return "font";
+  if (isModelFile(name)) return "model";
   if (isNotebookFile(name)) return "notebook";
   if (isGeoFile(name)) return "geo";
   if (isCalendarFile(name)) return "calendar";

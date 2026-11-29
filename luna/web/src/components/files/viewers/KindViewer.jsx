@@ -3,6 +3,7 @@ import PropTypes from "prop-types";
 import PdfViewer, { AudioViewer } from "./PdfAudioViewers.jsx";
 import ArchiveViewer, { ComicViewer } from "./ArchiveComicViewers.jsx";
 import EbookViewer, { FontViewer } from "./EbookFontViewers.jsx";
+import ModelViewer from "./ModelViewer.jsx";
 import NotebookViewer, {
   CalendarViewer,
   ContactViewer,
@@ -22,6 +23,7 @@ export const VIEWER_BY_KIND = {
   comic: ComicViewer,
   ebook: EbookViewer,
   font: FontViewer,
+  model: ModelViewer,
   notebook: NotebookViewer,
   geo: GeoViewer,
   calendar: CalendarViewer,
