@@ -61,12 +61,46 @@ fn modified(meta: &std::fs::Metadata) -> Option<std::time::SystemTime> {
     meta.modified().ok()
 }
 
+/// Identity of the source this build started from. A reindex can install a
+/// replacement at the same thumbnail name while the encode is running; using
+/// only "small is newer than big" to judge freshness would then publish the
+/// old photo's bytes under the new generation. Stamping the output with the
+/// source's own change time keeps it stale until a build reads the new bytes.
+#[derive(Clone, Copy)]
+struct SourceStamp {
+    identity: (u64, u64),
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl SourceStamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            identity: (meta.dev(), meta.ino()),
+            size: meta.len(),
+            modified: modified(meta),
+        }
+    }
+
+    fn matches(&self, meta: &std::fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino()) == self.identity
+            && meta.len() == self.size
+            && modified(meta) == self.modified
+    }
+}
+
 /// Build `small` from the 640 px thumbnail `big`. Written to a temp file and
-/// renamed, so a concurrent request never reads half a file.
+/// renamed, so a concurrent request never reads half a file. The published
+/// file carries the source's change time, never the encode's: mtime alone
+/// cannot tell a replacement installed mid-encode from a fresh build.
 pub(super) fn build_small(big: &Path, small: &Path) -> anyhow::Result<()> {
     use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
     let mut file = super::open_checked(big)?;
-    let len = file.metadata()?.len();
+    let open_meta = file.metadata()?;
+    let stamp = SourceStamp::of(&open_meta);
+    let len = open_meta.len();
     if len > SOURCE_MAX_BYTES {
         anyhow::bail!("thumbnail is unexpectedly large");
     }
@@ -99,10 +133,30 @@ pub(super) fn build_small(big: &Path, small: &Path) -> anyhow::Result<()> {
     let encoded = webp::Encoder::from_rgb(rgb.as_raw(), rgb.width(), rgb.height())
         .encode_advanced(&config)
         .map_err(|e| anyhow::anyhow!("WebP encode failed: {e:?}"))?;
+    // An in-place rewrite or a replacement installed during the encode leaves
+    // these bytes describing a photo that is no longer at `big`. Drop the
+    // result; a later request queues a build from the current source.
+    if !stamp.matches(&file.metadata()?)
+        || !std::fs::metadata(big).is_ok_and(|meta| stamp.matches(&meta))
+    {
+        return Ok(());
+    }
     let tmp = small.with_extension("webp.tmp");
     if let Err(e) = std::fs::write(&tmp, &*encoded) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
+    }
+    // Stamp the temp file before the atomic rename: a reader can never see
+    // bytes from this source carrying a newer change time than the source.
+    if let Some(time) = stamp.modified {
+        let tmp_file = std::fs::File::options().write(true).open(&tmp)?;
+        tmp_file.set_modified(time)?;
+    }
+    // The source may have been replaced between the check above and the
+    // rename. Check again so a stale file never becomes the current artifact.
+    if !std::fs::metadata(big).is_ok_and(|meta| stamp.matches(&meta)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(());
     }
     std::fs::rename(&tmp, small)?;
     Ok(())
@@ -300,6 +354,31 @@ mod tests {
         assert_eq!((&bytes[..4], &bytes[8..12]), (&b"RIFF"[..], &b"WEBP"[..]));
         assert_eq!(webp_size(&bytes), (360, 270));
         assert!(bytes.len() < std::fs::metadata(&big).unwrap().len() as usize);
+    }
+
+    /// The artifact carries its source's change time, so a replacement
+    /// installed after the build cannot inherit freshness from the encode.
+    #[test]
+    fn small_thumb_carries_the_sources_change_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("h.v2.jpg");
+        write_jpeg(&big, 640, 480);
+        let small = small_path(&big).unwrap();
+        build_small(&big, &small).unwrap();
+        assert_eq!(
+            std::fs::metadata(&small).unwrap().modified().unwrap(),
+            std::fs::metadata(&big).unwrap().modified().unwrap()
+        );
+        write_jpeg(&big, 320, 240);
+        let replacement = std::fs::File::options().write(true).open(&big).unwrap();
+        replacement
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2))
+            .unwrap();
+        drop(replacement);
+        assert!(
+            !is_fresh(&big, &small),
+            "bytes built from the old source are stale after a replacement"
+        );
     }
 
     fn webp_size(bytes: &[u8]) -> (u32, u32) {

@@ -2943,7 +2943,9 @@ const TRASH_FORM_STAGING_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS trash_form_s
      answers_from TEXT NOT NULL DEFAULT '',
      answers_sources TEXT NOT NULL DEFAULT '',
      drive_id TEXT NOT NULL DEFAULT '',
-     path TEXT NOT NULL DEFAULT ''
+     path TEXT NOT NULL DEFAULT '',
+     user_id TEXT NOT NULL DEFAULT '',
+     snapshot TEXT NOT NULL DEFAULT ''
   )";
 
 fn ensure_trash_form_staging_source(conn: &rusqlite::Connection) -> Result<(), FilesError> {
@@ -2956,6 +2958,8 @@ fn ensure_trash_form_staging_source(conn: &rusqlite::Connection) -> Result<(), F
         "answers_sources",
         "drive_id",
         "path",
+        "user_id",
+        "snapshot",
     ] {
         let has: i64 = conn
             .query_row(
@@ -3026,11 +3030,21 @@ pub fn note_trash_form_staging_state(
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
     let json = serde_json::to_string(&sources).unwrap_or_else(|_| "[]".to_string());
+    // Keep the receipt's owner and pre-rename facts on the staging row itself.
+    // The receipt payload is cleared at expiry, but a staged move must still
+    // be recoverable after the client's retry window has closed.
+    let (user_id, snapshot) = match crate::db::get_delete_receipt(conn, op_id) {
+        Ok(Some(receipt)) => (
+            receipt.user_id,
+            serde_json::to_string(&receipt.snapshot).unwrap_or_default(),
+        ),
+        _ => (String::new(), String::new()),
+    };
     conn.execute(
         "INSERT OR REPLACE INTO trash_form_staging
              (op_id, entry, source_entry, uploads_from, answers_from, answers_sources,
-              drive_id, path)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+              drive_id, path, user_id, snapshot)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         rusqlite::params![
             op_id,
             entry,
@@ -3039,7 +3053,9 @@ pub fn note_trash_form_staging_state(
             answers,
             json,
             drive_id,
-            path
+            path,
+            user_id,
+            snapshot
         ],
     )
     .map_err(|e| FilesError::Db(e.into()))?;
@@ -3259,16 +3275,245 @@ pub fn form_delete_staging_pending(
         return Ok(false);
     }
     let except = except_op.unwrap_or("");
-    let pending = conn
+    // A form can also be staged *inside* a folder someone now wants to trash.
+    // Moving that folder would strand the answers at the earlier Trash entry,
+    // just as moving the form itself would, so compare every staged path as a
+    // path prefix rather than by exact equality. Compare in Rust: a SQL LIKE
+    // would treat `%` and `_` in a file name as wildcards.
+    let rel = rel.trim_end_matches('/');
+    let prefix = if rel.is_empty() {
+        String::new()
+    } else {
+        format!("{rel}/")
+    };
+    let mut stmt = conn
+        .prepare("SELECT op_id, path FROM trash_form_staging WHERE drive_id = ?1")
+        .map_err(|e| FilesError::Db(e.into()))?;
+    let staged = stmt
+        .query_map(rusqlite::params![drive_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| FilesError::Db(e.into()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| FilesError::Db(e.into()))?;
+    drop(stmt);
+    Ok(staged.into_iter().any(|(op, path)| {
+        let descendant = !prefix.is_empty() && path.starts_with(&prefix);
+        // The owning operation may retry its own form, but no operation may
+        // move a parent folder out from under staged answers.
+        descendant || (op != except && path == rel)
+    }))
+}
+
+/// The identity a staged move needs when its receipt is no longer usable.
+#[derive(Debug, Clone)]
+pub struct FormStagingIdentity {
+    pub drive_id: String,
+    pub path: String,
+    pub user_id: String,
+    pub snapshot: db::DeleteSnapshot,
+}
+
+pub fn trash_form_staging_identity(
+    conn: &rusqlite::Connection,
+    op_id: &str,
+) -> Result<Option<FormStagingIdentity>, FilesError> {
+    use rusqlite::OptionalExtension;
+    let exists = conn
         .query_row(
-            "SELECT COUNT(*) FROM trash_form_staging
-             WHERE drive_id = ?1 AND path = ?2 AND (?3 = '' OR op_id != ?3)",
-            rusqlite::params![drive_id, rel, except],
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'trash_form_staging'",
+            [],
             |row| row.get::<_, i64>(0),
         )
         .map_err(|e| FilesError::Db(e.into()))?
         > 0;
-    Ok(pending)
+    if !exists {
+        return Ok(None);
+    }
+    ensure_trash_form_staging_source(conn)?;
+    let row: Option<(String, String, String, String)> = conn
+        .query_row(
+            "SELECT drive_id, path, user_id, snapshot FROM trash_form_staging WHERE op_id = ?1",
+            rusqlite::params![op_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(|e| FilesError::Db(e.into()))?;
+    Ok(
+        row.map(|(drive_id, path, user_id, snapshot)| FormStagingIdentity {
+            drive_id,
+            path,
+            user_id,
+            snapshot: serde_json::from_str(&snapshot).unwrap_or_default(),
+        }),
+    )
+}
+
+/// Resolve a form delete whose receipt has outlived its retry window. The
+/// staging row is kept deliberately while the move is in flight, so a client
+/// that never retries must not leave the live form blocked for ever. When the
+/// document landed, finish the move with the facts captured before the rename;
+/// when it never moved, bring the staged companions back to the verified live
+/// form instead of handing its answers to a later delete or submission.
+pub fn reconcile_expired_form_staging(
+    conn: &rusqlite::Connection,
+    op_id: &str,
+    user_id: &str,
+) -> Result<bool, FilesError> {
+    let Some(staged) = trash_form_staging_identity(conn, op_id)? else {
+        return Ok(false);
+    };
+    let receipt = crate::db::get_delete_receipt(conn, op_id).map_err(FilesError::Db)?;
+    // Only the person who started the move, or an internal sweep using the
+    // cleanup row's owner, may resolve it. A live receipt still belongs to its
+    // own replay and must not be recovered behind its back.
+    if !staged.user_id.is_empty() && staged.user_id != user_id {
+        return Ok(false);
+    }
+    if let Some(r) = &receipt {
+        if !r.user_id.is_empty() && r.user_id != user_id {
+            return Ok(false);
+        }
+        if !r.expired() && !r.completed {
+            return Ok(false);
+        }
+    }
+    let drive_id = if staged.drive_id.is_empty() {
+        receipt
+            .as_ref()
+            .map(|r| r.drive_id.clone())
+            .unwrap_or_default()
+    } else {
+        staged.drive_id.clone()
+    };
+    let original_rel = if staged.path.is_empty() {
+        receipt.as_ref().map(|r| r.path.clone()).unwrap_or_default()
+    } else {
+        staged.path.clone()
+    };
+    if drive_id.is_empty() || original_rel.is_empty() {
+        return Ok(false);
+    }
+    let snapshot = receipt
+        .as_ref()
+        .map(|r| r.snapshot.clone())
+        .filter(|s| s.source_identity().is_some() || !s.original_path.is_empty())
+        .unwrap_or_else(|| staged.snapshot.clone());
+    let entry = trash_form_staging(conn, op_id)?
+        .filter(|entry| !entry.is_empty())
+        .or_else(|| {
+            receipt.as_ref().and_then(|r| {
+                r.trash_path
+                    .strip_prefix(&format!("{TRASH_API_ALIAS}/"))
+                    .map(str::to_string)
+            })
+        })
+        .unwrap_or_default();
+    let (root, _) = photo_identity_conn(conn, &drive_id)?;
+    let trash_path = format!("{TRASH_API_ALIAS}/{entry}");
+    let mut landed =
+        !entry.is_empty() && cleanup_entry_landed(conn, &drive_id, op_id, &root, &entry)?;
+    if !landed
+        && !entry.is_empty()
+        && let Some(expected) = snapshot.source_identity()
+        && let Ok(Some(disk)) = trash_entry_disk_path(conn, &drive_id, &original_rel, &trash_path)
+    {
+        landed =
+            std::fs::symlink_metadata(disk).is_ok_and(|meta| entry_identity(&meta) == expected);
+    }
+    if landed {
+        // The landing was verified above against the owner recorded before the
+        // move, so the repair can check identity only: hashing here would hold
+        // the database mutex while the whole file is read.
+        let mut identity_only = snapshot.clone();
+        identity_only.source_hash = None;
+        identity_only.source_size = None;
+        match repair_trash_move_with_content(
+            conn,
+            &drive_id,
+            &original_rel,
+            &trash_path,
+            op_id,
+            &identity_only,
+            None,
+        ) {
+            Ok(()) => {
+                clear_pending_photo_cleanup(conn, op_id)?;
+                crate::db::finish_delete_receipt(conn, op_id, &trash_path)
+                    .map_err(FilesError::Db)?;
+            }
+            Err(e) => tracing::warn!(?e, op_id, "expired form move repair incomplete"),
+        }
+        clear_trash_form_staging(conn, op_id)?;
+        return Ok(true);
+    }
+    // The document never left: move its staged companions back. Hold the
+    // form's write lock, as the original delete did, so this cannot race a
+    // submission that was waiting for the staging guard to clear.
+    let canonical = canonical_rel(&original_rel)?;
+    let form = root.join(crate::private::disk_rel(&root, &canonical));
+    let lock = crate::api::forms::form_write_lock(&form);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let source_ok = std::fs::symlink_metadata(&form).is_ok_and(|meta| {
+        meta.is_file()
+            && snapshot
+                .source_identity()
+                .is_none_or(|expected| entry_identity(&meta) == expected)
+    });
+    let is_form = form
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(crate::api::forms::is_form_path);
+    if source_ok && is_form {
+        let live_db = crate::api::forms::responses_db_for(&root, &form);
+        let has_live_answers = live_db.is_some_and(|db| {
+            ANSWERS_DB_SUFFIXES.iter().any(|suffix| {
+                let mut path = db.clone().into_os_string();
+                path.push(suffix);
+                std::fs::symlink_metadata(PathBuf::from(path)).is_ok()
+            })
+        });
+        if !has_live_answers && let Some(sidecars) = trash_form_staging_sidecar_paths(conn, op_id)?
+        {
+            let fallback = trash_entry_disk_path(conn, &drive_id, &original_rel, &trash_path)?
+                .unwrap_or_else(|| form.clone());
+            let candidates = vec![
+                (form.clone(), original_rel.clone()),
+                (fallback.clone(), entry.clone()),
+            ];
+            let uploads_from = locate_form_sidecar(
+                &root,
+                sidecars.uploads_from.as_ref(),
+                &candidates,
+                &fallback,
+                false,
+            );
+            let answers_from = locate_form_sidecar(
+                &root,
+                sidecars.answers_from.as_ref(),
+                &candidates,
+                &fallback,
+                true,
+            );
+            if let Err(e) = move_form_uploads(&root, &uploads_from, &form) {
+                tracing::warn!(?e, op_id, "expired form uploads recovery incomplete");
+            }
+            let mut sources = trash_form_staging_answer_sources(conn, op_id)?;
+            for (candidate, _) in &candidates {
+                if !sources.contains(candidate) {
+                    sources.push(candidate.clone());
+                }
+            }
+            if !sources.contains(&answers_from) {
+                sources.push(answers_from);
+            }
+            if let Err(e) = reconcile_form_answers(&root, &sources, &form) {
+                tracing::warn!(?e, op_id, "expired form answers recovery incomplete");
+            }
+        }
+    }
+    clear_trash_form_staging(conn, op_id)?;
+    Ok(true)
 }
 
 pub fn clear_trash_form_staging(
@@ -4264,6 +4509,7 @@ pub fn note_landed_cleanups_for_purge(
     conn: &rusqlite::Connection,
     drive_id: &str,
     trash_rel: &str,
+    content: Option<&SourceContent>,
 ) -> Result<(), FilesError> {
     let exists = conn
         .query_row(
@@ -4287,20 +4533,48 @@ pub fn note_landed_cleanups_for_purge(
         return Ok(());
     }
     let recorded = format!("{TRASH_API_ALIAS}/{entry}");
-    let mut stmt = conn
-        .prepare(
-            "SELECT op_id FROM pending_photo_cleanups
-             WHERE drive_id = ?1 AND trash_path = ?2 AND move_landed = 0",
-        )
-        .map_err(|e| FilesError::Db(e.into()))?;
-    let ops = stmt
-        .query_map(rusqlite::params![drive_id, recorded], |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(|e| FilesError::Db(e.into()))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| FilesError::Db(e.into()))?;
-    drop(stmt);
+    // The normal rename marks a pending cleanup landed before the slower
+    // bookkeeping finishes, and the photo sweep may clear that row while the
+    // receipt is still incomplete. The receipt itself is the authority for an
+    // unsettled move, so select it directly instead of relying on a pending
+    // row or on the cleanup's landing flag.
+    let mut ops = Vec::<String>::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT op_id FROM pending_photo_cleanups
+                 WHERE drive_id = ?1 AND trash_path = ?2",
+            )
+            .map_err(|e| FilesError::Db(e.into()))?;
+        ops.extend(
+            stmt.query_map(rusqlite::params![drive_id, recorded], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|e| FilesError::Db(e.into()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| FilesError::Db(e.into()))?,
+        );
+        drop(stmt);
+    }
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT op_id FROM delete_receipts
+                 WHERE drive_id = ?1 AND trash_path = ?2 AND completed = 0",
+            )
+            .map_err(|e| FilesError::Db(e.into()))?;
+        ops.extend(
+            stmt.query_map(rusqlite::params![drive_id, recorded], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|e| FilesError::Db(e.into()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| FilesError::Db(e.into()))?,
+        );
+        drop(stmt);
+    }
+    ops.sort();
+    ops.dedup();
     if ops.is_empty() {
         return Ok(());
     }
@@ -4322,17 +4596,17 @@ pub fn note_landed_cleanups_for_purge(
             && receipt.drive_id == drive_id
             && receipt.trash_path == recorded
         {
-            let path = pending_photo_cleanup(conn, &op)?
-                .map(|pending| pending.path)
-                .unwrap_or_default();
+            // The proof was hashed before the database lock was taken. Passing
+            // None here would hash the whole file again while every other
+            // database request waits for this mutex.
             repair_trash_move_with_content(
                 conn,
                 drive_id,
-                &path,
+                &receipt.path,
                 &recorded,
                 &op,
                 &receipt.snapshot,
-                None,
+                content,
             )?;
             clear_trash_form_staging(conn, &op)?;
             crate::db::finish_delete_receipt(conn, &op, &recorded).map_err(FilesError::Db)?;
@@ -5273,23 +5547,30 @@ pub fn reconcile_pending_photo_cleanups(
         return Ok(PhotoWorkSweep::default());
     }
     let mut stmt = conn
-        .prepare("SELECT op_id, drive_id FROM pending_photo_cleanups")
+        .prepare("SELECT op_id, drive_id, user_id FROM pending_photo_cleanups")
         .map_err(|e| FilesError::Db(e.into()))?;
     let rows = stmt
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })
         .map_err(|e| FilesError::Db(e.into()))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| FilesError::Db(e.into()))?;
     drop(stmt);
     let mut result = PhotoWorkSweep::default();
-    for (op_id, drive_id) in rows {
+    for (op_id, drive_id, user_id) in rows {
         match reconcile_pending_photo_cleanup(conn, &drive_id, &op_id) {
             Ok(true) => result.settled += 1,
             // The row is still pending, so this pass did not finish the work.
             Ok(false) | Err(_) => result.retry_needed = true,
         }
+        // A staged form whose receipt expired must not keep submissions and
+        // fresh deletes blocked until a client probes that operation again.
+        let _ = reconcile_expired_form_staging(conn, &op_id, &user_id);
     }
     Ok(result)
 }
@@ -6414,7 +6695,7 @@ pub fn purge_trash(
 ) -> Result<(), FilesError> {
     // Convert the entry's on-disk proof of a landed move into a durable row
     // before it is removed, so a later replay still owes the cleanup.
-    note_landed_cleanups_for_purge(conn, drive_id, trash_rel)?;
+    note_landed_cleanups_for_purge(conn, drive_id, trash_rel, None)?;
     purge_trash_at(&drive_root(conn, drive_id)?, drive_id, trash_rel)
 }
 

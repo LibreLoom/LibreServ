@@ -7604,7 +7604,7 @@ fn purge_notes_only_a_verified_landing() {
     std::fs::write(&landed, b"an unrelated file").unwrap();
     {
         let conn = state.db.lock().unwrap();
-        files::note_landed_cleanups_for_purge(&conn, "photos", entry).unwrap();
+        files::note_landed_cleanups_for_purge(&conn, "photos", entry, None).unwrap();
         assert!(
             !files::pending_photo_cleanup(&conn, op)
                 .unwrap()
@@ -7618,7 +7618,7 @@ fn purge_notes_only_a_verified_landing() {
     std::fs::rename(&photo, &landed).unwrap();
     {
         let conn = state.db.lock().unwrap();
-        files::note_landed_cleanups_for_purge(&conn, "photos", entry).unwrap();
+        files::note_landed_cleanups_for_purge(&conn, "photos", entry, None).unwrap();
         assert!(
             files::pending_photo_cleanup(&conn, op)
                 .unwrap()
@@ -8304,6 +8304,150 @@ fn staged_form_delete_blocks_new_answers() {
     }
 }
 
+/// The browser editor replaces the whole answers database. It must refuse
+/// while a staged delete owns that path, or replay would retire the save as
+/// a racing copy and keep the staged database instead.
+#[tokio::test]
+async fn a_staged_form_refuses_a_sqlite_editor_save() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("rsvp.lunaform"), b"{}").unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-editor-staged",
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    }
+    let mut req = HttpReq::builder()
+        .method(Method::PUT)
+        .uri("/api/v1/forms/sqlite?drive_id=photos&path=rsvp.lunaform&revision=0")
+        .header("content-type", "application/octet-stream")
+        .header("cookie", cookie)
+        .header("x-csrf-token", csrf)
+        .body(Body::from("a replacement answers database"))
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(CLIENT));
+    let res = call(&app, req).await;
+    assert_eq!(
+        res.status(),
+        StatusCode::CONFLICT,
+        "the editor cannot acknowledge a save that replay would discard"
+    );
+}
+
+/// A staged move nobody can retry must not keep the live form blocked for
+/// ever. Once the receipt is past its window, the staged answers go back to
+/// the verified source form and the guard is released.
+#[test]
+fn an_expired_staged_form_delete_restores_its_answers() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("rsvp.lunaform"), b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let op = "expired-staged-form";
+    let user = "u1";
+    let entry = "1-rsvp.lunaform";
+    let planned = format!("{}/{}", files::TRASH_API_ALIAS, entry);
+    let live = mount.path().join("rsvp.lunaform");
+    let live_answers = crate::api::forms::responses_db_for(mount.path(), &live).unwrap();
+    std::fs::write(&live_answers, b"original answers").unwrap();
+    let trash = crate::drives::layout::Layout::detect(mount.path())
+        .unwrap()
+        .trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let landed = trash.join(entry);
+    let staged_answers = crate::api::forms::responses_db_for(mount.path(), &landed).unwrap();
+    std::fs::create_dir_all(staged_answers.parent().unwrap()).unwrap();
+    std::fs::rename(&live_answers, &staged_answers).unwrap();
+    let snapshot = {
+        let conn = state.db.lock().unwrap();
+        files::trash_move_snapshot(&conn, "photos", "rsvp.lunaform").unwrap()
+    };
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            user,
+            "photos",
+            "rsvp.lunaform",
+            None,
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        files::note_pending_photo_cleanup(&conn, op, user, "photos", "rsvp.lunaform").unwrap();
+        files::note_pending_photo_cleanup_entry(&conn, op, &planned).unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            op,
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            entry,
+            Some(&landed),
+            Some(&landed),
+            &[landed.clone()],
+        )
+        .unwrap();
+        assert!(
+            files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform", None).unwrap()
+        );
+        conn.execute(
+            "UPDATE delete_receipts SET created_at = ?1 WHERE op_id = ?2",
+            rusqlite::params![crate::db::now_unix() - 25 * 3600, op],
+        )
+        .unwrap();
+    }
+    {
+        let conn = state.db.lock().unwrap();
+        assert!(files::reconcile_expired_form_staging(&conn, op, user).unwrap());
+        assert!(
+            !files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform", None).unwrap(),
+            "the staged form no longer blocks new answers or deletes"
+        );
+    }
+    assert_eq!(std::fs::read(&live_answers).unwrap(), b"original answers");
+    assert!(!staged_answers.exists(), "the staged copy moved back");
+    assert!(live.is_file(), "the document was never moved");
+}
+
+/// A staged form inside a folder blocks trashing the folder too: moving it
+/// would strand the answers at the earlier Trash candidate.
+#[test]
+fn a_staged_form_blocks_trashing_its_parent_folder() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    files::note_trash_form_staging_state(
+        &conn,
+        "op",
+        "photos",
+        "forms/rsvp.lunaform",
+        "forms/rsvp.lunaform",
+        "1-rsvp.lunaform",
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    assert!(files::form_delete_staging_pending(&conn, "photos", "forms", None).unwrap());
+    assert!(
+        files::form_delete_staging_pending(&conn, "photos", "forms/rsvp.lunaform", None).unwrap()
+    );
+    assert!(
+        !files::form_delete_staging_pending(&conn, "photos", "forms/other.lunaform", None).unwrap()
+    );
+    assert!(!files::form_delete_staging_pending(&conn, "albums", "forms", None).unwrap());
+}
+
 /// A delete with its own operation id must not move a form whose answers are
 /// still staged by an earlier delete. Those answers would be left at the
 /// earlier trash candidate, so restoring the document could not bring them
@@ -8349,12 +8493,14 @@ async fn a_fresh_delete_refuses_a_staged_form_move() {
 /// A verified purge settles the receipt while its entry is still present to
 /// match the snapshot. Without that, emptying Trash leaves a landed move that
 /// every later probe reports as incomplete.
-#[test]
-fn a_verified_purge_settles_the_landed_receipt() {
+#[tokio::test]
+async fn a_verified_purge_settles_the_landed_receipt() {
     let mount = tempfile::tempdir().unwrap();
     let photo = mount.path().join("photo.jpg");
     std::fs::write(&photo, vec![b'a'; 1200]).unwrap();
-    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    // Registration creates "max"; begin_delete_receipt needs that user's id.
+    let (_cookie, _csrf) = admin_cookie(&app).await;
     let op = "op-purge-settles-receipt";
     files::set_test_trash_nonce(op, 1_710_000_700);
     let entry_name = format!("{}-photo.jpg", files::trash_entry_prefix(op));
@@ -8393,7 +8539,7 @@ fn a_verified_purge_settles_the_landed_receipt() {
     std::fs::rename(&photo, trash.join(&entry_name)).unwrap();
     {
         let conn = state.db.lock().unwrap();
-        files::note_landed_cleanups_for_purge(&conn, "photos", &entry).unwrap();
+        files::note_landed_cleanups_for_purge(&conn, "photos", &entry, None).unwrap();
         let receipt = crate::db::get_delete_receipt(&conn, op).unwrap().unwrap();
         assert!(
             receipt.completed,
@@ -8404,6 +8550,67 @@ fn a_verified_purge_settles_the_landed_receipt() {
                 .unwrap()
                 .unwrap()
                 .move_landed
+        );
+    }
+    files::clear_test_trash_nonce(op);
+}
+
+/// The normal rename marks its cleanup landed before the receipt settles, and
+/// the photo sweep may clear that row in between. Purge must still find the
+/// incomplete receipt and settle it while the entry is on disk.
+#[tokio::test]
+async fn a_purge_settles_an_incomplete_receipt_without_a_pending_row() {
+    let mount = tempfile::tempdir().unwrap();
+    let photo = mount.path().join("photo.jpg");
+    std::fs::write(&photo, vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (_cookie, _csrf) = admin_cookie(&app).await;
+    let op = "op-purge-no-pending-row";
+    files::set_test_trash_nonce(op, 1_710_000_800);
+    let entry_name = format!("{}-photo.jpg", files::trash_entry_prefix(op));
+    let entry = format!("{}/{}", files::TRASH_API_ALIAS, entry_name);
+    let (user_id, snapshot) = {
+        let conn = state.db.lock().unwrap();
+        let proof = files::source_content_at(&photo).unwrap().unwrap();
+        files::record_photo_cleanup_owner(&conn, "photos", op, "photo.jpg", Some(&proof)).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        let user = crate::db::get_user_by_username(&conn, "max")
+            .unwrap()
+            .unwrap();
+        (user.id, snapshot)
+    };
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &user_id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            &entry,
+            &snapshot,
+        )
+        .unwrap();
+        files::note_pending_photo_cleanup(&conn, op, &user_id, "photos", "photo.jpg").unwrap();
+        files::note_pending_photo_cleanup_entry(&conn, op, &entry).unwrap();
+        files::note_pending_photo_cleanup_landed(&conn, op).unwrap();
+        // What the deferred-work sweep leaves behind once it finishes the
+        // photo cleanup before this receipt's own bookkeeping ran.
+        files::clear_pending_photo_cleanup(&conn, op).unwrap();
+    }
+    let trash = crate::drives::layout::Layout::detect(mount.path())
+        .unwrap()
+        .trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    std::fs::rename(&photo, trash.join(&entry_name)).unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_landed_cleanups_for_purge(&conn, "photos", &entry, None).unwrap();
+        let receipt = crate::db::get_delete_receipt(&conn, op).unwrap().unwrap();
+        assert!(
+            receipt.completed,
+            "the incomplete receipt was found without a pending cleanup row"
         );
     }
     files::clear_test_trash_nonce(op);

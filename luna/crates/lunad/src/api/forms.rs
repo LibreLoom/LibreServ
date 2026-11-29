@@ -1118,11 +1118,25 @@ async fn member_save_sqlite(
         ));
     }
     let db = form.db.clone();
+    // Take the index lock before the form lock, as a submission and a trash
+    // move do. A staged delete can leave the answers at a Trash candidate
+    // while the document is still live; saving here would create a fresh
+    // answers database that the replay then retires as a racing copy.
+    let conn = state.db.lock().map_err(|_| index_busy())?;
     let lock = form_write_lock(&form.path);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
     if !form.path.is_file() {
         return Err(form_gone());
     }
+    if crate::files::form_delete_staging_pending(&conn, &q.drive_id, &q.path, None)
+        .map_err(|_| index_busy())?
+    {
+        return Err(json_error(
+            StatusCode::CONFLICT,
+            "This form is being moved to Trash. Try saving again in a moment.",
+        ));
+    }
+    drop(conn);
     check_form_replacement(&form, body.len() as u64)?;
     let current = if db.is_file() {
         FormStore::open_read(&db)

@@ -1552,6 +1552,31 @@ async fn receipt_content_for(
     hash_without_db_lock(path).await
 }
 
+/// Fingerprint the Trash entry a purge is about to destroy, with no database
+/// lock held during the read. The note written before the purge revalidates
+/// this proof under the lock, so a replacement swapped in during the read
+/// cannot settle a receipt it does not belong to.
+async fn purge_content_for(
+    state: &AppState,
+    drive_id: &str,
+    trash_rel: &str,
+) -> Result<Option<files::SourceContent>, FilesError> {
+    let (drive, rel) = (drive_id.to_string(), trash_rel.to_string());
+    let path = match with_db_blocking(state, move |conn| {
+        files::source_disk_path(conn, &drive, &rel)
+    })
+    .await
+    {
+        Ok(path) => path,
+        // A second purge may have removed the entry after the listing. That
+        // is the same benign NotFound the purge itself ignores.
+        Err(FilesError::Path(luna_core::path::PathError::NotFound(_))) => return Ok(None),
+        Err(FilesError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    hash_without_db_lock(Some(path)).await
+}
+
 /// Record the identity of a photo while its listed row is still current. The
 /// browser calls this as a listing page arrives and again before a delete; the
 /// returned generation is kept with the listed row and sent back on DELETE, so
@@ -1660,6 +1685,10 @@ fn reconcile_expired_cleanup(
     op_id: &str,
     user_id: &str,
 ) -> Result<(), FilesError> {
+    // A staged form outlives receipt pruning to guard its answers. Once the
+    // client can no longer retry, resolve it here so the form is not blocked
+    // for ever by an operation nobody can finish.
+    let _ = files::reconcile_expired_form_staging(conn, op_id, user_id);
     let Some(pending) = files::pending_photo_cleanup(conn, op_id)? else {
         return Ok(());
     };
@@ -2575,13 +2604,23 @@ async fn purge_entry(
             }
             rels.push(rel);
         }
+        // Hash every entry before the database lock is held; only the short
+        // path lookup runs under the lock, and the note rechecks the proof.
+        let mut proofs = Vec::with_capacity(rels.len());
+        for rel in &rels {
+            proofs.push(
+                purge_content_for(&state, &id, rel)
+                    .await
+                    .map_err(map_files_err)?,
+            );
+        }
         let guard = state.db.drive_lock(&id).lock_owned().await;
         let drive = drive_row(&state, &id).map_err(map_files_err)?;
         let db = state.db.clone();
         blocking(move || {
             // Held by the delete itself, so a dropped request can't free it early.
             let _guard = guard;
-            for rel in &rels {
+            for (rel, proof) in rels.iter().zip(proofs) {
                 // A verified entry proves its pending delete landed. Record
                 // that before destroying the proof: a crash between rename and
                 // bookkeeping must not make replay doubt a completed move once
@@ -2594,7 +2633,7 @@ async fn purge_entry(
                             "Luna couldn't open its index before removing this entry. Try again.",
                         )
                     })?;
-                    files::note_landed_cleanups_for_purge(&conn, &id, rel)
+                    files::note_landed_cleanups_for_purge(&conn, &id, rel, proof.as_ref())
                         .map_err(map_files_err)?;
                 }
                 match files::purge_trash_at(&drive, &id, rel) {
@@ -2613,6 +2652,11 @@ async fn purge_entry(
     } else {
         check_trash_item(&state, &user, &id, &path)?;
         check_no_foreign_private(&state, &user, &id, &path)?;
+        // Collect the fingerprint outside the database lock; the note below
+        // revalidates it before settling any incomplete receipt.
+        let proof = purge_content_for(&state, &id, &path)
+            .await
+            .map_err(map_files_err)?;
         let guard = state.db.drive_lock(&id).lock_owned().await;
         let drive = drive_row(&state, &id).map_err(map_files_err)?;
         blocking(move || {
@@ -2629,7 +2673,8 @@ async fn purge_entry(
                         "Luna couldn't open its index before removing this entry. Try again.",
                     )
                 })?;
-                files::note_landed_cleanups_for_purge(&conn, &id, &path).map_err(map_files_err)?;
+                files::note_landed_cleanups_for_purge(&conn, &id, &path, proof.as_ref())
+                    .map_err(map_files_err)?;
             }
             files::purge_trash_at(&drive, &id, &path).map_err(|e| match e {
                 FilesError::HoldsPrivate(items) => holds_private_response(&state, &user, &items),
