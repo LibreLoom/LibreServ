@@ -119,7 +119,12 @@ pub enum Kind {
 
 /// Tells a patch from a whole copy by reading the file's first bytes.
 pub fn kind(path: &Path) -> io::Result<Kind> {
-    let mut file = File::open(path)?;
+    kind_open(&mut File::open(path)?)
+}
+
+/// [`kind`] for a file that is already open.
+pub fn kind_open(file: &mut File) -> io::Result<Kind> {
+    file.seek(SeekFrom::Start(0))?;
     let mut buf = [0u8; HEADER_LEN];
     match file.read_exact(&mut buf) {
         Ok(()) => {}
@@ -157,7 +162,14 @@ pub struct Patch {
 
 /// Reads a patch's index. A patch that is cut short or out of order is an error.
 pub fn read_patch(path: &Path) -> io::Result<Patch> {
-    let mut file = BufReader::new(File::open(path)?);
+    read_patch_open(&File::open(path)?)
+}
+
+/// [`read_patch`] for a file that is already open, so the index and the bytes
+/// it points at always come from the same file even if the name is replaced.
+pub fn read_patch_open(file: &File) -> io::Result<Patch> {
+    let mut file = BufReader::new(file);
+    file.seek(SeekFrom::Start(0))?;
     let mut buf = [0u8; HEADER_LEN];
     file.read_exact(&mut buf)
         .map_err(|_| invalid("This version is incomplete."))?;
@@ -299,8 +311,12 @@ pub fn build(
 /// Turns `target` back into the file the patch was made from: its length, the
 /// bytes of its runs, and its modification time. Running it twice does no harm.
 pub fn apply(patch_path: &Path, target: &mut File, durable: bool) -> io::Result<()> {
-    let patch = read_patch(patch_path)?;
-    let mut src = File::open(patch_path)?;
+    apply_open(&mut File::open(patch_path)?, target, durable)
+}
+
+/// [`apply`] for a patch that is already open.
+pub fn apply_open(src: &mut File, target: &mut File, durable: bool) -> io::Result<()> {
+    let patch = read_patch_open(src)?;
     target.set_len(patch.header.old_size)?;
     let mut buf = vec![0u8; WINDOW];
     for run in &patch.runs {
@@ -336,8 +352,17 @@ struct Piece {
 /// `newer` restores B from C; the result restores A from C and applies to
 /// whatever `newer` applied to.
 pub fn compose(older: &Path, newer: &Path, out: &mut impl Write) -> io::Result<()> {
-    let a = read_patch(older)?;
-    let b = read_patch(newer)?;
+    compose_open(&mut File::open(older)?, &mut File::open(newer)?, out)
+}
+
+/// [`compose`] for patches that are already open.
+pub fn compose_open(
+    older_file: &mut File,
+    newer_file: &mut File,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let a = read_patch_open(older_file)?;
+    let b = read_patch_open(newer_file)?;
     let mut pieces: Vec<Piece> = a
         .runs
         .iter()
@@ -380,14 +405,12 @@ pub fn compose(older: &Path, newer: &Path, out: &mut impl Write) -> io::Result<(
         ..a.header
     };
     write_header(out, &header)?;
-    let mut older_file = File::open(older)?;
-    let mut newer_file = File::open(newer)?;
     let mut buf = Vec::new();
     for piece in &pieces {
         let file = if piece.from_older {
-            &mut older_file
+            &mut *older_file
         } else {
-            &mut newer_file
+            &mut *newer_file
         };
         buf.resize(piece.len as usize, 0);
         file.seek(SeekFrom::Start(piece.data_pos))?;

@@ -148,6 +148,7 @@ impl Store {
         ensure_dir(&root, &["versions"])?;
         let store = Store { root };
         store.recover()?;
+        store.clean_stale_rebuilds();
         Ok(store)
     }
 
@@ -437,6 +438,12 @@ impl Store {
             // Newest first, so an older patch that leans on a dropped entry is
             // folded into the one before it, never left pointing at nothing.
             for t in times.iter().rev().filter(|t| !keep.contains(t)) {
+                // Folding rewrites patches that a download may be rebuilding
+                // from. If something is reading, leave this version for the
+                // next run.
+                let Some(_write) = gate_write(&self.root) else {
+                    break;
+                };
                 if self.drop_version(rel, *t)? {
                     removed += 1;
                 }
@@ -554,6 +561,25 @@ impl Store {
         Ok(())
     }
 
+    /// Removes rebuilt-version temp files a stopped Luna left behind. Only old
+    /// ones: a download may be using a recent one right now.
+    fn clean_stale_rebuilds(&self) {
+        let Ok(entries) = fs::read_dir(self.versions_dir()) else {
+            return;
+        };
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(DAY_SECS as u64);
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|m| m < old);
+            if name.starts_with(".rebuild.tmp-") && stale {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
     fn marker_path(&self) -> PathBuf {
         self.root.join(UPDATE_MARKER)
     }
@@ -608,11 +634,6 @@ impl Store {
         dst: &Path,
         now: i64,
     ) -> io::Result<Option<Put>> {
-        // A download of this backup that is streaming right now must not see
-        // a half-changed file, so it gets the whole-copy update instead.
-        let Some(_write) = gate_write(&self.root) else {
-            return Ok(None);
-        };
         check_real_dirs(&self.current_dir(), &segs[..segs.len() - 1])?;
         let mut src_file = fs::File::open(src).map_err(|e| {
             if e.kind() == ErrorKind::NotFound {
@@ -664,6 +685,15 @@ impl Store {
         let parents: Vec<&str> = parents.iter().map(String::as_str).collect();
         check_real_dirs(&self.versions_dir(), &parents)?;
         staged.persist(&final_path)?;
+
+        // A download that is streaming right now must not see a half-changed
+        // file, so it gets the whole-copy update instead. Checked only now, so
+        // reading a big file to compare it never turns downloads away.
+        let Some(_write) = gate_write(&self.root) else {
+            remove_file_if_exists(&final_path)?;
+            prune_empty_parents(&final_path, &self.versions_dir());
+            return Ok(None);
+        };
 
         // From here the file in `current/` is changing: the marker says so.
         let marker = serde_json::to_vec(&UpdateMarker {
@@ -752,15 +782,18 @@ impl Store {
             dependent.with_file_name(format!(".{name}.tmp-{}", uuid::Uuid::new_v4().simple()));
         let made = (|| -> io::Result<()> {
             let mut file = create_new_file(&tmp)?;
+            // Each file is opened once, so what is read is what was checked.
+            let mut older = fs::File::open(&dependent)?;
+            let mut newer = fs::File::open(&gone)?;
             match dropped {
                 Kind::Patch(_) => {
                     let mut out = BufWriter::new(&mut file);
-                    patch::compose(&dependent, &gone, &mut out)?;
+                    patch::compose_open(&mut older, &mut newer, &mut out)?;
                     out.flush()?;
                 }
                 Kind::Full => {
-                    io::copy(&mut fs::File::open(&gone)?, &mut file)?;
-                    patch::apply(&dependent, &mut file, false)?;
+                    io::copy(&mut newer, &mut file)?;
+                    patch::apply_open(&mut older, &mut file, false)?;
                 }
             }
             file.sync_all()
@@ -805,27 +838,40 @@ impl Store {
         let Some(path) = self.version_path_checked(t, rel)? else {
             return Ok(None);
         };
-        // Follow the pointers until a whole copy or `current/`.
-        let mut chain: Vec<PathBuf> = Vec::new();
+        let mut first = fs::File::open(&path)?;
+        if patch::kind_open(&mut first)? == Kind::Full {
+            return Ok(Some(VersionFile {
+                path,
+                size,
+                mtime,
+                temp: false,
+            }));
+        }
+        // From here nothing changes `current/`, folds patches or drops an entry
+        // until the copy is built, so the pointers and the bytes agree.
+        let _read = self.begin_read()?;
+        // Follow the pointers until a whole copy or `current/`. Each file is
+        // opened once and used through that handle.
+        let mut chain: Vec<fs::File> = Vec::new();
+        let mut current = Some(first);
         let mut at = t;
-        let base: Option<PathBuf> = loop {
-            let here = self
-                .version_path_checked(at, rel)?
-                .ok_or_else(not_found_file)?;
-            match patch::kind(&here)? {
-                Kind::Full => {
-                    if chain.is_empty() {
-                        return Ok(Some(VersionFile {
-                            path,
-                            size,
-                            mtime,
-                            temp: false,
-                        }));
+        let base: Option<fs::File> = loop {
+            let mut file = match current.take() {
+                Some(file) => file,
+                None => {
+                    let here = self
+                        .version_path_checked(at, rel)?
+                        .ok_or_else(missing_piece)?;
+                    if !matches!(fs::symlink_metadata(&here), Ok(m) if m.is_file()) {
+                        return Err(missing_piece());
                     }
-                    break Some(here);
+                    fs::File::open(here)?
                 }
+            };
+            match patch::kind_open(&mut file)? {
+                Kind::Full => break Some(file),
                 Kind::Patch(header) => {
-                    chain.push(here);
+                    chain.push(file);
                     if header.base_t == patch::CURRENT {
                         break None;
                     }
@@ -836,35 +882,27 @@ impl Store {
                         ));
                     }
                     at = header.base_t;
-                    let next = self.version_path_checked(at, rel)?;
-                    if !next
-                        .is_some_and(|p| matches!(fs::symlink_metadata(p), Ok(m) if m.is_file()))
-                    {
-                        return Err(io::Error::new(
-                            ErrorKind::InvalidData,
-                            "An earlier version of this file is missing a piece.",
-                        ));
-                    }
                 }
             }
         };
         let tmp = self
             .versions_dir()
             .join(format!(".rebuild.tmp-{}", uuid::Uuid::new_v4().simple()));
+        let mut out = create_new_file(&tmp)?;
+        // Removes the temp file if anything below fails.
         let guard = VersionFile {
-            path: tmp.clone(),
+            path: tmp,
             size,
             mtime,
             temp: true,
         };
-        let mut out = create_new_file(&tmp)?;
         match base {
-            Some(whole) => {
-                io::copy(&mut fs::File::open(whole)?, &mut out)?;
+            Some(mut whole) => {
+                whole.seek(SeekFrom::Start(0))?;
+                io::copy(&mut whole, &mut out)?;
             }
             None => {
                 // The newest patch leans on the file in `current/`.
-                let _read = self.begin_read()?;
                 let cur = join_rel(&self.current_dir(), &rel_segments(rel)?);
                 if !fs::symlink_metadata(&cur)?.is_file() {
                     return Err(not_found_file());
@@ -872,8 +910,8 @@ impl Store {
                 io::copy(&mut fs::File::open(cur)?, &mut out)?;
             }
         }
-        for step in chain.iter().rev() {
-            patch::apply(step, &mut out, false)?;
+        for step in chain.iter_mut().rev() {
+            patch::apply_open(step, &mut out, false)?;
         }
         out.sync_all()?;
         Ok(Some(guard))
@@ -882,8 +920,9 @@ impl Store {
     /// Marks that `current/` is being read, so no file in it is changed in
     /// place meanwhile. Fails while a file is being changed.
     pub fn begin_read(&self) -> io::Result<ReadGuard> {
+        let key = gate_key(&self.root);
         let mut gates = GATES.lock().unwrap_or_else(|p| p.into_inner());
-        let gate = gates.entry(self.root.clone()).or_default();
+        let gate = gates.entry(key.clone()).or_default();
         if gate.writing {
             return Err(io::Error::new(
                 ErrorKind::WouldBlock,
@@ -891,9 +930,7 @@ impl Store {
             ));
         }
         gate.readers += 1;
-        Ok(ReadGuard {
-            root: self.root.clone(),
-        })
+        Ok(ReadGuard { root: key })
     }
 
     /// `versions/<t>/<rel>` for reading: `None` when a folder on the way is a
@@ -949,6 +986,13 @@ impl Drop for VersionFile {
     }
 }
 
+fn missing_piece() -> io::Error {
+    io::Error::new(
+        ErrorKind::InvalidData,
+        "An earlier version of this file is missing a piece.",
+    )
+}
+
 fn not_found_file() -> io::Error {
     io::Error::new(ErrorKind::NotFound, "The file is no longer in the backup.")
 }
@@ -997,17 +1041,22 @@ impl Drop for WriteGuard {
     }
 }
 
+/// The key for a store's gate: its real path, so two ways of spelling the same
+/// folder (a symlinked mount, a trailing slash) share one gate.
+fn gate_key(root: &Path) -> PathBuf {
+    root.canonicalize().unwrap_or_else(|_| root.to_path_buf())
+}
+
 /// `None` while anything is reading `current/` or another update is running.
 fn gate_write(root: &Path) -> Option<WriteGuard> {
+    let key = gate_key(root);
     let mut gates = GATES.lock().unwrap_or_else(|p| p.into_inner());
-    let gate = gates.entry(root.to_path_buf()).or_default();
+    let gate = gates.entry(key.clone()).or_default();
     if gate.readers > 0 || gate.writing {
         return None;
     }
     gate.writing = true;
-    Some(WriteGuard {
-        root: root.to_path_buf(),
-    })
+    Some(WriteGuard { root: key })
 }
 
 /// Open an existing file for reading and writing, never through a link.
