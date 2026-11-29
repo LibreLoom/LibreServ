@@ -2224,20 +2224,12 @@ pub fn trash_move_snapshot_with_content(
             source_ino = Some(proof.ino);
             (Some(proof.hash.clone()), Some(proof.size))
         }
-        None => match source_fingerprint(&source) {
-            Ok(fingerprint) => fingerprint,
-            Err(e) => {
-                // A regular entry must be identified by its bytes. An
-                // unreadable file would otherwise fall back to device/inode
-                // alone, letting a replay accept a replacement that reused
-                // the pair. Refuse the snapshot; a folder (or a missing
-                // source) has no bytes to read.
-                if std::fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_file()) {
-                    return Err(e);
-                }
-                (None, None)
-            }
-        },
+        // Never hash here: the caller holds the global database mutex. A
+        // regular file that appeared after the caller's unlocked proof check
+        // must be fingerprinted outside the lock and passed back in, so every
+        // other database request keeps running. Folders and missing entries
+        // have no bytes to fingerprint either way.
+        None => (None, None),
     };
     let item = crate::private::item_at(&root, &original);
     let boundary = crate::private::boundary_for(&root, &original);
@@ -2443,20 +2435,6 @@ pub fn delete_to_trash_with_destination(
     Ok(trash_path)
 }
 
-/// A form's answers must not be stranded at the original path when its file
-/// has moved. The shared repath logs a failed sidecar rename; a receipt's
-/// bookkeeping has to report it so the receipt stays incomplete and a replay
-/// can try again. Sidecars already carried over need no work.
-fn form_answers_followed(root: &Path, from: &Path, to: &Path) -> Result<(), FilesError> {
-    if let (Some(a), Some(b)) = (
-        crate::api::forms::store::db_path_for_root(root, from),
-        crate::api::forms::store::db_path_for_root(root, to),
-    ) {
-        crate::api::forms::store::move_db_files_checked(&a, &b).map_err(FilesError::Io)?;
-    }
-    Ok(())
-}
-
 /// Do the bookkeeping that follows a rename into Trash: private row, form
 /// answers, provenance, grants and previews. Split out so a replay of a
 /// receipt that stopped between the rename and the completion runs the exact
@@ -2523,8 +2501,8 @@ pub fn finish_trash_move(
     if let Err(e) = crate::private::repath(&root, &trash_rel, &new_rel) {
         return Err(FilesError::Db(e));
     }
-    crate::api::forms::repath_form_files_named(&root, &from, &name, &root, &dest, entry);
-    form_answers_followed(&root, &from, &dest)?;
+    crate::api::forms::repath_form_files_named_checked(&root, &from, &name, &root, &dest, entry)
+        .map_err(FilesError::Io)?;
     #[cfg(test)]
     if TEST_TRASH_BOOKKEEPING_FAILURES
         .lock()
@@ -2702,8 +2680,10 @@ pub fn repair_trash_move_with_content(
             .next()
             .unwrap_or(&trash_rel)
             .to_string();
-        crate::api::forms::repath_form_files_named(&root, &from, &name, &root, &dest, entry);
-        form_answers_followed(&root, &from, &dest)?;
+        crate::api::forms::repath_form_files_named_checked(
+            &root, &from, &name, &root, &dest, entry,
+        )
+        .map_err(FilesError::Io)?;
     }
     // Provenance comes from the snapshot, not from whatever sits at the path
     // now: the private boundary that protected the deleted item may be gone.
@@ -2720,6 +2700,20 @@ pub fn repair_trash_move_with_content(
     drop_subject_ids(conn, &snapshot.grant_ids)?;
     note_write(conn, drive_id, &trash_rel);
     if original_free {
+        // A landed receipt replays without the normal delete's post-move
+        // cleanup. Drop the photo row, favorites and album refs here while the
+        // original is vacant, or a trashed picture keeps its index row and
+        // album membership. Album refs also live on a home drive that may not
+        // be this one, so purge them across every mounted drive.
+        let _ = crate::photos::remove_indexed_path(&root, drive_id, &trash_rel);
+        if let Ok(drives) = crate::db::list_drives(conn) {
+            let mounts: Vec<(String, std::path::PathBuf)> = drives
+                .into_iter()
+                .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
+                .map(|d| (d.id, std::path::PathBuf::from(d.mount_point)))
+                .collect();
+            crate::photos::purge_album_item_refs_on_mounts(&mounts, drive_id, &trash_rel);
+        }
         if was_dir {
             crate::photos::remove_previews_under(&root, drive_id, &trash_rel);
         } else {

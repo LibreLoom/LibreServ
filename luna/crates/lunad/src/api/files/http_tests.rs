@@ -3346,7 +3346,12 @@ async fn an_incomplete_receipt_refuses_a_same_inode_replacement_with_new_bytes()
             .unwrap()
             .unwrap();
         let planned = files::planned_trash_path(&conn, "photos", "photo.jpg", &prefix).unwrap();
-        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        // The locked snapshot never hashes bytes: seed the receipt with a
+        // fingerprint read outside the mutex.
+        let proof = files::source_content_at(&source).unwrap().unwrap();
+        let snapshot =
+            files::trash_move_snapshot_with_content(&conn, "photos", "photo.jpg", Some(&proof))
+                .unwrap();
         let identity = snapshot.source_identity().unwrap();
         let hash = snapshot.source_hash.clone().unwrap();
         crate::db::begin_delete_receipt_with_snapshot(
@@ -3367,7 +3372,14 @@ async fn an_incomplete_receipt_refuses_a_same_inode_replacement_with_new_bytes()
     // Truncate in place: no unlink, so the inode number cannot change. The
     // bytes change, which is the only remaining proof this is a replacement.
     std::fs::write(&source, vec![b'b'; 1200]).unwrap();
-    let now = files::trash_move_snapshot(&state.db.lock().unwrap(), "photos", "photo.jpg").unwrap();
+    let now_proof = files::source_content_at(&source).unwrap().unwrap();
+    let now = files::trash_move_snapshot_with_content(
+        &state.db.lock().unwrap(),
+        "photos",
+        "photo.jpg",
+        Some(&now_proof),
+    )
+    .unwrap();
     assert_eq!(now.source_identity(), Some(original.0));
     assert_ne!(now.source_hash.as_deref(), Some(original.1.as_str()));
 
@@ -4612,37 +4624,22 @@ fn source_disk_path_refuses_a_symlink_outside_the_drive() {
     );
 }
 
-/// A landed entry that still needs a byte comparison asks for a proof instead
-/// of hashing under the database mutex.
+/// A regular file that appears after the HTTP path's unlocked proof check
+/// must not be hashed while the database mutex is held. The locked snapshot
+/// carries no bytes; the caller collects a proof outside the lock instead.
 #[test]
-fn a_landed_entry_asks_for_a_proof_outside_the_lock() {
+fn a_locked_snapshot_never_hashes_a_regular_file() {
     let mount = tempfile::tempdir().unwrap();
-    std::fs::write(mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    files::fail_test_fingerprint(&source);
     let (_dir, _app, state) = test_app_with_state(mount.path());
-    let op = "op-need-proof";
-    files::set_test_trash_nonce(op, 1_710_000_300);
-    let prefix = files::trash_entry_prefix(op);
-    let planned = format!(".luna-trash/{prefix}-photo.jpg");
-    {
-        let conn = state.db.lock().unwrap();
-        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
-        assert!(snapshot.source_content().is_some());
-        files::delete_to_trash_prefixed(&conn, "photos", "photo.jpg", Some(&prefix)).unwrap();
-        assert_eq!(
-            files::trash_entry_matches_with_content(
-                &conn,
-                "photos",
-                "photo.jpg",
-                &planned,
-                op,
-                &snapshot,
-                None,
-            )
-            .unwrap(),
-            files::TrashEntryMatch::NeedContent
-        );
-    }
-    files::clear_test_trash_nonce(op);
+    let conn = state.db.lock().unwrap();
+    // The failing hash hook proves no bytes were read on this path.
+    let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+    assert!(snapshot.source_content().is_none());
+    assert!(snapshot.source_identity().is_some());
+    files::clear_test_fingerprint_failures();
 }
 
 /// An ordinary form has the same disk path before and after the rename, so an
@@ -4758,4 +4755,215 @@ fn a_stranded_answers_sidecar_keeps_the_receipt_repairable() {
     assert!(!answers.exists());
     assert!(moved.exists());
     files::clear_test_trash_nonce(op);
+}
+
+/// The outside CAP_EDIT check runs before the unlocked source hash. A grant
+/// revoked during that read must not authorize the rename: the commit lock
+/// rechecks Write after receipt reconciliation.
+#[tokio::test]
+async fn a_grant_revoked_during_the_source_read_cannot_move_the_file() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let (dir, app, state) = test_app_with_state(mount.path());
+    let (sam_cookie, sam_csrf, sam_id) = admin_and_sam(&app).await;
+    grant_path(&dir, &sam_id, "photo.jpg", crate::access::CAP_ALL);
+    let op = "op-revoked-while-reading";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    {
+        let conn = state.db.lock().unwrap();
+        let planned =
+            files::planned_trash_path(&conn, "photos", "photo.jpg", &files::trash_entry_prefix(op))
+                .unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &sam_id,
+            "photos",
+            "photo.jpg",
+            Some(1200),
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+    }
+    revoke_grants_during_source_read(&dir.path().join("luna.db"), &sam_id);
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&sam_cookie), Some(&sam_csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::FORBIDDEN);
+    assert_eq!(std::fs::read(&source).unwrap(), vec![b'a'; 1200]);
+    clear_revoke_during_source_read();
+}
+
+/// An ordinary Files delete carries no receipt and needs no byte proof, so an
+/// unreadable regular file must still move to Trash.
+#[tokio::test]
+async fn an_ordinary_delete_does_not_hash_an_unreadable_file() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    files::fail_test_fingerprint(&source);
+    let (_dir, app, _state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let res = call(
+        &app,
+        json_req(
+            Method::DELETE,
+            "/api/v1/drives/photos/files?path=photo.jpg",
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!source.exists(), "the file moved to Trash");
+    files::clear_test_fingerprint_failures();
+}
+
+/// A form's uploads folder must follow its file just like the answers
+/// database: a destination already taken keeps the receipt repairable.
+#[test]
+fn a_stranded_form_files_folder_keeps_the_receipt_repairable() {
+    let mount = tempfile::tempdir().unwrap();
+    let (dir, _app, _state) = test_app_with_state(mount.path());
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("a.txt"), b"uploaded").unwrap();
+
+    let op = "op-stranded-uploads";
+    files::set_test_trash_nonce(op, 1_710_000_600);
+    let prefix = files::trash_entry_prefix(op);
+    let entry = format!("{prefix}-rsvp.lunaform");
+    let planned = format!(".luna-trash/{entry}");
+    let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+    let snapshot = files::trash_move_snapshot(&conn, "photos", "forms/rsvp.lunaform").unwrap();
+    crate::db::begin_delete_receipt_with_snapshot(
+        &conn,
+        op,
+        "u1",
+        "photos",
+        "forms/rsvp.lunaform",
+        None,
+        &planned,
+        &snapshot,
+    )
+    .unwrap();
+
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let trash = layout.trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let landed = trash.join(&entry);
+    files::rename_noreplace(&form, &landed).unwrap();
+    let moved_uploads = crate::api::forms::files_dir_for(mount.path(), &landed).unwrap();
+    std::fs::create_dir_all(&moved_uploads).unwrap();
+
+    assert!(
+        files::repair_trash_move(&conn, "photos", "forms/rsvp.lunaform", &planned, &snapshot)
+            .is_err(),
+        "stranded uploads must fail the repair"
+    );
+    assert!(uploads.exists());
+    assert_eq!(std::fs::read(uploads.join("a.txt")).unwrap(), b"uploaded");
+    files::clear_test_trash_nonce(op);
+}
+
+/// Repair of a landed receipt skips the normal delete's post-move cleanup.
+/// With the original path vacant it must still drop the photo row, the
+/// favorite and the album ref left behind by the indexer.
+#[tokio::test]
+async fn a_landed_receipt_repair_clears_photo_and_album_rows() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("one.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let op = "op-landed-photo-cleanup";
+    let uri = format!("/api/v1/drives/photos/files?path=one.jpg&op={op}&size=1200");
+    let prefix = files::trash_entry_prefix(op);
+    {
+        let conn = state.db.lock().unwrap();
+        let user = crate::db::get_user_by_username(&conn, "max")
+            .unwrap()
+            .unwrap();
+        let planned = files::planned_trash_path(&conn, "photos", "one.jpg", &prefix).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "one.jpg").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &user.id,
+            "photos",
+            "one.jpg",
+            Some(1200),
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        files::delete_to_trash_prefixed(&conn, "photos", "one.jpg", Some(&prefix)).unwrap();
+    }
+    {
+        let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('one.jpg', 'one.jpg', 1200, 1, 1, 'image')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO favorites (user_id, path, created_at) VALUES ('u1', 'one.jpg', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO albums (id, owner_user_id, name, created_at) VALUES ('trip', 'u1', 'Trip', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO album_items (album_id, drive_id, path, added_at) VALUES ('trip', 'photos', 'one.jpg', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    assert!(!source.exists());
+
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(body_json(replay).await["receipt"], "completed");
+
+    let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+    let photos: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM photos WHERE path = 'one.jpg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(photos, 0, "the trashed photo must leave the index");
+    let favorites: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM favorites WHERE path = 'one.jpg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(favorites, 0);
+    let refs: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM album_items WHERE drive_id = 'photos' AND path = 'one.jpg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(refs, 0, "the trashed photo must leave the album");
 }

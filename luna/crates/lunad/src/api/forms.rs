@@ -310,13 +310,14 @@ pub fn responses_file_for(root: &FsPath, form_path: &FsPath) -> Option<PathBuf> 
     responses_db_for(root, form_path)
 }
 
-fn move_if_present(from: &FsPath, to: &FsPath) {
+fn move_if_present(from: &FsPath, to: &FsPath) -> std::io::Result<()> {
     if from != to
         && std::fs::symlink_metadata(from).is_ok()
         && let Err(e) = crate::files::rename_noreplace(from, to)
     {
-        tracing::warn!(from = %from.display(), to = %to.display(), error = %e, "form files did not follow the form");
+        return Err(e);
     }
+    Ok(())
 }
 
 /// A form file was renamed, moved, trashed, or restored from `from` to `to`:
@@ -342,9 +343,33 @@ pub fn repath_form_files_named(
     if !is_form_path(from_name) {
         return;
     }
-    // A private item's files folder is named from the real form name, not
-    // its `.luna-` disk name or a trash entry name; `files_dir_for` uses the
-    // same rule, so purge and later reads find what this move places.
+    let (from_folder, to_folder) = form_folder_names(from, from_name, to, to_name);
+    let lock = form_write_lock(from);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    if let (Some(a), Some(b)) = (
+        files_dir_named(from_root, from, &from_folder),
+        files_dir_named(to_root, to, &to_folder),
+    ) && let Err(e) = move_if_present(&a, &b)
+    {
+        tracing::warn!(from = %a.display(), to = %b.display(), error = %e, "form files did not follow the form");
+    }
+    if let (Some(a), Some(b)) = (
+        store::db_path_for_root(from_root, from),
+        store::db_path_for_root(to_root, to),
+    ) {
+        store::move_db_files(&a, &b);
+    }
+}
+
+/// A private item's files folder is named from the real form name, not its
+/// `.luna-` disk name or a trash entry name. `files_dir_for` uses the same
+/// rule, so purge and later reads find what a move places.
+fn form_folder_names(
+    from: &FsPath,
+    from_name: &str,
+    to: &FsPath,
+    to_name: &str,
+) -> (String, String) {
     let folder_name = |path: &FsPath, fallback: &str| {
         let disk = path.file_name().and_then(|n| n.to_str());
         if disk.is_some_and(crate::drives::layout::Layout::is_luna_name) {
@@ -353,22 +378,40 @@ pub fn repath_form_files_named(
             fallback.to_string()
         }
     };
-    let from_folder = folder_name(from, from_name);
-    let to_folder = folder_name(to, to_name);
+    (folder_name(from, from_name), folder_name(to, to_name))
+}
+
+/// [`repath_form_files_named`] for receipt bookkeeping: report a files folder
+/// that could not follow the form, just as the answers database reports a
+/// stranded sidecar. The caller then leaves the receipt incomplete so a replay
+/// can retry instead of completing a move with uploads at the old path.
+pub fn repath_form_files_named_checked(
+    from_root: &FsPath,
+    from: &FsPath,
+    from_name: &str,
+    to_root: &FsPath,
+    to: &FsPath,
+    to_name: &str,
+) -> std::io::Result<()> {
+    if !is_form_path(from_name) {
+        return Ok(());
+    }
+    let (from_folder, to_folder) = form_folder_names(from, from_name, to, to_name);
     let lock = form_write_lock(from);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
     if let (Some(a), Some(b)) = (
         files_dir_named(from_root, from, &from_folder),
         files_dir_named(to_root, to, &to_folder),
     ) {
-        move_if_present(&a, &b);
+        move_if_present(&a, &b)?;
     }
     if let (Some(a), Some(b)) = (
         store::db_path_for_root(from_root, from),
         store::db_path_for_root(to_root, to),
     ) {
-        store::move_db_files(&a, &b);
+        store::move_db_files_checked(&a, &b)?;
     }
+    Ok(())
 }
 
 /// A form file is being deleted for good: remove its files folder, answers

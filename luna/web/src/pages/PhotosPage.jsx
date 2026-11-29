@@ -80,18 +80,6 @@ import {
 /** Blocks made in Possible duplicates release from that query, not the timeline. */
 const DUPLICATES_QUERY_KEY = "photos-duplicates";
 
-// Request starts live outside render scope: a look-ahead fetch stamps its URL
-// here, and the page that consumes that answer inherits the earlier start.
-const listingStarts = new Map();
-const rememberListingStart = (url) => {
-  if (!listingStarts.has(url)) listingStarts.set(url, Date.now());
-};
-const takeListingStamp = (url) => {
-  const startedAt = listingStarts.get(url) ?? Date.now();
-  listingStarts.delete(url);
-  return startedAt;
-};
-
 /**
  * A timeline refresh held until pagination settles. An unchanged poll tick
  * (`completion: false`) may be collapsed by the idle throttle; a real index
@@ -1318,17 +1306,14 @@ export default function PhotosPage() {
     queryFn: ({ pageParam }) => {
       const url = photosUrl({ ...listOpts, offset: pageParam });
       const first = !pageParam;
-      if (first) listingStarts.clear();
-      // Stamp every real request as it starts: a look-ahead already stamped
-      // its URL, and a fallback after a lost look-ahead must stamp its own
-      // start instead of inheriting the time the answer was consumed.
+      // Stamp the response with the start of the request that answered it.
+      // A look-ahead stamps its own answer, and a fallback after a failed
+      // look-ahead stamps its own start instead of the failed request's time.
       const fetchPage = (fetchUrl) => {
-        rememberListingStart(fetchUrl);
-        return getJson(fetchUrl);
+        const requestedAt = Date.now();
+        return getJson(fetchUrl).then((data) => ({ ...data, requestedAt }));
       };
-      const page = takeListingPage(url, fetchPage, { first });
-      const requestedAt = takeListingStamp(url);
-      return page.then((data) => ({ ...data, requestedAt }));
+      return takeListingPage(url, fetchPage, { first });
     },
     getNextPageParam: (last) => (last?.has_more ? last.next_offset : undefined),
     enabled: !placesMapOverview && !duplicatesView,
@@ -1344,8 +1329,8 @@ export default function PhotosPage() {
   useEffect(() => {
     if (nextListUrl) {
       fetchListingAhead(nextListUrl, (url) => {
-        rememberListingStart(url);
-        return getJson(url, { priority: "low" });
+        const requestedAt = Date.now();
+        return getJson(url, { priority: "low" }).then((data) => ({ ...data, requestedAt }));
       });
     }
   }, [nextListUrl]);

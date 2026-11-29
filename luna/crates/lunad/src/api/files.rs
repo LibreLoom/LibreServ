@@ -1472,6 +1472,25 @@ async fn hash_without_db_lock(
     }
 }
 
+/// Test-only hook: revoke a user's grants between the outside CAP_EDIT check
+/// and the commit lock, proving the locked recheck still guards the rename.
+#[cfg(test)]
+static TEST_REVOKE_DURING_SOURCE_READ: std::sync::LazyLock<
+    std::sync::Mutex<Option<(std::path::PathBuf, String)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+/// Revoke `user_id`'s grants as soon as the unlocked source read starts.
+#[cfg(test)]
+pub fn revoke_grants_during_source_read(db_path: &std::path::Path, user_id: &str) {
+    *TEST_REVOKE_DURING_SOURCE_READ.lock().unwrap() =
+        Some((db_path.to_path_buf(), user_id.to_string()));
+}
+
+#[cfg(test)]
+pub fn clear_revoke_during_source_read() {
+    *TEST_REVOKE_DURING_SOURCE_READ.lock().unwrap() = None;
+}
+
 /// Fingerprint the entry a delete is about to move. Only the path lookup holds
 /// the DB lock; reading a large video on a slow drive runs unlocked. The
 /// identity is rechecked under the lock before the receipt is committed.
@@ -1485,6 +1504,15 @@ async fn source_content_for(
         files::source_disk_path(conn, &drive, &rel)
     })
     .await?;
+    #[cfg(test)]
+    if let Some((db_path, user_id)) = TEST_REVOKE_DURING_SOURCE_READ.lock().unwrap().as_ref() {
+        let conn = rusqlite::Connection::open(db_path).unwrap();
+        conn.execute(
+            "DELETE FROM access_members WHERE user_id = ?1",
+            rusqlite::params![user_id],
+        )
+        .unwrap();
+    }
     hash_without_db_lock(Some(path)).await
 }
 
@@ -1845,6 +1873,8 @@ async fn delete_entry(
         /// now. Hashing it under the global lock would stall every other
         /// database request, so ask for a fresh proof outside the lock.
         NeedSourceProof,
+        /// The caller lost Write while the unlocked proof was being read.
+        NoWrite,
         HoldsPrivate,
     }
     let mut retried_proof = false;
@@ -1865,16 +1895,6 @@ async fn delete_entry(
                 &loop_state.db,
                 || FilesError::UnknownDrive,
                 |conn| {
-                    // The unlocked proof may have missed a file that appeared
-                    // before this commit lock. Check before any identity work:
-                    // hashing that file here would stall every other database
-                    // request. The caller collects a fresh proof outside the
-                    // lock and redoes the whole operation.
-                    if source_for_attempt.is_none()
-                        && files::source_needs_proof(conn, &drive, &path)?
-                    {
-                        return Ok(Deleted::NeedSourceProof);
-                    }
                     if let Some(op_id) = op_in.as_deref() {
                         match crate::db::get_delete_receipt(conn, op_id).map_err(FilesError::Db)? {
                             Some(r) if r.expired() => {
@@ -1899,6 +1919,17 @@ async fn delete_entry(
                                     }
                                     Reconcile::NeedProof => return Ok(Deleted::NeedProof),
                                     Reconcile::Done(None) => {}
+                                }
+                                // Reconciliation settled nothing, so the
+                                // source identity may still decide this replay.
+                                // A regular file that appeared after the
+                                // unlocked read must be fingerprinted outside
+                                // the lock, never here.
+                                if !r.completed
+                                    && source_for_attempt.is_none()
+                                    && files::source_needs_proof(conn, &drive, &path)?
+                                {
+                                    return Ok(Deleted::NeedSourceProof);
                                 }
                                 // No landed entry: the daemon stopped before
                                 // the rename. Resume only if the file still
@@ -1927,6 +1958,21 @@ async fn delete_entry(
                                 }
                             }
                         }
+                    }
+                    // A fresh receipt-backed delete also needs the unlocked
+                    // proof: a regular file that appeared after the read must
+                    // not be hashed while the database mutex is held.
+                    if op_in.is_some()
+                        && source_for_attempt.is_none()
+                        && files::source_needs_proof(conn, &drive, &path)?
+                    {
+                        return Ok(Deleted::NeedSourceProof);
+                    }
+                    // A grant revoked while the unlocked proof was read must
+                    // not authorize this move. Recheck under the same lock as
+                    // the rename, after any receipt reconciliation settled.
+                    if !crate::auth::has_cap(&user, conn, &drive, &path, crate::access::CAP_EDIT) {
+                        return Ok(Deleted::NoWrite);
                     }
                     // Identity precondition: a reused path that now holds a
                     // different file must not be trashed by a stale operation.
@@ -2042,6 +2088,12 @@ async fn delete_entry(
             return Err(json_error(
                 StatusCode::CONFLICT,
                 "This photo changed while Luna was checking it. Refresh Photos and try again.",
+            ));
+        }
+        Ok(Deleted::NoWrite) => {
+            return Err(json_error(
+                StatusCode::FORBIDDEN,
+                "You don't have permission to change this.",
             ));
         }
         Ok(Deleted::Changed) => {
