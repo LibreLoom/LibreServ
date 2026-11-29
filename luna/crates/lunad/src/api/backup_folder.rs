@@ -17,6 +17,7 @@ use axum::http::{StatusCode, header};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::io::ReaderStream;
@@ -389,16 +390,11 @@ async fn list_backups(
 
 /// The newest copy of a deleted file, as (size, mtime) from its versions.
 fn last_copy(store: &Store, key: &str) -> Option<(u64, i64)> {
-    let segs = drive_store::rel_segments(key).ok()?;
     let mut times = store.version_times().ok()?;
     times.sort_unstable_by(|a, b| b.cmp(a));
-    times.into_iter().find_map(|t| {
-        let dir = store.versions_dir().join(t.to_string());
-        let path = drive_store::join_rel(&dir, &segs);
-        inside(&dir, &path)?;
-        let md = plain_meta(&path)?;
-        md.is_file().then(|| (md.len(), mtime_of(&md)))
-    })
+    times
+        .into_iter()
+        .find_map(|t| store.version_meta(t, key).ok().flatten())
 }
 
 struct Row {
@@ -561,15 +557,21 @@ async fn versions(
     let mut past = store.version_times().unwrap_or_default();
     past.sort_unstable_by(|a, b| b.cmp(a));
     for at in past {
-        let path = store.versions_dir().join(at.to_string()).join(&rel);
-        if let Some(md) = plain_meta(&path).filter(|m| m.is_file()) {
-            out.push(json!({ "at": at, "size": md.len(), "mtime": mtime_of(&md) }));
+        // A version kept as a patch reports the size and date of the file it restores.
+        if let Some((size, mtime)) = store.version_meta(at, &rel).ok().flatten() {
+            out.push(json!({ "at": at, "size": size, "mtime": mtime }));
         }
     }
     Ok(Json(Value::Array(out)))
 }
 
-async fn file_response(path: &Path, name: &str) -> Result<Response, ApiError> {
+/// Streams the file at `path`. `keep` is held until the last byte is sent, so a
+/// rebuilt version or a read lock outlives the response.
+async fn file_response<K: Send + 'static>(
+    path: &Path,
+    name: &str,
+    keep: K,
+) -> Result<Response, ApiError> {
     let file = tokio::fs::File::open(path).await.map_err(|_| {
         fail(
             StatusCode::NOT_FOUND,
@@ -590,17 +592,17 @@ async fn file_response(path: &Path, name: &str) -> Result<Response, ApiError> {
     if let Some(len) = len {
         builder = builder.header(header::CONTENT_LENGTH, len);
     }
-    builder
-        .body(Body::from_stream(ReaderStream::with_capacity(
-            file,
-            crate::api::files::STREAM_CHUNK,
-        )))
-        .map_err(|_| {
-            fail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't send that file. Try again.",
-            )
-        })
+    let stream =
+        ReaderStream::with_capacity(file, crate::api::files::STREAM_CHUNK).map(move |chunk| {
+            let _held = &keep;
+            chunk
+        });
+    builder.body(Body::from_stream(stream)).map_err(|_| {
+        fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't send that file. Try again.",
+        )
+    })
 }
 
 /// Whether `rel` is a folder with deleted files under it.
@@ -612,34 +614,47 @@ fn deleted_under_folder(manifest: &Manifest, rel: &str) -> bool {
         .any(|key| key.starts_with(&prefix) && drive_store::rel_segments(key).is_ok())
 }
 
-/// The newest copy of a deleted file, from the newest version that has it.
-fn newest_copy_path(store: &Store, key: &str) -> Option<PathBuf> {
-    // A key comes from the drive's manifest, so it gets the same path rules
-    // as the rest of the backup: never joined straight onto a folder.
-    let segs = drive_store::rel_segments(key).ok()?;
-    let mut times = store.version_times().ok()?;
-    times.sort_unstable_by(|a, b| b.cmp(a));
-    times.into_iter().find_map(|t| {
-        let dir = store.versions_dir().join(t.to_string());
-        let path = drive_store::join_rel(&dir, &segs);
-        (inside(&dir, &path).is_some() && plain_meta(&path).is_some_and(|m| m.is_file()))
-            .then_some(path)
-    })
+/// Where a deleted file's newest copy is: the version time and the file's path.
+#[derive(Clone)]
+struct DeletedCopy {
+    /// Path inside the folder being restored or zipped. Empty for a single file.
+    inner: String,
+    t: i64,
+    key: String,
 }
 
-/// A deleted file or folder's newest copies, as (is folder, [(path inside it, copy)]).
-/// A deleted file has one entry with an empty path inside.
+/// The newest copy of a deleted file, from the newest version that has it.
+fn newest_copy(store: &Store, key: &str) -> Option<i64> {
+    // A key comes from the drive's manifest, so it gets the same path rules
+    // as the rest of the backup: never joined straight onto a folder.
+    drive_store::rel_segments(key).ok()?;
+    let mut times = store.version_times().ok()?;
+    times.sort_unstable_by(|a, b| b.cmp(a));
+    times
+        .into_iter()
+        .find(|t| store.version_meta(*t, key).ok().flatten().is_some())
+}
+
+/// A deleted file or folder's newest copies, as (is folder, copies).
+/// A deleted file has one copy with an empty path inside.
 fn deleted_copies(
     store: &Store,
     manifest: &Manifest,
     rel: &str,
-) -> Option<(bool, Vec<(String, PathBuf)>)> {
+) -> Option<(bool, Vec<DeletedCopy>)> {
     if manifest.deleted.contains_key(rel) {
-        let copy = newest_copy_path(store, rel)?;
-        return Some((false, vec![(String::new(), copy)]));
+        let t = newest_copy(store, rel)?;
+        return Some((
+            false,
+            vec![DeletedCopy {
+                inner: String::new(),
+                t,
+                key: rel.to_string(),
+            }],
+        ));
     }
     let prefix = format!("{rel}/");
-    let entries: Vec<(String, PathBuf)> = manifest
+    let entries: Vec<DeletedCopy> = manifest
         .deleted
         .keys()
         .filter_map(|key| {
@@ -647,10 +662,33 @@ fn deleted_copies(
             // The key is drive content: its suffix becomes a path inside the
             // folder being restored, so it has to be a plain relative path.
             let inner = manifest_rel(inner)?;
-            Some((inner, newest_copy_path(store, key)?))
+            Some(DeletedCopy {
+                inner,
+                t: newest_copy(store, key)?,
+                key: key.clone(),
+            })
         })
         .collect();
     (!entries.is_empty()).then_some((true, entries))
+}
+
+/// Each deleted copy as a plain file. Rebuilt ones go away when the result is dropped.
+fn open_copies(
+    store: &Store,
+    copies: &[DeletedCopy],
+) -> io::Result<Vec<(String, drive_store::VersionFile)>> {
+    copies
+        .iter()
+        .map(|c| {
+            let file = store.version_file(c.t, &c.key)?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "A copy is no longer in the backup.",
+                )
+            })?;
+            Ok((c.inner.clone(), file))
+        })
+        .collect()
 }
 
 /// Files under `rel` in the current copy, as (path inside the zip, file).
@@ -700,16 +738,26 @@ async fn download(
                 "Choose a file to download a version of.",
             ));
         }
-        let base = store.versions_dir().join(at.to_string());
-        let path = base.join(&rel);
-        let ok = plain_meta(&path).is_some_and(|m| m.is_file()) && inside(&base, &path).is_some();
-        if !ok {
-            return Err(fail(
-                StatusCode::NOT_FOUND,
-                "Luna couldn't find that version of this file.",
-            ));
-        }
-        return file_response(&path, file_name(&rel)).await;
+        // A version kept as a patch is rebuilt into a temporary file first.
+        let version = {
+            let store = store.clone();
+            let rel = rel.clone();
+            tokio::task::spawn_blocking(move || store.version_file(at, &rel))
+                .await
+                .map_err(|_| io_error(io::Error::other("join")))?
+        };
+        let version = match version {
+            Ok(Some(version)) => version,
+            Ok(None) => {
+                return Err(fail(
+                    StatusCode::NOT_FOUND,
+                    "Luna couldn't find that version of this file.",
+                ));
+            }
+            Err(e) => return Err(read_error(e)),
+        };
+        let path = version.path.clone();
+        return file_response(&path, file_name(&rel), version).await;
     }
 
     let base = store.current_dir();
@@ -717,27 +765,75 @@ async fn download(
     let Some(md) = plain_meta(&path) else {
         // Not in the current copy: a deleted file or folder, from its newest copy.
         return match deleted_copies(&store, &manifest, &rel) {
-            Some((false, entries)) => match entries.first() {
-                Some((_, copy)) => file_response(copy, file_name(&rel)).await,
-                None => Err(not_found()),
-            },
-            Some((true, entries)) => zip_response(&rel, entries).await,
+            Some((false, copies)) => {
+                let copies = {
+                    let store = store.clone();
+                    tokio::task::spawn_blocking(move || open_copies(&store, &copies))
+                        .await
+                        .map_err(|_| io_error(io::Error::other("join")))?
+                        .map_err(read_error)?
+                };
+                match copies.into_iter().next() {
+                    Some((_, copy)) => {
+                        let path = copy.path.clone();
+                        file_response(&path, file_name(&rel), copy).await
+                    }
+                    None => Err(not_found()),
+                }
+            }
+            Some((true, copies)) => zip_deleted_response(&store, &rel, copies).await,
             None => Err(not_found()),
         };
     };
     if inside(&base, &path).is_none() {
         return Err(not_found());
     }
+    // Nothing changes a file in `current/` in place while it is being read.
+    let read = store.begin_read().map_err(read_error)?;
     if md.is_file() {
-        return file_response(&path, file_name(&rel)).await;
+        return file_response(&path, file_name(&rel), read).await;
     }
 
     // A folder downloads as one zip, with the folder's name on the top level.
-    zip_response(&rel, folder_entries(&store, &rel)?).await
+    zip_response(&rel, folder_entries(&store, &rel)?, Box::new(read)).await
+}
+
+/// A deleted folder's copies as one zip.
+async fn zip_deleted_response(
+    store: &Store,
+    rel: &str,
+    copies: Vec<DeletedCopy>,
+) -> Result<Response, ApiError> {
+    let store = store.clone();
+    let opened = tokio::task::spawn_blocking(move || open_copies(&store, &copies))
+        .await
+        .map_err(|_| io_error(io::Error::other("join")))?
+        .map_err(read_error)?;
+    let entries = opened
+        .iter()
+        .map(|(inner, file)| (inner.clone(), file.path.clone()))
+        .collect();
+    // The rebuilt files stay until the zip is written.
+    zip_response(rel, entries, Box::new(opened)).await
+}
+
+/// A read that failed because the backup is changing gets a plain "busy".
+fn read_error(e: io::Error) -> ApiError {
+    if e.kind() == io::ErrorKind::WouldBlock {
+        return fail(
+            StatusCode::CONFLICT,
+            "This backup is busy right now. Try again in a minute.",
+        );
+    }
+    io_error(e)
 }
 
 /// Streams `entries` (path inside the folder, file) as one zip named after `rel`.
-async fn zip_response(rel: &str, entries: Vec<(String, PathBuf)>) -> Result<Response, ApiError> {
+async fn zip_response(
+    rel: &str,
+    entries: Vec<(String, PathBuf)>,
+    keep: Box<dyn std::any::Any + Send>,
+) -> Result<Response, ApiError> {
     let root = files::zip_archive_basename(rel);
     let entries: Vec<(String, PathBuf)> = entries
         .into_iter()
@@ -745,6 +841,7 @@ async fn zip_response(rel: &str, entries: Vec<(String, PathBuf)>) -> Result<Resp
         .collect();
     let zip_fail = "Luna couldn't prepare that download. Try again.";
     stream_zip_response(&format!("{root}.zip"), move |tmp: &Path| {
+        let _keep = keep;
         let out =
             fs::File::create(tmp).map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, zip_fail))?;
         photos::write_items_zip(&entries, out, files::ZIP_MAX_FILES)
@@ -804,7 +901,7 @@ fn restore_name(dir: &Path, name: &str, is_dir: bool, now: i64) -> Option<String
 }
 
 /// Copies deleted copies back out: each lands at its path inside `dest`.
-fn copy_entries(entries: &[(String, PathBuf)], dest: &Path) -> io::Result<()> {
+fn copy_entries(entries: &[(String, drive_store::VersionFile)], dest: &Path) -> io::Result<()> {
     for (inner, copy) in entries {
         let to = if inner.is_empty() {
             dest.to_path_buf()
@@ -816,7 +913,7 @@ fn copy_entries(entries: &[(String, PathBuf)], dest: &Path) -> io::Result<()> {
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent)?;
         }
-        copy_tree(copy, &to)?;
+        copy_tree(&copy.path, &to)?;
     }
     Ok(())
 }
@@ -900,7 +997,7 @@ async fn restore(
 
     // Everything that needs the database happens here, then the lock is dropped
     // before the copy starts.
-    let (src, copies, dest, final_name, parent_rel, slot) = {
+    let (store, src, copies, dest, final_name, parent_rel, slot) = {
         let conn = lock_db(&state)?;
         let (store, manifest) = find_visible(&conn, &user, &drive_id, &id)?;
         // Held until the copy below finishes, so no backup run can write into
@@ -1096,6 +1193,7 @@ async fn restore(
                 )
             })?;
         (
+            store,
             src,
             copies,
             dest_dir.join(&final_name),
@@ -1109,9 +1207,18 @@ async fn restore(
     // ends even if this request is dropped (client disconnects).
     tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        match copies {
-            Some(entries) => copy_entries(&entries, &dest),
-            None => copy_tree(&src, &dest),
+        match (copies, at) {
+            // Rebuilt here, not under the database lock, since a patched version
+            // takes a copy of the file first.
+            (Some(copies), _) => copy_entries(&open_copies(&store, &copies)?, &dest),
+            (None, Some(t)) => match store.version_file(t, &rel)? {
+                Some(version) => copy_tree(&version.path, &dest),
+                None => Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "That version is no longer in the backup.",
+                )),
+            },
+            (None, None) => copy_tree(&src, &dest),
         }
     })
         .await

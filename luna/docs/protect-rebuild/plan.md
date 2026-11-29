@@ -42,13 +42,13 @@ What's included:
 
 ## 3. Versions and retention (both destinations)
 - Latest version always, plus at most 3 earlier ones: about 1 day, 1 week and 1 month old. Only files that changed have any. Deleted files: 30 days, then gone (clock frozen while the source is missing or gone, §2).
-- Cloud versions cost only changed chunks. Drive versions are full copies unless the filesystem shares blocks (reflink), so the short history matters most there.
+- Cloud versions cost only changed chunks. Drive versions of files under 1 MiB are full copies; bigger files keep only the changed blocks, so the short history matters most for small files there.
 - The latest version is never thinned. When the target fills up, the oldest versions go first, with a warning, never silently.
 
 ## 4. Drive backups
 Storage on the target drive, under Luna's namespace: `.luna-<uuid>-backups/<protection-id>/`
 - `current/`: plain files mirroring the source, readable on any computer.
-- `versions/<timestamp>/`: earlier copies of changed or deleted files only. Saving a version **moves** the old file there (free), then the new one is written temp-file-then-rename (`copy_atomic`). Never hardlink and write in place: that would change the saved version too.
+- `versions/<timestamp>/`: earlier copies of changed or deleted files only. Saving a version of a file under 1 MiB **moves** the old file there (free), then the new one is written temp-file-then-rename (`copy_atomic`). A bigger file is updated in place instead: the old bytes of the changed 4 KiB blocks go into a reverse patch first (`drive_patch.rs`), and a marker in the store lets the next run roll back a stopped update. Never hardlink: that would change the saved version too.
 - **Target filesystems** (`fsprobe.rs`): on exFAT/FAT, names differing only in case (`a` / `A`) would overwrite each other, so the second is stored with a suffix and reported; files over 4 GiB can't go on FAT and are reported by name. Nothing is skipped silently.
 - The Backups folder lives under a `.luna-` name, which the file API seals, so it gets an API alias the way Trash does (`real_rel`, `files/mod.rs`).
 - `manifest.json`: protection id, source description, owner, grants at the last run, run history. The drive describes itself, so it works if the drive moves to another Luna or the system DB is lost.

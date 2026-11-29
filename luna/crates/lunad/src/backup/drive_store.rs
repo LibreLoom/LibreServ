@@ -3,22 +3,28 @@
 //! Layout: `<target-root>/{prefix}-backups/<protection-id>/`
 //! - `current/`: plain files mirroring the source.
 //! - `versions/<unix-seconds>/<rel>`: earlier copies of changed or deleted
-//!   files, moved there (never hardlinked) when replaced.
+//!   files. A deleted file's last copy is moved there whole. A big file that
+//!   changed is updated in place in `current/` and its earlier version is a
+//!   small reverse patch of just the blocks that changed
+//!   ([`super::drive_patch`]); a smaller changed file's old copy is moved there
+//!   whole. Only `current/` is meant to be browsed on another computer.
 //! - `manifest.json`: what this backup is, so the drive describes itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
 use super::access_list::AccessList;
+use super::drive_patch::{self as patch, Kind};
 use crate::drives::layout::Layout;
 
 pub const MANIFEST: &str = "manifest.json";
-pub const MANIFEST_FORMAT: u32 = 1;
+pub const MANIFEST_FORMAT: u32 = 2;
 
 /// How long a deleted file's last copy is kept (plan §3).
 pub const DELETED_KEEP_SECS: i64 = 30 * 86_400;
@@ -32,6 +38,18 @@ const VERSION_BUCKETS: [i64; 3] = [DAY_SECS, 7 * DAY_SECS, 31 * DAY_SECS];
 /// FAT stores modification times at 2-second precision, so a copy written
 /// there reads back up to one second off. Two seconds counts as unchanged.
 const MTIME_TOLERANCE_SECS: i64 = 2;
+
+/// A changed file at least this big (old or new) is updated in place and its
+/// old copy kept as a patch. Smaller files are cheap to copy whole, and keep
+/// the safer write-aside-then-rename update.
+const IN_PLACE_MIN: u64 = 1024 * 1024;
+
+/// Written inside the store while a file in `current/` is being changed in
+/// place. If Luna stops partway, the next run finds it and puts the file back.
+const UPDATE_MARKER: &str = ".update-in-progress.json";
+
+/// The most patches one rebuild will follow, so a damaged pointer loop ends.
+const MAX_CHAIN: usize = 10_000;
 
 const FAT32_MAX_FILE: u64 = 4 * 1024 * 1024 * 1024 - 1;
 
@@ -128,7 +146,9 @@ impl Store {
         let root = ensure_dir(target_root, &[backups.as_str(), protection_id])?;
         ensure_dir(&root, &["current"])?;
         ensure_dir(&root, &["versions"])?;
-        Ok(Store { root })
+        let store = Store { root };
+        store.recover()?;
+        Ok(store)
     }
 
     /// The store if it already exists; never creates anything.
@@ -200,6 +220,7 @@ impl Store {
         src_meta: &std::fs::Metadata,
         now: i64,
     ) -> std::io::Result<Put> {
+        self.recover()?;
         // A live answers database is copied through SQLite's own snapshot,
         // never as a raw file: a hot journal or an in-flight write would
         // otherwise leave a torn backup.
@@ -243,7 +264,7 @@ impl Store {
                 if meta.len() == src_meta.len() && same_mtime(&meta, src_meta) {
                     return Ok(Put::Unchanged);
                 }
-                true
+                Some(meta)
             }
             Ok(_) => {
                 return Err(io::Error::new(
@@ -253,30 +274,51 @@ impl Store {
             }
             // A missing parent folder (or a file where one should be) is left
             // to ensure_dir below, which reports it as before.
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => false,
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => None,
             Err(e) => return Err(e),
         };
         ensure_dir(&self.current_dir(), &segs[..segs.len() - 1])?;
 
+        // A big file that changed: write only the blocks that differ and keep
+        // the old bytes of those blocks as the earlier version.
+        if let Some(old_meta) = &existing
+            && old_meta.len().max(src_meta.len()) >= IN_PLACE_MIN
+            && let Some(put) =
+                self.update_in_place(rel, &segs, src, src_meta, old_meta, &dst, now)?
+        {
+            return Ok(put);
+        }
+
         // Copy first: until the new copy is complete, the old one stays put.
         let staged = stage_copy(src, src_meta, &dst)?;
         let mut moved_old = None;
-        if existing {
-            let (old, parents) = self.version_paths(now, rel)?;
+        if existing.is_some() {
+            let t = self.next_free_time(rel, now)?;
+            let (old, parents) = self.version_paths(t, rel)?;
             let parents: Vec<&str> = parents.iter().map(String::as_str).collect();
             check_real_dirs(&self.versions_dir(), &parents)?;
             fs::rename(&dst, &old)?;
-            moved_old = Some(old);
+            // A patch that restored from the file now in `versions/` follows it.
+            if let Err(e) = self.repoint(rel, patch::CURRENT, t, None) {
+                let _ = fs::rename(&old, &dst);
+                return Err(e);
+            }
+            moved_old = Some((old, t));
         }
         check_real_dirs(&self.current_dir(), &segs[..segs.len() - 1])?;
         if let Err(e) = staged.persist(&dst) {
             // Dropping the failed temp file removes it. Put the old copy back.
-            if let Some(old) = moved_old {
+            if let Some((old, t)) = moved_old {
                 let _ = fs::rename(&old, &dst);
+                let _ = self.repoint(rel, t, patch::CURRENT, None);
             }
             return Err(e);
         }
-        Ok(if existing { Put::Updated } else { Put::Added })
+        Ok(if existing.is_some() {
+            Put::Updated
+        } else {
+            Put::Added
+        })
     }
 
     /// The source no longer has `rel`: move `current/<rel>` to
@@ -284,6 +326,7 @@ impl Store {
     pub fn remove(&self, rel: &str, now: i64) -> std::io::Result<bool> {
         let segs = rel_segments(rel)?;
         self.check_dirs()?;
+        self.recover()?;
         let src = join_rel(&self.current_dir(), &segs);
         match fs::symlink_metadata(&src) {
             Ok(meta) if meta.is_file() => {}
@@ -296,10 +339,14 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e),
         }
-        let (old, parents) = self.version_paths(now, rel)?;
+        let t = self.next_free_time(rel, now)?;
+        let (old, parents) = self.version_paths(t, rel)?;
         let parents: Vec<&str> = parents.iter().map(String::as_str).collect();
         check_real_dirs(&self.versions_dir(), &parents)?;
         fs::rename(&src, &old)?;
+        // A patch that restored from the file in `current/` now restores from
+        // this whole copy.
+        self.repoint(rel, patch::CURRENT, t, None)?;
         prune_empty_parents(&src, &self.current_dir());
         Ok(true)
     }
@@ -347,6 +394,7 @@ impl Store {
     /// inside its 30 days always keeps its latest copy, whatever the age
     /// buckets say, since that copy is the file's last version.
     pub fn thin(&self, manifest: &mut Manifest, now: i64) -> std::io::Result<u64> {
+        self.recover()?;
         for rel in self.current_files()? {
             manifest.deleted.remove(&rel);
         }
@@ -386,8 +434,10 @@ impl Store {
                 }
                 _ => keep_versions(&times, now),
             };
-            for t in times.iter().filter(|t| !keep.contains(t)) {
-                if remove_file_if_exists(&self.version_path(*t, rel)?)? {
+            // Newest first, so an older patch that leans on a dropped entry is
+            // folded into the one before it, never left pointing at nothing.
+            for t in times.iter().rev().filter(|t| !keep.contains(t)) {
+                if self.drop_version(rel, *t)? {
                     removed += 1;
                 }
             }
@@ -404,6 +454,7 @@ impl Store {
     /// bytes, so the caller can retry its write. `current/` is never touched.
     /// Returns the bytes freed, or 0 when nothing is left to remove.
     pub fn free_space_by_thinning(&self, manifest: &mut Manifest, now: i64) -> io::Result<u64> {
+        self.recover()?;
         let clock = manifest.clock(now);
         let times = self.version_times()?;
 
@@ -465,6 +516,399 @@ impl Store {
         Ok(0)
     }
 
+    /// Every earlier entry for `rel`, oldest first, with what each one is.
+    fn entries_of(&self, rel: &str) -> io::Result<Vec<(i64, Kind)>> {
+        let mut out = Vec::new();
+        for t in self.version_times()? {
+            let Some(path) = self.version_path_checked(t, rel)? else {
+                continue;
+            };
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() => out.push((t, patch::kind(&path)?)),
+                Ok(_) => {}
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The time for a new entry for `rel`: `now`, or just after its newest
+    /// entry when the clock went backwards. An entry is never overwritten, since
+    /// an older patch may lean on it.
+    fn next_free_time(&self, rel: &str, now: i64) -> io::Result<i64> {
+        let newest = self.entries_of(rel)?.last().map(|(t, _)| *t);
+        Ok(newest.map_or(now, |t| now.max(t + 1)))
+    }
+
+    /// Points every patch of `rel` that restores from `from` at `to` instead.
+    fn repoint(&self, rel: &str, from: i64, to: i64, except: Option<i64>) -> io::Result<()> {
+        for (t, kind) in self.entries_of(rel)? {
+            if Some(t) != except
+                && let Kind::Patch(header) = kind
+                && header.base_t == from
+            {
+                patch::set_base(&self.version_path(t, rel)?, to)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn marker_path(&self) -> PathBuf {
+        self.root.join(UPDATE_MARKER)
+    }
+
+    /// Finishes what a stopped in-place update left behind: puts the file in
+    /// `current/` back to how it was, from the patch written before the first
+    /// block changed. The next run then updates it again. Safe to repeat.
+    pub fn recover(&self) -> io::Result<()> {
+        let text = match fs::read_to_string(self.marker_path()) {
+            Ok(text) => text,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let Some(_write) = gate_write(&self.root) else {
+            return Err(io::Error::new(
+                ErrorKind::WouldBlock,
+                "This backup is being read right now.",
+            ));
+        };
+        if let Ok(marker) = serde_json::from_str::<UpdateMarker>(&text) {
+            self.roll_back(&marker.rel, marker.t)?;
+        }
+        remove_file_if_exists(&self.marker_path())?;
+        Ok(())
+    }
+
+    /// Undoes an in-place update of `rel` whose patch is at time `t`.
+    fn roll_back(&self, rel: &str, t: i64) -> io::Result<()> {
+        let patch_path = self.version_path(t, rel)?;
+        let cur = join_rel(&self.current_dir(), &rel_segments(rel)?);
+        patch::read_patch(&patch_path)?;
+        let mut file = open_rw_no_follow(&cur)?;
+        patch::apply(&patch_path, &mut file, true)?;
+        drop(file);
+        self.repoint(rel, t, patch::CURRENT, Some(t))?;
+        remove_file_if_exists(&patch_path)?;
+        prune_empty_parents(&patch_path, &self.versions_dir());
+        Ok(())
+    }
+
+    /// Changes only the blocks of `current/<rel>` that differ from `src`, after
+    /// saving their old bytes as a patch in `versions/`. `None` means the file
+    /// changed too much (or is being read), so the caller copies it whole.
+    #[allow(clippy::too_many_arguments)]
+    fn update_in_place(
+        &self,
+        rel: &str,
+        segs: &[&str],
+        src: &Path,
+        src_meta: &fs::Metadata,
+        old_meta: &fs::Metadata,
+        dst: &Path,
+        now: i64,
+    ) -> io::Result<Option<Put>> {
+        // A download of this backup that is streaming right now must not see
+        // a half-changed file, so it gets the whole-copy update instead.
+        let Some(_write) = gate_write(&self.root) else {
+            return Ok(None);
+        };
+        check_real_dirs(&self.current_dir(), &segs[..segs.len() - 1])?;
+        let mut src_file = fs::File::open(src).map_err(|e| {
+            if e.kind() == ErrorKind::NotFound {
+                io::Error::new(ErrorKind::NotFound, "The file is no longer in the source.")
+            } else {
+                e
+            }
+        })?;
+        let mut dst_file = open_rw_no_follow(dst)?;
+        let (old_len, new_len) = (old_meta.len(), src_meta.len());
+        let src_mtime = src_meta.modified()?;
+
+        let t = self.next_free_time(rel, now)?;
+        let (final_path, parents) = self.version_paths(t, rel)?;
+        let name = final_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let tmp =
+            final_path.with_file_name(format!(".{name}.tmp-{}", uuid::Uuid::new_v4().simple()));
+        let mut staged = Staged {
+            path: tmp.clone(),
+            file: Some(create_new_file(&tmp)?),
+        };
+        let header = patch::Header::new(old_len, old_meta.modified()?, patch::CURRENT);
+        let ranges = {
+            let mut out = BufWriter::new(staged.file());
+            let ranges = patch::build(
+                &mut dst_file,
+                old_len,
+                &mut src_file,
+                new_len,
+                &header,
+                &mut out,
+            )?;
+            out.flush()?;
+            ranges
+        };
+        let Some(ranges) = ranges else {
+            return Ok(None);
+        };
+        if ranges.is_empty() && old_len == new_len {
+            // The bytes are the same and only the date differs: nothing to
+            // keep, just remember the new date.
+            dst_file.set_modified(src_mtime)?;
+            return Ok(Some(Put::Unchanged));
+        }
+        staged.file().sync_all()?;
+        let parents: Vec<&str> = parents.iter().map(String::as_str).collect();
+        check_real_dirs(&self.versions_dir(), &parents)?;
+        staged.persist(&final_path)?;
+
+        // From here the file in `current/` is changing: the marker says so.
+        let marker = serde_json::to_vec(&UpdateMarker {
+            rel: rel.to_string(),
+            t,
+        })
+        .map_err(io::Error::other)?;
+        {
+            let mut file = fs::File::create(self.marker_path())?;
+            file.write_all(&marker)?;
+            file.sync_all()?;
+        }
+        let changed = (|| -> io::Result<()> {
+            dst_file.set_len(new_len)?;
+            let mut buf = vec![0u8; 1024 * 1024];
+            for (offset, len) in &ranges {
+                src_file.seek(SeekFrom::Start(*offset))?;
+                dst_file.seek(SeekFrom::Start(*offset))?;
+                let mut left = *len;
+                while left > 0 {
+                    let take = left.min(buf.len() as u64) as usize;
+                    src_file.read_exact(&mut buf[..take])?;
+                    dst_file.write_all(&buf[..take])?;
+                    left -= take as u64;
+                }
+            }
+            dst_file.sync_all()?;
+            dst_file.set_modified(src_mtime)?;
+            dst_file.sync_all()?;
+            // The patch before this one restored from `current/`, which is now
+            // different: it restores from this one's result instead.
+            self.repoint(rel, patch::CURRENT, t, Some(t))
+        })();
+        drop(dst_file);
+        match changed {
+            Ok(()) => {
+                remove_file_if_exists(&self.marker_path())?;
+                Ok(Some(Put::Updated))
+            }
+            Err(e) => {
+                // Put the file back, so the run reports one clear failure and
+                // `current/` is never left half-changed.
+                if self.roll_back(rel, t).is_ok() {
+                    let _ = remove_file_if_exists(&self.marker_path());
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Drops one earlier entry of `rel`. An older patch that restores from it
+    /// is first rewritten so it no longer needs it. Returns whether it existed.
+    fn drop_version(&self, rel: &str, t: i64) -> io::Result<bool> {
+        let entries = self.entries_of(rel)?;
+        let Some(&(_, kind)) = entries.iter().find(|(entry_t, _)| *entry_t == t) else {
+            return Ok(false);
+        };
+        for (dependent, dependent_kind) in &entries {
+            if let Kind::Patch(header) = dependent_kind
+                && header.base_t == t
+            {
+                self.fold_into(rel, *dependent, t, kind)?;
+            }
+        }
+        remove_file_if_exists(&self.version_path(t, rel)?)
+    }
+
+    /// Rewrites the patch at `dependent_t` so it no longer needs the entry at
+    /// `dropped_t`. Joined with a patch, it becomes one patch. Applied to a
+    /// whole copy, it becomes a whole copy. The old file is replaced in one
+    /// rename, so it is valid before and after.
+    fn fold_into(
+        &self,
+        rel: &str,
+        dependent_t: i64,
+        dropped_t: i64,
+        dropped: Kind,
+    ) -> io::Result<()> {
+        let dependent = self.version_path(dependent_t, rel)?;
+        let gone = self.version_path(dropped_t, rel)?;
+        let name = dependent
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let tmp =
+            dependent.with_file_name(format!(".{name}.tmp-{}", uuid::Uuid::new_v4().simple()));
+        let made = (|| -> io::Result<()> {
+            let mut file = create_new_file(&tmp)?;
+            match dropped {
+                Kind::Patch(_) => {
+                    let mut out = BufWriter::new(&mut file);
+                    patch::compose(&dependent, &gone, &mut out)?;
+                    out.flush()?;
+                }
+                Kind::Full => {
+                    io::copy(&mut fs::File::open(&gone)?, &mut file)?;
+                    patch::apply(&dependent, &mut file, false)?;
+                }
+            }
+            file.sync_all()
+        })();
+        match made {
+            Ok(()) => fs::rename(&tmp, &dependent),
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
+    }
+
+    /// Size and modification time (seconds) of `rel` as it was at `t`, or
+    /// `None` when there is no entry at that time.
+    pub fn version_meta(&self, t: i64, rel: &str) -> io::Result<Option<(u64, i64)>> {
+        self.recover()?;
+        let Some(path) = self.version_path_checked(t, rel)? else {
+            return Ok(None);
+        };
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => meta,
+            Ok(_) => return Ok(None),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(Some(match patch::kind(&path)? {
+            Kind::Full => (meta.len(), mtime_secs(&meta)),
+            Kind::Patch(header) => (header.old_size, header.old_mtime_secs),
+        }))
+    }
+
+    /// `rel` as it was at `t`, as a plain file. A whole copy is read where it
+    /// sits. A patch is rebuilt into a temporary file that goes away when the
+    /// returned value is dropped. `None` when there is no entry at that time.
+    pub fn version_file(&self, t: i64, rel: &str) -> io::Result<Option<VersionFile>> {
+        let Some((size, mtime)) = self.version_meta(t, rel)? else {
+            return Ok(None);
+        };
+        let Some(path) = self.version_path_checked(t, rel)? else {
+            return Ok(None);
+        };
+        // Follow the pointers until a whole copy or `current/`.
+        let mut chain: Vec<PathBuf> = Vec::new();
+        let mut at = t;
+        let base: Option<PathBuf> = loop {
+            let here = self
+                .version_path_checked(at, rel)?
+                .ok_or_else(not_found_file)?;
+            match patch::kind(&here)? {
+                Kind::Full => {
+                    if chain.is_empty() {
+                        return Ok(Some(VersionFile {
+                            path,
+                            size,
+                            mtime,
+                            temp: false,
+                        }));
+                    }
+                    break Some(here);
+                }
+                Kind::Patch(header) => {
+                    chain.push(here);
+                    if header.base_t == patch::CURRENT {
+                        break None;
+                    }
+                    if header.base_t <= at || chain.len() > MAX_CHAIN {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            "An earlier version of this file is damaged.",
+                        ));
+                    }
+                    at = header.base_t;
+                    let next = self.version_path_checked(at, rel)?;
+                    if !next
+                        .is_some_and(|p| matches!(fs::symlink_metadata(p), Ok(m) if m.is_file()))
+                    {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            "An earlier version of this file is missing a piece.",
+                        ));
+                    }
+                }
+            }
+        };
+        let tmp = self
+            .versions_dir()
+            .join(format!(".rebuild.tmp-{}", uuid::Uuid::new_v4().simple()));
+        let guard = VersionFile {
+            path: tmp.clone(),
+            size,
+            mtime,
+            temp: true,
+        };
+        let mut out = create_new_file(&tmp)?;
+        match base {
+            Some(whole) => {
+                io::copy(&mut fs::File::open(whole)?, &mut out)?;
+            }
+            None => {
+                // The newest patch leans on the file in `current/`.
+                let _read = self.begin_read()?;
+                let cur = join_rel(&self.current_dir(), &rel_segments(rel)?);
+                if !fs::symlink_metadata(&cur)?.is_file() {
+                    return Err(not_found_file());
+                }
+                io::copy(&mut fs::File::open(cur)?, &mut out)?;
+            }
+        }
+        for step in chain.iter().rev() {
+            patch::apply(step, &mut out, false)?;
+        }
+        out.sync_all()?;
+        Ok(Some(guard))
+    }
+
+    /// Marks that `current/` is being read, so no file in it is changed in
+    /// place meanwhile. Fails while a file is being changed.
+    pub fn begin_read(&self) -> io::Result<ReadGuard> {
+        let mut gates = GATES.lock().unwrap_or_else(|p| p.into_inner());
+        let gate = gates.entry(self.root.clone()).or_default();
+        if gate.writing {
+            return Err(io::Error::new(
+                ErrorKind::WouldBlock,
+                "This backup is busy right now.",
+            ));
+        }
+        gate.readers += 1;
+        Ok(ReadGuard {
+            root: self.root.clone(),
+        })
+    }
+
+    /// `versions/<t>/<rel>` for reading: `None` when a folder on the way is a
+    /// link or missing, since the drive's contents are not trusted.
+    fn version_path_checked(&self, t: i64, rel: &str) -> io::Result<Option<PathBuf>> {
+        let segs = rel_segments(rel)?;
+        let stamp = t.to_string();
+        let mut parents: Vec<&str> = vec![stamp.as_str()];
+        parents.extend(&segs[..segs.len() - 1]);
+        if check_real_dirs(&self.versions_dir(), &parents).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(join_rel(&self.versions_dir().join(&stamp), &segs)))
+    }
+
     /// `versions/<t>/<rel>`.
     fn version_path(&self, t: i64, rel: &str) -> io::Result<PathBuf> {
         Ok(join_rel(
@@ -484,6 +928,98 @@ impl Store {
         ensure_dir(&self.versions_dir(), &refs)?;
         Ok((join_rel(&self.versions_dir().join(&stamp), &segs), parents))
     }
+}
+
+/// A file in `versions/` as a plain file on disk.
+#[derive(Debug)]
+pub struct VersionFile {
+    pub path: PathBuf,
+    pub size: u64,
+    /// Modification time, whole seconds.
+    pub mtime: i64,
+    /// Rebuilt from patches: the file goes away when this is dropped.
+    temp: bool,
+}
+
+impl Drop for VersionFile {
+    fn drop(&mut self) {
+        if self.temp {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn not_found_file() -> io::Error {
+    io::Error::new(ErrorKind::NotFound, "The file is no longer in the backup.")
+}
+
+#[derive(Serialize, Deserialize)]
+struct UpdateMarker {
+    rel: String,
+    t: i64,
+}
+
+/// Who is reading `current/` or changing a file in it, per store.
+#[derive(Default)]
+struct Gate {
+    readers: usize,
+    writing: bool,
+}
+
+static GATES: LazyLock<Mutex<HashMap<PathBuf, Gate>>> = LazyLock::new(Mutex::default);
+
+/// Held while something reads `current/`. See [`Store::begin_read`].
+#[derive(Debug)]
+pub struct ReadGuard {
+    root: PathBuf,
+}
+
+impl Drop for ReadGuard {
+    fn drop(&mut self) {
+        let mut gates = GATES.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(gate) = gates.get_mut(&self.root) {
+            gate.readers = gate.readers.saturating_sub(1);
+        }
+    }
+}
+
+/// Held while a file in `current/` is changed in place.
+struct WriteGuard {
+    root: PathBuf,
+}
+
+impl Drop for WriteGuard {
+    fn drop(&mut self) {
+        let mut gates = GATES.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(gate) = gates.get_mut(&self.root) {
+            gate.writing = false;
+        }
+    }
+}
+
+/// `None` while anything is reading `current/` or another update is running.
+fn gate_write(root: &Path) -> Option<WriteGuard> {
+    let mut gates = GATES.lock().unwrap_or_else(|p| p.into_inner());
+    let gate = gates.entry(root.to_path_buf()).or_default();
+    if gate.readers > 0 || gate.writing {
+        return None;
+    }
+    gate.writing = true;
+    Some(WriteGuard {
+        root: root.to_path_buf(),
+    })
+}
+
+/// Open an existing file for reading and writing, never through a link.
+fn open_rw_no_follow(path: &Path) -> io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    opts.open(path)
 }
 
 /// Every backup store on the drive mounted at `target_root`.
@@ -874,7 +1410,7 @@ fn stage_copy(src: &Path, src_meta: &fs::Metadata, dst: &Path) -> io::Result<Sta
 }
 
 /// Modification time in whole seconds since the Unix epoch.
-fn mtime_secs(meta: &fs::Metadata) -> i64 {
+pub(crate) fn mtime_secs(meta: &fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .map_or(0, |t| match t.duration_since(UNIX_EPOCH) {
@@ -1362,5 +1898,209 @@ mod tests {
         let store = Store::open(target.path(), &layout(), ID).unwrap();
         let mut m = manifest();
         assert_eq!(store.free_space_by_thinning(&mut m, NOW).unwrap(), 0);
+    }
+
+    /// 2 MiB of repeatable bytes that differ with `seed`.
+    fn big(seed: u8) -> Vec<u8> {
+        (0..2 * 1024 * 1024usize)
+            .map(|i| ((i * 7 + i / 251) as u8).wrapping_add(seed))
+            .collect()
+    }
+
+    /// The big file after a few scattered edits, so a diff finds few blocks.
+    fn edited(base: &[u8], marks: &[(usize, u8)]) -> Vec<u8> {
+        let mut out = base.to_vec();
+        for (at, byte) in marks {
+            out[*at] = *byte;
+        }
+        out
+    }
+
+    fn put_big(store: &Store, dir: &Path, body: &[u8], mtime: i64, now: i64) -> Put {
+        let s = source(dir, "db.sqlite", body, mtime);
+        store.put("db.sqlite", &s, &meta(&s), now).unwrap()
+    }
+
+    fn rebuilt(store: &Store, t: i64) -> Vec<u8> {
+        let file = store.version_file(t, "db.sqlite").unwrap().unwrap();
+        fs::read(&file.path).unwrap()
+    }
+
+    #[test]
+    fn a_big_file_is_updated_in_place_and_each_version_is_a_small_patch() {
+        let target = tempfile::tempdir().unwrap();
+        let store = Store::open(target.path(), &layout(), ID).unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let v1 = big(1);
+        let v2 = edited(&v1, &[(10, 9), (900_000, 9)]);
+        let v3 = edited(&v2, &[(900_000, 7), (1_500_000, 7)]);
+
+        assert_eq!(put_big(&store, src_dir.path(), &v1, 1_000, 100), Put::Added);
+        assert_eq!(
+            put_big(&store, src_dir.path(), &v2, 2_000, 200),
+            Put::Updated
+        );
+        assert_eq!(
+            put_big(&store, src_dir.path(), &v3, 3_000, 300),
+            Put::Updated
+        );
+
+        let current = store.current_dir().join("db.sqlite");
+        assert_eq!(fs::read(&current).unwrap(), v3);
+        assert_eq!(mtime_secs(&meta(&current)), 3_000);
+        assert_eq!(store.version_times().unwrap(), vec![200, 300]);
+        // A few blocks each, not 2 MiB each.
+        for t in [200, 300] {
+            let path = store.versions_dir().join(t.to_string()).join("db.sqlite");
+            assert!(fs::metadata(path).unwrap().len() < 64 * 1024);
+        }
+        assert_eq!(rebuilt(&store, 200), v1);
+        assert_eq!(rebuilt(&store, 300), v2);
+        assert_eq!(
+            store.version_meta(200, "db.sqlite").unwrap(),
+            Some((v1.len() as u64, 1_000))
+        );
+        assert_eq!(
+            store.version_meta(300, "db.sqlite").unwrap(),
+            Some((v2.len() as u64, 2_000))
+        );
+        // The rebuilt copies were temporary.
+        assert!(walk_files(&store.versions_dir()).unwrap().len() == 2);
+    }
+
+    #[test]
+    fn a_file_with_only_a_new_date_makes_no_version() {
+        let target = tempfile::tempdir().unwrap();
+        let store = Store::open(target.path(), &layout(), ID).unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let v1 = big(2);
+        put_big(&store, src_dir.path(), &v1, 1_000, 100);
+        assert_eq!(
+            put_big(&store, src_dir.path(), &v1, 9_000, 200),
+            Put::Unchanged
+        );
+        assert!(store.version_times().unwrap().is_empty());
+        let current = store.current_dir().join("db.sqlite");
+        assert_eq!(mtime_secs(&meta(&current)), 9_000);
+    }
+
+    #[test]
+    fn a_file_that_changed_almost_entirely_is_copied_whole() {
+        let target = tempfile::tempdir().unwrap();
+        let store = Store::open(target.path(), &layout(), ID).unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let v1 = big(3);
+        let v2 = big(4);
+        put_big(&store, src_dir.path(), &v1, 1_000, 100);
+        assert_eq!(
+            put_big(&store, src_dir.path(), &v2, 2_000, 200),
+            Put::Updated
+        );
+        let kept = store.versions_dir().join("200/db.sqlite");
+        assert_eq!(fs::read(kept).unwrap(), v1);
+        assert_eq!(rebuilt(&store, 200), v1);
+    }
+
+    #[test]
+    fn a_reader_keeps_the_update_from_touching_the_file_in_place() {
+        let target = tempfile::tempdir().unwrap();
+        let store = Store::open(target.path(), &layout(), ID).unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let v1 = big(5);
+        let v2 = edited(&v1, &[(10, 9)]);
+        put_big(&store, src_dir.path(), &v1, 1_000, 100);
+        let reader = store.begin_read().unwrap();
+        assert_eq!(
+            put_big(&store, src_dir.path(), &v2, 2_000, 200),
+            Put::Updated
+        );
+        drop(reader);
+        // Whole copy moved aside, new copy renamed in: an open file never tears.
+        assert_eq!(
+            fs::read(store.versions_dir().join("200/db.sqlite")).unwrap(),
+            v1
+        );
+        assert_eq!(fs::read(store.current_dir().join("db.sqlite")).unwrap(), v2);
+    }
+
+    #[test]
+    fn dropping_a_middle_version_keeps_the_older_one_restorable() {
+        let target = tempfile::tempdir().unwrap();
+        let store = Store::open(target.path(), &layout(), ID).unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let v1 = big(6);
+        let v2 = edited(&v1, &[(100, 1), (700_000, 1)]);
+        let v3 = edited(&v2, &[(700_000, 2), (1_900_000, 2)]);
+        let v4 = edited(&v3, &[(100, 3)]);
+        put_big(&store, src_dir.path(), &v1, 1_000, 100);
+        put_big(&store, src_dir.path(), &v2, 2_000, 200);
+        put_big(&store, src_dir.path(), &v3, 3_000, 300);
+        put_big(&store, src_dir.path(), &v4, 4_000, 400);
+        assert_eq!(store.version_times().unwrap(), vec![200, 300, 400]);
+
+        assert!(store.drop_version("db.sqlite", 300).unwrap());
+        assert_eq!(store.version_times().unwrap(), vec![200, 400]);
+        assert_eq!(rebuilt(&store, 200), v1);
+        assert_eq!(rebuilt(&store, 400), v3);
+
+        // And the newest one, which the older patch now leans on directly.
+        assert!(store.drop_version("db.sqlite", 400).unwrap());
+        assert_eq!(rebuilt(&store, 200), v1);
+        assert_eq!(fs::read(store.current_dir().join("db.sqlite")).unwrap(), v4);
+    }
+
+    #[test]
+    fn a_deleted_file_keeps_its_older_versions_after_its_last_copy_goes() {
+        let target = tempfile::tempdir().unwrap();
+        let store = Store::open(target.path(), &layout(), ID).unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let v1 = big(7);
+        let v2 = edited(&v1, &[(5, 5), (800_000, 5)]);
+        put_big(&store, src_dir.path(), &v1, 1_000, 100);
+        put_big(&store, src_dir.path(), &v2, 2_000, 200);
+        assert!(store.remove("db.sqlite", 300).unwrap());
+        assert_eq!(store.version_times().unwrap(), vec![200, 300]);
+        assert_eq!(rebuilt(&store, 300), v2);
+        assert_eq!(rebuilt(&store, 200), v1);
+
+        // Dropping the whole copy turns the patch that leaned on it into a whole copy.
+        assert!(store.drop_version("db.sqlite", 300).unwrap());
+        assert_eq!(
+            fs::read(store.versions_dir().join("200/db.sqlite")).unwrap(),
+            v1
+        );
+    }
+
+    #[test]
+    fn a_stopped_update_is_put_back_by_the_next_run() {
+        let target = tempfile::tempdir().unwrap();
+        let store = Store::open(target.path(), &layout(), ID).unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let v1 = big(8);
+        let v2 = edited(&v1, &[(20, 4), (1_000_000, 4)]);
+        let v3 = edited(&v2, &[(20, 6), (1_700_000, 6)]);
+        put_big(&store, src_dir.path(), &v1, 1_000, 100);
+        put_big(&store, src_dir.path(), &v2, 2_000, 200);
+        put_big(&store, src_dir.path(), &v3, 3_000, 300);
+
+        // Pretend the last update stopped before it finished: the marker is
+        // still there and the file in current/ has only some of its blocks.
+        let current = store.current_dir().join("db.sqlite");
+        let mut torn = v3.clone();
+        torn[1_700_000] = v2[1_700_000];
+        fs::write(&current, &torn).unwrap();
+        fs::write(store.marker_path(), r#"{"rel":"db.sqlite","t":300}"#).unwrap();
+
+        store.recover().unwrap();
+        assert_eq!(fs::read(&current).unwrap(), v2);
+        assert_eq!(mtime_secs(&meta(&current)), 2_000);
+        assert!(!store.marker_path().exists());
+        assert_eq!(store.version_times().unwrap(), vec![200]);
+        // The version before it still restores, from the file as it was.
+        assert_eq!(rebuilt(&store, 200), v1);
+
+        // Running it again changes nothing.
+        store.recover().unwrap();
+        assert_eq!(fs::read(&current).unwrap(), v2);
     }
 }
