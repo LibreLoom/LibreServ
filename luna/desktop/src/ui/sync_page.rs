@@ -9,8 +9,8 @@ use gtk::gio;
 use luna_desktop::AppState;
 use luna_desktop::sync::SyncPair;
 
-use super::adaptive::{configure_form_dialog, make_page_toolbar, touch_icon_button};
-use super::folder_browser::FolderBrowser;
+use super::adaptive::{make_page_toolbar, touch_icon_button};
+use super::form_dialog::{FormDialog, destination_row};
 use super::spawn_blocking;
 use super::tick_while_mapped;
 use super::toast_error;
@@ -367,51 +367,56 @@ fn open_editor(
     pair: SyncPair,
     refresh: Rc<dyn Fn()>,
 ) {
-    let dialog = adw::Dialog::new();
-    dialog.set_title(if pair.id.is_empty() {
-        "New sync"
-    } else {
-        "Edit sync"
-    });
-    configure_form_dialog(&dialog, parent, false);
-
-    // ToastOverlay must live inside the dialog so errors appear above it, not behind.
-    let toast = Rc::new(adw::ToastOverlay::new());
-
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
-
-    let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
-    page.set_margin_top(12);
-    page.set_margin_bottom(16);
-    page.set_margin_start(16);
-    page.set_margin_end(16);
-
-    let dest_label = gtk::Label::new(Some("Choose a Luna folder or a whole drive to sync"));
-    dest_label.set_halign(gtk::Align::Start);
-    dest_label.set_wrap(true);
-    dest_label.add_css_class("heading");
-    page.append(&dest_label);
+    let form = FormDialog::new(
+        parent,
+        if pair.id.is_empty() {
+            "New sync"
+        } else {
+            "Edit sync"
+        },
+        "Save",
+    );
+    let toast = form.toast.clone();
+    let dialog = form.dialog.clone();
 
     let drive_id = Rc::new(RefCell::new(pair.drive_id.clone()));
     let remote_path = Rc::new(RefCell::new(pair.remote_path.clone()));
-    let browser = FolderBrowser::new(
+    let local_parent = Rc::new(RefCell::new(pair.local_parent.clone()));
+
+    // Save stays off until both sides are chosen.
+    let update_save = Rc::new({
+        let save = form.save.clone();
+        let drive_id = drive_id.clone();
+        let local_parent = local_parent.clone();
+        move || {
+            save.set_sensitive(!drive_id.borrow().is_empty() && !local_parent.borrow().is_empty());
+        }
+    });
+    let on_change: Rc<dyn Fn()> = Rc::new({
+        let update_save = update_save.clone();
+        move || update_save()
+    });
+
+    let luna_group = adw::PreferencesGroup::builder()
+        .title("On Luna")
+        .description("A Luna folder or a whole drive to sync")
+        .build();
+    luna_group.add(&destination_row(
+        &form,
         state.clone(),
-        toast.clone(),
+        "Sync from",
         drive_id.clone(),
         remote_path.clone(),
-    );
-    page.append(browser.root());
-
-    let parent_label = gtk::Label::new(Some(
-        "Folder on this computer. Luna Desktop makes the synced folder inside it, with the name of the Luna folder or drive.",
+        on_change.clone(),
     ));
-    parent_label.set_wrap(true);
-    parent_label.set_halign(gtk::Align::Start);
-    parent_label.add_css_class("heading");
-    page.append(&parent_label);
+    form.page.add(&luna_group);
 
-    let local_parent = Rc::new(RefCell::new(pair.local_parent.clone()));
+    let local_group = adw::PreferencesGroup::builder()
+        .title("On this computer")
+        .description(
+            "Luna Desktop makes the synced folder inside this one, named after the Luna folder or drive.",
+        )
+        .build();
     let parent_row = adw::ActionRow::builder()
         .title("Parent folder")
         .subtitle(if pair.local_parent.is_empty() {
@@ -419,54 +424,41 @@ fn open_editor(
         } else {
             &pair.local_parent
         })
+        .subtitle_lines(2)
+        .activatable(true)
         .build();
-    let browse = gtk::Button::with_label("Browse…");
-    browse.add_css_class("flat");
-    browse.connect_clicked({
+    parent_row.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
+    parent_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    parent_row.connect_activated({
         let local_parent = local_parent.clone();
-        let parent_row = parent_row.clone();
+        let on_change = on_change.clone();
         let parent_w = parent.clone().upcast::<gtk::Widget>();
-        move |_| {
-            let dialog = gtk::FileDialog::builder()
+        move |parent_row| {
+            let picker = gtk::FileDialog::builder()
                 .title("Choose where the synced folder should live")
                 .build();
             let window = parent_w.root().and_downcast::<gtk::Window>();
             let local_parent = local_parent.clone();
             let parent_row = parent_row.clone();
-            dialog.select_folder(window.as_ref(), gio::Cancellable::NONE, move |res| {
-                if let Ok(file) = res {
-                    if let Some(path) = file.path() {
-                        let p = path.to_string_lossy().into_owned();
-                        *local_parent.borrow_mut() = p.clone();
-                        parent_row.set_subtitle(&p);
-                    }
+            let on_change = on_change.clone();
+            picker.select_folder(window.as_ref(), gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res
+                    && let Some(path) = file.path()
+                {
+                    let p = path.to_string_lossy().into_owned();
+                    *local_parent.borrow_mut() = p.clone();
+                    parent_row.set_subtitle(&p);
+                    on_change();
                 }
             });
         }
     });
-    parent_row.add_suffix(&browse);
-    let parent_list = gtk::ListBox::new();
-    parent_list.add_css_class("boxed-list");
-    parent_list.append(&parent_row);
-    page.append(&parent_list);
-
-    let save = gtk::Button::with_label("Save");
-    save.add_css_class("suggested-action");
-    save.add_css_class("pill");
-    save.set_halign(gtk::Align::End);
-    page.append(&save);
-
-    let scrolled = gtk::ScrolledWindow::builder()
-        .child(&page)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .build();
-    toolbar.set_content(Some(&scrolled));
-    toast.set_child(Some(&toolbar));
-    dialog.set_child(Some(toast.as_ref()));
+    local_group.add(&parent_row);
+    form.page.add(&local_group);
+    update_save();
 
     let pair_id = pair.id.clone();
-    save.connect_clicked({
+    form.save.connect_clicked({
         let state = state.clone();
         let toast = toast.clone();
         let refresh = refresh.clone();
@@ -506,5 +498,5 @@ fn open_editor(
         }
     });
 
-    dialog.present(Some(parent));
+    form.present(parent);
 }

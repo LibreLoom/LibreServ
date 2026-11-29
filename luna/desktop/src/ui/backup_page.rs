@@ -10,8 +10,8 @@ use gtk::glib;
 use luna_desktop::AppState;
 use luna_desktop::backup::BackupJob;
 
-use super::adaptive::{configure_form_dialog, make_page_toolbar, touch_icon_button};
-use super::folder_browser::FolderBrowser;
+use super::adaptive::{make_page_toolbar, touch_icon_button};
+use super::form_dialog::{FormDialog, destination_row};
 use super::spawn_blocking;
 use super::tick_while_mapped;
 use super::toast_error;
@@ -352,6 +352,52 @@ fn plain_error(raw: &str) -> String {
     t.to_string()
 }
 
+/// The "Folders to upload" list: one row per folder, then an "Add folder" row.
+fn redraw_sources(
+    list: &gtk::ListBox,
+    sources: &Rc<RefCell<Vec<String>>>,
+    add_row: &adw::ActionRow,
+    on_change: &Rc<dyn Fn()>,
+) {
+    while let Some(row) = list.row_at_index(0) {
+        list.remove(&row);
+    }
+    let snapshot = sources.borrow().clone();
+    for (i, path) in snapshot.iter().enumerate() {
+        let leaf = path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|l| !l.is_empty())
+            .unwrap_or(path.as_str());
+        let row = adw::ActionRow::builder()
+            .title(leaf)
+            .subtitle(path)
+            .subtitle_lines(1)
+            .title_lines(1)
+            .build();
+        row.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
+        let rm = touch_icon_button("list-remove-symbolic", "Remove");
+        rm.set_valign(gtk::Align::Center);
+        rm.connect_clicked({
+            let list = list.clone();
+            let sources = sources.clone();
+            let add_row = add_row.clone();
+            let on_change = on_change.clone();
+            move |_| {
+                if i < sources.borrow().len() {
+                    sources.borrow_mut().remove(i);
+                }
+                redraw_sources(&list, &sources, &add_row, &on_change);
+                on_change();
+            }
+        });
+        row.add_suffix(&rm);
+        list.append(&row);
+    }
+    list.append(add_row);
+}
+
 fn open_editor(
     parent: &impl IsA<gtk::Widget>,
     state: Arc<AppState>,
@@ -359,166 +405,102 @@ fn open_editor(
     job: BackupJob,
     refresh: Rc<dyn Fn()>,
 ) {
-    let dialog = adw::Dialog::new();
-    dialog.set_title(if job.id.is_empty() {
-        "New folder upload"
-    } else {
-        "Edit folder upload"
+    let form = FormDialog::new(
+        parent,
+        if job.id.is_empty() {
+            "New folder upload"
+        } else {
+            "Edit folder upload"
+        },
+        "Save",
+    );
+    let toast = form.toast.clone();
+    let dialog = form.dialog.clone();
+
+    let drive_id = Rc::new(RefCell::new(job.drive_id.clone()));
+    let remote_path = Rc::new(RefCell::new(job.remote_path.clone()));
+    let sources: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(job.sources.clone()));
+
+    // Save stays off until there is something to upload and somewhere to put it.
+    let update_save = Rc::new({
+        let save = form.save.clone();
+        let sources = sources.clone();
+        let drive_id = drive_id.clone();
+        move || {
+            save.set_sensitive(!sources.borrow().is_empty() && !drive_id.borrow().is_empty());
+        }
     });
-    configure_form_dialog(&dialog, parent, true);
-
-    // ToastOverlay must live inside the dialog so errors appear above it, not behind.
-    let toast = Rc::new(adw::ToastOverlay::new());
-
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
-
-    let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
-    page.set_margin_top(12);
-    page.set_margin_bottom(16);
-    page.set_margin_start(16);
-    page.set_margin_end(16);
+    let on_change: Rc<dyn Fn()> = Rc::new({
+        let update_save = update_save.clone();
+        move || update_save()
+    });
 
     let name_group = adw::PreferencesGroup::new();
     let name = adw::EntryRow::builder().title("Name").build();
     name.set_text(&job.name);
     name_group.add(&name);
-    page.append(&name_group);
+    form.page.add(&name_group);
 
-    let sources: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(job.sources.clone()));
+    let sources_group = adw::PreferencesGroup::builder()
+        .title("On this computer")
+        .description("Folders to upload")
+        .build();
     let sources_list = gtk::ListBox::new();
     sources_list.add_css_class("boxed-list");
     sources_list.set_selection_mode(gtk::SelectionMode::None);
-
-    let redraw = {
+    let add_row = adw::ActionRow::builder()
+        .title("Add folder…")
+        .activatable(true)
+        .build();
+    add_row.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+    add_row.connect_activated({
         let sources = sources.clone();
         let sources_list = sources_list.clone();
-        Rc::new(move || {
-            while let Some(row) = sources_list.row_at_index(0) {
-                sources_list.remove(&row);
-            }
-            let snapshot = sources.borrow().clone();
-            sources_list.set_visible(!snapshot.is_empty());
-            for (i, s) in snapshot.iter().enumerate() {
-                let row = adw::ActionRow::builder().title(s).build();
-                row.set_title_lines(1);
-                let rm = touch_icon_button("list-remove-symbolic", "Remove");
-                rm.connect_clicked({
-                    let sources = sources.clone();
-                    let redraw_list = sources_list.clone();
-                    move |_| {
-                        if i < sources.borrow().len() {
-                            sources.borrow_mut().remove(i);
-                        }
-                        while let Some(r) = redraw_list.row_at_index(0) {
-                            redraw_list.remove(&r);
-                        }
-                        let snap = sources.borrow().clone();
-                        redraw_list.set_visible(!snap.is_empty());
-                        for (j, path) in snap.iter().enumerate() {
-                            let r = adw::ActionRow::builder().title(path).build();
-                            r.set_title_lines(1);
-                            let btn = touch_icon_button("list-remove-symbolic", "Remove");
-                            btn.connect_clicked({
-                                let sources = sources.clone();
-                                let redraw_list = redraw_list.clone();
-                                move |_| {
-                                    if j < sources.borrow().len() {
-                                        sources.borrow_mut().remove(j);
-                                    }
-                                    while let Some(x) = redraw_list.row_at_index(0) {
-                                        redraw_list.remove(&x);
-                                    }
-                                    let snap2 = sources.borrow().clone();
-                                    redraw_list.set_visible(!snap2.is_empty());
-                                    for p in snap2.iter() {
-                                        let row = adw::ActionRow::builder().title(p).build();
-                                        row.set_title_lines(1);
-                                        redraw_list.append(&row);
-                                    }
-                                }
-                            });
-                            r.add_suffix(&btn);
-                            redraw_list.append(&r);
-                        }
-                    }
-                });
-                row.add_suffix(&rm);
-                sources_list.append(&row);
-            }
-        })
-    };
-    redraw();
-
-    let add = gtk::Button::with_label("Add folder…");
-    add.add_css_class("pill");
-    add.connect_clicked({
-        let sources = sources.clone();
-        let redraw = redraw.clone();
+        let on_change = on_change.clone();
         let parent_w = parent.clone().upcast::<gtk::Widget>();
-        move |_| {
-            let dialog = gtk::FileDialog::builder()
+        move |add_row| {
+            let picker = gtk::FileDialog::builder()
                 .title("Choose a folder to upload")
                 .build();
             let window = parent_w.root().and_downcast::<gtk::Window>();
             let sources = sources.clone();
-            let redraw = redraw.clone();
-            dialog.select_folder(window.as_ref(), gio::Cancellable::NONE, move |res| {
-                if let Ok(file) = res {
-                    if let Some(path) = file.path() {
-                        let p = path.to_string_lossy().into_owned();
-                        let mut s = sources.borrow_mut();
-                        if !s.contains(&p) {
-                            s.push(p);
-                        }
-                        drop(s);
-                        redraw();
+            let sources_list = sources_list.clone();
+            let on_change = on_change.clone();
+            let add_row = add_row.clone();
+            picker.select_folder(window.as_ref(), gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res
+                    && let Some(path) = file.path()
+                {
+                    let p = path.to_string_lossy().into_owned();
+                    let mut s = sources.borrow_mut();
+                    if !s.contains(&p) {
+                        s.push(p);
                     }
+                    drop(s);
+                    redraw_sources(&sources_list, &sources, &add_row, &on_change);
+                    on_change();
                 }
             });
         }
     });
+    redraw_sources(&sources_list, &sources, &add_row, &on_change);
+    sources_group.add(&sources_list);
+    form.page.add(&sources_group);
 
-    let src_label = gtk::Label::new(Some("Folders to upload"));
-    src_label.set_halign(gtk::Align::Start);
-    src_label.add_css_class("heading");
-    page.append(&src_label);
-    page.append(&sources_list);
-    page.append(&add);
-
-    let dest_label = gtk::Label::new(Some("Choose where these folders go on Luna"));
-    dest_label.set_halign(gtk::Align::Start);
-    dest_label.set_wrap(true);
-    dest_label.add_css_class("heading");
-    page.append(&dest_label);
-
-    let drive_id = Rc::new(RefCell::new(job.drive_id.clone()));
-    let remote_path = Rc::new(RefCell::new(job.remote_path.clone()));
-    let browser = FolderBrowser::new(
+    let dest_group = adw::PreferencesGroup::builder().title("On Luna").build();
+    dest_group.add(&destination_row(
+        &form,
         state.clone(),
-        toast.clone(),
+        "Upload to",
         drive_id.clone(),
         remote_path.clone(),
-    );
-    page.append(browser.root());
-
-    let save = gtk::Button::with_label("Save");
-    save.add_css_class("suggested-action");
-    save.add_css_class("pill");
-    save.set_halign(gtk::Align::End);
-    page.append(&save);
-
-    let scrolled = gtk::ScrolledWindow::builder()
-        .child(&page)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .build();
-    toolbar.set_content(Some(&scrolled));
-    toast.set_child(Some(&toolbar));
-    dialog.set_child(Some(toast.as_ref()));
+        on_change.clone(),
+    ));
+    form.page.add(&dest_group);
+    update_save();
 
     let job_id = job.id.clone();
-    save.connect_clicked({
+    form.save.connect_clicked({
         let state = state.clone();
         let toast = toast.clone();
         let refresh = refresh.clone();
@@ -559,5 +541,5 @@ fn open_editor(
         }
     });
 
-    dialog.present(Some(parent));
+    form.present(parent);
 }

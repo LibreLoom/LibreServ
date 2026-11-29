@@ -66,7 +66,7 @@ fn window_height(widget: &gtk::Widget) -> i32 {
 }
 
 /// Size a form dialog for the current parent width.
-pub fn configure_form_dialog(dialog: &adw::Dialog, parent: &impl IsA<gtk::Widget>, tall: bool) {
+pub fn configure_form_dialog(dialog: &adw::Dialog, parent: &impl IsA<gtk::Widget>) {
     let w = widget_width(parent);
     // A dialog may never outgrow its window — the extra height is clipped
     // off-screen instead of scrolled, so buttons at the bottom vanish.
@@ -76,8 +76,8 @@ pub fn configure_form_dialog(dialog: &adw::Dialog, parent: &impl IsA<gtk::Widget
         dialog.set_content_width((w - 16).max(280));
         dialog.set_content_height(if cap == i32::MAX { -1 } else { cap });
     } else {
-        dialog.set_content_width(520);
-        dialog.set_content_height((if tall { 580 } else { 560 }).min(cap));
+        dialog.set_content_width(540);
+        dialog.set_content_height(600.min(cap));
     }
 }
 

@@ -24,8 +24,11 @@ impl FolderBrowser {
         toast: Rc<adw::ToastOverlay>,
         drive_id: Rc<RefCell<String>>,
         remote_path: Rc<RefCell<String>>,
+        drive_label: Rc<RefCell<String>>,
+        on_used: Rc<dyn Fn()>,
     ) -> Self {
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        root.set_vexpand(true);
 
         let drive_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         drive_box.add_css_class("drive-strip");
@@ -34,6 +37,21 @@ impl FolderBrowser {
         let folder_list = gtk::ListBox::new();
         folder_list.set_selection_mode(gtk::SelectionMode::None);
         folder_list.add_css_class("boxed-list");
+        let empty_lbl = gtk::Label::new(Some("No folders in here yet."));
+        empty_lbl.add_css_class("dim-label");
+        empty_lbl.set_visible(false);
+        empty_lbl.set_margin_top(24);
+        let list_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        list_box.set_margin_bottom(2);
+        list_box.append(&folder_list);
+        list_box.append(&empty_lbl);
+        // The list scrolls on its own so the buttons below stay in view.
+        let list_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .min_content_height(160)
+            .child(&list_box)
+            .build();
 
         let create_btn = gtk::Button::with_label("Create folder");
         create_btn.add_css_class("pill");
@@ -53,9 +71,9 @@ impl FolderBrowser {
 
         root.append(&horizontal_scroll(&drive_box));
         root.append(&horizontal_scroll(&path_bar));
-        root.append(&folder_list);
-        root.append(&actions);
+        root.append(&list_scroll);
         root.append(&selected_lbl);
+        root.append(&actions);
 
         let browse_path = Rc::new(RefCell::new(remote_path.borrow().clone()));
 
@@ -117,6 +135,7 @@ impl FolderBrowser {
             let drive_id = drive_id.clone();
             let browse_path = browse_path.clone();
             let folder_list = folder_list.clone();
+            let empty_lbl = empty_lbl.clone();
             let path_bar = path_bar.clone();
             let update_selected = update_selected.clone();
             let reload_folders = reload_folders.clone();
@@ -180,6 +199,7 @@ impl FolderBrowser {
                 let state = state.clone();
                 let toast = toast.clone();
                 let folder_list = folder_list.clone();
+                let empty_lbl = empty_lbl.clone();
                 let browse_path = browse_path.clone();
                 let update_selected = update_selected.clone();
                 let reload_folders = reload_folders.clone();
@@ -194,6 +214,7 @@ impl FolderBrowser {
                             Ok(entries) => {
                                 let dirs: Vec<_> =
                                     entries.into_iter().filter(|e| e.kind == "dir").collect();
+                                empty_lbl.set_visible(dirs.is_empty());
                                 if dirs.is_empty() {
                                     folder_list.set_visible(false);
                                 } else {
@@ -240,6 +261,7 @@ impl FolderBrowser {
                             }
                             Err(e) => {
                                 folder_list.set_visible(true);
+                                empty_lbl.set_visible(false);
                                 // `e` names the real cause (Luna's own
                                 // message, or why Luna couldn't be reached),
                                 // except the bare 401 marker from list_files.
@@ -310,6 +332,8 @@ impl FolderBrowser {
                             }
                             btn.connect_toggled({
                                 let drive_id = drive_id.clone();
+                                let drive_label = drive_label.clone();
+                                let label = d.label.clone();
                                 let id = d.id.clone();
                                 let do_reload = do_reload.clone();
                                 let update_selected = update_selected.clone();
@@ -328,6 +352,7 @@ impl FolderBrowser {
                                         child = c.next_sibling();
                                     }
                                     *drive_id.borrow_mut() = id.clone();
+                                    *drive_label.borrow_mut() = label.clone();
                                     update_selected();
                                     do_reload();
                                 }
@@ -360,9 +385,11 @@ impl FolderBrowser {
             let browse_path = browse_path.clone();
             let remote_path = remote_path.clone();
             let update_selected = update_selected.clone();
+            let on_used = on_used.clone();
             move |_| {
                 *remote_path.borrow_mut() = browse_path.borrow().clone();
                 update_selected();
+                on_used();
             }
         });
 
@@ -374,6 +401,7 @@ impl FolderBrowser {
             let remote_path = remote_path.clone();
             let do_reload = do_reload.clone();
             let update_selected = update_selected.clone();
+            let on_used = on_used.clone();
             let root = root.clone();
             move |btn: &gtk::Button, private: bool| {
                 let d = drive_id.borrow().clone();
@@ -392,8 +420,23 @@ impl FolderBrowser {
 
                 let dialog_toast = Rc::new(adw::ToastOverlay::new());
 
+                let cancel = gtk::Button::with_label("Cancel");
+                cancel.connect_clicked({
+                    let dialog = dialog.clone();
+                    move |_| {
+                        dialog.close();
+                    }
+                });
+                let create = gtk::Button::with_label("Create");
+                create.add_css_class("suggested-action");
+                let header = adw::HeaderBar::new();
+                header.set_show_start_title_buttons(false);
+                header.set_show_end_title_buttons(false);
+                header.pack_start(&cancel);
+                header.pack_end(&create);
+
                 let toolbar = adw::ToolbarView::new();
-                toolbar.add_top_bar(&adw::HeaderBar::new());
+                toolbar.add_top_bar(&header);
 
                 let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
                 page.set_margin_top(12);
@@ -405,22 +448,16 @@ impl FolderBrowser {
                 let name_row = adw::EntryRow::builder().title("Folder name").build();
                 group.add(&name_row);
                 page.append(&group);
-
-                let create = gtk::Button::with_label("Create");
-                create.add_css_class("suggested-action");
-                create.add_css_class("pill");
-                create.set_halign(gtk::Align::End);
-                page.append(&create);
+                name_row.connect_entry_activated({
+                    let create = create.clone();
+                    move |_| create.emit_clicked()
+                });
 
                 toolbar.set_content(Some(&page));
                 dialog_toast.set_child(Some(&toolbar));
                 dialog.set_child(Some(dialog_toast.as_ref()));
-
-                let parent = btn
-                    .root()
-                    .and_then(|r| r.downcast::<gtk::Window>().ok())
-                    .map(|w| w.upcast::<gtk::Widget>())
-                    .unwrap_or_else(|| root.clone().upcast());
+                dialog.set_default_widget(Some(&create));
+                dialog.set_focus(Some(&name_row));
 
                 create.connect_clicked({
                     let state = state.clone();
@@ -432,6 +469,7 @@ impl FolderBrowser {
                     let update_selected = update_selected.clone();
                     let name_row = name_row.clone();
                     let dialog = dialog.clone();
+                    let on_used = on_used.clone();
                     move |_| {
                         let name = name_row.text().trim().to_string();
                         if name.is_empty() {
@@ -464,6 +502,7 @@ impl FolderBrowser {
                             let do_reload = do_reload.clone();
                             let update_selected = update_selected.clone();
                             let dialog = dialog.clone();
+                            let on_used = on_used.clone();
                             move |r| match r {
                                 Ok(()) => {
                                     *browse_path.borrow_mut() = full.clone();
@@ -471,6 +510,7 @@ impl FolderBrowser {
                                     update_selected();
                                     do_reload();
                                     dialog.close();
+                                    on_used();
                                 }
                                 Err(e) => toast_error(&toast, e),
                             }
@@ -478,7 +518,7 @@ impl FolderBrowser {
                     }
                 });
 
-                dialog.present(Some(&parent));
+                dialog.present(Some(btn));
             }
         });
         create_btn.connect_clicked({

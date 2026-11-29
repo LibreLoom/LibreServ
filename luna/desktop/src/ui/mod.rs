@@ -2,6 +2,7 @@ mod adaptive;
 mod auth_failed;
 mod backup_page;
 mod folder_browser;
+mod form_dialog;
 mod login;
 mod notices;
 mod settings_page;
