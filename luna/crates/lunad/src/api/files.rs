@@ -2563,17 +2563,20 @@ async fn purge_entry(
             // Held by the delete itself, so a dropped request can't free it early.
             let _guard = guard;
             for rel in &rels {
-                // The entry is still here, so it proves any pending delete
-                // landed. Record that before destroying the proof: a crash
-                // between rename and bookkeeping must not make replay doubt a
-                // completed move once Trash is emptied.
-                match db.lock() {
-                    Ok(conn) => {
-                        if let Err(e) = files::note_landed_cleanups_for_purge(&conn, &id, rel) {
-                            tracing::warn!(?e, %rel, "could not note a landed cleanup before purge");
-                        }
-                    }
-                    Err(_) => tracing::warn!(%rel, "could not open the index before purge"),
+                // A verified entry proves its pending delete landed. Record
+                // that before destroying the proof: a crash between rename and
+                // bookkeeping must not make replay doubt a completed move once
+                // Trash is emptied. If the note cannot be written, keep the
+                // entry so a later purge can still save the proof.
+                {
+                    let conn = db.lock().map_err(|_| {
+                        json_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Luna couldn't open its index before removing this entry. Try again.",
+                        )
+                    })?;
+                    files::note_landed_cleanups_for_purge(&conn, &id, rel)
+                        .map_err(map_files_err)?;
                 }
                 match files::purge_trash_at(&drive, &id, rel) {
                     Ok(()) => {}
@@ -2597,14 +2600,17 @@ async fn purge_entry(
             let _guard = guard;
             // Keep the proof of a landed move before the entry disappears. A
             // crash after the rename but before the delete recorded it leaves
-            // only this file to witness the move.
-            match state.db.lock() {
-                Ok(conn) => {
-                    if let Err(e) = files::note_landed_cleanups_for_purge(&conn, &id, &path) {
-                        tracing::warn!(?e, %path, "could not note a landed cleanup before purge");
-                    }
-                }
-                Err(_) => tracing::warn!(%path, "could not open the index before purge"),
+            // only this file to witness the move. The entry is verified against
+            // the recorded owner, and an unwritable note stops the purge so the
+            // proof survives for the next attempt.
+            {
+                let conn = state.db.lock().map_err(|_| {
+                    json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Luna couldn't open its index before removing this entry. Try again.",
+                    )
+                })?;
+                files::note_landed_cleanups_for_purge(&conn, &id, &path).map_err(map_files_err)?;
             }
             files::purge_trash_at(&drive, &id, &path).map_err(|e| match e {
                 FilesError::HoldsPrivate(items) => holds_private_response(&state, &user, &items),

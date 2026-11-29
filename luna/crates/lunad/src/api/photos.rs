@@ -21,6 +21,28 @@ const PHOTOS_DOWNLOAD_ZIP_MAX: usize = 200;
 type ApiError = (StatusCode, Json<Value>);
 type DriveMounts = Vec<(String, PathBuf)>;
 
+/// The listing URL carries the generation a thumbnail was requested for. Once
+/// the photo is reindexed, bytes read from the old disk path are no longer that
+/// photo's preview: serving them, or a 304 that keeps them cached for an hour,
+/// would show a replacement's picture under the old URL.
+fn stale_thumb_error() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::NOT_FOUND,
+        "This thumbnail isn't ready yet. Open the photo again from its list.",
+    )
+}
+
+pub(crate) fn requested_generation_matches(
+    root: &FsPath,
+    rel: &str,
+    generation: Option<&str>,
+) -> bool {
+    let Some(generation) = generation.filter(|g| !g.is_empty()) else {
+        return true;
+    };
+    photos::indexed_generation(root, rel).as_deref() == Some(generation)
+}
+
 /// Which generation and indexer revision the bytes currently in the RAM cache
 /// were filled for. A read that started before a reindex or a full-quality
 /// swap must not pass as a hit for the new generation or refill the cache
@@ -1074,6 +1096,11 @@ async fn thumb(
         );
     }
     let root = resolve_mount(&state, &query.drive_id)?;
+    // The small-thumbnail path serves bytes and validators straight from disk,
+    // so it needs the same generation check as the RAM cache hit above.
+    if !requested_generation_matches(&root, &query.path, query.generation.as_deref()) {
+        return Err(stale_thumb_error());
+    }
     let Some(thumb_path) = photos::thumb_path(&root, &query.drive_id, &query.path) else {
         return Err(json_error(
             StatusCode::NOT_FOUND,
@@ -1160,6 +1187,9 @@ async fn serve_thumb_file_with_generation(
     root: Option<&std::path::Path>,
     requested_generation: Option<&str>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
+    if root.is_some_and(|root| !requested_generation_matches(root, rel, requested_generation)) {
+        return Err(stale_thumb_error());
+    }
     // Verified open: the thumb path was resolved by `thumb_path` — this
     // guards against the leaf being swapped for a symlink in between.
     // The open + read runs off the async workers: with a small worker pool
@@ -1225,6 +1255,15 @@ async fn serve_thumb_file_with_generation(
             "Luna couldn't read the thumbnail.",
         )
     })??;
+    // Check again after the read, before answering with bytes or a validator:
+    // a reindex during the read must not keep a replacement's preview under the
+    // generation the browser asked for. A 304 here would also pin the old
+    // bytes in the browser cache for the whole thumbnail lifetime.
+    let still_same_generation =
+        root.is_none_or(|root| requested_generation_matches(root, rel, requested_generation));
+    if !still_same_generation {
+        return Err(stale_thumb_error());
+    }
     let (bytes, mtime_secs, etag) = match fetched {
         ThumbFetch::NotModified(etag) => {
             return Ok(not_modified_response(etag));
@@ -1246,12 +1285,6 @@ async fn serve_thumb_file_with_generation(
         )
     });
     let still_same_file = disk_stamp.is_some() && disk_stamp == current_stamp;
-    let still_same_generation = match (root, requested_generation) {
-        (Some(root), Some(generation)) => {
-            photos::indexed_generation(root, rel).is_some_and(|current| current == generation)
-        }
-        _ => true,
-    };
     // One allocation, shared with the cache — no second copy of the bytes.
     let arc: std::sync::Arc<[u8]> = std::sync::Arc::from(bytes.into_boxed_slice());
     if still_same_file && still_same_generation {

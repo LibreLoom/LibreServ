@@ -2940,13 +2940,19 @@ const TRASH_FORM_STAGING_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS trash_form_s
      entry TEXT NOT NULL,
      source_entry TEXT NOT NULL DEFAULT '',
      uploads_from TEXT NOT NULL DEFAULT '',
-     answers_from TEXT NOT NULL DEFAULT ''
+     answers_from TEXT NOT NULL DEFAULT '',
+     answers_sources TEXT NOT NULL DEFAULT ''
   )";
 
 fn ensure_trash_form_staging_source(conn: &rusqlite::Connection) -> Result<(), FilesError> {
     conn.execute_batch(TRASH_FORM_STAGING_SCHEMA)
         .map_err(|e| FilesError::Db(e.into()))?;
-    for column in ["source_entry", "uploads_from", "answers_from"] {
+    for column in [
+        "source_entry",
+        "uploads_from",
+        "answers_from",
+        "answers_sources",
+    ] {
         let has: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('trash_form_staging') WHERE name = ?1",
@@ -3096,6 +3102,63 @@ pub fn trash_form_staging_sidecar_paths(
     }))
 }
 
+/// Every disk endpoint that may still hold SQLite files of a staged form's
+/// answers. A collision advances the entry and a crash can split the file
+/// family across endpoints, so the set accumulates across retries instead of
+/// being rebuilt from the current candidate. Paths are stored as JSON so a
+/// path with any separator stays one endpoint.
+pub fn note_trash_form_staging_answer_sources(
+    conn: &rusqlite::Connection,
+    op_id: &str,
+    sources: &[PathBuf],
+) -> Result<(), FilesError> {
+    ensure_trash_form_staging_source(conn)?;
+    let paths: Vec<String> = sources
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let json = serde_json::to_string(&paths).unwrap_or_else(|_| "[]".to_string());
+    conn.execute(
+        "UPDATE trash_form_staging SET answers_sources = ?1 WHERE op_id = ?2",
+        rusqlite::params![json, op_id],
+    )
+    .map_err(|e| FilesError::Db(e.into()))?;
+    Ok(())
+}
+
+pub fn trash_form_staging_answer_sources(
+    conn: &rusqlite::Connection,
+    op_id: &str,
+) -> Result<Vec<PathBuf>, FilesError> {
+    use rusqlite::OptionalExtension;
+    let exists = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'trash_form_staging'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|e| FilesError::Db(e.into()))?
+        > 0;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    ensure_trash_form_staging_source(conn)?;
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT answers_sources FROM trash_form_staging WHERE op_id = ?1",
+            rusqlite::params![op_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| FilesError::Db(e.into()))?;
+    Ok(raw
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathBuf::from)
+        .collect())
+}
+
 /// `(source, destination)` entries of an in-flight companion transfer. Rows
 /// written before the source was journalled name the same entry for both.
 pub fn trash_form_staging_pair(
@@ -3142,6 +3205,41 @@ pub fn trash_form_staging(
     op_id: &str,
 ) -> Result<Option<String>, FilesError> {
     Ok(trash_form_staging_pair(conn, op_id)?.map(|(_, entry)| entry))
+}
+
+/// True while a receipted form delete has companions staged at a Trash entry
+/// and has not finished. A process that stops between staging the answers and
+/// renaming the document leaves the live form in place with no in-memory lock;
+/// a submission arriving then would open a fresh answers database at that path.
+/// Replay would trust the staged database and retire the new one, losing every
+/// answer taken after the crash, so intake refuses while this row is pending.
+pub fn form_delete_staging_pending(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+) -> Result<bool, FilesError> {
+    let has_staging = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'trash_form_staging'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|e| FilesError::Db(e.into()))?
+        > 0;
+    if !has_staging {
+        return Ok(false);
+    }
+    let pending = conn
+        .query_row(
+            "SELECT COUNT(*) FROM delete_receipts d
+             JOIN trash_form_staging s ON s.op_id = d.op_id
+             WHERE d.drive_id = ?1 AND d.path = ?2 AND d.completed = 0",
+            rusqlite::params![drive_id, rel],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|e| FilesError::Db(e.into()))?
+        > 0;
+    Ok(pending)
 }
 
 pub fn clear_trash_form_staging(
@@ -3397,6 +3495,13 @@ pub fn delete_to_trash_with_destination(
                 };
                 let mut uploads_from = locate(false);
                 let mut answers_from = locate(true);
+                // The state note below replaces the whole row, so read the
+                // endpoints previous attempts left behind before it writes.
+                let mut answer_sources = if let Some(op) = op_id {
+                    trash_form_staging_answer_sources(conn, op)?
+                } else {
+                    Vec::new()
+                };
                 // Journal the candidate and both of its companion sources in
                 // one write. A collision retry never leaves the new candidate
                 // paired with the previous candidate's erased sources, and a
@@ -3429,9 +3534,23 @@ pub fn delete_to_trash_with_destination(
                 // Reconcile each SQLite file from its own endpoint. A crash
                 // between two files of one move can split the family, and a
                 // replay that moved the whole family from a single source
-                // would leave a WAL or journal behind.
-                let sources: Vec<PathBuf> = candidates.iter().map(|(p, _)| p.clone()).collect();
-                reconcile_form_answers(&root, &sources, &dest)?;
+                // would leave a WAL or journal behind. The journaled source is
+                // kept even when a collision advanced the candidate past it:
+                // rebuilding the list from candidates would drop a split WAL
+                // that still sits at the recorded source.
+                let sources = &mut answer_sources;
+                for (candidate, _) in &candidates {
+                    if !sources.contains(candidate) {
+                        sources.push(candidate.clone());
+                    }
+                }
+                if !sources.contains(&answers_from) {
+                    sources.push(answers_from.clone());
+                }
+                if let Some(op) = op_id {
+                    note_trash_form_staging_answer_sources(conn, op, sources)?;
+                }
+                reconcile_form_answers(&root, sources, &dest)?;
                 answers_from = dest.clone();
                 if let Some(op) = op_id {
                     note_trash_form_staging_sidecar_paths(
@@ -4074,12 +4193,40 @@ pub fn note_pending_photo_cleanup_landed(
     Ok(())
 }
 
+/// Whether the Trash entry still is the file this cleanup recorded before the
+/// move. A collision can leave an unrelated file at the entry a receipt named;
+/// a matching path alone must never certify that this delete landed.
+fn cleanup_entry_landed(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    op_id: &str,
+    root: &Path,
+    entry: &str,
+) -> Result<bool, FilesError> {
+    let Some(owner) = photo_cleanup_owner(conn, drive_id, op_id)? else {
+        return Ok(false);
+    };
+    let Some(layout) = crate::drives::layout::Layout::detect(root) else {
+        return Ok(false);
+    };
+    let logical_entry = format!("{}/{}", layout.trash_name(), entry);
+    let leaf = crate::private::disk_leaf(root, &logical_entry).unwrap_or_else(|| entry.to_string());
+    Ok(std::fs::symlink_metadata(layout.trash_dir(root).join(leaf))
+        .ok()
+        .is_some_and(|meta| {
+            moved_entry_identity(&entry_generation(&meta))
+                == moved_entry_identity(&owner.generation)
+        }))
+}
+
 /// A purge destroys the on-disk proof that a delete landed. Before an entry
 /// goes, record the landing for every pending cleanup that names it: a crash
 /// after the rename but before the delete's own bookkeeping leaves the Trash
 /// entry as the only witness, and emptying Trash must not turn the move back
-/// into a doubtful one. The entry is verified by the caller just before it is
-/// removed, so the landing is only noted for a file that really is there.
+/// into a doubtful one. Only an entry verified against the owner recorded
+/// before the move counts: a collision can put an unrelated file at that path.
+/// A verified landing that cannot be written is reported so the caller keeps
+/// the entry as proof instead of destroying it.
 pub fn note_landed_cleanups_for_purge(
     conn: &rusqlite::Connection,
     drive_id: &str,
@@ -4121,8 +4268,14 @@ pub fn note_landed_cleanups_for_purge(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| FilesError::Db(e.into()))?;
     drop(stmt);
+    if ops.is_empty() {
+        return Ok(());
+    }
+    let (root, _) = photo_identity_conn(conn, drive_id)?;
     for op in ops {
-        note_pending_photo_cleanup_landed(conn, &op)?;
+        if cleanup_entry_landed(conn, drive_id, &op, &root, entry)? {
+            note_pending_photo_cleanup_landed(conn, &op)?;
+        }
     }
     Ok(())
 }
@@ -5013,29 +5166,11 @@ pub fn reconcile_pending_photo_cleanup(
         if entry.is_empty() || entry.contains('/') {
             return Ok(false);
         }
-        let layout = crate::drives::layout::Layout::detect(&root).ok_or_else(|| {
-            FilesError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "drive is not adopted",
-            ))
-        })?;
         // An ordinary Trash entry has no private row, so the old private-only
-        // check skipped its cleanup for ever. Verify the entry on disk instead:
-        // the generation recorded before the move must still be there. A
-        // replacement put at that name carries a different generation.
-        let Some(owner) = photo_cleanup_owner(conn, drive_id, op_id)? else {
-            return Ok(false);
-        };
-        let logical_entry = format!("{}/{}", layout.trash_name(), entry);
-        let leaf =
-            crate::private::disk_leaf(&root, &logical_entry).unwrap_or_else(|| entry.to_string());
-        let landed = std::fs::symlink_metadata(layout.trash_dir(&root).join(leaf))
-            .ok()
-            .is_some_and(|meta| {
-                moved_entry_identity(&entry_generation(&meta))
-                    == moved_entry_identity(&owner.generation)
-            });
-        if !landed {
+        // check skipped its cleanup for ever. Verify the entry's identity
+        // against the owner recorded before the move: a replacement at that
+        // name carries a different generation.
+        if !cleanup_entry_landed(conn, drive_id, op_id, &root, entry)? {
             return Ok(false);
         }
     }
@@ -5579,8 +5714,19 @@ pub fn repair_trash_move_with_content(
             )?;
             // A split SQLite family can be spread across the journaled
             // endpoints, so reconcile each file instead of moving the whole
-            // family from the one path the journal named.
-            let sources: Vec<PathBuf> = candidates.iter().map(|(p, _)| p.clone()).collect();
+            // family from the one path the journal named. Keep every endpoint
+            // earlier attempts recorded: a collision can advance the entry
+            // past a path that still holds the rest of the SQLite family.
+            let mut sources = trash_form_staging_answer_sources(conn, op_id)?;
+            for (candidate, _) in &candidates {
+                if !sources.contains(candidate) {
+                    sources.push(candidate.clone());
+                }
+            }
+            if !sources.contains(&answers_from) {
+                sources.push(answers_from.clone());
+            }
+            note_trash_form_staging_answer_sources(conn, op_id, &sources)?;
             reconcile_form_answers(&root, &sources, &dest)?;
             answers_from = dest.clone();
             note_trash_form_staging_sidecar_paths(

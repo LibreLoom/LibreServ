@@ -2033,10 +2033,24 @@ async fn respond_submit_inner(
     // this form's lock. Other forms never wait on it.
     let (response_id, edit_token, is_new, revision) = {
         let lock = form_write_lock(&form_path);
+        // Take the index lock before the form lock, as the trash move does: it
+        // holds the index while it waits for this same form lock. The check has
+        // to live under the form lock, because a crash between staging and the
+        // document rename releases that lock while leaving the form live.
+        let conn = state.db.lock().map_err(|_| index_busy())?;
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         if !form_path.is_file() {
             return Err(form_gone());
         }
+        if crate::files::form_delete_staging_pending(&conn, &link.drive_id, &link.path)
+            .map_err(|_| index_busy())?
+        {
+            return Err(json_error(
+                StatusCode::CONFLICT,
+                "This form is being moved to Trash. Try sending your answer again in a moment.",
+            ));
+        }
+        drop(conn);
         let mut store = open_store_or_create(&form.db)?;
         let editing_id = match presented_hash.as_deref() {
             Some(hash) => {

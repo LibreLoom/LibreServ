@@ -7580,6 +7580,55 @@ fn a_sweep_reports_retry_when_an_item_cannot_settle() {
     assert!(files::pending_photo_cleanup(&conn, op).unwrap().is_some());
 }
 
+/// A purge only certifies a cleanup when the entry still holds the file the
+/// receipt recorded. A path match alone would certify an unrelated collision.
+#[test]
+fn purge_notes_only_a_verified_landing() {
+    let photos_mount = tempfile::tempdir().unwrap();
+    let photo = photos_mount.path().join("photo.jpg");
+    std::fs::write(&photo, vec![b'a'; 1200]).unwrap();
+    let (_dir, _app, state) = test_app_with_state(photos_mount.path());
+    let op = "op-purge-verified";
+    let entry = ".luna-trash/1-photo.jpg";
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_pending_photo_cleanup(&conn, op, "u1", "photos", "photo.jpg").unwrap();
+        files::note_pending_photo_cleanup_entry(&conn, op, entry).unwrap();
+        files::record_photo_cleanup_owner(&conn, "photos", op, "photo.jpg", None).unwrap();
+    }
+    let trash = crate::drives::layout::Layout::detect(photos_mount.path())
+        .unwrap()
+        .trash_dir(photos_mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let landed = trash.join("1-photo.jpg");
+    std::fs::write(&landed, b"an unrelated file").unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_landed_cleanups_for_purge(&conn, "photos", entry).unwrap();
+        assert!(
+            !files::pending_photo_cleanup(&conn, op)
+                .unwrap()
+                .unwrap()
+                .move_landed,
+            "the unrelated entry did not prove this move landed"
+        );
+    }
+    // Renaming the recorded file keeps its inode and mtime, so the entry now
+    // matches the generation captured before the move.
+    std::fs::rename(&photo, &landed).unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_landed_cleanups_for_purge(&conn, "photos", entry).unwrap();
+        assert!(
+            files::pending_photo_cleanup(&conn, op)
+                .unwrap()
+                .unwrap()
+                .move_landed,
+            "the verified entry proved the move landed"
+        );
+    }
+}
+
 /// Evicting a thumbnail must advance the revision that a conditional cache
 /// fill checks, so a read started before the eviction cannot refill the slot.
 #[test]
@@ -7609,6 +7658,8 @@ async fn an_expired_cleanup_does_not_strip_a_photo_that_never_moved() {
         &prefix,
     )
     .unwrap();
+    // Registration creates "max"; the receipt below needs that user's id.
+    let (cookie, csrf) = admin_cookie(&app).await;
     let user_id = {
         let conn = state.db.lock().unwrap();
         crate::db::upsert_drive(
@@ -7694,7 +7745,6 @@ async fn an_expired_cleanup_does_not_strip_a_photo_that_never_moved() {
     }
     // The source is still at its original path: the rename never landed.
     assert!(photos_mount.path().join("photo.jpg").exists());
-    let (cookie, csrf) = admin_cookie(&app).await;
     let uri = format!("/api/v1/drives/photos/files/delete-receipt?op={op}");
     let result = call(
         &app,
@@ -7795,6 +7845,38 @@ fn thumbnails_carry_the_indexed_generation_in_their_url() {
     assert_ne!(second.generation, first.generation);
     assert!(second.thumb.contains("gen="));
     assert_ne!(second.thumb, first.thumb, "the cached URL changed");
+}
+
+/// A disk thumbnail request carrying an old generation must not be answered
+/// with bytes or a validator: both would keep a replacement's picture under
+/// the URL the browser still holds.
+#[test]
+fn a_stale_thumbnail_generation_is_not_accepted() {
+    let mount = tempfile::tempdir().unwrap();
+    let (_dir, _app, _state) = test_app_with_state(mount.path());
+    let path = mount.path().join("photo.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]))
+        .save(&path)
+        .unwrap();
+    crate::photos::index_one("photos", mount.path(), "photo.png")
+        .unwrap()
+        .unwrap();
+    let current = crate::photos::indexed_generation(mount.path(), "photo.png").unwrap();
+    assert!(crate::api::photos::requested_generation_matches(
+        mount.path(),
+        "photo.png",
+        Some(&current)
+    ));
+    assert!(!crate::api::photos::requested_generation_matches(
+        mount.path(),
+        "photo.png",
+        Some("stale")
+    ));
+    assert!(crate::api::photos::requested_generation_matches(
+        mount.path(),
+        "photo.png",
+        None
+    ));
 }
 
 /// A verified rename carries album memberships and covers across homes, and
@@ -8092,6 +8174,8 @@ async fn a_split_form_sidecar_transfer_replays_each_companion() {
     // exist before the raw rename below.
     std::fs::create_dir_all(&trash).unwrap();
     let landed = trash.join(&entry);
+    // Registration creates "max"; begin_delete_receipt needs that user's id.
+    let (cookie, csrf) = admin_cookie(&app).await;
     {
         let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
         let planned =
@@ -8124,7 +8208,6 @@ async fn a_split_form_sidecar_transfer_replays_each_companion() {
     std::fs::rename(&uploads, &landed_uploads).unwrap();
     assert!(answers.exists());
 
-    let (cookie, csrf) = admin_cookie(&app).await;
     let uri = format!("/api/v1/drives/photos/files/delete-receipt?op={op}");
     let replay = call(
         &app,
@@ -8141,6 +8224,31 @@ async fn a_split_form_sidecar_transfer_replays_each_companion() {
         "the uploads stayed at the landed entry"
     );
     files::clear_test_trash_nonce(op);
+}
+
+/// A staged form delete is still in flight until its receipt completes. New
+/// submissions must not open a fresh answers database at the live path: replay
+/// would treat the staged database as the only one and retire the new answers.
+#[test]
+fn staged_form_delete_blocks_new_answers() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("rsvp.lunaform"), b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let op = "op-staged-form-intake";
+    {
+        let conn = state.db.lock().unwrap();
+        assert!(!files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform").unwrap());
+        crate::db::begin_delete_receipt(&conn, op, "u1", "photos", "rsvp.lunaform", None, "")
+            .unwrap();
+        files::note_trash_form_staging(&conn, op, "1-rsvp.lunaform").unwrap();
+        assert!(files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform").unwrap());
+        assert!(!files::form_delete_staging_pending(&conn, "albums", "rsvp.lunaform").unwrap());
+        files::clear_trash_form_staging(&conn, op).unwrap();
+        assert!(!files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform").unwrap());
+        files::note_trash_form_staging(&conn, op, "1-rsvp.lunaform").unwrap();
+        crate::db::finish_delete_receipt(&conn, op, ".luna-trash/1-rsvp.lunaform").unwrap();
+        assert!(!files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform").unwrap());
+    }
 }
 
 /// Cleanup intent lands before the rename; the entry it names is filled in at
@@ -8265,6 +8373,41 @@ fn staging_state_keeps_both_companion_sources_across_a_candidate_change() {
     assert_eq!(pair.1, "2-rsvp.lunaform", "the candidate advanced");
     assert_eq!(sidecars.uploads_from.as_deref(), Some(uploads));
     assert_eq!(sidecars.answers_from.as_deref(), Some(answers));
+}
+
+/// Every endpoint that may hold part of an answers database stays in the
+/// journal. A later candidate must not erase an earlier one, or a split WAL
+/// left behind by an interrupted move would never be replayed.
+#[test]
+fn staging_answer_sources_survive_a_candidate_change() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let live = std::path::Path::new("/drive/forms/rsvp.lunaform");
+    let first = std::path::Path::new("/drive/.luna-trash/1-rsvp.lunaform");
+    let second = std::path::Path::new("/drive/.luna-trash/2-rsvp.lunaform");
+    files::note_trash_form_staging(&conn, "op", "1-rsvp.lunaform").unwrap();
+    files::note_trash_form_staging_answer_sources(&conn, "op", &[live.to_path_buf()]).unwrap();
+    let mut sources = files::trash_form_staging_answer_sources(&conn, "op").unwrap();
+    sources.push(first.to_path_buf());
+    // The state note replaces the row; write the endpoints back after it.
+    files::note_trash_form_staging_state(
+        &conn,
+        "op",
+        "1-rsvp.lunaform",
+        "2-rsvp.lunaform",
+        Some(first),
+        Some(live),
+    )
+    .unwrap();
+    sources.push(second.to_path_buf());
+    files::note_trash_form_staging_answer_sources(&conn, "op", &sources).unwrap();
+    assert_eq!(
+        files::trash_form_staging_answer_sources(&conn, "op").unwrap(),
+        vec![
+            live.to_path_buf(),
+            first.to_path_buf(),
+            second.to_path_buf()
+        ]
+    );
 }
 
 /// A submission that got the form lock while its companions were staged can
