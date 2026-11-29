@@ -15,23 +15,23 @@ Decided with the user (see also the memory note `project_luna-email-backup`):
 - Sync never deletes locally. Deleting from the backup is staged and committed by the editor frame's Save button; a tombstone stops the message coming back.
 - Sign-in: app passwords for Gmail (no guarantee), iCloud, Yahoo, Fastmail; Microsoft device-code sign-in for Outlook; a generic provider for everything else. Sign-in is a pluggable layer. Nothing touches Luna Connect.
 - Provider is derived from the domain's MX records. A domain with no usable MX records is rejected in setup.
-- Views: Mail, People, Attachments, Subscriptions, Calendar, Storage, Gone from your account, plus Settings and the first-open wizard. A phone layout for each.
+- Views: Mail, People, Attachments, Subscriptions, Calendar, Storage, Left your folders, plus Settings and the first-open wizard. A phone layout for each.
 - Mail is indexed into global search (words and meaning), Photos, and OCR by default, with a toggle to exclude it from all indexing. Indexes live in the drive database. The file layer learns virtual entries so messages and attachments look like files to the indexers.
 
-## 2. Calls still open
+## 2. Decisions on the open calls
 
-These need a decision before or during the phase that touches them. Each has a recommendation.
+All ten were settled with the user on 2026-11-29.
 
-1. **IMAP client.** Write a small one in-house (about ten commands: `LOGIN`, `AUTHENTICATE XOAUTH2`, `CAPABILITY`, `LIST`, `SELECT`/`EXAMINE`, `UID SEARCH`, `UID FETCH`, `LOGOUT`) over `rustls`, or take a crate. Recommendation: in-house. `lunad` is a static musl binary on small boxes, the command set is tiny, and a crate would add an unreviewed parser for hostile server input. `rustls` and `webpki-roots` are already in `Cargo.lock` through `ureq`; promote them to direct dependencies at the same versions.
-2. **MIME parsing.** `mail-parser` (pure Rust, Apache-2.0 or MIT) versus writing our own. Recommendation: use the crate, run it inside the existing sandboxed extractor pattern for untrusted input, and record it wherever the repo lists dependency licences after checking its licence file (`luna/docs/` only has `THIRD_PARTY_EUROOFFICE.md`, so find the right place first).
-3. **MX lookups.** The static musl resolver cannot ask for MX records. Options are `hickory-resolver` or a small in-house UDP and TCP client reading `/etc/resolv.conf`. Recommendation: in-house, about 200 lines, because we need exactly one query type and no DNSSEC.
-4. **Settings guessing for unknown providers.** Use a built-in provider table first, then the domain's own `autoconfig.<domain>` file and `_imaps._tcp` SRV records, then `imap.<domain>` and `mail.<domain>` on port 993. Do not call Thunderbird's central database: it would send the user's domain to a third party.
-5. **Moved versus deleted (needs the user).** If a message disappears from a synced folder, that does not mean it was deleted: it may have been archived into a folder we do not back up. The "Gone from your account" view must be true. Plan: for each message that left a synced folder, search the account's other folders for its Message-ID in batches. Found elsewhere means "moved" and the message stays in Mail with a note; found nowhere means gone. The cost is extra IMAP searches after each sync that sees disappearances. The alternative is renaming the view "No longer in your backed-up folders", which is cheaper and always true. Recommendation: the search.
-6. **Staged deletes are per file.** Pending deletions are stored in the file, so a refresh keeps them and Save commits them. Two people with Write access editing the same file see one shared pending list. Recommendation: accept; last Save wins.
-7. **Journal mode.** The registry database uses DELETE journal mode to avoid sidecar files on drives. A `.lunamailbak` that is written by sync while read by the viewer needs the same care. Recommendation: rollback journal with short batched transactions, readers on separate read-only connections. Check `backup/scope.rs` (`is_sqlite_scratch`) so a `-journal` file is never backed up as a user file.
-8. **Microsoft app registration.** One free Entra registration as a public client with `offline_access` and `https://outlook.office.com/IMAP.AccessAsUser.All`. The client id is compiled in. Check early whether the consent screen needs publisher verification, and test a personal Outlook.com account and an old Hotmail address. This is the one external account LibreLoom must keep alive.
-9. **Fastmail Basic and Yahoo eligibility.** Fastmail Basic plans cannot use IMAP or app passwords, and Yahoo only offers app passwords to some accounts. Add a specific failure message for each in the test step.
-10. **Out of scope.** The native Android app in `luna/mobile` gets no viewer here; this plan covers the web frame on a phone only.
+1. **IMAP client: in-house.** About ten commands over `rustls`. `rustls` and `webpki-roots` are already in `Cargo.lock` through `ureq`; promote them to direct dependencies at the same versions. Commands: `LOGIN`, `AUTHENTICATE XOAUTH2`, `CAPABILITY`, `LIST`, `SELECT`/`EXAMINE`, `UID SEARCH`, `UID FETCH`, `LOGOUT`.
+2. **MIME parsing: the `mail-parser` crate.** The user's rule is that a dependency is fine only while it keeps the product cohesive, with nothing extra to ship or run like `cloudflared`. `mail-parser` is a pure Rust library linked into `lunad`, and the parsing runs in the existing sandboxed `lunad __extract` worker, so it adds no program or service. Check its licence file (Apache-2.0 or MIT) before the dependency lands.
+3. **MX lookups: a small in-house DNS client.** UDP with TCP fallback, reading `/etc/resolv.conf`, one query type, no DNSSEC. The static musl resolver cannot ask for MX records.
+4. **Unknown providers: the domain's own settings only.** Built-in provider table first, then the domain's `autoconfig.<domain>` file and `_imaps._tcp` SRV records, then `imap.<domain>` and `mail.<domain>` on port 993. No third-party settings database, so the user's domain is never sent to anyone.
+5. **Moved versus deleted: no cross-folder search.** Luna cannot tell a delete from a move into a folder it does not back up, so the view is called "Left your folders". It lists messages that disappeared from a backed-up folder for any reason. They stay in the backup, marked with the folder they left and the date sync noticed.
+6. **Staged deletes are shared per file.** Pending deletions are saved in the file, a refresh keeps them, and the last Save wins.
+7. **Rollback journal, short batches.** The `.lunamailbak` is written in short batched transactions with readers on separate read-only connections, so no `-wal` or `-shm` files appear and FAT and exFAT drives work. Check `backup/scope.rs` (`is_sqlite_scratch`) so a `-journal` file is never backed up as a user file.
+8. **Register the Microsoft Entra app early.** Do it at the start of P2: one free public-client registration with `offline_access` and `https://outlook.office.com/IMAP.AccessAsUser.All`, client id compiled in. Test a personal Outlook.com and an old Hotmail address, and find out whether the consent screen needs publisher verification. This is the one external account LibreLoom must keep alive.
+9. **Specific failure messages for two providers.** Fastmail Basic plans cannot use IMAP or app passwords, so say so when a Fastmail test fails. Yahoo supports IMAP; on a refused Yahoo sign-in say to use an app password and point to Yahoo's help page, without claiming anything about eligibility.
+10. **Web frame only.** The native Android app in `luna/mobile` is just a backup tool and gets no mail viewer. Mail opens in the web frame, including on a phone.
 
 ## 3. Phases
 
@@ -40,7 +40,7 @@ These need a decision before or during the phase that touches them. Each has a r
 Backend, no network.
 
 - New module `crates/lunad/src/mailbak/` (grouped by domain like `backup/`, `photos/`). Submodules: `schema` (create and open), `store` (messages, folders, attachments, sync state, tombstones, pending deletes), `mime` (parse, attachment index, export to `.eml`), `registry`.
-- Schema, all in the `.lunamailbak` file: `meta` (file id, account address, provider, schema version, model version for embeddings), `folders` (name, special-use role, uidvalidity, last uid, selected), `messages` (id, folder, uid, message-id, thread key, date, sender, recipients, subject, flags, size, gone state, moved-to, raw zstd blob), `attachments` (message, part path, name, type, size, blake3, inline flag), `tombstones` (folder, uid, message-id), `pending_deletes`. Headers and folders stay readable without decompressing blobs.
+- Schema, all in the `.lunamailbak` file: `meta` (file id, account address, provider, schema version, model version for embeddings), `folders` (name, special-use role, uidvalidity, last uid, selected), `messages` (id, folder, uid, message-id, thread key, date, sender, recipients, subject, flags, size, date it left its folder, raw zstd blob), `attachments` (message, part path, name, type, size, blake3, inline flag), `tombstones` (folder, uid, message-id), `pending_deletes`. Headers and folders stay readable without decompressing blobs.
 - A zero-byte `.lunamailbak` is valid. Opening one initialises the schema and registers it, so New -> Email backup creates an empty file and needs no server round trip.
 - Registry table `mailbaks` in the drive microdb (`drives/drive_db.rs`): file id, relative path, creating Luna account, schedule, paused, last result, last error. Hooks for move, rename and delete modelled on `backup/drive_backup/ops.rs` (`on_moved`, `delete`), and a rebuild that rescans the drive for `.lunamailbak` files when the table is empty, modelled on `rebuild_from_manifests`.
 - Per the repo rule for early development: no migrations, change the schema freely.
@@ -59,7 +59,7 @@ Backend, no network.
 
 - A job kind in `jobs.rs` plus a scheduler that walks mounted drives' registries and enqueues due syncs. It runs in-process like other jobs, as the registry's recorded creating account. Memory behaviour follows `files/content/indexer.rs`: wait when free memory is low, one message batch at a time, a short pace between batches.
 - Per folder: `UIDVALIDITY` check (a change resets that folder's state and re-matches by Message-ID, never deleting), fetch new UIDs in batches, commit per batch. Flags refresh for already-held messages.
-- Disappearance handling per call 5: mark, check other folders by Message-ID, then either record `moved-to` or mark gone. Nothing is ever deleted by sync.
+- Disappearance handling (decision 5): a message missing from a synced folder is marked with the folder it left and the date sync noticed. Sync does not look in other folders and never deletes anything.
 - Tombstones are honoured: a message with a tombstone is never downloaded again.
 - Save (the commit of pending deletes): remove blobs, write tombstones, remove index rows, and compact the file with an incremental vacuum when a large share is free. A "Free up space" action runs the compaction on its own.
 - Status the UI needs: last sync, counts, running state, next run, and a single current problem if any.
@@ -67,7 +67,7 @@ Backend, no network.
 ### P4. HTTP API, contract and fake lunad
 
 - `api/mailbak.rs` (add to `api/mod.rs`), shaped like `api/forms.rs`. Access: view capability reads everything in the file; edit capability changes settings, stages and commits deletes, and triggers syncs.
-- Endpoints, one group each: open and status; setup (address check with MX result, provider detection, test connection, folder list, save settings, Microsoft code start and poll); mail (conversation list, message, raw export); people; attachments (list, download, save to Files); subscriptions; calendar events; storage breakdown; gone; staged deletes (add, undo, list, commit); settings; sync now; stop syncing.
+- Endpoints, one group each: open and status; setup (address check with MX result, provider detection, test connection, folder list, save settings, Microsoft code start and poll); mail (conversation list, message, raw export); people; attachments (list, download, save to Files); subscriptions; calendar events; storage breakdown; left your folders; staged deletes (add, undo, list, commit); settings; sync now; stop syncing.
 - Update the fake lunad in `web/src/dev/fake/handlers/` for every route, and either regenerate the contract or add a reasoned entry to `web/src/dev/contract/known-gaps.js`. Do not hand-edit `lunad-responses.json`.
 
 ### P5. Virtual entries and indexing
@@ -88,7 +88,7 @@ Built in `web/src/components/files/mailbak/` with `.jsx` files, JSDoc types, and
 - File kind: add `mailbak` to `web/src/lib/fileKinds.js` and a create kind in `web/src/lib/createKinds.js` ("Email backup", empty initial bytes). Open it from `FileViewer.jsx` inside `FullscreenEditorFrame.jsx` with `canWrite` for people who can edit.
 - Extend the frame in place (it is shared code): an optional `menuItems` prop so the phone menu carries Settings and Sync now beside Share, Close and Save, and a dirty state fed by pending deletes so Save turns solid and closing asks first.
 - Wizard and Settings share step components (account, sign-in, test, folders, schedule, search and Photos). The wizard sequences them with Back and Continue; Settings shows them as `SettingsCard` and `SettingsRow` so settings search indexes them. The sign-in step has one component per method (app password, Microsoft code, server details) and a failure state for every error in the taxonomy.
-- Views: Mail (folders, conversations, reading pane), People, Attachments, Subscriptions, Calendar, Storage, Gone from your account. One shared search bar and filter chips across views; every name links to its filtered view.
+- Views: Mail (folders, conversations, reading pane), People, Attachments, Subscriptions, Calendar, Storage, Left your folders. One shared search bar and filter chips across views; every name links to its filtered view.
 - Phone layout under 768px: bottom bar (Mail, People, Attachments, More), stacked list-then-detail, folder drawer, three-dot menu.
 - Shortcuts through `useShortcut` only, with plain labels. Haptics come from the shared primitives; call `haptic()` only for custom surfaces.
 

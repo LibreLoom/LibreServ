@@ -113,11 +113,11 @@ td { padding: 8px 10px; border-top: 1px solid var(--ac); }
   <div class="card" style="display:flex;flex-direction:column;gap:12px">
     <h2>How seven views fit one screen</h2>
     <div class="notes">
-      <div class="inner"><h4>One tab row</h4><p>The frame keeps its own left rail (filename, Share, Close). Inside it a tab row switches views, in order: Read (Mail, People), Find (Attachments, Subscriptions, Calendar), Keep tidy (Storage, Gone from your account). On a phone it becomes a bottom bar with Mail, People, Attachments and More.</p></div>
+      <div class="inner"><h4>One tab row</h4><p>The frame keeps its own left rail (filename, Share, Close). Inside it a tab row switches views, in order: Read (Mail, People), Find (Attachments, Subscriptions, Calendar), Keep tidy (Storage, Left your folders). On a phone it becomes a bottom bar with Mail, People, Attachments and More.</p></div>
       <div class="inner"><h4>One search for everything</h4><p>The bar stays on every view. Filters (From, Folder, Year, Has attachment) carry over when you switch views, and the active ones show as removable chips.</p></div>
       <div class="inner"><h4>Every name is a door</h4><p>A sender opens that person in People. An attachment's message opens in Mail. A sender row in Subscriptions or Storage opens Mail filtered to them. Views are lenses on one mailbox, not separate lists.</p></div>
-      <div class="inner"><h4>Status always visible</h4><p>A sync pill and a Settings button sit beside the search: last sync, message count, and a Reconnect prompt when the password is missing. Gone from your account shows a count badge on its tab.</p></div>
-      <div class="inner"><h4>Deleting waits for Save</h4><p>Any delete (a message, a sender, everything gone from the account) is staged. The message shows struck through, the frame's Save button turns solid, and nothing is removed until Save. Closing with staged deletes asks first.</p></div>
+      <div class="inner"><h4>Status always visible</h4><p>A sync pill and a Settings button sit beside the search: last sync, message count, and a Reconnect prompt when the password is missing. Left your folders shows a count badge on its tab.</p></div>
+      <div class="inner"><h4>Deleting waits for Save</h4><p>Any delete (a message, a sender, everything that left your folders) is staged. The message shows struck through, the frame's Save button turns solid, and nothing is removed until Save. Closing with staged deletes asks first.</p></div>
     </div>
   </div>
 
@@ -168,7 +168,7 @@ const VIEWS = [
   { id: 'subscriptions', label: 'Subscriptions', icon: 'news', group: 'Find' },
   { id: 'calendar', label: 'Calendar', icon: 'cal', group: 'Find' },
   { id: 'storage', label: 'Storage', icon: 'disk', group: 'Keep tidy' },
-  { id: 'gone', label: 'Gone from your account', icon: 'ghost', group: 'Keep tidy', n: '214' },
+  { id: 'gone', label: 'Left your folders', icon: 'ghost', group: 'Keep tidy', n: '214' },
 ];
 
 const msgs = [
@@ -275,11 +275,11 @@ function storageView() {
 }
 
 function goneView() {
-  const g = [['Landlord', 'LD', 'Notice of rent change', 'Deleted Oct 3', 'Inbox'], ['Dev Patel', 'DP', 'Old trip plan', 'Deleted Sep 18', 'Archive'], ['Bank', 'BK', 'Statement, August', 'Removed by provider Sep 2', 'Inbox'], ['Sam Okafor', 'SO', 'Re: Lease draft', 'Deleted Aug 22', 'Sent']];
+  const g = [['Landlord', 'LD', 'Notice of rent change', 'Left Oct 3', 'Inbox'], ['Dev Patel', 'DP', 'Old trip plan', 'Left Sep 18', 'Archive'], ['Bank', 'BK', 'Statement, August', 'Left Sep 2', 'Inbox'], ['Sam Okafor', 'SO', 'Re: Lease draft', 'Left Aug 22', 'Sent']];
   return `<div class="col" style="flex:1;gap:10px">
-    <div class="card" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:220px"><h3>214 messages are gone from your account</h3><div class="sub" style="color:inherit">They are still safe in this backup.</div></div>${btn('Delete all from backup', 'trash')}</div>
+    <div class="card" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:220px"><h3>214 messages left your backed-up folders</h3><div class="sub" style="color:inherit">Deleted or moved on the server. They are safe here.</div></div>${btn('Delete all from backup', 'trash')}</div>
     ${pend('1 message will be deleted from this backup when you save')}
-    <div style="display:flex;gap:6px;flex-wrap:wrap">${pill('All', 1)}${pill('Deleted by you')}${pill('Removed by provider')}${pill('Folder: any')}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">${pill('All', 1)}${pill('Folder: any')}${pill('Year: any')}</div>
     ${g.map((m, i) => `<div class="row${i === 0 ? ' sel' : ''}">${av(m[1])}<div class="grow"><div class="clip">${m[0]}</div><div class="clip" style="${i === 1 ? 'text-decoration:line-through' : ''}">${m[2]}</div></div><span class="pill${i === 0 ? '' : ''}" style="${i === 0 ? 'border-color:var(--cdt)' : ''}">${ico('ghost')}${m[3]}</span><span class="sub">${m[4]}</span></div>`).join('')}
     <div class="sub">Pick a message to read it. Deleting from backup asks first, and sync will not bring it back even if the server still has it.</div>
   </div>`;
@@ -330,7 +330,7 @@ function setupView() {
 
   let rows, msg = '', extra = '';
   if (wizTest === 'ok') rows = [['Reached the server', 1], [P.auth === 'ms' ? 'Signed in with Microsoft' : 'Signed in', 1], ['Found 9 folders', 1]];
-  else if (wizTest === 'pass') { rows = [['Reached the server', 1], ['Sign in failed', 0]]; msg = P.auth === 'ms' ? 'Microsoft did not approve the sign-in. Go back and try a new code.' : 'The server said no. Check the password, and that it is an app password, not your usual one.'; }
+  else if (wizTest === 'pass') { rows = [['Reached the server', 1], ['Sign in failed', 0]]; msg = P.auth === 'ms' ? 'Microsoft did not approve the sign-in. Go back and try a new code.' : wizProv === 'fastmail' ? 'Fastmail said no. Check the app password. Fastmail Basic plans cannot use email apps at all.' : wizProv === 'yahoo' ? 'Yahoo said no. Use an app password, not your usual one. Yahoo\'s help page shows how to make one.' : 'The server said no. Check the password, and that it is an app password, not your usual one.'; }
   else if (wizTest === 'host') { rows = [[`Could not reach ${host}`, 0]]; msg = 'Check the server address and port, and that this Luna is online.'; }
   else { rows = [['Reached the server', 1], ['Certificate not trusted', 0]]; msg = "This server's certificate isn't from a company Luna trusts. If it is your own server, you can trust it."; extra = `<div style="display:flex;gap:8px;align-items:center">${btn('Trust this certificate', 'check', 0)}<span class="sub" style="color:inherit">Fingerprint 4F:A1:9C:E2</span></div>`; }
   const test = `<h3>${wizTest === 'ok' ? 'Testing the connection' : "The test didn't pass"}</h3><div class="inner">${rows.map(r => setRow(r[0], '', ico(r[1] ? 'check' : 'x'))).join('')}</div>${msg ? `<div class="inner">${msg}</div>` : ''}${extra}`;
@@ -373,7 +373,7 @@ function settingsView() {
       </div>
       <div class="col" style="gap:12px">
         ${card('Search and Photos', setRow('Search this backup from anywhere', '', tg(1)) + setRow('Read text in attachments', '', tg(1)) + setRow('Show attachment photos in Photos', '', tg(1)) + `<div class="sub" style="padding:4px 4px 0">Turn these off to keep this mail out of search and Photos.</div>`)}
-        ${card('Backup file', setRow('Size', '12.4 GB') + setRow('Messages', '48,212') + setRow('Attachments', '9,730') + setRow('Gone from your account', '214') + setRow('Deleted, not yet freed', '1.1 GB', btn('Free up space', 'trash', 1)))}
+        ${card('Backup file', setRow('Size', '12.4 GB') + setRow('Messages', '48,212') + setRow('Attachments', '9,730') + setRow('Left your folders', '214') + setRow('Deleted, not yet freed', '1.1 GB', btn('Free up space', 'trash', 1)))}
         ${card('Stop syncing', `<div class="sub" style="padding:4px">Luna forgets the password and stops checking. Your backed-up mail stays in the file.</div><div style="padding:6px 4px">${btn('Stop syncing', 'x', 1)}</div>`)}
       </div>
     </div></div>`;
@@ -387,14 +387,14 @@ function phoneView() {
   const s1 = wrap('Mail list', bar + `<div class="pbody"><div style="display:flex;gap:8px;align-items:center">${ico('menu')}<div class="search" style="padding:4px 10px">${ico('search')}<span>Search</span></div></div><div style="display:flex;gap:4px">${pill('Inbox', 1)}${pill('Threads')}</div>${list(5)}</div>` + nav('mail'));
   const s2 = wrap('Message', bar + `<div class="pbody"><div style="display:flex;gap:8px;align-items:center">${ico('back')}<span class="mono clip">Kitchen quote and timeline</span></div><div class="inner" style="display:flex;gap:8px;align-items:center">${av('MC')}<div class="grow"><div class="clip">Maria Chen</div><div class="sub">Nov 27, 9:14 AM</div></div></div><div class="inner" style="display:flex;flex-direction:column;gap:6px">${[100, 92, 96, 55].map(w => `<div class="bar" style="width:${w}%;opacity:.35"></div>`).join('')}</div>${pill(ico('file') + ' quote-v2.pdf')}${pill(ico('file') + ' schedule.xlsx')}${btn('Save to Files', 'save', 1)}</div>` + nav('mail'));
   const s3 = wrap('Attachments', bar + `<div class="pbody"><div style="display:flex;gap:4px;overflow:hidden">${pill('All', 1)}${pill('PDFs')}${pill('Images')}</div><div class="grid" style="grid-template-columns:1fr 1fr">${[['quote-v2.pdf', 'PDF'], ['layout.png', 'IMG'], ['receipt.pdf', 'PDF'], ['IMG_4821.jpg', 'IMG']].map(x => `<div class="tile"><div class="th" style="aspect-ratio:1">${x[1]}</div><div class="tx clip" style="padding:4px 8px">${x[0]}</div></div>`).join('')}</div></div>` + nav('attachments'));
-  const s4 = wrap('More sheet', bar + `<div class="pbody">${list(4)}</div><div class="sheet">${[['news', 'Subscriptions', ''], ['cal', 'Calendar', ''], ['disk', 'Storage', ''], ['ghost', 'Gone from your account', '214']].map(x => `<div class="row">${ico(x[0])}<span class="grow">${x[1]}</span><span class="sub">${x[2]}</span></div>`).join('')}</div>` + nav('more'));
+  const s4 = wrap('More sheet', bar + `<div class="pbody">${list(4)}</div><div class="sheet">${[['news', 'Subscriptions', ''], ['cal', 'Calendar', ''], ['disk', 'Storage', ''], ['ghost', 'Left your folders', '214']].map(x => `<div class="row">${ico(x[0])}<span class="grow">${x[1]}</span><span class="sub">${x[2]}</span></div>`).join('')}</div>` + nav('more'));
   const s5 = wrap('Three-dot menu', bar + `<div class="pbody">${[['Maria Chen', 'MC', 412], ['Dev Patel', 'DP', 287], ['Anna Lindqvist', 'AL', 241], ['Fastmail', 'FM', 190]].map(p => `<div class="row" style="padding:4px 6px">${av(p[1])}<span class="grow clip">${p[0]}</span><span class="sub">${p[2]}</span></div>`).join('')}</div><div class="pop">${[['floppy', 'Save changes'], ['gear', 'Settings'], ['sync', 'Sync now'], ['share', 'Share'], ['x', 'Close']].map(x => `<div class="row">${ico(x[0])}<span>${x[1]}</span></div>`).join('')}</div>` + nav('people'));
   const s6 = wrap('Settings', bar + `<div class="pbody"><div style="display:flex;gap:8px;align-items:center">${ico('back')}<span class="mono">Settings</span></div><div class="card col" style="gap:6px;padding:12px"><h4>Account</h4><div class="inner">${setRow('maria@fastmail.example', '')}${setRow('Status', '', pill('Connected', 1))}</div></div><div class="card col" style="gap:6px;padding:12px"><h4>Search and Photos</h4><div class="inner">${setRow('Search from anywhere', '', tg(1))}${setRow('Photos from attachments', '', tg(1))}</div></div><div class="card" style="padding:12px"><h4>Folders, Schedule, Backup file, Stop syncing</h4></div></div>` + nav('more'));
   return s1 + s2 + s3 + s4 + s5 + s6;
 }
 
 const CAPTIONS = {
-  settings: ['Settings', ['Opened from the gear. It uses the same step components as the wizard, shown as cards so each can be edited alone.', 'Account shows connection status with Test connection and Change app password. Outlook shows Sign in again instead.', 'Search and Photos toggles keep this mail out of global search, text reading and Photos.', 'Backup file shows size and the gone-from-account count, and offers Free up space.']],
+  settings: ['Settings', ['Opened from the gear. It uses the same step components as the wizard, shown as cards so each can be edited alone.', 'Account shows connection status with Test connection and Change app password. Outlook shows Sign in again instead.', 'Search and Photos toggles keep this mail out of global search, text reading and Photos.', 'Backup file shows size and the left-your-folders count, and offers Free up space.']],
   phone: ['Phone layout (under 768px)', ['The frame becomes a 40px top bar with the filename and a three-dot menu. Save changes, Settings and Sync now join Share and Close there, which needs an optional menu items prop on the frame.', 'A bottom bar holds Mail, People, Attachments and More. More opens the other four views.', 'Mail is a stack: the folder drawer, then the list, then the message full screen with a back control. People and the others follow the same list-then-detail pattern.']],
   mail: ['Mail', ['Folders on the left show only what the setup picked.', 'Conversations by default, with a flat-list toggle.', 'Reading pane actions: Save to Files, Export .eml, Delete from backup.', 'Deleting stages the change: the message is struck through and the frame Save button turns solid. Nothing is removed until Save.', 'Names in the message header open that person in People.']],
   people: ['People', ['Built from From, To and Cc in the backed-up mail. No address book is read.', 'Each person shows counts, first and last contact, and years of activity.', 'Their mail and attachments are one click away. Separate addresses can be merged by hand.']],
@@ -402,8 +402,8 @@ const CAPTIONS = {
   subscriptions: ['Subscriptions', ['Senders with List-Id or List-Unsubscribe headers, ranked by space, count or recency.', 'The link opens the sender\'s page. Luna cannot unsubscribe on your behalf.', 'Delete from backup removes every message from that sender.']],
   calendar: ['Calendar', ['Month and agenda views of events found in .ics attachments.', 'Each event links back to its message.', 'Read-only: nothing is added to any account calendar.']],
   storage: ['Storage', ['Total size with a Free up space action that compacts the file.', 'Breakdown by sender, year, folder, or single largest messages.', 'Each row can delete from the backup, with a confirmation that says what goes.']],
-  gone: ['Gone from your account', ['Messages the server no longer has. Sync never deletes them, only marks them.', 'Split by who removed them where the server tells us.', 'Deleting leaves a tombstone so sync will not download the message again.']],
-  setup: ['Setup wizard (first open)', ['The frame shows only the wizard and Close. Search, tabs, sync status and Save appear once setup finishes.', 'Step 1 looks up the domain mail (MX) records. No mail records means the address is rejected. A known host (Fastmail, Gmail, Outlook) picks its sign-in; an unknown one falls back to the generic provider.', 'Step 2 adapts: app password with a link to the provider's own help page (ChatGPT only for unknown providers), Microsoft code sign-in, or server details for any other provider. Step 3 shows plain-language failures.', 'Use the sketch controls above the frame to switch provider and test result.', 'Folders step pre-selects Inbox and Sent only.', 'The password step says where to create an app password for the detected provider.']],
+  gone: ['Left your folders', ['Messages that left a folder you back up, deleted or moved on the server. Sync never deletes them, only marks them.', 'Luna cannot tell a delete from a move to a folder it does not back up, so each row says only which folder it left and when.', 'Deleting leaves a tombstone so sync will not download the message again.']],
+  setup: ['Setup wizard (first open)', ['The frame shows only the wizard and Close. Search, tabs, sync status and Save appear once setup finishes.', 'Step 1 looks up the domain mail (MX) records. No mail records means the address is rejected. A known host (Fastmail, Gmail, Outlook) picks its sign-in; an unknown one falls back to the generic provider.', 'Step 2 adapts: app password with a link to the help page of the provider itself (ChatGPT only for unknown providers), Microsoft code sign-in, or server details for any other provider. Step 3 shows plain-language failures.', 'Use the sketch controls above the frame to switch provider and test result.', 'Folders step pre-selects Inbox and Sent only.', 'The password step says where to create an app password for the detected provider.']],
 };
 
 const ALL = [...VIEWS, { id: 'settings', label: 'Settings', icon: 'gear' }, { id: 'setup', label: 'First-open setup', icon: 'gear' }, { id: 'phone', label: 'Phone', icon: 'phone' }];
