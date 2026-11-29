@@ -114,10 +114,9 @@ describe("AccessCategory", () => {
 
     const item = container.querySelector("ul.divide-y > li");
     expect(item).toBeTruthy();
-    expect(item.className).toMatch(/transition-\[height\]/);
+    // Measured-height pattern: the row clips, the shared hook glides its height
+    // with a Web Animation (no CSS transition classes on the row).
     expect(item.className).toMatch(/overflow-hidden/);
-    expect(/** @type {HTMLElement} */ (item).style.transitionDuration).toBe("var(--motion-duration-medium2)");
-    // Measured-height pattern: outer clip + inner content wrapper
     expect(item.children.length).toBe(1);
   });
 
