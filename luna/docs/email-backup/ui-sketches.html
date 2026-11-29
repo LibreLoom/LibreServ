@@ -36,17 +36,33 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 .tabs button[aria-pressed="true"] { background: var(--cd); color: var(--cdt); border-color: transparent; }
 .tabs button:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
 .scroller { overflow-x: auto; border-radius: 24px; }
-.frame { min-width: 940px; background: var(--pg); color: var(--pgt); border: 1px solid var(--ac); border-radius: 24px; display: grid; grid-template-columns: 188px 1fr; grid-template-rows: auto 1fr; min-height: 600px; overflow: hidden; }
-.top { grid-column: 1 / 3; display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--ac); }
+.frame { min-width: 940px; background: var(--pg); color: var(--pgt); border: 1px solid var(--ac); border-radius: 12px; display: grid; grid-template-columns: 56px 1fr; min-height: 600px; overflow: hidden; }
+.top { display: flex; align-items: center; gap: 12px; padding: 12px 16px 8px; }
 .top .name { font-family: var(--mono); font-size: 15px; white-space: nowrap; }
 .search { flex: 1; display: flex; align-items: center; gap: 8px; border: 1px solid var(--ac); border-radius: 999px; padding: 6px 14px; min-width: 0; }
 .search span { font-style: italic; opacity: .7; }
-.rail { border-right: 1px solid var(--ac); padding: 12px; display: flex; flex-direction: column; gap: 4px; }
-.rail h5 { font: 12px var(--mono); margin: 12px 8px 4px; }
-.rail h5:first-child { margin-top: 0; }
-.rail div { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 999px; }
-.rail div.cur { background: var(--cd); color: var(--cdt); }
-.rail .n { margin-left: auto; font-size: 12px; }
+.spine { background: var(--cd); color: var(--cdt); display: flex; flex-direction: column; align-items: center; padding: 12px 0; gap: 8px; }
+.vname { writing-mode: vertical-rl; font: 12px var(--mono); flex: 1; min-height: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sbtn { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; }
+.main { display: flex; flex-direction: column; min-width: 0; }
+.main .view { flex: 1; }
+.vtabs { display: flex; gap: 6px; padding: 0 16px 10px; border-bottom: 1px solid var(--ac); overflow: hidden; }
+.vtabs .pill { padding: 5px 12px; }
+.frame .pill.on, .phone .pill.on, .vtabs .pill.cur { background: var(--cd); color: var(--cdt); border-color: transparent; }
+.frame .card .pill.on { background: var(--pg); color: var(--pgt); }
+.phones { display: flex; gap: 16px; padding: 4px; width: max-content; }
+.pw { display: flex; flex-direction: column; gap: 8px; flex: none; }
+.pcap { text-align: center; font: 12px var(--mono); }
+.phone { width: 236px; height: 480px; border: 1px solid var(--ac); border-radius: 24px; background: var(--pg); color: var(--pgt); display: flex; flex-direction: column; overflow: hidden; position: relative; font-size: 12px; }
+.pbar { height: 40px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 14px; background: var(--cd); color: var(--cdt); }
+.pbar .mono { flex: 1; font-size: 12px; }
+.pbody { flex: 1; min-height: 0; padding: 10px; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+.pnav { height: 48px; flex: none; border-top: 1px solid var(--ac); display: flex; }
+.pnav div { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; font-size: 10px; }
+.pnav div.cur { background: var(--cd); color: var(--cdt); }
+.sheet { position: absolute; left: 0; right: 0; bottom: 48px; background: var(--cd); color: var(--cdt); border-radius: 20px 20px 0 0; padding: 10px; display: flex; flex-direction: column; gap: 2px; }
+.pop { position: absolute; right: 8px; top: 44px; background: var(--cd); color: var(--cdt); border-radius: 16px; padding: 6px; display: flex; flex-direction: column; width: 150px; }
+.pop .row, .sheet .row { padding: 8px 10px; }
 .view { padding: 14px; display: flex; gap: 12px; min-width: 0; min-height: 0; }
 .col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 16px; min-width: 0; }
@@ -85,13 +101,13 @@ td { padding: 8px 10px; border-top: 1px solid var(--ac); }
 <div class="wrap">
   <div class="lead">
     <h1>Email backup: UI sketches</h1>
-    <p>Wireframes for the <span class="mono">.lunamailbak</span> viewer. Grey boxes stand in for content, and every name and number is made up.</p>
+    <p>Wireframes for the <span class="mono">.lunamailbak</span> viewer, drawn inside the fullscreen editor frame (desktop) and its phone layout. Every name and number is made up.</p>
   </div>
 
   <div class="card" style="display:flex;flex-direction:column;gap:12px">
     <h2>How seven views fit one screen</h2>
     <div class="notes">
-      <div class="inner"><h4>One rail, three groups</h4><p>Read: Mail, People. Find: Attachments, Subscriptions, Calendar. Keep tidy: Storage, Gone from your account. The rail shrinks to icons on narrow windows. On a phone it becomes a bottom bar with Mail, People, Attachments and More.</p></div>
+      <div class="inner"><h4>One tab row</h4><p>The frame keeps its own left rail (filename, Share, Close). Inside it a tab row switches views, in order: Read (Mail, People), Find (Attachments, Subscriptions, Calendar), Keep tidy (Storage, Gone from your account). On a phone it becomes a bottom bar with Mail, People, Attachments and More.</p></div>
       <div class="inner"><h4>One search for everything</h4><p>The bar stays on every view. Filters (From, Folder, Year, Has attachment) carry over when you switch views, and the active ones show as removable chips.</p></div>
       <div class="inner"><h4>Every name is a door</h4><p>A sender opens that person in People. An attachment's message opens in Mail. A sender row in Subscriptions or Storage opens Mail filtered to them. Views are lenses on one mailbox, not separate lists.</p></div>
       <div class="inner"><h4>Status always visible</h4><p>A sync pill sits beside the settings gear: last sync, message count, and a Reconnect prompt when the password is missing. Gone from your account shows a count badge on the rail.</p></div>
@@ -120,6 +136,12 @@ const P = {
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
   link: '<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>',
   file: '<path d="M6 3h8l4 4v14H6Z"/><path d="M14 3v4h4"/>',
+  dots: '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  share: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8 11 8-4M8 13l8 4"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
 };
 const ico = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
 const pill = (t, on) => `<span class="pill${on ? ' on' : ''}">${t}</span>`;
@@ -258,7 +280,21 @@ function setupView() {
   </div></div>`;
 }
 
+function phoneView() {
+  const nav = cur => `<div class="pnav">${[['mail', 'Mail', 'mail'], ['people', 'People', 'people'], ['clip', 'Attachments', 'attachments'], ['dots', 'More', 'more']].map(x => `<div class="${x[2] === cur ? 'cur' : ''}">${ico(x[0])}<span>${x[1]}</span></div>`).join('')}</div>`;
+  const bar = `<div class="pbar"><span class="mono clip">Fastmail.lunamailbak</span>${ico('dots')}</div>`;
+  const wrap = (cap, inner) => `<div class="pw"><div class="phone">${inner}</div><div class="pcap">${cap}</div></div>`;
+  const list = n => msgs.slice(0, n).map(m => `<div class="row" style="padding:4px 6px">${av(m[1])}<div class="grow"><div class="clip">${m[0]}</div><div class="sub clip">${m[2]}</div></div><span class="sub">${m[4]}</span></div>`).join('');
+  const s1 = wrap('Mail list', bar + `<div class="pbody"><div style="display:flex;gap:8px;align-items:center">${ico('menu')}<div class="search" style="padding:4px 10px">${ico('search')}<span>Search</span></div></div><div style="display:flex;gap:4px">${pill('Inbox', 1)}${pill('Threads')}</div>${list(5)}</div>` + nav('mail'));
+  const s2 = wrap('Message', bar + `<div class="pbody"><div style="display:flex;gap:8px;align-items:center">${ico('back')}<span class="mono clip">Kitchen quote and timeline</span></div><div class="inner" style="display:flex;gap:8px;align-items:center">${av('MC')}<div class="grow"><div class="clip">Maria Chen</div><div class="sub">Nov 27, 9:14 AM</div></div></div><div class="inner" style="display:flex;flex-direction:column;gap:6px">${[100, 92, 96, 55].map(w => `<div class="bar" style="width:${w}%;opacity:.35"></div>`).join('')}</div>${pill(ico('file') + ' quote-v2.pdf')}${pill(ico('file') + ' schedule.xlsx')}${btn('Save to Files', 'save', 1)}</div>` + nav('mail'));
+  const s3 = wrap('Attachments', bar + `<div class="pbody"><div style="display:flex;gap:4px;overflow:hidden">${pill('All', 1)}${pill('PDFs')}${pill('Images')}</div><div class="grid" style="grid-template-columns:1fr 1fr">${[['quote-v2.pdf', 'PDF'], ['layout.png', 'IMG'], ['receipt.pdf', 'PDF'], ['IMG_4821.jpg', 'IMG']].map(x => `<div class="tile"><div class="th" style="aspect-ratio:1">${x[1]}</div><div class="tx clip" style="padding:4px 8px">${x[0]}</div></div>`).join('')}</div></div>` + nav('attachments'));
+  const s4 = wrap('More sheet', bar + `<div class="pbody">${list(4)}</div><div class="sheet">${[['news', 'Subscriptions', ''], ['cal', 'Calendar', ''], ['disk', 'Storage', ''], ['ghost', 'Gone from your account', '214']].map(x => `<div class="row">${ico(x[0])}<span class="grow">${x[1]}</span><span class="sub">${x[2]}</span></div>`).join('')}</div>` + nav('more'));
+  const s5 = wrap('Three-dot menu', bar + `<div class="pbody">${[['Maria Chen', 'MC', 412], ['Dev Patel', 'DP', 287], ['Anna Lindqvist', 'AL', 241], ['Fastmail', 'FM', 190]].map(p => `<div class="row" style="padding:4px 6px">${av(p[1])}<span class="grow clip">${p[0]}</span><span class="sub">${p[2]}</span></div>`).join('')}</div><div class="pop">${[['gear', 'Settings'], ['sync', 'Sync now'], ['share', 'Share'], ['x', 'Close']].map(x => `<div class="row">${ico(x[0])}<span>${x[1]}</span></div>`).join('')}</div>` + nav('people'));
+  return s1 + s2 + s3 + s4 + s5;
+}
+
 const CAPTIONS = {
+  phone: ['Phone layout (under 768px)', ['The frame becomes a 40px top bar with the filename and a three-dot menu. Settings and Sync now join Share and Close there, which needs an optional menu items prop on the frame.', 'A bottom bar holds Mail, People, Attachments and More. More opens the other four views.', 'Mail is a stack: the folder drawer, then the list, then the message full screen with a back control. People and the others follow the same list-then-detail pattern.']],
   mail: ['Mail', ['Folders on the left show only what the setup picked.', 'Conversations by default, with a flat-list toggle.', 'Reading pane actions: Save to Files, Export .eml, Delete from backup.', 'Names in the message header open that person in People.']],
   people: ['People', ['Built from From, To and Cc in the backed-up mail. No address book is read.', 'Each person shows counts, first and last contact, and years of activity.', 'Their mail and attachments are one click away. Separate addresses can be merged by hand.']],
   attachments: ['Attachments', ['One grid for every file in the mailbox, with filters for type, sender and year.', 'Thumbnails are a rebuildable cache.', 'Selecting files offers Save to Files and Show messages.']],
@@ -269,21 +305,24 @@ const CAPTIONS = {
   setup: ['Setup wizard (first open)', ['Six steps: email, app password, test, folders, schedule, start.', 'Folders step pre-selects Inbox and Sent only.', 'The password step says where to create an app password for the detected provider.']],
 };
 
-const ALL = [...VIEWS, { id: 'setup', label: 'First-open setup', icon: 'gear' }];
-const FN = { mail: mailView, people: peopleView, attachments: attachmentsView, subscriptions: subsView, calendar: calView, storage: storageView, gone: goneView, setup: setupView };
+const ALL = [...VIEWS, { id: 'setup', label: 'First-open setup', icon: 'gear' }, { id: 'phone', label: 'Phone', icon: 'phone' }];
+const FN = { mail: mailView, people: peopleView, attachments: attachmentsView, subscriptions: subsView, calendar: calView, storage: storageView, gone: goneView, setup: setupView, phone: phoneView };
 
 function render(id) {
   if (!FN[id]) id = 'mail';
   document.getElementById('tabs').innerHTML = ALL.map(v => `<button type="button" data-id="${v.id}" aria-pressed="${v.id === id}">${ico(v.icon)}${v.label}</button>`).join('');
-  const groups = [...new Set(VIEWS.map(v => v.group))];
-  const rail = groups.map(g => `<h5>${g}</h5>` + VIEWS.filter(v => v.group === g).map(v => `<div class="${v.id === id ? 'cur' : ''}">${ico(v.icon)}<span class="clip">${v.label}</span>${v.n ? `<span class="n">${v.n}</span>` : ''}</div>`).join('')).join('');
-  document.getElementById('frame').innerHTML = `
-    <div class="top"><span class="name">Fastmail.lunamailbak</span>
+  const fr = document.getElementById('frame');
+  const tabsRow = VIEWS.map(v => `<span class="pill${v.id === id ? ' cur' : ''}">${ico(v.icon)}${v.label}${v.n ? ' ' + v.n : ''}</span>`).join('');
+  
+  fr.className = id === 'phone' ? 'phones' : 'frame';
+  fr.innerHTML = id === 'phone' ? phoneView() : `
+    <aside class="spine"><span class="vname">Fastmail.lunamailbak</span><span class="sbtn" aria-label="Share">${ico('share')}</span><span class="sbtn" aria-label="Close">${ico('x')}</span></aside>
+    <div class="main"><div class="top">
       <div class="search">${ico('search')}<span>Search all mail</span></div>
       ${pill(ico('sync') + ' Synced 4 min ago, 48,212 messages')}
       <span aria-label="Settings">${ico('gear')}</span></div>
-    <nav class="rail">${rail}</nav>
-    <div class="view">${FN[id]()}</div>`;
+    <div class="vtabs">${tabsRow}</div>
+    <div class="view">${FN[id]()}</div></div>`;
   const c = CAPTIONS[id];
   document.getElementById('caption').innerHTML = `<h3>${c[0]}</h3><ul>${c[1].map(x => `<li>${x}</li>`).join('')}</ul>`;
 }
