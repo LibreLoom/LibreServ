@@ -126,8 +126,8 @@ All routes are under `/api/v1/mailbak/`. Every route takes the query parameters 
 | `cannot_reach_server` | 502 | connect or timeout failure | `Could not reach {host}. Check the server address and port, and that this Luna is online.` |
 | `certificate_not_trusted` | 502 | TLS chain not trusted | `This server's certificate isn't from a company Luna trusts. If it is your own server, you can trust it.` |
 | `sign_in_refused` | 401 | server said NO to LOGIN | `The server said no. Check the password, and that it is an app password, not your usual one.` |
-| `app_passwords_off` | 401 | provider-specific refusal (Fastmail Basic) | `Fastmail said no. Check the app password. Fastmail Basic plans cannot use email apps at all.` |
-| `yahoo_use_app_password` | 401 | Yahoo refusal | `Yahoo said no. Use an app password, not your usual one. Yahoo's help page shows how to make one.` |
+| `app_passwords_off` | 401 | provider-specific refusal (Fastmail Basic) | `Fastmail said no. Check the app password; Fastmail Basic plans cannot use email apps at all.` |
+| `yahoo_use_app_password` | 401 | Yahoo refusal | `Yahoo said no. Use an app password, not your usual one; Yahoo's help page shows how.` |
 | `token_expired` | 401 | Microsoft token revoked or expired | `Microsoft did not approve the sign-in. Go back and try a new code.` |
 | `not_set_up` | 409 | action needs a finished setup | `Finish setting up this backup first.` |
 | `needs_reconnect` | 409 | credential missing (moved or restored file) | `This backup needs to sign in again.` |
@@ -157,7 +157,7 @@ The text for the provider-specific codes is picked in `errors.rs` by provider; t
   "warning": null }
 ```
 
-`help.kind` is `vendor` (link to the provider's page), `chatgpt` (the fallback link, domain only) or `null` (Outlook needs none). `warning` is `null` or a short string (Gmail: `App passwords need 2-step verification on your Google account. Google can stop allowing them, and then new mail stops syncing. Everything already backed up stays.`). Errors: `no_mail_servers`, `provider_unsupported`. For `generic`, `server` is Luna's best guess and `signin` is `password`.
+`help.kind` is `vendor` (link to the provider's page), `chatgpt` (the fallback link, domain only) or `null` (Outlook needs none). `warning` is `null` or a short string (Gmail: `App passwords need 2-step verification, and Google can stop allowing them. New mail then stops syncing, but everything already backed up stays.`). Errors: `no_mail_servers`, `provider_unsupported`. For `generic`, `server` is Luna's best guess and `signin` is `password`.
 
 `POST /setup/test` body `{ "address", "signin", "password"?: string, "host"?: string, "port"?: number, "security"?: "tls", "trust_fingerprint"?: string }` returns 200 `{ "steps": [{ "label": "Reached the server", "ok": true }, { "label": "Signed in", "ok": true }, { "label": "Found 9 folders", "ok": true }], "folders": [{ "name": "Inbox", "role": "inbox", "count": 12408 }] }`, or an error with extra field `"steps"` listing the steps reached and the failing step with `"ok": false`, and for `certificate_not_trusted` an extra `"fingerprint": "4F:A1:9C:E2:..."`. Testing stores nothing.
 
@@ -193,21 +193,33 @@ Views:
 
 Staged deletes (the frame's Save commits them):
 
-`GET /deletes` returns `{ "message_ids": [981, 982], "count": 2, "bytes": 123456 }`. `POST /deletes` body `{ "message_ids": [..] }` or `{ "sender": "news@dailybrief.example" }` or `{ "left": true }` (everything in Left your folders) stages them and returns `{ "added": 311, "count": 312, "bytes": 24117248 }`. `DELETE /deletes` with the same bodies unstages. `POST /deletes/commit` removes blobs, writes tombstones, compacts when worthwhile and returns `{ "removed": 312, "freed_bytes": 24117248 }`. `POST /compact` ("Free up space") returns `{ "freed_bytes": 1181116006 }`.
+`GET /deletes` returns `{ "message_ids": [981, 982], "count": 2, "bytes": 123456 }`. `POST /deletes` body `{ "message_ids": [..] }` or `{ "sender": "news@dailybrief.example" }` or `{ "left": true }` (everything in Left your folders) stages them and returns `{ "added": 311, "count": 312, "bytes": 24117248 }`. `POST /deletes/remove` with the same bodies unstages. `POST /deletes/commit` removes blobs, writes tombstones, compacts when worthwhile and returns `{ "removed": 312, "freed_bytes": 24117248 }`. `POST /compact` ("Free up space") returns `{ "freed_bytes": 1181116006 }`.
 
 ## 4. Tasks
 
 Waves run in order; tasks inside a wave run in parallel. A task starts only when everything in its "needs" column is committed. Sizes: S under 150 lines, M under 500, L over.
 
+### Wave 0: scaffolding (the lead does this, one commit, before any agent starts)
+
+Rust ignores a file nobody declares, so without this wave an agent's code is never compiled and `./ci check -r` passes on nothing. The lead:
+
+1. Adds `pub mod mailbak;` to `crates/lunad/src/lib.rs` (after `pub mod jobs;`), `pub mod container;` to `crates/lunad/src/files/mod.rs`, and `pub mod mailbak;` plus `.merge(mailbak::router())` (next to `forms::router()`) to `crates/lunad/src/api/mod.rs`.
+2. Creates every file below as a stub whose first line is `// Owned by task <id>.`, and writes every `mod` declaration, so no two agents ever edit the same `mod.rs`: `mailbak/mod.rs` (declares `schema errors provider dns imap store mime registry auth sync commit scheduler`), `mailbak/imap/mod.rs` (declares `wire client tls`), `mailbak/auth/mod.rs` (declares `password microsoft`), `api/mailbak/mod.rs` (declares `setup mail views deletes settings` and has `pub fn router() -> Router<AppState> { Router::new() }`), and empty files for every module those declare, plus `files/container.rs`. Stubs may use `#![allow(dead_code)]` until their task lands.
+3. Adds to `luna/Cargo.toml` `[workspace.dependencies]` and to `crates/lunad/Cargo.toml`: `mail-parser`, and `rustls` and `webpki-roots` pinned to the versions already in `Cargo.lock` (look them up there).
+4. Creates empty `NEEDS.md` beside this file and empty stubs for the web files named in the UI tasks (`components/files/mailbak/**`, so imports resolve).
+5. Runs `./ci check -r` and commits as `chore(luna): scaffold the email backup modules`.
+
+After this, each task owns only the files it names. If a task needs another `mod`, it goes in `NEEDS.md` and the lead adds it.
+
 ### Wave A: foundations (no dependencies)
 
 | Id | Task | Files you own | Size |
 |---|---|---|---|
-| A1 | Schema module | `crates/lunad/src/mailbak/mod.rs`, `schema.rs` | S |
+| A1 | Schema module | `crates/lunad/src/mailbak/schema.rs` | S |
 | A2 | Error taxonomy | `crates/lunad/src/mailbak/errors.rs` | S |
 | A3 | Provider table | `crates/lunad/src/mailbak/provider.rs` | M |
 | A4 | DNS MX client | `crates/lunad/src/mailbak/dns.rs` | M |
-| A5 | IMAP wire parser | `crates/lunad/src/mailbak/imap/wire.rs`, `imap/mod.rs` | M |
+| A5 | IMAP wire parser | `crates/lunad/src/mailbak/imap/wire.rs` | M |
 | A6 | File kind and create kind | `luna/web/src/lib/fileKinds.js`, `lib/createKinds.js`, their `.test.js` files | S |
 | A7 | Web data layer | `components/files/mailbak/api.js`, `queries.js`, `format.js` (+ tests) | M |
 | A8 | Fake lunad | `dev/fake/mailbak.js`, `dev/fake/handlers/mailbak.js`, one line in `dev/fake/handlers/index.js`, one entry in `dev/contract/known-gaps.js` | L |
@@ -218,10 +230,10 @@ Waves run in order; tasks inside a wave run in parallel. A task starts only when
 | Id | Task | Needs | Files | Size |
 |---|---|---|---|---|
 | B1 | Store | A1 | `mailbak/store.rs` | L |
-| B2 | MIME | A1 | `mailbak/mime.rs`, `crates/lunad/Cargo.toml` (add `mail-parser`) | L |
-| B3 | Registry | A1 | `mailbak/registry.rs`, `drives/drive_db.rs` (one table plus calls), the move/delete hooks | M |
-| B4 | IMAP client | A2, A5 | `mailbak/imap/client.rs`, `imap/tls.rs`, `crates/lunad/Cargo.toml` (`rustls`, `webpki-roots`) | L |
-| B5 | Credentials | A2 | `mailbak/auth/mod.rs`, `auth/password.rs`, `secrets.rs` (extend) | M |
+| B2 | MIME | A1 | `mailbak/mime.rs` | L |
+| B3 | Registry | A1 | `mailbak/registry.rs`, `drives/drive_db.rs` (the one table), and the call sites of the move and delete hooks (grep `drive_backup::ops` for `on_moved` and `delete` and add the mailbak call beside each) | M |
+| B4 | IMAP client | A2, A5 | `mailbak/imap/client.rs`, `imap/tls.rs` | L |
+| B5 | Credentials | A2 | `mailbak/auth/password.rs`, `secrets.rs` (extend) | M |
 | B6 | Microsoft sign-in | A2, B5 | `mailbak/auth/microsoft.rs` | M |
 
 ### Wave C: engine and API
@@ -233,18 +245,18 @@ Waves run in order; tasks inside a wave run in parallel. A task starts only when
 | C3 | Commit and compact | B1 | `mailbak/commit.rs` | M |
 | C4 | API: setup routes | A3, A4, B4, B5, B6, B3 | `api/mailbak/setup.rs` | L |
 | C5 | API: mail and views routes | B1, B2 | `api/mailbak/mail.rs`, `api/mailbak/views.rs` | L |
-| C6 | API: deletes, settings, status | B1, B3, C3 | `api/mailbak/deletes.rs`, `api/mailbak/settings.rs`, `api/mailbak/mod.rs`, one line in `api/mod.rs` | M |
+| C6 | API: deletes, settings, status | B1, B3, C3 | `api/mailbak/deletes.rs`, `api/mailbak/settings.rs` | M |
 
 ### Wave D: virtual entries and indexing
 
 | Id | Task | Needs | Files | Size |
 |---|---|---|---|---|
-| D1 | Container reader | B1, B2 | `files/container.rs` (new), wiring in the file layer | L |
+| D1 | Container reader | B1, B2 | `files/container.rs`, and the minimum call sites in `files/index.rs` and `files/dav_fs.rs` where directory listings and file reads happen | L |
 | D2 | Name and text search | D1 | `files/search.rs` | M |
 | D3 | Content indexer | D1 | `files/content/indexer.rs` | L |
 | D4 | Photos from attachments | D1 | `photos/photos_indexer.rs` | M |
-| D5 | Exclusion marker | D1 | `photos/mod.rs`, folder marker code | M |
-| D6 | Health check rows | D3 | the health check module | S |
+| D5 | Exclusion marker | D1 | `photos/mod.rs` (`folder_excluded`) and the code that writes and reads that marker (grep `folder_excluded`) | M |
+| D6 | Health check rows | D3 | `system/system_health.rs` | S |
 
 ### UI waves (run beside waves B to D, against the fake lunad)
 
@@ -275,7 +287,7 @@ Component-level specs are in `UI-SPEC.md` section 5. Needs: A6, A7, A8, A9 for a
 
 Each note lists what a reviewer will look for. Every Rust task ends with unit tests inside the module (`#[cfg(test)] mod tests`).
 
-**A1.** `mod.rs` declares submodules (`schema`, `errors`, `provider`, `dns`, `imap`, `store`, `mime`, `registry`, `auth`, `sync`, `commit`, `scheduler`) and exposes only what other crates need. `schema.rs` has `pub fn create(conn: &Connection) -> rusqlite::Result<()>`, `pub fn open(path: &Path) -> Result<Connection, MailbakError>` (zero-byte or missing file: create the schema; wrong `user_version`: error) and `pub fn open_readonly(path)`. Tests: zero-byte file initialises; second open does not recreate.
+**A1.** `schema.rs` (the module is declared for you in Wave 0) has `pub fn create(conn: &Connection) -> rusqlite::Result<()>`, `pub fn open(path: &Path) -> Result<Connection, MailbakError>` (zero-byte or missing file: create the schema; wrong `user_version`: error) and `pub fn open_readonly(path)`. Tests: zero-byte file initialises; second open does not recreate.
 
 **A2.** `pub enum MailbakError` with one variant per code in 3.1 (`NoMailServers { domain }`, `CannotReachServer { host }`, and so on) plus `Internal(String)`. `fn code(&self) -> &'static str`, `fn status(&self) -> StatusCode`, `fn message(&self) -> String` using the exact strings in 3.1. `impl From<rusqlite::Error>` maps to `Internal`. Tests: every variant has a non-empty message with no placeholder braces left.
 
@@ -285,9 +297,33 @@ Each note lists what a reviewer will look for. Every Rust task ends with unit te
 
 **A5.** Pure functions, no I/O: `parse_line(&[u8]) -> Response` handling tagged and untagged responses, `parse_list(line) -> Folder { name, delimiter, attrs }` (modified UTF-7 folder names decoded), `parse_fetch_header(...)`, `parse_search(line) -> Vec<u32>`, and a literal reader state machine (`{1234}\r\n` then 1234 bytes). Caps: line 64 KiB, literal 64 MiB (a bigger message is skipped with a logged reason, never an allocation). Tests with real transcripts including a folder name with non-ASCII characters and a literal containing `\r\n`.
 
-**A6.** Add `mailbak` to `fileKinds.js` the same way `FORM_EXT` is done (`MAILBAK_EXT = new Set(["lunamailbak"])`, `isMailbakFile(name)`, kind `"mailbak"`, include it in the writable-session list near line 287 and in the `OpenableKind` typedef). Add a create kind in `createKinds.js`: id `mailbak`, label `Email backup`, group `Files`, icon `Mail` from lucide, `action: "create-file"`, `openAfter: "viewer"`, title `New email backup`, nameLabel `Name for this email backup`, placeholder `e.g. Fastmail.lunamailbak`, confirmLabel `Create email backup`, defaultName `Email backup.lunamailbak`, defaultExt `.lunamailbak`, `initialContent: () => new Uint8Array(0)` (check how other kinds return bytes; empty must be allowed). Extend both test files with a case each.
+**A6.** Add `mailbak` to `fileKinds.js` the same way `FORM_EXT` is done (`MAILBAK_EXT = new Set(["lunamailbak"])`, `isMailbakFile(name)`, kind `"mailbak"`, include it in the `OpenableKind` typedef; do NOT add it to `viewerNeedsSession` (the mail routes resolve by `drive_id` and `path`, they need no editor session)). Add a create kind in `createKinds.js`: id `mailbak`, label `Email backup`, group `Files`, icon `Mail` from lucide, `action: "create-file"`, `openAfter: "viewer"`, title `New email backup`, nameLabel `Name for this email backup`, placeholder `e.g. Fastmail.lunamailbak`, confirmLabel `Create email backup`, defaultName `Email backup.lunamailbak`, defaultExt `.lunamailbak`, `initialContent: () => new Uint8Array(0)` (check how other kinds return bytes; empty must be allowed). Extend both test files with a case each.
 
-**A7.** `api.js`: one exported async function per route in section 3.2, using `getJson`, `postJson`, `putJson`, `deleteJson` from `../../../lib/api.js`, building the query string `drive_id` plus `path` (helper `qs(ref, extra)` where `ref = { driveId, path }`). `queries.js`: `useQuery` hooks from `@tanstack/react-query` with the keys `["mailbak", driveId, path, "<route>", params]` and an `invalidate(queryClient, ref)` helper; the status query polls every 5 seconds while `running` is true and every 60 seconds otherwise. `format.js`: `formatBytes(n)` (`212 KB`, `1.2 MB`, `12.4 GB`, base 1024, one decimal above 1 MB), `formatWhen(unix, now)` (`Today`, `Yesterday`, `Nov 27`, `Nov 27, 2025` when not this year), `formatAgo(unix, now)` (`4 min ago`, `2 hours ago`, `Yesterday`), `initials(name)` (two letters). Tests for all three format helpers.
+**A7.** `api.js`: one exported async function per route in section 3.2, using `getJson`, `postJson`, `putJson` from `../../../lib/api.js`, building the query string `drive_id` plus `path` (helper `qs(file, extra)` where `file = { driveId, path }`). The first argument of every function is `file`. These export names are fixed, because the UI tasks import them:
+
+| `api.js` function | Route |
+|---|---|
+| `status(file)` | GET /status |
+| `checkAddress(file, address)` | POST /setup/check-address |
+| `setupTest(file, draft)` | POST /setup/test |
+| `microsoftStart(file)`, `microsoftPoll(file)` | POST /setup/microsoft/start, /poll |
+| `setupFinish(file, draft)` | PUT /setup/finish |
+| `setCredentials(file, body)` | PUT /setup/credentials |
+| `getSettings(file)`, `putSettings(file, body)` | GET and PUT /settings |
+| `folders(file)` | GET /folders |
+| `conversations(file, params)`, `message(file, id)` | GET /conversations, /message |
+| `rawUrl(file, id)`, `attachmentUrl(file, id)`, `thumbUrl(file, id)` | return a URL string for `/message/raw`, `/attachment`, `/attachment/thumb` |
+| `saveAttachment(file, body)` | POST /attachment/save |
+| `people(file, params)`, `person(file, key)`, `mergePeople(file, keys)` | GET /people, /people/detail, POST /people/merge |
+| `attachments(file, params)` | GET /attachments |
+| `subscriptions(file, params)` | GET /subscriptions |
+| `events(file, from, to)` | GET /events |
+| `storage(file, by)` | GET /storage |
+| `left(file, params)` | GET /left |
+| `deletes(file)`, `stageDeletes(file, body)`, `unstageDeletes(file, body)`, `commitDeletes(file)` | GET /deletes, POST /deletes, POST /deletes/remove, POST /deletes/commit |
+| `compact(file)`, `syncNow(file)`, `stopSyncing(file)` | POST /compact, /sync, /stop |
+
+`queries.js` export names (fixed): `useStatus`, `useFolders`, `useSettings`, `useConversations` (infinite query, 50 per page), `useMessage`, `usePeople`, `usePerson`, `useAttachments` (infinite, 60 per page), `useSubscriptions`, `useEvents`, `useStorage`, `useLeft` (infinite, 50 per page), `useDeletes`, and the mutation hooks `useStageDeletes`, `useUnstageDeletes`, `useSyncNow`, `useCompact`. Each hook takes `file` first. Every mutation invalidates the affected queries and the `status` and `deletes` queries. `queries.js`: hooks from `@tanstack/react-query` with the keys `["mailbak", driveId, path, "<route>", params]` and an `invalidateAll(queryClient, file)` helper; the status query polls every 5 seconds while `running` is true and every 60 seconds otherwise. `format.js`: `formatBytes(n)` (`212 KB`, `1.2 MB`, `12.4 GB`, base 1024, one decimal above 1 MB), `formatWhen(unix, now)` (`Today`, `Yesterday`, `Nov 27`, `Nov 27, 2025` when not this year), `formatAgo(unix, now)` (`4 min ago`, `2 hours ago`, `Yesterday`), `initials(name)` (two letters). Tests for all three format helpers.
 
 **A8.** `dev/fake/mailbak.js` builds a believable world for ONE account: 60 conversations across Inbox, Sent, Projects and Receipts, the six people and eight attachments from the sketches, five subscription senders, 7 calendar events in November 2026, 214 left-your-folders rows (generate), storage rows from the sketches. `handlers/mailbak.js` registers every route in 3.2 with `get/post/put/del` from `../engine.js`, mutating `world.mailbak` so staged deletes, settings, and sync state actually change. Support the scenario switch `world.mailbak.state` (`setup`, `ready`, `reconnect`) and provider simulation by address: `@gmail.com` gives gmail with the warning, `@outlook.com` gives outlook, `@proton.me` gives `provider_unsupported`, `@notarealdomain.invalid` gives `no_mail_servers`, anything else gives fastmail; the password `wrong` fails with `sign_in_refused`; host `bad.example` fails with `cannot_reach_server`. Add one line to `known-gaps.js` for each new route key with the reason `New route; the contract fixture is rewritten by a full luna run.` (follow the existing `skip` entries in `dev/contract/cases.js` if that is where routes are skipped; read both files first). Do not edit `lunad-responses.json`.
 

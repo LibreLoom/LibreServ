@@ -45,6 +45,7 @@ Icons come from `lucide-react` (`Mail`, `Users`, `Paperclip`, `Newspaper`, `Cale
 
 | Do not | Do |
 |---|---|
+| A component with a `surface` prop (Toggle, SegmentedControl, Callout, CollapsibleSection, EmptyState, PageNotice, ValueDisplay, Button) left on its default while sitting on the other surface | Pass the surface it sits on: `surface="primary"` on the page or inside an inset `Card surface="primary"`, `"secondary"` on a card. `SettingsRow` hard-codes card text colour, so it is used only directly on a card or `SettingsCard`, never inside an inset (use `InsetRow`, section 5.1) |
 | A hex colour, `bg-white`, `text-gray-500`, `bg-black` | Only the tokens: `surface-primary`, `surface-secondary`, `text-primary`, `text-secondary`, status tints `bg-error/20 border-error/30` |
 | `bg-primary` or `bg-secondary` on their own | A background always comes as a surface class (`surface-primary` or `surface-secondary`), which sets its own text colour |
 | Fade text to look muted (`opacity-70`, `text-primary/60`) | Make it smaller (`text-sm` or `text-xs`) in the same colour. Muted text and normal text differ by size, never by opacity |
@@ -60,7 +61,7 @@ Icons come from `lucide-react` (`Mail`, `Users`, `Paperclip`, `Newspaper`, `Cale
 | A name, path or address typed inline in a sentence | `<InlinePill>maria@example.com</InlinePill>` |
 | A literal `->` or a Unicode arrow in a visible label | `<PathTrail steps={["Settings", "Search and Photos"]} />`, or a lucide `ChevronRight`/`ArrowRight` icon |
 | `active:translate-*`, hover growth | Press feedback is `active:scale-95` (buttons) or `active:scale-[0.99]` (rows), and the shared components already do it |
-| Calling `haptic()` in a page | Shared components (Button, Toggle, Dropdown, ModalCard, ConfirmModal, `addToast`) already buzz. Call it only inside a brand new custom control |
+| Calling `haptic()` in a page | Shared components (Button, Toggle, Dropdown, SegmentedControl, ModalCard, ConfirmModal, `addToast`) already buzz. The custom controls in this feature call `haptic("selection")` on press, once, and nothing else does: `ListRow`, the attachment tile, the calendar day cell, `PhoneNav` items |
 | `window.addEventListener("keydown", ...)` | `useShortcut("Mod+f", handler, { label: "Search this backup", group: "General" })` |
 | A toast for an error shown in an open modal or form | Inline `InlineError` or `Callout`. Toasts are only for something that just finished |
 | New card style, new colour, new border | `Card`, `SettingsCard`, `Callout`, inset `Card surface="primary"` |
@@ -105,7 +106,7 @@ Buttons name the surface they sit on: page content `surface="primary"`, card `su
 </div>
 ```
 
-`Toggle` prints its own label and description, so a toggle row is a padded `div` holding one `Toggle`, never a `SettingsRow` (that would print the label twice). This is how `AppearanceCategory.jsx` does it. Use `description` only when it adds something; keep the divider class on every row except the last.
+`Toggle` prints its own label and description, so a toggle row is a padded `div` holding one `Toggle`, never a `SettingsRow` (that would print the label twice). This is how `AppearanceCategory.jsx` does it. Inside an inset `Card surface="primary"` (the steps), the same row passes `surface="primary"` to `Toggle` and uses `InsetRow` for non-toggle rows. Use `description` only when it adds something; keep the divider class on every row except the last.
 
 ### 3.4 Status pill
 
@@ -195,7 +196,9 @@ Every file below goes in `luna/web/src/components/files/mailbak/` (steps in `ste
 
 **`Avatar.jsx`** props `{ name, surface = "secondary", size = "md" }`. A circle (`rounded-pill`) showing `initials(name)` in mono. On a `surface-secondary` parent use class `surface-primary`; on a `surface-primary` parent use `surface-secondary`. `md` is `size-9 text-xs`, `lg` is `size-12 text-sm`. No image, no colour per person.
 
-**`ListRow.jsx`** per snippet 3.7.
+**`ListRow.jsx`** per snippet 3.7. Calls `haptic("selection")` in its click handler.
+
+**`InsetRow.jsx`** props `{ label, description, children, hideDivider }`. The same layout as `SettingsRow` (`flex items-center justify-between px-4 py-3`, label left in a `flex-1 min-w-0`, `description` under it in `text-sm`, children at the right, `border-b border-secondary/10` unless `hideDivider`) but with no text colour class, so it reads correctly on a `surface-primary` inset. Used for every row inside an inset `Card surface="primary"`.
 
 **`SyncPill.jsx`** props `{ status }` (the `/status` answer). A pill, not a button. Layout: icon then words. States, in priority order: `problem` set gives `Pill variant="error"` with `Needs attention`; `state: "reconnect"` gives `Needs sign-in`; `running` gives `Syncing...` with the `RefreshCw` icon spinning (`motion-safe:animate-spin`); `paused` gives `Paused`; otherwise `Synced {formatAgo(last_sync_at)}, {counts.messages.toLocaleString()} messages`. Wrapped in a `Tooltip`/`InfoHint` only when `problem` is set; the tooltip text is `problem.message`.
 
@@ -211,7 +214,7 @@ Tests: `Avatar` renders initials and passes contrast; `ListRow` selected and str
 
 ### 5.2 Step components (task U2)
 
-Each step is a plain component that works in two places: the wizard (as a full step) and Settings (inside a `SettingsCard`). So every step takes the same props and does not draw its own card:
+Each step is a plain component that works in two places: the wizard (as a full step) and Settings (inside a `SettingsCard`). Every step takes the same props and does not draw an outer card (the wizard or the `SettingsCard` is the outer card). A step that contains rows or a list draws its own inset, `Card surface="primary"`, filled with `InsetRow`s and `Toggle surface="primary"`, in both modes:
 
 ```
 props: { value, onChange, ctx }
@@ -232,19 +235,19 @@ A step reports whether Continue may proceed by calling `ctx.onValid(true|false)`
 - `onValid(true)` only when a non-error `check` exists for the current address.
 
 **`steps/SignInStep.jsx`**: chooses by `value.signin`. Renders one of three children, never all:
-- `AppPasswordForm` for `app_password`: heading line `Add an app password` (this is the wizard's job; the step itself renders only the body); a `Button as="a"` link `variant="outline" size="sm"` with the `Link` icon reading `How to get one from {provider_name}` pointing at `check.help.url` when `help.kind` is `vendor`, or `Ask ChatGPT how to get one` when `help.kind` is `chatgpt` (open with `target="_blank" rel="noopener noreferrer"`); the password field (`type="password"`, label `App password`); an inset note `Luna keeps this password on this Luna only. It is not stored in the backup file.`; and when `check.warning` is set a `Callout tone="warning" surface="secondary"` containing the warning. The first mention of the words app password carries a `TermHint`.
+- `AppPasswordForm` for `app_password`: heading line `Add an app password` (this is the wizard's job; the step itself renders only the body); a link button (`Button asChild` with an `<a>` child; read `Button.jsx` around line 225) `variant="outline" size="sm"` with the `Link` icon reading `How to get one from {provider_name}` pointing at `check.help.url` when `help.kind` is `vendor`, or `Ask ChatGPT how to get one` when `help.kind` is `chatgpt` (open with `target="_blank" rel="noopener noreferrer"`); the password field (`type="password"`, label `App password`); an inset note `Luna keeps this password on this Luna only. It is not stored in the backup file.`; and when `check.warning` is set a `Callout tone="warning" surface="secondary"` containing the warning. The first mention of the words app password carries a `TermHint`.
 - `MicrosoftCode`: for `microsoft`. On mount call `microsoftStart()`. Show the `user_code` large and mono inside an inset card, the instruction `On any phone or computer, go to {verify_url} and enter this code.` (the URL in an `InlinePill`), and a `Pill variant="info"` with the `RefreshCw` icon and `Waiting for you to sign in`. Poll `microsoftPoll()` every `interval` seconds. `done` calls `onValid(true)`; `expired` shows `This code expired.` and a `Get a new code` button; `denied` shows the `token_expired` text. A note under it: `Microsoft may email you that a new app was connected. That is this backup.`
 - `ServerDetails`: for `password` (generic). Fields in two flex rows: Server (grows) and Port (fixed 90px); Security (a `Dropdown` with `SSL/TLS`) and Username; then Password. Prefilled from `check.server` and the address. Under them the `Ask ChatGPT` link as in the app-password case. `onValid(true)` when host, port, username and password are non-empty.
 - `SignInFailure`: not a separate screen. It is a small component `{ error }` that renders the `error.error` string in an inset card with an `X` icon; the Test step uses it.
 
-**`steps/TestStep.jsx`**: on mount (wizard only) calls `setupTest(...)` with the draft. Layout: an inset `Card surface="primary"` holding one `SettingsRow` per entry of `steps` with `Check` (ok) or `X` (not ok) at the right (icon only; `text-success`/`text-error` allowed for icons). Below it, on failure, `SignInFailure`. For `certificate_not_trusted` also a row `Fingerprint` with the value inside `InfoHint`, and a `Button variant="outline"` `Trust this certificate` which re-runs the test with `trust_fingerprint`. A `Button variant="outline"` `Try again` always appears on failure. `onValid(true)` only on success; the wizard's Back from a failed test goes to the sign-in step.
+**`steps/TestStep.jsx`**: on mount (wizard only) calls `setupTest(...)` with the draft. Layout: an inset `Card surface="primary"` holding one `InsetRow` per entry of `steps` with `Check` (ok) or `X` (not ok) at the right (icon only; `text-success`/`text-error` allowed for icons). Below it, on failure, `SignInFailure`. For `certificate_not_trusted` also a row `Fingerprint` with the value inside `InfoHint`, and a `Button variant="outline"` `Trust this certificate` which re-runs the test with `trust_fingerprint`. A `Button variant="outline"` `Try again` always appears on failure. `onValid(true)` only on success; the wizard's Back from a failed test goes to the sign-in step.
 - Fastmail and Yahoo failures need no special code here: the server's `error` text is already specific.
 
-**`steps/FoldersStep.jsx`**: value `{ folders: string[] }`, data from `GET /folders` (settings) or the `folders` of the test answer (wizard). Layout: an inset card; one toggle row (snippet 3.3) per folder: `label` is the folder name, `description` is the count (`12,408 messages`). Default selection in the wizard is the folders with role `inbox` and `sent` only. A line under it, `text-sm`: `You can change this any time in Settings.` (wizard mode only). `onValid(true)` when at least one folder is on.
+**`steps/FoldersStep.jsx`**: value `{ folders: string[] }`, data from `GET /folders` (settings) or the `folders` of the test answer (wizard). Layout: an inset card; one toggle row (snippet 3.3, `surface="primary"`) per folder: `label` is the folder name, `description` is the count (`12,408 messages`). Default selection in the wizard is the folders with role `inbox` and `sent` only. A line under it, `text-sm`: `You can change this any time in Settings.` (wizard mode only). `onValid(true)` when at least one folder is on.
 
-**`steps/ScheduleStep.jsx`**: value `{ schedule }`. A `SegmentedControl` with options `15m` `15 minutes`, `1h` `Hour`, `6h` `6 hours`, `1d` `Day`, and below it an inset note `The first backup of a large mailbox can take hours. You can close this window while it runs.` (wizard only). In Settings it is a `SettingsRow` `Check every` with a `Dropdown`, plus a toggle row `Pause syncing` and a `SettingsRow` `Check now` holding a `Button variant="outline" size="sm"` `Sync`.
+**`steps/ScheduleStep.jsx`**: value `{ schedule }`. A `SegmentedControl` with options `15m` `15 minutes`, `1h` `Hour`, `6h` `6 hours`, `1d` `Day`, and below it an inset note `The first backup of a large mailbox can take hours. You can close this window while it runs.` (wizard only). In Settings the same `SegmentedControl` (with `surface="primary"`) is followed by an inset with a toggle row `Pause syncing` and an `InsetRow` `Check now` holding a `Button variant="outline" size="sm" surface="primary"` `Sync`.
 
-**`steps/SearchStep.jsx`**: value `{ index_search, index_ocr, index_photos }`. Three toggle rows (snippet 3.3): `Search this backup from anywhere`, `Read text in attachments`, `Show attachment photos in Photos`. A line under: `Turn these off to keep this mail out of search and Photos.` Defaults on.
+**`steps/SearchStep.jsx`**: value `{ index_search, index_ocr, index_photos }`. An inset card with three toggle rows (snippet 3.3, `surface="primary"`): `Search this backup from anywhere`, `Read text in attachments`, `Show attachment photos in Photos`. A line under: `Turn these off to keep this mail out of search and Photos.` Defaults on.
 
 ### 5.3 Wizard, Settings, Reconnect (task U3)
 
@@ -258,7 +261,7 @@ A step reports whether Continue may proceed by calling `ctx.onValid(true|false)`
     <div footer row, justify-end>  [Back (outline)]  [Continue | Start backup (primary)]
 ```
 
-`StepTransition` is `@libreloom/ui/components/common/StepTransition.jsx` (props `step`, `order`, `children`). The six steps and their titles: `account` Email address, `signin` Sign in, `test` Test, `folders` Folders, `schedule` Schedule, `start` Start. The sixth step is a summary card (a `SettingsRow` list: `Account`, `Sign-in`, `Folders`, `Check`, `In search and Photos`) plus `Mail will show up in search and Photos. Change this in Settings.` and the primary button reads `Start backup` and calls `setupFinish`. Continue is `disabled` until the current step has called `onValid(true)`. Back from `test` goes to `signin`. A step heading is an `h3` in `font-mono`, one short line (copy deck). The dots are `span`s: `h-2 rounded-pill border border-secondary`, current one `w-6`, done ones filled; no clicking. Keep the draft in one `useState` object in `Wizard`; steps get slices.
+`StepTransition` is `@libreloom/ui/components/common/StepTransition.jsx` (props `step`, `order`, `children`). The six steps and their titles: `account` Email address, `signin` Sign in, `test` Test, `folders` Folders, `schedule` Schedule, `start` Start. The sixth step is a summary (a `SettingsRow` list sitting directly on the wizard card, no inset: `Account`, `Sign-in`, `Folders`, `Check`, `In search and Photos`) plus `Mail will show up in search and Photos. Change this in Settings.` and the primary button reads `Start backup` and calls `setupFinish`. Continue is `disabled` until the current step has called `onValid(true)`. Back from `test` goes to `signin`. A step heading is an `h3` in `font-mono`, one short line (copy deck). The dots are `span`s: `h-2 rounded-pill border border-secondary`, current one `w-6`, done ones filled; no clicking. Keep the draft in one `useState` object in `Wizard`; steps get slices.
 
 **`SettingsView.jsx`** props `{ file, canWrite, onBack, status }`. Opens from the gear. Header row: a `ChevronLeft` `Button variant="ghost" size="icon" surface="primary" aria-label="Back to mail"` plus `h3 font-mono` `Settings`. Body is two columns on desktop (`grid gap-3 lg:grid-cols-2`), one on phone. Column one: `SettingsCard title="Account"`, `SettingsCard title="Folders"`, `SettingsCard title="Schedule"`. Column two: `SettingsCard title="Search and Photos"`, `SettingsCard title="Backup file"`, `SettingsCard title="Stop syncing"`.
 - Account card rows: the address (label) with a `Pill variant="success"` `Connected` (or `error` `Needs sign-in`); `Provider`; `Sign-in` (`App password` or `Microsoft sign-in` or `Password`); for generic a `Server` row with the host and port inside an `InfoHint`; `Last checked` (`formatAgo`); a final row with two `Button variant="outline" size="sm"`: `Test connection` and the sign-in action (`Change app password`, `Sign in again` for Microsoft, `Edit server details` for generic). The sign-in action opens a `ModalCard` containing `SignInStep` and `TestStep`; saving calls `PUT /setup/credentials`. Gmail adds a muted `text-sm` row `Google can stop allowing app passwords. If it does, Luna asks you to sign in another way.`
@@ -372,7 +375,7 @@ State kept here: `view` (one of the view ids), `selection` for cross-view jumps 
 
 **`ViewTabs.jsx`** (desktop): a horizontally scrollable row of `Button`s, `variant` `primary` for the active view and `ghost` (`surface="primary"`) for the others, `size="sm"`, each with its lucide icon and label: Mail, People, Attachments, Subscriptions, Calendar, Storage, `Left your folders` with the count in a `Pill variant="muted"` when above 0. Wrap in `role="tablist"`, buttons `role="tab"` `aria-selected`. Left and Right arrow keys move between tabs.
 
-**`PhoneNav.jsx`** and **`MoreSheet.jsx`** (under 768px, via `useIsMdUp`): a bottom bar `flex border-t border-secondary/20 surface-primary` with four equal `button`s (icon over label, `text-xs`): Mail, People, Attachments, More. The active one is `surface-secondary rounded-pill`. `More` opens `MoreSheet`, a bottom sheet from `ModalCard` (`mobileFullscreen={false}`) listing `ListRow`s: Subscriptions, Calendar, Storage, Left your folders (with the count). The frame's three-dot menu carries `Save changes`, `Settings`, `Sync now` through the `menuItems` prop (task A9): pass `menuItems` up to the frame. Because the frame is rendered by `FileViewer.jsx`, `MailbakEditor` exposes its items through a small callback prop `onMenuItems(items)` that `FileViewer` stores and passes as `menuItems`; add that wiring in `FileViewer.jsx` (this is the one file outside `mailbak/` that U11 edits, together with `EDITOR_BY_KIND`).
+**`PhoneNav.jsx`** and **`MoreSheet.jsx`** (under 768px, via `useIsMdUp`): a bottom bar `flex border-t border-secondary/20 surface-primary` with four equal `button`s (icon over label, `text-xs`): Mail, People, Attachments, More. The active one is `surface-secondary rounded-pill`. `More` opens `MoreSheet`, a bottom sheet from `ModalCard` (`mobileFullscreen={false}`) listing `ListRow`s: Subscriptions, Calendar, Storage, Left your folders (with the count). The frame's three-dot menu already has Save, Share and Close; add only `Settings` and `Sync now` through the `menuItems` prop (task A9). Never add a second Save. Because the frame is rendered by `FileViewer.jsx`, `MailbakEditor` exposes its items through a small callback prop `onMenuItems(items)` that `FileViewer` stores and passes as `menuItems`; add that wiring in `FileViewer.jsx` (this is the one file outside `mailbak/` that U11 edits, together with `EDITOR_BY_KIND`).
 
 **`FileViewer.jsx` wiring**: add `const MailbakEditor = lazyWithPreload(() => import("./mailbak/MailbakEditor.jsx"));`, add `mailbak: MailbakEditor` to `EDITOR_BY_KIND`, add `isMailbak` to the frame view (next to `isForm`), pass `editorKind="mailbak"`, and add the render branch after `isForm`. Follow the form branch line for line; `onClose` and `requestClose` are not used by this editor.
 
@@ -440,6 +443,7 @@ Go through your files and answer every line with yes:
 
 - No hex colours, no `bg-white`/`bg-black`/`bg-gray-*`, no bare `bg-primary`/`bg-secondary` (each background is a `surface-*` class).
 - Every `Button` on the page surface has `surface="primary"`; every `outline`/`ghost` was checked against its backdrop.
+- Every component with a `surface` prop got the surface it actually sits on; no `SettingsRow` sits inside an inset.
 - No `font-bold`, `font-semibold`, `<strong>`, `<b>`, `uppercase`, `tracking-*`, `opacity-*` on text, `focus:ring-*`.
 - No `text-accent` or `bg-accent`; `variant="accent"` appears only on Delete or Stop syncing.
 - No Unicode arrows; no `->` in visible text (use `PathTrail` or an icon).
@@ -448,7 +452,7 @@ Go through your files and answer every line with yes:
 - Every technical word on first use has a `TermHint` or a gloss; identifiers sit behind an `InfoHint`.
 - Headings and labels are sentence case; copy matches the deck in section 6.
 - Loading, error, empty and populated states all exist; read-only people see no mutating control.
-- No custom modal, tooltip, spinner, toggle, dropdown or toast; no raw `keydown` listener; no direct `haptic()` call.
+- No custom modal, tooltip, spinner, toggle, dropdown or toast; no raw `keydown` listener; `haptic("selection")` is called only in `ListRow`, the attachment tile, the calendar day cell and `PhoneNav` items.
 - Every component has a `.test.jsx` that renders it; nothing was run.
 - Imports use `@libreloom/ui/...` and end in `.jsx` or `.js`; the file is `.jsx` (not `.tsx`); JSDoc types on props.
 - `./ci check -r` passed, or its remaining complaints are only in files you do not own.
