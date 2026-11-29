@@ -36,7 +36,7 @@ fn nav_row(title: &str, icon_name: &str) -> adw::ActionRow {
 
 pub struct ShellView {
     root: gtk::Widget,
-    username: String,
+    display_name: String,
 }
 
 impl ShellView {
@@ -46,7 +46,7 @@ impl ShellView {
         toast: Rc<adw::ToastOverlay>,
         on_signed_out: Rc<dyn Fn()>,
     ) -> Self {
-        let username = info.username.clone();
+        let username = info.display_name.clone();
 
         // Resume configured jobs whenever the shell appears (sign-in or restore).
         {
@@ -261,7 +261,7 @@ impl ShellView {
 
         Self {
             root: split.upcast(),
-            username,
+            display_name: username,
         }
     }
 
@@ -269,7 +269,7 @@ impl ShellView {
         &self.root
     }
 
-    pub fn username(&self) -> &str {
-        &self.username
+    pub fn display_name(&self) -> &str {
+        &self.display_name
     }
 }

@@ -290,8 +290,10 @@ pub fn health_api(base_url: &str) -> Result<Option<crate::compat::ApiInfo>, Stri
     }
 }
 
-/// Who this access token belongs to. Used when signing in with a pasted token.
-pub fn auth_me(base_url: &str, token: &str) -> Result<(String, String), String> {
+/// Who this access token belongs to: username, id, and display name (the
+/// username when the account has no display name). Used when signing in with
+/// a pasted token.
+pub fn auth_me(base_url: &str, token: &str) -> Result<(String, String, String), String> {
     let mut resp = auth_get(base_url, token, "/api/v1/auth/me")?;
     if resp.status() == 401 {
         return Err(
@@ -325,7 +327,14 @@ pub fn auth_me(base_url: &str, token: &str) -> Result<(String, String), String> 
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    Ok((username, id))
+    let display_name = value
+        .get("display_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&username)
+        .to_string();
+    Ok((username, id, display_name))
 }
 
 pub fn list_drives(base_url: &str, token: &str) -> Result<Vec<Drive>, String> {
@@ -984,7 +993,7 @@ mod tests {
     #[test]
     fn access_token_auth_me_and_drives() {
         let (base, handle, stop) = spawn_server();
-        let (username, id) = auth_me(&base, "device-tok-456").unwrap();
+        let (username, id, _) = auth_me(&base, "device-tok-456").unwrap();
         assert_eq!(username, "max");
         assert_eq!(id, "u1");
         let drives = list_drives(&base, "device-tok-456").unwrap();

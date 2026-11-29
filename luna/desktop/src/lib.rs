@@ -271,6 +271,8 @@ fn existing_jobs(skip_backup_id: Option<&str>, skip_sync_id: Option<&str>) -> Ex
 pub struct SessionInfo {
     pub base_url: String,
     pub username: String,
+    /// What the UI shows for this person; the username when none is set.
+    pub display_name: String,
 }
 
 /// Result of trying to restore a saved sign-in at startup.
@@ -290,7 +292,7 @@ pub fn restore_session(state: &AppState) -> RestoreOutcome {
         return RestoreOutcome::NoSession;
     };
     match luna::auth_me(&saved.base_url, &saved.token) {
-        Ok((username, _)) => {
+        Ok((username, _, display_name)) => {
             set_compat(state, ask_compat(&saved.base_url).ok());
             let mut session_data = saved.clone();
             session_data.username = username.clone();
@@ -300,6 +302,7 @@ pub fn restore_session(state: &AppState) -> RestoreOutcome {
             RestoreOutcome::Restored(SessionInfo {
                 base_url: saved.base_url,
                 username,
+                display_name,
             })
         }
         Err(e) if luna::is_auth_failure(&e) => {
@@ -319,6 +322,7 @@ pub fn restore_session(state: &AppState) -> RestoreOutcome {
             }
             RestoreOutcome::Restored(SessionInfo {
                 base_url: saved.base_url,
+                display_name: saved.username.clone(),
                 username: saved.username,
             })
         }
@@ -335,7 +339,7 @@ pub fn login(state: &AppState, base_url: &str, access_token: &str) -> Result<Ses
     if let Some(msg) = compat::message(found) {
         return Err(msg.to_string());
     }
-    let (username, _) = luna::auth_me(&base_url, &token)?;
+    let (username, _, display_name) = luna::auth_me(&base_url, &token)?;
     let data = session::SessionData {
         base_url: base_url.clone(),
         username: username.clone(),
@@ -351,6 +355,7 @@ pub fn login(state: &AppState, base_url: &str, access_token: &str) -> Result<Ses
     Ok(SessionInfo {
         base_url: data.base_url,
         username: data.username,
+        display_name,
     })
 }
 
@@ -813,6 +818,7 @@ mod tests {
             RestoreOutcome::Restored(SessionInfo {
                 base_url: base.clone(),
                 username: "max".into(),
+                display_name: "max".into(),
             })
         );
         assert!(session::load().is_some());
@@ -845,6 +851,7 @@ mod tests {
             RestoreOutcome::Restored(SessionInfo {
                 base_url: base.clone(),
                 username: "max".into(),
+                display_name: "max".into(),
             })
         );
         assert!(session::load().is_some());
