@@ -386,21 +386,37 @@ function photoIdentityToken(photo) {
 }
 
 /**
- * Record the listed photo's on-disk identity while its row is still fresh.
- * lunad keeps it beside the index row and refuses a later delete if the file
- * at the path has since been replaced, even at the same size and second. A
- * failed capture is not fatal: the delete still falls back to the index token.
+ * Generation attached to a photo by its listing capture. The shared photo
+ * type describes server rows, so this extra client-side field is read here.
  * @param {PhotosPhoto} photo
+ * @returns {string|undefined}
+ */
+function listedGeneration(photo) {
+  return /** @type {{ generation?: string }} */ (photo).generation;
+}
+
+/**
+ * Record the listed photo's on-disk identity while its row is still fresh.
+ * Called as a listing page arrives, not when a photo is selected: the returned
+ * generation is cached with that row and sent back on delete, so a replacement
+ * cannot take over a capture made for an older file at the same path. A failed
+ * capture is not fatal here; the delete falls back to the index token.
+ * @param {PhotosPhoto} photo
+ * @returns {Promise<string|null>} the captured generation, when lunad returns one
  */
 async function capturePhotoIdentity(photo) {
-  if (typeof photo.size !== "number") return;
+  if (typeof photo.size !== "number") return null;
   const params = new URLSearchParams({ path: photo.path, ident: photoIdentityToken(photo) });
   try {
-    await apiFetch(
+    const res = await apiFetch(
       `/api/v1/drives/${encodeURIComponent(photo.drive_id)}/files/photo-identity?${params}`,
     );
+    if (!res.ok) return null;
+    const body = await res.json();
+    return typeof body?.generation === "string" && body.generation ? body.generation : null;
   } catch {
-    // No recorded identity leaves the index-token check as the fallback.
+    // No recorded generation leaves the index-token check as the fallback.
+    return null;
   }
 }
 
@@ -1364,7 +1380,20 @@ export default function PhotosPage() {
       // look-ahead stamps its own start instead of the failed request's time.
       const fetchPage = (fetchUrl) => {
         const requestedAt = Date.now();
-        return getJson(fetchUrl).then((data) => ({ ...data, requestedAt }));
+        return getJson(fetchUrl).then(async (data) => {
+          const items = Array.isArray(data?.items) ? data.items : [];
+          // Capture identity from the listing response itself, before a row can
+          // be selected or a delete dialog opened from it. The generation is
+          // cached with the row so later requests cannot replace the proof.
+          const generations = await Promise.all(items.map((photo) => capturePhotoIdentity(photo)));
+          return {
+            ...data,
+            items: items.map((photo, i) =>
+              generations[i] ? { ...photo, generation: generations[i] } : photo,
+            ),
+            requestedAt,
+          };
+        });
       };
       return takeListingPage(url, fetchPage, { first });
     },
@@ -1517,7 +1546,9 @@ export default function PhotosPage() {
    * @param {PhotosPhoto[]} items
    */
   const captureSelectedIdentities = (items) => {
-    for (const photo of items) void capturePhotoIdentity(photo);
+    // Timeline rows already carry their listing capture; only views without
+    // one (duplicates, opened items) still need it at selection time.
+    for (const photo of items) if (!listedGeneration(photo)) void capturePhotoIdentity(photo);
   };
 
   const pendingSelectRef = useRef(false);
@@ -2131,9 +2162,9 @@ export default function PhotosPage() {
         blockTrashPath(photo);
         throw new Error(EXPIRED_MOVE_MESSAGE);
       }
-      // A selection-time capture may still be in flight. Wait for it; an
-      // existing capture is never overwritten by this later read.
-      await capturePhotoIdentity(photo);
+      // The listing normally captured this row already. Only fall back to a
+      // delete-time capture when that response could not supply one.
+      if (!listedGeneration(photo)) await capturePhotoIdentity(photo);
       const key = photoSelectionKey(photo);
       // A prior confirm whose answer was lost keeps its baseline here. Probe
       // before another DELETE: the receipt alone settles a landed move even
@@ -2151,6 +2182,8 @@ export default function PhotosPage() {
       if (typeof photo.size === "number") {
         url += `&size=${photo.size}`;
         url += `&ident=${encodeURIComponent(photoIdentityToken(photo))}`;
+        const generation = listedGeneration(photo);
+        if (generation) url += `&generation=${encodeURIComponent(generation)}`;
       }
       // Keep the id only now that a DELETE is actually attempted. A cancelled
       // dialog must not leave an id that later looks expired on confirmation.
@@ -2402,9 +2435,9 @@ export default function PhotosPage() {
           blocked.push(photo);
           continue;
         }
-        // Wait for the selection-time capture before probing or deleting. A
-        // later capture is ignored when one already exists for this row.
-        await capturePhotoIdentity(photo);
+        // The listing captured this row before it was selected. Only a row
+        // whose capture failed needs a delete-time fallback.
+        if (!listedGeneration(photo)) await capturePhotoIdentity(photo);
         // A photo whose first delete landed but whose answer was lost carries
         // its own pre-delete Trash baseline into this retry. Probe before
         // sending another DELETE: another client may have put a replacement at
@@ -2435,6 +2468,8 @@ export default function PhotosPage() {
         if (typeof photo.size === "number") {
           url += `&size=${photo.size}`;
           url += `&ident=${encodeURIComponent(photoIdentityToken(photo))}`;
+          const generation = listedGeneration(photo);
+          if (generation) url += `&generation=${encodeURIComponent(generation)}`;
         }
         // Retain the attempted id for a retry after a lost answer. A photo
         // that was never deleted has no id waiting to expire in `trashOpRef`.
@@ -4010,12 +4045,12 @@ export default function PhotosPage() {
           onToggle={(photo) => {
             const wasSelected = selection.selected.has(photoSelectionKey(photo));
             selection.toggle(photo);
-            if (!wasSelected) void capturePhotoIdentity(photo);
+            if (!wasSelected && !listedGeneration(photo)) void capturePhotoIdentity(photo);
           }}
           onLongPress={(photo) => {
             selection.enter();
             selection.toggle(photo);
-            void capturePhotoIdentity(photo);
+            if (!listedGeneration(photo)) void capturePhotoIdentity(photo);
           }}
           onDayClick={(ymd) => {
             if (!dayBoundsLocal(ymd)) return;

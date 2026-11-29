@@ -6094,4 +6094,112 @@ describe("PhotosPage", () => {
     expect(probes).toContain(originalOp);
   });
 
+  it("captures a listed photo's generation before selection and sends it on delete", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        {
+          drive_id: "a",
+          path: "one.jpg",
+          name: "one.jpg",
+          size: 1200,
+          taken_at: 1_700_000_000,
+          thumb: "/t1",
+          kind: "image",
+          camera_make: "Acme",
+          camera_model: "X1",
+          lens: "35mm",
+          iso: 100,
+          flash: 0,
+          duration_secs: 0,
+        },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    /** @type {{path: string|null, ident: string|null}[]} */
+    const captures = [];
+    /** @type {{ident: string|null, generation: string|null}[]} */
+    const deletes = [];
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && u.includes("/files/photo-identity?")) {
+        const params = new URL(u, "http://luna.local").searchParams;
+        captures.push({ path: params.get("path"), ident: params.get("ident") });
+        return new Response(JSON.stringify({ ok: true, generation: "gen-one" }), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (method === "DELETE") {
+        const params = new URL(u, "http://luna.local").searchParams;
+        deletes.push({ ident: params.get("ident"), generation: params.get("generation") });
+        return new Response("{}", { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client });
+    await waitFor(() => expect(captures.length).toBeGreaterThan(0));
+    expect(captures[0].path).toBe("one.jpg");
+    expect(captures[0].ident).toBe(
+      ["one.jpg", 1200, 1_700_000_000, "image", "", "", "Acme", "X1", "35mm", 100, 0, 0]
+        .map((value) => String(value))
+        .join("\0"),
+    );
+    const capturedBeforeSelection = captures.length;
+
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deletes).toHaveLength(1));
+    expect(deletes[0].generation).toBe("gen-one");
+    expect(deletes[0].ident).toBe(captures[0].ident);
+    expect(captures.length).toBeGreaterThanOrEqual(capturedBeforeSelection);
+  });
+
+  it("keeps the index token when a listing capture returns no generation", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        {
+          drive_id: "a",
+          path: "one.jpg",
+          name: "one.jpg",
+          size: 1200,
+          taken_at: 1_700_000_000,
+          thumb: "/t1",
+          kind: "image",
+        },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    /** @type {{ident: string|null, generation: string|null}[]} */
+    const deletes = [];
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && u.includes("/files/photo-identity?")) {
+        return new Response("{}", { status: 200, headers: jsonHeaders });
+      }
+      if (method === "DELETE") {
+        const params = new URL(u, "http://luna.local").searchParams;
+        deletes.push({ ident: params.get("ident"), generation: params.get("generation") });
+        return new Response("{}", { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client });
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    await waitFor(() => expect(deletes).toHaveLength(1));
+    expect(deletes[0].ident).toBeTruthy();
+    expect(deletes[0].generation).toBeNull();
+  });
+
 });

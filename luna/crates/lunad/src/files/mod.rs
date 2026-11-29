@@ -733,7 +733,8 @@ impl PhotoEntryIdentity {
 }
 
 const PHOTO_IDENTITIES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS photo_identities (
-     path TEXT PRIMARY KEY,
+     path TEXT NOT NULL,
+     generation TEXT NOT NULL,
      token TEXT NOT NULL,
      dev INTEGER NOT NULL,
      ino INTEGER NOT NULL,
@@ -742,8 +743,26 @@ const PHOTO_IDENTITIES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS photo_identiti
      mtime_sec INTEGER NOT NULL,
      mtime_nsec INTEGER NOT NULL,
      ctime_sec INTEGER NOT NULL,
-     ctime_nsec INTEGER NOT NULL
+     ctime_nsec INTEGER NOT NULL,
+     PRIMARY KEY (path, generation)
  )";
+
+/// Opaque name for one on-disk generation of a listed photo. Returned to the
+/// browser with the listing row and sent back on delete, so a capture is bound
+/// to the file that generation described rather than to a path alone.
+fn photo_generation(proof: &SourceContent) -> String {
+    format!(
+        "{}:{}:{}:{}:{}:{}:{}:{}",
+        proof.dev,
+        proof.ino,
+        proof.size,
+        proof.hash,
+        proof.mtime.0,
+        proof.mtime.1,
+        proof.ctime.0,
+        proof.ctime.1
+    )
+}
 
 fn photo_identity_table_exists(conn: &rusqlite::Connection) -> Result<bool, FilesError> {
     conn.query_row(
@@ -753,6 +772,30 @@ fn photo_identity_table_exists(conn: &rusqlite::Connection) -> Result<bool, File
     )
     .map(|n| n > 0)
     .map_err(|e| FilesError::Db(e.into()))
+}
+
+/// Drop a capture table left by an older build. A row keyed by path alone
+/// would keep vouching for a file long after a restore or edit replaced it.
+fn ensure_photo_identity_schema(dconn: &rusqlite::Connection) -> Result<(), FilesError> {
+    use rusqlite::OptionalExtension;
+    let schema: Option<String> = dconn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'photo_identities'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| FilesError::Db(e.into()))?;
+    if let Some(schema) = schema
+        && !schema.contains("PRIMARY KEY (path, generation)")
+    {
+        dconn
+            .execute_batch("DROP TABLE photo_identities")
+            .map_err(|e| FilesError::Db(e.into()))?;
+    }
+    dconn
+        .execute_batch(PHOTO_IDENTITIES_SCHEMA)
+        .map_err(|e| FilesError::Db(e.into()))
 }
 
 fn photo_identity_conn(
@@ -765,16 +808,65 @@ fn photo_identity_conn(
     Ok((root, dconn))
 }
 
+/// The capture for a delete's generation, or, for an older client that did
+/// not send one, the first capture made for that listed token. Taking the
+/// first row keeps a later read from vouching for a replacement.
+fn captured_photo_identity(
+    dconn: &rusqlite::Connection,
+    rel: &str,
+    token: &str,
+    generation: Option<&str>,
+) -> Result<Option<(String, PhotoEntryIdentity)>, FilesError> {
+    use rusqlite::OptionalExtension;
+    if !photo_identity_table_exists(dconn)? {
+        return Ok(None);
+    }
+    let read = |sql: &str, params: &[&dyn rusqlite::ToSql]| {
+        dconn
+            .query_row(sql, params, |row| {
+                Ok((
+                    row.get(0)?,
+                    PhotoEntryIdentity {
+                        token: row.get(1)?,
+                        dev: row.get::<_, i64>(2)? as u64,
+                        ino: row.get::<_, i64>(3)? as u64,
+                        size: row.get::<_, i64>(4)? as u64,
+                        hash: row.get(5)?,
+                        mtime: (row.get(6)?, row.get(7)?),
+                        ctime: (row.get(8)?, row.get(9)?),
+                    },
+                ))
+            })
+            .optional()
+            .map_err(|e| FilesError::Db(e.into()))
+    };
+    const COLUMNS: &str = "SELECT generation, token, dev, ino, size, hash, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec
+                           FROM photo_identities";
+    match generation {
+        Some(generation) => read(
+            &format!("{COLUMNS} WHERE path = ?1 AND generation = ?2"),
+            rusqlite::params![rel, generation].as_ref(),
+        ),
+        None => read(
+            &format!("{COLUMNS} WHERE path = ?1 AND token = ?2 ORDER BY rowid LIMIT 1"),
+            rusqlite::params![rel, token].as_ref(),
+        ),
+    }
+}
+
 /// Record the on-disk identity of a photo row while the client still sees it.
-/// The token binds the capture to that exact row: an index update between the
-/// GET and this call cannot make an old capture vouch for a new file.
+/// Captures are keyed by file generation, not by path: a restore, edit or
+/// replacement supplies a fresh proof, and a stale listing keeps its own
+/// capture instead of inheriting the new file's identity. The first proof for
+/// one generation wins. The returned generation travels with the listing row
+/// and back on delete.
 pub fn capture_photo_identity(
     conn: &rusqlite::Connection,
     drive_id: &str,
     rel: &str,
     token: &str,
     proof: &SourceContent,
-) -> Result<(), FilesError> {
+) -> Result<String, FilesError> {
     let current = photo_index_identity(conn, drive_id, rel)?;
     if current.as_ref().is_none_or(|(now, _)| now != token) {
         return Err(FilesError::Io(std::io::Error::new(
@@ -782,19 +874,25 @@ pub fn capture_photo_identity(
             "the photo row changed during the identity read",
         )));
     }
+    let generation = photo_generation(proof);
     let (_, dconn) = photo_identity_conn(conn, drive_id)?;
+    ensure_photo_identity_schema(&dconn)?;
+    // Captures for an earlier listed row no longer describe this path. Keep
+    // only the current row's generations, so a stale selection has no proof.
     dconn
-        .execute_batch(PHOTO_IDENTITIES_SCHEMA)
+        .execute(
+            "DELETE FROM photo_identities WHERE path = ?1 AND token <> ?2",
+            rusqlite::params![rel, token],
+        )
         .map_err(|e| FilesError::Db(e.into()))?;
     dconn
         .execute(
-            // A later capture must never overwrite the identity taken while
-            // the selection was still fresh.
             "INSERT OR IGNORE INTO photo_identities
-                 (path, token, dev, ino, size, hash, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 (path, generation, token, dev, ino, size, hash, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             rusqlite::params![
                 rel,
+                generation,
                 token,
                 proof.dev as i64,
                 proof.ino as i64,
@@ -807,14 +905,14 @@ pub fn capture_photo_identity(
             ],
         )
         .map_err(|e| FilesError::Db(e.into()))?;
-    Ok(())
+    Ok(generation)
 }
 
 /// Under the drive lock, does `rel` still hold the entry the listed row named?
 /// The index token and its whole-second mtime are checked first, then the
-/// capture taken while that row was fresh. A token without a capture cannot
-/// prove which file was selected, so it is refused rather than allowed to
-/// delete a same-size, same-second replacement. The proof read for this
+/// capture for the generation the listing returned. A token without a capture
+/// cannot prove which file was selected, so it is refused rather than allowed
+/// to delete a same-size, same-second replacement. The proof read for this
 /// request must match the capture field for field, including content and
 /// nanosecond change times.
 pub fn photo_identity_matches(
@@ -822,9 +920,9 @@ pub fn photo_identity_matches(
     drive_id: &str,
     rel: &str,
     expected_token: &str,
+    generation: Option<&str>,
     proof: Option<&SourceContent>,
 ) -> Result<bool, FilesError> {
-    use rusqlite::OptionalExtension;
     let Some((current, indexed_mtime)) = photo_index_identity(conn, drive_id, rel)? else {
         return Ok(false);
     };
@@ -834,33 +932,14 @@ pub fn photo_identity_matches(
         return Ok(false);
     }
     let (_, dconn) = photo_identity_conn(conn, drive_id)?;
-    if !photo_identity_table_exists(&dconn)? {
-        return Ok(false);
-    }
-    let captured: Option<PhotoEntryIdentity> = dconn
-        .query_row(
-            "SELECT token, dev, ino, size, hash, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec
-             FROM photo_identities WHERE path = ?1",
-            rusqlite::params![rel],
-            |row| {
-                Ok(PhotoEntryIdentity {
-                    token: row.get(0)?,
-                    dev: row.get::<_, i64>(1)? as u64,
-                    ino: row.get::<_, i64>(2)? as u64,
-                    size: row.get::<_, i64>(3)? as u64,
-                    hash: row.get(4)?,
-                    mtime: (row.get(5)?, row.get(6)?),
-                    ctime: (row.get(7)?, row.get(8)?),
-                })
-            },
-        )
-        .optional()
-        .map_err(|e| FilesError::Db(e.into()))?;
-    let Some(captured) = captured else {
+    let Some((stored, captured)) =
+        captured_photo_identity(&dconn, rel, expected_token, generation)?
+    else {
         return Ok(false);
     };
     Ok(proof.is_some_and(|proof| {
         captured == PhotoEntryIdentity::from_proof(expected_token.to_string(), proof)
+            && stored == photo_generation(proof)
     }))
 }
 
@@ -2712,6 +2791,34 @@ pub fn fail_test_trash_rollback(entry: &str) -> TrashRollbackFailureGuard {
     TrashRollbackFailureGuard(entry.to_string())
 }
 
+#[cfg(test)]
+static TEST_TRASH_ROLLBACK_DOCUMENT_FAILURES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+#[cfg(test)]
+pub struct TrashRollbackDocumentFailureGuard(String);
+
+#[cfg(test)]
+impl Drop for TrashRollbackDocumentFailureGuard {
+    fn drop(&mut self) {
+        if let Ok(mut entries) = TEST_TRASH_ROLLBACK_DOCUMENT_FAILURES.lock() {
+            entries.remove(&self.0);
+        }
+    }
+}
+
+/// Occupy the original path for `entry` so the document half of a no-receipt
+/// rollback fails after its records have already moved back.
+#[cfg(test)]
+pub fn fail_test_trash_rollback_document(entry: &str) -> TrashRollbackDocumentFailureGuard {
+    TEST_TRASH_ROLLBACK_DOCUMENT_FAILURES
+        .lock()
+        .unwrap()
+        .insert(entry.to_string());
+    TrashRollbackDocumentFailureGuard(entry.to_string())
+}
+
 /// Undo a trash rename whose bookkeeping failed and that has no receipt to
 /// repair it. Records move back before the document, and the provenance row is
 /// deleted last: until every step succeeds it still names the entry, its
@@ -2727,16 +2834,20 @@ fn rollback_no_receipt_trash_move(
     entry: &str,
 ) -> Result<(), FilesError> {
     let mut moved: Vec<&str> = Vec::new();
+    let mut private_moved = false;
+    let mut new_rel = None;
     // Only a row this move repathed is moved back. A row already at the
     // original path belongs to a replacement and stays put.
     if let Some(layout) = crate::drives::layout::Layout::detect(root) {
-        let new_rel = format!("{}/{}", layout.trash_name(), entry);
-        if crate::private::item_at(root, &new_rel).is_some()
+        let trash_name = format!("{}/{}", layout.trash_name(), entry);
+        if crate::private::item_at(root, &trash_name).is_some()
             && crate::private::item_at(root, trash_rel).is_none()
         {
-            crate::private::repath(root, &new_rel, trash_rel).map_err(FilesError::Db)?;
+            crate::private::repath(root, &trash_name, trash_rel).map_err(FilesError::Db)?;
             moved.push("private row");
+            private_moved = true;
         }
+        new_rel = Some(trash_name);
     }
     // Form uploads and the answers sidecar follow the same naming rule in both
     // directions, so the checked mover with the paths swapped carries back
@@ -2763,8 +2874,51 @@ fn rollback_no_receipt_trash_move(
     moved.push("form files");
     // The document goes back last. If a replacement took the original path,
     // no-replace leaves the landed entry and its records alone instead of
-    // overwriting that replacement or splitting them across two paths.
-    crate::files::rename_noreplace(dest, original).map_err(FilesError::Io)?;
+    // overwriting that replacement or splitting them across two paths. The
+    // records already moved back must be compensated for, or the document and
+    // its answers stay split across the two paths.
+    #[cfg(test)]
+    let forced = TEST_TRASH_ROLLBACK_DOCUMENT_FAILURES
+        .lock()
+        .unwrap()
+        .contains(entry);
+    #[cfg(not(test))]
+    let forced = false;
+    let document = if forced {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "test document rollback failure",
+        ))
+    } else {
+        crate::files::rename_noreplace(dest, original)
+    };
+    if let Err(document_error) = document {
+        let mut undone: Vec<&str> = Vec::new();
+        if let Err(e) = crate::api::forms::repath_form_files_named_checked(
+            root, original, &name, root, dest, entry,
+        ) {
+            tracing::warn!(?e, entry, "could not return form files to trash");
+        } else {
+            undone.push("form files");
+        }
+        if private_moved
+            && let Some(trash_name) = new_rel.as_deref()
+            && let Err(e) = crate::private::repath(root, trash_rel, trash_name)
+        {
+            tracing::warn!(?e, entry, "could not return the private row to trash");
+        } else if private_moved {
+            undone.push("private row");
+        }
+        // Keep the provenance row: a later repair still knows this entry's
+        // original path and private boundary while the document stays in Trash.
+        tracing::warn!(
+            ?undone,
+            ?document_error,
+            entry,
+            "no-receipt rollback kept the document in trash"
+        );
+        return Err(FilesError::Io(document_error));
+    }
     moved.push("document");
     // Only an entry that is genuinely back at its original path loses its
     // provenance. Keep the row on any earlier failure so repair can continue.
@@ -2952,6 +3106,238 @@ pub fn cleanup_photo_after_move(
     Ok(())
 }
 
+const PHOTO_CLEANUP_OWNERS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS photo_cleanup_owners (
+     op_id TEXT PRIMARY KEY,
+     generation TEXT NOT NULL,
+     favorites TEXT NOT NULL,
+     album_items TEXT NOT NULL
+ )";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct OwnedFavorite {
+    user_id: String,
+    created_at: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct OwnedAlbumRef {
+    album_id: String,
+    drive_id: String,
+    added_at: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct PhotoCleanupOwner {
+    generation: String,
+    favorites: Vec<OwnedFavorite>,
+    album_items: Vec<OwnedAlbumRef>,
+}
+
+/// A generation name that can be compared without hashing under the database
+/// lock. A replacement changes the inode or its change times even when it
+/// keeps the name, size and whole-second mtime.
+fn entry_generation(meta: &std::fs::Metadata) -> String {
+    let (dev, ino) = entry_identity(meta);
+    let (mtime, ctime) = change_times(meta);
+    format!(
+        "{}:{}:{}:{}:{}:{}:{}",
+        dev,
+        ino,
+        meta.len(),
+        mtime.0,
+        mtime.1,
+        ctime.0,
+        ctime.1
+    )
+}
+
+/// Record which file generation owned this path's favorites and album refs
+/// before a receipted move. Called under the drive lock, before the rename, so
+/// a later replay can tell those rows from ones a replacement earned.
+pub fn record_photo_cleanup_owner(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    op_id: &str,
+    rel: &str,
+    content: Option<&SourceContent>,
+) -> Result<(), FilesError> {
+    if op_id.is_empty() {
+        return Ok(());
+    }
+    let (root, dconn) = photo_identity_conn(conn, drive_id)?;
+    let canonical = canonical_rel(rel)?;
+    let real = real_rel(&root, &canonical);
+    let disk = crate::private::disk_rel(&root, real.as_ref());
+    let path = root.join(disk);
+    let generation = match std::fs::symlink_metadata(&path) {
+        Ok(meta) if content.is_none() => entry_generation(&meta),
+        Ok(_) if content.is_some_and(|proof| source_content_still_matches(&path, proof)) => {
+            photo_generation(content.unwrap())
+        }
+        // The proof no longer names this entry; the snapshot taken beside this
+        // call will refuse the move, so no owner row is needed.
+        _ => return Ok(()),
+    };
+    dconn
+        .execute_batch(PHOTO_CLEANUP_OWNERS_SCHEMA)
+        .map_err(|e| FilesError::Db(e.into()))?;
+    let mut stmt = dconn
+        .prepare("SELECT user_id, created_at FROM favorites WHERE path = ?1")
+        .map_err(|e| FilesError::Db(e.into()))?;
+    let favorites = stmt
+        .query_map(rusqlite::params![real.as_ref()], |row| {
+            Ok(OwnedFavorite {
+                user_id: row.get(0)?,
+                created_at: row.get(1)?,
+            })
+        })
+        .map_err(|e| FilesError::Db(e.into()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| FilesError::Db(e.into()))?;
+    drop(stmt);
+    let mut stmt = dconn
+        .prepare("SELECT album_id, drive_id, added_at FROM album_items WHERE drive_id = ?1 AND path = ?2")
+        .map_err(|e| FilesError::Db(e.into()))?;
+    let album_items = stmt
+        .query_map(rusqlite::params![drive_id, real.as_ref()], |row| {
+            Ok(OwnedAlbumRef {
+                album_id: row.get(0)?,
+                drive_id: row.get(1)?,
+                added_at: row.get(2)?,
+            })
+        })
+        .map_err(|e| FilesError::Db(e.into()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| FilesError::Db(e.into()))?;
+    drop(stmt);
+    let owner = PhotoCleanupOwner {
+        generation,
+        favorites,
+        album_items,
+    };
+    dconn
+        .execute(
+            "INSERT OR REPLACE INTO photo_cleanup_owners (op_id, generation, favorites, album_items)
+             VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                op_id,
+                owner.generation,
+                payload_favorites(&owner),
+                payload_albums(&owner)
+            ],
+        )
+        .map_err(|e| FilesError::Db(e.into()))?;
+    Ok(())
+}
+
+fn payload_favorites(owner: &PhotoCleanupOwner) -> String {
+    serde_json::to_string(&owner.favorites).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn payload_albums(owner: &PhotoCleanupOwner) -> String {
+    serde_json::to_string(&owner.album_items).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn photo_cleanup_owner(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    op_id: &str,
+) -> Result<Option<PhotoCleanupOwner>, FilesError> {
+    use rusqlite::OptionalExtension;
+    let (_, dconn) = photo_identity_conn(conn, drive_id)?;
+    let exists = dconn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'photo_cleanup_owners'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|e| FilesError::Db(e.into()))?
+        > 0;
+    if !exists {
+        return Ok(None);
+    }
+    let row: Option<(String, String, String)> = dconn
+        .query_row(
+            "SELECT favorites, album_items, generation FROM photo_cleanup_owners WHERE op_id = ?1",
+            rusqlite::params![op_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| FilesError::Db(e.into()))?;
+    Ok(
+        row.map(|(favorites, album_items, generation)| PhotoCleanupOwner {
+            generation,
+            favorites: serde_json::from_str(&favorites).unwrap_or_default(),
+            album_items: serde_json::from_str(&album_items).unwrap_or_default(),
+        }),
+    )
+}
+
+/// Reconcile photo records before a receipt completes. With an empty original
+/// path this is the ordinary checked cleanup. When a replacement took the path,
+/// purge only the exact favorites and album refs the receipt recorded as
+/// belonging to the deleted generation: skipping them would let old memberships
+/// follow the replacement, while purging by path alone would take the
+/// replacement's own rows with them.
+fn reconcile_photo_cleanup_after_move(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+    was_dir: bool,
+    op_id: &str,
+    original_free: bool,
+) -> Result<(), FilesError> {
+    if original_free {
+        return cleanup_photo_after_move(conn, drive_id, rel, was_dir);
+    }
+    let Some(owner) = photo_cleanup_owner(conn, drive_id, op_id)? else {
+        return Ok(());
+    };
+    let (root, _) = photo_identity_conn(conn, drive_id)?;
+    let canonical = canonical_rel(rel)?;
+    let real = real_rel(&root, &canonical);
+    let disk = crate::private::disk_rel(&root, real.as_ref());
+    let current = std::fs::symlink_metadata(root.join(disk))
+        .ok()
+        .as_ref()
+        .map(entry_generation);
+    if current.as_deref() == Some(owner.generation.as_str()) {
+        return cleanup_photo_after_move(conn, drive_id, rel, was_dir);
+    }
+    let homes: Vec<PathBuf> = crate::db::list_drives(conn)
+        .map_err(FilesError::Db)?
+        .into_iter()
+        .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
+        .map(|d| PathBuf::from(d.mount_point))
+        .collect();
+    for home in homes {
+        let dconn = crate::drives::drive_db::open(&home).map_err(files_error_from_drive_db)?;
+        for fav in &owner.favorites {
+            dconn
+                .execute(
+                    "DELETE FROM favorites WHERE user_id = ?1 AND path = ?2 AND created_at = ?3",
+                    rusqlite::params![fav.user_id, real.as_ref(), fav.created_at],
+                )
+                .map_err(|e| FilesError::Db(e.into()))?;
+        }
+        for item in &owner.album_items {
+            dconn
+                .execute(
+                    "DELETE FROM album_items WHERE album_id = ?1 AND drive_id = ?2 AND path = ?3 AND added_at = ?4",
+                    rusqlite::params![
+                        item.album_id,
+                        item.drive_id,
+                        real.as_ref(),
+                        item.added_at
+                    ],
+                )
+                .map_err(|e| FilesError::Db(e.into()))?;
+        }
+    }
+    // Previews and the index row belong to the replacement now. Leave them.
+    Ok(())
+}
+
 /// Replay-only repair for a move whose rename landed but whose bookkeeping did
 /// not. `finish_trash_move` keys its repair on the original path; after an
 /// interrupted move a replacement may live there with its own private row,
@@ -2963,9 +3349,18 @@ pub fn repair_trash_move(
     drive_id: &str,
     original_rel: &str,
     trash_path: &str,
+    op_id: &str,
     snapshot: &db::DeleteSnapshot,
 ) -> Result<(), FilesError> {
-    repair_trash_move_with_content(conn, drive_id, original_rel, trash_path, snapshot, None)
+    repair_trash_move_with_content(
+        conn,
+        drive_id,
+        original_rel,
+        trash_path,
+        op_id,
+        snapshot,
+        None,
+    )
 }
 
 /// [`repair_trash_move`] with the landed entry's fingerprint already read.
@@ -2976,6 +3371,7 @@ pub fn repair_trash_move_with_content(
     drive_id: &str,
     original_rel: &str,
     trash_path: &str,
+    op_id: &str,
     snapshot: &db::DeleteSnapshot,
     content: Option<&SourceContent>,
 ) -> Result<(), FilesError> {
@@ -3108,13 +3504,11 @@ pub fn repair_trash_move_with_content(
     // Trash is a revoke, not a move: drop only the grants this move revoked.
     drop_subject_ids(conn, &snapshot.grant_ids)?;
     note_write(conn, drive_id, &trash_rel);
-    if original_free {
-        // A landed receipt replays without the normal delete's post-move
-        // cleanup. Checked cleanup must succeed before the receipt completes:
-        // otherwise a later replay would answer success with a trashed picture
-        // still in its index row and album.
-        cleanup_photo_after_move(conn, drive_id, &trash_rel, was_dir)?;
-    }
+    // A landed receipt replays without the normal delete's post-move cleanup.
+    // Reconciliation must succeed before the receipt completes: otherwise a
+    // later replay would answer success with a trashed picture still in its
+    // index row and album. A reused path no longer skips this step.
+    reconcile_photo_cleanup_after_move(conn, drive_id, &trash_rel, was_dir, op_id, original_free)?;
     Ok(())
 }
 

@@ -72,6 +72,9 @@ struct DeleteQuery {
     /// server rebuilds it from the index entry, so a same-size replacement
     /// cannot inherit a stale selection.
     ident: Option<String>,
+    /// Generation returned with the listing's identity capture. It names the
+    /// exact file the listed row described, not just its metadata.
+    generation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1550,9 +1553,9 @@ async fn receipt_content_for(
 }
 
 /// Record the identity of a photo while its listed row is still current. The
-/// browser calls this when a photo enters a selection and again when a delete
-/// dialog opens; a later DELETE carrying the row's token can then tell a
-/// same-size, same-second replacement apart from the file that was selected.
+/// browser calls this as a listing page arrives and again before a delete; the
+/// returned generation is kept with the listed row and sent back on DELETE, so
+/// a same-size, same-second replacement cannot inherit the capture.
 async fn photo_identity_capture(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
@@ -1582,12 +1585,12 @@ async fn photo_identity_capture(
             "Luna can't find that photo anymore.",
         ));
     };
-    with_db_blocking(&state, move |conn| {
+    let generation = with_db_blocking(&state, move |conn| {
         files::capture_photo_identity(conn, &id, &rel, &token, &proof)
     })
     .await
     .map_err(map_files_err)?;
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(json!({ "ok": true, "generation": generation })))
 }
 
 /// What a receipt reconciliation can report under the database lock.
@@ -1631,6 +1634,7 @@ fn reconcile_delete_receipt(
                     &receipt.drive_id,
                     &receipt.path,
                     &receipt.trash_path,
+                    &receipt.op_id,
                     &receipt.snapshot,
                     content,
                 )?;
@@ -1922,6 +1926,10 @@ async fn delete_entry(
         ExpiredReceipt,
         /// The path no longer holds the file this operation was started for.
         Changed,
+        /// The move landed but photo/album cleanup failed. No receipt owns this
+        /// move, so report the landed trash path and keep the caches coherent
+        /// instead of failing after the rename with no way to repair.
+        CleanupPending(String),
         /// A landed entry appeared after the proof read; collect a fingerprint
         /// outside the locks and retry the whole operation once.
         NeedProof,
@@ -1941,6 +1949,7 @@ async fn delete_entry(
         let op_in = op.clone();
         let size = query.size;
         let ident_in = query.ident.clone();
+        let gen_in = query.generation.clone();
         let user = user.clone();
         let source_for_attempt = source_content.clone();
         let proof = receipt_content.clone();
@@ -2040,19 +2049,25 @@ async fn delete_entry(
                             Err(e) => return Err(e),
                         }
                     }
-                    if let Some(expected) = ident_in.as_deref()
-                        && !files::photo_identity_matches(
+                    if let Some(expected) = ident_in.as_deref() {
+                        // The generation came back with the listed row. A
+                        // token alone describes copyable metadata; looking up
+                        // the capture by generation ties this delete to the
+                        // exact file that row described.
+                        let generation = gen_in.as_deref().filter(|g| !g.is_empty());
+                        if !files::photo_identity_matches(
                             conn,
                             &drive,
                             &path,
                             expected,
+                            generation,
                             source_for_attempt.as_ref(),
-                        )?
-                    {
-                        // The listed row, its captured identity or the file now
-                        // at the path no longer agree. Deleting here would
-                        // trash a same-size replacement of the selected photo.
-                        return Ok(Deleted::Changed);
+                        )? {
+                            // The listed row, its capture or the file now at
+                            // the path no longer agree. Deleting here would
+                            // trash a same-size replacement.
+                            return Ok(Deleted::Changed);
+                        }
                     }
                     let held = files::private_held(conn, &drive, &path);
                     if !held.is_empty() {
@@ -2081,6 +2096,17 @@ async fn delete_entry(
                             &path,
                             source_for_attempt.as_ref(),
                         )?;
+                        // Record which generation owned this path's photo
+                        // rows before the rename. A replay can then remove the
+                        // old favorites and album refs even when a replacement
+                        // has taken the original path.
+                        files::record_photo_cleanup_owner(
+                            conn,
+                            &drive,
+                            op_id,
+                            &path,
+                            source_for_attempt.as_ref(),
+                        )?;
                         crate::db::begin_delete_receipt_with_snapshot(
                             conn, op_id, &user.id, &drive, &path, size, &planned, &snapshot,
                         )
@@ -2105,7 +2131,15 @@ async fn delete_entry(
                         return Ok(Deleted::Trashed(trash_path));
                     }
                     let trash_path = files::delete_to_trash(conn, &drive, &path)?;
-                    files::cleanup_photo_after_move(conn, &drive, &path, was_dir)?;
+                    // Without a receipt there is nothing to replay this step.
+                    // The rename has already landed, so a failed album drive
+                    // must not turn a successful move into a failure that a
+                    // retry cannot repair. Report the move and the pending
+                    // cleanup separately; cache invalidation still runs.
+                    if let Err(e) = files::cleanup_photo_after_move(conn, &drive, &path, was_dir) {
+                        tracing::warn!(?e, drive = %drive, path = %path, "photo cleanup pending after delete");
+                        return Ok(Deleted::CleanupPending(trash_path));
+                    }
                     Ok(Deleted::Trashed(trash_path))
                 },
             )
@@ -2145,11 +2179,12 @@ async fn delete_entry(
         }
         break outcome;
     };
-    let (trash_path, replayed) = match outcome {
-        Ok(Deleted::Trashed(path)) => (path, false),
+    let (trash_path, replayed, cleanup_pending) = match outcome {
+        Ok(Deleted::Trashed(path)) => (path, false, false),
+        Ok(Deleted::CleanupPending(path)) => (path, false, true),
         // A concurrent replay must not run the post-delete cleanup again: a
         // replacement photo may already be indexed at this path.
-        Ok(Deleted::Receipt(path)) => (path, true),
+        Ok(Deleted::Receipt(path)) => (path, true, false),
         Ok(Deleted::WrongReceipt) => {
             return Err(json_error(
                 StatusCode::CONFLICT,
@@ -2205,6 +2240,9 @@ async fn delete_entry(
     let mut body = json!({ "ok": true, "trash_path": trash_path });
     if replayed {
         body["receipt"] = json!("completed");
+    }
+    if cleanup_pending {
+        body["cleanup"] = json!("pending");
     }
     Ok(Json(body))
 }

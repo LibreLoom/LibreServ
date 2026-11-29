@@ -98,6 +98,7 @@ export const CASES = {
       return d ? `/api/v1/drives/${q(d)}/files/delete-receipt?op=${q(contractReceiptOp)}` : null;
     },
   },
+  "GET /api/v1/drives/:id/files/photo-identity": { skip: "captures a live filesystem proof that the recorded fixture cannot reproduce" },
   "GET /api/v1/drives/:id/files/resolve": {
     // Needs a remembered move; the fake only has one after something was renamed.
     prepare: (w) => { const d = driveId(w); if (d) { (w.moves ??= []).push({ drive_id: d, old_path: "old-name.txt", new_drive: d, new_path: "Documents" }); } },

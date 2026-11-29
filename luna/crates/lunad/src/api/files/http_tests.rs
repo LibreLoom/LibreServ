@@ -4696,7 +4696,15 @@ fn a_repair_moves_answers_for_an_ordinary_form() {
     let trash = layout.trash_dir(mount.path());
     std::fs::create_dir_all(&trash).unwrap();
     files::rename_noreplace(&form, &trash.join(&entry)).unwrap();
-    files::repair_trash_move(&conn, "photos", "forms/rsvp.lunaform", &planned, &snapshot).unwrap();
+    files::repair_trash_move(
+        &conn,
+        "photos",
+        "forms/rsvp.lunaform",
+        &planned,
+        op,
+        &snapshot,
+    )
+    .unwrap();
     files::clear_test_trash_nonce(op);
 
     let moved = crate::api::forms::responses_db_for(mount.path(), &trash.join(&entry)).unwrap();
@@ -4746,8 +4754,15 @@ fn a_stranded_answers_sidecar_keeps_the_receipt_repairable() {
     std::fs::write(&moved, b"unrelated").unwrap();
 
     assert!(
-        files::repair_trash_move(&conn, "photos", "forms/rsvp.lunaform", &planned, &snapshot)
-            .is_err(),
+        files::repair_trash_move(
+            &conn,
+            "photos",
+            "forms/rsvp.lunaform",
+            &planned,
+            op,
+            &snapshot
+        )
+        .is_err(),
         "a stranded sidecar must fail the repair"
     );
     assert!(
@@ -4764,7 +4779,15 @@ fn a_stranded_answers_sidecar_keeps_the_receipt_repairable() {
 
     // The same receipt can be repaired once the destination is free.
     std::fs::remove_file(&moved).unwrap();
-    files::repair_trash_move(&conn, "photos", "forms/rsvp.lunaform", &planned, &snapshot).unwrap();
+    files::repair_trash_move(
+        &conn,
+        "photos",
+        "forms/rsvp.lunaform",
+        &planned,
+        op,
+        &snapshot,
+    )
+    .unwrap();
     assert!(!answers.exists());
     assert!(moved.exists());
     files::clear_test_trash_nonce(op);
@@ -4878,8 +4901,15 @@ fn a_stranded_form_files_folder_keeps_the_receipt_repairable() {
     std::fs::create_dir_all(&moved_uploads).unwrap();
 
     assert!(
-        files::repair_trash_move(&conn, "photos", "forms/rsvp.lunaform", &planned, &snapshot)
-            .is_err(),
+        files::repair_trash_move(
+            &conn,
+            "photos",
+            "forms/rsvp.lunaform",
+            &planned,
+            op,
+            &snapshot
+        )
+        .is_err(),
         "stranded uploads must fail the repair"
     );
     assert!(uploads.exists());
@@ -5289,4 +5319,370 @@ fn a_failed_no_receipt_rollback_keeps_the_trash_entry_and_its_provenance() {
         "provenance survives a failed rollback"
     );
     drop(rollback_guard);
+}
+
+/// A capture made from the listing response returns a generation that a later
+/// delete must carry. A same-second replacement cannot reuse that generation.
+#[tokio::test]
+async fn a_listing_capture_generation_blocks_a_same_second_replacement() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let stamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image')",
+            [],
+        )
+        .unwrap();
+    }
+    let token = {
+        let conn = state.db.lock().unwrap();
+        files::photo_index_identity(&conn, "photos", "photo.jpg")
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let capture_uri = format!(
+        "/api/v1/drives/photos/files/photo-identity?path=photo.jpg&ident={}",
+        token.replace('\0', "%00")
+    );
+    let captured = call(
+        &app,
+        json_req(Method::GET, &capture_uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(captured.status(), StatusCode::OK);
+    let generation = body_json(captured).await["generation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!generation.is_empty());
+
+    // Another client rewrites the bytes in the same second and keeps the size
+    // and the whole-second mtime of the listed row.
+    std::fs::write(&source, vec![b'b'; 1200]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let delete_uri = format!(
+        "/api/v1/drives/photos/files?path=photo.jpg&size=1200&ident={}&generation={}",
+        token.replace('\0', "%00"),
+        generation
+    );
+    let res = call(
+        &app,
+        json_req(Method::DELETE, &delete_uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(std::fs::read(&source).unwrap(), vec![b'b'; 1200]);
+}
+
+/// Captures are keyed by the indexed generation, not the path: a fresh listing
+/// after a replacement supplies a fresh proof, while the stale row cannot
+/// delete the new file.
+#[tokio::test]
+async fn a_fresh_listing_supplies_a_new_photo_generation() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let stamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image')",
+            [],
+        )
+        .unwrap();
+    }
+    let old = {
+        let conn = state.db.lock().unwrap();
+        files::photo_index_identity(&conn, "photos", "photo.jpg")
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let capture_uri = format!(
+        "/api/v1/drives/photos/files/photo-identity?path=photo.jpg&ident={}",
+        old.replace('\0', "%00")
+    );
+    let captured = call(
+        &app,
+        json_req(Method::GET, &capture_uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(captured.status(), StatusCode::OK);
+    let old_generation = body_json(captured).await["generation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // The file and its index row both change: a new listing gets a new token.
+    std::fs::write(&source, vec![b'c'; 1300]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    {
+        let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+        conn.execute(
+            "UPDATE photos SET size = 1300, taken_at = 2 WHERE path = 'photo.jpg'",
+            [],
+        )
+        .unwrap();
+    }
+    let fresh = {
+        let conn = state.db.lock().unwrap();
+        files::photo_index_identity(&conn, "photos", "photo.jpg")
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    assert_ne!(fresh, old);
+    let capture_uri = format!(
+        "/api/v1/drives/photos/files/photo-identity?path=photo.jpg&ident={}",
+        fresh.replace('\0', "%00")
+    );
+    let captured = call(
+        &app,
+        json_req(Method::GET, &capture_uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(captured.status(), StatusCode::OK);
+    let fresh_generation = body_json(captured).await["generation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(fresh_generation, old_generation);
+
+    let stale_uri = format!(
+        "/api/v1/drives/photos/files?path=photo.jpg&size=1200&ident={}&generation={}",
+        old.replace('\0', "%00"),
+        old_generation
+    );
+    let stale = call(
+        &app,
+        json_req(Method::DELETE, &stale_uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert!(
+        source.exists(),
+        "the stale row cannot delete the replacement"
+    );
+
+    let fresh_uri = format!(
+        "/api/v1/drives/photos/files?path=photo.jpg&size=1300&ident={}&generation={}",
+        fresh.replace('\0', "%00"),
+        fresh_generation
+    );
+    let res = call(
+        &app,
+        json_req(Method::DELETE, &fresh_uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!source.exists(), "the fresh row can delete its own photo");
+}
+
+/// A rollback whose document cannot return must carry the form records back
+/// to Trash too, instead of leaving the answers at the original path while the
+/// document stays in Trash.
+#[test]
+fn a_failed_document_rollback_compensates_the_moved_records() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"answers").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+
+    let prefix = "1710000800-42";
+    let entry = format!("{prefix}-rsvp.lunaform");
+    let _bookkeeping = files::fail_test_trash_bookkeeping(&entry);
+    let _document = files::fail_test_trash_rollback_document(&entry);
+    let result = {
+        let conn = state.db.lock().unwrap();
+        files::delete_to_trash_prefixed(&conn, "photos", "forms/rsvp.lunaform", Some(prefix))
+    };
+    assert!(result.is_err());
+
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let landed = layout.trash_dir(mount.path()).join(&entry);
+    assert!(landed.exists(), "the document stays in Trash");
+    assert!(!form.exists());
+    assert!(
+        !answers.exists(),
+        "the answers did not stay at the original path"
+    );
+    let sidecar = crate::api::forms::responses_db_for(mount.path(), &landed).unwrap();
+    assert!(sidecar.exists(), "the answers were carried back to Trash");
+    let meta = files::trash_meta_map(mount.path());
+    assert_eq!(
+        meta.get(&entry).map(|m| m.original_path.as_str()),
+        Some("forms/rsvp.lunaform"),
+        "provenance still names the entry for a later repair"
+    );
+}
+
+/// When cleanup failed and a replacement reused the original path, replay must
+/// still remove the deleted generation's favorites and album refs, without
+/// touching rows the replacement earned.
+#[tokio::test]
+async fn a_reused_path_replay_purges_only_the_recorded_generations_rows() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let (_dir, app, _state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO favorites (user_id, path, created_at) VALUES ('old', 'photo.jpg', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO album_items (album_id, drive_id, path, added_at) VALUES ('old-album', 'photos', 'photo.jpg', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let op = "op-reused-path-cleanup";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    let guard = files::fail_test_photo_cleanup("photo.jpg");
+    let first = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    drop(guard);
+    assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    // A replacement at the original path earns its own favorite and album ref.
+    std::fs::write(&source, vec![b'z'; 1200]).unwrap();
+    {
+        let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO favorites (user_id, path, created_at) VALUES ('new', 'photo.jpg', 9)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO album_items (album_id, drive_id, path, added_at) VALUES ('new-album', 'photos', 'photo.jpg', 9)",
+            [],
+        )
+        .unwrap();
+    }
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(body_json(replay).await["receipt"], "completed");
+
+    let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+    let old_fav: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM favorites WHERE user_id = 'old' AND path = 'photo.jpg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let new_fav: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM favorites WHERE user_id = 'new' AND path = 'photo.jpg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(old_fav, 0, "the deleted generation's favorite was purged");
+    assert_eq!(new_fav, 1, "the replacement's favorite survives");
+    let old_album: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM album_items WHERE album_id = 'old-album' AND path = 'photo.jpg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let new_album: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM album_items WHERE album_id = 'new-album' AND path = 'photo.jpg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        old_album, 0,
+        "the deleted generation's album ref was purged"
+    );
+    assert_eq!(new_album, 1, "the replacement's album ref survives");
+}
+
+/// An ordinary delete has no receipt to replay. When an unrelated album drive
+/// fails during cleanup, the landed move must still be reported so the client
+/// can refresh instead of retrying a delete at a reused path.
+#[tokio::test]
+async fn a_no_receipt_cleanup_failure_reports_the_landed_move() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let (_dir, app, _state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image')",
+            [],
+        )
+        .unwrap();
+    }
+    let guard = files::fail_test_photo_cleanup("photo.jpg");
+    let res = call(
+        &app,
+        json_req(
+            Method::DELETE,
+            "/api/v1/drives/photos/files?path=photo.jpg&size=1200",
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    drop(guard);
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    assert_eq!(body["cleanup"], "pending");
+    assert!(body["trash_path"].as_str().is_some());
+    assert!(!source.exists(), "the move landed before cleanup failed");
 }

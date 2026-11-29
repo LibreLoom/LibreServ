@@ -60,6 +60,37 @@ function recordReceipt(world, op, user, driveId, path, size, trashPath) {
   };
 }
 
+// Photo identity mirrors files::photo_index_identity / photo_identities: the
+// token comes from the listed row, and the generation names the exact file that
+// row described. A capture made while the row was fresh wins at that path.
+const PHOTO_TOKEN_FIELDS = [
+  "name", "size", "taken_at", "kind", "width", "height",
+  "camera_make", "camera_model", "lens", "iso", "flash", "duration_secs",
+];
+function photoToken(photo) {
+  return PHOTO_TOKEN_FIELDS.map((field) => {
+    const value = photo?.[field];
+    return value === undefined || value === null ? "" : String(value);
+  }).join("\0");
+}
+function photoIdentityKey(driveId, path) {
+  return `${driveId}\0${path}`;
+}
+function capturePhotoIdentity(world, driveId, path, photo, node) {
+  world.photoIdentities ??= {};
+  const key = photoIdentityKey(driveId, path);
+  const token = photoToken(photo);
+  const existing = world.photoIdentities[key];
+  if (existing?.token === token) return existing.generation;
+  if (node) node.fakeIdentity ??= nextId("fi");
+  const generation = node
+    ? `${node.fakeIdentity}:${node.size || 0}:${node.modified}:${photo?.taken_at ?? ""}`
+    : `${photo?.name}:${photo?.size}:${photo?.taken_at}`;
+  world.photoIdentities[key] = { token, generation };
+  return generation;
+}
+const changedPhoto = () => fail(409, "This photo has changed since you opened it. Refresh Photos and try again.");
+
 const ILLEGAL = /^\.luna-[0-9a-f]{8}/;
 /** files::safe_name. */
 function safeName(name) {
@@ -448,6 +479,28 @@ post("/api/v1/drives/:id/files/rename", ({ world, user, params, body }) => {
   return { ok: true };
 });
 
+// The browser calls this as a Photo listing arrives, not when a photo is
+// selected. The returned generation is cached with the row and checked by the
+// delete, so a same-size replacement cannot inherit the listing's proof.
+get("/api/v1/drives/:id/files/photo-identity", ({ world, user, params, query }) => {
+  const driveId = params.id;
+  const path = requestPath(query.path);
+  const token = typeof query.ident === "string" && query.ident ? query.ident : null;
+  if (!token) throw fail(400, "Luna couldn't check that photo.");
+  checkAccess(world, user, driveId, path, CAP_VIEW);
+  needDrive(world, driveId);
+  const photo = (world.photos || []).find((p) => p.drive_id === driveId && p.path === path);
+  const node = fsOf(world, driveId).nodes[path];
+  if (!photo && !node) throw fail(404, "Luna can't find that photo anymore.");
+  if (photo && photoToken(photo) !== token) throw changedPhoto();
+  if (!photo && photoToken({
+    name: base(path),
+    size: node.size,
+    taken_at: node.modified,
+  }) !== token) throw changedPhoto();
+  return { ok: true, generation: capturePhotoIdentity(world, driveId, path, photo, node) };
+});
+
 // A lost delete answer is reconciled here, never by touching the original
 // path again: a Member's grant is revoked by the move and the Trash listing
 // may no longer show the entry. The op id is unguessable and scoped to the
@@ -497,7 +550,22 @@ del("/api/v1/drives/:id/files", ({ world, user, params, query }) => {
   // file now, so a stale delete must refuse instead of trashing it.
   const expected = query.size == null ? null : Number(query.size);
   if (expected != null && Number.isFinite(expected) && fs.nodes[path].size !== expected) {
-    throw fail(409, "This photo has changed since you opened it. Refresh Photos and try again.");
+    throw changedPhoto();
+  }
+  // A listed photo also carries a token from its row and the generation that
+  // capture returned. Both must still name this file, or this is a stale
+  // confirmation that would trash a replacement at a reused path.
+  const ident = typeof query.ident === "string" && query.ident ? query.ident : null;
+  if (ident) {
+    const token = photo
+      ? photoToken(photo)
+      : photoToken({ name: base(path), size: fs.nodes[path].size, taken_at: fs.nodes[path].modified });
+    const captured = world.photoIdentities?.[photoIdentityKey(driveId, path)];
+    const generation = typeof query.generation === "string" && query.generation ? query.generation : null;
+    if (ident !== token || !captured || captured.token !== token ||
+        (generation && captured.generation !== generation)) {
+      throw changedPhoto();
+    }
   }
   const trashPath = moveToTrash(world, driveId, path);
   // Recorded only once the move landed: a lost answer can be reconciled by
