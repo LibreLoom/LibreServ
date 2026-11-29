@@ -8011,8 +8011,8 @@ fn a_rename_with_an_away_album_home_is_pending_then_replayed() {
             albums_mount.path().to_str().unwrap(),
         )
         .unwrap();
-        let settled = files::reconcile_pending_album_ref_renames(&conn, "photos").unwrap();
-        assert_eq!(settled, 1);
+        let swept = files::reconcile_pending_album_ref_renames(&conn, "photos").unwrap();
+        assert_eq!(swept.settled, 1);
     }
     {
         let conn = crate::photos::open_drive_db(photos_mount.path()).unwrap();
@@ -8108,12 +8108,13 @@ async fn a_split_form_sidecar_transfer_replays_each_companion() {
         files::note_trash_form_staging(&conn, op, &entry).unwrap();
         files::note_trash_form_staging_sidecar_paths(&conn, op, Some(&landed), Some(&form))
             .unwrap();
-        files::delete_to_trash_prefixed(&conn, "photos", "forms/rsvp.lunaform", Some(&prefix))
-            .unwrap();
     }
-    // The interrupted attempt got the uploads to the landed entry but stopped
-    // before the answers database moved.
+    // The interrupted attempt renamed the document and moved the uploads to
+    // the landed entry, but stopped before the answers database moved. The
+    // ordinary Trash helper moves both companions, so set that state up by
+    // hand instead.
     let landed_uploads = crate::api::forms::files_dir_for(mount.path(), &landed).unwrap();
+    std::fs::rename(&form, &landed).unwrap();
     std::fs::rename(&uploads, &landed_uploads).unwrap();
     assert!(answers.exists());
 
@@ -8225,4 +8226,241 @@ fn a_verified_rename_moves_the_host_home_note_too() {
         )
         .unwrap();
     assert_eq!(count, 1, "the host note followed the rename");
+}
+
+/// A collision retry must not erase the companion sources on its way to the
+/// next candidate. One write records the candidate, the source candidate and
+/// both companions; advancing only the transfer note keeps their sources.
+#[test]
+fn staging_state_keeps_both_companion_sources_across_a_candidate_change() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let uploads = std::path::Path::new("/drive/.luna-trash/old-rsvp.lunaform");
+    let answers = std::path::Path::new("/drive/forms/rsvp.lunaform");
+    files::note_trash_form_staging_state(
+        &conn,
+        "op",
+        "old-rsvp.lunaform",
+        "1-rsvp.lunaform",
+        Some(uploads),
+        Some(answers),
+    )
+    .unwrap();
+    files::note_trash_form_staging_transfer(&conn, "op", "2-rsvp.lunaform", "2-rsvp.lunaform")
+        .unwrap();
+    let pair = files::trash_form_staging_pair(&conn, "op")
+        .unwrap()
+        .unwrap();
+    let sidecars = files::trash_form_staging_sidecar_paths(&conn, "op")
+        .unwrap()
+        .unwrap();
+    assert_eq!(pair.0, "old-rsvp.lunaform", "the first source survives");
+    assert_eq!(pair.1, "2-rsvp.lunaform", "the candidate advanced");
+    assert_eq!(sidecars.uploads_from.as_deref(), Some(uploads));
+    assert_eq!(sidecars.answers_from.as_deref(), Some(answers));
+}
+
+/// A submission that got the form lock while its companions were staged can
+/// leave a fresh answers database at the path the document just vacated. The
+/// post-rename retirement must leave no live answers behind.
+#[test]
+fn a_submission_race_leaves_no_answers_at_the_vacated_form_path() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"raced answers").unwrap();
+    let uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let trash = layout.trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    std::fs::rename(&form, trash.join("1-rsvp.lunaform")).unwrap();
+
+    files::retire_raced_form_sidecars(mount.path(), &form, "rsvp.lunaform");
+
+    assert!(!answers.exists(), "the raced answers database was retired");
+    assert!(!uploads.exists(), "the raced uploads folder was retired");
+}
+
+/// A cleanup that never landed stays pending and is reported as needing
+/// another pass instead of being counted as settled.
+#[test]
+fn an_unlanded_pending_cleanup_is_not_counted_as_settled() {
+    let mount = tempfile::tempdir().unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    files::note_pending_photo_cleanup(&conn, "op-unlanded", "u1", "photos", "photo.jpg").unwrap();
+    files::note_pending_photo_cleanup_entry(&conn, "op-unlanded", ".luna-trash/1-photo.jpg")
+        .unwrap();
+    let swept = files::reconcile_pending_photo_cleanups(&conn).unwrap();
+    assert_eq!(swept.settled, 0);
+    assert!(swept.retry_needed, "the pending row still needs a pass");
+    assert!(
+        files::pending_photo_cleanup(&conn, "op-unlanded")
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// The landing is durable: emptying Trash later cannot turn a completed move
+/// back into a doubtful one.
+#[test]
+fn a_landed_cleanup_keeps_its_proof_after_the_entry_is_gone() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    files::note_pending_photo_cleanup(&conn, "op-landed", "u1", "photos", "photo.jpg").unwrap();
+    files::note_pending_photo_cleanup_entry(&conn, "op-landed", ".luna-trash/1-photo.jpg").unwrap();
+    files::note_pending_photo_cleanup_landed(&conn, "op-landed").unwrap();
+    let pending = files::pending_photo_cleanup(&conn, "op-landed")
+        .unwrap()
+        .unwrap();
+    assert!(pending.move_landed);
+}
+
+/// A deferred rename whose home DB is briefly unreadable stays pending, and
+/// the sweep says so rather than telling Photos it is done.
+#[test]
+fn a_failed_deferred_rename_is_reported_as_retry_needed() {
+    let photos_mount = tempfile::tempdir().unwrap();
+    let albums_mount = tempfile::tempdir().unwrap();
+    let (dir, _app, state) = test_app_with_state(photos_mount.path());
+    let prefix = luna_core::marker::pick_prefix(albums_mount.path()).unwrap();
+    crate::drives::drive_db::create(
+        albums_mount.path(),
+        &luna_core::marker::Marker::new("albums", "Albums"),
+        &prefix,
+    )
+    .unwrap();
+    let db_file = crate::drives::drive_db::find_db_file(albums_mount.path()).unwrap();
+    std::fs::write(&db_file, b"not a database").unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::upsert_drive(
+            &conn,
+            "albums",
+            "Albums",
+            "as_is",
+            "ext4",
+            "sdb",
+            albums_mount.path().to_str().unwrap(),
+        )
+        .unwrap();
+    }
+    {
+        let conn = crate::photos::open_drive_db(photos_mount.path()).unwrap();
+        files::note_pending_album_ref_rename(&conn, "photos", "a.jpg", "b.jpg", "albums", "", "")
+            .unwrap();
+    }
+    let conn = state.db.lock().unwrap();
+    let swept = files::reconcile_pending_photo_work(&conn).unwrap();
+    assert_eq!(swept.settled, 0);
+    assert!(swept.retry_needed, "the failed home must be swept again");
+    drop(conn);
+    drop(dir);
+}
+
+/// A photo deleted after a deferred rename still owns the membership left at
+/// the old path, so the cleanup can retire it when the home returns.
+#[test]
+fn a_deferred_rename_is_included_in_the_delete_owner() {
+    let photos_mount = tempfile::tempdir().unwrap();
+    std::fs::write(photos_mount.path().join("moved.jpg"), vec![b'a'; 1200]).unwrap();
+    let albums_mount = tempfile::tempdir().unwrap();
+    let (dir, _app, state) = test_app_with_state(photos_mount.path());
+    let photo = crate::photos::index_one("photos", photos_mount.path(), "moved.jpg")
+        .unwrap()
+        .unwrap();
+    let prefix = luna_core::marker::pick_prefix(albums_mount.path()).unwrap();
+    crate::drives::drive_db::create(
+        albums_mount.path(),
+        &luna_core::marker::Marker::new("albums", "Albums"),
+        &prefix,
+    )
+    .unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::upsert_drive(
+            &conn,
+            "albums",
+            "Albums",
+            "as_is",
+            "ext4",
+            "sdb",
+            albums_mount.path().to_str().unwrap(),
+        )
+        .unwrap();
+    }
+    {
+        let drive_conn = crate::photos::open_drive_db(photos_mount.path()).unwrap();
+        files::note_pending_album_ref_rename(
+            &drive_conn,
+            "photos",
+            "old.jpg",
+            "moved.jpg",
+            "albums",
+            &photo.generation,
+            &photo.generation,
+        )
+        .unwrap();
+    }
+    {
+        let conn = state.db.lock().unwrap();
+        files::record_photo_cleanup_owner(&conn, "photos", "op-deferred-delete", "moved.jpg", None)
+            .unwrap();
+    }
+    let drive_conn = crate::photos::open_drive_db(photos_mount.path()).unwrap();
+    let payload: String = drive_conn
+        .query_row(
+            "SELECT album_items FROM photo_cleanup_owners WHERE op_id = 'op-deferred-delete'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        payload.contains("old.jpg"),
+        "the deferred membership's old path is in the owner"
+    );
+    drop(dir);
+}
+
+/// A fill that began before an eviction must not repopulate the slot after a
+/// replacement has filled it with its own bytes and generation.
+#[test]
+fn a_stale_thumb_fill_cannot_overwrite_a_replacement() {
+    let mount = tempfile::tempdir().unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let revision = crate::photos::thumb_cache_revision("photos", "photo.jpg");
+    crate::photos::thumb_replaced("photos", "photo.jpg");
+    crate::api::photos::fill_thumb(
+        &state,
+        "photos",
+        "photo.jpg",
+        std::sync::Arc::from(&b"old bytes"[..]),
+        1,
+        "gen-old",
+        revision,
+    );
+    assert!(
+        state.ram_cache.get_thumb("photos", "photo.jpg").is_none(),
+        "the stale fill was dropped"
+    );
+    crate::api::photos::fill_thumb(
+        &state,
+        "photos",
+        "photo.jpg",
+        std::sync::Arc::from(&b"new bytes"[..]),
+        2,
+        "gen-new",
+        crate::photos::thumb_cache_revision("photos", "photo.jpg"),
+    );
+    assert_eq!(
+        state
+            .ram_cache
+            .get_thumb("photos", "photo.jpg")
+            .unwrap()
+            .bytes
+            .as_ref(),
+        b"new bytes"
+    );
 }

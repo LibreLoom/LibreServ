@@ -77,17 +77,33 @@ fn cached_thumb(
     }
 }
 
-fn note_thumb_fill(drive_id: &str, rel: &str, generation: &str, revision: u64) {
-    THUMB_FILL_META
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(
-            thumb_slot_key(drive_id, rel),
-            ThumbFillMeta {
-                generation: generation.to_string(),
-                revision,
-            },
-        );
+/// Insert the bytes together with the generation and revision they were read
+/// for. The revision is checked again while the fill-meta lock is held: a
+/// replacement that evicted this slot after the read must not be overwritten by
+/// bytes from the earlier file, and no reader can see one without the other.
+pub(crate) fn fill_thumb(
+    state: &AppState,
+    drive_id: &str,
+    rel: &str,
+    bytes: std::sync::Arc<[u8]>,
+    mtime_secs: u64,
+    generation: &str,
+    revision: u64,
+) {
+    let mut meta = THUMB_FILL_META.lock().unwrap_or_else(|e| e.into_inner());
+    if photos::thumb_cache_revision(drive_id, rel) != revision {
+        return;
+    }
+    state
+        .ram_cache
+        .put_thumb_arc(drive_id, rel, bytes, mtime_secs);
+    meta.insert(
+        thumb_slot_key(drive_id, rel),
+        ThumbFillMeta {
+            generation: generation.to_string(),
+            revision,
+        },
+    );
 }
 
 fn is_admin(user: &crate::auth::CurrentUser) -> bool {
@@ -1244,16 +1260,13 @@ async fn serve_thumb_file_with_generation(
     };
     // One allocation, shared with the cache — no second copy of the bytes.
     let arc: std::sync::Arc<[u8]> = std::sync::Arc::from(bytes.into_boxed_slice());
-    if still_same_file
-        && still_same_generation
-        && photos::thumb_cache_revision(drive_id, rel) == cache_revision
-    {
-        state
-            .ram_cache
-            .put_thumb_arc(drive_id, rel, arc.clone(), mtime_secs);
-        note_thumb_fill(
+    if still_same_file && still_same_generation {
+        fill_thumb(
+            state,
             drive_id,
             rel,
+            arc.clone(),
+            mtime_secs,
             requested_generation.unwrap_or_default(),
             cache_revision,
         );

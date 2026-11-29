@@ -2975,9 +2975,41 @@ pub fn note_trash_form_staging_transfer(
 ) -> Result<(), FilesError> {
     ensure_trash_form_staging_source(conn)?;
     conn.execute(
-        "INSERT OR REPLACE INTO trash_form_staging (op_id, entry, source_entry)
-         VALUES (?1, ?2, ?3)",
+        "INSERT INTO trash_form_staging (op_id, entry, source_entry)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(op_id) DO UPDATE SET
+             entry = excluded.entry,
+             source_entry = excluded.source_entry",
         rusqlite::params![op_id, entry, source_entry],
+    )
+    .map_err(|e| FilesError::Db(e.into()))?;
+    Ok(())
+}
+
+/// Record the candidate and each companion's current source in one write. A
+/// collision retry advances the candidate; writing both endpoints of the
+/// transfer together means a reader never sees the new candidate with the
+/// previous candidate's sources erased, and a crash leaves one whole state.
+pub fn note_trash_form_staging_state(
+    conn: &rusqlite::Connection,
+    op_id: &str,
+    source_entry: &str,
+    entry: &str,
+    uploads_from: Option<&std::path::Path>,
+    answers_from: Option<&std::path::Path>,
+) -> Result<(), FilesError> {
+    ensure_trash_form_staging_source(conn)?;
+    let uploads = uploads_from
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let answers = answers_from
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    conn.execute(
+        "INSERT OR REPLACE INTO trash_form_staging
+             (op_id, entry, source_entry, uploads_from, answers_from)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![op_id, entry, source_entry, uploads, answers],
     )
     .map_err(|e| FilesError::Db(e.into()))?;
     Ok(())
@@ -3147,6 +3179,35 @@ fn form_sidecar_paths(
     )
 }
 
+/// Where a companion still is. A journalled path can be empty because a crash
+/// landed its rename before the journal update, so verify the note against the
+/// disk before trusting it and fall back to the other candidates.
+fn locate_form_sidecar(
+    root: &Path,
+    recorded: Option<&PathBuf>,
+    candidates: &[(PathBuf, String)],
+    fallback: &Path,
+    answers: bool,
+) -> PathBuf {
+    let holds = |form: &Path| {
+        let (uploads, db) = form_sidecar_paths(root, form);
+        if answers {
+            db.is_some_and(|p| p.exists())
+        } else {
+            uploads.is_some_and(|p| p.exists())
+        }
+    };
+    if let Some(recorded) = recorded
+        && holds(recorded)
+    {
+        return recorded.clone();
+    }
+    if let Some((form, _)) = candidates.iter().find(|(form, _)| holds(form)) {
+        return form.clone();
+    }
+    fallback.to_path_buf()
+}
+
 /// Move one companion on its own, so a crash between the two moves leaves the
 /// other where the journal says it is and a replay can finish just that one.
 fn move_form_sidecar(
@@ -3173,6 +3234,27 @@ fn move_form_sidecar(
         rename_noreplace(&a, &b).map_err(FilesError::Io)?;
     }
     Ok(())
+}
+
+/// A receipted form stages its companions before the document rename, so a
+/// submission that got the form's write lock in that window can leave a fresh
+/// answers database at the path the move just vacated. Wait for the form's own
+/// lock after the rename, then retire anything left there: with the document
+/// gone, no new submission can open a database at that path.
+pub(crate) fn retire_raced_form_sidecars(root: &Path, form: &Path, name: &str) {
+    // A no-op checked repath still takes the per-form write lock, letting any
+    // submission already writing the answers finish before we look again.
+    let _ = crate::api::forms::repath_form_files_named_checked(root, form, name, root, form, name);
+    // A replacement document at this path owns its own companions; leave them.
+    if std::fs::symlink_metadata(form).is_ok() {
+        return;
+    }
+    if let Some(uploads) = crate::api::forms::files_dir_for(root, form) {
+        let _ = std::fs::remove_dir_all(uploads);
+    }
+    if let Some(db) = crate::api::forms::responses_db_for(root, form) {
+        crate::api::forms::store::remove_db_files(&db);
+    }
 }
 
 /// As [`delete_to_trash_prefixed`], but calls `before_rename` with the exact
@@ -3254,38 +3336,32 @@ pub fn delete_to_trash_with_destination(
                     }
                 }
                 let locate = |answers: bool| -> PathBuf {
-                    if let Some(sidecars) = &recorded_sidecars {
-                        let recorded = if answers {
+                    let recorded = recorded_sidecars.as_ref().and_then(|sidecars| {
+                        if answers {
                             sidecars.answers_from.as_ref()
                         } else {
                             sidecars.uploads_from.as_ref()
-                        };
-                        if let Some(recorded) = recorded {
-                            return recorded.clone();
                         }
-                    }
-                    candidates
-                        .iter()
-                        .find(|(form, _)| {
-                            let (uploads, db) = form_sidecar_paths(&root, form);
-                            if answers {
-                                db.is_some_and(|p| p.exists())
-                            } else {
-                                uploads.is_some_and(|p| p.exists())
-                            }
-                        })
-                        .map(|(form, _)| form.clone())
-                        .unwrap_or_else(|| path.clone())
+                    });
+                    locate_form_sidecar(&root, recorded, &candidates, &path, answers)
                 };
                 let mut uploads_from = locate(false);
                 let mut answers_from = locate(true);
-                // Journal both sources before moving either one, then update
-                // each source as soon as its own move lands.
+                // Journal the candidate and both of its companion sources in
+                // one write. A collision retry never leaves the new candidate
+                // paired with the previous candidate's erased sources, and a
+                // crash during a later sidecar move replay can locate the one
+                // that is still behind.
                 if let Some(op) = op_id {
-                    note_trash_form_staging_transfer(conn, op, &entry, &entry)?;
-                    note_trash_form_staging_sidecar_paths(
+                    let source_entry = recorded_pair
+                        .as_ref()
+                        .map(|(from, _)| from.clone())
+                        .unwrap_or_else(|| entry.clone());
+                    note_trash_form_staging_state(
                         conn,
                         op,
+                        &source_entry,
+                        &entry,
                         Some(&uploads_from),
                         Some(&answers_from),
                     )?;
@@ -3325,6 +3401,12 @@ pub fn delete_to_trash_with_destination(
         entry = format!("{prefix}-{n}-{name}");
         n += 1;
     };
+    if receipted && crate::api::forms::is_form_path(&name) {
+        retire_raced_form_sidecars(&root, &path, &name);
+    }
+    if let Some(op) = op_id {
+        note_pending_photo_cleanup_landed(conn, op)?;
+    }
     if let Ok(dir) = std::fs::File::open(&trash) {
         let _ = dir.sync_all();
     }
@@ -3835,24 +3917,32 @@ const PENDING_PHOTO_CLEANUPS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS pending_
      user_id TEXT NOT NULL,
      drive_id TEXT NOT NULL,
      path TEXT NOT NULL,
-     trash_path TEXT NOT NULL DEFAULT ''
+     trash_path TEXT NOT NULL DEFAULT '',
+     move_landed INTEGER NOT NULL DEFAULT 0
   )";
 
 fn ensure_pending_cleanup_trash_path(conn: &rusqlite::Connection) -> Result<(), FilesError> {
     conn.execute_batch(PENDING_PHOTO_CLEANUPS_SCHEMA)
         .map_err(|e| FilesError::Db(e.into()))?;
-    let has: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('pending_photo_cleanups') WHERE name = 'trash_path'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| FilesError::Db(e.into()))?;
-    if has == 0 {
-        conn.execute_batch(
-            "ALTER TABLE pending_photo_cleanups ADD COLUMN trash_path TEXT NOT NULL DEFAULT ''",
-        )
-        .map_err(|e| FilesError::Db(e.into()))?;
+    for column in ["trash_path", "move_landed"] {
+        let has: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('pending_photo_cleanups') WHERE name = ?1",
+                rusqlite::params![column],
+                |row| row.get(0),
+            )
+            .map_err(|e| FilesError::Db(e.into()))?;
+        if has == 0 {
+            let definition = if column == "trash_path" {
+                "TEXT NOT NULL DEFAULT ''"
+            } else {
+                "INTEGER NOT NULL DEFAULT 0"
+            };
+            conn.execute_batch(&format!(
+                "ALTER TABLE pending_photo_cleanups ADD COLUMN {column} {definition}"
+            ))
+            .map_err(|e| FilesError::Db(e.into()))?;
+        }
     }
     Ok(())
 }
@@ -3864,6 +3954,9 @@ pub struct PendingPhotoCleanup {
     pub drive_id: String,
     pub path: String,
     pub trash_path: String,
+    /// The rename actually landed. Kept on disk so emptying Trash before the
+    /// album drive returns cannot make replay doubt a completed move.
+    pub move_landed: bool,
 }
 
 /// Record the cleanup intent before the rename is attempted. The receipt's
@@ -3904,6 +3997,22 @@ pub fn note_pending_photo_cleanup_entry(
     Ok(())
 }
 
+/// Persist that the Trash rename landed, as soon as it does. A later purge of
+/// the entry removes the proof we used to read from disk, but the cleanup is
+/// still owed to the receipt and must not be skipped or counted as settled.
+pub fn note_pending_photo_cleanup_landed(
+    conn: &rusqlite::Connection,
+    op_id: &str,
+) -> Result<(), FilesError> {
+    ensure_pending_cleanup_trash_path(conn)?;
+    conn.execute(
+        "UPDATE pending_photo_cleanups SET move_landed = 1 WHERE op_id = ?1",
+        rusqlite::params![op_id],
+    )
+    .map_err(|e| FilesError::Db(e.into()))?;
+    Ok(())
+}
+
 pub fn pending_photo_cleanup(
     conn: &rusqlite::Connection,
     op_id: &str,
@@ -3923,7 +4032,7 @@ pub fn pending_photo_cleanup(
     ensure_pending_cleanup_trash_path(conn)?;
     let row = conn
         .query_row(
-            "SELECT op_id, user_id, drive_id, path, trash_path FROM pending_photo_cleanups WHERE op_id = ?1",
+            "SELECT op_id, user_id, drive_id, path, trash_path, move_landed FROM pending_photo_cleanups WHERE op_id = ?1",
             rusqlite::params![op_id],
             |row| {
                 Ok(PendingPhotoCleanup {
@@ -3932,6 +4041,7 @@ pub fn pending_photo_cleanup(
                     drive_id: row.get(2)?,
                     path: row.get(3)?,
                     trash_path: row.get(4)?,
+                    move_landed: row.get::<_, i64>(5)? != 0,
                 })
             },
         )
@@ -3993,6 +4103,10 @@ struct OwnedAlbumRef {
     /// replay must not purge it while cleaning the deleted generation.
     #[serde(default)]
     generation: String,
+    /// Where the membership still sits when a rename was deferred while its
+    /// album home was away. Empty when the membership is at the deleted path.
+    #[serde(default)]
+    path: String,
 }
 
 /// Membership rows carry a unique id so replay can tell the original row from
@@ -4422,7 +4536,7 @@ fn clear_pending_album_ref_rename(
 pub fn reconcile_pending_album_ref_renames(
     conn: &rusqlite::Connection,
     drive_id: &str,
-) -> Result<usize, FilesError> {
+) -> Result<PhotoWorkSweep, FilesError> {
     let (root, dconn) = photo_identity_conn(conn, drive_id)?;
     let pending = pending_album_ref_renames(&dconn)?;
     let homes: std::collections::HashMap<String, PathBuf> = crate::db::list_drives(conn)
@@ -4431,7 +4545,7 @@ pub fn reconcile_pending_album_ref_renames(
         .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
         .map(|d| (d.id, PathBuf::from(d.mount_point)))
         .collect();
-    let mut settled = 0;
+    let mut result = PhotoWorkSweep::default();
     for item in pending {
         if item.drive_id != drive_id {
             continue;
@@ -4468,6 +4582,9 @@ pub fn reconcile_pending_album_ref_renames(
         )
         .is_err()
         {
+            // The row stays pending. Report it so the outer sweep keeps
+            // retrying instead of treating this pass as finished.
+            result.retry_needed = true;
             continue;
         }
         rename_album_ref_home_root(
@@ -4487,9 +4604,9 @@ pub fn reconcile_pending_album_ref_renames(
             &item.home_drive,
         )?;
         clear_pending_album_ref_rename(&dconn, &item.drive_id, &item.from_path, &item.home_drive)?;
-        settled += 1;
+        result.settled += 1;
     }
-    Ok(settled)
+    Ok(result)
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -4616,6 +4733,7 @@ pub fn record_photo_cleanup_owner(
                     membership_id: String::new(),
                     home_drive: home_id,
                     generation: generation.clone(),
+                    path: String::new(),
                 });
             }
             continue;
@@ -4633,6 +4751,7 @@ pub fn record_photo_cleanup_owner(
                     membership_id: row.get(3)?,
                     home_drive: home_id.clone(),
                     generation: row.get(4)?,
+                    path: String::new(),
                 })
             })
             .map_err(|e| FilesError::Db(e.into()))?
@@ -4651,6 +4770,40 @@ pub fn record_photo_cleanup_owner(
             )?;
         }
         album_items.extend(rows);
+    }
+    // A deferred rename leaves the album membership at its original path while
+    // the photo already lives at `real`. The delete snapshot looks up homes by
+    // `real`, so without this row the cleanup would miss a membership that the
+    // home note still keeps at the old path. Match the pending rename to this
+    // exact generation so a replacement's row is never taken over.
+    let moved_identity = std::fs::symlink_metadata(&path)
+        .map(|meta| moved_entry_identity(&entry_generation(&meta)))
+        .unwrap_or_default();
+    if !moved_identity.is_empty() {
+        for pending in pending_album_ref_renames(&dconn).unwrap_or_default() {
+            if pending.drive_id != drive_id
+                || pending.to_path != real.as_ref()
+                || pending.from_path == real.as_ref()
+                || pending.generation.is_empty()
+                || moved_entry_identity(&metadata_generation(&pending.generation)) != moved_identity
+            {
+                continue;
+            }
+            note_album_ref_home(conn, drive_id, &pending.from_path, &pending.home_drive)?;
+            album_items.push(OwnedAlbumRef {
+                album_id: String::new(),
+                drive_id: drive_id.to_string(),
+                added_at: 0,
+                membership_id: String::new(),
+                home_drive: pending.home_drive,
+                generation: if pending.source_generation.is_empty() {
+                    pending.generation
+                } else {
+                    pending.source_generation
+                },
+                path: pending.from_path,
+            });
+        }
     }
     let owner = PhotoCleanupOwner {
         generation,
@@ -4722,27 +4875,29 @@ pub fn reconcile_pending_photo_cleanup(
     conn: &rusqlite::Connection,
     drive_id: &str,
     op_id: &str,
-) -> Result<(), FilesError> {
+) -> Result<bool, FilesError> {
     let Some(pending) = pending_photo_cleanup(conn, op_id)? else {
-        return Ok(());
+        return Ok(false);
     };
     if pending.drive_id != drive_id {
-        return Ok(());
+        return Ok(false);
     }
     let (root, _) = photo_identity_conn(conn, drive_id)?;
     // The intent is written before the rename, so a crash can leave it behind
-    // with no move to repair. Require the entry the receipt named to exist
-    // before stripping any metadata; the generation guard inside the reconcile
-    // then decides whether the source path was vacated by this same file.
-    if !pending.trash_path.is_empty() {
+    // with no move to repair. Without a recorded landing, require the entry the
+    // receipt named to exist. A row that remembers the landed move keeps its
+    // cleanup owed even after Trash was emptied: the generation guard inside
+    // the reconcile still decides whether the source path was vacated by this
+    // same file.
+    if !pending.trash_path.is_empty() && !pending.move_landed {
         let Some(entry) = pending
             .trash_path
             .strip_prefix(&format!("{TRASH_API_ALIAS}/"))
         else {
-            return Ok(());
+            return Ok(false);
         };
         if entry.is_empty() || entry.contains('/') {
-            return Ok(());
+            return Ok(false);
         }
         let layout = crate::drives::layout::Layout::detect(&root).ok_or_else(|| {
             FilesError::Io(std::io::Error::new(
@@ -4755,7 +4910,7 @@ pub fn reconcile_pending_photo_cleanup(
         // the generation recorded before the move must still be there. A
         // replacement put at that name carries a different generation.
         let Some(owner) = photo_cleanup_owner(conn, drive_id, op_id)? else {
-            return Ok(());
+            return Ok(false);
         };
         let logical_entry = format!("{}/{}", layout.trash_name(), entry);
         let leaf =
@@ -4767,7 +4922,7 @@ pub fn reconcile_pending_photo_cleanup(
                     == moved_entry_identity(&owner.generation)
             });
         if !landed {
-            return Ok(());
+            return Ok(false);
         }
     }
     let canonical = canonical_rel(&pending.path)?;
@@ -4775,7 +4930,8 @@ pub fn reconcile_pending_photo_cleanup(
     let disk = crate::private::disk_rel(&root, real.as_ref());
     let original_free = std::fs::symlink_metadata(root.join(disk)).is_err();
     reconcile_photo_cleanup_after_move(conn, drive_id, &pending.path, false, op_id, original_free)?;
-    clear_pending_photo_cleanup(conn, op_id)
+    clear_pending_photo_cleanup(conn, op_id)?;
+    Ok(true)
 }
 
 /// Outcome of a deferred-photo-work sweep. `retry_needed` says a row stayed
@@ -4818,10 +4974,10 @@ pub fn reconcile_pending_photo_cleanups(
     drop(stmt);
     let mut result = PhotoWorkSweep::default();
     for (op_id, drive_id) in rows {
-        if reconcile_pending_photo_cleanup(conn, &drive_id, &op_id).is_ok() {
-            result.settled += 1;
-        } else {
-            result.retry_needed = true;
+        match reconcile_pending_photo_cleanup(conn, &drive_id, &op_id) {
+            Ok(true) => result.settled += 1,
+            // The row is still pending, so this pass did not finish the work.
+            Ok(false) | Err(_) => result.retry_needed = true,
         }
     }
     Ok(result)
@@ -4845,7 +5001,10 @@ pub fn reconcile_pending_photo_work(
         .collect();
     for drive_id in drives {
         match reconcile_pending_album_ref_renames(conn, &drive_id) {
-            Ok(settled) => result.settled += settled,
+            Ok(sweep) => {
+                result.settled += sweep.settled;
+                result.retry_needed |= sweep.retry_needed;
+            }
             Err(_) => result.retry_needed = true,
         }
     }
@@ -4922,7 +5081,10 @@ fn reconcile_photo_cleanup_after_move(
     // home that is offline now still owns memberships from this generation.
     ensure_recorded_album_homes_available(conn, drive_id, &owner)?;
     if original_free {
-        return cleanup_photo_after_move(conn, drive_id, rel, was_dir);
+        cleanup_photo_after_move(conn, drive_id, rel, was_dir)?;
+        retire_deferred_album_memberships(conn, drive_id, &owner)?;
+        retire_deferred_album_renames(conn, drive_id, &owner)?;
+        return Ok(());
     }
     let (root, _) = photo_identity_conn(conn, drive_id)?;
     let canonical = canonical_rel(rel)?;
@@ -4978,6 +5140,15 @@ fn reconcile_photo_cleanup_after_move(
                 "an album is on drive {home_id}, which is not available"
             ))));
         };
+        // A deferred rename keeps its membership at the original path while the
+        // deleted photo lives at `real`. Retire that row too, or it stays behind
+        // when the destination is vacated by the move and replay skips the
+        // rename.
+        let member_path = if item.path.is_empty() {
+            real.as_ref()
+        } else {
+            item.path.as_str()
+        };
         if item.membership_id.is_empty() {
             // The home was away when the receipt was captured, so there was no
             // row to key by id. Purge only memberships stamped with this
@@ -4991,11 +5162,11 @@ fn reconcile_photo_cleanup_after_move(
             crate::photos::remove_album_items_for_path_of_generation(
                 home_root,
                 &item.drive_id,
-                real.as_ref(),
+                member_path,
                 generation,
             )
             .map_err(|e| FilesError::Io(std::io::Error::other(e.to_string())))?;
-            retire_album_ref_home_if_unused(conn, home_id, &item.drive_id, real.as_ref())?;
+            retire_album_ref_home_if_unused(conn, home_id, &item.drive_id, member_path)?;
             continue;
         }
         let home_conn =
@@ -5007,14 +5178,83 @@ fn reconcile_photo_cleanup_after_move(
             &home_conn,
             &item.album_id,
             &item.drive_id,
-            real.as_ref(),
+            member_path,
             &item.membership_id,
             item.added_at,
         )
         .map_err(FilesError::Db)?;
-        retire_album_ref_home_if_unused(conn, home_id, &item.drive_id, real.as_ref())?;
+        retire_album_ref_home_if_unused(conn, home_id, &item.drive_id, member_path)?;
     }
+    retire_deferred_album_renames(conn, drive_id, &owner)?;
     // Previews and the index row belong to the replacement now. Leave them.
+    Ok(())
+}
+
+/// Purge the membership a deferred rename left at the original path. The
+/// ordinary cleanup only visits the deleted photo's current path, so this
+/// handles the rows whose replay can no longer land there.
+fn retire_deferred_album_memberships(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    owner: &PhotoCleanupOwner,
+) -> Result<(), FilesError> {
+    let homes: std::collections::HashMap<String, PathBuf> = crate::db::list_drives(conn)
+        .map_err(FilesError::Db)?
+        .into_iter()
+        .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
+        .map(|d| (d.id, PathBuf::from(d.mount_point)))
+        .collect();
+    for item in &owner.album_items {
+        if item.path.is_empty() {
+            continue;
+        }
+        let home_id = if item.home_drive.is_empty() {
+            drive_id
+        } else {
+            item.home_drive.as_str()
+        };
+        let Some(home_root) = homes.get(home_id) else {
+            return Err(FilesError::Io(std::io::Error::other(format!(
+                "an album is on drive {home_id}, which is not available"
+            ))));
+        };
+        let generation = if item.generation.is_empty() {
+            owner.generation.as_str()
+        } else {
+            item.generation.as_str()
+        };
+        crate::photos::remove_album_items_for_path_of_generation(
+            home_root,
+            &item.drive_id,
+            &item.path,
+            generation,
+        )
+        .map_err(|e| FilesError::Io(std::io::Error::other(e.to_string())))?;
+    }
+    Ok(())
+}
+
+/// Once the membership a deferred rename left behind has been retired, drop the
+/// note. Replaying it later would only stamp a membership onto the now-vacant
+/// destination path.
+fn retire_deferred_album_renames(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    owner: &PhotoCleanupOwner,
+) -> Result<(), FilesError> {
+    let (_, dconn) = photo_identity_conn(conn, drive_id)?;
+    for item in &owner.album_items {
+        if item.path.is_empty() {
+            continue;
+        }
+        let home_id = if item.home_drive.is_empty() {
+            drive_id
+        } else {
+            item.home_drive.as_str()
+        };
+        clear_pending_album_ref_rename(&dconn, &item.drive_id, &item.path, &item.home_drive)?;
+        retire_album_ref_home_if_unused(conn, home_id, &item.drive_id, &item.path)?;
+    }
     Ok(())
 }
 
@@ -5172,14 +5412,28 @@ pub fn repair_trash_move_with_content(
         if !op_id.is_empty()
             && let Some(sidecars) = trash_form_staging_sidecar_paths(conn, op_id).ok().flatten()
         {
-            let mut uploads_from = sidecars
-                .uploads_from
-                .clone()
-                .unwrap_or_else(|| from.clone());
-            let mut answers_from = sidecars
-                .answers_from
-                .clone()
-                .unwrap_or_else(|| from.clone());
+            // A note can point at an endpoint whose rename landed before the
+            // journal update, leaving it empty. Verify each note against the
+            // disk and fall back to the other endpoints instead of moving from
+            // a source that no longer holds the companion.
+            let candidates = vec![
+                (from.clone(), String::new()),
+                (dest.clone(), entry.to_string()),
+            ];
+            let mut uploads_from = locate_form_sidecar(
+                &root,
+                sidecars.uploads_from.as_ref(),
+                &candidates,
+                &from,
+                false,
+            );
+            let mut answers_from = locate_form_sidecar(
+                &root,
+                sidecars.answers_from.as_ref(),
+                &candidates,
+                &from,
+                true,
+            );
             for answers in [false, true] {
                 let source = if answers {
                     &answers_from
