@@ -102,17 +102,33 @@ pub fn shows_document(conn: &Connection, rel: &str) -> Option<bool> {
     }
 }
 
+/// True when photo search can't say whether a photo shows a document, and
+/// won't be able to soon (not installed, or too little memory). Camera
+/// photos then stop waiting for it and are read like any other image. A
+/// worker that is only failing for now still counts as coming back.
+pub fn gate_unavailable() -> bool {
+    matches!(clip::off_reason(), Some("not_installed" | "low_memory"))
+}
+
 /// Photos that waited for photo search get another look once it has
-/// looked at them.
+/// looked at them (or, when it never will, right away).
 pub fn requeue_ocr_deferred(conn: &Connection, drive_id: &str) -> anyhow::Result<()> {
+    requeue_ocr_deferred_with(conn, drive_id, gate_unavailable())
+}
+
+fn requeue_ocr_deferred_with(
+    conn: &Connection,
+    drive_id: &str,
+    gate_unavailable: bool,
+) -> anyhow::Result<()> {
     conn.execute(
         "UPDATE content_docs SET version = 0
          WHERE drive_id = ?1 AND state = 'deferred' AND detail = 'photo search'
-           AND EXISTS (SELECT 1 FROM photo_vecs v
+           AND (?3 OR EXISTS (SELECT 1 FROM photo_vecs v
                        WHERE v.version = ?2
                          AND v.path = CASE WHEN content_docs.parent = '' THEN content_docs.name
-                                      ELSE content_docs.parent || '/' || content_docs.name END)",
-        params![drive_id, PHOTO_VERSION],
+                                      ELSE content_docs.parent || '/' || content_docs.name END))",
+        params![drive_id, PHOTO_VERSION, gate_unavailable],
     )?;
     Ok(())
 }
@@ -332,20 +348,35 @@ pub fn photos_matches(conn: &Connection, drive_id: &str, q: &str) -> HashSet<Str
     {
         out.extend(found.into_iter().map(|(p, _)| p));
     }
-    // Text read from the photo (receipts, signs, screenshots).
     let query = crate::files::search_rank::Query::new(q);
+    // Text read from the photo, matched by meaning ("lease" finds a
+    // photographed tenancy letter that never says lease).
+    if let Some(v) = super::meaning::query_vector(&query.words)
+        && let Ok(hits) = super::meaning::candidates(conn, drive_id, &v, KindFilter::Files)
+    {
+        out.extend(
+            hits.into_iter()
+                .map(|h| rel_path(&h.hit.parent, &h.hit.name)),
+        );
+    }
+    // Text read from the photo (receipts, signs, screenshots).
     if let Some(expr) = super::query::fts_expr(&query)
         && let Ok(hits) = super::query::candidates(conn, drive_id, &expr, KindFilter::Files, 500)
     {
-        out.extend(hits.into_iter().map(|h| {
-            if h.hit.parent.is_empty() {
-                h.hit.name
-            } else {
-                format!("{}/{}", h.hit.parent, h.hit.name)
-            }
-        }));
+        out.extend(
+            hits.into_iter()
+                .map(|h| rel_path(&h.hit.parent, &h.hit.name)),
+        );
     }
     out
+}
+
+fn rel_path(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_string()
+    } else {
+        format!("{parent}/{name}")
+    }
 }
 
 #[cfg(test)]
@@ -408,5 +439,58 @@ mod tests {
         assert_eq!(shows_document(&conn, "r.jpg"), Some(true));
         conn.execute("UPDATE photo_vecs SET doc = 0.0", []).unwrap();
         assert_eq!(shows_document(&conn, "r.jpg"), Some(false));
+    }
+
+    #[test]
+    fn waiting_photos_are_released_when_photo_search_never_comes() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = super::super::store::tests::drive_conn(dir.path());
+        conn.execute(
+            "INSERT INTO content_docs (drive_id, parent, name, size, modified, version, state, detail, updated_at)
+             VALUES ('d1', 'Trips', 'a.jpg', 1, 1, 7, 'deferred', 'photo search', 0)",
+            [],
+        )
+        .unwrap();
+        let version = || -> i64 {
+            conn.query_row("SELECT version FROM content_docs", [], |r| r.get(0))
+                .unwrap()
+        };
+        // Photo search is only slow: the photo keeps waiting for its vector.
+        requeue_ocr_deferred_with(&conn, "d1", false).unwrap();
+        assert_eq!(version(), 7);
+        // It will never look: read the photo now.
+        requeue_ocr_deferred_with(&conn, "d1", true).unwrap();
+        assert_eq!(version(), 0);
+    }
+
+    #[test]
+    fn gallery_search_finds_photos_by_the_words_read_from_them() {
+        use super::super::store::{self, State};
+        let dir = tempfile::tempdir().unwrap();
+        let conn = super::super::store::tests::drive_conn(dir.path());
+        let file = store::Pending {
+            parent: "Trips".into(),
+            name: "receipt.jpg".into(),
+            size: 5,
+            modified: 1,
+        };
+        store::record(
+            &conn,
+            "d1",
+            &file,
+            State::Text,
+            "",
+            Some("Grocer total 12.50"),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO index_entries (drive_id, parent, name, kind, size, modified, hidden)
+             VALUES ('d1', 'Trips', 'receipt.jpg', 'file', 5, 1, 0)",
+            [],
+        )
+        .unwrap();
+        let got = photos_matches(&conn, "d1", "grocer");
+        assert!(got.contains("Trips/receipt.jpg"), "{got:?}");
+        assert!(photos_matches(&conn, "d1", "umbrella").is_empty());
     }
 }

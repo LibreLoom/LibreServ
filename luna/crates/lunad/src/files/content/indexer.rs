@@ -368,6 +368,18 @@ fn read_one(conn: &Connection, drive_id: &str, root: &Path, file: &Pending) -> a
 /// photo search has looked at it and says it shows a document. Returns why
 /// a photo waits, or `None` to read it now.
 fn ocr_wait(conn: &Connection, rel: &str, name: &str) -> Option<&'static str> {
+    ocr_wait_with(conn, rel, name, super::photos::gate_unavailable())
+}
+
+/// [`ocr_wait`], told whether photo search can never judge photos (not
+/// installed, too little memory): then a camera photo is read like any
+/// other image instead of waiting forever.
+fn ocr_wait_with(
+    conn: &Connection,
+    rel: &str,
+    name: &str,
+    gate_unavailable: bool,
+) -> Option<&'static str> {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     if matches!(
         ext.as_deref(),
@@ -389,6 +401,7 @@ fn ocr_wait(conn: &Connection, rel: &str, name: &str) -> Option<&'static str> {
         Some(_) => match super::photos::shows_document(conn, rel) {
             Some(true) => None,
             Some(false) => Some("not a document"),
+            None if gate_unavailable => None,
             None => Some("photo search"),
         },
     }
@@ -529,5 +542,38 @@ mod tests {
             content_names(&root, "garden") == ["todo.md"]
         });
         assert!(content_names(&root, "fence").is_empty());
+    }
+
+    #[test]
+    fn camera_photos_wait_for_photo_search_unless_it_never_comes() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = store::tests::drive_conn(dir.path());
+        for (name, make) in [("cam.jpg", "Canon"), ("shot.jpg", "")] {
+            conn.execute(
+                "INSERT INTO photos (path, name, size, mtime, has_thumb, camera_make) VALUES (?1, ?1, 5, 1, 1, ?2)",
+                params![name, make],
+            )
+            .unwrap();
+        }
+        // Screenshots (no camera) and PNGs are read at once.
+        assert_eq!(ocr_wait_with(&conn, "shot.jpg", "shot.jpg", false), None);
+        assert_eq!(ocr_wait_with(&conn, "x.png", "x.png", false), None);
+        // A camera photo waits for photo search...
+        assert_eq!(
+            ocr_wait_with(&conn, "cam.jpg", "cam.jpg", false),
+            Some("photo search")
+        );
+        // ...unless photo search can't run on this box.
+        assert_eq!(ocr_wait_with(&conn, "cam.jpg", "cam.jpg", true), None);
+        // A judged photo follows the judgement, not the fallback.
+        conn.execute(
+            "INSERT INTO photo_vecs (path, size, mtime, version, vec, doc) VALUES ('cam.jpg', 5, 1, ?1, NULL, 0.0)",
+            params![super::super::photos::PHOTO_VERSION],
+        )
+        .unwrap();
+        assert_eq!(
+            ocr_wait_with(&conn, "cam.jpg", "cam.jpg", true),
+            Some("not a document")
+        );
     }
 }
