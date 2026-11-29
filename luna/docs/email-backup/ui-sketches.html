@@ -44,6 +44,7 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 .spine { background: var(--cd); color: var(--cdt); display: flex; flex-direction: column; align-items: center; padding: 12px 0; gap: 8px; }
 .vname { writing-mode: vertical-rl; font: 12px var(--mono); flex: 1; min-height: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sbtn { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; }
+.sbtn.dirty { background: var(--pg); color: var(--pgt); }
 .main { display: flex; flex-direction: column; min-width: 0; }
 .main .view { flex: 1; }
 .vtabs { display: flex; gap: 6px; padding: 0 16px 10px; border-bottom: 1px solid var(--ac); overflow: hidden; }
@@ -110,7 +111,8 @@ td { padding: 8px 10px; border-top: 1px solid var(--ac); }
       <div class="inner"><h4>One tab row</h4><p>The frame keeps its own left rail (filename, Share, Close). Inside it a tab row switches views, in order: Read (Mail, People), Find (Attachments, Subscriptions, Calendar), Keep tidy (Storage, Gone from your account). On a phone it becomes a bottom bar with Mail, People, Attachments and More.</p></div>
       <div class="inner"><h4>One search for everything</h4><p>The bar stays on every view. Filters (From, Folder, Year, Has attachment) carry over when you switch views, and the active ones show as removable chips.</p></div>
       <div class="inner"><h4>Every name is a door</h4><p>A sender opens that person in People. An attachment's message opens in Mail. A sender row in Subscriptions or Storage opens Mail filtered to them. Views are lenses on one mailbox, not separate lists.</p></div>
-      <div class="inner"><h4>Status always visible</h4><p>A sync pill sits beside the settings gear: last sync, message count, and a Reconnect prompt when the password is missing. Gone from your account shows a count badge on the rail.</p></div>
+      <div class="inner"><h4>Status always visible</h4><p>A sync pill and a Settings button sit beside the search: last sync, message count, and a Reconnect prompt when the password is missing. Gone from your account shows a count badge on its tab.</p></div>
+      <div class="inner"><h4>Deleting waits for Save</h4><p>Any delete (a message, a sender, everything gone from the account) is staged. The message shows struck through, the frame's Save button turns solid, and nothing is removed until Save. Closing with staged deletes asks first.</p></div>
     </div>
   </div>
 
@@ -129,7 +131,7 @@ const P = {
   disk: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
   ghost: '<path d="M5 21V10a7 7 0 0 1 14 0v11l-3.5-2.5L12 21l-3.5-2.5Z"/><circle cx="9.5" cy="10" r=".8"/><circle cx="14.5" cy="10" r=".8"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
-  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>',
   sync: '<path d="M20 11a8 8 0 0 0-14-4M4 4v4h4M4 13a8 8 0 0 0 14 4M20 20v-4h-4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   save: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
@@ -138,6 +140,7 @@ const P = {
   file: '<path d="M6 3h8l4 4v14H6Z"/><path d="M14 3v4h4"/>',
   dots: '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
+  floppy: '<path d="M5 3h11l3 3v15H5Z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   share: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8 11 8-4M8 13l8 4"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
@@ -169,13 +172,14 @@ const msgs = [
 
 function mailView() {
   return `
-  <div class="col" style="width:150px">
+  <div class="col" style="width:150px;border-right:1px solid var(--ac);padding-right:12px">
     ${['Inbox|12', 'Sent|', 'Projects|', 'Receipts|'].map((f, i) => { const [a, b] = f.split('|'); return `<div class="row${i === 0 ? ' sel' : ''}">${ico('folder')}<span class="grow">${a}</span><span class="sub">${b}</span></div>`; }).join('')}
     <div class="sub" style="padding:8px 10px;font-size:12px">Only the folders you picked in settings are listed.</div>
   </div>
-  <div class="col" style="flex:1.2">
+  <div class="col" style="flex:1.2;border-right:1px solid var(--ac);padding-right:12px">
     <div style="display:flex;gap:6px;flex-wrap:wrap">${pill('Conversations', 1)}${pill('Flat list')}${pill('From: Maria Chen &times;')}</div>
-    ${msgs.map((m, i) => `<div class="row${i === 0 ? ' sel' : ''}">${av(m[1])}<div class="grow"><div class="clip">${m[0]}${m[5] ? ' &bull; unread' : ''}</div><div class="clip">${m[2]}</div><div class="sub clip">${m[3]}</div></div><div class="col" style="align-items:flex-end;gap:4px"><span class="sub">${m[4]}</span>${m[6] ? ico('clip') : ''}</div></div>`).join('')}
+    <div class="card" style="padding:8px 14px;display:flex;gap:8px;align-items:center">${ico('trash')}<span style="flex:1">1 message will be deleted when you save</span><span class="pill" style="border-color:var(--cdt)">Undo</span></div>
+    ${msgs.map((m, i) => `<div class="row${i === 0 ? ' sel' : ''}">${av(m[1])}<div class="grow"><div class="clip">${m[0]}${m[5] ? ' &bull; unread' : ''}</div><div class="clip" style="${i === 3 ? 'text-decoration:line-through' : ''}">${m[2]}</div><div class="sub clip">${i === 3 ? 'Deleted from this backup when you save' : m[3]}</div></div><div class="col" style="align-items:flex-end;gap:4px"><span class="sub">${m[4]}</span>${m[6] ? ico('clip') : ''}</div></div>`).join('')}
   </div>
   <div class="card col" style="flex:1.4;gap:10px">
     <h3>Kitchen quote and timeline</h3>
@@ -289,20 +293,20 @@ function phoneView() {
   const s2 = wrap('Message', bar + `<div class="pbody"><div style="display:flex;gap:8px;align-items:center">${ico('back')}<span class="mono clip">Kitchen quote and timeline</span></div><div class="inner" style="display:flex;gap:8px;align-items:center">${av('MC')}<div class="grow"><div class="clip">Maria Chen</div><div class="sub">Nov 27, 9:14 AM</div></div></div><div class="inner" style="display:flex;flex-direction:column;gap:6px">${[100, 92, 96, 55].map(w => `<div class="bar" style="width:${w}%;opacity:.35"></div>`).join('')}</div>${pill(ico('file') + ' quote-v2.pdf')}${pill(ico('file') + ' schedule.xlsx')}${btn('Save to Files', 'save', 1)}</div>` + nav('mail'));
   const s3 = wrap('Attachments', bar + `<div class="pbody"><div style="display:flex;gap:4px;overflow:hidden">${pill('All', 1)}${pill('PDFs')}${pill('Images')}</div><div class="grid" style="grid-template-columns:1fr 1fr">${[['quote-v2.pdf', 'PDF'], ['layout.png', 'IMG'], ['receipt.pdf', 'PDF'], ['IMG_4821.jpg', 'IMG']].map(x => `<div class="tile"><div class="th" style="aspect-ratio:1">${x[1]}</div><div class="tx clip" style="padding:4px 8px">${x[0]}</div></div>`).join('')}</div></div>` + nav('attachments'));
   const s4 = wrap('More sheet', bar + `<div class="pbody">${list(4)}</div><div class="sheet">${[['news', 'Subscriptions', ''], ['cal', 'Calendar', ''], ['disk', 'Storage', ''], ['ghost', 'Gone from your account', '214']].map(x => `<div class="row">${ico(x[0])}<span class="grow">${x[1]}</span><span class="sub">${x[2]}</span></div>`).join('')}</div>` + nav('more'));
-  const s5 = wrap('Three-dot menu', bar + `<div class="pbody">${[['Maria Chen', 'MC', 412], ['Dev Patel', 'DP', 287], ['Anna Lindqvist', 'AL', 241], ['Fastmail', 'FM', 190]].map(p => `<div class="row" style="padding:4px 6px">${av(p[1])}<span class="grow clip">${p[0]}</span><span class="sub">${p[2]}</span></div>`).join('')}</div><div class="pop">${[['gear', 'Settings'], ['sync', 'Sync now'], ['share', 'Share'], ['x', 'Close']].map(x => `<div class="row">${ico(x[0])}<span>${x[1]}</span></div>`).join('')}</div>` + nav('people'));
+  const s5 = wrap('Three-dot menu', bar + `<div class="pbody">${[['Maria Chen', 'MC', 412], ['Dev Patel', 'DP', 287], ['Anna Lindqvist', 'AL', 241], ['Fastmail', 'FM', 190]].map(p => `<div class="row" style="padding:4px 6px">${av(p[1])}<span class="grow clip">${p[0]}</span><span class="sub">${p[2]}</span></div>`).join('')}</div><div class="pop">${[['floppy', 'Save changes'], ['gear', 'Settings'], ['sync', 'Sync now'], ['share', 'Share'], ['x', 'Close']].map(x => `<div class="row">${ico(x[0])}<span>${x[1]}</span></div>`).join('')}</div>` + nav('people'));
   return s1 + s2 + s3 + s4 + s5;
 }
 
 const CAPTIONS = {
-  phone: ['Phone layout (under 768px)', ['The frame becomes a 40px top bar with the filename and a three-dot menu. Settings and Sync now join Share and Close there, which needs an optional menu items prop on the frame.', 'A bottom bar holds Mail, People, Attachments and More. More opens the other four views.', 'Mail is a stack: the folder drawer, then the list, then the message full screen with a back control. People and the others follow the same list-then-detail pattern.']],
-  mail: ['Mail', ['Folders on the left show only what the setup picked.', 'Conversations by default, with a flat-list toggle.', 'Reading pane actions: Save to Files, Export .eml, Delete from backup.', 'Names in the message header open that person in People.']],
+  phone: ['Phone layout (under 768px)', ['The frame becomes a 40px top bar with the filename and a three-dot menu. Save changes, Settings and Sync now join Share and Close there, which needs an optional menu items prop on the frame.', 'A bottom bar holds Mail, People, Attachments and More. More opens the other four views.', 'Mail is a stack: the folder drawer, then the list, then the message full screen with a back control. People and the others follow the same list-then-detail pattern.']],
+  mail: ['Mail', ['Folders on the left show only what the setup picked.', 'Conversations by default, with a flat-list toggle.', 'Reading pane actions: Save to Files, Export .eml, Delete from backup.', 'Deleting stages the change: the message is struck through and the frame Save button turns solid. Nothing is removed until Save.', 'Names in the message header open that person in People.']],
   people: ['People', ['Built from From, To and Cc in the backed-up mail. No address book is read.', 'Each person shows counts, first and last contact, and years of activity.', 'Their mail and attachments are one click away. Separate addresses can be merged by hand.']],
   attachments: ['Attachments', ['One grid for every file in the mailbox, with filters for type, sender and year.', 'Thumbnails are a rebuildable cache.', 'Selecting files offers Save to Files and Show messages.']],
   subscriptions: ['Subscriptions', ['Senders with List-Id or List-Unsubscribe headers, ranked by space, count or recency.', 'The link opens the sender\'s page. Luna cannot unsubscribe on your behalf.', 'Delete from backup removes every message from that sender.']],
   calendar: ['Calendar', ['Month and agenda views of events found in .ics attachments.', 'Each event links back to its message.', 'Read-only: nothing is added to any account calendar.']],
   storage: ['Storage', ['Total size with a Free up space action that compacts the file.', 'Breakdown by sender, year, folder, or single largest messages.', 'Each row can delete from the backup, with a confirmation that says what goes.']],
   gone: ['Gone from your account', ['Messages the server no longer has. Sync never deletes them, only marks them.', 'Split by who removed them where the server tells us.', 'Deleting leaves a tombstone so sync will not download the message again.']],
-  setup: ['Setup wizard (first open)', ['Six steps: email, app password, test, folders, schedule, start.', 'Folders step pre-selects Inbox and Sent only.', 'The password step says where to create an app password for the detected provider.']],
+  setup: ['Setup wizard (first open)', ['The frame shows only the wizard and Close. Search, tabs, sync status and Save appear once setup finishes.', 'Six steps: email, app password, test, folders, schedule, start.', 'Folders step pre-selects Inbox and Sent only.', 'The password step says where to create an app password for the detected provider.']],
 };
 
 const ALL = [...VIEWS, { id: 'setup', label: 'First-open setup', icon: 'gear' }, { id: 'phone', label: 'Phone', icon: 'phone' }];
@@ -316,13 +320,14 @@ function render(id) {
   
   fr.className = id === 'phone' ? 'phones' : 'frame';
   fr.innerHTML = id === 'phone' ? phoneView() : `
-    <aside class="spine"><span class="vname">Fastmail.lunamailbak</span><span class="sbtn" aria-label="Share">${ico('share')}</span><span class="sbtn" aria-label="Close">${ico('x')}</span></aside>
+    <aside class="spine"><span class="vname">Fastmail.lunamailbak</span><span class="sbtn" data-k="share" aria-label="Share">${ico('share')}</span><span class="sbtn${id === 'mail' ? ' dirty' : ''}" data-k="save" aria-label="Save">${ico('floppy')}</span><span class="sbtn" aria-label="Close">${ico('x')}</span></aside>
     <div class="main"><div class="top">
       <div class="search">${ico('search')}<span>Search all mail</span></div>
       ${pill(ico('sync') + ' Synced 4 min ago, 48,212 messages')}
-      <span aria-label="Settings">${ico('gear')}</span></div>
+      ${btn('Settings', 'gear', 1)}</div>
     <div class="vtabs">${tabsRow}</div>
     <div class="view">${FN[id]()}</div></div>`;
+  if (id === 'setup') fr.querySelectorAll('.top,.vtabs,[data-k="share"],[data-k="save"]').forEach(n => n.remove());
   const c = CAPTIONS[id];
   document.getElementById('caption').innerHTML = `<h3>${c[0]}</h3><ul>${c[1].map(x => `<li>${x}</li>`).join('')}</ul>`;
 }
