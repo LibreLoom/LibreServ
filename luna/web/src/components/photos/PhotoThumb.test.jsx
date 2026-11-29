@@ -36,11 +36,12 @@ describe("PhotoThumb focus", () => {
 });
 
 describe("PhotoThumb press", () => {
-  it("presses in smoothly instead of snapping", () => {
+  it("presses like every other button", () => {
     const { button } = renderThumb();
-    // The base press rule scales the button; this transition must carry it.
-    expect(button.className).toMatch(/transition-\[opacity,scale\]/);
-    expect(button.className).toMatch(/active:motion-safe:scale-\[0\.98\]/);
+    // Button's press: transition-all at the default ease, 95% while held.
+    expect(button.className).toMatch(/motion-safe:transition-all/);
+    expect(button.className).toMatch(/active:motion-safe:scale-95/);
+    expect(button.className).not.toMatch(/transition-opacity/);
   });
 });
 
