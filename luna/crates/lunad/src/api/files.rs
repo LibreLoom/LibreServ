@@ -2204,15 +2204,20 @@ async fn delete_entry(
                                 files::note_pending_photo_cleanup_entry(conn, op_id, planned)
                             },
                         )?;
-                        // Checked cleanup runs under the drive lock before the
-                        // receipt completes. A failure leaves the receipt
-                        // incomplete so a replay can still repair the move.
-                        files::cleanup_photo_after_move(conn, &drive, &path, was_dir)?;
-                        // Snapshot records album homes that were away at delete
-                        // time too. Do not settle while one of them is still
-                        // unavailable: its membership can only be purged once
-                        // the home returns and a replay runs the recorded work.
-                        files::ensure_recorded_cleanup_homes_available(conn, &drive, op_id)?;
+                        // Run the snapshot-aware cleanup before completing the
+                        // receipt, as a replay does. A deferred rename can leave
+                        // a membership at an earlier path; purging only the
+                        // current path would let it survive when the album home
+                        // comes back before the receipt settles. The reconcile
+                        // also refuses to settle while a recorded home is away.
+                        // A failure leaves the receipt incomplete for a replay.
+                        files::reconcile_photo_cleanup_after_delete(
+                            conn,
+                            &drive,
+                            &path,
+                            was_dir,
+                            op_id,
+                        )?;
                         crate::db::finish_delete_receipt(conn, op_id, &trash_path)
                             .map_err(FilesError::Db)?;
                         files::clear_pending_photo_cleanup(conn, op_id)?;
@@ -2553,10 +2558,23 @@ async fn purge_entry(
         }
         let guard = state.db.drive_lock(&id).lock_owned().await;
         let drive = drive_row(&state, &id).map_err(map_files_err)?;
+        let db = state.db.clone();
         blocking(move || {
             // Held by the delete itself, so a dropped request can't free it early.
             let _guard = guard;
             for rel in &rels {
+                // The entry is still here, so it proves any pending delete
+                // landed. Record that before destroying the proof: a crash
+                // between rename and bookkeeping must not make replay doubt a
+                // completed move once Trash is emptied.
+                match db.lock() {
+                    Ok(conn) => {
+                        if let Err(e) = files::note_landed_cleanups_for_purge(&conn, &id, rel) {
+                            tracing::warn!(?e, %rel, "could not note a landed cleanup before purge");
+                        }
+                    }
+                    Err(_) => tracing::warn!(%rel, "could not open the index before purge"),
+                }
                 match files::purge_trash_at(&drive, &id, rel) {
                     Ok(()) => {}
                     // A second "empty trash" got there first.
@@ -2577,6 +2595,17 @@ async fn purge_entry(
         let drive = drive_row(&state, &id).map_err(map_files_err)?;
         blocking(move || {
             let _guard = guard;
+            // Keep the proof of a landed move before the entry disappears. A
+            // crash after the rename but before the delete recorded it leaves
+            // only this file to witness the move.
+            match state.db.lock() {
+                Ok(conn) => {
+                    if let Err(e) = files::note_landed_cleanups_for_purge(&conn, &id, &path) {
+                        tracing::warn!(?e, %path, "could not note a landed cleanup before purge");
+                    }
+                }
+                Err(_) => tracing::warn!(%path, "could not open the index before purge"),
+            }
             files::purge_trash_at(&drive, &id, &path).map_err(|e| match e {
                 FilesError::HoldsPrivate(items) => holds_private_response(&state, &user, &items),
                 FilesError::Io(ref io) if io.kind() == std::io::ErrorKind::InvalidInput => {

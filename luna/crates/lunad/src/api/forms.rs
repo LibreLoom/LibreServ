@@ -186,7 +186,9 @@ pub fn router() -> Router<AppState> {
 
 /// One lock per form. Answers writes on different forms never wait on each
 /// other, and a slow edit on one form cannot stall every other form's intake.
-fn form_write_lock(path: &FsPath) -> std::sync::Arc<std::sync::Mutex<()>> {
+/// A trash move takes this lock too, so staging a form's companions and
+/// renaming its document happen without a submission writing between them.
+pub(crate) fn form_write_lock(path: &FsPath) -> std::sync::Arc<std::sync::Mutex<()>> {
     static LOCKS: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<std::sync::Mutex<()>>>>,
     > = std::sync::OnceLock::new();

@@ -49,19 +49,16 @@ fn cached_thumb(
     generation: Option<&str>,
 ) -> Option<crate::drives::ram_cache::ThumbBytes> {
     let key = thumb_slot_key(drive_id, rel);
-    let meta = THUMB_FILL_META
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&key)
-        .cloned();
+    // Hold the fill-meta lock through the byte lookup, the generation check
+    // and the eviction. Releasing it after cloning the metadata lets a fill
+    // swap in a replacement's bytes between the two reads, pairing new bytes
+    // with the old generation and serving them as a hit.
+    let mut meta = THUMB_FILL_META.lock().unwrap_or_else(|e| e.into_inner());
     let Some(cached) = state.ram_cache.get_thumb(drive_id, rel) else {
-        THUMB_FILL_META
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&key);
+        meta.remove(&key);
         return None;
     };
-    let usable = meta.as_ref().is_some_and(|m| {
+    let usable = meta.get(&key).is_some_and(|m| {
         m.revision == photos::thumb_cache_revision(drive_id, rel)
             && generation.is_none_or(|g| !g.is_empty() && m.generation == g)
     });
@@ -69,10 +66,7 @@ fn cached_thumb(
         Some(cached)
     } else {
         state.ram_cache.invalidate_thumb(drive_id, rel);
-        THUMB_FILL_META
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&key);
+        meta.remove(&key);
         None
     }
 }

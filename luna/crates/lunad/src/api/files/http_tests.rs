@@ -8073,19 +8073,25 @@ async fn a_split_form_sidecar_transfer_replays_each_companion() {
     std::fs::create_dir_all(mount.path().join("forms")).unwrap();
     let form = mount.path().join("forms/rsvp.lunaform");
     std::fs::write(&form, b"{}").unwrap();
+    // Adopting the drive lays down the marker the sidecar paths are derived
+    // from, so resolve them only after the app is set up.
+    let (dir, app, _state) = test_app_with_state(mount.path());
     let answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
     std::fs::write(&answers, b"original answers").unwrap();
     let uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
     std::fs::create_dir_all(&uploads).unwrap();
     std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
 
-    let (dir, app, _state) = test_app_with_state(mount.path());
     let op = "op-split-form-sidecars";
     files::set_test_trash_nonce(op, 1_710_000_700);
     let prefix = files::trash_entry_prefix(op);
     let entry = format!("{prefix}-rsvp.lunaform");
     let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
-    let landed = layout.trash_dir(mount.path()).join(&entry);
+    let trash = layout.trash_dir(mount.path());
+    // The interrupted move renamed straight into Trash, so the directory must
+    // exist before the raw rename below.
+    std::fs::create_dir_all(&trash).unwrap();
+    let landed = trash.join(&entry);
     {
         let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
         let planned =
@@ -8245,7 +8251,9 @@ fn staging_state_keeps_both_companion_sources_across_a_candidate_change() {
         Some(answers),
     )
     .unwrap();
-    files::note_trash_form_staging_transfer(&conn, "op", "2-rsvp.lunaform", "2-rsvp.lunaform")
+    // Record the next candidate while naming the same first source. The
+    // companion paths written above must survive this transfer note.
+    files::note_trash_form_staging_transfer(&conn, "op", "old-rsvp.lunaform", "2-rsvp.lunaform")
         .unwrap();
     let pair = files::trash_form_staging_pair(&conn, "op")
         .unwrap()
@@ -8268,6 +8276,9 @@ fn a_submission_race_leaves_no_answers_at_the_vacated_form_path() {
     std::fs::create_dir_all(mount.path().join("forms")).unwrap();
     let form = mount.path().join("forms/rsvp.lunaform");
     std::fs::write(&form, b"{}").unwrap();
+    // The marker laid down by adoption is what the sidecar paths and the
+    // layout below resolve against.
+    let (_dir, _app, _state) = test_app_with_state(mount.path());
     let answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
     std::fs::write(&answers, b"raced answers").unwrap();
     let uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
@@ -8365,7 +8376,11 @@ fn a_failed_deferred_rename_is_reported_as_retry_needed() {
 #[test]
 fn a_deferred_rename_is_included_in_the_delete_owner() {
     let photos_mount = tempfile::tempdir().unwrap();
-    std::fs::write(photos_mount.path().join("moved.jpg"), vec![b'a'; 1200]).unwrap();
+    // The indexer sniffs magic bytes before it indexes anything; arbitrary
+    // bytes would make it return None and leave this test with no photo.
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([200, 10, 10, 255]))
+        .save(photos_mount.path().join("moved.jpg"))
+        .unwrap();
     let albums_mount = tempfile::tempdir().unwrap();
     let (dir, _app, state) = test_app_with_state(photos_mount.path());
     let photo = crate::photos::index_one("photos", photos_mount.path(), "moved.jpg")

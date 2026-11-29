@@ -3179,9 +3179,16 @@ fn form_sidecar_paths(
     )
 }
 
+/// The files SQLite keeps for one answers database. An interrupted move can
+/// leave the main file at one endpoint and its journal at another, so every
+/// file has to be accounted for on its own.
+const ANSWERS_DB_SUFFIXES: [&str; 5] = ["", "-journal", "-wal", "-shm", ".bak"];
+
 /// Where a companion still is. A journalled path can be empty because a crash
 /// landed its rename before the journal update, so verify the note against the
-/// disk before trusting it and fall back to the other candidates.
+/// disk before trusting it and fall back to the other candidates. An answers
+/// endpoint counts as occupied when any of its SQLite files is there, not just
+/// the main database: a replay has to find a half-moved family too.
 fn locate_form_sidecar(
     root: &Path,
     recorded: Option<&PathBuf>,
@@ -3192,7 +3199,13 @@ fn locate_form_sidecar(
     let holds = |form: &Path| {
         let (uploads, db) = form_sidecar_paths(root, form);
         if answers {
-            db.is_some_and(|p| p.exists())
+            db.is_some_and(|db| {
+                ANSWERS_DB_SUFFIXES.iter().any(|suffix| {
+                    let mut side = db.clone().into_os_string();
+                    side.push(suffix);
+                    std::fs::symlink_metadata(PathBuf::from(side)).is_ok()
+                })
+            })
         } else {
             uploads.is_some_and(|p| p.exists())
         }
@@ -3208,25 +3221,18 @@ fn locate_form_sidecar(
     fallback.to_path_buf()
 }
 
-/// Move one companion on its own, so a crash between the two moves leaves the
-/// other where the journal says it is and a replay can finish just that one.
-fn move_form_sidecar(
+/// Move the uploads folder of a form on its own, so a crash between the two
+/// companion moves leaves the answers where the journal says it is and a replay
+/// can finish just the one still behind.
+fn move_form_uploads(
     root: &std::path::Path,
     from: &std::path::Path,
     to: &std::path::Path,
-    answers: bool,
 ) -> Result<(), FilesError> {
     if from == to {
         return Ok(());
     }
-    if answers {
-        if let (Some(a), Some(b)) = (
-            crate::api::forms::responses_db_for(root, from),
-            crate::api::forms::responses_db_for(root, to),
-        ) {
-            crate::api::forms::store::move_db_files_checked(&a, &b).map_err(FilesError::Io)?;
-        }
-    } else if let (Some(a), Some(b)) = (
+    if let (Some(a), Some(b)) = (
         crate::api::forms::files_dir_for(root, from),
         crate::api::forms::files_dir_for(root, to),
     ) && std::fs::symlink_metadata(&a).is_ok()
@@ -3236,15 +3242,47 @@ fn move_form_sidecar(
     Ok(())
 }
 
-/// A receipted form stages its companions before the document rename, so a
-/// submission that got the form's write lock in that window can leave a fresh
-/// answers database at the path the move just vacated. Wait for the form's own
-/// lock after the rename, then retire anything left there: with the document
-/// gone, no new submission can open a database at that path.
-pub(crate) fn retire_raced_form_sidecars(root: &Path, form: &Path, name: &str) {
-    // A no-op checked repath still takes the per-form write lock, letting any
-    // submission already writing the answers finish before we look again.
-    let _ = crate::api::forms::repath_form_files_named_checked(root, form, name, root, form, name);
+/// Carry every SQLite file of a form's answers to `dest`, whichever journaled
+/// endpoint still holds it. A crash between two files of one move can leave the
+/// main database at the destination and a WAL or journal at the source; moving
+/// the family from a single located source would strand the split files. A copy
+/// already at the destination stays there, and a leftover at an earlier
+/// candidate is dropped rather than allowed to replace it.
+fn reconcile_form_answers(root: &Path, sources: &[PathBuf], dest: &Path) -> Result<(), FilesError> {
+    let Some(target) = crate::api::forms::responses_db_for(root, dest) else {
+        return Ok(());
+    };
+    for suffix in ANSWERS_DB_SUFFIXES {
+        let mut to = target.clone().into_os_string();
+        to.push(suffix);
+        let to = PathBuf::from(to);
+        for source in sources {
+            let Some(db) = crate::api::forms::responses_db_for(root, source) else {
+                continue;
+            };
+            let mut from = db.into_os_string();
+            from.push(suffix);
+            let from = PathBuf::from(from);
+            if from == to || std::fs::symlink_metadata(&from).is_err() {
+                continue;
+            }
+            if std::fs::symlink_metadata(&to).is_ok() {
+                // This file already landed. A stale copy at an earlier
+                // endpoint must not replace the one this move put in place.
+                let _ = std::fs::remove_file(&from);
+                continue;
+            }
+            rename_noreplace(&from, &to).map_err(FilesError::Io)?;
+        }
+    }
+    Ok(())
+}
+
+/// Remove companions left at the path a form just vacated. The caller holds
+/// the form's write lock across staging and the document rename, so no
+/// submission can write here while this runs; a replacement document at the
+/// path owns its own companions and is left alone.
+pub(crate) fn retire_raced_form_sidecars(root: &Path, form: &Path, _name: &str) {
     // A replacement document at this path owns its own companions; leave them.
     if std::fs::symlink_metadata(form).is_ok() {
         return;
@@ -3277,6 +3315,18 @@ pub fn delete_to_trash_with_destination(
     mut before_rename: impl FnMut(&str) -> Result<(), FilesError>,
 ) -> Result<String, FilesError> {
     let (root, path, trash_rel, prefix, name, _) = trash_move_parts(conn, drive_id, rel, prefix)?;
+    // Hold the form's answers lock across staging and the document rename. A
+    // submission that got the lock first finishes before its answers are
+    // staged; one that arrives while we hold it blocks, then sees the document
+    // gone and fails before writing. Without this, a submission could recreate
+    // a fresh answers database in the window between staging and rename, and
+    // retirement would delete answers from a delete that had already returned
+    // success. The guard lives past retirement, which no longer re-locks.
+    let form_lock = (receipted && crate::api::forms::is_form_path(&name))
+        .then(|| crate::api::forms::form_write_lock(&path));
+    let _form_guard = form_lock
+        .as_ref()
+        .map(|lock| lock.lock().unwrap_or_else(|p| p.into_inner()));
     let layout = crate::drives::layout::Layout::detect(&root).ok_or_else(|| {
         FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -3366,7 +3416,7 @@ pub fn delete_to_trash_with_destination(
                         Some(&answers_from),
                     )?;
                 }
-                move_form_sidecar(&root, &uploads_from, &dest, false)?;
+                move_form_uploads(&root, &uploads_from, &dest)?;
                 uploads_from = dest.clone();
                 if let Some(op) = op_id {
                     note_trash_form_staging_sidecar_paths(
@@ -3376,7 +3426,12 @@ pub fn delete_to_trash_with_destination(
                         Some(&answers_from),
                     )?;
                 }
-                move_form_sidecar(&root, &answers_from, &dest, true)?;
+                // Reconcile each SQLite file from its own endpoint. A crash
+                // between two files of one move can split the family, and a
+                // replay that moved the whole family from a single source
+                // would leave a WAL or journal behind.
+                let sources: Vec<PathBuf> = candidates.iter().map(|(p, _)| p.clone()).collect();
+                reconcile_form_answers(&root, &sources, &dest)?;
                 answers_from = dest.clone();
                 if let Some(op) = op_id {
                     note_trash_form_staging_sidecar_paths(
@@ -3401,12 +3456,18 @@ pub fn delete_to_trash_with_destination(
         entry = format!("{prefix}-{n}-{name}");
         n += 1;
     };
-    if receipted && crate::api::forms::is_form_path(&name) {
-        retire_raced_form_sidecars(&root, &path, &name);
-    }
+    // The entry is verified on disk by the rename above. Persist the landing
+    // immediately, before any slower post-move work: a crash there would leave
+    // the entry as the only proof, and a Trash purge could then erase it.
     if let Some(op) = op_id {
         note_pending_photo_cleanup_landed(conn, op)?;
     }
+    if receipted && crate::api::forms::is_form_path(&name) {
+        retire_raced_form_sidecars(&root, &path, &name);
+    }
+    // The document is gone and the race window is closed. Release before the
+    // bookkeeping below, whose checked repath takes this same per-form lock.
+    drop(_form_guard);
     if let Ok(dir) = std::fs::File::open(&trash) {
         let _ = dir.sync_all();
     }
@@ -4010,6 +4071,59 @@ pub fn note_pending_photo_cleanup_landed(
         rusqlite::params![op_id],
     )
     .map_err(|e| FilesError::Db(e.into()))?;
+    Ok(())
+}
+
+/// A purge destroys the on-disk proof that a delete landed. Before an entry
+/// goes, record the landing for every pending cleanup that names it: a crash
+/// after the rename but before the delete's own bookkeeping leaves the Trash
+/// entry as the only witness, and emptying Trash must not turn the move back
+/// into a doubtful one. The entry is verified by the caller just before it is
+/// removed, so the landing is only noted for a file that really is there.
+pub fn note_landed_cleanups_for_purge(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    trash_rel: &str,
+) -> Result<(), FilesError> {
+    let exists = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'pending_photo_cleanups'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|e| FilesError::Db(e.into()))?
+        > 0;
+    if !exists {
+        return Ok(());
+    }
+    ensure_pending_cleanup_trash_path(conn)?;
+    // Only a whole top-level entry can be a receipt destination; a child
+    // inside a trashed folder never names one.
+    let canonical = canonical_rel(trash_rel)?;
+    let Some(entry) = canonical.strip_prefix(&format!("{TRASH_API_ALIAS}/")) else {
+        return Ok(());
+    };
+    if entry.is_empty() || entry.contains('/') {
+        return Ok(());
+    }
+    let recorded = format!("{TRASH_API_ALIAS}/{entry}");
+    let mut stmt = conn
+        .prepare(
+            "SELECT op_id FROM pending_photo_cleanups
+             WHERE drive_id = ?1 AND trash_path = ?2 AND move_landed = 0",
+        )
+        .map_err(|e| FilesError::Db(e.into()))?;
+    let ops = stmt
+        .query_map(rusqlite::params![drive_id, recorded], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|e| FilesError::Db(e.into()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| FilesError::Db(e.into()))?;
+    drop(stmt);
+    for op in ops {
+        note_pending_photo_cleanup_landed(conn, &op)?;
+    }
     Ok(())
 }
 
@@ -5190,6 +5304,27 @@ fn reconcile_photo_cleanup_after_move(
     Ok(())
 }
 
+/// Snapshot-aware cleanup for the first receipted delete, matching what a
+/// replay does. The move just vacated the original path, but a deferred rename
+/// can still leave an album membership at an earlier path; purging only the
+/// current path would let that row survive when the home comes back before the
+/// receipt completes. The owner check inside the reconcile also refuses to
+/// settle while a home named by the receipt is unavailable.
+pub fn reconcile_photo_cleanup_after_delete(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+    was_dir: bool,
+    op_id: &str,
+) -> Result<(), FilesError> {
+    let (root, _) = photo_identity_conn(conn, drive_id)?;
+    let canonical = canonical_rel(rel)?;
+    let real = real_rel(&root, &canonical);
+    let disk = crate::private::disk_rel(&root, real.as_ref());
+    let original_free = std::fs::symlink_metadata(root.join(disk)).is_err();
+    reconcile_photo_cleanup_after_move(conn, drive_id, rel, was_dir, op_id, original_free)
+}
+
 /// Purge the membership a deferred rename left at the original path. The
 /// ordinary cleanup only visits the deleted photo's current path, so this
 /// handles the rows whose replay can no longer land there.
@@ -5434,25 +5569,26 @@ pub fn repair_trash_move_with_content(
                 &from,
                 true,
             );
-            for answers in [false, true] {
-                let source = if answers {
-                    &answers_from
-                } else {
-                    &uploads_from
-                };
-                move_form_sidecar(&root, source, &dest, answers)?;
-                if answers {
-                    answers_from = dest.clone();
-                } else {
-                    uploads_from = dest.clone();
-                }
-                note_trash_form_staging_sidecar_paths(
-                    conn,
-                    op_id,
-                    Some(&uploads_from),
-                    Some(&answers_from),
-                )?;
-            }
+            move_form_uploads(&root, &uploads_from, &dest)?;
+            uploads_from = dest.clone();
+            note_trash_form_staging_sidecar_paths(
+                conn,
+                op_id,
+                Some(&uploads_from),
+                Some(&answers_from),
+            )?;
+            // A split SQLite family can be spread across the journaled
+            // endpoints, so reconcile each file instead of moving the whole
+            // family from the one path the journal named.
+            let sources: Vec<PathBuf> = candidates.iter().map(|(p, _)| p.clone()).collect();
+            reconcile_form_answers(&root, &sources, &dest)?;
+            answers_from = dest.clone();
+            note_trash_form_staging_sidecar_paths(
+                conn,
+                op_id,
+                Some(&uploads_from),
+                Some(&answers_from),
+            )?;
         } else {
             // Legacy rows name one source entry for the whole transfer.
             let leaf = crate::private::disk_leaf(&root, &trash_rel);
@@ -6068,6 +6204,9 @@ pub fn purge_trash(
     drive_id: &str,
     trash_rel: &str,
 ) -> Result<(), FilesError> {
+    // Convert the entry's on-disk proof of a landed move into a durable row
+    // before it is removed, so a later replay still owes the cleanup.
+    note_landed_cleanups_for_purge(conn, drive_id, trash_rel)?;
     purge_trash_at(&drive_root(conn, drive_id)?, drive_id, trash_rel)
 }
 
