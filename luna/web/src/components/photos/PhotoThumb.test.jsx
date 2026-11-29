@@ -35,6 +35,15 @@ describe("PhotoThumb focus", () => {
   });
 });
 
+describe("PhotoThumb press", () => {
+  it("presses in smoothly instead of snapping", () => {
+    const { button } = renderThumb();
+    // The base press rule scales the button; this transition must carry it.
+    expect(button.className).toMatch(/transition-\[opacity,scale\]/);
+    expect(button.className).toMatch(/active:motion-safe:scale-\[0\.98\]/);
+  });
+});
+
 describe("PhotoThumb private", () => {
   it("shows a lock on a private photo and names it in the button", () => {
     const view = render(<PhotoThumb photo={{ name: "id.jpg", kind: "image", private: true }} />);

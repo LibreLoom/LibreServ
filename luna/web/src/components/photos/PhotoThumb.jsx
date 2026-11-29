@@ -162,6 +162,9 @@ function PhotoThumb({
     onOpen?.(photo);
   }
 
+  // The base rule in index.css scales every button down on press; a cell's
+  // own transition must name `scale` or the utility replaces it and the
+  // press snaps. A full-bleed tile presses less than a small button (2%).
   return (
     <button
       type="button"
@@ -180,7 +183,7 @@ function PhotoThumb({
       }}
       style={style}
       aria-pressed={selectMode ? selected : undefined}
-      className={`group relative block w-full aspect-square overflow-hidden surface-secondary motion-reduce:transition-none motion-safe:transition-opacity hover:opacity-95 outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent ${
+      className={`group relative block w-full aspect-square overflow-hidden surface-secondary motion-reduce:transition-none motion-safe:transition-[opacity,scale] motion-safe:duration-150 motion-safe:ease-[var(--motion-easing-standard)] active:motion-safe:scale-[0.98] hover:opacity-95 outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent ${
  selected ? "ring-2 ring-accent" : ""
  }`}
       aria-label={[photo.name, photo.private && "private", photo.favorited && "favorite"].filter(Boolean).join(", ")}
