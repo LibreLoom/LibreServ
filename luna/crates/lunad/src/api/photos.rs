@@ -250,6 +250,10 @@ struct ThumbQuery {
     /// none, is the regular 640 px thumbnail.
     #[serde(default)]
     size: Option<String>,
+    /// Indexed generation included in listing URLs so a reindexed file gets a
+    /// fresh cache key. The bytes come from the drive, not from this value.
+    #[serde(default, rename = "gen")]
+    _generation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2047,6 +2051,8 @@ async fn add_items(
         .map(|d| (d.id, PathBuf::from(d.mount_point)))
         .collect();
     let mut allowed = Vec::new();
+    let mut generations = std::collections::HashMap::new();
+    let mut notations = Vec::new();
     let mut forbidden = 0usize;
     let mut not_media = 0usize;
     for item in body.items {
@@ -2099,6 +2105,28 @@ async fn add_items(
             not_media += 1;
             continue;
         }
+        // Carry the indexed generation into the membership, and remember the
+        // home for later repairs. A home that goes away before a delete is
+        // still known, so it can hold the receipt until it returns.
+        let generation = photos::open_drive_db(mount)
+            .ok()
+            .and_then(|source| {
+                source
+                    .query_row(
+                        "SELECT COALESCE(generation, '') FROM photos WHERE path = ?1",
+                        rusqlite::params![&item.path],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .ok()
+            })
+            .unwrap_or_default();
+        generations.insert(item.path.clone(), generation.clone());
+        notations.push((
+            item.drive_id.clone(),
+            item.path.clone(),
+            mount.clone(),
+            generation,
+        ));
         allowed.push((item.drive_id, item.path));
     }
     drop(conn);
@@ -2114,7 +2142,22 @@ async fn add_items(
             "None of those photos can be added. You can only add photos you are allowed to share.",
         ));
     }
-    photos::add_album_items(&root, &id, &allowed).map_err(|_| {
+    for (drive_id, path, source_root, generation) in &notations {
+        if let Ok(source) = photos::open_drive_db(source_root) {
+            let _ = crate::files::note_album_ref_home_root(
+                &source,
+                path,
+                &home,
+                &root.to_string_lossy(),
+                &id,
+                generation,
+            );
+        }
+        if let Ok(conn) = state.db.lock() {
+            let _ = crate::files::note_album_ref_home(&conn, drive_id, path, &home);
+        }
+    }
+    photos::add_album_items_with_generation(&root, &id, &allowed, &generations).map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna couldn't add those photos to the album.",

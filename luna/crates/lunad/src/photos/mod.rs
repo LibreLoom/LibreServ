@@ -421,20 +421,27 @@ fn remove_preview_in(thumb_dir: &Path, drive_id: &str, rel: &str) {
 
 /// The thumbnail URL for a photo row, or "" without one. A preview's URL
 /// differs from the full one's: browsers keep a thumbnail for an hour
-/// (`THUMB_CACHE_CONTROL`), and the upgrade must not hide behind that.
-fn thumb_url_for(drive_id: &str, rel: &str, has_thumb: i64) -> String {
+/// (`THUMB_CACHE_CONTROL`), and the upgrade must not hide behind that. The
+/// indexed generation is part of the URL too: a reindex that invalidates the
+/// cached bytes changes the URL, so a refreshed listing cannot show the old
+/// picture under the replacement's valid capture.
+fn thumb_url_for(drive_id: &str, rel: &str, has_thumb: i64, generation: &str) -> String {
     match has_thumb {
         THUMB_NONE => String::new(),
-        THUMB_PREVIEW => format!("{}&q=preview", thumb_url(drive_id, rel)),
-        _ => thumb_url(drive_id, rel),
+        THUMB_PREVIEW => format!("{}&q=preview", thumb_url(drive_id, rel, generation)),
+        _ => thumb_url(drive_id, rel, generation),
     }
 }
 
-pub fn thumb_url(drive_id: &str, rel: &str) -> String {
-    format!(
+pub fn thumb_url(drive_id: &str, rel: &str, generation: &str) -> String {
+    let mut url = format!(
         "/api/v1/photos/thumb?drive_id={drive_id}&path={}",
         urlencode(rel)
-    )
+    );
+    if !generation.is_empty() {
+        url.push_str(&format!("&gen={}", urlencode(generation)));
+    }
+    url
 }
 
 /// Skip anything inside the drive's `.luna-<uuid>` namespace — marker, trash,
@@ -1233,7 +1240,7 @@ pub fn index_one(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<Optio
                 taken_at,
                 width: width as u32,
                 height: height as u32,
-                thumb: thumb_url_for(drive_id, &path, has_thumb),
+                thumb: thumb_url_for(drive_id, &path, has_thumb, &generation),
                 kind,
                 lat,
                 lon,
@@ -1342,10 +1349,16 @@ pub fn rename_indexed_path(
             "UPDATE favorites SET path = ?1 WHERE path = ?2",
             params![to, from],
         )?;
-        conn.execute(
-            "UPDATE album_items SET path = ?1 WHERE drive_id = ?2 AND path = ?3",
-            params![to, drive_id, from],
-        )?;
+        let mut homes =
+            crate::files::album_ref_home_roots(&conn, from).map_err(anyhow::Error::new)?;
+        if !homes.iter().any(|(id, _)| id == drive_id) {
+            homes.push((drive_id.to_string(), root.to_string_lossy().into_owned()));
+        }
+        // Rows and the album covers they may back move together, in each
+        // home's own database. A raw UPDATE here would leave covers behind and
+        // would miss albums whose home is another drive.
+        rename_album_item_refs_on_homes(&homes, drive_id, from, to);
+        crate::files::rename_album_ref_home_roots(&conn, from, to).map_err(anyhow::Error::new)?;
         crate::files::move_photo_identity(&conn, from, to).map_err(anyhow::Error::new)?;
         let token = crate::files::photo_index_identity_at(&conn, to)
             .map_err(anyhow::Error::new)?
@@ -1365,7 +1378,14 @@ pub fn rename_indexed_path(
         // gone. Drop its memberships rather than letting the replacement
         // inherit favorites and album rows it never earned.
         conn.execute("DELETE FROM favorites WHERE path = ?1", params![from])?;
+        let homes = crate::files::album_ref_home_roots(&conn, from).map_err(anyhow::Error::new)?;
+        for (_, home_root) in &homes {
+            if !home_root.is_empty() && std::path::Path::new(home_root) != root {
+                remove_album_items_for_path(std::path::Path::new(home_root), drive_id, from)?;
+            }
+        }
         remove_album_items_for_path(root, drive_id, from)?;
+        crate::files::forget_album_ref_home_roots(&conn, from).map_err(anyhow::Error::new)?;
         // Clear the capture and generation first, then reindex so a new proof
         // is published for the file that is actually there.
         crate::files::forget_photo_identity(&conn, from).map_err(anyhow::Error::new)?;
@@ -2090,6 +2110,7 @@ pub fn list_duplicates(
             let size: i64 = row.get(2)?;
             let has_thumb: i64 = row.get(10)?;
             let place_label: String = row.get(9)?;
+            let generation: String = row.get(18)?;
             Ok(Photo {
                 drive_id: drive_id.clone(),
                 path: path.clone(),
@@ -2098,7 +2119,7 @@ pub fn list_duplicates(
                 taken_at: row.get(3)?,
                 width: row.get::<_, i64>(4)?.max(0) as u32,
                 height: row.get::<_, i64>(5)?.max(0) as u32,
-                thumb: thumb_url_for(drive_id, &path, has_thumb),
+                thumb: thumb_url_for(drive_id, &path, has_thumb, &generation),
                 kind: row.get(6)?,
                 lat: row.get(7)?,
                 lon: row.get(8)?,
@@ -2115,7 +2136,7 @@ pub fn list_duplicates(
                 flash: row.get(17)?,
                 duration_secs: row.get::<_, i64>(11)?.max(0) as u32,
                 favorited: false,
-                generation: row.get(18)?,
+                generation,
             })
         })?;
         for row in rows.flatten() {
@@ -2486,7 +2507,7 @@ fn query_drive_photos(
             taken_at: row.get(3)?,
             width: row.get::<_, i64>(4)? as u32,
             height: row.get::<_, i64>(5)? as u32,
-            thumb: thumb_url_for(drive_id, &path, has_thumb),
+            thumb: thumb_url_for(drive_id, &path, has_thumb, &generation),
             kind: row.get(6)?,
             lat: row.get(7)?,
             lon: row.get(8)?,
@@ -2770,7 +2791,7 @@ pub fn list_places(mounts: &[(String, PathBuf)]) -> anyhow::Result<Vec<PlaceClus
             Err(_) => continue,
         };
         let mut stmt = conn.prepare(
-            "SELECT lat, lon, place_label, path, has_thumb FROM photos
+            "SELECT lat, lon, place_label, path, has_thumb, COALESCE(generation, '') FROM photos
              WHERE lat IS NOT NULL AND lon IS NOT NULL",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -2780,10 +2801,11 @@ pub fn list_places(mounts: &[(String, PathBuf)]) -> anyhow::Result<Vec<PlaceClus
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
             ))
         })?;
         for row in rows.flatten() {
-            let (lat, lon, label, path, has_thumb) = row;
+            let (lat, lon, label, path, has_thumb, generation) = row;
             let key = format!("{lat:.1},{lon:.1}");
             let entry = map.entry(key.clone()).or_insert_with(|| PlaceCluster {
                 key: key.clone(),
@@ -2802,7 +2824,7 @@ pub fn list_places(mounts: &[(String, PathBuf)]) -> anyhow::Result<Vec<PlaceClus
                 entry.label = label;
             }
             if entry.cover_thumb.is_empty() && has_thumb != 0 {
-                entry.cover_thumb = thumb_url_for(drive_id, &path, has_thumb);
+                entry.cover_thumb = thumb_url_for(drive_id, &path, has_thumb, &generation);
             }
         }
     }
@@ -2822,7 +2844,7 @@ pub fn list_place_markers(mounts: &[(String, PathBuf)]) -> anyhow::Result<Vec<Pl
             Err(_) => continue,
         };
         let mut stmt = conn.prepare(
-            "SELECT lat, lon, place_label, path, has_thumb FROM photos
+            "SELECT lat, lon, place_label, path, has_thumb, COALESCE(generation, '') FROM photos
              WHERE lat IS NOT NULL AND lon IS NOT NULL
              ORDER BY taken_at DESC, mtime DESC, path",
         )?;
@@ -2833,10 +2855,11 @@ pub fn list_place_markers(mounts: &[(String, PathBuf)]) -> anyhow::Result<Vec<Pl
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
             ))
         })?;
         for row in rows.flatten() {
-            let (lat, lon, label, path, has_thumb) = row;
+            let (lat, lon, label, path, has_thumb, generation) = row;
             let key = place_key(lat, lon);
             out.push(PlaceMarker {
                 key: key.clone(),
@@ -2848,7 +2871,7 @@ pub fn list_place_markers(mounts: &[(String, PathBuf)]) -> anyhow::Result<Vec<Pl
                 },
                 lat,
                 lon,
-                cover_thumb: thumb_url_for(drive_id, &path, has_thumb),
+                cover_thumb: thumb_url_for(drive_id, &path, has_thumb, &generation),
             });
         }
     }
@@ -3153,7 +3176,7 @@ fn album_cover_thumb(home_drive_id: &str, cover_drive_id: &str, cover_path: &str
     } else {
         cover_drive_id
     };
-    thumb_url(drive, cover_path)
+    thumb_url(drive, cover_path, "")
 }
 
 /// List albums across mounted drives. `member_ids` maps each home drive id to
@@ -3479,15 +3502,46 @@ pub fn add_album_items(
     album_id: &str,
     items: &[(String, String)],
 ) -> anyhow::Result<()> {
+    add_album_items_with_generation(root, album_id, items, &std::collections::HashMap::new())
+}
+
+/// As [`add_album_items`], with the indexed generation of each source photo.
+/// The generation travels with the membership so a delayed replay can purge
+/// the row the deleted photo earned without purging a later replacement's row.
+pub fn add_album_items_with_generation(
+    root: &Path,
+    album_id: &str,
+    items: &[(String, String)],
+    generations: &std::collections::HashMap<String, String>,
+) -> anyhow::Result<()> {
     let conn = open_drive_db(root)?;
     let now = now_unix();
+    // A photos row in this database only describes a photo on this drive; a
+    // same-named row from another drive must not stamp the wrong generation.
+    let home_id = luna_core::marker::read_marker(root)
+        .ok()
+        .flatten()
+        .map(|m| m.id)
+        .unwrap_or_default();
     let tx = conn.unchecked_transaction()?;
     for (drive_id, path) in items {
+        let generation = generations.get(path).cloned().unwrap_or_else(|| {
+            if home_id == *drive_id {
+                tx.query_row(
+                    "SELECT COALESCE(generation, '') FROM photos WHERE path = ?1",
+                    params![path],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap_or_default()
+            } else {
+                String::new()
+            }
+        });
         tx.execute(
-            "INSERT INTO album_items (album_id, drive_id, path, added_at, membership_id)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO album_items (album_id, drive_id, path, added_at, membership_id, generation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT DO NOTHING",
-            params![album_id, drive_id, path, now, uuid_v4()],
+            params![album_id, drive_id, path, now, uuid_v4(), generation],
         )?;
     }
     // Set cover if empty.
@@ -3669,6 +3723,116 @@ pub fn remove_album_items_for_path(root: &Path, drive_id: &str, path: &str) -> a
         }
     }
     Ok(())
+}
+
+/// Remove album memberships for `path` that belong to one file generation.
+/// Used when the home was away for the receipt: a replacement added after the
+/// home returned has a different generation and keeps its row and its cover.
+pub fn remove_album_items_for_path_of_generation(
+    root: &Path,
+    drive_id: &str,
+    path: &str,
+    generation: &str,
+) -> anyhow::Result<()> {
+    let conn = open_drive_db(root)?;
+    let tx = conn.unchecked_transaction()?;
+    let albums: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM albums
+             WHERE cover_path = ?1 AND (cover_drive_id = ?2 OR cover_drive_id = '')
+               AND EXISTS (SELECT 1 FROM album_items
+                           WHERE album_items.album_id = albums.id
+                             AND drive_id = ?3 AND path = ?4 AND generation = ?5)",
+        )?;
+        let rows = stmt.query_map(params![path, drive_id, drive_id, path, generation], |row| {
+            row.get(0)
+        })?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    tx.execute(
+        "DELETE FROM album_items WHERE drive_id = ?1 AND path = ?2 AND generation = ?3",
+        params![drive_id, path, generation],
+    )?;
+    for album_id in albums {
+        let next: Option<(String, String)> = tx
+            .query_row(
+                "SELECT drive_id, path FROM album_items
+                 WHERE album_id = ?1
+                 ORDER BY added_at ASC, path ASC
+                 LIMIT 1",
+                params![album_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match next {
+            Some((next_drive, next_path)) => {
+                tx.execute(
+                    "UPDATE albums SET cover_path = ?1, cover_drive_id = ?2 WHERE id = ?3",
+                    params![next_path, next_drive, album_id],
+                )?;
+            }
+            None => {
+                tx.execute(
+                    "UPDATE albums SET cover_path = '', cover_drive_id = '' WHERE id = ?1",
+                    params![album_id],
+                )?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Carry a verified rename across album memberships and covers in one home.
+/// The rows and the covers they may back change in the same transaction, so a
+/// manager never sees an album cover pointing at the old path.
+pub fn rename_album_item_refs_on_home(
+    root: &Path,
+    drive_id: &str,
+    from: &str,
+    to: &str,
+) -> anyhow::Result<()> {
+    let conn = open_drive_db(root)?;
+    let tx = conn.unchecked_transaction()?;
+    let covers: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM albums
+             WHERE cover_path = ?1 AND (cover_drive_id = ?2 OR cover_drive_id = '')",
+        )?;
+        let rows = stmt.query_map(params![from, drive_id], |row| row.get(0))?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    tx.execute(
+        "UPDATE album_items SET path = ?1 WHERE drive_id = ?2 AND path = ?3",
+        params![to, drive_id, from],
+    )?;
+    for album_id in covers {
+        tx.execute(
+            "UPDATE albums SET cover_path = ?1 WHERE id = ?2",
+            params![to, album_id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// [`rename_album_item_refs_on_home`] for every recorded album home.
+pub fn rename_album_item_refs_on_homes(
+    homes: &[(String, String)],
+    drive_id: &str,
+    from: &str,
+    to: &str,
+) {
+    let mut seen = std::collections::HashSet::new();
+    for (_, home_root) in homes {
+        if home_root.is_empty() || !seen.insert(home_root) {
+            continue;
+        }
+        let root = std::path::Path::new(home_root);
+        if photos_db_path(root).is_some() {
+            let _ = rename_album_item_refs_on_home(root, drive_id, from, to);
+        }
+    }
 }
 
 /// Purge album_item refs for a path from the album home drive (cross-drive cleanup).

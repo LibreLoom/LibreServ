@@ -1638,6 +1638,7 @@ fn reconcile_delete_receipt(
                     &receipt.snapshot,
                     content,
                 )?;
+                files::clear_pending_photo_cleanup(conn, &receipt.op_id)?;
                 crate::db::finish_delete_receipt(conn, &receipt.op_id, &receipt.trash_path)
                     .map_err(FilesError::Db)?;
                 return Ok(Reconcile::Done(Some(receipt.trash_path.clone())));
@@ -1647,6 +1648,28 @@ fn reconcile_delete_receipt(
     Ok(Reconcile::Done(
         receipt.completed.then_some(receipt.trash_path.clone()),
     ))
+}
+
+/// An album home that was away during a delete still owns a membership after
+/// the client's operation id expires. Process that recorded cleanup without
+/// using the expired id to authorise another move. A still-away home keeps the
+/// pending row for a later replay.
+fn reconcile_expired_cleanup(
+    conn: &rusqlite::Connection,
+    op_id: &str,
+    user_id: &str,
+) -> Result<(), FilesError> {
+    let Some(pending) = files::pending_photo_cleanup(conn, op_id)? else {
+        return Ok(());
+    };
+    // The receipt's own payload is cleared at expiry, so the pending row is
+    // the authority for its drive and path. Only the user who started the move
+    // may drive its cleanup.
+    if pending.user_id != user_id {
+        return Ok(());
+    }
+    let _ = files::reconcile_pending_photo_cleanup(conn, &pending.drive_id, op_id);
+    Ok(())
 }
 
 /// A receipt answers a replay before any permission check: the delete that
@@ -1691,6 +1714,12 @@ async fn replayed_delete(
         };
     };
     if receipt.expired() {
+        let (op_in, user_in) = (op.clone(), user_id.clone());
+        with_db_blocking(state, move |conn| {
+            reconcile_expired_cleanup(conn, &op_in, &user_in)
+        })
+        .await
+        .map_err(map_files_err)?;
         return Err(expired_receipt_error());
     }
     if receipt.user_id != user_id || receipt.drive_id != drive || receipt.path != rel {
@@ -1709,8 +1738,11 @@ async fn replayed_delete(
             else {
                 return Ok(Reconcile::Done(None));
             };
-            if current.expired()
-                || current.user_id != user_id_in
+            if current.expired() {
+                reconcile_expired_cleanup(conn, &op_in, &user_id_in)?;
+                return Ok(Reconcile::Done(None));
+            }
+            if current.user_id != user_id_in
                 || current.drive_id != drive_in
                 || current.path != rel_in
             {
@@ -1765,7 +1797,19 @@ async fn delete_receipt(
             "Luna can't find that move.",
         ));
     };
-    if receipt.expired() || receipt.user_id != user_id || receipt.drive_id != drive {
+    if receipt.expired() {
+        let (op_in, user_in) = (op.clone(), user_id.clone());
+        with_db_blocking(&state, move |conn| {
+            reconcile_expired_cleanup(conn, &op_in, &user_in)
+        })
+        .await
+        .map_err(map_files_err)?;
+        return Err(json_error(
+            StatusCode::NOT_FOUND,
+            "Luna can't find that move.",
+        ));
+    }
+    if receipt.user_id != user_id || receipt.drive_id != drive {
         return Err(json_error(
             StatusCode::NOT_FOUND,
             "Luna can't find that move.",
@@ -1793,7 +1837,11 @@ async fn delete_receipt(
             else {
                 return Ok(None);
             };
-            if current.expired() || current.user_id != user_id_in || current.drive_id != drive_in {
+            if current.expired() {
+                reconcile_expired_cleanup(conn, &op_in, &user_id_in)?;
+                return Ok(None);
+            }
+            if current.user_id != user_id_in || current.drive_id != drive_in {
                 return Ok(None);
             }
             // Use the same reconciliation as a replay: a move whose answer was
@@ -1961,9 +2009,11 @@ async fn delete_entry(
                 &loop_state.db,
                 || FilesError::UnknownDrive,
                 |conn| {
+                    let mut recorded_trash: Option<String> = None;
                     if let Some(op_id) = op_in.as_deref() {
                         match crate::db::get_delete_receipt(conn, op_id).map_err(FilesError::Db)? {
                             Some(r) if r.expired() => {
+                                reconcile_expired_cleanup(conn, op_id, &user.id)?;
                                 return Ok(Deleted::ExpiredReceipt);
                             }
                             Some(r)
@@ -1979,6 +2029,7 @@ async fn delete_entry(
                             // through the same repair as every other replay,
                             // and only then mark the move complete.
                             Some(r) => {
+                                recorded_trash = Some(r.trash_path.clone());
                                 match reconcile_delete_receipt(conn, &r, proof.as_ref())? {
                                     Reconcile::Done(Some(trash_path)) => {
                                         return Ok(Deleted::Receipt(trash_path));
@@ -2020,6 +2071,7 @@ async fn delete_entry(
                                 // still refuse, or this retry deletes a
                                 // replacement at the original path.
                                 if crate::db::operation_id_expired(op_id) {
+                                    reconcile_expired_cleanup(conn, op_id, &user.id)?;
                                     return Ok(Deleted::ExpiredReceipt);
                                 }
                             }
@@ -2082,9 +2134,23 @@ async fn delete_entry(
                         // Name the destination before the rename, so a crash
                         // after the move still leaves a receipt a replay can
                         // recognise instead of deleting a replacement here.
-                        // The same prefix goes into the rename: a second
-                        // ticking over in between must not change the entry.
-                        let prefix = files::trash_entry_prefix(op_id);
+                        // A retry resumes the candidate this receipt already
+                        // named: form companions may have been staged there
+                        // before the earlier attempt stopped, and a fresh
+                        // prefix would strand them under the old entry.
+                        let prefix = match recorded_trash
+                            .as_deref()
+                            .map(|recorded| {
+                                files::trash_prefix_from_recorded_path(
+                                    conn, &drive, &path, recorded,
+                                )
+                            })
+                            .transpose()?
+                            .flatten()
+                        {
+                            Some(prefix) => prefix,
+                            None => files::trash_entry_prefix(op_id),
+                        };
                         let planned = files::planned_trash_path(conn, &drive, &path, &prefix)?;
                         // Capture the source before the rename: an interrupted
                         // move can then be repaired by identity and by the
@@ -2106,6 +2172,16 @@ async fn delete_entry(
                             op_id,
                             &path,
                             source_for_attempt.as_ref(),
+                        )?;
+                        // The receipt payload expires with the client's retry
+                        // window; an album home that is away does not. Keep a
+                        // separate row so its cleanup stays replayable.
+                        files::note_pending_photo_cleanup(
+                            conn,
+                            op_id,
+                            &user.id,
+                            &drive,
+                            &path,
                         )?;
                         crate::db::begin_delete_receipt_with_snapshot(
                             conn, op_id, &user.id, &drive, &path, size, &planned, &snapshot,
@@ -2133,6 +2209,7 @@ async fn delete_entry(
                         files::ensure_recorded_cleanup_homes_available(conn, &drive, op_id)?;
                         crate::db::finish_delete_receipt(conn, op_id, &trash_path)
                             .map_err(FilesError::Db)?;
+                        files::clear_pending_photo_cleanup(conn, op_id)?;
                         return Ok(Deleted::Trashed(trash_path));
                     }
                     let trash_path = files::delete_to_trash(conn, &drive, &path)?;
