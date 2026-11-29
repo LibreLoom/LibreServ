@@ -647,9 +647,10 @@ pub fn stat(
 /// Identity token for the photo index row at `rel`, paired with its indexed
 /// mtime. The token string is the one `photoIdentityToken` builds in
 /// PhotosPage.jsx from the row the client listed. A delete that carries it can
-/// only move the file that row describes: a same-size replacement has either
-/// a different token once reindexed, or a different mtime before the indexer
-/// has caught up. Both halves come from the photo index, never from the client.
+/// only move the file that row describes. The whole-second mtime is only a
+/// backstop; [`photo_identity_matches`] also checks the full on-disk identity
+/// captured while the row was fresh, so a same-size replacement written in the
+/// same second cannot inherit the selection.
 pub fn photo_index_identity(
     conn: &rusqlite::Connection,
     drive_id: &str,
@@ -701,6 +702,166 @@ pub fn photo_index_identity(
     })
     .optional()
     .map_err(|e| FilesError::Db(e.into()))
+}
+
+/// Full identity of the entry a listed photo row described, captured before
+/// the row could go stale. Display metadata can be copied onto a replacement;
+/// the device, inode and byte hash of the original cannot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhotoEntryIdentity {
+    pub token: String,
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub hash: String,
+    pub mtime: (i64, i64),
+    pub ctime: (i64, i64),
+}
+
+impl PhotoEntryIdentity {
+    fn from_proof(token: String, proof: &SourceContent) -> Self {
+        Self {
+            token,
+            dev: proof.dev,
+            ino: proof.ino,
+            size: proof.size,
+            hash: proof.hash.clone(),
+            mtime: proof.mtime,
+            ctime: proof.ctime,
+        }
+    }
+}
+
+const PHOTO_IDENTITIES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS photo_identities (
+     path TEXT PRIMARY KEY,
+     token TEXT NOT NULL,
+     dev INTEGER NOT NULL,
+     ino INTEGER NOT NULL,
+     size INTEGER NOT NULL,
+     hash TEXT NOT NULL,
+     mtime_sec INTEGER NOT NULL,
+     mtime_nsec INTEGER NOT NULL,
+     ctime_sec INTEGER NOT NULL,
+     ctime_nsec INTEGER NOT NULL
+ )";
+
+fn photo_identity_table_exists(conn: &rusqlite::Connection) -> Result<bool, FilesError> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'photo_identities'",
+        [],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .map_err(|e| FilesError::Db(e.into()))
+}
+
+fn photo_identity_conn(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+) -> Result<(PathBuf, rusqlite::Connection), FilesError> {
+    let drive = drive_root(conn, drive_id)?;
+    let root = PathBuf::from(&drive.mount_point);
+    let dconn = crate::drives::drive_db::open(&root).map_err(files_error_from_drive_db)?;
+    Ok((root, dconn))
+}
+
+/// Record the on-disk identity of a photo row while the client still sees it.
+/// The token binds the capture to that exact row: an index update between the
+/// GET and this call cannot make an old capture vouch for a new file.
+pub fn capture_photo_identity(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+    token: &str,
+    proof: &SourceContent,
+) -> Result<(), FilesError> {
+    let current = photo_index_identity(conn, drive_id, rel)?;
+    if current.as_ref().is_none_or(|(now, _)| now != token) {
+        return Err(FilesError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the photo row changed during the identity read",
+        )));
+    }
+    let (_, dconn) = photo_identity_conn(conn, drive_id)?;
+    dconn
+        .execute_batch(PHOTO_IDENTITIES_SCHEMA)
+        .map_err(|e| FilesError::Db(e.into()))?;
+    dconn
+        .execute(
+            // A later capture must never overwrite the identity taken while
+            // the selection was still fresh.
+            "INSERT OR IGNORE INTO photo_identities
+                 (path, token, dev, ino, size, hash, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            rusqlite::params![
+                rel,
+                token,
+                proof.dev as i64,
+                proof.ino as i64,
+                proof.size as i64,
+                proof.hash,
+                proof.mtime.0,
+                proof.mtime.1,
+                proof.ctime.0,
+                proof.ctime.1,
+            ],
+        )
+        .map_err(|e| FilesError::Db(e.into()))?;
+    Ok(())
+}
+
+/// Under the drive lock, does `rel` still hold the entry the listed row named?
+/// The index token and its whole-second mtime are checked first, then the
+/// capture taken while that row was fresh. A token without a capture cannot
+/// prove which file was selected, so it is refused rather than allowed to
+/// delete a same-size, same-second replacement. The proof read for this
+/// request must match the capture field for field, including content and
+/// nanosecond change times.
+pub fn photo_identity_matches(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+    expected_token: &str,
+    proof: Option<&SourceContent>,
+) -> Result<bool, FilesError> {
+    use rusqlite::OptionalExtension;
+    let Some((current, indexed_mtime)) = photo_index_identity(conn, drive_id, rel)? else {
+        return Ok(false);
+    };
+    if current != expected_token
+        || stat(conn, drive_id, rel).is_ok_and(|s| s.modified != indexed_mtime)
+    {
+        return Ok(false);
+    }
+    let (_, dconn) = photo_identity_conn(conn, drive_id)?;
+    if !photo_identity_table_exists(&dconn)? {
+        return Ok(false);
+    }
+    let captured: Option<PhotoEntryIdentity> = dconn
+        .query_row(
+            "SELECT token, dev, ino, size, hash, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec
+             FROM photo_identities WHERE path = ?1",
+            rusqlite::params![rel],
+            |row| {
+                Ok(PhotoEntryIdentity {
+                    token: row.get(0)?,
+                    dev: row.get::<_, i64>(1)? as u64,
+                    ino: row.get::<_, i64>(2)? as u64,
+                    size: row.get::<_, i64>(3)? as u64,
+                    hash: row.get(4)?,
+                    mtime: (row.get(5)?, row.get(6)?),
+                    ctime: (row.get(7)?, row.get(8)?),
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| FilesError::Db(e.into()))?;
+    let Some(captured) = captured else {
+        return Ok(false);
+    };
+    Ok(proof.is_some_and(|proof| {
+        captured == PhotoEntryIdentity::from_proof(expected_token.to_string(), proof)
+    }))
 }
 
 /// [`stat`] for a drive row already in hand.
@@ -2498,7 +2659,7 @@ pub fn delete_to_trash_with_destination(
             // a failed bookkeeping step left half-moved. Roll the file and the
             // records back together; the error still reaches the caller, but a
             // retry sees the original path and can try the whole move again.
-            rollback_no_receipt_trash_move(
+            if let Err(rollback) = rollback_no_receipt_trash_move(
                 conn,
                 drive_id,
                 &root,
@@ -2506,7 +2667,12 @@ pub fn delete_to_trash_with_destination(
                 &trash_rel,
                 &trash.join(private_leaf.as_deref().unwrap_or(&entry)),
                 &entry,
-            );
+            ) {
+                // The file stays in Trash with its provenance intact; the
+                // original bookkeeping error still reaches the caller, and a
+                // later repair can finish what the rollback could not.
+                tracing::warn!(?rollback, entry, "no-receipt trash rollback incomplete");
+            }
         }
         // A receipted move keeps the rename: the incomplete receipt names this
         // exact entry, and a replay repairs the records before completing it.
@@ -2519,10 +2685,38 @@ pub fn delete_to_trash_with_destination(
     Ok(trash_path)
 }
 
+#[cfg(test)]
+static TEST_TRASH_ROLLBACK_FAILURES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+#[cfg(test)]
+pub struct TrashRollbackFailureGuard(String);
+
+#[cfg(test)]
+impl Drop for TrashRollbackFailureGuard {
+    fn drop(&mut self) {
+        if let Ok(mut entries) = TEST_TRASH_ROLLBACK_FAILURES.lock() {
+            entries.remove(&self.0);
+        }
+    }
+}
+
+/// Fail the form-sidecar half of a no-receipt rollback for `entry`.
+#[cfg(test)]
+pub fn fail_test_trash_rollback(entry: &str) -> TrashRollbackFailureGuard {
+    TEST_TRASH_ROLLBACK_FAILURES
+        .lock()
+        .unwrap()
+        .insert(entry.to_string());
+    TrashRollbackFailureGuard(entry.to_string())
+}
+
 /// Undo a trash rename whose bookkeeping failed and that has no receipt to
-/// repair it. The file goes back to its original path and the records the
-/// failed `finish_trash_move` may already have carried over are reversed with
-/// it, so a retry starts from the state the first attempt saw.
+/// repair it. Records move back before the document, and the provenance row is
+/// deleted last: until every step succeeds it still names the entry, its
+/// original path and its private boundary, so a later repair can finish the
+/// rollback instead of stranding form uploads or answers at the trash path.
 fn rollback_no_receipt_trash_move(
     conn: &rusqlite::Connection,
     drive_id: &str,
@@ -2531,40 +2725,59 @@ fn rollback_no_receipt_trash_move(
     trash_rel: &str,
     dest: &Path,
     entry: &str,
-) {
-    // The file first. If a replacement took the original path while the
-    // bookkeeping ran, leave the landed entry and its records alone rather
-    // than overwriting that replacement or splitting them across two paths.
-    if crate::files::rename_noreplace(dest, original).is_err() {
-        return;
-    }
+) -> Result<(), FilesError> {
+    let mut moved: Vec<&str> = Vec::new();
+    // Only a row this move repathed is moved back. A row already at the
+    // original path belongs to a replacement and stays put.
     if let Some(layout) = crate::drives::layout::Layout::detect(root) {
         let new_rel = format!("{}/{}", layout.trash_name(), entry);
-        // Only a row this move repathed is moved back; a row now under the
-        // original path belongs to a replacement and stays put.
-        if crate::private::item_at(root, &new_rel).is_some() {
-            let _ = crate::private::repath(root, &new_rel, trash_rel);
+        if crate::private::item_at(root, &new_rel).is_some()
+            && crate::private::item_at(root, trash_rel).is_none()
+        {
+            crate::private::repath(root, &new_rel, trash_rel).map_err(FilesError::Db)?;
+            moved.push("private row");
         }
     }
     // Form uploads and the answers sidecar follow the same naming rule in both
-    // directions, so calling the checked mover with the paths swapped carries
-    // back whatever the failed step had already moved.
+    // directions, so the checked mover with the paths swapped carries back
+    // whatever the failed step had already moved. A failure here must not let
+    // the document follow: its provenance stays for a later repair.
+    #[cfg(test)]
+    if TEST_TRASH_ROLLBACK_FAILURES.lock().unwrap().contains(entry) {
+        tracing::warn!(
+            ?moved,
+            entry,
+            "test rollback failure keeps trash provenance"
+        );
+        return Err(FilesError::Io(std::io::Error::other(
+            "test trash rollback failure",
+        )));
+    }
     let name = trash_rel
         .rsplit('/')
         .next()
         .unwrap_or(trash_rel)
         .to_string();
-    let _ = crate::api::forms::repath_form_files_named_checked(
-        root, dest, entry, root, original, &name,
-    );
-    // Provenance for an entry that no longer exists in Trash must go too.
-    if let Ok(dconn) = crate::drives::drive_db::open(root) {
-        let _ = dconn.execute(
+    crate::api::forms::repath_form_files_named_checked(root, dest, entry, root, original, &name)
+        .map_err(FilesError::Io)?;
+    moved.push("form files");
+    // The document goes back last. If a replacement took the original path,
+    // no-replace leaves the landed entry and its records alone instead of
+    // overwriting that replacement or splitting them across two paths.
+    crate::files::rename_noreplace(dest, original).map_err(FilesError::Io)?;
+    moved.push("document");
+    // Only an entry that is genuinely back at its original path loses its
+    // provenance. Keep the row on any earlier failure so repair can continue.
+    let dconn = crate::drives::drive_db::open(root).map_err(files_error_from_drive_db)?;
+    dconn
+        .execute(
             "DELETE FROM trash_meta WHERE entry_name = ?1",
             rusqlite::params![entry],
-        );
-    }
+        )
+        .map_err(|e| FilesError::Db(e.into()))?;
     note_write(conn, drive_id, trash_rel);
+    tracing::debug!(?moved, "no-receipt trash move rolled back");
+    Ok(())
 }
 
 /// Do the bookkeeping that follows a rename into Trash: private row, form
@@ -2671,6 +2884,70 @@ pub fn finish_trash_move(
         crate::photos::remove_previews_under(&root, drive_id, &trash_rel);
     } else {
         crate::photos::remove_previews(&root, drive_id, &trash_rel);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+static TEST_PHOTO_CLEANUP_FAILURES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+#[cfg(test)]
+pub struct PhotoCleanupFailureGuard(String);
+
+#[cfg(test)]
+impl Drop for PhotoCleanupFailureGuard {
+    fn drop(&mut self) {
+        if let Ok(mut paths) = TEST_PHOTO_CLEANUP_FAILURES.lock() {
+            paths.remove(&self.0);
+        }
+    }
+}
+
+/// Fail the photo/album cleanup for `rel`, scoped to one test.
+#[cfg(test)]
+pub fn fail_test_photo_cleanup(rel: &str) -> PhotoCleanupFailureGuard {
+    TEST_PHOTO_CLEANUP_FAILURES
+        .lock()
+        .unwrap()
+        .insert(rel.to_string());
+    PhotoCleanupFailureGuard(rel.to_string())
+}
+
+/// Remove the index row, favorites, album refs and previews after a move into
+/// Trash. Every step is checked: a receipt may only be completed once this
+/// succeeds, so a failure leaves it incomplete for a replay to retry. Album
+/// homes can be on other mounted drives, hence the per-mount pass.
+pub fn cleanup_photo_after_move(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+    was_dir: bool,
+) -> Result<(), FilesError> {
+    #[cfg(test)]
+    if TEST_PHOTO_CLEANUP_FAILURES.lock().unwrap().contains(rel) {
+        return Err(FilesError::Io(std::io::Error::other(
+            "test photo cleanup failure",
+        )));
+    }
+    let drive = drive_root(conn, drive_id)?;
+    let root = PathBuf::from(&drive.mount_point);
+    let checked = |e: anyhow::Error| FilesError::Io(std::io::Error::other(e.to_string()));
+    crate::photos::remove_indexed_path(&root, drive_id, rel).map_err(checked)?;
+    let homes: Vec<PathBuf> = crate::db::list_drives(conn)
+        .map_err(FilesError::Db)?
+        .into_iter()
+        .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
+        .map(|d| PathBuf::from(d.mount_point))
+        .collect();
+    for home in homes {
+        crate::photos::purge_album_item_refs_on_home(&home, drive_id, rel).map_err(checked)?;
+    }
+    if was_dir {
+        crate::photos::remove_previews_under(&root, drive_id, rel);
+    } else {
+        crate::photos::remove_previews(&root, drive_id, rel);
     }
     Ok(())
 }
@@ -2833,24 +3110,10 @@ pub fn repair_trash_move_with_content(
     note_write(conn, drive_id, &trash_rel);
     if original_free {
         // A landed receipt replays without the normal delete's post-move
-        // cleanup. Drop the photo row, favorites and album refs here while the
-        // original is vacant, or a trashed picture keeps its index row and
-        // album membership. Album refs also live on a home drive that may not
-        // be this one, so purge them across every mounted drive.
-        let _ = crate::photos::remove_indexed_path(&root, drive_id, &trash_rel);
-        if let Ok(drives) = crate::db::list_drives(conn) {
-            let mounts: Vec<(String, std::path::PathBuf)> = drives
-                .into_iter()
-                .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
-                .map(|d| (d.id, std::path::PathBuf::from(d.mount_point)))
-                .collect();
-            crate::photos::purge_album_item_refs_on_mounts(&mounts, drive_id, &trash_rel);
-        }
-        if was_dir {
-            crate::photos::remove_previews_under(&root, drive_id, &trash_rel);
-        } else {
-            crate::photos::remove_previews(&root, drive_id, &trash_rel);
-        }
+        // cleanup. Checked cleanup must succeed before the receipt completes:
+        // otherwise a later replay would answer success with a trashed picture
+        // still in its index row and album.
+        cleanup_photo_after_move(conn, drive_id, &trash_rel, was_dir)?;
     }
     Ok(())
 }

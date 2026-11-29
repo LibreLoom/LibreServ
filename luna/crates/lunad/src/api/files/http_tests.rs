@@ -5015,6 +5015,22 @@ async fn a_matching_photo_identity_allows_the_delete() {
         "/api/v1/drives/photos/files?path=photo.jpg&size=1200&ident={}",
         token.replace('\0', "%00")
     );
+    let uncaptured = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(
+        uncaptured.status(),
+        StatusCode::CONFLICT,
+        "a token with no captured identity cannot prove the selection"
+    );
+    assert!(source.exists());
+    let proof = files::source_content_at(&source).unwrap().unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        files::capture_photo_identity(&conn, "photos", "photo.jpg", &token, &proof).unwrap();
+    }
     let res = call(
         &app,
         json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
@@ -5079,4 +5095,198 @@ async fn a_stale_photo_identity_refuses_a_same_size_replacement() {
         vec![b'b'; 1200],
         "the replacement survives"
     );
+}
+
+/// A capture taken while the listed row was fresh still names the original
+/// entry after a same-size, same-second rewrite. The whole-second mtime cannot
+/// tell them apart; the recorded content and change times can.
+#[tokio::test]
+async fn a_same_second_replacement_cannot_reuse_a_captured_photo_identity() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let stamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image')",
+            [],
+        )
+        .unwrap();
+    }
+    let token = {
+        let conn = state.db.lock().unwrap();
+        files::photo_index_identity(&conn, "photos", "photo.jpg")
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let proof = files::source_content_at(&source).unwrap().unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        files::capture_photo_identity(&conn, "photos", "photo.jpg", &token, &proof).unwrap();
+    }
+    // Another client replaces the bytes but restores the very same second.
+    std::fs::write(&source, vec![b'b'; 1200]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert_eq!(
+        {
+            let conn = state.db.lock().unwrap();
+            files::photo_index_identity(&conn, "photos", "photo.jpg")
+                .unwrap()
+                .unwrap()
+                .1
+        },
+        1,
+        "the whole-second mtime still matches the listed row"
+    );
+
+    let uri = format!(
+        "/api/v1/drives/photos/files?path=photo.jpg&size=1200&ident={}",
+        token.replace('\0', "%00")
+    );
+    let res = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(std::fs::read(&source).unwrap(), vec![b'b'; 1200]);
+}
+
+/// A receipt must stay incomplete until photo, favorite and album cleanup has
+/// succeeded. A failed cleanup leaves the index row for the replay to remove.
+#[tokio::test]
+async fn a_failed_photo_cleanup_leaves_the_receipt_incomplete() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO favorites (user_id, path, created_at) VALUES ('u1', 'photo.jpg', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO albums (id, owner_user_id, name, created_at) VALUES ('trip', 'u1', 'Trip', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO album_items (album_id, drive_id, path, added_at) VALUES ('trip', 'photos', 'photo.jpg', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let op = "op-cleanup-fails";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    let guard = files::fail_test_photo_cleanup("photo.jpg");
+    let first = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    drop(guard);
+    assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    {
+        let conn = state.db.lock().unwrap();
+        assert!(
+            !crate::db::get_delete_receipt(&conn, op)
+                .unwrap()
+                .unwrap()
+                .completed,
+            "failed cleanup must not complete the receipt"
+        );
+    }
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(body_json(replay).await["receipt"], "completed");
+    {
+        let conn = state.db.lock().unwrap();
+        assert!(
+            crate::db::get_delete_receipt(&conn, op)
+                .unwrap()
+                .unwrap()
+                .completed
+        );
+    }
+    let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+    for (table, label) in [("photos", "index row"), ("favorites", "favorite")] {
+        let count: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE path = 'photo.jpg'"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "the replay removed the stale {label}");
+    }
+    let refs: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM album_items WHERE drive_id = 'photos' AND path = 'photo.jpg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(refs, 0, "the replay purged the album ref");
+}
+
+/// When a no-receipt rollback cannot carry the answers back, the document must
+/// stay in Trash with its provenance: a later repair still knows what to move.
+#[test]
+fn a_failed_no_receipt_rollback_keeps_the_trash_entry_and_its_provenance() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("rsvp.lunaform"), b"{}").unwrap();
+    let form = mount.path().join("rsvp.lunaform");
+    let answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"answers").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+
+    let prefix = "1710000700-42";
+    let entry = format!("{prefix}-rsvp.lunaform");
+    files::fail_test_trash_bookkeeping(&entry);
+    let rollback_guard = files::fail_test_trash_rollback(&entry);
+    let result = {
+        let conn = state.db.lock().unwrap();
+        files::delete_to_trash_prefixed(&conn, "photos", "rsvp.lunaform", Some(&prefix))
+    };
+    files::clear_test_trash_bookkeeping();
+    assert!(result.is_err());
+
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let landed = layout.trash_dir(mount.path()).join(&entry);
+    assert!(landed.exists(), "the document stays where its records are");
+    assert!(!form.exists());
+    let meta = files::trash_meta_map(mount.path());
+    assert_eq!(
+        meta.get(&entry).map(|m| m.original_path.as_str()),
+        Some("rsvp.lunaform"),
+        "provenance survives a failed rollback"
+    );
+    drop(rollback_guard);
 }

@@ -75,6 +75,13 @@ struct DeleteQuery {
 }
 
 #[derive(Deserialize)]
+struct PhotoIdentityQuery {
+    path: Option<String>,
+    /// Token built from the listed photo row. The capture is bound to that row.
+    ident: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct ReceiptQuery {
     op: Option<String>,
 }
@@ -135,6 +142,10 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/drives/{id}/files", get(list).delete(delete_entry))
         .route("/api/v1/drives/{id}/files/stat", get(stat_entry))
+        .route(
+            "/api/v1/drives/{id}/files/photo-identity",
+            get(photo_identity_capture),
+        )
         .route(
             "/api/v1/drives/{id}/files/delete-receipt",
             get(delete_receipt),
@@ -1538,6 +1549,47 @@ async fn receipt_content_for(
     hash_without_db_lock(path).await
 }
 
+/// Record the identity of a photo while its listed row is still current. The
+/// browser calls this when a photo enters a selection and again when a delete
+/// dialog opens; a later DELETE carrying the row's token can then tell a
+/// same-size, same-second replacement apart from the file that was selected.
+async fn photo_identity_capture(
+    State(state): State<AppState>,
+    Extension(user): Extension<crate::auth::CurrentUser>,
+    Path(id): Path<String>,
+    Query(query): Query<PhotoIdentityQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let rel = request_path(&query.path.unwrap_or_default())?;
+    let Some(token) = query.ident.filter(|s| !s.is_empty()) else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Luna couldn't check that photo.",
+        ));
+    };
+    check_access(&state, &user, &id, &rel, crate::access::CAP_VIEW)?;
+    let (drive, path) = (id.clone(), rel.clone());
+    let disk_path = with_db_blocking(&state, move |conn| {
+        files::source_disk_path(conn, &drive, &path)
+    })
+    .await
+    .map_err(map_files_err)?;
+    let proof = hash_without_db_lock(Some(disk_path))
+        .await
+        .map_err(map_files_err)?;
+    let Some(proof) = proof else {
+        return Err(json_error(
+            StatusCode::NOT_FOUND,
+            "Luna can't find that photo anymore.",
+        ));
+    };
+    with_db_blocking(&state, move |conn| {
+        files::capture_photo_identity(conn, &id, &rel, &token, &proof)
+    })
+    .await
+    .map_err(map_files_err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// What a receipt reconciliation can report under the database lock.
 enum Reconcile {
     /// Settled: the trash path when the move is complete, otherwise none.
@@ -1850,7 +1902,7 @@ async fn delete_entry(
     // completed or expired receipt settles without reading an unreadable
     // replacement, and an id past its window can never authorize a new move.
     let expired_id = op.as_deref().is_some_and(crate::db::operation_id_expired);
-    let mut source_content = if op.is_some() && !settled && !expired_id {
+    let mut source_content = if (op.is_some() && !settled && !expired_id) || query.ident.is_some() {
         source_content_for(&state, &id, &rel)
             .await
             .map_err(map_files_err)?
@@ -1988,21 +2040,19 @@ async fn delete_entry(
                             Err(e) => return Err(e),
                         }
                     }
-                    if let Some(expected) = ident_in.as_deref() {
-                        // Size alone cannot tell a replacement apart. The
-                        // token and mtime come from the photo index row this
-                        // selection was made from, never from the file that
-                        // currently sits at the path.
-                        match files::photo_index_identity(conn, &drive, &path)? {
-                            Some((current, indexed_mtime)) if current == expected => {
-                                if files::stat(conn, &drive, &path)
-                                    .is_ok_and(|stat| stat.modified != indexed_mtime)
-                                {
-                                    return Ok(Deleted::Changed);
-                                }
-                            }
-                            _ => return Ok(Deleted::Changed),
-                        }
+                    if let Some(expected) = ident_in.as_deref()
+                        && !files::photo_identity_matches(
+                            conn,
+                            &drive,
+                            &path,
+                            expected,
+                            source_for_attempt.as_ref(),
+                        )?
+                    {
+                        // The listed row, its captured identity or the file now
+                        // at the path no longer agree. Deleting here would
+                        // trash a same-size replacement of the selected photo.
+                        return Ok(Deleted::Changed);
                     }
                     let held = files::private_held(conn, &drive, &path);
                     if !held.is_empty() {
@@ -2011,6 +2061,8 @@ async fn delete_entry(
                     if crate::auth::holds_unreachable_private(&user, conn, &drive, &path) {
                         return Ok(Deleted::HoldsPrivate);
                     }
+                    // The moved entry's kind decides which previews to drop.
+                    let was_dir = files::stat(conn, &drive, &path).is_ok_and(|s| s.kind == "dir");
                     if let Some(op_id) = op_in.as_deref() {
                         // Name the destination before the rename, so a crash
                         // after the move still leaves a receipt a replay can
@@ -2044,14 +2096,16 @@ async fn delete_entry(
                                     .map_err(FilesError::Db)
                             },
                         )?;
-                        // The receipt is completed after the post-move cleanup
-                        // below, never here: a crash between a completed
-                        // receipt and the photo/album/cache removal would make
-                        // both replay endpoints report success on unfinished
-                        // bookkeeping, with no repair left to run.
+                        // Checked cleanup runs under the drive lock before the
+                        // receipt completes. A failure leaves the receipt
+                        // incomplete so a replay can still repair the move.
+                        files::cleanup_photo_after_move(conn, &drive, &path, was_dir)?;
+                        crate::db::finish_delete_receipt(conn, op_id, &trash_path)
+                            .map_err(FilesError::Db)?;
                         return Ok(Deleted::Trashed(trash_path));
                     }
                     let trash_path = files::delete_to_trash(conn, &drive, &path)?;
+                    files::cleanup_photo_after_move(conn, &drive, &path, was_dir)?;
                     Ok(Deleted::Trashed(trash_path))
                 },
             )
@@ -2139,34 +2193,14 @@ async fn delete_entry(
         Err(e) => return Err(map_files_err(e)),
     };
     if !replayed {
+        // The checked photo/album cleanup and receipt completion already ran
+        // inside the drive lock, before the file became visible as a finished
+        // move. Only the in-memory caches remain to be dropped here.
         state.photos.remove(&id, &rel);
-        // Eagerly drop album refs so shared albums update without waiting on the indexer.
-        if let Ok(conn) = state.db.lock()
-            && let Ok(drives) = crate::db::list_drives(&conn)
-        {
-            let mounts: Vec<(String, std::path::PathBuf)> = drives
-                .into_iter()
-                .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
-                .map(|d| (d.id, std::path::PathBuf::from(d.mount_point)))
-                .collect();
-            crate::photos::purge_album_item_refs_on_mounts(&mounts, &id, &rel);
-        }
         invalidate_parent_listing(&state, &id, &rel);
         state.ram_cache.invalidate_thumb(&id, &rel);
         state.ram_cache.remove_dirty(&id, &rel);
         state.touch_io_activity();
-        // Only now, with the photo index, album refs and caches cleared, is the
-        // receipt safe to complete. A stop earlier leaves it incomplete, so a
-        // replay reconciles the landed move and repeats the cleanup instead of
-        // answering from a receipt that hid unfinished work.
-        if let Some(op_id) = op.clone() {
-            let done_path = trash_path.clone();
-            with_db_blocking(&state, move |conn| {
-                crate::db::finish_delete_receipt(conn, &op_id, &done_path).map_err(FilesError::Db)
-            })
-            .await
-            .map_err(map_files_err)?;
-        }
     }
     let mut body = json!({ "ok": true, "trash_path": trash_path });
     if replayed {

@@ -5923,6 +5923,8 @@ describe("PhotosPage", () => {
     const deleteOps = [];
     /** @type {(string|null)[]} */
     const receiptOps = [];
+    /** @type {string[]} */
+    const order = [];
     /** @type {{name: string, original_path: string, kind: string}[]} */
     const trashEntries = [];
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
@@ -5930,12 +5932,14 @@ describe("PhotosPage", () => {
       const method = (init?.method || "GET").toUpperCase();
       if (method === "DELETE" && u.includes("?path=")) {
         deleteOps.push(new URL(u, "http://luna.local").searchParams.get("op"));
+        order.push("delete");
         // The move lands but its answer is lost; no receipt can be read yet.
         trashEntries.push({ name: "1710000000-one.jpg", original_path: "one.jpg", kind: "file" });
         throw new TypeError("Failed to fetch");
       }
       if (method === "GET" && u.includes("/files/delete-receipt?")) {
         receiptOps.push(new URL(u, "http://luna.local").searchParams.get("op"));
+        order.push("probe");
         // Receipt repair is unavailable, so the fallback must decide this move.
         return new Response("{}", { status: 500, headers: jsonHeaders });
       }
@@ -5981,6 +5985,113 @@ describe("PhotosPage", () => {
     await waitFor(() => expect(receiptOps.length).toBeGreaterThanOrEqual(2));
     expect(new Set(receiptOps)).toEqual(new Set([deleteOps[0]]));
     expect(deleteOps.every((op) => op === deleteOps[0])).toBe(true);
+    // The second confirmation probes before any DELETE. A dropped baseline
+    // would skip that probe and send another DELETE at the reused path.
+    expect(deleteOps).toHaveLength(1);
+    expect(order).toEqual(["delete", "probe", "probe"]);
+  });
+
+  it("keeps a reconciled photo's receipt id when a later batch photo fails", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    const first = {
+      drive_id: "a", path: "one.jpg", name: "one.jpg", size: 1200,
+      taken_at: 1_700_000_000, thumb: "/t1", kind: "image",
+    };
+    const second = {
+      drive_id: "a", path: "two.jpg", name: "two.jpg", size: 1200,
+      taken_at: 1_700_000_100, thumb: "/t2", kind: "image",
+    };
+    stubPhotosFetch({ photosItems: [first, second] });
+    const baseFetch = globalThis.fetch;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    /** @type {{path: string|null, op: string|null}[]} */
+    const deletes = [];
+    /** @type {(string|null)[]} */
+    const probes = [];
+    /** @type {{name: string, original_path: string, kind: string}[]} */
+    const trashEntries = [];
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "GET" && u.includes("/files/delete-receipt?")) {
+        probes.push(new URL(u, "http://luna.local").searchParams.get("op"));
+        // The receipt is never repaired, so every fallback keeps the id.
+        return new Response("{}", { status: 500, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes(".luna-trash")) {
+        return new Response(JSON.stringify(trashEntries), { status: 200, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes("/files/stat?")) {
+        const path = new URL(u, "http://luna.local").searchParams.get("path");
+        if (trashEntries.some((e) => e.original_path === path)) {
+          return new Response(
+            JSON.stringify({ error: "missing", code: "not_found" }),
+            { status: 404, headers: jsonHeaders },
+          );
+        }
+        return new Response(JSON.stringify({ name: path, kind: "file" }), {
+          status: 200, headers: jsonHeaders,
+        });
+      }
+      if (method === "DELETE" && u.includes("?path=")) {
+        const params = new URL(u, "http://luna.local").searchParams;
+        const path = params.get("path");
+        deletes.push({ path, op: params.get("op") });
+        if (path === "one.jpg" && !trashEntries.length) {
+          trashEntries.push({ name: "1710000000-one.jpg", original_path: "one.jpg", kind: "file" });
+        }
+        // Both answers are lost. one.jpg is nevertheless already in Trash.
+        throw new TypeError("Failed to fetch");
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+
+    // A single lost answer settles from the fallback and keeps the id.
+    fireEvent.click(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Move to trash?" })).getByRole("button", {
+        name: "Move to trash",
+      }),
+    );
+    await waitFor(() => expect(deletes).toHaveLength(1));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Move to trash?" })).not.toBeInTheDocument(),
+    );
+    const originalOp = deletes[0].op;
+
+    // A later batch reconciles one.jpg first, then two.jpg fails. The failure
+    // must not forget the id kept by that first reconciliation.
+    fireEvent.contextMenu(screen.getByLabelText("one.jpg"));
+    fireEvent.click(screen.getByLabelText("two.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Move selected to trash?" })).getByRole("button", {
+        name: "Move to trash",
+      }),
+    );
+    await waitFor(() => expect(deletes).toHaveLength(2));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: "Move selected to trash?" })).toBeInTheDocument(),
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // Reopening one.jpg probes its original receipt instead of sending a
+    // second DELETE at a path that may now hold another file.
+    fireEvent.contextMenu(screen.getByLabelText("one.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Move selected to trash?" })).getByRole("button", {
+        name: "Move to trash",
+      }),
+    );
+    await waitFor(() => expect(probes.length).toBeGreaterThanOrEqual(2));
+    expect(deletes.filter((d) => d.path === "one.jpg")).toHaveLength(1);
+    expect(deletes[0].op).toBe(originalOp);
+    expect(probes).toContain(originalOp);
   });
 
 });

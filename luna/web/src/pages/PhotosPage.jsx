@@ -386,6 +386,25 @@ function photoIdentityToken(photo) {
 }
 
 /**
+ * Record the listed photo's on-disk identity while its row is still fresh.
+ * lunad keeps it beside the index row and refuses a later delete if the file
+ * at the path has since been replaced, even at the same size and second. A
+ * failed capture is not fatal: the delete still falls back to the index token.
+ * @param {PhotosPhoto} photo
+ */
+async function capturePhotoIdentity(photo) {
+  if (typeof photo.size !== "number") return;
+  const params = new URLSearchParams({ path: photo.path, ident: photoIdentityToken(photo) });
+  try {
+    await apiFetch(
+      `/api/v1/drives/${encodeURIComponent(photo.drive_id)}/files/photo-identity?${params}`,
+    );
+  } catch {
+    // No recorded identity leaves the index-token check as the fallback.
+  }
+}
+
+/**
  * lunad answers an expired op at DELETE time too: the check at the start of a
  * batch cannot see a receipt that ages out while a probe or delete is in
  * flight. The reply carries a stable code; older daemons only send the
@@ -1492,6 +1511,15 @@ export default function PhotosPage() {
   // above can end selection without depending on the whole selection object.
   const endSelection = selection.exit;
 
+  /**
+   * Capture identities when photos enter a selection, before a stale row can
+   * outlive a replacement at its path.
+   * @param {PhotosPhoto[]} items
+   */
+  const captureSelectedIdentities = (items) => {
+    for (const photo of items) void capturePhotoIdentity(photo);
+  };
+
   const pendingSelectRef = useRef(false);
   useEffect(() => {
     if (pendingSelectRef.current) {
@@ -2103,6 +2131,9 @@ export default function PhotosPage() {
         blockTrashPath(photo);
         throw new Error(EXPIRED_MOVE_MESSAGE);
       }
+      // A selection-time capture may still be in flight. Wait for it; an
+      // existing capture is never overwritten by this later read.
+      await capturePhotoIdentity(photo);
       const key = photoSelectionKey(photo);
       // A prior confirm whose answer was lost keeps its baseline here. Probe
       // before another DELETE: the receipt alone settles a landed move even
@@ -2151,6 +2182,12 @@ export default function PhotosPage() {
         trashBaselineRef.current,
         op,
       );
+      // Keep the pre-delete baseline for both outcomes. A fallback success with
+      // an unsettled receipt keeps the id, but the next confirmation probes
+      // only when the photo still has its baseline: without it the retry would
+      // send another DELETE at a path that may now hold someone else's file.
+      const baseline = trashBaselineFor(photo, before, trashBaselineRef.current);
+      if (baseline) trashBaselineRef.current.set(photoSelectionKey(photo), baseline);
       if (landed) {
         // A fallback success with an unsettled receipt proves the file moved
         // but not that lunad finished its records. Keep the id so the next
@@ -2158,9 +2195,6 @@ export default function PhotosPage() {
         finishSingleTrash(photo, { keepReceiptId: !receiptSettled });
         return;
       }
-      // Keep the pre-delete baseline for a retry that has no receipt to read.
-      const baseline = trashBaselineFor(photo, before, trashBaselineRef.current);
-      if (baseline) trashBaselineRef.current.set(photoSelectionKey(photo), baseline);
       setError(apiErrorMessage(err));
     },
   });
@@ -2318,7 +2352,10 @@ export default function PhotosPage() {
      * must reach lunad so a replay returns the recorded receipt. `blocked`
      * carries photos whose id outlived the receipt, so a later attempt never
      * sends a fresh DELETE at a path that may now hold someone else's file.
-     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], token?: number, before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[], ops?: Map<string, string>, blocked?: PhotosPhoto[], allSkipped?: boolean }} args
+     * `keepIds` holds photos settled by a fallback whose receipt is still
+     * incomplete. It lives on the mutation arguments because TanStack passes
+     * only `onMutate`'s result to `onError`, never mutationFn's return value.
+     * @param {{ items: PhotosPhoto[], trashed: PhotosPhoto[], token?: number, before?: Record<string, Set<string>|null>, skipped?: PhotosPhoto[], ops?: Map<string, string>, blocked?: PhotosPhoto[], allSkipped?: boolean, keepIds?: Set<string> }} args
      * @returns {Promise<Record<string, Set<string>|null>>}
      */
     // Mutation callbacks receive `onMutate`'s result as their third argument;
@@ -2348,8 +2385,10 @@ export default function PhotosPage() {
       const { items, trashed, before, ops } = args;
       /** @type {PhotosPhoto[]} */
       const blocked = args.blocked || (args.blocked = []);
+      // Keep this set on the arguments: when a later photo fails, onError must
+      // preserve the ids already reconciled here instead of starting a new set.
       /** @type {Set<string>} */
-      const keepIds = new Set();
+      const keepIds = args.keepIds || (args.keepIds = new Set());
       for (const photo of items) {
         const key = photoSelectionKey(photo);
         const op = ops?.get(key);
@@ -2363,6 +2402,9 @@ export default function PhotosPage() {
           blocked.push(photo);
           continue;
         }
+        // Wait for the selection-time capture before probing or deleting. A
+        // later capture is ignored when one already exists for this row.
+        await capturePhotoIdentity(photo);
         // A photo whose first delete landed but whose answer was lost carries
         // its own pre-delete Trash baseline into this retry. Probe before
         // sending another DELETE: another client may have put a replacement at
@@ -2414,8 +2456,8 @@ export default function PhotosPage() {
       }
       return keepIds;
     },
-    onSuccess: (keepIds, args) => {
-      const { items, token, skipped, blocked = [] } = args;
+    onSuccess: (_keepIds, args) => {
+      const { items, token, skipped, blocked = [], keepIds = new Set() } = args;
       const blockedKeys = new Set(blocked.map(photoSelectionKey));
       finishTrashBatch(
         items.filter((photo) => !blockedKeys.has(photoSelectionKey(photo))),
@@ -2427,6 +2469,11 @@ export default function PhotosPage() {
     },
     onError: async (err, args, before) => {
       const { items, trashed, token, skipped, ops, blocked, allSkipped } = args;
+      // mutationFn kept the ids of photos reconciled before this failure. Do
+      // not create a fresh set here: forgetTrashMove would then drop those ids
+      // and a later confirmation would send a new DELETE at a reused path.
+      /** @type {Set<string>} */
+      const keepIds = args.keepIds || (args.keepIds = new Set());
       // Nothing was deletable: keep the selection and report the failure where
       // it belongs instead of announcing a zero-item success. The explicit
       // flag matters because `items` has already been narrowed to eligible
@@ -2470,28 +2517,29 @@ export default function PhotosPage() {
       const retry = pending.slice(landedInTrash ? 1 : 0);
       // The uncertain one counts as moved only when the probe confirmed it.
       const confirmed = failed && landedInTrash ? [...trashed, failed] : trashed;
-      /** @type {Set<string>} */
-      const keepIds = new Set();
       for (const photo of confirmed) {
+        const key = photoSelectionKey(photo);
         // A fallback success with an unsettled receipt proves the file landed
         // but not that lunad finished its records. Keep this photo's id so a
         // later probe can still repair the receipt.
         if (
           failedKey
-          && photoSelectionKey(photo) === failedKey
+          && key === failedKey
           && landedInTrash
           && !probe.receiptSettled
         ) {
           keepIds.add(failedKey);
           continue;
         }
+        // A photo reconciled earlier in this batch already has its id kept.
+        if (keepIds.has(key)) continue;
         forgetTrashMove(photo);
       }
-      if (failed && !landedInTrash) {
-        // The photo goes back into the retry list with its outcome unresolved.
-        // Keep the baseline that predates its own delete: if this dialog is
-        // dismissed, a fresh listing would already contain the landed entry
-        // and the photo would block every later one forever.
+      if (failed) {
+        // Keep the baseline that predates this photo's own delete. A retry with
+        // no receipt must probe before another DELETE, and a fresh listing
+        // would already contain the landed entry if this dialog is dismissed.
+        // This also covers a fallback success whose receipt is still unsettled.
         const baseline = trashBaselineFor(failed, before, trashBaselineRef.current);
         if (baseline) trashBaselineRef.current.set(photoSelectionKey(failed), baseline);
       }
@@ -3959,16 +4007,24 @@ export default function PhotosPage() {
           onOpen={openPhoto}
           selectMode={selection.selectMode}
           selectedKeys={selection.selected}
-          onToggle={selection.toggle}
+          onToggle={(photo) => {
+            const wasSelected = selection.selected.has(photoSelectionKey(photo));
+            selection.toggle(photo);
+            if (!wasSelected) void capturePhotoIdentity(photo);
+          }}
           onLongPress={(photo) => {
             selection.enter();
             selection.toggle(photo);
+            void capturePhotoIdentity(photo);
           }}
           onDayClick={(ymd) => {
             if (!dayBoundsLocal(ymd)) return;
             setFilters((prev) => ({ ...prev, dateFrom: ymd, dateTo: ymd, undated: false }));
           }}
-          onSelectDay={(dayPhotos) => selection.selectItems(dayPhotos)}
+          onSelectDay={(dayPhotos) => {
+            selection.selectItems(dayPhotos);
+            captureSelectedIdentities(dayPhotos);
+          }}
           onDeselectDay={(dayPhotos) => selection.deselectItems(dayPhotos)}
           columns={/** @type {3|4|5|6} */ (columns)}
           onDrawComplete={onTimelineDrawn}
@@ -4013,7 +4069,10 @@ export default function PhotosPage() {
                   size="sm"
                   variant="outline"
                   surface="primary"
-                  onClick={() => selection.selectItems(group.items || [])}
+                  onClick={() => {
+                    selection.selectItems(group.items || []);
+                    captureSelectedIdentities(group.items || []);
+                  }}
                 >
                   Select group
                 </Button>
@@ -4027,10 +4086,15 @@ export default function PhotosPage() {
                     selected={selection.selected.has(photoSelectionKey(photo))}
                     selectMode={selection.selectMode}
                     onOpen={selection.selectMode ? undefined : openPhoto}
-                    onToggle={selection.toggle}
+                    onToggle={(p) => {
+                      const wasSelected = selection.selected.has(photoSelectionKey(p));
+                      selection.toggle(p);
+                      if (!wasSelected) void capturePhotoIdentity(p);
+                    }}
                     onLongPress={(p) => {
                       selection.enter();
                       selection.toggle(p);
+                      void capturePhotoIdentity(p);
                     }}
                   />
                 ))}
@@ -4045,7 +4109,10 @@ export default function PhotosPage() {
       <SelectionActionBar
         count={selection.selectedCount}
         visible={selection.selectMode}
-        onSelectAll={selection.selectAllInView}
+        onSelectAll={() => {
+          selection.selectAllInView();
+          captureSelectedIdentities(photos);
+        }}
         favoriting={bulkFavorite.isPending}
         busy={
           downloadingSelected ||
@@ -4101,6 +4168,9 @@ export default function PhotosPage() {
             reportBlockedTrashPhotos(blocked);
           }
           if (!eligible.length) return;
+          // Also capture at dialog open: a selection may have arrived through a
+          // shortcut or a refreshed row since its last capture.
+          captureSelectedIdentities(eligible);
           trashBulkTokenRef.current += 1;
           trashBulkOpenRef.current = true;
           // No operation id until the person confirms. Allocating on open
@@ -4139,6 +4209,7 @@ export default function PhotosPage() {
               reportBlockedTrashPhotos([row]);
               return;
             }
+            void capturePhotoIdentity(row);
             setTrashPhoto({ photo: row });
           }}
           onSetCover={albumView ? (p) => setAlbumCover.mutate(p) : undefined}
