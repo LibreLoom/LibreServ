@@ -24,22 +24,24 @@ fn auto_login_enabled() -> bool {
     )
 }
 
-/// AdwEntryRow has no accessor for its inner GtkText, so walk the row to set
-/// the empty-field hint. The title stays short ("Luna address") so the label
-/// that floats up on focus never doubles as the hint.
-fn set_entry_hint(row: &adw::EntryRow, hint: &str) {
-    fn apply(widget: &gtk::Widget, hint: &str) {
+/// AdwEntryRow has no accessor for its inner GtkText, so walk the row to find
+/// it. The title stays short ("Luna address") so the label that floats up on
+/// focus never doubles as the hint.
+fn entry_text(row: &adw::EntryRow) -> Option<gtk::Text> {
+    fn find(widget: &gtk::Widget) -> Option<gtk::Text> {
         if let Ok(text) = widget.clone().downcast::<gtk::Text>() {
-            text.set_placeholder_text(Some(hint));
-            return;
+            return Some(text);
         }
         let mut child = widget.first_child();
         while let Some(c) = child {
-            apply(&c, hint);
+            if let Some(found) = find(&c) {
+                return Some(found);
+            }
             child = c.next_sibling();
         }
+        None
     }
-    apply(row.upcast_ref(), hint);
+    find(row.upcast_ref())
 }
 
 pub struct LoginView {
@@ -81,9 +83,20 @@ impl LoginView {
         let prefill_url = env_optional("LUNA_DESKTOP_URL");
         let default_token = env_optional("LUNA_DESKTOP_TOKEN").unwrap_or_default();
 
-        // Short title, hint inside the field; see set_entry_hint.
+        // The example is a hint for the empty field. Focus floats the title up
+        // into the same spot, so drop the hint while the field has the caret.
         let url_row = adw::EntryRow::builder().title("Luna address").build();
-        set_entry_hint(&url_row, LUNA_ADDRESS_PLACEHOLDER);
+        if let Some(text) = entry_text(&url_row) {
+            text.set_placeholder_text(Some(LUNA_ADDRESS_PLACEHOLDER));
+            text.connect_has_focus_notify(move |text| {
+                let hint = if text.has_focus() {
+                    None
+                } else {
+                    Some(LUNA_ADDRESS_PLACEHOLDER)
+                };
+                text.set_placeholder_text(hint);
+            });
+        }
         if let Some(url) = prefill_url.as_ref() {
             url_row.set_text(url);
         }
