@@ -2126,6 +2126,11 @@ async fn delete_entry(
                         // receipt completes. A failure leaves the receipt
                         // incomplete so a replay can still repair the move.
                         files::cleanup_photo_after_move(conn, &drive, &path, was_dir)?;
+                        // Snapshot records album homes that were away at delete
+                        // time too. Do not settle while one of them is still
+                        // unavailable: its membership can only be purged once
+                        // the home returns and a replay runs the recorded work.
+                        files::ensure_recorded_cleanup_homes_available(conn, &drive, op_id)?;
                         crate::db::finish_delete_receipt(conn, op_id, &trash_path)
                             .map_err(FilesError::Db)?;
                         return Ok(Deleted::Trashed(trash_path));

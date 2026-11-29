@@ -6562,3 +6562,341 @@ fn a_failed_sidecar_move_leaves_a_preexisting_uploads_folder_alone() {
         "compensation must not invent a folder at the source"
     );
 }
+
+/// A replacement reindexed through the watcher path must not keep the old
+/// preview: the listing would pair the old picture with a generation that
+/// authorizes deleting the replacement.
+#[test]
+fn a_reindexed_replacement_rebuilds_its_preview() {
+    let mount = tempfile::tempdir().unwrap();
+    let (_dir, _app, _state) = test_app_with_state(mount.path());
+    let path = mount.path().join("photo.png");
+    image::RgbaImage::from_pixel(800, 600, image::Rgba([200, 10, 10, 255]))
+        .save(&path)
+        .unwrap();
+    crate::photos::index_one("photos", mount.path(), "photo.png")
+        .unwrap()
+        .unwrap();
+    let thumb = crate::photos::thumb_path(mount.path(), "photos", "photo.png").unwrap();
+    assert!(thumb.exists());
+    let old_preview = std::fs::read(&thumb).unwrap();
+
+    // Same dimensions, different pixels. The capture changes even when the
+    // byte length and the whole-second mtime do not.
+    image::RgbaImage::from_pixel(800, 600, image::Rgba([10, 200, 10, 255]))
+        .save(&path)
+        .unwrap();
+    let stamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    crate::photos::index_one_meta("photos", mount.path(), "photo.png")
+        .unwrap()
+        .unwrap();
+    assert!(
+        !thumb.exists(),
+        "a changed capture invalidates the cached preview"
+    );
+    crate::photos::finish_thumb("photos", mount.path(), "photo.png").unwrap();
+    let new_preview = std::fs::read(&thumb).unwrap();
+    assert_ne!(
+        new_preview, old_preview,
+        "the preview is drawn from the replacement"
+    );
+
+    let dconn = crate::drives::drive_db::open(mount.path()).unwrap();
+    let generation: String = dconn
+        .query_row(
+            "SELECT generation FROM photos WHERE path = 'photo.png'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let proof = files::source_content_at(&path).unwrap().unwrap();
+    assert_eq!(generation, files::photo_generation(&proof));
+    assert!(
+        files::photo_index_capture_matches(
+            &dconn,
+            "photo.png",
+            &generation,
+            &std::fs::symlink_metadata(&path).unwrap()
+        )
+        .unwrap(),
+        "the published generation names the file the preview shows"
+    );
+}
+
+/// A rename onto a replacement drops the old photo's favorites and album rows
+/// instead of letting the replacement inherit them.
+#[test]
+fn a_rename_onto_a_replacement_drops_the_old_memberships() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let stamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let (_dir, _app, _state) = test_app_with_state(mount.path());
+    crate::photos::index_one_meta("photos", mount.path(), "photo.jpg")
+        .unwrap()
+        .unwrap();
+    {
+        let dconn = crate::drives::drive_db::open(mount.path()).unwrap();
+        dconn
+            .execute(
+                "INSERT INTO favorites (user_id, path, created_at) VALUES ('u1', 'photo.jpg', 1)",
+                [],
+            )
+            .unwrap();
+        dconn
+            .execute(
+                "INSERT INTO albums (id, owner_user_id, name, created_at, cover_path, cover_drive_id) VALUES ('trip', 'u1', 'Trip', 1, 'photo.jpg', 'photos')",
+                [],
+            )
+            .unwrap();
+        dconn
+            .execute(
+                "INSERT INTO album_items (album_id, drive_id, path, added_at) VALUES ('trip', 'photos', 'photo.jpg', 1)",
+                [],
+            )
+            .unwrap();
+    }
+    std::fs::remove_file(&source).unwrap();
+    let dest = mount.path().join("moved.jpg");
+    std::fs::write(&dest, vec![b'z'; 1200]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&dest)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    crate::photos::rename_indexed_path(mount.path(), "photos", "photo.jpg", "moved.jpg").unwrap();
+
+    let dconn = crate::drives::drive_db::open(mount.path()).unwrap();
+    for path in ["photo.jpg", "moved.jpg"] {
+        let fav: i64 = dconn
+            .query_row(
+                "SELECT COUNT(*) FROM favorites WHERE path = ?1",
+                [path],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(fav, 0, "no favorite follows the replacement at {path}");
+        let item: i64 = dconn
+            .query_row(
+                "SELECT COUNT(*) FROM album_items WHERE path = ?1",
+                [path],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(item, 0, "no album row follows the replacement at {path}");
+    }
+    let cover: String = dconn
+        .query_row(
+            "SELECT cover_path FROM albums WHERE id = 'trip'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cover, "", "the deleted photo's cover is repaired");
+}
+
+/// A receipted delete stages a form's answers at its trash entry before the
+/// rename frees the original path. An ordinary form written there later cannot
+/// inherit them even when a replay skips the sidecar for an occupied path.
+#[tokio::test]
+async fn a_receipt_stages_form_answers_before_the_rename() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"original answers").unwrap();
+    let (dir, app) = test_app(mount.path());
+    let op = "op-stage-form-answers";
+    files::set_test_trash_nonce(op, 1_710_000_700);
+    let prefix = files::trash_entry_prefix(op);
+    let entry = format!("{prefix}-rsvp.lunaform");
+    {
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        let planned =
+            files::planned_trash_path(&conn, "photos", "forms/rsvp.lunaform", &prefix).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "forms/rsvp.lunaform").unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            "u1",
+            "photos",
+            "forms/rsvp.lunaform",
+            None,
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+    }
+    let (cookie, csrf) = admin_cookie(&app).await;
+    files::fail_test_trash_bookkeeping(&entry);
+    let uri = format!("/api/v1/drives/photos/files?path=forms%2Frsvp.lunaform&op={op}");
+    let first = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    files::clear_test_trash_bookkeeping();
+    assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let landed = layout.trash_dir(mount.path()).join(&entry);
+    let staged = crate::api::forms::responses_db_for(mount.path(), &landed).unwrap();
+    assert!(
+        staged.exists(),
+        "the answers reached the receipt's entry before the rename"
+    );
+    assert!(!answers.exists(), "the original path no longer owns them");
+
+    // Another ordinary form takes the original name with its own answers.
+    std::fs::write(&form, b"{}").unwrap();
+    let replacement_answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
+    std::fs::write(&replacement_answers, b"replacement answers").unwrap();
+    let receipt_uri = format!("/api/v1/drives/photos/files/delete-receipt?op={op}");
+    let replay = call(
+        &app,
+        json_req(Method::GET, &receipt_uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(std::fs::read(&staged).unwrap(), b"original answers");
+    assert_eq!(
+        std::fs::read(&replacement_answers).unwrap(),
+        b"replacement answers"
+    );
+    files::clear_test_trash_nonce(op);
+}
+
+/// An album home away before the delete is still recorded, so the receipt
+/// cannot settle while it holds a membership from the deleted generation.
+#[tokio::test]
+async fn a_delete_records_an_album_home_that_was_offline_beforehand() {
+    let photos_mount = tempfile::tempdir().unwrap();
+    let albums_mount = tempfile::tempdir().unwrap();
+    std::fs::write(photos_mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(photos_mount.path());
+    let prefix = luna_core::marker::pick_prefix(albums_mount.path()).unwrap();
+    crate::drives::drive_db::create(
+        albums_mount.path(),
+        &luna_core::marker::Marker::new("albums", "Albums"),
+        &prefix,
+    )
+    .unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::upsert_drive(
+            &conn,
+            "albums",
+            "Albums",
+            "as_is",
+            "ext4",
+            "sdb",
+            albums_mount.path().to_str().unwrap(),
+        )
+        .unwrap();
+    }
+    {
+        let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO albums (id, owner_user_id, name, created_at, cover_path, cover_drive_id) VALUES ('trip', 'u1', 'Trip', 1, 'photo.jpg', 'photos')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO album_items (album_id, drive_id, path, added_at, membership_id) VALUES ('trip', 'photos', 'photo.jpg', 1, 'a-old')",
+            [],
+        )
+        .unwrap();
+    }
+    // The home goes away before any delete starts.
+    {
+        let conn = state.db.lock().unwrap();
+        conn.execute(
+            "UPDATE drives SET state = 'missing' WHERE id = 'albums'",
+            [],
+        )
+        .unwrap();
+    }
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let op = "op-offline-before-delete";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    let first = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert!(
+        !first.status().is_success(),
+        "a recorded offline home leaves the receipt pending"
+    );
+    {
+        let conn = state.db.lock().unwrap();
+        assert!(
+            !crate::db::get_delete_receipt(&conn, op)
+                .unwrap()
+                .unwrap()
+                .completed
+        );
+    }
+    {
+        let conn = crate::drives::drive_db::open(photos_mount.path()).unwrap();
+        let recorded: String = conn
+            .query_row(
+                "SELECT album_items FROM photo_cleanup_owners WHERE op_id = ?1",
+                [op],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            recorded.contains("albums"),
+            "the offline home's work was persisted: {recorded}"
+        );
+    }
+    {
+        let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM album_items WHERE membership_id = 'a-old'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            remaining, 1,
+            "the offline home still owns the old membership"
+        );
+    }
+    {
+        let conn = state.db.lock().unwrap();
+        conn.execute("UPDATE drives SET state = 'as_is' WHERE id = 'albums'", [])
+            .unwrap();
+    }
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM album_items WHERE membership_id = 'a-old'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0, "the recorded membership was purged on replay");
+}

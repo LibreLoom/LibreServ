@@ -656,16 +656,22 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
             };
 
             let dest = thumb_path_in(&thumb_dir, drive_id, &rel);
-            if let Ok(Some((old_size, old_mtime, old_has_thumb, old_generation))) =
-                photo_cache_row(&conn, &rel)
-                && old_size == size
-                && old_mtime == mtime
-                && old_has_thumb
+            let cached = photo_cache_row(&conn, &rel).ok().flatten();
+            if let Some((old_size, old_mtime, old_has_thumb, old_generation)) = &cached
+                && *old_size == size
+                && *old_mtime == mtime
+                && *old_has_thumb
                 && dest.exists()
-                && crate::files::photo_index_capture_matches(&conn, &rel, &old_generation, &meta)?
+                && crate::files::photo_index_capture_matches(&conn, &rel, old_generation, &meta)?
             {
                 report.found += 1;
                 continue;
+            }
+            // A changed capture invalidates the cached previews. The worker
+            // must draw them from the file that supplies the new generation,
+            // not reuse a JPEG of the entry that used to be at this path.
+            if cached.is_some() {
+                remove_previews(root, drive_id, &rel);
             }
 
             todo.push(ScanWork {
@@ -1018,16 +1024,23 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
         "image"
     };
     let mut conn = open_drive_db(root)?;
-    if let Ok(Some((old_size, old_mtime, old_has_thumb, old_generation))) =
-        photo_cache_row(&conn, rel)
+    let cached = photo_cache_row(&conn, rel).ok().flatten();
+    if let Some((old_size, old_mtime, old_has_thumb, old_generation)) = &cached
         && let Some(dest) = thumb_path(root, drive_id, rel)
-        && old_size == size
-        && old_mtime == mtime
-        && old_has_thumb
+        && *old_size == size
+        && *old_mtime == mtime
+        && *old_has_thumb
         && dest.exists()
-        && crate::files::photo_index_capture_matches(&conn, rel, &old_generation, &meta)?
+        && crate::files::photo_index_capture_matches(&conn, rel, old_generation, &meta)?
     {
         return Ok(Some(()));
+    }
+    // The cached previews describe the previous capture. Drop them before
+    // publishing a new generation so `finish_thumb` rebuilds from the file
+    // this generation names; a stale JPEG would pair the old picture with a
+    // replacement's valid proof in the listing.
+    if cached.is_some() {
+        remove_previews(root, drive_id, rel);
     }
     let meta = crate::photos::exif::capture_meta(&path_buf).unwrap_or_default();
     let taken_at = meta.taken_at.unwrap_or(0);
@@ -1290,14 +1303,6 @@ pub fn rename_indexed_path(
         "UPDATE photos SET path = ?1, name = ?2 WHERE path = ?3",
         params![to, name, from],
     )?;
-    conn.execute(
-        "UPDATE favorites SET path = ?1 WHERE path = ?2",
-        params![to, from],
-    )?;
-    conn.execute(
-        "UPDATE album_items SET path = ?1 WHERE drive_id = ?2 AND path = ?3",
-        params![to, drive_id, from],
-    )?;
     let dest_path = root.join(crate::private::disk_rel(root, to));
     // Only an indexed row has a proof to carry. A non-photo rename must not
     // hash the file; the media indexer creates the row and its capture if the
@@ -1331,6 +1336,16 @@ pub fn rename_indexed_path(
         }
     }
     if carried {
+        // The destination is the same file under a new name: its favorites and
+        // album rows travel with it.
+        conn.execute(
+            "UPDATE favorites SET path = ?1 WHERE path = ?2",
+            params![to, from],
+        )?;
+        conn.execute(
+            "UPDATE album_items SET path = ?1 WHERE drive_id = ?2 AND path = ?3",
+            params![to, drive_id, from],
+        )?;
         crate::files::move_photo_identity(&conn, from, to).map_err(anyhow::Error::new)?;
         let token = crate::files::photo_index_identity_at(&conn, to)
             .map_err(anyhow::Error::new)?
@@ -1346,9 +1361,13 @@ pub fn rename_indexed_path(
                 .map_err(anyhow::Error::new)?;
         }
     } else {
-        // The entry at the destination is a replacement. Clear the capture
-        // and generation first, then reindex so a new proof is published for
-        // the file that is actually there.
+        // The entry at the destination is a replacement, so the old file is
+        // gone. Drop its memberships rather than letting the replacement
+        // inherit favorites and album rows it never earned.
+        conn.execute("DELETE FROM favorites WHERE path = ?1", params![from])?;
+        remove_album_items_for_path(root, drive_id, from)?;
+        // Clear the capture and generation first, then reindex so a new proof
+        // is published for the file that is actually there.
         crate::files::forget_photo_identity(&conn, from).map_err(anyhow::Error::new)?;
         crate::files::forget_photo_identity(&conn, to).map_err(anyhow::Error::new)?;
         conn.execute(

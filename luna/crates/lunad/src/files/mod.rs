@@ -2935,6 +2935,13 @@ pub fn delete_to_trash_with_destination(
     let private_leaf = crate::private::disk_leaf(&root, &trash_rel);
     let mut entry = format!("{prefix}-{name}");
     let mut n = 1;
+    // A receipted delete stages a form's answers and uploads at the trash
+    // entry *before* the rename frees the original path. An ordinary form
+    // written there later resolves the deleted form's sidecar by name, so a
+    // replay that finds the path occupied cannot recover it once both share
+    // that path. Staging keeps the receipt's answers identifiable by its
+    // entry whatever happens to the original name.
+    let mut staged: Option<(PathBuf, String)> = None;
     // No-replace moves into the trash: two concurrent deletes within the same
     // second each land on their own entry prefix instead of racing on an
     // exists() check and having rename(2) clobber the first entry.
@@ -2961,6 +2968,19 @@ pub fn delete_to_trash_with_destination(
             // daemon stops at any other point, the receipt names the entry
             // that was (or was just about to be) written.
             before_rename(&format!("{TRASH_API_ALIAS}/{entry}"))?;
+            if receipted && crate::api::forms::is_form_path(&name) {
+                let (source, from_name) = match staged.take() {
+                    // A collision moved the entry: carry its staged companions
+                    // to the entry that actually wins the rename.
+                    Some((old_dest, old_entry)) => (old_dest, old_entry),
+                    None => (path.clone(), name.clone()),
+                };
+                crate::api::forms::repath_form_files_named_checked(
+                    &root, &source, &from_name, &root, &dest, &entry,
+                )
+                .map_err(FilesError::Io)?;
+                staged = Some((dest.clone(), entry.clone()));
+            }
             match rename_noreplace(&path, &dest) {
                 Ok(()) => break dest,
                 Err(e)
@@ -3498,18 +3518,32 @@ pub fn record_photo_cleanup_owner(
         .map_err(|e| FilesError::Db(e.into()))?;
     drop(stmt);
     // Album items live in the album's home database, which can be a different
-    // drive. Snapshot every home that references this photo, recording where
-    // each row actually sits so replay does not look in the wrong database.
+    // drive. Snapshot every home, including ones away right now: a home that
+    // returns later must still know which memberships this generation owned.
+    // A home we cannot read gets a marker (empty membership id) so replay can
+    // purge by path once it is back instead of settling with a stale row.
     let homes: Vec<(String, PathBuf)> = crate::db::list_drives(conn)
         .map_err(FilesError::Db)?
         .into_iter()
-        .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
         .map(|d| (d.id, PathBuf::from(d.mount_point)))
         .collect();
     let mut album_items = Vec::new();
     for (home_id, home_root) in homes {
-        let home_conn =
-            crate::drives::drive_db::open(&home_root).map_err(files_error_from_drive_db)?;
+        let home_conn = if home_root.as_os_str().is_empty() {
+            None
+        } else {
+            crate::drives::drive_db::open(&home_root).ok()
+        };
+        let Some(home_conn) = home_conn else {
+            album_items.push(OwnedAlbumRef {
+                album_id: String::new(),
+                drive_id: drive_id.to_string(),
+                added_at: 0,
+                membership_id: String::new(),
+                home_drive: home_id,
+            });
+            continue;
+        };
         ensure_membership_ids(&home_conn)?;
         let mut stmt = home_conn
             .prepare("SELECT album_id, drive_id, added_at, membership_id FROM album_items WHERE drive_id = ?1 AND path = ?2")
@@ -3623,6 +3657,20 @@ fn ensure_recorded_album_homes_available(
     Ok(())
 }
 
+/// An initial receipted delete must not complete while a home the receipt
+/// recorded is away. Its ordinary cleanup only sees mounted drives, so the
+/// leftover membership would become invisible once the home returns.
+pub fn ensure_recorded_cleanup_homes_available(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    op_id: &str,
+) -> Result<(), FilesError> {
+    let Some(owner) = photo_cleanup_owner(conn, drive_id, op_id)? else {
+        return Ok(());
+    };
+    ensure_recorded_album_homes_available(conn, drive_id, &owner)
+}
+
 /// Reconcile photo records before a receipt completes. With an empty original
 /// path this is the ordinary checked cleanup. When a replacement took the path,
 /// purge only the exact favorites and album refs the receipt recorded as
@@ -3700,6 +3748,14 @@ fn reconcile_photo_cleanup_after_move(
                 "an album is on drive {home_id}, which is not available"
             ))));
         };
+        if item.membership_id.is_empty() {
+            // The home was away when the receipt was captured, so there was no
+            // row to key by id. With the home back, purge by path using the
+            // shared helper so an album cover is repaired too.
+            crate::photos::remove_album_items_for_path(home_root, &item.drive_id, real.as_ref())
+                .map_err(|e| FilesError::Io(std::io::Error::other(e.to_string())))?;
+            continue;
+        }
         let home_conn =
             crate::drives::drive_db::open(home_root).map_err(files_error_from_drive_db)?;
         ensure_membership_ids(&home_conn)?;
