@@ -45,7 +45,8 @@ describe("DevicesCard", () => {
     getJson.mockResolvedValue([]);
     const { container } = renderCard();
     await userEvent.click(await screen.findByRole("button", { name: "Not now" }));
-    expect(container).toBeEmptyDOMElement();
+    // It folds away first, then leaves the page.
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
     expect(localStorage.getItem(DEVICES_CARD_DISMISS_KEY)).toBe("1");
   });
 });

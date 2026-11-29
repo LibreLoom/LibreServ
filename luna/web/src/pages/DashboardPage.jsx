@@ -257,9 +257,7 @@ export default function DashboardPage() {
           </div>
         )}
 
-        <div className="px-8 empty:hidden">
-          <DevicesCard />
-        </div>
+        <DevicesCard />
 
         {rows.length > 0 && (
           <div className="px-8">
