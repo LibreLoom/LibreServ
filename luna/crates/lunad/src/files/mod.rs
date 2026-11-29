@@ -496,7 +496,7 @@ pub fn read_dir_entries_in(
         };
         let meta = entry.metadata().map_err(FilesError::Io)?;
         let item = private.get(name);
-        if item.is_none() && is_internal_temp(name) {
+        if item.is_none() && (is_internal_temp(name) || is_photos_marker(name)) {
             continue;
         }
         let shown = item.map_or(name, |i| i.name());
@@ -883,7 +883,7 @@ fn walk_totals(
                 continue;
             };
             let item = private.get(disk);
-            if item.is_none() && is_internal_temp(disk) {
+            if item.is_none() && (is_internal_temp(disk) || is_photos_marker(disk)) {
                 continue;
             }
             let name = item.map_or(disk, |i| i.name());
@@ -1337,6 +1337,14 @@ pub fn inline_safe(mime: &str) -> bool {
         || t.starts_with("font/")
         || t == "text/plain"
         || t == "text/csv"
+}
+
+/// Luna's Photos exclusion marker. Like the `.luna-` namespace it is
+/// bookkeeping, so the file browser never lists it, even when hidden files
+/// are shown. It stays on disk, and in folder copies and downloads, so the
+/// folder keeps its exclusion.
+pub fn is_photos_marker(name: &str) -> bool {
+    name.rsplit('/').next() == Some(crate::photos::NO_MEDIA_MARKER)
 }
 
 /// Names Luna owns on a drive plus in-flight temp files. Never list, index,

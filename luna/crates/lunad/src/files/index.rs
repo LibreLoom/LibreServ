@@ -242,7 +242,12 @@ pub fn fresh_entries(
             })
         })
         .ok()?;
-    Some(rows.filter_map(|r| r.ok()).collect())
+    // A row for the Photos marker can survive from before the listing hid it.
+    Some(
+        rows.filter_map(|r| r.ok())
+            .filter(|e| !crate::files::is_photos_marker(&e.name))
+            .collect(),
+    )
 }
 
 fn indexed_mtime(conn: &Connection, drive_id: &str, path: &str) -> Option<i64> {
@@ -297,7 +302,10 @@ pub fn folder_totals_indexed(
         while let Some(row) = rows.next().ok()? {
             let name = row.get_ref(0).ok()?.as_str().ok()?;
             let kind = row.get_ref(1).ok()?.as_str().ok()?;
-            if crate::files::is_internal_temp(name) || (!readable && kind != "dir") {
+            if crate::files::is_internal_temp(name)
+                || crate::files::is_photos_marker(name)
+                || (!readable && kind != "dir")
+            {
                 continue;
             }
             let child = join_child(&dir_rel, name);

@@ -457,6 +457,38 @@ fn internal_temps_are_hidden() {
 }
 
 #[test]
+fn photos_marker_is_never_listed_or_counted() {
+    let (_dir, conn, id) = drive_dir();
+    let root = std::path::Path::new(&db::get_drive(&conn, &id).unwrap().unwrap().mount_point)
+        .to_path_buf();
+    std::fs::create_dir(root.join("Trips")).unwrap();
+    std::fs::write(root.join("Trips/beach.jpg"), b"jpg").unwrap();
+    std::fs::write(root.join("Trips").join(crate::photos::NO_MEDIA_MARKER), b"").unwrap();
+
+    let names: Vec<String> = list_dir(&conn, &id, "Trips")
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, vec!["beach.jpg"]);
+
+    // Read the folder a second time, now from the freshly written index.
+    let names: Vec<String> = list_dir(&conn, &id, "Trips")
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, vec!["beach.jpg"]);
+
+    let mut all = |_: &str| true;
+    let totals = folder_totals(&drive_root(&conn, &id).unwrap(), "Trips", &mut all)
+        .unwrap()
+        .unwrap();
+    assert_eq!(totals.files, 1);
+    assert_eq!(totals.bytes, 3);
+}
+
+#[test]
 fn luna_namespace_is_off_limits_to_user_writes() {
     let (_dir, conn, id) = drive_dir();
     let root = std::path::Path::new(&db::get_drive(&conn, &id).unwrap().unwrap().mount_point)
