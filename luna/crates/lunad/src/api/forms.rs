@@ -311,13 +311,17 @@ pub fn responses_file_for(root: &FsPath, form_path: &FsPath) -> Option<PathBuf> 
 }
 
 fn move_if_present(from: &FsPath, to: &FsPath) -> std::io::Result<()> {
-    if from != to
-        && std::fs::symlink_metadata(from).is_ok()
-        && let Err(e) = crate::files::rename_noreplace(from, to)
-    {
-        return Err(e);
+    if from == to {
+        return Ok(());
     }
-    Ok(())
+    match std::fs::symlink_metadata(from) {
+        Ok(_) => crate::files::rename_noreplace(from, to),
+        // Only a missing source means there is nothing to carry over. A
+        // permission or I/O error must reach the caller: treating it as
+        // absence would complete a move that left uploads at the old path.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// A form file was renamed, moved, trashed, or restored from `from` to `to`:

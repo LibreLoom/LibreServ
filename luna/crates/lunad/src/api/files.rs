@@ -68,6 +68,10 @@ struct DeleteQuery {
     /// Size from the photo row. A file of a different size at the path is a
     /// replacement, not the photo this delete was started for.
     size: Option<u64>,
+    /// Identity token captured from the photo row when it was listed. The
+    /// server rebuilds it from the index entry, so a same-size replacement
+    /// cannot inherit a stale selection.
+    ident: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1884,6 +1888,7 @@ async fn delete_entry(
         let path = rel.clone();
         let op_in = op.clone();
         let size = query.size;
+        let ident_in = query.ident.clone();
         let user = user.clone();
         let source_for_attempt = source_content.clone();
         let proof = receipt_content.clone();
@@ -1983,6 +1988,22 @@ async fn delete_entry(
                             Err(e) => return Err(e),
                         }
                     }
+                    if let Some(expected) = ident_in.as_deref() {
+                        // Size alone cannot tell a replacement apart. The
+                        // token and mtime come from the photo index row this
+                        // selection was made from, never from the file that
+                        // currently sits at the path.
+                        match files::photo_index_identity(conn, &drive, &path)? {
+                            Some((current, indexed_mtime)) if current == expected => {
+                                if files::stat(conn, &drive, &path)
+                                    .is_ok_and(|stat| stat.modified != indexed_mtime)
+                                {
+                                    return Ok(Deleted::Changed);
+                                }
+                            }
+                            _ => return Ok(Deleted::Changed),
+                        }
+                    }
                     let held = files::private_held(conn, &drive, &path);
                     if !held.is_empty() {
                         return Err(FilesError::HoldsPrivate(held));
@@ -2017,13 +2038,17 @@ async fn delete_entry(
                             &drive,
                             &path,
                             Some(&prefix),
+                            true,
                             |planned| {
                                 crate::db::set_delete_receipt_path(conn, op_id, planned)
                                     .map_err(FilesError::Db)
                             },
                         )?;
-                        crate::db::finish_delete_receipt(conn, op_id, &trash_path)
-                            .map_err(FilesError::Db)?;
+                        // The receipt is completed after the post-move cleanup
+                        // below, never here: a crash between a completed
+                        // receipt and the photo/album/cache removal would make
+                        // both replay endpoints report success on unfinished
+                        // bookkeeping, with no repair left to run.
                         return Ok(Deleted::Trashed(trash_path));
                     }
                     let trash_path = files::delete_to_trash(conn, &drive, &path)?;
@@ -2130,6 +2155,18 @@ async fn delete_entry(
         state.ram_cache.invalidate_thumb(&id, &rel);
         state.ram_cache.remove_dirty(&id, &rel);
         state.touch_io_activity();
+        // Only now, with the photo index, album refs and caches cleared, is the
+        // receipt safe to complete. A stop earlier leaves it incomplete, so a
+        // replay reconciles the landed move and repeats the cleanup instead of
+        // answering from a receipt that hid unfinished work.
+        if let Some(op_id) = op.clone() {
+            let done_path = trash_path.clone();
+            with_db_blocking(&state, move |conn| {
+                crate::db::finish_delete_receipt(conn, &op_id, &done_path).map_err(FilesError::Db)
+            })
+            .await
+            .map_err(map_files_err)?;
+        }
     }
     let mut body = json!({ "ok": true, "trash_path": trash_path });
     if replayed {

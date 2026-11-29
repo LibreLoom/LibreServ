@@ -4247,7 +4247,7 @@ async fn an_unreadable_regular_file_is_refused_instead_of_inode_only_replay() {
     let (_dir, app, state) = test_app_with_state(mount.path());
     let (cookie, csrf) = admin_cookie(&app).await;
 
-    files::fail_test_fingerprint(&source);
+    let _fingerprint_guard = files::fail_test_fingerprint(&source);
     let res = call(
         &app,
         json_req(
@@ -4259,7 +4259,6 @@ async fn an_unreadable_regular_file_is_refused_instead_of_inode_only_replay() {
         ),
     )
     .await;
-    files::clear_test_fingerprint_failures();
     assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(std::fs::read(&source).unwrap(), vec![b'a'; 1200]);
     let conn = state.db.lock().unwrap();
@@ -4554,7 +4553,7 @@ async fn a_completed_delete_receipt_answers_a_get() {
             .unwrap()
             .unwrap()
     };
-    files::fail_test_fingerprint(&landing);
+    let _fingerprint_guard = files::fail_test_fingerprint(&landing);
 
     let res = call(
         &app,
@@ -4567,7 +4566,6 @@ async fn a_completed_delete_receipt_answers_a_get() {
         ),
     )
     .await;
-    files::clear_test_fingerprint_failures();
     assert_eq!(res.status(), 200);
     let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
         .await
@@ -4578,18 +4576,19 @@ async fn a_completed_delete_receipt_answers_a_get() {
     assert_eq!(receipt["trash_path"], trash_path);
 }
 
-/// A delete with no receipt still writes provenance before the rename. A
-/// bookkeeping failure afterwards must not leave a private file in Trash with
-/// no owner, which is the case the listing would otherwise show to an Admin.
+/// A delete with no receipt has no replay to repair a move whose bookkeeping
+/// failed. The rename and every record it carried are rolled back together so
+/// a retry starts from the original path instead of an orphaned Trash entry.
 #[tokio::test]
-async fn provenance_is_durable_before_a_no_receipt_rename() {
+async fn a_no_receipt_bookkeeping_failure_rolls_back_the_move() {
     let mount = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(mount.path().join("family")).unwrap();
     let (_dir, app, state) = test_app_with_state(mount.path());
     let (_cookie, _csrf, sam_id) = admin_and_sam(&app).await;
-    crate::private::create(mount.path(), "family/secret.txt", &sam_id).unwrap();
+    let item = crate::private::create(mount.path(), "family/secret.txt", &sam_id).unwrap();
     let disk = crate::private::disk_rel(mount.path(), "family/secret.txt");
-    std::fs::write(mount.path().join(&disk), b"secret").unwrap();
+    let original = mount.path().join(&disk);
+    std::fs::write(&original, b"secret").unwrap();
 
     let prefix = "1710000123-42";
     let entry = format!("{prefix}-secret.txt");
@@ -4601,13 +4600,28 @@ async fn provenance_is_durable_before_a_no_receipt_rename() {
     files::clear_test_trash_bookkeeping();
     assert!(result.is_err(), "the later bookkeeping failure is reported");
 
+    assert!(original.exists(), "the file is back at its original path");
+    assert_eq!(std::fs::read(&original).unwrap(), b"secret");
+    assert_eq!(
+        crate::private::item_at(mount.path(), "family/secret.txt")
+            .unwrap()
+            .id,
+        item.id,
+        "the private row moved back with the file"
+    );
     let metas = files::trash_meta_map(mount.path());
-    let meta = metas
-        .get(&entry)
-        .expect("provenance landed before the rename");
-    assert_eq!(meta.original_path, "family/secret.txt");
-    assert_eq!(meta.private_owner, sam_id);
-    assert_eq!(meta.private_path, "family/secret.txt");
+    assert!(
+        metas.get(&entry).is_none(),
+        "no provenance remains for an entry that is no longer in Trash"
+    );
+
+    // The coherent state lets a retry delete the same file again.
+    let retried = {
+        let conn = state.db.lock().unwrap();
+        files::delete_to_trash_prefixed(&conn, "photos", "family/secret.txt", Some(&prefix))
+    };
+    assert!(retried.is_ok(), "the retry starts from the original path");
+    assert!(!original.exists(), "the file moved on the retry");
 }
 
 #[test]
@@ -4632,14 +4646,13 @@ fn a_locked_snapshot_never_hashes_a_regular_file() {
     let mount = tempfile::tempdir().unwrap();
     let source = mount.path().join("photo.jpg");
     std::fs::write(&source, vec![b'a'; 1200]).unwrap();
-    files::fail_test_fingerprint(&source);
+    let _fingerprint_guard = files::fail_test_fingerprint(&source);
     let (_dir, _app, state) = test_app_with_state(mount.path());
     let conn = state.db.lock().unwrap();
     // The failing hash hook proves no bytes were read on this path.
     let snapshot = files::trash_move_snapshot(&conn, "photos", "photo.jpg").unwrap();
     assert!(snapshot.source_content().is_none());
     assert!(snapshot.source_identity().is_some());
-    files::clear_test_fingerprint_failures();
 }
 
 /// An ordinary form has the same disk path before and after the rename, so an
@@ -4806,7 +4819,7 @@ async fn an_ordinary_delete_does_not_hash_an_unreadable_file() {
     let mount = tempfile::tempdir().unwrap();
     let source = mount.path().join("photo.jpg");
     std::fs::write(&source, vec![b'a'; 1200]).unwrap();
-    files::fail_test_fingerprint(&source);
+    let _fingerprint_guard = files::fail_test_fingerprint(&source);
     let (_dir, app, _state) = test_app_with_state(mount.path());
     let (cookie, csrf) = admin_cookie(&app).await;
     let res = call(
@@ -4822,7 +4835,6 @@ async fn an_ordinary_delete_does_not_hash_an_unreadable_file() {
     .await;
     assert_eq!(res.status(), StatusCode::OK);
     assert!(!source.exists(), "the file moved to Trash");
-    files::clear_test_fingerprint_failures();
 }
 
 /// A form's uploads folder must follow its file just like the answers
@@ -4966,4 +4978,105 @@ async fn a_landed_receipt_repair_clears_photo_and_album_rows() {
         )
         .unwrap();
     assert_eq!(refs, 0, "the trashed photo must leave the album");
+}
+
+/// The identity token captured from a listed photo row lets lunad verify that
+/// the file at the path is still the one the selection was made from.
+#[tokio::test]
+async fn a_matching_photo_identity_allows_the_delete() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let stamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image')",
+            [],
+        )
+        .unwrap();
+    }
+    let token = {
+        let conn = state.db.lock().unwrap();
+        files::photo_index_identity(&conn, "photos", "photo.jpg")
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let uri = format!(
+        "/api/v1/drives/photos/files?path=photo.jpg&size=1200&ident={}",
+        token.replace('\0', "%00")
+    );
+    let res = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!source.exists(), "the listed photo moved to Trash");
+}
+
+/// A same-size file written at a listed photo's path must not inherit a stale
+/// selection: the token from the old row no longer names that file.
+#[tokio::test]
+async fn a_stale_photo_identity_refuses_a_same_size_replacement() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let stamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = crate::photos::open_drive_db(mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image')",
+            [],
+        )
+        .unwrap();
+    }
+    let token = {
+        let conn = state.db.lock().unwrap();
+        files::photo_index_identity(&conn, "photos", "photo.jpg")
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    // Another client puts a same-size replacement at the listed path.
+    std::fs::write(&source, vec![b'b'; 1200]).unwrap();
+    let later = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2);
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let uri = format!(
+        "/api/v1/drives/photos/files?path=photo.jpg&size=1200&ident={}",
+        token.replace('\0', "%00")
+    );
+    let res = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        std::fs::read(&source).unwrap(),
+        vec![b'b'; 1200],
+        "the replacement survives"
+    );
 }

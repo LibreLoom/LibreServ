@@ -644,6 +644,65 @@ pub fn stat(
     stat_at(&drive_root(conn, drive_id)?, rel)
 }
 
+/// Identity token for the photo index row at `rel`, paired with its indexed
+/// mtime. The token string is the one `photoIdentityToken` builds in
+/// PhotosPage.jsx from the row the client listed. A delete that carries it can
+/// only move the file that row describes: a same-size replacement has either
+/// a different token once reindexed, or a different mtime before the indexer
+/// has caught up. Both halves come from the photo index, never from the client.
+pub fn photo_index_identity(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+) -> Result<Option<(String, i64)>, FilesError> {
+    use rusqlite::OptionalExtension;
+    let drive = drive_root(conn, drive_id)?;
+    let root = PathBuf::from(&drive.mount_point);
+    let dconn = crate::drives::drive_db::open(&root).map_err(files_error_from_drive_db)?;
+    let mut stmt = dconn
+        .prepare(
+            "SELECT name, size, COALESCE(NULLIF(taken_at, 0), mtime), kind, width, height,
+                    camera_make, camera_model, lens, MAX(iso, 0), flash, MAX(duration_secs, 0), mtime
+             FROM photos WHERE path = ?1",
+        )
+        .map_err(|e| FilesError::Db(e.into()))?;
+    stmt.query_row(rusqlite::params![rel], |row| {
+        let name: String = row.get(0)?;
+        let size: i64 = row.get(1)?;
+        let taken_at: i64 = row.get(2)?;
+        let kind: String = row.get(3)?;
+        let width: i64 = row.get(4)?;
+        let height: i64 = row.get(5)?;
+        let camera_make: String = row.get(6)?;
+        let camera_model: String = row.get(7)?;
+        let lens: String = row.get(8)?;
+        let iso: i64 = row.get(9)?;
+        let flash: i64 = row.get(10)?;
+        let duration_secs: i64 = row.get(11)?;
+        let mtime: i64 = row.get(12)?;
+        Ok((
+            [
+                name,
+                size.to_string(),
+                taken_at.to_string(),
+                kind,
+                width.to_string(),
+                height.to_string(),
+                camera_make,
+                camera_model,
+                lens,
+                iso.to_string(),
+                flash.to_string(),
+                duration_secs.to_string(),
+            ]
+            .join("\0"),
+            mtime,
+        ))
+    })
+    .optional()
+    .map_err(|e| FilesError::Db(e.into()))
+}
+
 /// [`stat`] for a drive row already in hand.
 pub fn stat_at(drive: &DriveRow, rel: &str) -> Result<FileStat, FilesError> {
     let root = PathBuf::from(&drive.mount_point);
@@ -1684,17 +1743,27 @@ static TEST_FINGERPRINT_FAILURES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
+/// Guard returned by [`fail_test_fingerprint`]. Dropping it removes only the
+/// path that test registered, so parallel tests cannot clear each other's hook.
 #[cfg(test)]
-pub fn fail_test_fingerprint(path: &std::path::Path) {
+pub struct FingerprintFailureGuard(std::path::PathBuf);
+
+#[cfg(test)]
+impl Drop for FingerprintFailureGuard {
+    fn drop(&mut self) {
+        if let Ok(mut paths) = TEST_FINGERPRINT_FAILURES.lock() {
+            paths.remove(&self.0);
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn fail_test_fingerprint(path: &std::path::Path) -> FingerprintFailureGuard {
     TEST_FINGERPRINT_FAILURES
         .lock()
         .unwrap()
         .insert(path.to_path_buf());
-}
-
-#[cfg(test)]
-pub fn clear_test_fingerprint_failures() {
-    TEST_FINGERPRINT_FAILURES.lock().unwrap().clear();
+    FingerprintFailureGuard(path.to_path_buf())
 }
 
 /// Trash entries whose post-rename bookkeeping must fail in tests, after the
@@ -2313,7 +2382,7 @@ pub fn delete_to_trash_prefixed(
     rel: &str,
     prefix: Option<&str>,
 ) -> Result<String, FilesError> {
-    delete_to_trash_with_destination(conn, drive_id, rel, prefix, |_| Ok(()))
+    delete_to_trash_with_destination(conn, drive_id, rel, prefix, false, |_| Ok(()))
 }
 
 /// Provenance for an entry still at its original path. This is written to the
@@ -2358,6 +2427,10 @@ pub fn delete_to_trash_with_destination(
     drive_id: &str,
     rel: &str,
     prefix: Option<&str>,
+    // True when a delete receipt names this destination and can repair its
+    // bookkeeping on a replay. Without one, a failed bookkeeping step must
+    // roll the move back so a retry starts from a coherent state.
+    receipted: bool,
     mut before_rename: impl FnMut(&str) -> Result<(), FilesError>,
 ) -> Result<String, FilesError> {
     let (root, path, trash_rel, prefix, name, _) = trash_move_parts(conn, drive_id, rel, prefix)?;
@@ -2420,19 +2493,78 @@ pub fn delete_to_trash_with_destination(
     // it strips the `.luna-trash/` prefix to find the entry it must book.
     let trash_path = format!("{TRASH_API_ALIAS}/{entry}");
     if let Err(e) = finish_trash_move(conn, drive_id, &trash_rel, &trash_path) {
-        // Bookkeeping may already have repathed the private row and carried a
-        // form's answers sidecars into Trash. Moving only the file back would
-        // leave those records pointing at an entry that no longer exists, and
-        // the receipt could then never find the landed file to repair it.
-        // Keep the rename: the incomplete receipt names this exact entry, and
-        // a replay repairs the records before completing it. Repair is scoped
-        // to the captured row, so a retry cannot apply the move twice.
+        if !receipted {
+            // No receipt names this entry, so no replay can repair the records
+            // a failed bookkeeping step left half-moved. Roll the file and the
+            // records back together; the error still reaches the caller, but a
+            // retry sees the original path and can try the whole move again.
+            rollback_no_receipt_trash_move(
+                conn,
+                drive_id,
+                &root,
+                &path,
+                &trash_rel,
+                &trash.join(private_leaf.as_deref().unwrap_or(&entry)),
+                &entry,
+            );
+        }
+        // A receipted move keeps the rename: the incomplete receipt names this
+        // exact entry, and a replay repairs the records before completing it.
+        // Repair is scoped to the captured row, so a retry cannot apply it twice.
         return Err(e);
     }
     // Return the same API-alias path the receipt recorded (`trash_meta` keeps
     // the real entry name, shared by both forms since the alias only swaps the
     // dir prefix).
     Ok(trash_path)
+}
+
+/// Undo a trash rename whose bookkeeping failed and that has no receipt to
+/// repair it. The file goes back to its original path and the records the
+/// failed `finish_trash_move` may already have carried over are reversed with
+/// it, so a retry starts from the state the first attempt saw.
+fn rollback_no_receipt_trash_move(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    root: &Path,
+    original: &Path,
+    trash_rel: &str,
+    dest: &Path,
+    entry: &str,
+) {
+    // The file first. If a replacement took the original path while the
+    // bookkeeping ran, leave the landed entry and its records alone rather
+    // than overwriting that replacement or splitting them across two paths.
+    if crate::files::rename_noreplace(dest, original).is_err() {
+        return;
+    }
+    if let Some(layout) = crate::drives::layout::Layout::detect(root) {
+        let new_rel = format!("{}/{}", layout.trash_name(), entry);
+        // Only a row this move repathed is moved back; a row now under the
+        // original path belongs to a replacement and stays put.
+        if crate::private::item_at(root, &new_rel).is_some() {
+            let _ = crate::private::repath(root, &new_rel, trash_rel);
+        }
+    }
+    // Form uploads and the answers sidecar follow the same naming rule in both
+    // directions, so calling the checked mover with the paths swapped carries
+    // back whatever the failed step had already moved.
+    let name = trash_rel
+        .rsplit('/')
+        .next()
+        .unwrap_or(trash_rel)
+        .to_string();
+    let _ = crate::api::forms::repath_form_files_named_checked(
+        root, dest, entry, root, original, &name,
+    );
+    // Provenance for an entry that no longer exists in Trash must go too.
+    if let Ok(dconn) = crate::drives::drive_db::open(root) {
+        let _ = dconn.execute(
+            "DELETE FROM trash_meta WHERE entry_name = ?1",
+            rusqlite::params![entry],
+        );
+    }
+    note_write(conn, drive_id, trash_rel);
 }
 
 /// Do the bookkeeping that follows a rename into Trash: private row, form

@@ -146,8 +146,15 @@ pub fn move_db_files_checked(from: &Path, to: &Path) -> std::io::Result<()> {
         a.push(suffix);
         b.push(suffix);
         let (a, b) = (PathBuf::from(a), PathBuf::from(b));
-        if a != b && std::fs::symlink_metadata(&a).is_ok() {
-            crate::files::rename_noreplace(&a, &b)?;
+        if a != b {
+            match std::fs::symlink_metadata(&a) {
+                Ok(_) => crate::files::rename_noreplace(&a, &b)?,
+                // A missing sidecar needs no move; any other error (permission,
+                // I/O) must not be mistaken for absence and leave answers
+                // behind while the receipt completes.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
         }
     }
     Ok(())

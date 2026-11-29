@@ -5855,4 +5855,132 @@ describe("PhotosPage", () => {
     }
   });
 
+  it("sends the listed photo's identity token with a delete", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    const photo = {
+      drive_id: "a",
+      path: "one.jpg",
+      name: "one.jpg",
+      size: 1200,
+      taken_at: 1_700_000_000,
+      width: 4000,
+      height: 3000,
+      thumb: "/t1",
+      kind: "image",
+      camera_make: "Acme",
+      camera_model: "X1",
+      lens: "35mm",
+      iso: 100,
+      flash: 0,
+      duration_secs: 0,
+    };
+    stubPhotosFetch({ photosItems: [photo] });
+    const baseFetch = globalThis.fetch;
+    /** @type {{ ident: string|null, size: string|null }[]} */
+    const deletes = [];
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if ((init?.method || "GET").toUpperCase() === "DELETE") {
+        const params = new URL(String(url), "http://luna.local").searchParams;
+        deletes.push({ ident: params.get("ident"), size: params.get("size") });
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client });
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+
+    await waitFor(() => expect(deletes).toHaveLength(1));
+    expect(deletes[0].size).toBe("1200");
+    expect(deletes[0].ident).toBe(
+      ["one.jpg", 1200, 1_700_000_000, "image", 4000, 3000, "Acme", "X1", "35mm", 100, 0, 0]
+        .map((value) => String(value))
+        .join("\0"),
+    );
+  });
+
+  it("keeps the receipt id when a fallback proves the move but the receipt probe fails", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    stubPhotosFetch({
+      photosItems: [
+        {
+          drive_id: "a",
+          path: "one.jpg",
+          name: "one.jpg",
+          size: 1200,
+          taken_at: 1_700_000_000,
+          thumb: "/t1",
+          kind: "image",
+        },
+      ],
+    });
+    const baseFetch = globalThis.fetch;
+    const jsonHeaders = { "Content-Type": "application/json" };
+    /** @type {(string|null)[]} */
+    const deleteOps = [];
+    /** @type {(string|null)[]} */
+    const receiptOps = [];
+    /** @type {{name: string, original_path: string, kind: string}[]} */
+    const trashEntries = [];
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      const u = String(url);
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "DELETE" && u.includes("?path=")) {
+        deleteOps.push(new URL(u, "http://luna.local").searchParams.get("op"));
+        // The move lands but its answer is lost; no receipt can be read yet.
+        trashEntries.push({ name: "1710000000-one.jpg", original_path: "one.jpg", kind: "file" });
+        throw new TypeError("Failed to fetch");
+      }
+      if (method === "GET" && u.includes("/files/delete-receipt?")) {
+        receiptOps.push(new URL(u, "http://luna.local").searchParams.get("op"));
+        // Receipt repair is unavailable, so the fallback must decide this move.
+        return new Response("{}", { status: 500, headers: jsonHeaders });
+      }
+      if (method === "GET" && u.includes("/files/stat?")) {
+        return new Response(
+          JSON.stringify({ error: "missing", code: "not_found" }),
+          { status: 404, headers: jsonHeaders },
+        );
+      }
+      if (method === "GET" && u.includes(".luna-trash")) {
+        return new Response(JSON.stringify(trashEntries), { status: 200, headers: jsonHeaders });
+      }
+      return baseFetch(url, init);
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client, withToaster: true });
+
+    fireEvent.click(await screen.findByLabelText("one.jpg"));
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Move to trash?" })).getByRole("button", {
+        name: "Move to trash",
+      }),
+    );
+    await waitFor(() => expect(deleteOps).toHaveLength(1));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Move to trash?" }),
+      ).not.toBeInTheDocument(),
+    );
+
+    // A fallback success with an unsettled receipt must leave the id in place:
+    // reopening the photo probes the same receipt rather than minting a fresh
+    // one that cannot repair the original move.
+    fireEvent.click(screen.getByLabelText("one.jpg"));
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Move to trash?" })).getByRole("button", {
+        name: "Move to trash",
+      }),
+    );
+    await waitFor(() => expect(receiptOps.length).toBeGreaterThanOrEqual(2));
+    expect(new Set(receiptOps)).toEqual(new Set([deleteOps[0]]));
+    expect(deleteOps.every((op) => op === deleteOps[0])).toBe(true);
+  });
+
 });

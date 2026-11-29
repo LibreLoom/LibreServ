@@ -358,6 +358,34 @@ function photoFingerprint(photo) {
 }
 
 /**
+ * Identity token from the row lunad listed this photo as. A file of the same
+ * size at the same path carries different metadata, so the token lets the
+ * DELETE name the exact row the selection came from: a replacement cannot
+ * inherit a stale selection. Kept in step with `photo_index_identity` in
+ * `files/mod.rs`, which rebuilds it from the current index row.
+ * @param {PhotosPhoto} photo
+ * @returns {string}
+ */
+function photoIdentityToken(photo) {
+  return [
+    photo.name,
+    photo.size,
+    photo.taken_at,
+    photo.kind,
+    photo.width,
+    photo.height,
+    photo.camera_make,
+    photo.camera_model,
+    photo.lens,
+    photo.iso,
+    photo.flash,
+    photo.duration_secs,
+  ]
+    .map((value) => (value === undefined || value === null ? "" : String(value)))
+    .join("\0");
+}
+
+/**
  * lunad answers an expired op at DELETE time too: the check at the start of a
  * batch cannot see a receipt that ages out while a probe or delete is in
  * flight. The reply carries a stable code; older daemons only send the
@@ -405,14 +433,19 @@ async function deleteReceiptCompleted(photo, opId) {
  * that grant on deletion, so a 403 also counts the path as gone — but only a
  * new Trash entry, compared with the photo's own retained baseline, proves it
  * was this move and not an unrelated refusal. Every other answer fails safe.
+ * `receiptSettled` says whether lunad confirmed the receipt, which is the only
+ * proof that the bookkeeping around the move finished. A fallback success with
+ * an unsettled receipt keeps the operation id so a later probe can repair it.
  * @param {PhotosPhoto} photo
  * @param {Record<string, Set<string>|null>|undefined} snapshot
  * @param {Map<string, Set<string>|null>} retained
  * @param {string|undefined} [opId]
- * @returns {Promise<boolean>}
+ * @returns {Promise<{ moved: boolean, receiptSettled: boolean }>}
  */
 async function probeTrashMove(photo, snapshot, retained, opId) {
-  if (await deleteReceiptCompleted(photo, opId)) return true;
+  if (await deleteReceiptCompleted(photo, opId)) {
+    return { moved: true, receiptSettled: true };
+  }
   let pathGone = false;
   try {
     const probe = await apiFetch(
@@ -429,14 +462,15 @@ async function probeTrashMove(photo, snapshot, retained, opId) {
       pathGone = true;
     }
   } catch {
-    return false;
+    return { moved: false, receiptSettled: false };
   }
-  if (!pathGone) return false;
-  return trashHasNewEntry(
+  if (!pathGone) return { moved: false, receiptSettled: false };
+  const moved = await trashHasNewEntry(
     photo,
     /** @type {Record<string, Set<string>|null>} */ (snapshot),
     retained,
   );
+  return { moved, receiptSettled: false };
 }
 
 const loadPlacesMap = () => import("../components/photos/PlacesMap.jsx");
@@ -2029,11 +2063,12 @@ export default function PhotosPage() {
   });
 
   /** Finish one confirmed lightbox move, whether its DELETE answered or a
-   * receipt reconciled a lost answer. */
-  const finishSingleTrash = (photo) => {
+   * receipt reconciled a lost answer. `keepReceiptId` leaves the operation id
+   * in place when the fallback proved the move but receipt repair failed. */
+  const finishSingleTrash = (photo, { keepReceiptId = false } = {}) => {
     setTrashPhoto(null);
     setLightbox(null);
-    forgetTrashMove(photo);
+    if (!keepReceiptId) forgetTrashMove(photo);
     addToast({
       type: "success",
       message: "Moved to Trash.",
@@ -2073,18 +2108,26 @@ export default function PhotosPage() {
       // before another DELETE: the receipt alone settles a landed move even
       // when the path was reused or the grant revoked.
       if (trashBaselineRef.current.has(key)) {
-        const moved = await probeTrashMove(photo, undefined, trashBaselineRef.current, op);
-        if (moved) return true;
+        const { moved, receiptSettled } = await probeTrashMove(
+          photo,
+          undefined,
+          trashBaselineRef.current,
+          op,
+        );
+        if (moved) return { reconciled: true, keepReceiptId: !receiptSettled };
       }
       let url = `/api/v1/drives/${photo.drive_id}/files?path=${encodeURIComponent(photo.path)}&op=${encodeURIComponent(op)}`;
-      if (typeof photo.size === "number") url += `&size=${photo.size}`;
+      if (typeof photo.size === "number") {
+        url += `&size=${photo.size}`;
+        url += `&ident=${encodeURIComponent(photoIdentityToken(photo))}`;
+      }
       // Keep the id only now that a DELETE is actually attempted. A cancelled
       // dialog must not leave an id that later looks expired on confirmation.
       trashOpRef.current.set(key, op);
       await deleteJson(url);
-      return false;
+      return { reconciled: false, keepReceiptId: false };
     },
-    onSuccess: (_reconciled, { photo }) => finishSingleTrash(photo),
+    onSuccess: ({ keepReceiptId }, { photo }) => finishSingleTrash(photo, { keepReceiptId }),
     onError: async (err, { photo, op }, before) => {
       if (err.message === EXPIRED_MOVE_MESSAGE || isExpiredReceiptError(err)) {
         // The photo may already be in Trash and the path may now hold someone
@@ -2102,9 +2145,17 @@ export default function PhotosPage() {
       }
       // The DELETE may have landed before the answer was lost. Only its
       // receipt can prove that when the path was reused or a grant revoked.
-      const landed = await probeTrashMove(photo, before, trashBaselineRef.current, op);
+      const { moved: landed, receiptSettled } = await probeTrashMove(
+        photo,
+        before,
+        trashBaselineRef.current,
+        op,
+      );
       if (landed) {
-        finishSingleTrash(photo);
+        // A fallback success with an unsettled receipt proves the file moved
+        // but not that lunad finished its records. Keep the id so the next
+        // probe can still repair that receipt instead of forgetting it here.
+        finishSingleTrash(photo, { keepReceiptId: !receiptSettled });
         return;
       }
       // Keep the pre-delete baseline for a retry that has no receipt to read.
@@ -2217,8 +2268,9 @@ export default function PhotosPage() {
    * @param {number | undefined} token
    * @param {PhotosPhoto[]} [skipped]
    * @param {PhotosPhoto[]} [blocked]
+   * @param {Set<string>} [keepIds] photos whose receipt repair has not finished; their ids stay for a later probe
    */
-  const finishTrashBatch = (moved, token, skipped = [], blocked = []) => {
+  const finishTrashBatch = (moved, token, skipped = [], blocked = [], keepIds = new Set()) => {
     // A batch that finishes after its dialog was dismissed must not close a
     // newer confirmation that happens to be open now.
     if (trashBulkOpenRef.current && trashBulkTokenRef.current === token) {
@@ -2243,7 +2295,9 @@ export default function PhotosPage() {
     }
     reportSkippedTrashPhotos(skipped);
     reportBlockedTrashPhotos(blocked);
-    for (const photo of moved) forgetTrashMove(photo);
+    for (const photo of moved) {
+      if (!keepIds.has(photoSelectionKey(photo))) forgetTrashMove(photo);
+    }
     queryClient.invalidateQueries({ queryKey: ["photos"] });
     queryClient.invalidateQueries({ queryKey: ["photos-duplicates"] });
     queryClient.invalidateQueries({ queryKey: ["photos-albums"] });
@@ -2294,6 +2348,8 @@ export default function PhotosPage() {
       const { items, trashed, before, ops } = args;
       /** @type {PhotosPhoto[]} */
       const blocked = args.blocked || (args.blocked = []);
+      /** @type {Set<string>} */
+      const keepIds = new Set();
       for (const photo of items) {
         const key = photoSelectionKey(photo);
         const op = ops?.get(key);
@@ -2313,7 +2369,7 @@ export default function PhotosPage() {
         // the path in the meantime, and that DELETE would remove their file.
         // The receipt answers this without needing the original path at all.
         if (trashBaselineRef.current.has(key)) {
-          const moved = await probeTrashMove(
+          const { moved, receiptSettled } = await probeTrashMove(
             photo,
             /** @type {Record<string, Set<string>|null>|undefined} */ (before),
             trashBaselineRef.current,
@@ -2321,7 +2377,11 @@ export default function PhotosPage() {
           );
           if (moved) {
             trashed.push(photo);
-            forgetTrashMove(photo);
+            // The fallback can prove the file landed while lunad still has
+            // bookkeeping to repair. Keep the id so the next probe can settle
+            // that receipt instead of losing it with the photo.
+            if (receiptSettled) forgetTrashMove(photo);
+            else keepIds.add(key);
             continue;
           }
         }
@@ -2330,7 +2390,10 @@ export default function PhotosPage() {
         // trashing the replacement.
         let url = `/api/v1/drives/${photo.drive_id}/files?path=${encodeURIComponent(photo.path)}`;
         if (op) url += `&op=${encodeURIComponent(op)}`;
-        if (typeof photo.size === "number") url += `&size=${photo.size}`;
+        if (typeof photo.size === "number") {
+          url += `&size=${photo.size}`;
+          url += `&ident=${encodeURIComponent(photoIdentityToken(photo))}`;
+        }
         // Retain the attempted id for a retry after a lost answer. A photo
         // that was never deleted has no id waiting to expire in `trashOpRef`.
         if (op) trashOpRef.current.set(key, op);
@@ -2349,8 +2412,9 @@ export default function PhotosPage() {
         }
         trashed.push(photo);
       }
+      return keepIds;
     },
-    onSuccess: (_d, args) => {
+    onSuccess: (keepIds, args) => {
       const { items, token, skipped, blocked = [] } = args;
       const blockedKeys = new Set(blocked.map(photoSelectionKey));
       finishTrashBatch(
@@ -2358,6 +2422,7 @@ export default function PhotosPage() {
         token,
         skipped,
         blocked,
+        keepIds,
       );
     },
     onError: async (err, args, before) => {
@@ -2392,18 +2457,36 @@ export default function PhotosPage() {
       const settled = new Set([...trashed, ...(blocked || [])].map(photoSelectionKey));
       const pending = items.filter((photo) => !settled.has(photoSelectionKey(photo)));
       const failed = pending[0];
-      const landedInTrash = failed
+      const failedKey = failed ? photoSelectionKey(failed) : undefined;
+      const probe = failed
         ? await probeTrashMove(
           failed,
           /** @type {Record<string, Set<string>|null>} */ (before),
           trashBaselineRef.current,
           ops?.get(photoSelectionKey(failed)),
         )
-        : false;
+        : { moved: false, receiptSettled: false };
+      const landedInTrash = probe.moved;
       const retry = pending.slice(landedInTrash ? 1 : 0);
       // The uncertain one counts as moved only when the probe confirmed it.
       const confirmed = failed && landedInTrash ? [...trashed, failed] : trashed;
-      for (const photo of confirmed) forgetTrashMove(photo);
+      /** @type {Set<string>} */
+      const keepIds = new Set();
+      for (const photo of confirmed) {
+        // A fallback success with an unsettled receipt proves the file landed
+        // but not that lunad finished its records. Keep this photo's id so a
+        // later probe can still repair the receipt.
+        if (
+          failedKey
+          && photoSelectionKey(photo) === failedKey
+          && landedInTrash
+          && !probe.receiptSettled
+        ) {
+          keepIds.add(failedKey);
+          continue;
+        }
+        forgetTrashMove(photo);
+      }
       if (failed && !landedInTrash) {
         // The photo goes back into the retry list with its outcome unresolved.
         // Keep the baseline that predates its own delete: if this dialog is
@@ -2416,7 +2499,7 @@ export default function PhotosPage() {
         // The final delete landed but its response was lost. Treat the batch
         // like an all-success one so it gets a toast, selection cleanup and a
         // single refresh instead of finishing silently with an empty list.
-        finishTrashBatch(confirmed, token, skipped, blocked);
+        finishTrashBatch(confirmed, token, skipped, blocked, keepIds);
         return;
       }
       // Confirmably moved photos changed the grid and album covers whether or
