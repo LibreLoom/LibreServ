@@ -1854,16 +1854,28 @@ export default function PhotosPage() {
     if (!drives.isSuccess) return;
     if (readyHomesKey === knownReadyHomesRef.current) return;
     let active = true;
-    // Record the key only after the sweep succeeds. A failed request leaves
-    // the key unset, so the next drive refresh retries instead of losing the
-    // cleanup when the client drops its operation id.
-    postJson("/api/v1/photos/reconcile", {})
-      .then(() => {
-        if (active) knownReadyHomesRef.current = readyHomesKey;
-      })
-      .catch(() => {});
+    let timer;
+    // Record the key only when lunad reports no pending work. A failed request
+    // or a partial sweep leaves it unset and schedules another pass, so a home
+    // that is still away can finish the cleanup once it comes back.
+    const sweep = () => {
+      postJson("/api/v1/photos/reconcile", {})
+        .then((answer) => {
+          if (!active) return;
+          if (answer?.retry_needed) {
+            timer = window.setTimeout(sweep, 2000);
+            return;
+          }
+          knownReadyHomesRef.current = readyHomesKey;
+        })
+        .catch(() => {
+          if (active) timer = window.setTimeout(sweep, 2000);
+        });
+    };
+    sweep();
     return () => {
       active = false;
+      if (timer) window.clearTimeout(timer);
     };
   }, [drives.isSuccess, drives.dataUpdatedAt, readyHomesKey]);
 

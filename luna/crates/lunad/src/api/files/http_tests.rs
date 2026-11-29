@@ -22,6 +22,7 @@ fn test_app_with_state(
 ) -> (tempfile::TempDir, axum::Router, crate::AppState) {
     let dir = tempfile::tempdir().unwrap();
     let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+    crate::photos::set_test_host_db_path(&dir.path().join("luna.db"));
     let prefix = luna_core::marker::pick_prefix(mount).unwrap();
     crate::drives::drive_db::create(
         mount,
@@ -7449,6 +7450,94 @@ fn retiring_the_last_membership_forgets_the_album_home() {
     }
 }
 
+/// An ordinary Trash entry has no private row. An expired cleanup must still
+/// recognise the landed file by the generation recorded before the move and
+/// finish its deferred home work.
+#[test]
+fn an_expired_cleanup_recognises_an_ordinary_trash_entry() {
+    let photos_mount = tempfile::tempdir().unwrap();
+    std::fs::write(photos_mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, _app, state) = test_app_with_state(photos_mount.path());
+    let op = "op-ordinary-trash-cleanup";
+    files::set_test_trash_nonce(op, 1_710_000_700);
+    let prefix = files::trash_entry_prefix(op);
+    let entry = format!("{prefix}-photo.jpg");
+
+    let albums_mount = tempfile::tempdir().unwrap();
+    let albums_prefix = luna_core::marker::pick_prefix(albums_mount.path()).unwrap();
+    crate::drives::drive_db::create(
+        albums_mount.path(),
+        &luna_core::marker::Marker::new("albums", "Albums"),
+        &albums_prefix,
+    )
+    .unwrap();
+    let (generation, user_id) = {
+        let conn = state.db.lock().unwrap();
+        crate::db::upsert_drive(
+            &conn,
+            "albums",
+            "Albums",
+            "as_is",
+            "ext4",
+            "sdb",
+            albums_mount.path().to_str().unwrap(),
+        )
+        .unwrap();
+        files::note_album_ref_home(&conn, "photos", "photo.jpg", "albums").unwrap();
+        let proof = files::source_content_at(&photos_mount.path().join("photo.jpg"))
+            .unwrap()
+            .unwrap();
+        files::record_photo_cleanup_owner(&conn, "photos", op, "photo.jpg", Some(&proof)).unwrap();
+        let dconn = crate::photos::open_drive_db(photos_mount.path()).unwrap();
+        let generation: String = dconn
+            .query_row(
+                "SELECT generation FROM photo_cleanup_owners WHERE op_id = ?1",
+                [op],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (
+            generation,
+            crate::db::get_user_by_username(&conn, "max")
+                .unwrap()
+                .unwrap()
+                .id,
+        )
+    };
+    {
+        let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO albums (id, owner_user_id, name, created_at, cover_path, cover_drive_id) VALUES ('trip', 'u1', 'Trip', 1, 'photo.jpg', 'photos')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO album_items (album_id, drive_id, path, added_at, membership_id, generation) VALUES ('trip', 'photos', 'photo.jpg', 1, 'a-old', ?1)",
+            [&generation],
+        )
+        .unwrap();
+    }
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_pending_photo_cleanup(&conn, op, &user_id, "photos", "photo.jpg").unwrap();
+        files::note_pending_photo_cleanup_entry(&conn, op, &format!(".luna-trash/{entry}"))
+            .unwrap();
+        files::delete_to_trash_prefixed(&conn, "photos", "photo.jpg", Some(&prefix)).unwrap();
+        files::reconcile_pending_photo_cleanup(&conn, "photos", op).unwrap();
+        assert!(files::pending_photo_cleanup(&conn, op).unwrap().is_none());
+    }
+    let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+    let old: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM album_items WHERE membership_id = 'a-old'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(old, 0, "the ordinary photo's cleanup ran");
+    files::clear_test_trash_nonce(op);
+}
+
 /// A home that comes back must settle an expired cleanup even after the client
 /// has dropped the operation id. The sweep does not need a probe from the UI.
 #[test]
@@ -7460,7 +7549,7 @@ fn a_sweep_settles_an_expired_cleanup_without_a_client_id() {
     let (_albums_dir, albums_mount) = setup_expired_cleanup(&state, op);
     {
         let conn = state.db.lock().unwrap();
-        let settled = files::reconcile_pending_photo_work(&conn).unwrap();
+        let settled = files::reconcile_pending_photo_work(&conn).unwrap().settled;
         assert!(settled >= 1);
         assert!(files::pending_photo_cleanup(&conn, op).unwrap().is_none());
     }
@@ -7473,6 +7562,34 @@ fn a_sweep_settles_an_expired_cleanup_without_a_client_id() {
         )
         .unwrap();
     assert_eq!(old, 0, "the sweep purged the returned home's membership");
+}
+
+/// A partial sweep must say so instead of answering success. The caller keeps
+/// retrying while a row is still pending.
+#[test]
+fn a_sweep_reports_retry_when_an_item_cannot_settle() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let op = "op-retry-needed";
+    let conn = state.db.lock().unwrap();
+    files::note_pending_photo_cleanup(&conn, op, "u1", "photos", "..").unwrap();
+    let swept = files::reconcile_pending_photo_work(&conn).unwrap();
+    assert_eq!(swept.settled, 0);
+    assert!(swept.retry_needed, "the pending row needs another pass");
+    assert!(files::pending_photo_cleanup(&conn, op).unwrap().is_some());
+}
+
+/// Evicting a thumbnail must advance the revision that a conditional cache
+/// fill checks, so a read started before the eviction cannot refill the slot.
+#[test]
+fn a_replaced_thumbnail_advances_the_cache_revision() {
+    let before = crate::photos::thumb_cache_revision("photos", "x.jpg");
+    crate::photos::thumb_replaced("photos", "x.jpg");
+    assert_eq!(
+        crate::photos::thumb_cache_revision("photos", "x.jpg"),
+        before + 1
+    );
 }
 
 /// An expired pending row is a cleanup note for a move that landed, not a
@@ -7680,13 +7797,14 @@ fn thumbnails_carry_the_indexed_generation_in_their_url() {
     assert_ne!(second.thumb, first.thumb, "the cached URL changed");
 }
 
-/// A verified rename carries album memberships and covers across homes.
+/// A verified rename carries album memberships and covers across homes, and
+/// advances the host index's home note that delete snapshots read.
 #[test]
 fn a_verified_rename_moves_album_memberships_and_covers_in_each_home() {
     let photos_mount = tempfile::tempdir().unwrap();
     let albums_mount = tempfile::tempdir().unwrap();
     std::fs::write(photos_mount.path().join("photo.jpg"), vec![b'a'; 1200]).unwrap();
-    let (_dir, _app, _state) = test_app_with_state(photos_mount.path());
+    let (_dir, _app, state) = test_app_with_state(photos_mount.path());
     let photo = crate::photos::index_one("photos", photos_mount.path(), "photo.jpg")
         .unwrap()
         .unwrap();
@@ -7721,6 +7839,8 @@ fn a_verified_rename_moves_album_memberships_and_covers_in_each_home() {
             &photo.generation,
         )
         .unwrap();
+        let host = state.db.lock().unwrap();
+        files::note_album_ref_home(&host, "photos", "photo.jpg", "albums").unwrap();
     }
     std::fs::rename(
         photos_mount.path().join("photo.jpg"),
@@ -7746,6 +7866,18 @@ fn a_verified_rename_moves_album_memberships_and_covers_in_each_home() {
         .unwrap();
     assert_eq!(path, "moved.jpg", "the membership followed the rename");
     assert_eq!(cover, "moved.jpg", "the album cover followed the rename");
+    {
+        let host = state.db.lock().unwrap();
+        let host_path: String = host
+            .query_row(
+                "SELECT path FROM photo_album_ref_homes
+                 WHERE drive_id = 'photos' AND home_drive = 'albums'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(host_path, "moved.jpg", "the host note followed the rename");
+    }
     let moved_generation: String = {
         let conn = crate::photos::open_drive_db(photos_mount.path()).unwrap();
         conn.query_row(
@@ -7932,6 +8064,78 @@ fn trash_form_staging_journals_both_ends_of_a_transfer() {
     assert_eq!(pair.0, pair.1, "a completed transfer has one location");
 }
 
+/// A crash between the uploads move and the answers move leaves a form's
+/// companions at different endpoints. Replay must finish the answer from the
+/// live form while leaving the already-landed uploads alone.
+#[tokio::test]
+async fn a_split_form_sidecar_transfer_replays_each_companion() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"original answers").unwrap();
+    let uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
+
+    let (dir, app, _state) = test_app_with_state(mount.path());
+    let op = "op-split-form-sidecars";
+    files::set_test_trash_nonce(op, 1_710_000_700);
+    let prefix = files::trash_entry_prefix(op);
+    let entry = format!("{prefix}-rsvp.lunaform");
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let landed = layout.trash_dir(mount.path()).join(&entry);
+    {
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        let planned =
+            files::planned_trash_path(&conn, "photos", "forms/rsvp.lunaform", &prefix).unwrap();
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "forms/rsvp.lunaform").unwrap();
+        let user = crate::db::get_user_by_username(&conn, "max")
+            .unwrap()
+            .unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            &user.id,
+            "photos",
+            "forms/rsvp.lunaform",
+            None,
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        files::note_trash_form_staging(&conn, op, &entry).unwrap();
+        files::note_trash_form_staging_sidecar_paths(&conn, op, Some(&landed), Some(&form))
+            .unwrap();
+        files::delete_to_trash_prefixed(&conn, "photos", "forms/rsvp.lunaform", Some(&prefix))
+            .unwrap();
+    }
+    // The interrupted attempt got the uploads to the landed entry but stopped
+    // before the answers database moved.
+    let landed_uploads = crate::api::forms::files_dir_for(mount.path(), &landed).unwrap();
+    std::fs::rename(&uploads, &landed_uploads).unwrap();
+    assert!(answers.exists());
+
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let uri = format!("/api/v1/drives/photos/files/delete-receipt?op={op}");
+    let replay = call(
+        &app,
+        json_req(Method::GET, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+
+    let staged_answers = crate::api::forms::responses_db_for(mount.path(), &landed).unwrap();
+    assert_eq!(std::fs::read(&staged_answers).unwrap(), b"original answers");
+    assert!(!answers.exists(), "the answer source is empty after replay");
+    assert!(
+        landed_uploads.join("upload.txt").exists(),
+        "the uploads stayed at the landed entry"
+    );
+    files::clear_test_trash_nonce(op);
+}
+
 /// Cleanup intent lands before the rename; the entry it names is filled in at
 /// the same moment as the receipt destination, not after the move returns.
 #[test]
@@ -7965,8 +8169,10 @@ fn a_second_rename_carries_the_deferred_membership_forward() {
         &conn, "photos", "a.jpg", "b.jpg", "albums", "gen-b", "gen-a",
     )
     .unwrap();
-    files::carry_pending_album_ref_renames_forward(&conn, "photos", "b.jpg", "c.jpg", "gen-c")
-        .unwrap();
+    files::carry_pending_album_ref_renames_forward(
+        &conn, "photos", "b.jpg", "c.jpg", "gen-c", "gen-b",
+    )
+    .unwrap();
     let pending = files::pending_album_ref_renames(&conn).unwrap();
     assert_eq!(pending.len(), 1, "the note moved forward, not duplicated");
     assert_eq!(pending[0].from_path, "a.jpg", "membership is still there");
@@ -7976,6 +8182,31 @@ fn a_second_rename_carries_the_deferred_membership_forward() {
     );
     assert_eq!(pending[0].generation, "gen-c");
     assert_eq!(pending[0].source_generation, "gen-a", "replay stays scoped");
+}
+
+/// A replacement renamed onto the old destination must not inherit the
+/// deferred membership of the file that was there before. Matching only the
+/// path would chain the wrong file's row forward.
+#[test]
+fn a_replacement_does_not_inherit_a_deferred_membership() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    files::note_pending_album_ref_rename(
+        &conn, "photos", "a.jpg", "b.jpg", "albums", "gen-b", "gen-a",
+    )
+    .unwrap();
+    files::carry_pending_album_ref_renames_forward(
+        &conn,
+        "photos",
+        "b.jpg",
+        "c.jpg",
+        "gen-c",
+        "some-other-generation",
+    )
+    .unwrap();
+    let pending = files::pending_album_ref_renames(&conn).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].to_path, "b.jpg", "the original row is untouched");
+    assert_eq!(pending[0].generation, "gen-b");
 }
 
 /// The host index is what delete snapshots read for album homes, so a verified

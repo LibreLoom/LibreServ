@@ -21,6 +21,75 @@ const PHOTOS_DOWNLOAD_ZIP_MAX: usize = 200;
 type ApiError = (StatusCode, Json<Value>);
 type DriveMounts = Vec<(String, PathBuf)>;
 
+/// Which generation and indexer revision the bytes currently in the RAM cache
+/// were filled for. A read that started before a reindex or a full-quality
+/// swap must not pass as a hit for the new generation or refill the cache
+/// after the indexer evicted it.
+#[derive(Clone)]
+struct ThumbFillMeta {
+    generation: String,
+    revision: u64,
+}
+
+static THUMB_FILL_META: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, ThumbFillMeta>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn thumb_slot_key(drive_id: &str, rel: &str) -> String {
+    format!("{drive_id}\0{rel}")
+}
+
+/// A cache hit is usable only when the bytes were filled for this generation
+/// and no replacement has bumped the slot since. Anything else is dropped so
+/// the next request reads the file again.
+fn cached_thumb(
+    state: &AppState,
+    drive_id: &str,
+    rel: &str,
+    generation: Option<&str>,
+) -> Option<crate::drives::ram_cache::ThumbBytes> {
+    let key = thumb_slot_key(drive_id, rel);
+    let meta = THUMB_FILL_META
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned();
+    let Some(cached) = state.ram_cache.get_thumb(drive_id, rel) else {
+        THUMB_FILL_META
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        return None;
+    };
+    let usable = meta.as_ref().is_some_and(|m| {
+        m.revision == photos::thumb_cache_revision(drive_id, rel)
+            && generation.is_none_or(|g| !g.is_empty() && m.generation == g)
+    });
+    if usable {
+        Some(cached)
+    } else {
+        state.ram_cache.invalidate_thumb(drive_id, rel);
+        THUMB_FILL_META
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        None
+    }
+}
+
+fn note_thumb_fill(drive_id: &str, rel: &str, generation: &str, revision: u64) {
+    THUMB_FILL_META
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(
+            thumb_slot_key(drive_id, rel),
+            ThumbFillMeta {
+                generation: generation.to_string(),
+                revision,
+            },
+        );
+}
+
 fn is_admin(user: &crate::auth::CurrentUser) -> bool {
     user.role == "admin"
 }
@@ -253,7 +322,7 @@ struct ThumbQuery {
     /// Indexed generation included in listing URLs so a reindexed file gets a
     /// fresh cache key. The bytes come from the drive, not from this value.
     #[serde(default, rename = "gen")]
-    _generation: Option<String>,
+    generation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -954,13 +1023,15 @@ async fn reconcile(
             "Luna's index is busy. Try again.",
         )
     })?;
-    let settled = crate::files::reconcile_pending_photo_work(&conn).map_err(|_| {
+    let swept = crate::files::reconcile_pending_photo_work(&conn).map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna couldn't finish that cleanup. Try again.",
         )
     })?;
-    Ok(Json(json!({ "ok": true, "settled": settled })))
+    Ok(Json(
+        json!({ "ok": true, "settled": swept.settled, "retry_needed": swept.retry_needed }),
+    ))
 }
 
 async fn thumb(
@@ -976,7 +1047,14 @@ async fn thumb(
         ));
     }
     let small = query.size.as_deref() == Some("s");
-    if !small && let Some(cached) = state.ram_cache.get_thumb(&query.drive_id, &query.path) {
+    if !small
+        && let Some(cached) = cached_thumb(
+            &state,
+            &query.drive_id,
+            &query.path,
+            query.generation.as_deref(),
+        )
+    {
         return serve_thumb_bytes(
             cached.bytes,
             "image/jpeg",
@@ -1036,7 +1114,7 @@ async fn thumb(
     // The listing URL carries the generation this request was made for. An
     // in-flight read that started before a reindex must not refill the cache
     // with the previous capture's bytes after its eviction.
-    let requested_generation = query._generation.clone();
+    let requested_generation = query.generation.clone();
     let mut resp = serve_thumb_file_with_generation(
         &state,
         &query.drive_id,
@@ -1084,6 +1162,10 @@ async fn serve_thumb_file_with_generation(
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
+    // Captured before the read and checked again after it: a reindex that
+    // replaces or evicts this slot mid-read bumps the revision, and the bytes
+    // read before it must not be inserted into the cache afterwards.
+    let cache_revision = photos::thumb_cache_revision(drive_id, rel);
     // A full-quality upgrade evicts the cache without changing the indexed
     // generation. Stamp the fill with the file it started from so a read that
     // began before that swap cannot repopulate the cache afterwards.
@@ -1162,10 +1244,19 @@ async fn serve_thumb_file_with_generation(
     };
     // One allocation, shared with the cache — no second copy of the bytes.
     let arc: std::sync::Arc<[u8]> = std::sync::Arc::from(bytes.into_boxed_slice());
-    if still_same_file && still_same_generation {
+    if still_same_file
+        && still_same_generation
+        && photos::thumb_cache_revision(drive_id, rel) == cache_revision
+    {
         state
             .ram_cache
             .put_thumb_arc(drive_id, rel, arc.clone(), mtime_secs);
+        note_thumb_fill(
+            drive_id,
+            rel,
+            requested_generation.unwrap_or_default(),
+            cache_revision,
+        );
     }
     serve_thumb_bytes(arc, "image/jpeg", mtime_secs, etag, headers)
 }

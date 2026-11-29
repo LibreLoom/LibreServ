@@ -682,7 +682,7 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
                 // The fresh URL carries the new generation, but the full-size
                 // RAM cache is keyed by path: drop the old bytes now so that
                 // request cannot be answered with the previous picture.
-                crate::drives::ram_cache::thumb_replaced(drive_id, &rel);
+                thumb_replaced(drive_id, &rel);
             }
 
             todo.push(ScanWork {
@@ -1026,6 +1026,38 @@ pub fn indexed_generation(root: &Path, rel: &str) -> Option<String> {
     .ok()
 }
 
+/// Cache revision for one thumbnail slot. Every replacement or eviction of
+/// that slot bumps it, so a read that started before the bump can tell that its
+/// bytes are stale before it refills the cache.
+static THUMB_CACHE_REVISIONS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, u64>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn thumb_slot_key(drive_id: &str, rel: &str) -> String {
+    format!("{drive_id}\0{rel}")
+}
+
+pub fn thumb_cache_revision(drive_id: &str, rel: &str) -> u64 {
+    let g = THUMB_CACHE_REVISIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    g.get(&thumb_slot_key(drive_id, rel)).copied().unwrap_or(0)
+}
+
+/// A thumbnail was replaced by the indexer: evict it everywhere and bump the
+/// revision the read path checks before inserting bytes it may have read
+/// before this call.
+pub fn thumb_replaced(drive_id: &str, rel: &str) {
+    {
+        let mut g = THUMB_CACHE_REVISIONS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let slot = g.entry(thumb_slot_key(drive_id, rel)).or_insert(0);
+        *slot = slot.wrapping_add(1);
+    }
+    crate::drives::ram_cache::thumb_replaced(drive_id, rel);
+}
+
 /// Fast path: EXIF + DB row so the photo shows in the timeline immediately.
 /// Thumbnails are filled in by [`finish_thumb`].
 pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<Option<()>> {
@@ -1067,7 +1099,7 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
         remove_previews(root, drive_id, rel);
         // A new generation changes the thumbnail URL; the RAM cache does not
         // know that generation, so evict the bytes of the old capture here.
-        crate::drives::ram_cache::thumb_replaced(drive_id, rel);
+        thumb_replaced(drive_id, rel);
     }
     let meta = crate::photos::exif::capture_meta(&path_buf).unwrap_or_default();
     let taken_at = meta.taken_at.unwrap_or(0);
@@ -1305,6 +1337,37 @@ pub fn purge_album_item_refs_on_mounts(mounts: &[(String, PathBuf)], drive_id: &
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The central luna.db lives in a tempdir in unit tests, so the host note
+    /// a verified rename updates must be opened from the test's own path.
+    static TEST_HOST_DB_PATH: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Point verified renames at this test's central database. The path is kept on
+/// the calling thread because every daemon regression runs on that thread.
+#[cfg(test)]
+pub fn set_test_host_db_path(path: &std::path::Path) {
+    TEST_HOST_DB_PATH.with(|p| *p.borrow_mut() = Some(path.to_path_buf()));
+}
+
+fn host_db_path() -> std::path::PathBuf {
+    #[cfg(test)]
+    if let Some(path) = TEST_HOST_DB_PATH.with(|p| p.borrow().clone()) {
+        return path;
+    }
+    #[cfg(not(test))]
+    let config = crate::config::Config::from_env().overlay_from_args();
+    #[cfg(test)]
+    let config = crate::config::Config::from_env();
+    config.data_dir.join("luna.db")
+}
+
+fn host_db_conn() -> anyhow::Result<rusqlite::Connection> {
+    crate::db::open(&host_db_path())
+}
+
 /// Move an indexed path (same drive). Falls back to remove+reindex if the
 /// destination is media that still needs a fresh EXIF pass.
 pub fn rename_indexed_path(
@@ -1395,12 +1458,13 @@ pub fn rename_indexed_path(
             from,
             to,
             &generation,
+            &prior_generation,
         )
         .map_err(anyhow::Error::new)?;
         // The file at `to` has a new generation; any cached bytes under either
         // name describe the old capture.
-        crate::drives::ram_cache::thumb_replaced(drive_id, from);
-        crate::drives::ram_cache::thumb_replaced(drive_id, to);
+        thumb_replaced(drive_id, from);
+        thumb_replaced(drive_id, to);
         // Rows and the album covers they may back move together, in each
         // home's own database. A raw UPDATE here would leave covers behind and
         // would miss albums whose home is another drive. A home that cannot be
@@ -1410,6 +1474,15 @@ pub fn rename_indexed_path(
             .iter()
             .map(|(id, home_root, _)| (id.clone(), home_root.clone()))
             .collect();
+        // The host's note has a different shape from the drive's copy: it
+        // carries drive_id and lives in luna.db, not in this drive's microdb.
+        // Opening it here would fail on the drive table and abort after the
+        // photos row had already moved.
+        let host = if recorded_homes.is_empty() {
+            None
+        } else {
+            Some(host_db_conn()?)
+        };
         let failed = rename_album_item_refs_on_homes(&homes, drive_id, from, to, &generation);
         for (home_drive, _, source_generation) in &recorded_homes {
             if failed.iter().any(|(id, _)| id == home_drive) {
@@ -1429,8 +1502,10 @@ pub fn rename_indexed_path(
                 .map_err(anyhow::Error::new)?;
             // Delete snapshots read the host index. Leaving its home note at
             // the old path would record a home that no longer owns this ref.
-            crate::files::rename_album_ref_home(&conn, drive_id, from, to, home_drive)
-                .map_err(anyhow::Error::new)?;
+            if let Some(host) = &host {
+                crate::files::rename_album_ref_home(host, drive_id, from, to, home_drive)
+                    .map_err(anyhow::Error::new)?;
+            }
         }
         crate::files::move_photo_identity(&conn, from, to).map_err(anyhow::Error::new)?;
         let token = crate::files::photo_index_identity_at(&conn, to)
@@ -1669,7 +1744,7 @@ pub fn upgrade_thumbs(
             )?,
         };
         if size.is_some() {
-            crate::drives::ram_cache::thumb_replaced(drive_id, &rel);
+            thumb_replaced(drive_id, &rel);
             done += 1;
         }
     }
