@@ -254,7 +254,7 @@ function storageView() {
   return `<div class="col" style="flex:1;gap:12px">
     <div class="card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
       <div style="flex:1;min-width:200px"><h3>12.4 GB used</h3><div class="sub" style="color:inherit">48,212 messages and 9,730 attachments in this file</div></div>
-      <div style="flex:1;min-width:200px"><div class="sub" style="color:inherit">Can be freed by compacting: 1.1 GB</div></div>${btn('Free up space', 'trash')}
+      <div style="flex:1;min-width:200px"><div class="sub" style="color:inherit">Deleted messages still take up 1.1 GB until you free up space.</div></div>${btn('Free up space', 'trash')}
     </div>
     <div style="display:flex;gap:6px">${pill('By sender', 1)}${pill('By year')}${pill('By folder')}${pill('Largest messages')}</div>
     <div class="inner col" style="gap:10px">${rows.map(r => `<div style="display:flex;align-items:center;gap:12px"><span style="width:170px" class="clip">${r[0]}</span><div class="track" style="flex:1"><div class="bar" style="width:${r[2]}%"></div></div><span style="width:70px" class="right">${r[1]} MB</span>${btn('Delete', 'trash', 1)}</div>`).join('')}</div>
