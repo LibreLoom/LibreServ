@@ -144,18 +144,17 @@ export function healthyPreflight() {
       logs_path_writable: ok("storage", "Luna can write to its log folder."),
       meaning_search: ok("features", "Search also finds documents about what you type, in other words.", { more: "" }),
       network: ok("network", "Connected to your router or modem, with a path to the internet."),
-      // ntfs_support, search_inside and video_tools pass in lunad's recorded
-      // answer, and a passing check carries no `details` and no `more`. The
-      // setup warning scenario adds `more` to video_tools, which the recording
-      // never saw (see contract/known-gaps.js).
-      ntfs_support: ok("drives", "Luna can open drives formatted as NTFS, the format Windows uses for its own drives."),
+      // lunad's recording carries a passing row's empty `details.missing` and
+      // `more` for these three probes, as it does for heic_tools; the setup
+      // warning scenario replaces them with the real missing-tool text.
+      ntfs_support: ok("drives", "Luna can open drives formatted as NTFS, the format Windows uses for its own drives.", { details: { missing: [] }, more: "" }),
       office_pack: ok("features", "Document pack installed.", { details: { missing: [] }, more: "" }),
       photo_search: ok("features", "Search finds photos by what they show.", { more: "" }),
-      search_inside: ok("features", "Search finds words inside documents, scans, and screenshots."),
+      search_inside: ok("features", "Search finds words inside documents, scans, and screenshots.", { details: { missing: [] }, more: "" }),
       smart_tool: ok("drives", "Drive health checks are available.", { details: { missing: [] }, more: "" }),
       trim_tool: ok("drives", "Luna can run its weekly SSD (solid-state drive) upkeep."),
       update_signing: ok("system", "Updates are checked against Luna's signing key."),
-      video_tools: ok("features", "Video previews installed."),
+      video_tools: ok("features", "Video previews installed.", { details: { missing: [] }, more: "" }),
       whiteboard: ok("features", "Whiteboard tools are installed."),
     },
   };
@@ -199,7 +198,7 @@ export function baseWorld() {
         ntfs_support: { category: "Drive tools", message: "Luna can open drives formatted as NTFS, the format Windows uses for its own drives.", status: "passed" },
         office_pack: { category: "Documents", message: "Document pack installed.", status: "passed" },
         photo_search: { category: "features", message: "Search finds photos by what they show.", status: "passed" },
-        search_inside: { category: "features", message: "Search finds words inside documents, scans, and screenshots.", status: "passed" },
+        search_inside: { category: "features", message: "Search finds words inside documents, scans, and screenshots.", status: "passed", details: { missing: [] }, more: "" },
         smart_tool: { category: "Drive health", message: "Drive health checks are available.", status: "passed" },
         trim_tool: { category: "Drive health", message: "Luna can run its weekly SSD (solid-state drive) upkeep.", status: "passed" },
         update_signing: passed("Updates", "Updates are checked against Luna's signing key."),
