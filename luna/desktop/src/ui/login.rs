@@ -24,21 +24,22 @@ fn auto_login_enabled() -> bool {
     )
 }
 
-/// Adw EntryRow title doubles as the empty-state placeholder; also set the
-/// inner GtkText placeholder so focus still shows the same hint.
-fn set_address_placeholder(row: &adw::EntryRow) {
-    fn apply(widget: &gtk::Widget) {
+/// AdwEntryRow has no accessor for its inner GtkText, so walk the row to set
+/// the empty-field hint. The title stays short ("Luna URL") so the label
+/// that floats up on focus never doubles as the hint.
+fn set_entry_hint(row: &adw::EntryRow, hint: &str) {
+    fn apply(widget: &gtk::Widget, hint: &str) {
         if let Ok(text) = widget.clone().downcast::<gtk::Text>() {
-            text.set_placeholder_text(Some(LUNA_ADDRESS_PLACEHOLDER));
+            text.set_placeholder_text(Some(hint));
             return;
         }
         let mut child = widget.first_child();
         while let Some(c) = child {
-            apply(&c);
+            apply(&c, hint);
             child = c.next_sibling();
         }
     }
-    apply(row.upcast_ref());
+    apply(row.upcast_ref(), hint);
 }
 
 pub struct LoginView {
@@ -80,11 +81,9 @@ impl LoginView {
         let prefill_url = env_optional("LUNA_DESKTOP_URL");
         let default_token = env_optional("LUNA_DESKTOP_TOKEN").unwrap_or_default();
 
-        // Adw EntryRow title doubles as the empty-state placeholder.
-        let url_row = adw::EntryRow::builder()
-            .title(LUNA_ADDRESS_PLACEHOLDER)
-            .build();
-        set_address_placeholder(&url_row);
+        // Short title, hint inside the field; see set_entry_hint.
+        let url_row = adw::EntryRow::builder().title("Luna URL").build();
+        set_entry_hint(&url_row, LUNA_ADDRESS_PLACEHOLDER);
         if let Some(url) = prefill_url.as_ref() {
             url_row.set_text(url);
         }
