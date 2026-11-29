@@ -337,8 +337,10 @@ describe("ModalCard", () => {
     act(() => {
       callbacks.forEach((cb) => cb([], /** @type {ResizeObserver} */ ({})));
     });
-    expect(scroller).toHaveClass("overflow-hidden");
-    expect(scroller).not.toHaveClass("overflow-y-auto");
+    expect(scroller).toHaveClass("overflow-y-auto");
+    // Clipping while the height glides is a CSS variant keyed on the dialog's
+    // data-height-animating attribute, not a class the hook toggles.
+    expect(scroller).toHaveClass("[[data-height-animating]_&]:overflow-hidden");
 
     act(() => {
       vi.advanceTimersByTime(HEIGHT_MAX_MS);
