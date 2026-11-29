@@ -354,3 +354,26 @@ Each note lists what a reviewer will look for. Every Rust task ends with unit te
 ## 6. When you are blocked
 
 Do not ask the person. Finish the part you can, leave a `// BLOCKED(<task id>): <what is missing>` comment where the missing piece goes, add a line to `NEEDS.md`, and say so in your report.
+
+## 7. Orchestrator runbook (plain subagents, no workflow engine)
+
+For an orchestrator that can only start subagents and read their replies. Work in this checkout (branch `worktree-email-backup`); do not create worktrees or branches.
+
+1. **Do Wave 0 first** (section 4), yourself, and commit it.
+2. **Run one wave at a time.** Start every task of the wave as its own subagent, in parallel where the tool allows, and wait for all of them. Tasks in a wave never share a file, so parallel is safe. The UI tasks (U1 to U10) can run beside waves B to D; U11 waits for U1 to U10.
+3. **Give each subagent only this prompt**, with the task id filled in:
+
+```
+You are building task <ID> of the email backup in the repo at <repo path>.
+Read luna/docs/email-backup/SWARM.md sections 0 to 3, then your task's row in
+section 4 and its note in section 5 (backend) or luna/docs/email-backup/UI-SPEC.md
+(UI tasks: read all of UI-SPEC.md, and open ui-sketches.html for the screen).
+Touch only the files your task owns. Do not commit. Do not run tests.
+Run ./ci check -r once at the end. Reply with the five-line report from
+SWARM.md section 0 rule 9.
+```
+
+4. **Between waves:** read each report. Run `./ci check -r` once yourself. If a task failed or left `BLOCKED`/`NEEDS.md` lines, send that one task back to a fresh subagent with the failure text appended to the prompt (at most twice), or fix it yourself. Then commit the wave with explicit paths (`git add <paths>`), message `feat(luna): <wave or task summary>` plus the Co-Authored-By trailer, and move on.
+5. **Review UI tasks before accepting them.** For each U task, open the component files and go through `UI-SPEC.md` section 9 line by line. The usual failures are a button without `surface`, a hand-written class instead of a shared component, and text longer than two sentences. Send it back with the failing line quoted.
+6. **Never start a test run.** The person running this decides when tests run.
+7. **Stop and report** after wave 0, after each wave, and when everything is done: what landed, what is blocked, what is in `NEEDS.md`.
