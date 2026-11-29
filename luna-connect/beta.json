@@ -2,19 +2,19 @@
   "format": 1,
   "unit": "luna-connect",
   "channel": "beta",
-  "version": "0.0.6",
-  "published": "2026-11-16T15:54:44Z",
-  "notes": "",
+  "version": "0.0.7",
+  "published": "2026-11-29T21:07:05Z",
+  "notes": "- perf(luna): size the web test budgets for a loaded release gate\n- test(connect): fix the release-gate tests\n- fix(luna): keep the right-to-left transfer stream on its path for any text width\n- perf(ui): one tooltip/menu position update per frame while scrolling\n- perf(luna): keep the Connect transfer animation on the compositor\n- docs(connect): say deleting a past Luna's backups stops their storage; park per-backup delete\n- fix(connect): reopen pairing only when bound or already reopened\n- fix(connect): show lapsed-reopen Luna as waiting to reconnect, never online\n- fix(connect): cross-check bugs in identities, pairing and delete\n- feat(luna): keep the Connect link on reset and remove unbind\n- feat(connect): delete a past Luna's backups from the web\n- feat(connect): reopen pairing without unlinking a Luna\n- feat(connect): show past Lunas on the dashboard\n- feat(connect): group cloud backups by Luna identity\n- feat: check passwords against known breaches when they are first entered\n- fix(ui): stop shake hooks misfiring on retries that succeed\n- refactor: ban Unicode arrows, replace every existing one\n- fix(luna): the device token lives in Settings → About → Advanced\n- fix(connect): fail on old device-model databases, exempt pair cancel from CSRF, mint in one transaction\n- refactor(connect): one device token for identity, pairing, and minting\n- docs(luna): one device token for Connect pairing, identity, and off-LAN setup\n- fix(luna): make the Luna and Luna Connect test gates pass\n- feat(luna): revoke a removed person's share links on Connect\n- fix(connect): bill storage waiting in the delete safety queue\n- feat(luna): land cloud backup correctness fixes and Connect decisions\n- …and 18 more changes\n",
   "parts": [
     {
       "name": "server",
       "os": "linux",
       "arch": "amd64",
       "file": "luna-connect-server-linux-amd64",
-      "size": 18563232,
-      "sha256": "7777780157f8b3d43e21155ba2b57a32fb41a33c0fdcda85e8e8ccb1b939d794",
+      "size": 18808992,
+      "sha256": "1421ea8fa4a67e70dbc2326df3803491f4959e2db899863e05995a6778dac161",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.6/luna-connect-server-linux-amd64"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.7/luna-connect-server-linux-amd64"
       ]
     },
     {
@@ -22,10 +22,10 @@
       "os": "any",
       "arch": "any",
       "file": "luna-connect-web.tar.gz",
-      "size": 1086576,
-      "sha256": "12506a9f80daec1cd65721088a3c143e68ca87c9973f9bf78d7b2868ed0e68ca",
+      "size": 1541466,
+      "sha256": "0731199914011fa73384314941363394f85c8e9f03baafc1b25ca018adbbd609",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.6/luna-connect-web.tar.gz"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.7/luna-connect-web.tar.gz"
       ]
     }
   ]
