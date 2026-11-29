@@ -59,6 +59,7 @@ pub mod drives;
 pub mod files;
 pub mod hibp;
 pub mod jobs;
+pub mod mailbak;
 pub mod net;
 pub mod office;
 pub mod packs;

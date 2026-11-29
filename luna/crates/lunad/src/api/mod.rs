@@ -19,6 +19,7 @@ pub mod font_aliases;
 pub mod form_limits;
 pub mod forms;
 pub mod health;
+pub mod mailbak;
 pub mod network;
 pub mod private_backups;
 pub mod public_limits;
@@ -55,6 +56,7 @@ pub fn router() -> Router<AppState> {
         .merge(search::router())
         .merge(access::router())
         .merge(forms::router())
+        .merge(mailbak::router())
         .merge(network::router())
         .merge(setup::router())
         .merge(drives::router())
