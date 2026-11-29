@@ -739,29 +739,53 @@ fn run_job(
                 })
         });
     if prepared.row.kind == "move" && !carries_private {
+        // Only an in-place rename can strand a staged form at its Trash
+        // candidate, so only that path needs the pre-rename guard. A move
+        // across devices copies first and checks again just before trashing
+        // the source; refusing it here would skip the copy and the cleanup of
+        // the form companions the copy made.
+        let dest_parent = prepared.dest.parent().unwrap_or(Path::new("/"));
+        let rename_in_place = {
+            use std::os::unix::fs::MetadataExt;
+            match (
+                std::fs::metadata(&prepared.src),
+                std::fs::metadata(dest_parent),
+            ) {
+                (Ok(from), Ok(to)) => from.dev() == to.dev(),
+                // Unknown: keep the stronger early guard.
+                _ => true,
+            }
+        };
         // Queue behind any other change on the source drive; taken before the
         // database lock, like every other writer. Hold it through the rename
         // so a staging row cannot appear between the check and the commit.
-        let drive_lock = db.drive_lock(&prepared.row.from_drive);
-        let _drive_guard = drive_lock.blocking_lock();
-        // The queue-level check ran before the wait. A cancel that arrived
-        // while this job waited for another writer must still stop the rename.
-        if cancel.load(Ordering::Relaxed) {
-            if let Ok(conn) = db.lock() {
-                let _ = db::set_job_state(&conn, &prepared.row.id, "cancelled", "");
+        let _drive_guard = if rename_in_place {
+            let drive_lock = db.drive_lock(&prepared.row.from_drive);
+            let guard = drive_lock.clone().blocking_lock_owned();
+            // The queue-level check ran before the wait. A cancel that arrived
+            // while this job waited for another writer must still stop the
+            // rename.
+            if cancel.load(Ordering::Relaxed) {
+                if let Ok(conn) = db.lock() {
+                    let _ = db::set_job_state(&conn, &prepared.row.id, "cancelled", "");
+                }
+                return;
             }
-            return;
-        }
-        let staged = db
-            .lock()
-            .map_err(|_| index_busy())
-            .and_then(|conn| refuse_staged_move(&conn, &prepared));
-        if let Err(e) = staged {
-            if let Ok(conn) = db.lock() {
-                let _ = db::set_job_state(&conn, &prepared.row.id, "error", &plain_job_error(&e));
+            let staged = db
+                .lock()
+                .map_err(|_| index_busy())
+                .and_then(|conn| refuse_staged_move(&conn, &prepared));
+            if let Err(e) = staged {
+                if let Ok(conn) = db.lock() {
+                    let _ =
+                        db::set_job_state(&conn, &prepared.row.id, "error", &plain_job_error(&e));
+                }
+                return;
             }
-            return;
-        }
+            Some(guard)
+        } else {
+            None
+        };
         match files::try_rename_move(&prepared.src, &prepared.dest) {
             Ok(true) => {
                 if let Ok(conn) = db.lock() {

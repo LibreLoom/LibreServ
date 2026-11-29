@@ -501,7 +501,19 @@ pub fn complete(
     // Effective overwrite comes from the recheck, never the caller's flag:
     // upload-only sessions land on install_temp's atomic no-overwrite path
     // even if a destination raced into existence after the check above.
-    if let Err(e) = files::install_temp(&upload.temp, &dest, may_overwrite) {
+    // The staging check rides in the same DB lock the re-authorize above took:
+    // a delete cannot stage this form's answers between the check and the
+    // install and leave them in Trash under a replacement document.
+    let rel = crate::photos::photos_indexer::join_rel(&upload.path, &name);
+    let real = files::real_rel(&dir, &rel);
+    if let Err(e) = files::install_temp_checked(
+        &conn,
+        &upload.drive_id,
+        &real,
+        &upload.temp,
+        &dest,
+        may_overwrite,
+    ) {
         files::note_write_failure(&conn, &upload.drive_id, &e.to_string());
         return Err(e.into());
     }
@@ -913,6 +925,49 @@ mod tests {
             Err(UploadError::Denied)
         ));
         assert!(!Path::new(&root).join("e.bin").exists());
+    }
+
+    /// A resumable upload that is allowed to overwrite still must not replace
+    /// a form whose delete is staged: expiry recovery would clear the journal
+    /// while the answers stay in Trash under this new document.
+    #[test]
+    fn complete_refuses_a_staged_form_overwrite() {
+        let (_dir, db, drive) = setup();
+        let root = {
+            let conn = db.lock().unwrap();
+            grant(&conn, "mara", "", crate::access::CAP_ALL);
+            db::get_drive(&conn, &drive).unwrap().unwrap().mount_point
+        };
+        std::fs::write(Path::new(&root).join("rsvp.lunaform"), b"original").unwrap();
+        {
+            let conn = db.lock().unwrap();
+            crate::files::note_trash_form_staging_state(
+                &conn,
+                "op-upload",
+                &drive,
+                "rsvp.lunaform",
+                "rsvp.lunaform",
+                "1-rsvp.lunaform",
+                None,
+                None,
+                &[],
+            )
+            .unwrap();
+        }
+        let up = {
+            let conn = db.lock().unwrap();
+            create_scoped(&conn, &drive, "", "rsvp.lunaform", 11, "user:mara").unwrap()
+        };
+        write_chunk(&db, &up.id, 0, b"replacement").unwrap();
+        let err = complete(&db, &up.id, true, false, None).unwrap_err();
+        assert!(
+            matches!(&err, UploadError::Files(e) if crate::files::is_form_staging_busy(e)),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            std::fs::read(Path::new(&root).join("rsvp.lunaform")).unwrap(),
+            b"original"
+        );
     }
 
     #[test]

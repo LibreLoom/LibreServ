@@ -10136,6 +10136,43 @@ async fn a_staged_form_refuses_a_direct_overwrite_save() {
     );
 }
 
+/// The guard lives at the shared disk commit, not just at the save's first
+/// check. A form staged after that check still cannot be replaced, and a
+/// plain create of another name stays unaffected.
+#[test]
+fn the_shared_disk_commit_refuses_a_staged_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+    let dest = dir.path().join("rsvp.lunaform");
+    std::fs::write(&dest, b"original").unwrap();
+    let temp = dir.path().join("pending");
+    std::fs::write(&temp, b"replacement").unwrap();
+    files::note_trash_form_staging_state(
+        &conn,
+        "op-shared-commit",
+        "photos",
+        "rsvp.lunaform",
+        "rsvp.lunaform",
+        "1-rsvp.lunaform",
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+
+    let err = files::install_temp_checked(&conn, "photos", "rsvp.lunaform", &temp, &dest, true)
+        .unwrap_err();
+    assert!(
+        files::is_form_staging_busy(&err),
+        "the commit reported the staged-form conflict"
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), b"original");
+    // A create that replaces nothing has no journal to disturb.
+    let other = dir.path().join("elsewhere.txt");
+    files::install_temp_checked(&conn, "photos", "elsewhere.txt", &temp, &other, false).unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), b"replacement");
+}
+
 /// Two adopted drives on different filesystems, so a move falls back to
 /// copy-then-trash. Mirrors the setup used by the job tests.
 fn cross_fs_test_app() -> Option<(
@@ -10206,22 +10243,12 @@ async fn a_refused_cross_drive_move_removes_copied_form_companions() {
     let uploads = crate::api::forms::files_dir_for(&root_a, &form).unwrap();
     std::fs::create_dir_all(&uploads).unwrap();
     std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
-    {
-        let conn = state.db.lock().unwrap();
-        files::note_trash_form_staging_state(
-            &conn,
-            "op-staged-cross",
-            "a",
-            "rsvp.lunaform",
-            "rsvp.lunaform",
-            "1-rsvp.lunaform",
-            None,
-            None,
-            &[],
-        )
-        .unwrap();
-    }
     let (cookie, csrf) = admin_cookie(&app).await;
+    // Hold the source drive's commit lock. The cross-device copy runs without
+    // it, then waits here before trashing the source. Staging is seeded only
+    // after the companions landed on the destination, so the refusal has to
+    // come from the commit guard and clean up that copied form.
+    let commit_guard = state.db.drive_lock("a").lock_owned().await;
     let res = call(
         &app,
         json_req(
@@ -10248,6 +10275,35 @@ async fn a_refused_cross_drive_move_removes_copied_form_companions() {
         .as_str()
         .unwrap()
         .to_string();
+    let dest = root_b.join("rsvp.lunaform");
+    let dest_answers = crate::api::forms::responses_db_for(&root_b, &dest).unwrap();
+    let dest_uploads = crate::api::forms::files_dir_for(&root_b, &dest).unwrap();
+    for _ in 0..200 {
+        if dest_answers.is_file() && dest_uploads.join("upload.txt").is_file() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        dest_answers.is_file() && dest_uploads.join("upload.txt").is_file(),
+        "the form and its companions were copied before the source commit"
+    );
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-staged-cross",
+            "a",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    }
+    drop(commit_guard);
     let mut final_state = String::new();
     for _ in 0..200 {
         let res = call(
@@ -10283,14 +10339,11 @@ async fn a_refused_cross_drive_move_removes_copied_form_companions() {
     assert_eq!(final_state, "error", "the move never settled");
     assert!(form.exists(), "the staged source stayed put");
 
-    let dest = root_b.join("rsvp.lunaform");
     assert!(!dest.exists(), "the partial document was removed");
-    let dest_answers = crate::api::forms::responses_db_for(&root_b, &dest).unwrap();
     assert!(
         !dest_answers.exists(),
         "the copied answers database was left behind"
     );
-    let dest_uploads = crate::api::forms::files_dir_for(&root_b, &dest).unwrap();
     assert!(
         !dest_uploads.exists(),
         "the copied uploads folder was left behind"

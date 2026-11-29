@@ -3321,6 +3321,51 @@ pub(crate) fn form_staging_busy() -> FilesError {
     ))
 }
 
+/// Is this the staged-form "try again" conflict? Every save path maps it to
+/// an HTTP 409, so the guard can be added at the disk commit without losing
+/// the plain-language refusal an earlier check would have given.
+pub fn is_form_staging_busy(err: &FilesError) -> bool {
+    matches!(err, FilesError::Io(e) if e.kind() == std::io::ErrorKind::ResourceBusy)
+}
+
+/// Check the staging journal and install a temp file under one DB lock.
+///
+/// An overwrite of a form whose delete is still staged would replace the
+/// document the journal names; expiry recovery then clears the journal while
+/// the answers stay in Trash. The check and the disk commit must be one
+/// critical section: checking first and installing after the lock is released
+/// lets a delete stage the form in between. Callers that have no request-level
+/// DB handle may use [`install_temp_checked_with_db`] instead.
+pub fn install_temp_checked(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+    temp: &Path,
+    dest: &Path,
+    overwrite: bool,
+) -> Result<(), FilesError> {
+    if overwrite && form_delete_staging_pending(conn, drive_id, rel, None)? {
+        return Err(form_staging_busy());
+    }
+    install_temp(temp, dest, overwrite)
+}
+
+/// [`install_temp_checked`] for background flushes, which hold no connection
+/// of their own. The lock is taken here and kept across the disk commit.
+pub fn install_temp_checked_with_db(
+    db: &std::sync::Arc<crate::Db>,
+    drive_id: &str,
+    rel: &str,
+    temp: &Path,
+    dest: &Path,
+    overwrite: bool,
+) -> Result<(), FilesError> {
+    let conn = db
+        .lock()
+        .map_err(|_| FilesError::Db(std::io::Error::other("Luna's index is busy").into()))?;
+    install_temp_checked(&conn, drive_id, rel, temp, dest, overwrite)
+}
+
 /// The identity a staged move needs when its receipt is no longer usable.
 #[derive(Debug, Clone)]
 pub struct FormStagingIdentity {

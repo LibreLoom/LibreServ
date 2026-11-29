@@ -2845,6 +2845,10 @@ async fn upload(
                         {
                             return Err(staged_form_save_conflict());
                         }
+                        // Background and pressure flushes have no request
+                        // context, so the cache needs the central DB to check
+                        // the staging journal at its own disk commit.
+                        state.ram_cache.bind_staging_db(&state.db);
                         if state
                             .ram_cache
                             .accept_dirty(&id, &rel, &name, bytes.clone(), may_overwrite)
@@ -3002,8 +3006,22 @@ async fn upload(
                     let _ = tokio::fs::remove_file(&temp).await;
                     return Err(staged_form_save_conflict());
                 }
-                if let Err(e) = files::install_temp(&temp, &dest, may_overwrite) {
+                // Install under the DB lock so a delete cannot stage this
+                // form between the check above and the disk commit. The guard
+                // lives in the shared disk-commit helper: every overwrite,
+                // including flushes with no request context, goes through it.
+                let installed = crate::db::with_db(
+                    &state.db,
+                    || FilesError::UnknownDrive,
+                    |conn| {
+                        files::install_temp_checked(&conn, &id, &rel, &temp, &dest, may_overwrite)
+                    },
+                );
+                if let Err(e) = installed {
                     let _ = tokio::fs::remove_file(&temp).await;
+                    if files::is_form_staging_busy(&e) {
+                        return Err(staged_form_save_conflict());
+                    }
                     if let Ok(conn) = state.db.lock() {
                         files::note_write_failure(&conn, &id, &e.to_string());
                     }

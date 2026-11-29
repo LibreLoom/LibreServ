@@ -124,6 +124,10 @@ pub struct RamCache {
     /// Signalled when something is cached, so the RAM-pressure loop can
     /// sleep while the cache holds nothing.
     filled: Arc<tokio::sync::Notify>,
+    /// Bound by the upload handler so flushes that run without a request
+    /// (background, eject, memory pressure) can still check the form staging
+    /// journal before an overwriting disk commit.
+    staging_db: Arc<Mutex<Option<Arc<crate::Db>>>>,
 }
 
 impl Default for Inner {
@@ -346,6 +350,17 @@ impl RamCache {
             inner,
             settled: Arc::new(Condvar::new()),
             filled: Arc::new(tokio::sync::Notify::new()),
+            staging_db: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Let later flushes guard overwrites against the form staging journal.
+    /// The first upload through this cache binds it; memory-pressure and eject
+    /// flushes then carry the same DB handle no request context is around.
+    pub fn bind_staging_db(&self, db: &Arc<crate::Db>) {
+        let mut guard = self.staging_db.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(db.clone());
         }
     }
 
@@ -896,7 +911,7 @@ impl RamCache {
                 }
             }
         };
-        let result = self.write_claimed(&key, rel, mount, &bytes, overwrite);
+        let result = self.write_claimed(drive_id, &key, rel, mount, &bytes, overwrite);
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let landed = match &result {
             Ok(true) => {
@@ -941,6 +956,7 @@ impl RamCache {
     /// Write a claimed buffer. `Ok(false)` when a delete cancelled it first.
     fn write_claimed(
         &self,
+        drive_id: &str,
         key: &str,
         rel: &str,
         mount: &Path,
@@ -980,7 +996,21 @@ impl RamCache {
             let _ = std::fs::remove_file(&temp);
             return Ok(false);
         }
-        if let Err(e) = files::install_temp(&temp, &dest, overwrite) {
+        // Every flusher shares this commit. When the cache was bound to the
+        // central DB, check the staging journal and commit while holding its
+        // lock: a delete cannot stage a form between the two. With no DB bound
+        // (a bare cache in unit tests) there is no journal to consult.
+        let db = {
+            let guard = self.staging_db.lock().unwrap_or_else(|e| e.into_inner());
+            guard.clone()
+        };
+        let installed = match db {
+            Some(db) => {
+                files::install_temp_checked_with_db(&db, drive_id, rel, &temp, &dest, overwrite)
+            }
+            None => files::install_temp(&temp, &dest, overwrite),
+        };
+        if let Err(e) = installed {
             let _ = std::fs::remove_file(&temp);
             return Err(e);
         }
@@ -1468,7 +1498,7 @@ mod tests {
         cache.remove_dirty("d1", "gone.txt");
         assert!(cache.get_dirty("d1", "gone.txt").is_none());
         let landed = cache
-            .write_claimed(&key, "gone.txt", dir.path(), b"x", false)
+            .write_claimed("d1", &key, "gone.txt", dir.path(), b"x", false)
             .unwrap();
         assert!(!landed);
         assert!(!dir.path().join("gone.txt").exists());
@@ -1524,5 +1554,49 @@ mod tests {
         cache.overlay_dirty_listing("d1", "", &mut entries);
         assert_eq!(entries.len(), 1);
         assert!(entries[0].saving);
+    }
+
+    /// A pressure or eject flush has no request context, but its overwrite
+    /// still has to respect a staged form's journal. The upload handler binds
+    /// the cache to the central DB so this check rides with the disk commit.
+    #[test]
+    fn a_bound_cache_refuses_an_overwriting_flush_for_a_staged_form() {
+        let dir = adopted_dir();
+        std::fs::write(dir.path().join("rsvp.lunaform"), b"original").unwrap();
+        let db_dir = tempfile::tempdir().unwrap();
+        let conn = crate::db::open(&db_dir.path().join("luna.db")).unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-flush",
+            "d1",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+        let cache = RamCache::new();
+        cache.bind_staging_db(&std::sync::Arc::new(crate::Db::new(conn)));
+        cache
+            .accept_dirty(
+                "d1",
+                "rsvp.lunaform",
+                "rsvp.lunaform",
+                b"replacement".to_vec(),
+                true,
+            )
+            .unwrap();
+
+        assert!(
+            cache
+                .flush_dirty_to_disk("d1", "rsvp.lunaform", dir.path())
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("rsvp.lunaform")).unwrap(),
+            b"original"
+        );
     }
 }
