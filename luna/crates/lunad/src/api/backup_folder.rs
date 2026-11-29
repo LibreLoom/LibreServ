@@ -825,6 +825,12 @@ fn read_error(e: io::Error) -> ApiError {
             "This backup is busy right now. Try again in a minute.",
         );
     }
+    if e.kind() == io::ErrorKind::StorageFull {
+        return fail(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "The backup drive doesn't have enough free space to open this version. Free up some space on it and try again.",
+        );
+    }
     io_error(e)
 }
 
@@ -916,6 +922,41 @@ fn copy_entries(entries: &[(String, drive_store::VersionFile)], dest: &Path) -> 
         copy_tree(&copy.path, &to)?;
     }
     Ok(())
+}
+
+/// Restores one earlier version of a file to `dest`, which must not exist. A
+/// version kept as a patch is rebuilt straight into `dest`, so the backup drive
+/// needs no spare room, and the folder it goes into must have the room.
+fn restore_version(store: &Store, t: i64, rel: &str, dest: &Path) -> io::Result<()> {
+    let Some((size, _)) = store.version_meta(t, rel)? else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "That version is no longer in the backup.",
+        ));
+    };
+    if let Some(dir) = dest.parent() {
+        drive_store::ensure_room(dir, size)?;
+    }
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)?;
+    let built = store.write_version(t, rel, &mut out);
+    drop(out);
+    match built {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            let _ = fs::remove_file(dest);
+            Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "That version is no longer in the backup.",
+            ))
+        }
+        Err(e) => {
+            let _ = fs::remove_file(dest);
+            Err(e)
+        }
+    }
 }
 
 /// Copies a file or folder tree to `dest`, which must not exist. Links are skipped.
@@ -1211,19 +1252,19 @@ async fn restore(
             // Rebuilt here, not under the database lock, since a patched version
             // takes a copy of the file first.
             (Some(copies), _) => copy_entries(&open_copies(&store, &copies)?, &dest),
-            (None, Some(t)) => match store.version_file(t, &rel)? {
-                Some(version) => copy_tree(&version.path, &dest),
-                None => Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "That version is no longer in the backup.",
-                )),
-            },
+            (None, Some(t)) => restore_version(&store, t, &rel, &dest),
             (None, None) => copy_tree(&src, &dest),
         }
     })
         .await
         .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "Luna couldn't finish the restore. Try again."))?
-        .map_err(|_| {
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::StorageFull {
+                return fail(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    "There isn't enough free space in the original folder's drive to restore this version.",
+                );
+            }
             fail(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Luna couldn't finish restoring that. Some files may be partly copied to the original folder.",
