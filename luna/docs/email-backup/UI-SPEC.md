@@ -1,6 +1,6 @@
 # Email backup: UI spec for builders
 
-For agents building the web screens (tasks U1 to U11 in `SWARM.md`). The screens are arranged like `ui-sketches.html`; they are built from the repo's shared components, not from the sketch's CSS. This file tells you which component draws each thing, what it sits on, and what words it shows. If a screen below does not say what to use, find the nearest existing screen in `luna/web/src` that does the same job and copy its structure.
+For agents building the web screens (tasks U1 to U11 in `ORCHESTRATE.md`). The screens are arranged like `ui-sketches.html`; they are built from the repo's shared components, not from the sketch's CSS. This file tells you which component draws each thing, what it sits on, and what words it shows. If a screen below does not say what to use, find the nearest existing screen in `luna/web/src` that does the same job and copy its structure.
 
 ## 0. Before you write any JSX
 
@@ -180,7 +180,7 @@ jsdom has no layout CSS, so the code picks the phone or desktop branch with `mat
 
 ## 4. Data layer and states
 
-All data comes through the hooks in `queries.js` (task A7), which wrap `api.js`, which wraps the routes in `SWARM.md` section 3. A component never calls `fetch`. Every component takes `file` (`{ driveId, path }`) and `canWrite` from `MailbakEditor` through props (no context needed).
+All data comes through the hooks in `queries.js` (task A7), which wrap `api.js`, which wraps the routes in `ORCHESTRATE.md` section 3. A component never calls `fetch`. Every component takes `file` (`{ driveId, path }`) and `canWrite` from `MailbakEditor` through props (no context needed).
 
 Each view handles exactly these states, in this order: pending (spinner), error (`PageNotice variant="error"` plus a `Retry` button that refetches), empty (`EmptyState`), populated. A mutation (stage, unstage, sync, save to Files) shows its pending state on its own button through `Button loading`, and on failure shows a toast per snippet 3.11.
 
@@ -393,7 +393,7 @@ Sync pill: `Synced {x} ago, {n} messages`, `Syncing...`, `Paused`, `Needs sign-i
 
 Staged: `{n} message will be deleted when you save` and `{n} messages will be deleted when you save`; struck row subtitle `Deleted from this backup when you save`.
 
-Provider found: `{Provider} found` / `From the mail records for {domain}.`; unknown: `We couldn't tell who hosts this mail.` / `You can enter the server details next.`; Proton and bad domain use the error text from `SWARM.md` 3.1.
+Provider found: `{Provider} found` / `From the mail records for {domain}.`; unknown: `We couldn't tell who hosts this mail.` / `You can enter the server details next.`; Proton and bad domain use the error text from `ORCHESTRATE.md` 3.1.
 
 Test rows: `Reached the server`, `Signed in`, `Signed in with Microsoft`, `Found {n} folders`, `Sign in failed`, `Could not reach {host}`, `Certificate not trusted`.
 

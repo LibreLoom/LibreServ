@@ -1,6 +1,6 @@
 # Email backup: implementation plan
 
-Building with agents? Start with `SWARM.md` (task list, file format, API contract) and `UI-SPEC.md` (how each screen is built from the shared components). This file is the decision record behind them.
+Building with agents? Start with `ORCHESTRATE.md` (task list, file format, API contract) and `UI-SPEC.md` (how each screen is built from the shared components). This file is the decision record behind them.
 
 Status: plan, 2026-11-29. Nothing below is built yet. The UI sketches are in `ui-sketches.html` next to this file (also published as an artifact). This plan builds the whole feature, not a first slice, in the phases below. Phases are ordered by dependency; each ends in a commit that passes `./ci check -r`.
 
