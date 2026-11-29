@@ -1561,7 +1561,18 @@ async fn purge_content_for(
     drive_id: &str,
     trash_rel: &str,
 ) -> Result<Option<files::SourceContent>, FilesError> {
+    // Only a verified incomplete receipt can lose proof when this entry is
+    // destroyed. Ask that under a short DB lock before reading any bytes: an
+    // unreadable entry with no receipt must not stop the rest of Empty Trash.
     let (drive, rel) = (drive_id.to_string(), trash_rel.to_string());
+    let (proof_drive, proof_rel) = (drive.clone(), rel.clone());
+    if !with_db_blocking(state, move |conn| {
+        files::purge_needs_content(conn, &proof_drive, &proof_rel)
+    })
+    .await?
+    {
+        return Ok(None);
+    }
     let path = match with_db_blocking(state, move |conn| {
         files::source_disk_path(conn, &drive, &rel)
     })
@@ -3378,6 +3389,12 @@ pub(crate) fn map_files_err(err: FilesError) -> (StatusCode, Json<Value>) {
         FilesError::Io(e) if e.kind() == std::io::ErrorKind::ReadOnlyFilesystem => json_error(
             StatusCode::CONFLICT,
             "This drive is read-only right now, so Luna can't change it.",
+        ),
+        // A form whose answers are still staged at a Trash candidate. Moving
+        // it now would strand them; a later retry resolves the same move.
+        FilesError::Io(e) if e.kind() == std::io::ErrorKind::ResourceBusy => json_error(
+            StatusCode::CONFLICT,
+            "This form is still being moved to the trash. Try again in a moment.",
         ),
         FilesError::HoldsPrivate(_) => json_error_code(
             StatusCode::FORBIDDEN,

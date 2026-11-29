@@ -1128,7 +1128,12 @@ async fn member_save_sqlite(
     if !form.path.is_file() {
         return Err(form_gone());
     }
-    if crate::files::form_delete_staging_pending(&conn, &q.drive_id, &q.path, None)
+    // `resolve_form` reaches the file through a canonical path, so the guard
+    // has to look up the same spelling. A raw `./` or `//` in the query would
+    // otherwise open the staged form while checking a path no staging row
+    // uses, and the save would overwrite answers the replay still owns.
+    let staging_rel = crate::files::canonical_rel(&q.path).map_err(|_| index_busy())?;
+    if crate::files::form_delete_staging_pending(&conn, &q.drive_id, &staging_rel, None)
         .map_err(|_| index_busy())?
     {
         return Err(json_error(

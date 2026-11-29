@@ -13,8 +13,9 @@
 //!
 //! It is made from the 640 px thumbnail (a cheap decode, not the original
 //! photo), stored next to it as `{hash}.s.v{gen}.webp` (kept by the scan's
-//! old-recipe sweep), and counts as missing whenever the 640 px file is
-//! newer, so a replaced thumbnail never leaves a stale small one behind.
+//! old-recipe sweep), and carries the source revision it was built from, so a
+//! replaced thumbnail never leaves a stale small one behind even when the
+//! replacement kept the old change time.
 //! A missing one is never built inside the request: on a 3040 a screen of
 //! those builds took ~250 ms each and slowed the first visit down. The
 //! request gets the 640 px thumbnail instead and one idle-priority thread
@@ -64,14 +65,25 @@ fn modified(meta: &std::fs::Metadata) -> Option<std::time::SystemTime> {
 /// Identity of the source this build started from. A reindex can install a
 /// replacement at the same thumbnail name while the encode is running; using
 /// only "small is newer than big" to judge freshness would then publish the
-/// old photo's bytes under the new generation. Stamping the output with the
-/// source's own change time keeps it stale until a build reads the new bytes.
+/// old photo's bytes under the new generation. The metadata and the hash are
+/// carried inside the WebP so a reader can tell whether these bytes still
+/// describe the source now at `big`, even when the replacement kept its name,
+/// size and change time.
 #[derive(Clone, Copy)]
 struct SourceStamp {
     identity: (u64, u64),
     size: u64,
     modified: Option<std::time::SystemTime>,
+    hash: [u8; 32],
 }
+
+/// An ignorable RIFF chunk appended to the WebP. Lowercase fourccs are
+/// reserved for readers that do not understand them, so decoders keep
+/// decoding the image while our own reader can recover the provenance.
+const STAMP_FOURCC: &[u8; 4] = b"luna";
+const STAMP_MAGIC: &[u8; 8] = b"LUNASRC1";
+/// magic + hash + dev + ino + size + mtime seconds + mtime nanoseconds.
+const STAMP_PAYLOAD: usize = 8 + 32 + 8 + 8 + 8 + 8 + 4;
 
 impl SourceStamp {
     fn of(meta: &std::fs::Metadata) -> Self {
@@ -80,6 +92,7 @@ impl SourceStamp {
             identity: (meta.dev(), meta.ino()),
             size: meta.len(),
             modified: modified(meta),
+            hash: [0; 32],
         }
     }
 
@@ -88,6 +101,63 @@ impl SourceStamp {
         (meta.dev(), meta.ino()) == self.identity
             && meta.len() == self.size
             && modified(meta) == self.modified
+    }
+
+    fn as_riff_chunk(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + STAMP_PAYLOAD);
+        out.extend_from_slice(STAMP_FOURCC);
+        out.extend_from_slice(&(STAMP_PAYLOAD as u32).to_le_bytes());
+        out.extend_from_slice(STAMP_MAGIC);
+        out.extend_from_slice(&self.hash);
+        out.extend_from_slice(&self.identity.0.to_le_bytes());
+        out.extend_from_slice(&self.identity.1.to_le_bytes());
+        out.extend_from_slice(&self.size.to_le_bytes());
+        match self.modified {
+            Some(time) => {
+                let since_epoch = time
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default();
+                out.extend_from_slice(&since_epoch.as_secs().to_le_bytes());
+                out.extend_from_slice(&since_epoch.subsec_nanos().to_le_bytes());
+            }
+            None => {
+                out.extend_from_slice(&u64::MAX.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    fn from_webp(path: &Path) -> Option<Self> {
+        let bytes = std::fs::read(path).ok()?;
+        if bytes.len() < 12 + 8 + STAMP_PAYLOAD {
+            return None;
+        }
+        let tail = &bytes[bytes.len() - (8 + STAMP_PAYLOAD)..];
+        if &tail[..4] != STAMP_FOURCC
+            || u32::from_le_bytes(tail[4..8].try_into().ok()?) as usize != STAMP_PAYLOAD
+        {
+            return None;
+        }
+        let payload = &tail[8..];
+        if &payload[..8] != STAMP_MAGIC {
+            return None;
+        }
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(&payload[8..40]);
+        let dev = u64::from_le_bytes(payload[40..48].try_into().ok()?);
+        let ino = u64::from_le_bytes(payload[48..56].try_into().ok()?);
+        let size = u64::from_le_bytes(payload[56..64].try_into().ok()?);
+        let secs = u64::from_le_bytes(payload[64..72].try_into().ok()?);
+        let nanos = u32::from_le_bytes(payload[72..76].try_into().ok()?);
+        let modified = (secs != u64::MAX)
+            .then(|| std::time::UNIX_EPOCH + std::time::Duration::new(secs, nanos));
+        Some(Self {
+            identity: (dev, ino),
+            size,
+            modified,
+            hash,
+        })
     }
 }
 
@@ -106,6 +176,8 @@ pub(super) fn build_small(big: &Path, small: &Path) -> anyhow::Result<()> {
     }
     let mut bytes = Vec::with_capacity(len as usize);
     std::io::Read::read_to_end(&mut file, &mut bytes)?;
+    let mut stamp = stamp;
+    stamp.hash = *blake3::hash(&bytes).as_bytes();
     let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)?;
     drop(bytes);
     let (w, h) = (img.width(), img.height());
@@ -141,8 +213,17 @@ pub(super) fn build_small(big: &Path, small: &Path) -> anyhow::Result<()> {
     {
         return Ok(());
     }
+    // Carry the source revision inside the WebP. A reader can then reject an
+    // artifact whose source was replaced with the same mtime and size.
+    let mut webp = encoded.to_vec();
+    if webp.len() < 12 || &webp[..4] != b"RIFF" || &webp[8..12] != b"WEBP" {
+        anyhow::bail!("the encoder did not produce a WebP container");
+    }
+    webp.extend_from_slice(&stamp.as_riff_chunk());
+    let riff_size = (webp.len() - 8) as u32;
+    webp[4..8].copy_from_slice(&riff_size.to_le_bytes());
     let tmp = small.with_extension("webp.tmp");
-    if let Err(e) = std::fs::write(&tmp, &*encoded) {
+    if let Err(e) = std::fs::write(&tmp, &webp) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
@@ -162,17 +243,32 @@ pub(super) fn build_small(big: &Path, small: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// True when `small` exists and is at least as new as `big`.
+/// True when `small` was built from the bytes now at `big`. The mtime check
+/// is the cheap first pass; the revision stored in the WebP catches a
+/// replacement that kept or backdated the old timestamp.
 fn is_fresh(big: &Path, small: &Path) -> bool {
-    let Some(big_time) = std::fs::metadata(big).ok().as_ref().and_then(modified) else {
+    let Some(big_meta) = std::fs::metadata(big).ok() else {
         return false;
     };
-    std::fs::symlink_metadata(small)
+    let Some(big_time) = modified(&big_meta) else {
+        return false;
+    };
+    let Some(small_meta) = std::fs::symlink_metadata(small)
         .ok()
         .filter(|m| m.is_file())
-        .as_ref()
-        .and_then(modified)
-        .is_some_and(|t| t >= big_time)
+    else {
+        return false;
+    };
+    if modified(&small_meta).is_none_or(|t| t < big_time) {
+        return false;
+    }
+    let Some(stamp) = SourceStamp::from_webp(small) else {
+        return false;
+    };
+    if !stamp.matches(&big_meta) {
+        return false;
+    }
+    std::fs::read(big).is_ok_and(|bytes| stamp.hash == *blake3::hash(&bytes).as_bytes())
 }
 
 /// Read the small thumbnail for the 640 px file `big`, or `None` when it
@@ -378,6 +474,47 @@ mod tests {
         assert!(
             !is_fresh(&big, &small),
             "bytes built from the old source are stale after a replacement"
+        );
+    }
+
+    /// A replacement that keeps the name, size and mtime is still a different
+    /// source. Comparing timestamps alone would serve WebP bytes from the old
+    /// photo under the new one, so the revision inside the WebP decides.
+    #[test]
+    fn small_thumb_detects_a_replacement_with_the_same_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("h.v2.jpg");
+        let solid = |color: image::Rgb<u8>| {
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(640, 480, color))
+                .save_with_format(&big, image::ImageFormat::Jpeg)
+                .unwrap();
+        };
+        solid(image::Rgb([220, 20, 20]));
+        let old_mtime = std::fs::metadata(&big).unwrap().modified().unwrap();
+        let small = small_path(&big).unwrap();
+        build_small(&big, &small).unwrap();
+        let old_webp = std::fs::read(&small).unwrap();
+        assert!(is_fresh(&big, &small));
+
+        solid(image::Rgb([20, 20, 220]));
+        let replacement = std::fs::File::options().write(true).open(&big).unwrap();
+        replacement.set_modified(old_mtime).unwrap();
+        drop(replacement);
+        assert_eq!(
+            std::fs::metadata(&big).unwrap().modified().unwrap(),
+            old_mtime,
+            "the replacement kept the old change time"
+        );
+        assert!(
+            !is_fresh(&big, &small),
+            "the WebP still describes the previous source"
+        );
+
+        build_small(&big, &small).unwrap();
+        assert_ne!(std::fs::read(&small).unwrap(), old_webp);
+        assert!(
+            is_fresh(&big, &small),
+            "a rebuild from the new bytes is fresh"
         );
     }
 
