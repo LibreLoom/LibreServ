@@ -6094,7 +6094,7 @@ describe("PhotosPage", () => {
     expect(probes).toContain(originalOp);
   });
 
-  it("captures a listed photo's generation before selection and sends it on delete", async () => {
+  it("sends the generation supplied by the listing on delete", async () => {
     window.history.replaceState(null, "", "/photos#library");
     stubPhotosFetch({
       photosItems: [
@@ -6112,6 +6112,7 @@ describe("PhotosPage", () => {
           iso: 100,
           flash: 0,
           duration_secs: 0,
+          generation: "gen-one",
         },
       ],
     });
@@ -6141,25 +6142,50 @@ describe("PhotosPage", () => {
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderPhotos({ client });
-    await waitFor(() => expect(captures.length).toBeGreaterThan(0));
-    expect(captures[0].path).toBe("one.jpg");
-    expect(captures[0].ident).toBe(
-      ["one.jpg", 1200, 1_700_000_000, "image", "", "", "Acme", "X1", "35mm", 100, 0, 0]
-        .map((value) => String(value))
-        .join("\0"),
-    );
-    const capturedBeforeSelection = captures.length;
+    await screen.findByLabelText("one.jpg");
+    // The generation is indexed server-side and arrives with the listing; no
+    // capture request is needed before a row can be selected.
+    expect(captures).toHaveLength(0);
 
     fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
     fireEvent.click(screen.getAllByRole("button", { name: "Trash" })[0]);
     fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
     await waitFor(() => expect(deletes).toHaveLength(1));
     expect(deletes[0].generation).toBe("gen-one");
-    expect(deletes[0].ident).toBe(captures[0].ident);
-    expect(captures.length).toBeGreaterThanOrEqual(capturedBeforeSelection);
+    expect(deletes[0].ident).toBe(
+      ["one.jpg", 1200, 1_700_000_000, "image", "", "", "Acme", "X1", "35mm", 100, 0, 0]
+        .map((value) => String(value))
+        .join("\0"),
+    );
+    expect(captures).toHaveLength(0);
   });
 
-  it("keeps the index token when a listing capture returns no generation", async () => {
+  it("clears a selection when a refresh replaces the file at its path", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    const items = [{
+      drive_id: "a",
+      path: "one.jpg",
+      name: "one.jpg",
+      size: 1200,
+      taken_at: 1_700_000_000,
+      thumb: "/t1",
+      kind: "image",
+      generation: "gen-old",
+    }];
+    stubPhotosFetch({ photosItems: items });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPhotos({ client });
+    fireEvent.contextMenu(await screen.findByLabelText("one.jpg"));
+    expect(await screen.findByText("1 selected")).toBeInTheDocument();
+
+    items[0] = { ...items[0], generation: "gen-new" };
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["photos"] });
+    });
+    await waitFor(() => expect(screen.queryByText("1 selected")).not.toBeInTheDocument());
+  });
+
+  it("keeps the index token when the listing supplies no generation", async () => {
     window.history.replaceState(null, "", "/photos#library");
     stubPhotosFetch({
       photosItems: [

@@ -76,16 +76,26 @@ function photoToken(photo) {
 function photoIdentityKey(driveId, path) {
   return `${driveId}\0${path}`;
 }
+// Generation names the current fake file instance, not the listed token: a
+// replacement with the same name, size and taken_at is a different file.
+function photoInstanceGeneration(node, photo) {
+  if (node) {
+    node.fakeIdentity ??= nextId("fi");
+    return `${node.fakeIdentity}:${node.size || 0}:${node.modified}:${photo?.taken_at ?? ""}`;
+  }
+  return `${photo?.name}:${photo?.size}:${photo?.taken_at}`;
+}
 function capturePhotoIdentity(world, driveId, path, photo, node) {
   world.photoIdentities ??= {};
   const key = photoIdentityKey(driveId, path);
   const token = photoToken(photo);
-  const existing = world.photoIdentities[key];
-  if (existing?.token === token) return existing.generation;
-  if (node) node.fakeIdentity ??= nextId("fi");
-  const generation = node
-    ? `${node.fakeIdentity}:${node.size || 0}:${node.modified}:${photo?.taken_at ?? ""}`
-    : `${photo?.name}:${photo?.size}:${photo?.taken_at}`;
+  // Library photos have no fs node yet. Create the one every later read sees
+  // so capture and delete derive the generation from the same instance.
+  if (!node && photo) {
+    addFile(world, driveId, path, { size: photo.size ?? 1200 });
+    node = fsOf(world, driveId).nodes[path];
+  }
+  const generation = photoInstanceGeneration(node, photo);
   world.photoIdentities[key] = { token, generation };
   return generation;
 }
@@ -562,8 +572,11 @@ del("/api/v1/drives/:id/files", ({ world, user, params, query }) => {
       : photoToken({ name: base(path), size: fs.nodes[path].size, taken_at: fs.nodes[path].modified });
     const captured = world.photoIdentities?.[photoIdentityKey(driveId, path)];
     const generation = typeof query.generation === "string" && query.generation ? query.generation : null;
+    // Compare against the instance at the path right now: a same-token
+    // replacement has a different fakeIdentity even if nobody re-captured it.
+    const currentGeneration = photoInstanceGeneration(fs.nodes[path], photo);
     if (ident !== token || !captured || captured.token !== token ||
-        (generation && captured.generation !== generation)) {
+        (generation && (captured.generation !== generation || currentGeneration !== generation))) {
       throw changedPhoto();
     }
   }

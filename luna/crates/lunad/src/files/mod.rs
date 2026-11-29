@@ -747,10 +747,11 @@ const PHOTO_IDENTITIES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS photo_identiti
      PRIMARY KEY (path, generation)
  )";
 
-/// Opaque name for one on-disk generation of a listed photo. Returned to the
-/// browser with the listing row and sent back on delete, so a capture is bound
-/// to the file that generation described rather than to a path alone.
-fn photo_generation(proof: &SourceContent) -> String {
+/// Opaque name for one on-disk generation of a listed photo. Stored when the
+/// photo is indexed, returned to the browser with the listing row and sent back
+/// on delete, so a capture is bound to the file that generation described
+/// rather than to a path alone.
+pub fn photo_generation(proof: &SourceContent) -> String {
     format!(
         "{}:{}:{}:{}:{}:{}:{}:{}",
         proof.dev,
@@ -806,6 +807,78 @@ fn photo_identity_conn(
     let root = PathBuf::from(&drive.mount_point);
     let dconn = crate::drives::drive_db::open(&root).map_err(files_error_from_drive_db)?;
     Ok((root, dconn))
+}
+
+/// Generation the indexer recorded for the photo row at `rel`. A listing sends
+/// this with the row, so no per-row content read is needed while a page arrives.
+pub fn photo_index_generation(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+) -> Result<Option<String>, FilesError> {
+    use rusqlite::OptionalExtension;
+    let (_, dconn) = photo_identity_conn(conn, drive_id)?;
+    let has_column = dconn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('photos') WHERE name = 'generation'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+        .unwrap_or(false);
+    if !has_column {
+        return Ok(None);
+    }
+    dconn
+        .query_row(
+            "SELECT COALESCE(generation, '') FROM photos WHERE path = ?1",
+            rusqlite::params![rel],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| FilesError::Db(e.into()))
+}
+
+/// Persist the proof taken while a photo was indexed. Called on the drive
+/// database connection by the indexer, under the same write that stores the
+/// row, so the generation a listing returns always names the file in that row.
+pub fn record_indexed_photo_identity(
+    dconn: &rusqlite::Connection,
+    rel: &str,
+    token: &str,
+    proof: &SourceContent,
+) -> Result<String, FilesError> {
+    ensure_photo_identity_schema(dconn)?;
+    let generation = photo_generation(proof);
+    // A re-index replaces the file at this path; captures for the earlier
+    // generation must stop vouching for the path immediately.
+    dconn
+        .execute(
+            "DELETE FROM photo_identities WHERE path = ?1 AND generation <> ?2",
+            rusqlite::params![rel, generation],
+        )
+        .map_err(|e| FilesError::Db(e.into()))?;
+    dconn
+        .execute(
+            "INSERT OR REPLACE INTO photo_identities
+                 (path, generation, token, dev, ino, size, hash, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            rusqlite::params![
+                rel,
+                generation,
+                token,
+                proof.dev as i64,
+                proof.ino as i64,
+                proof.size as i64,
+                proof.hash,
+                proof.mtime.0,
+                proof.mtime.1,
+                proof.ctime.0,
+                proof.ctime.1,
+            ],
+        )
+        .map_err(|e| FilesError::Db(e.into()))?;
+    Ok(generation)
 }
 
 /// The capture for a delete's generation, or, for an older client that did
@@ -875,6 +948,18 @@ pub fn capture_photo_identity(
         )));
     }
     let generation = photo_generation(proof);
+    // A capture taken after a replacement must never vouch for the row the
+    // client listed. Indexed rows carry their generation, so a mismatch means
+    // the bytes at this path are not the bytes the listing described.
+    if photo_index_generation(conn, drive_id, rel)?
+        .as_deref()
+        .is_some_and(|indexed| !indexed.is_empty() && indexed != generation)
+    {
+        return Err(FilesError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the photo row changed during the identity read",
+        )));
+    }
     let (_, dconn) = photo_identity_conn(conn, drive_id)?;
     ensure_photo_identity_schema(&dconn)?;
     // Captures for an earlier listed row no longer describe this path. Keep
@@ -928,6 +1013,15 @@ pub fn photo_identity_matches(
     };
     if current != expected_token
         || stat(conn, drive_id, rel).is_ok_and(|s| s.modified != indexed_mtime)
+    {
+        return Ok(false);
+    }
+    // A fresh indexed row supplies the generation with the listing. A delete
+    // that cannot name it must not fall back to a capture made later at this
+    // path: that could be a same-size, same-second replacement.
+    if let Some(indexed) = photo_index_generation(conn, drive_id, rel)?
+        && !indexed.is_empty()
+        && generation != Some(indexed.as_str())
     {
         return Ok(false);
     }
@@ -2869,8 +2963,20 @@ fn rollback_no_receipt_trash_move(
         .next()
         .unwrap_or(trash_rel)
         .to_string();
-    crate::api::forms::repath_form_files_named_checked(root, dest, entry, root, original, &name)
-        .map_err(FilesError::Io)?;
+    if let Err(e) =
+        crate::api::forms::repath_form_files_named_checked(root, dest, entry, root, original, &name)
+    {
+        // The form mover compensates its own successful steps. The private row
+        // moved before it must follow, or the document and its records end up
+        // split across the two paths.
+        if private_moved
+            && let Some(trash_name) = new_rel.as_deref()
+            && let Err(pe) = crate::private::repath(root, trash_rel, trash_name)
+        {
+            tracing::warn!(?pe, entry, "could not return the private row to trash");
+        }
+        return Err(FilesError::Io(e));
+    }
     moved.push("form files");
     // The document goes back last. If a replacement took the original path,
     // no-replace leaves the landed entry and its records alone instead of
@@ -3117,6 +3223,10 @@ const PHOTO_CLEANUP_OWNERS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS photo_clea
 struct OwnedFavorite {
     user_id: String,
     created_at: i64,
+    /// Unique id of the membership row, so a remove-and-add in the same second
+    /// does not recreate the tuple a receipt replay is about to delete.
+    #[serde(default)]
+    membership_id: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -3124,6 +3234,39 @@ struct OwnedAlbumRef {
     album_id: String,
     drive_id: String,
     added_at: i64,
+    #[serde(default)]
+    membership_id: String,
+    /// Drive whose SQLite holds this album row. Album items may point at a
+    /// photo on another drive, so the home is not `drive_id`.
+    #[serde(default)]
+    home_drive: String,
+}
+
+/// Membership rows carry a unique id so replay can tell the original row from
+/// a same-second re-add by the same person. Added here rather than in the base
+/// schema because only photo cleanup needs the distinction.
+pub fn ensure_membership_ids(dconn: &rusqlite::Connection) -> Result<(), FilesError> {
+    for table in ["favorites", "album_items"] {
+        let column = "membership_id";
+        let has = dconn
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'"
+                ),
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        if !has {
+            dconn
+                .execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
+                ))
+                .map_err(|e| FilesError::Db(e.into()))?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -3181,35 +3324,56 @@ pub fn record_photo_cleanup_owner(
     dconn
         .execute_batch(PHOTO_CLEANUP_OWNERS_SCHEMA)
         .map_err(|e| FilesError::Db(e.into()))?;
+    ensure_membership_ids(&dconn)?;
+    // Favorites for a photo live in that photo's drive database only.
     let mut stmt = dconn
-        .prepare("SELECT user_id, created_at FROM favorites WHERE path = ?1")
+        .prepare("SELECT user_id, created_at, membership_id FROM favorites WHERE path = ?1")
         .map_err(|e| FilesError::Db(e.into()))?;
     let favorites = stmt
         .query_map(rusqlite::params![real.as_ref()], |row| {
             Ok(OwnedFavorite {
                 user_id: row.get(0)?,
                 created_at: row.get(1)?,
+                membership_id: row.get(2)?,
             })
         })
         .map_err(|e| FilesError::Db(e.into()))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| FilesError::Db(e.into()))?;
     drop(stmt);
-    let mut stmt = dconn
-        .prepare("SELECT album_id, drive_id, added_at FROM album_items WHERE drive_id = ?1 AND path = ?2")
-        .map_err(|e| FilesError::Db(e.into()))?;
-    let album_items = stmt
-        .query_map(rusqlite::params![drive_id, real.as_ref()], |row| {
-            Ok(OwnedAlbumRef {
-                album_id: row.get(0)?,
-                drive_id: row.get(1)?,
-                added_at: row.get(2)?,
+    // Album items live in the album's home database, which can be a different
+    // drive. Snapshot every home that references this photo, recording where
+    // each row actually sits so replay does not look in the wrong database.
+    let homes: Vec<(String, PathBuf)> = crate::db::list_drives(conn)
+        .map_err(FilesError::Db)?
+        .into_iter()
+        .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
+        .map(|d| (d.id, PathBuf::from(d.mount_point)))
+        .collect();
+    let mut album_items = Vec::new();
+    for (home_id, home_root) in homes {
+        let home_conn =
+            crate::drives::drive_db::open(&home_root).map_err(files_error_from_drive_db)?;
+        ensure_membership_ids(&home_conn)?;
+        let mut stmt = home_conn
+            .prepare("SELECT album_id, drive_id, added_at, membership_id FROM album_items WHERE drive_id = ?1 AND path = ?2")
+            .map_err(|e| FilesError::Db(e.into()))?;
+        let rows = stmt
+            .query_map(rusqlite::params![drive_id, real.as_ref()], |row| {
+                Ok(OwnedAlbumRef {
+                    album_id: row.get(0)?,
+                    drive_id: row.get(1)?,
+                    added_at: row.get(2)?,
+                    membership_id: row.get(3)?,
+                    home_drive: home_id.clone(),
+                })
             })
-        })
-        .map_err(|e| FilesError::Db(e.into()))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| FilesError::Db(e.into()))?;
-    drop(stmt);
+            .map_err(|e| FilesError::Db(e.into()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| FilesError::Db(e.into()))?;
+        drop(stmt);
+        album_items.extend(rows);
+    }
     let owner = PhotoCleanupOwner {
         generation,
         favorites,
@@ -3304,34 +3468,55 @@ fn reconcile_photo_cleanup_after_move(
     if current.as_deref() == Some(owner.generation.as_str()) {
         return cleanup_photo_after_move(conn, drive_id, rel, was_dir);
     }
-    let homes: Vec<PathBuf> = crate::db::list_drives(conn)
+    // A same path on another drive can have the same user and second. Only the
+    // source drive's database holds the favorite this receipt recorded.
+    let source = crate::drives::drive_db::open(&root).map_err(files_error_from_drive_db)?;
+    ensure_membership_ids(&source)?;
+    for fav in &owner.favorites {
+        source
+            .execute(
+                "DELETE FROM favorites WHERE user_id = ?1 AND path = ?2 AND created_at = ?3 AND membership_id = ?4",
+                rusqlite::params![
+                    fav.user_id,
+                    real.as_ref(),
+                    fav.created_at,
+                    fav.membership_id
+                ],
+            )
+            .map_err(|e| FilesError::Db(e.into()))?;
+    }
+    let homes: Vec<(String, PathBuf)> = crate::db::list_drives(conn)
         .map_err(FilesError::Db)?
         .into_iter()
         .filter(|d| d.state == "as_is" && !d.mount_point.is_empty())
-        .map(|d| PathBuf::from(d.mount_point))
+        .map(|d| (d.id, PathBuf::from(d.mount_point)))
         .collect();
-    for home in homes {
-        let dconn = crate::drives::drive_db::open(&home).map_err(files_error_from_drive_db)?;
-        for fav in &owner.favorites {
-            dconn
-                .execute(
-                    "DELETE FROM favorites WHERE user_id = ?1 AND path = ?2 AND created_at = ?3",
-                    rusqlite::params![fav.user_id, real.as_ref(), fav.created_at],
-                )
-                .map_err(|e| FilesError::Db(e.into()))?;
+    for (home_id, home_root) in homes {
+        let items: Vec<_> = owner
+            .album_items
+            .iter()
+            .filter(|item| {
+                item.home_drive == home_id || (item.home_drive.is_empty() && home_id == drive_id)
+            })
+            .collect();
+        if items.is_empty() {
+            continue;
         }
-        for item in &owner.album_items {
-            dconn
-                .execute(
-                    "DELETE FROM album_items WHERE album_id = ?1 AND drive_id = ?2 AND path = ?3 AND added_at = ?4",
-                    rusqlite::params![
-                        item.album_id,
-                        item.drive_id,
-                        real.as_ref(),
-                        item.added_at
-                    ],
-                )
-                .map_err(|e| FilesError::Db(e.into()))?;
+        let home_conn =
+            crate::drives::drive_db::open(&home_root).map_err(files_error_from_drive_db)?;
+        ensure_membership_ids(&home_conn)?;
+        for item in items {
+            // Removing a recorded membership can be the album's cover; the
+            // shared helper repairs the cover in the same database transaction.
+            crate::photos::remove_album_item_membership(
+                &home_conn,
+                &item.album_id,
+                &item.drive_id,
+                real.as_ref(),
+                &item.membership_id,
+                item.added_at,
+            )
+            .map_err(FilesError::Db)?;
         }
     }
     // Previews and the index row belong to the replacement now. Leave them.

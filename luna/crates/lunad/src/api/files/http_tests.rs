@@ -5649,6 +5649,259 @@ async fn a_reused_path_replay_purges_only_the_recorded_generations_rows() {
     assert_eq!(new_album, 1, "the replacement's album ref survives");
 }
 
+/// The generation is stored when the row is indexed and travels with every
+/// listing. A replacement at the same path with the same display metadata
+/// cannot re-capture that generation or reuse it on delete.
+#[tokio::test]
+async fn an_indexed_generation_travels_with_the_listing_and_blocks_a_replacement() {
+    let mount = tempfile::tempdir().unwrap();
+    let source = mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    crate::photos::index_one_meta("photos", mount.path(), "photo.jpg")
+        .unwrap()
+        .unwrap();
+    let listed = call(
+        &app,
+        json_req(
+            Method::GET,
+            "/api/v1/photos",
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let body = body_json(listed).await;
+    let generation = body["items"][0]["generation"].as_str().unwrap().to_string();
+    assert!(
+        !generation.is_empty(),
+        "the listing carries the indexed proof"
+    );
+    let token = {
+        let conn = state.db.lock().unwrap();
+        files::photo_index_identity(&conn, "photos", "photo.jpg")
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let encoded = token.replace('\0', "%00");
+    let capture_uri =
+        format!("/api/v1/drives/photos/files/photo-identity?path=photo.jpg&ident={encoded}");
+    let captured = call(
+        &app,
+        json_req(Method::GET, &capture_uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(captured.status(), StatusCode::OK);
+
+    // Same bytes length and same listed metadata, different content.
+    std::fs::write(&source, vec![b'b'; 1200]).unwrap();
+    let recaptured = call(
+        &app,
+        json_req(Method::GET, &capture_uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert!(
+        !recaptured.status().is_success(),
+        "a replacement cannot capture the indexed row's generation"
+    );
+    let delete_uri = format!(
+        "/api/v1/drives/photos/files?path=photo.jpg&size=1200&ident={encoded}&generation={generation}"
+    );
+    let res = call(
+        &app,
+        json_req(Method::DELETE, &delete_uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(std::fs::read(&source).unwrap(), vec![b'b'; 1200]);
+}
+
+/// A replay after a replacement must purge only the memberships recorded on
+/// the source drive, leave a same-second re-add alone, and repair an album
+/// cover removed from an album whose home is another drive.
+#[tokio::test]
+async fn a_reused_path_replay_scopes_memberships_and_repairs_the_cover() {
+    let photos_mount = tempfile::tempdir().unwrap();
+    let albums_mount = tempfile::tempdir().unwrap();
+    let source = photos_mount.path().join("photo.jpg");
+    std::fs::write(&source, vec![b'a'; 1200]).unwrap();
+    let (_dir, app, state) = test_app_with_state(photos_mount.path());
+    let prefix = luna_core::marker::pick_prefix(albums_mount.path()).unwrap();
+    crate::drives::drive_db::create(
+        albums_mount.path(),
+        &luna_core::marker::Marker::new("albums", "Albums"),
+        &prefix,
+    )
+    .unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::upsert_drive(
+            &conn,
+            "albums",
+            "Albums",
+            "as_is",
+            "ext4",
+            "sdb",
+            albums_mount.path().to_str().unwrap(),
+        )
+        .unwrap();
+    }
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = crate::photos::open_drive_db(photos_mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind) VALUES ('photo.jpg', 'photo.jpg', 1200, 1, 1, 'image')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO favorites (user_id, path, created_at, membership_id) VALUES ('old', 'photo.jpg', 1, 'm-old')",
+            [],
+        )
+        .unwrap();
+    }
+    {
+        let conn = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+        conn.execute(
+            "INSERT INTO favorites (user_id, path, created_at, membership_id) VALUES ('old', 'photo.jpg', 1, 'm-other')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO albums (id, owner_user_id, name, created_at, cover_path, cover_drive_id) VALUES ('trip', 'u1', 'Trip', 1, 'photo.jpg', 'photos')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO album_items (album_id, drive_id, path, added_at, membership_id) VALUES ('trip', 'photos', 'photo.jpg', 1, 'a-old')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO album_items (album_id, drive_id, path, added_at, membership_id) VALUES ('trip', 'other', 'keep.jpg', 2, 'a-keep')",
+            [],
+        )
+        .unwrap();
+    }
+    let op = "op-scoped-replay";
+    let uri = format!("/api/v1/drives/photos/files?path=photo.jpg&op={op}&size=1200");
+    let guard = files::fail_test_photo_cleanup("photo.jpg");
+    let first = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    drop(guard);
+    assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    // Same user, same path and same second, but a new membership row: replay
+    // must not delete it by timestamp alone.
+    {
+        let conn = crate::photos::open_drive_db(photos_mount.path()).unwrap();
+        conn.execute(
+            "DELETE FROM favorites WHERE user_id = 'old' AND path = 'photo.jpg'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO favorites (user_id, path, created_at, membership_id) VALUES ('old', 'photo.jpg', 1, 'm-new')",
+            [],
+        )
+        .unwrap();
+    }
+    std::fs::write(&source, vec![b'z'; 1200]).unwrap();
+    let replay = call(
+        &app,
+        json_req(Method::DELETE, &uri, "", Some(&cookie), Some(&csrf)),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+
+    let source_db = crate::photos::open_drive_db(photos_mount.path()).unwrap();
+    let kept: String = source_db
+        .query_row(
+            "SELECT membership_id FROM favorites WHERE user_id = 'old' AND path = 'photo.jpg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, "m-new", "the same-second re-add survives replay");
+    let album_db = crate::photos::open_drive_db(albums_mount.path()).unwrap();
+    let other_fav: i64 = album_db
+        .query_row(
+            "SELECT COUNT(*) FROM favorites WHERE user_id = 'old' AND path = 'photo.jpg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        other_fav, 1,
+        "a same-path favorite on another drive survives"
+    );
+    let old_item: i64 = album_db
+        .query_row(
+            "SELECT COUNT(*) FROM album_items WHERE membership_id = 'a-old'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        old_item, 0,
+        "the recorded membership in another home was purged"
+    );
+    let (cover_path, cover_drive): (String, String) = album_db
+        .query_row(
+            "SELECT cover_path, cover_drive_id FROM albums WHERE id = 'trip'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(cover_path, "keep.jpg");
+    assert_eq!(cover_drive, "other");
+}
+
+/// A reverse repath whose answers sidecar fails must return the uploads it
+/// already moved, so the form and its answers stay together in Trash.
+#[test]
+fn a_failed_answers_move_returns_the_form_uploads() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("note.txt"), b"upload").unwrap();
+    let answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"answers").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+
+    let prefix = "1710000900-42";
+    let entry = format!("{prefix}-rsvp.lunaform");
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let trash_path = layout.trash_dir(mount.path()).join(&entry);
+    let _bookkeeping = files::fail_test_trash_bookkeeping(&entry);
+    let _sidecar = crate::api::forms::fail_test_form_sidecar_move(&trash_path);
+    let result = {
+        let conn = state.db.lock().unwrap();
+        files::delete_to_trash_prefixed(&conn, "photos", "forms/rsvp.lunaform", Some(prefix))
+    };
+    assert!(result.is_err());
+
+    assert!(trash_path.exists(), "the document stays in Trash");
+    let sidecar = crate::api::forms::responses_db_for(mount.path(), &trash_path).unwrap();
+    assert!(sidecar.exists(), "the answers stay with the document");
+    let trashed_uploads = crate::api::forms::files_dir_for(mount.path(), &trash_path).unwrap();
+    assert!(
+        trashed_uploads.join("note.txt").exists(),
+        "the uploads were returned to Trash after the sidecar failed"
+    );
+    assert!(!uploads.join("note.txt").exists());
+}
+
 /// An ordinary delete has no receipt to replay. When an unrelated album drive
 /// fails during cleanup, the landed move must still be reported so the client
 /// can refresh instead of retrying a delete at a reused path.

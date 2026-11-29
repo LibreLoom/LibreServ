@@ -44,6 +44,36 @@ describe("files fake", () => {
     expect(fsOf(world, "d1").nodes["Photos/one.jpg"]).toMatchObject({ size: 9999 });
   });
 
+  it("refuses a stale generation after a same-token replacement", async () => {
+    const photo = { drive_id: "d1", path: "Photos/same.jpg", name: "same.jpg", size: 1200, taken_at: 1700000000, kind: "image" };
+    const world = createWorld((w) => {
+      w.photos = [{ ...photo }];
+      addFile(w, "d1", photo.path, { size: 1200 });
+    });
+    installFake({ world, scenario: {}, now: 0 });
+    const p = encodeURIComponent(photo.path);
+    const token = ["same.jpg", 1200, 1700000000, "image", "", "", "", "", "", "", "", ""].join("\0");
+    const ident = `ident=${encodeURIComponent(token)}`;
+    const capture = await call("GET", `/api/v1/drives/d1/files/photo-identity?path=${p}&${ident}`);
+    expect(capture.status).toBe(200);
+    const stale = capture.data.generation;
+    expect(stale).toBeTruthy();
+
+    // Same listed metadata, different file instance at the same path.
+    const fs = fsOf(world, "d1");
+    delete fs.nodes[photo.path];
+    addFile(world, "d1", photo.path, { size: 1200 });
+    const refused = await call("DELETE", `/api/v1/drives/d1/files?path=${p}&size=1200&${ident}&generation=${encodeURIComponent(stale)}`);
+    expect(refused.status).toBe(409);
+    expect(fs.nodes[photo.path]).toMatchObject({ size: 1200 });
+
+    const fresh = await call("GET", `/api/v1/drives/d1/files/photo-identity?path=${p}&${ident}`);
+    expect(fresh.status).toBe(200);
+    expect(fresh.data.generation).not.toBe(stale);
+    const landed = await call("DELETE", `/api/v1/drives/d1/files?path=${p}&size=1200&${ident}&generation=${encodeURIComponent(fresh.data.generation)}`);
+    expect(landed.status).toBe(200);
+  });
+
   it("refuses a delete whose path now holds a different file", async () => {
     const world = createWorld((w) => { addFile(w, "d1", "Photos/one.jpg", { size: 1200 }); });
     installFake({ world, scenario: {}, now: 0 });

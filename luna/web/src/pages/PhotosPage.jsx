@@ -386,8 +386,8 @@ function photoIdentityToken(photo) {
 }
 
 /**
- * Generation attached to a photo by its listing capture. The shared photo
- * type describes server rows, so this extra client-side field is read here.
+ * Generation lunad stored when it indexed this listing row. The shared photo
+ * type describes server rows, so this extra field is read here.
  * @param {PhotosPhoto} photo
  * @returns {string|undefined}
  */
@@ -396,11 +396,9 @@ function listedGeneration(photo) {
 }
 
 /**
- * Record the listed photo's on-disk identity while its row is still fresh.
- * Called as a listing page arrives, not when a photo is selected: the returned
- * generation is cached with that row and sent back on delete, so a replacement
- * cannot take over a capture made for an older file at the same path. A failed
- * capture is not fatal here; the delete falls back to the index token.
+ * Fallback for a listing row whose daemon did not supply a generation (an
+ * older server, or a row added outside the indexer). Normal rows already carry
+ * the indexed generation and never make this request.
  * @param {PhotosPhoto} photo
  * @returns {Promise<string|null>} the captured generation, when lunad returns one
  */
@@ -1380,20 +1378,10 @@ export default function PhotosPage() {
       // look-ahead stamps its own start instead of the failed request's time.
       const fetchPage = (fetchUrl) => {
         const requestedAt = Date.now();
-        return getJson(fetchUrl).then(async (data) => {
-          const items = Array.isArray(data?.items) ? data.items : [];
-          // Capture identity from the listing response itself, before a row can
-          // be selected or a delete dialog opened from it. The generation is
-          // cached with the row so later requests cannot replace the proof.
-          const generations = await Promise.all(items.map((photo) => capturePhotoIdentity(photo)));
-          return {
-            ...data,
-            items: items.map((photo, i) =>
-              generations[i] ? { ...photo, generation: generations[i] } : photo,
-            ),
-            requestedAt,
-          };
-        });
+        // lunad stores the generation when it indexes the row and sends it with
+        // every listing, including look-ahead pages. No per-row content read
+        // happens while this page arrives.
+        return getJson(fetchUrl).then((data) => ({ ...data, requestedAt }));
       };
       return takeListingPage(url, fetchPage, { first });
     },
@@ -1539,17 +1527,6 @@ export default function PhotosPage() {
   // `exit` keeps one identity for the hook's lifetime; capture it so effects
   // above can end selection without depending on the whole selection object.
   const endSelection = selection.exit;
-
-  /**
-   * Capture identities when photos enter a selection, before a stale row can
-   * outlive a replacement at its path.
-   * @param {PhotosPhoto[]} items
-   */
-  const captureSelectedIdentities = (items) => {
-    // Timeline rows already carry their listing capture; only views without
-    // one (duplicates, opened items) still need it at selection time.
-    for (const photo of items) if (!listedGeneration(photo)) void capturePhotoIdentity(photo);
-  };
 
   const pendingSelectRef = useRef(false);
   useEffect(() => {
@@ -4042,24 +4019,16 @@ export default function PhotosPage() {
           onOpen={openPhoto}
           selectMode={selection.selectMode}
           selectedKeys={selection.selected}
-          onToggle={(photo) => {
-            const wasSelected = selection.selected.has(photoSelectionKey(photo));
-            selection.toggle(photo);
-            if (!wasSelected && !listedGeneration(photo)) void capturePhotoIdentity(photo);
-          }}
+          onToggle={(photo) => selection.toggle(photo)}
           onLongPress={(photo) => {
             selection.enter();
             selection.toggle(photo);
-            if (!listedGeneration(photo)) void capturePhotoIdentity(photo);
           }}
           onDayClick={(ymd) => {
             if (!dayBoundsLocal(ymd)) return;
             setFilters((prev) => ({ ...prev, dateFrom: ymd, dateTo: ymd, undated: false }));
           }}
-          onSelectDay={(dayPhotos) => {
-            selection.selectItems(dayPhotos);
-            captureSelectedIdentities(dayPhotos);
-          }}
+          onSelectDay={(dayPhotos) => selection.selectItems(dayPhotos)}
           onDeselectDay={(dayPhotos) => selection.deselectItems(dayPhotos)}
           columns={/** @type {3|4|5|6} */ (columns)}
           onDrawComplete={onTimelineDrawn}
@@ -4104,10 +4073,7 @@ export default function PhotosPage() {
                   size="sm"
                   variant="outline"
                   surface="primary"
-                  onClick={() => {
-                    selection.selectItems(group.items || []);
-                    captureSelectedIdentities(group.items || []);
-                  }}
+                  onClick={() => selection.selectItems(group.items || [])}
                 >
                   Select group
                 </Button>
@@ -4121,15 +4087,10 @@ export default function PhotosPage() {
                     selected={selection.selected.has(photoSelectionKey(photo))}
                     selectMode={selection.selectMode}
                     onOpen={selection.selectMode ? undefined : openPhoto}
-                    onToggle={(p) => {
-                      const wasSelected = selection.selected.has(photoSelectionKey(p));
-                      selection.toggle(p);
-                      if (!wasSelected) void capturePhotoIdentity(p);
-                    }}
+                    onToggle={(p) => selection.toggle(p)}
                     onLongPress={(p) => {
                       selection.enter();
                       selection.toggle(p);
-                      void capturePhotoIdentity(p);
                     }}
                   />
                 ))}
@@ -4144,10 +4105,7 @@ export default function PhotosPage() {
       <SelectionActionBar
         count={selection.selectedCount}
         visible={selection.selectMode}
-        onSelectAll={() => {
-          selection.selectAllInView();
-          captureSelectedIdentities(photos);
-        }}
+        onSelectAll={() => selection.selectAllInView()}
         favoriting={bulkFavorite.isPending}
         busy={
           downloadingSelected ||
@@ -4203,9 +4161,6 @@ export default function PhotosPage() {
             reportBlockedTrashPhotos(blocked);
           }
           if (!eligible.length) return;
-          // Also capture at dialog open: a selection may have arrived through a
-          // shortcut or a refreshed row since its last capture.
-          captureSelectedIdentities(eligible);
           trashBulkTokenRef.current += 1;
           trashBulkOpenRef.current = true;
           // No operation id until the person confirms. Allocating on open
@@ -4244,7 +4199,6 @@ export default function PhotosPage() {
               reportBlockedTrashPhotos([row]);
               return;
             }
-            void capturePhotoIdentity(row);
             setTrashPhoto({ photo: row });
           }}
           onSetCover={albumView ? (p) => setAlbumCover.mutate(p) : undefined}

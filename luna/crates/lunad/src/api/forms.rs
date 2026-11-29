@@ -385,6 +385,76 @@ fn form_folder_names(
     (folder_name(from, from_name), folder_name(to, to_name))
 }
 
+/// Move an answers database with its sidecars, returning every successfully
+/// moved file to its source if a later sidecar fails. A checked repath must not
+/// leave a form with answers at one path and uploads at another.
+fn move_db_files_checked_with_undo(from: &FsPath, to: &FsPath) -> std::io::Result<()> {
+    let pairs: Vec<(PathBuf, PathBuf)> = ["", "-journal", "-wal", "-shm", ".bak"]
+        .iter()
+        .map(|suffix| {
+            let mut a = from.as_os_str().to_os_string();
+            let mut b = to.as_os_str().to_os_string();
+            a.push(suffix);
+            b.push(suffix);
+            (PathBuf::from(a), PathBuf::from(b))
+        })
+        .collect();
+    let before: std::collections::HashSet<PathBuf> = pairs
+        .iter()
+        .filter(|(_, destination)| std::fs::symlink_metadata(destination).is_ok())
+        .map(|(_, destination)| destination.clone())
+        .collect();
+    let result = store::move_db_files_checked(from, to);
+    if result.is_err() {
+        // The checked mover can carry several sidecars before one fails.
+        // Return every sidecar it landed here, leaving pre-existing ones alone.
+        for (source, destination) in pairs.iter().rev() {
+            if !before.contains(destination)
+                && std::fs::symlink_metadata(destination).is_ok()
+                && let Err(e) = crate::files::rename_noreplace(destination, source)
+            {
+                tracing::warn!(
+                    from = %destination.display(),
+                    to = %source.display(),
+                    error = %e,
+                    "could not return a form answers sidecar"
+                );
+            }
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+static TEST_FORM_SIDECAR_FAILURES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+#[cfg(test)]
+pub struct FormSidecarFailureGuard(String);
+
+#[cfg(test)]
+impl Drop for FormSidecarFailureGuard {
+    fn drop(&mut self) {
+        if let Ok(mut entries) = TEST_FORM_SIDECAR_FAILURES.lock() {
+            entries.remove(&self.0);
+        }
+    }
+}
+
+/// Fail the answers half of a checked repath after the uploads have moved.
+/// The key is the source path, so a forward move can succeed while its reverse
+/// fails. Used to prove the rollback compensates every successful step.
+#[cfg(test)]
+pub fn fail_test_form_sidecar_move(from: &FsPath) -> FormSidecarFailureGuard {
+    let key = from.to_string_lossy().into_owned();
+    TEST_FORM_SIDECAR_FAILURES
+        .lock()
+        .unwrap()
+        .insert(key.clone());
+    FormSidecarFailureGuard(key)
+}
+
 /// [`repath_form_files_named`] for receipt bookkeeping: report a files folder
 /// that could not follow the form, just as the answers database reports a
 /// stranded sidecar. The caller then leaves the receipt incomplete so a replay
@@ -403,17 +473,45 @@ pub fn repath_form_files_named_checked(
     let (from_folder, to_folder) = form_folder_names(from, from_name, to, to_name);
     let lock = form_write_lock(from);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let mut moved_files: Option<(PathBuf, PathBuf)> = None;
     if let (Some(a), Some(b)) = (
         files_dir_named(from_root, from, &from_folder),
         files_dir_named(to_root, to, &to_folder),
     ) {
         move_if_present(&a, &b)?;
+        moved_files = Some((a, b));
     }
-    if let (Some(a), Some(b)) = (
-        store::db_path_for_root(from_root, from),
-        store::db_path_for_root(to_root, to),
-    ) {
-        store::move_db_files_checked(&a, &b)?;
+    let mut sidecar_error: Option<std::io::Error> = None;
+    #[cfg(test)]
+    if TEST_FORM_SIDECAR_FAILURES
+        .lock()
+        .unwrap()
+        .contains(&from.to_string_lossy().into_owned())
+    {
+        sidecar_error = Some(std::io::Error::other("test form sidecar move failure"));
+    }
+    if sidecar_error.is_none()
+        && let (Some(a), Some(b)) = (
+            store::db_path_for_root(from_root, from),
+            store::db_path_for_root(to_root, to),
+        )
+    {
+        // Returns its own sidecars if one fails; the files folder still needs
+        // the compensation below because it moved before this call.
+        if let Err(e) = move_db_files_checked_with_undo(&a, &b) {
+            sidecar_error = Some(e);
+        }
+    }
+    if let Some(e) = sidecar_error {
+        if let Some((source, destination)) = moved_files.as_ref()
+            && let Err(undo) = crate::files::rename_noreplace(destination, source)
+        {
+            tracing::warn!(
+                error = %undo,
+                "could not return form uploads after a failed answers move"
+            );
+        }
+        return Err(e);
     }
     Ok(())
 }

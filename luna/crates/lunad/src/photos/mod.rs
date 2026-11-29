@@ -64,6 +64,10 @@ pub struct Photo {
     pub flash: i64,
     pub duration_secs: u32,
     pub favorited: bool,
+    /// Generation recorded when this row was indexed. The listing sends it so
+    /// a delete names the exact file the row described, without a per-row
+    /// content read while the page arrives.
+    pub generation: String,
 }
 
 impl Photo {
@@ -92,7 +96,7 @@ impl Serialize for Photo {
             + self.lon.is_some() as usize
             + self.place_label.is_some() as usize;
         let opaque = self.opaque_id();
-        let mut st = s.serialize_struct("Photo", 17 + optional)?;
+        let mut st = s.serialize_struct("Photo", 18 + optional)?;
         st.serialize_field("id", &opaque)?;
         st.serialize_field("path", &opaque)?;
         st.serialize_field("name", &self.name)?;
@@ -118,6 +122,7 @@ impl Serialize for Photo {
         st.serialize_field("focal_mm", &self.focal_mm)?;
         st.serialize_field("flash", &self.flash)?;
         st.serialize_field("duration_secs", &self.duration_secs)?;
+        st.serialize_field("generation", &self.generation)?;
         st.serialize_field("favorited", &self.favorited)?;
         st.end()
     }
@@ -441,7 +446,22 @@ pub fn skip_photos_dir(name: &str) -> bool {
 /// Open the on-drive `.luna-<uuid>.sqlite3` microdb (photos tables included).
 /// Never under OS data_dir.
 pub fn open_drive_db(drive_root: &Path) -> anyhow::Result<Connection> {
-    crate::drives::drive_db::open(drive_root)
+    let conn = crate::drives::drive_db::open(drive_root)?;
+    // A generation travels with every listing row, and membership rows carry
+    // unique ids so replay can distinguish a same-second re-add.
+    let has_generation = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('photos') WHERE name = 'generation'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+        .unwrap_or(false);
+    if !has_generation {
+        conn.execute_batch("ALTER TABLE photos ADD COLUMN generation TEXT NOT NULL DEFAULT ''")?;
+    }
+    crate::files::ensure_membership_ids(&conn).map_err(anyhow::Error::new)?;
+    Ok(conn)
 }
 
 struct PendingUpsert {
@@ -468,6 +488,47 @@ struct PendingUpsert {
     duration_secs: u32,
     /// `THUMB_NONE`, `THUMB_FULL` or `THUMB_PREVIEW`.
     has_thumb: i64,
+    /// On-disk generation captured while this row was indexed.
+    generation: String,
+    /// Display token of this exact row, rebuilt by files::photo_index_identity.
+    identity_token: String,
+    /// Proof taken at index time, stored with the capture for this generation.
+    proof: Option<crate::files::SourceContent>,
+}
+
+/// Token a delete sends back to name this row. Kept in step with
+/// `photoIndexIdentity` in files/mod.rs and `photoIdentityToken` in PhotosPage.
+fn photo_identity_token(row: &PendingUpsert) -> String {
+    [
+        row.name.as_str(),
+        &row.size.to_string(),
+        &row.taken_at.to_string(),
+        row.kind.as_str(),
+        &row.width.to_string(),
+        &row.height.to_string(),
+        row.camera_make.as_str(),
+        row.camera_model.as_str(),
+        row.lens.as_str(),
+        &row.iso.to_string(),
+        &row.flash.to_string(),
+        &row.duration_secs.to_string(),
+    ]
+    .join("\0")
+}
+
+/// Content proof for a file while it is being indexed. Stored beside the row
+/// so a later listing never has to hash every original.
+fn indexed_identity(
+    path: &Path,
+    row: &PendingUpsert,
+) -> anyhow::Result<(String, String, crate::files::SourceContent)> {
+    let proof = crate::files::source_content_at(path)?
+        .ok_or_else(|| anyhow::anyhow!("an indexed photo is not a regular file"))?;
+    Ok((
+        crate::files::photo_generation(&proof),
+        photo_identity_token(row),
+        proof,
+    ))
 }
 
 fn flash_to_i64(flash: Option<bool>) -> i64 {
@@ -595,10 +656,12 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
             };
 
             let dest = thumb_path_in(&thumb_dir, drive_id, &rel);
-            if let Ok(Some((old_size, old_mtime, old_has_thumb))) = photo_cache_row(&conn, &rel)
+            if let Ok(Some((old_size, old_mtime, old_has_thumb, old_has_generation))) =
+                photo_cache_row(&conn, &rel)
                 && old_size == size
                 && old_mtime == mtime
                 && old_has_thumb
+                && old_has_generation
                 && dest.exists()
             {
                 report.found += 1;
@@ -750,6 +813,9 @@ fn index_scanned_file(work: &ScanWork) -> (PendingUpsert, ScanOutcome) {
             flash: -1,
             duration_secs: 0,
             has_thumb: THUMB_NONE,
+            generation: String::new(),
+            identity_token: String::new(),
+            proof: None,
         };
         return (
             row,
@@ -798,7 +864,7 @@ fn index_scanned_file(work: &ScanWork) -> (PendingUpsert, ScanOutcome) {
         0
     };
 
-    let row = PendingUpsert {
+    let mut row = PendingUpsert {
         path: rel,
         name,
         size,
@@ -821,7 +887,18 @@ fn index_scanned_file(work: &ScanWork) -> (PendingUpsert, ScanOutcome) {
         flash,
         duration_secs,
         has_thumb,
+        generation: String::new(),
+        identity_token: String::new(),
+        proof: None,
     };
+    match indexed_identity(path_buf, &row) {
+        Ok((generation, token, proof)) => {
+            row.generation = generation;
+            row.identity_token = token;
+            row.proof = Some(proof);
+        }
+        Err(_) => outcome.failed = true,
+    }
     (row, outcome)
 }
 
@@ -838,9 +915,13 @@ fn flush_batch(conn: &mut Connection, pending: &mut Vec<PendingUpsert>) -> anyho
     }
     let tx = conn.unchecked_transaction()?;
     for row in pending.drain(..) {
+        let path = row.path.clone();
+        let generation = row.generation.clone();
+        let token = row.identity_token.clone();
+        let proof = row.proof.clone();
         tx.execute(
-            "INSERT INTO photos (path, name, size, mtime, taken_at, kind, width, height, lat, lon, place_label, place_city, place_region, place_country, camera_make, camera_model, lens, iso, focal_mm, flash, duration_secs, has_thumb)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind, width, height, lat, lon, place_label, place_city, place_region, place_country, camera_make, camera_model, lens, iso, focal_mm, flash, duration_secs, has_thumb, generation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
              ON CONFLICT(path) DO UPDATE SET
                name = excluded.name,
                size = excluded.size,
@@ -862,9 +943,10 @@ fn flush_batch(conn: &mut Connection, pending: &mut Vec<PendingUpsert>) -> anyho
                focal_mm = excluded.focal_mm,
                flash = excluded.flash,
                duration_secs = excluded.duration_secs,
-               has_thumb = excluded.has_thumb",
+               has_thumb = excluded.has_thumb,
+               generation = CASE WHEN excluded.generation = '' THEN photos.generation ELSE excluded.generation END",
             params![
-                row.path,
+                path,
                 row.name,
                 row.size,
                 row.mtime,
@@ -886,19 +968,32 @@ fn flush_batch(conn: &mut Connection, pending: &mut Vec<PendingUpsert>) -> anyho
                 row.flash,
                 row.duration_secs as i64,
                 row.has_thumb,
+                generation,
             ],
         )?;
+        if let Some(proof) = proof.as_ref() {
+            crate::files::record_indexed_photo_identity(&tx, &path, &token, proof)
+                .map_err(anyhow::Error::new)?;
+        }
     }
     tx.commit()?;
     Ok(())
 }
 
-fn photo_cache_row(conn: &Connection, rel: &str) -> anyhow::Result<Option<(i64, i64, bool)>> {
-    let mut stmt = conn.prepare("SELECT size, mtime, has_thumb FROM photos WHERE path = ?1")?;
+fn photo_cache_row(conn: &Connection, rel: &str) -> anyhow::Result<Option<(i64, i64, bool, bool)>> {
+    let mut stmt = conn.prepare(
+        "SELECT size, mtime, has_thumb, COALESCE(generation, '') FROM photos WHERE path = ?1",
+    )?;
     let mut rows = stmt.query(params![rel])?;
     if let Some(row) = rows.next()? {
         let has: i64 = row.get(2)?;
-        Ok(Some((row.get(0)?, row.get(1)?, has != 0)))
+        let generation: String = row.get::<_, Option<String>>(3)?.unwrap_or_default();
+        Ok(Some((
+            row.get(0)?,
+            row.get(1)?,
+            has != 0,
+            !generation.is_empty(),
+        )))
     } else {
         Ok(None)
     }
@@ -926,11 +1021,13 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
         "image"
     };
     let mut conn = open_drive_db(root)?;
-    if let Ok(Some((old_size, old_mtime, old_has_thumb))) = photo_cache_row(&conn, rel)
+    if let Ok(Some((old_size, old_mtime, old_has_thumb, old_has_generation))) =
+        photo_cache_row(&conn, rel)
         && let Some(dest) = thumb_path(root, drive_id, rel)
         && old_size == size
         && old_mtime == mtime
         && old_has_thumb
+        && old_has_generation
         && dest.exists()
     {
         return Ok(Some(()));
@@ -977,7 +1074,15 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
         flash,
         duration_secs,
         has_thumb: THUMB_NONE,
+        generation: String::new(),
+        identity_token: String::new(),
+        proof: None,
     }];
+    if let Ok((generation, token, proof)) = indexed_identity(&path_buf, &pending[0]) {
+        pending[0].generation = generation;
+        pending[0].identity_token = token;
+        pending[0].proof = Some(proof);
+    }
     flush_batch(&mut conn, &mut pending)?;
     Ok(Some(()))
 }
@@ -1086,7 +1191,7 @@ pub fn index_one(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<Optio
     let conn = open_drive_db(root)?;
     let mut stmt = conn.prepare(
         "SELECT path, name, size, COALESCE(NULLIF(taken_at, 0), mtime), kind, width, height, lat, lon, place_label,
-                camera_make, camera_model, lens, iso, focal_mm, flash, duration_secs, has_thumb
+                camera_make, camera_model, lens, iso, focal_mm, flash, duration_secs, has_thumb, COALESCE(generation, '')
          FROM photos WHERE path = ?1",
     )?;
     let photo = stmt
@@ -1109,6 +1214,7 @@ pub fn index_one(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<Optio
             let flash: i64 = row.get(15)?;
             let duration_secs: i64 = row.get(16)?;
             let has_thumb: i64 = row.get(17)?;
+            let generation: String = row.get(18)?;
             Ok(Photo {
                 drive_id: drive_id.to_string(),
                 path: path.clone(),
@@ -1134,6 +1240,7 @@ pub fn index_one(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<Optio
                 flash,
                 duration_secs: duration_secs.max(0) as u32,
                 favorited: false,
+                generation,
             })
         })
         .optional()?;
@@ -1905,7 +2012,7 @@ pub fn list_duplicates(
                     COALESCE(duration_secs, 0),
                     COALESCE(camera_make, ''), COALESCE(camera_model, ''),
                     COALESCE(lens, ''), COALESCE(iso, 0), COALESCE(focal_mm, 0),
-                    COALESCE(flash, -1)
+                    COALESCE(flash, -1), COALESCE(generation, '')
              FROM photos",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -1939,6 +2046,7 @@ pub fn list_duplicates(
                 flash: row.get(17)?,
                 duration_secs: row.get::<_, i64>(11)?.max(0) as u32,
                 favorited: false,
+                generation: row.get(18)?,
             })
         })?;
         for row in rows.flatten() {
@@ -2168,7 +2276,7 @@ fn query_drive_photos(
                 COALESCE(p.duration_secs, 0),
                 COALESCE(p.camera_make, ''), COALESCE(p.camera_model, ''),
                 COALESCE(p.lens, ''), COALESCE(p.iso, 0), COALESCE(p.focal_mm, 0),
-                COALESCE(p.flash, -1)
+                COALESCE(p.flash, -1), COALESCE(p.generation, '')
          FROM photos p
          LEFT JOIN favorites f ON f.path = p.path AND f.user_id = ?1
          WHERE (?2 = '' OR p.name LIKE ?2 COLLATE NOCASE OR p.path LIKE ?2 COLLATE NOCASE
@@ -2300,6 +2408,7 @@ fn query_drive_photos(
         let iso: i64 = row.get(16)?;
         let focal_mm: f64 = row.get(17)?;
         let flash: i64 = row.get(18)?;
+        let generation: String = row.get(19)?;
         Ok(Photo {
             drive_id: drive_id.to_string(),
             path: path.clone(),
@@ -2325,6 +2434,7 @@ fn query_drive_photos(
             flash,
             duration_secs: duration_secs.max(0) as u32,
             favorited: favorited != 0,
+            generation,
         })
     })?;
 
@@ -2898,9 +3008,9 @@ pub fn set_favorite(root: &Path, user_id: &str, path: &str, on: bool) -> anyhow:
     if on {
         let now = now_unix();
         conn.execute(
-            "INSERT INTO favorites (user_id, path, created_at) VALUES (?1, ?2, ?3)
+            "INSERT INTO favorites (user_id, path, created_at, membership_id) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(user_id, path) DO NOTHING",
-            params![user_id, path, now],
+            params![user_id, path, now, uuid_v4()],
         )?;
     } else {
         conn.execute(
@@ -3305,10 +3415,10 @@ pub fn add_album_items(
     let tx = conn.unchecked_transaction()?;
     for (drive_id, path) in items {
         tx.execute(
-            "INSERT INTO album_items (album_id, drive_id, path, added_at)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO album_items (album_id, drive_id, path, added_at, membership_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT DO NOTHING",
-            params![album_id, drive_id, path, now],
+            params![album_id, drive_id, path, now, uuid_v4()],
         )?;
     }
     // Set cover if empty.
@@ -3349,6 +3459,69 @@ pub fn remove_album_item(
         "DELETE FROM album_items WHERE album_id = ?1 AND drive_id = ?2 AND path = ?3",
         params![album_id, drive_id, path],
     )?;
+    let was_cover = cover_path == path && (cover_drive_id.is_empty() || cover_drive_id == drive_id);
+    if was_cover {
+        let next: Option<(String, String)> = conn
+            .query_row(
+                "SELECT drive_id, path FROM album_items
+                 WHERE album_id = ?1
+                 ORDER BY added_at ASC, path ASC
+                 LIMIT 1",
+                params![album_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match next {
+            Some((next_drive, next_path)) => {
+                conn.execute(
+                    "UPDATE albums SET cover_path = ?1, cover_drive_id = ?2 WHERE id = ?3",
+                    params![next_path, next_drive, album_id],
+                )?;
+            }
+            None => {
+                conn.execute(
+                    "UPDATE albums SET cover_path = '', cover_drive_id = '' WHERE id = ?1",
+                    params![album_id],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Remove one recorded album membership during receipt replay. The unique
+/// membership id distinguishes the row the receipt captured from a re-add by
+/// the same person in the same second. A deleted cover is repaired from the
+/// remaining rows, just as an ordinary album removal does.
+pub fn remove_album_item_membership(
+    conn: &rusqlite::Connection,
+    album_id: &str,
+    drive_id: &str,
+    path: &str,
+    membership_id: &str,
+    added_at: i64,
+) -> anyhow::Result<()> {
+    let (cover_path, cover_drive_id): (String, String) = conn
+        .query_row(
+            "SELECT cover_path, cover_drive_id FROM albums WHERE id = ?1",
+            params![album_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap_or_default();
+    if membership_id.is_empty() {
+        conn.execute(
+            "DELETE FROM album_items
+             WHERE album_id = ?1 AND drive_id = ?2 AND path = ?3
+               AND membership_id = '' AND added_at = ?4",
+            params![album_id, drive_id, path, added_at],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM album_items
+             WHERE album_id = ?1 AND drive_id = ?2 AND path = ?3 AND membership_id = ?4",
+            params![album_id, drive_id, path, membership_id],
+        )?;
+    }
     let was_cover = cover_path == path && (cover_drive_id.is_empty() || cover_drive_id == drive_id);
     if was_cover {
         let next: Option<(String, String)> = conn
