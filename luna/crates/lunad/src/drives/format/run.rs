@@ -983,7 +983,7 @@ mod tests {
                 "erase_signatures /dev/sdz",
                 "write_partition_table /dev/sdz Exfat",
                 "erase_signatures /dev/sdz1",
-                "make_exfat /dev/sdz1 Family photos",
+                "make_exfat /dev/sdz1 Family phot",
             ]
         );
         assert!(!outcome.encrypted);

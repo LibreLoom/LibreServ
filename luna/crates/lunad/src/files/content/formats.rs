@@ -354,8 +354,10 @@ mod tests {
     fn the_sql_filter_can_leave_out_images() {
         let all = sql_name_filter("name", true);
         let docs = sql_name_filter("name", false);
-        assert!(all.contains("'%.jpg'"));
-        assert!(!docs.contains("'%.jpg'"));
+        // The filter is a skip list: images are left out only when OCR is off,
+        // unreadable archives are always left out, and documents never are.
+        assert!(!all.contains("'%.jpg'"));
+        assert!(docs.contains("'%.jpg'"));
         assert!(!docs.contains("'%.pdf'"));
         assert!(docs.contains("'%.zip'"));
     }

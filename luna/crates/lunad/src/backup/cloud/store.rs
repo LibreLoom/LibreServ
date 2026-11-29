@@ -1486,13 +1486,22 @@ mod tests {
     }
 
     #[test]
-    fn device_binding_is_the_connect_device_id_and_survives_token_replacement() {
+    fn device_binding_is_the_connect_device_id_and_survives_a_new_credential() {
         let dir = tempfile::tempdir().unwrap();
         let connect = rolling(dir.path(), "http://127.0.0.1:9");
         let store = HttpStore::with_connect("http://127.0.0.1:9", connect.clone(), LUNA);
         assert_eq!(store.device_binding().as_deref(), Some("connect-device-1"));
-        connect.set_device_token("8K4M2Q9XR8N36T5W1PZH").unwrap();
+        // A refreshed rolling credential is a new bearer for the same Luna,
+        // so the binding keeps pointing at the Connect device id.
+        std::fs::write(
+            dir.path().join(CONNECT_CREDENTIAL_FILE),
+            format!("{}\n", "B".repeat(43)),
+        )
+        .unwrap();
         assert_eq!(store.device_binding().as_deref(), Some("connect-device-1"));
+        // Changing the device token drops the link, and the binding with it.
+        connect.set_device_token("8K4M2Q9XR8N36T5W1PZH").unwrap();
+        assert_eq!(store.device_binding(), None);
         connect
             .save(&serde_json::json!({ "state": "unbound", "paired": false }))
             .unwrap();
