@@ -309,6 +309,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/photos/download", post(download_zip))
         .route("/api/v1/photos/status", get(status))
         .route("/api/v1/photos/rescan", post(rescan))
+        .route("/api/v1/photos/reconcile", post(reconcile))
         .route(
             "/api/v1/photos/favorites",
             put(put_favorite).delete(delete_favorite),
@@ -937,6 +938,29 @@ async fn rescan(
         "queued": queued,
         "busy": true,
     })))
+}
+
+/// Retry photo work that was deferred because an album home was away. A
+/// receipt whose id the client has already dropped must not stay stranded
+/// after that drive comes back, so the web UI calls this when its drive list
+/// gains an available home.
+async fn reconcile(
+    State(state): State<AppState>,
+    Extension(_user): Extension<crate::auth::CurrentUser>,
+) -> Result<Json<Value>, ApiError> {
+    let conn = state.db.lock().map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna's index is busy. Try again.",
+        )
+    })?;
+    let settled = crate::files::reconcile_pending_photo_work(&conn).map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't finish that cleanup. Try again.",
+        )
+    })?;
+    Ok(Json(json!({ "ok": true, "settled": settled })))
 }
 
 async fn thumb(
@@ -2000,12 +2024,20 @@ async fn delete_album(
             "Only the album owner or an Admin can delete this album.",
         ));
     }
+    // Read the refs before the delete: a home recorded on the source drives
+    // must be retired once this album no longer holds any of them.
+    let refs = photos::list_album_item_refs(&root, &id).unwrap_or_default();
     photos::delete_album(&root, &id).map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna couldn't delete that album.",
         )
     })?;
+    if let Ok(conn) = state.db.lock() {
+        for (drive_id, path) in refs {
+            let _ = crate::files::retire_album_ref_home_if_unused(&conn, &home, &drive_id, &path);
+        }
+    }
     // Members and links on this album die with it.
     if let Ok(conn) = state.db.lock() {
         let _ =
@@ -2120,7 +2152,13 @@ async fn add_items(
                     .ok()
             })
             .unwrap_or_default();
-        generations.insert(item.path.clone(), generation.clone());
+        // Two drives can hold the same relative path with different indexed
+        // generations. Key the note by drive as well, or one membership stamps
+        // the other drive's file with the wrong generation.
+        generations.insert(
+            (item.drive_id.clone(), item.path.clone()),
+            generation.clone(),
+        );
         notations.push((
             item.drive_id.clone(),
             item.path.clone(),
@@ -2200,6 +2238,12 @@ async fn remove_item(
             "Luna couldn't remove that photo from the album.",
         )
     })?;
+    // Once this was the last reference, the source drive no longer needs to
+    // remember this album home: an unplugged home must not block a later delete.
+    if let Ok(conn) = state.db.lock() {
+        let _ =
+            crate::files::retire_album_ref_home_if_unused(&conn, &home, &body.drive_id, &body.path);
+    }
     Ok(Json(json!({ "ok": true })))
 }
 

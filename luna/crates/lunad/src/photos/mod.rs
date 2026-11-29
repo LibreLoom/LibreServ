@@ -679,6 +679,10 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
             // not reuse a JPEG of the entry that used to be at this path.
             if cached.is_some() {
                 remove_previews(root, drive_id, &rel);
+                // The fresh URL carries the new generation, but the full-size
+                // RAM cache is keyed by path: drop the old bytes now so that
+                // request cannot be answered with the previous picture.
+                crate::drives::ram_cache::thumb_replaced(drive_id, &rel);
             }
 
             todo.push(ScanWork {
@@ -1048,6 +1052,9 @@ pub fn index_one_meta(drive_id: &str, root: &Path, rel: &str) -> anyhow::Result<
     // replacement's valid proof in the listing.
     if cached.is_some() {
         remove_previews(root, drive_id, rel);
+        // A new generation changes the thumbnail URL; the RAM cache does not
+        // know that generation, so evict the bytes of the old capture here.
+        crate::drives::ram_cache::thumb_replaced(drive_id, rel);
     }
     let meta = crate::photos::exif::capture_meta(&path_buf).unwrap_or_default();
     let taken_at = meta.taken_at.unwrap_or(0);
@@ -1354,18 +1361,45 @@ pub fn rename_indexed_path(
         if !homes.iter().any(|(id, _)| id == drive_id) {
             homes.push((drive_id.to_string(), root.to_string_lossy().into_owned()));
         }
+        // The verified file has a new ctime, hence a new generation. Carry it
+        // into the memberships and covers as well as the photos row, so a
+        // later replay by generation can tell this file from a replacement.
+        let generation = dest_proof
+            .as_ref()
+            .map(crate::files::photo_generation)
+            .unwrap_or_else(|| prior_generation.clone());
+        // The file at `to` has a new generation; any cached bytes under either
+        // name describe the old capture.
+        crate::drives::ram_cache::thumb_replaced(drive_id, from);
+        crate::drives::ram_cache::thumb_replaced(drive_id, to);
         // Rows and the album covers they may back move together, in each
         // home's own database. A raw UPDATE here would leave covers behind and
-        // would miss albums whose home is another drive.
-        rename_album_item_refs_on_homes(&homes, drive_id, from, to);
-        crate::files::rename_album_ref_home_roots(&conn, from, to).map_err(anyhow::Error::new)?;
+        // would miss albums whose home is another drive. A home that cannot be
+        // updated now stays recorded at the old path with a pending note, and
+        // is replayed when it comes back.
+        let failed = rename_album_item_refs_on_homes(&homes, drive_id, from, to, &generation);
+        for (home_drive, _) in &homes {
+            if failed.iter().any(|(id, _)| id == home_drive) {
+                crate::files::note_pending_album_ref_rename(
+                    &conn,
+                    drive_id,
+                    from,
+                    to,
+                    home_drive,
+                    &generation,
+                )
+                .map_err(anyhow::Error::new)?;
+                continue;
+            }
+            crate::files::rename_album_ref_home_root(&conn, from, to, &generation, home_drive)
+                .map_err(anyhow::Error::new)?;
+        }
         crate::files::move_photo_identity(&conn, from, to).map_err(anyhow::Error::new)?;
         let token = crate::files::photo_index_identity_at(&conn, to)
             .map_err(anyhow::Error::new)?
             .map(|(token, _)| token)
             .unwrap_or_default();
         if let Some(proof) = dest_proof {
-            let generation = crate::files::photo_generation(&proof);
             conn.execute(
                 "UPDATE photos SET generation = ?1 WHERE path = ?2",
                 params![generation, to],
@@ -3512,7 +3546,7 @@ pub fn add_album_items_with_generation(
     root: &Path,
     album_id: &str,
     items: &[(String, String)],
-    generations: &std::collections::HashMap<String, String>,
+    generations: &std::collections::HashMap<(String, String), String>,
 ) -> anyhow::Result<()> {
     let conn = open_drive_db(root)?;
     let now = now_unix();
@@ -3525,18 +3559,21 @@ pub fn add_album_items_with_generation(
         .unwrap_or_default();
     let tx = conn.unchecked_transaction()?;
     for (drive_id, path) in items {
-        let generation = generations.get(path).cloned().unwrap_or_else(|| {
-            if home_id == *drive_id {
-                tx.query_row(
-                    "SELECT COALESCE(generation, '') FROM photos WHERE path = ?1",
-                    params![path],
-                    |row| row.get::<_, String>(0),
-                )
-                .unwrap_or_default()
-            } else {
-                String::new()
-            }
-        });
+        let generation = generations
+            .get(&(drive_id.clone(), path.clone()))
+            .cloned()
+            .unwrap_or_else(|| {
+                if home_id == *drive_id {
+                    tx.query_row(
+                        "SELECT COALESCE(generation, '') FROM photos WHERE path = ?1",
+                        params![path],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .unwrap_or_default()
+                } else {
+                    String::new()
+                }
+            });
         tx.execute(
             "INSERT INTO album_items (album_id, drive_id, path, added_at, membership_id, generation)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -3791,6 +3828,7 @@ pub fn rename_album_item_refs_on_home(
     drive_id: &str,
     from: &str,
     to: &str,
+    generation: &str,
 ) -> anyhow::Result<()> {
     let conn = open_drive_db(root)?;
     let tx = conn.unchecked_transaction()?;
@@ -3802,9 +3840,14 @@ pub fn rename_album_item_refs_on_home(
         let rows = stmt.query_map(params![from, drive_id], |row| row.get(0))?;
         rows.filter_map(|r| r.ok()).collect()
     };
+    // A verified rename changes the file's ctime, so its generation changes
+    // too. Both the membership and the cover must describe the new capture:
+    // a later delete replays by generation to avoid purging a replacement's
+    // row, and a stale generation would make that replay miss this one.
     tx.execute(
-        "UPDATE album_items SET path = ?1 WHERE drive_id = ?2 AND path = ?3",
-        params![to, drive_id, from],
+        "UPDATE album_items SET path = ?1, generation = ?2
+         WHERE drive_id = ?3 AND path = ?4",
+        params![to, generation, drive_id, from],
     )?;
     for album_id in covers {
         tx.execute(
@@ -3816,23 +3859,30 @@ pub fn rename_album_item_refs_on_home(
     Ok(())
 }
 
-/// [`rename_album_item_refs_on_home`] for every recorded album home.
+/// [`rename_album_item_refs_on_home`] for every recorded album home. Returns
+/// the homes whose membership could not be updated: an unplugged or unreadable
+/// home must stay pending instead of being silently left at the old path.
 pub fn rename_album_item_refs_on_homes(
     homes: &[(String, String)],
     drive_id: &str,
     from: &str,
     to: &str,
-) {
+    generation: &str,
+) -> Vec<(String, String)> {
     let mut seen = std::collections::HashSet::new();
-    for (_, home_root) in homes {
+    let mut failed = Vec::new();
+    for (home_drive, home_root) in homes {
         if home_root.is_empty() || !seen.insert(home_root) {
             continue;
         }
         let root = std::path::Path::new(home_root);
-        if photos_db_path(root).is_some() {
-            let _ = rename_album_item_refs_on_home(root, drive_id, from, to);
+        if photos_db_path(root).is_none()
+            || rename_album_item_refs_on_home(root, drive_id, from, to, generation).is_err()
+        {
+            failed.push((home_drive.clone(), home_root.clone()));
         }
     }
+    failed
 }
 
 /// Purge album_item refs for a path from the album home drive (cross-drive cleanup).

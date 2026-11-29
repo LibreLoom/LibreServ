@@ -1639,6 +1639,7 @@ fn reconcile_delete_receipt(
                     content,
                 )?;
                 files::clear_pending_photo_cleanup(conn, &receipt.op_id)?;
+                files::clear_trash_form_staging(conn, &receipt.op_id)?;
                 crate::db::finish_delete_receipt(conn, &receipt.op_id, &receipt.trash_path)
                     .map_err(FilesError::Db)?;
                 return Ok(Reconcile::Done(Some(receipt.trash_path.clone())));
@@ -2173,16 +2174,6 @@ async fn delete_entry(
                             &path,
                             source_for_attempt.as_ref(),
                         )?;
-                        // The receipt payload expires with the client's retry
-                        // window; an album home that is away does not. Keep a
-                        // separate row so its cleanup stays replayable.
-                        files::note_pending_photo_cleanup(
-                            conn,
-                            op_id,
-                            &user.id,
-                            &drive,
-                            &path,
-                        )?;
                         crate::db::begin_delete_receipt_with_snapshot(
                             conn, op_id, &user.id, &drive, &path, size, &planned, &snapshot,
                         )
@@ -2193,10 +2184,22 @@ async fn delete_entry(
                             &path,
                             Some(&prefix),
                             true,
+                            Some(op_id),
                             |planned| {
                                 crate::db::set_delete_receipt_path(conn, op_id, planned)
                                     .map_err(FilesError::Db)
                             },
+                        )?;
+                        // Only a landed rename may leave a pending cleanup.
+                        // Had this row been written before the rename, a failed
+                        // move would make expiry strip favorites and album
+                        // memberships from a photo that never left its path.
+                        files::note_pending_photo_cleanup(
+                            conn,
+                            op_id,
+                            &user.id,
+                            &drive,
+                            &path,
                         )?;
                         // Checked cleanup runs under the drive lock before the
                         // receipt completes. A failure leaves the receipt
@@ -2210,6 +2213,7 @@ async fn delete_entry(
                         crate::db::finish_delete_receipt(conn, op_id, &trash_path)
                             .map_err(FilesError::Db)?;
                         files::clear_pending_photo_cleanup(conn, op_id)?;
+                        files::clear_trash_form_staging(conn, op_id)?;
                         return Ok(Deleted::Trashed(trash_path));
                     }
                     let trash_path = files::delete_to_trash(conn, &drive, &path)?;

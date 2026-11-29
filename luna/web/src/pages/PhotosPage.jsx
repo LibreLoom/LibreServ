@@ -1827,6 +1827,27 @@ export default function PhotosPage() {
   const driveList = drives.data || [];
   const albumList = Array.isArray(albums.data) ? albums.data : [];
 
+  // A home that was away when a delete expired can still own a membership
+  // cleanup. Its operation id may already be gone from this page, so a probe
+  // can no longer reach it. Tell lunad to replay that work when a drive
+  // becomes available again, instead of leaving it stranded until remount.
+  const readyHomesKey = useMemo(
+    () =>
+      (Array.isArray(drives.data) ? drives.data : [])
+        .filter((d) => d.mounted !== false && (d.state == null || d.state === "as_is"))
+        .map((d) => d.id)
+        .sort()
+        .join("\0"),
+    [drives.data],
+  );
+  const knownReadyHomesRef = useRef(null);
+  useEffect(() => {
+    if (!drives.isSuccess) return;
+    if (readyHomesKey === knownReadyHomesRef.current) return;
+    knownReadyHomesRef.current = readyHomesKey;
+    postJson("/api/v1/photos/reconcile", {}).catch(() => {});
+  }, [drives.isSuccess, readyHomesKey]);
+
   // A `#albums/<home>/<id>` hash names an album, not an object — resolve it
   // once the list arrives (deep link on load, or a back/forward nav that
   // outran the albums query).
