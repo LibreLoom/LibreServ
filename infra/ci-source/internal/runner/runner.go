@@ -399,10 +399,19 @@ func (r *Runner) runHostTest(ctx context.Context, t *tests.Test) *tests.TestResu
 	r.resultChan <- result
 	r.outputChan <- OutputLine{TestID: t.ID, Type: OutputStatus, Line: "running on host..."}
 
+	// A release build alongside the gate can slow a job several times over;
+	// stretch its budget with the machine's load so it fails on real defects,
+	// not on the wall clock. The factor is printed so a long run explains itself.
+	timeout, factor := timedByLoad(t.Timeout)
+	if factor > 1 && t.Timeout > 0 {
+		r.outputChan <- OutputLine{TestID: t.ID, Type: OutputStatus, Line: fmt.Sprintf(
+			"machine is loaded (%.1fx): timeout %s -> %s",
+			factor, t.Timeout.Round(time.Second), timeout.Round(time.Second))}
+	}
 	testCtx := ctx
-	if t.Timeout > 0 {
+	if timeout > 0 {
 		var cancel context.CancelFunc
-		testCtx, cancel = context.WithTimeout(ctx, t.Timeout)
+		testCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 
@@ -541,6 +550,12 @@ func (r *Runner) runTest(ctx context.Context, t *tests.Test, fuzzDuration time.D
 		if fuzzTimeout > effectiveTimeout {
 			effectiveTimeout = fuzzTimeout
 		}
+	}
+	effectiveTimeout, factor := timedByLoad(effectiveTimeout)
+	if factor > 1 && effectiveTimeout > 0 {
+		r.outputChan <- OutputLine{TestID: t.ID, Type: OutputStatus, Line: fmt.Sprintf(
+			"machine is loaded (%.1fx): timeout %s -> %s",
+			factor, t.Timeout.Round(time.Second), effectiveTimeout.Round(time.Second))}
 	}
 	if effectiveTimeout > 0 {
 		var cancel context.CancelFunc

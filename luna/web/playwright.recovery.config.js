@@ -1,4 +1,5 @@
 import { defineConfig } from "@playwright/test";
+import { testBudget } from "../../shared/ui/vite/testBudget.js";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -7,10 +8,9 @@ export default defineConfig({
   reporter: "list",
   // The first page load compiles the app in Vite while the box is busy; the
   // default 5s expectation can lose that race even though the page is fine.
-  expect: { timeout: 15_000 },
-  // Playwright's 30s per-test default is too short for that same first load
-  // when release builds share the machine.
-  timeout: 90_000,
+  // Both budgets stretch (up to 2x, logged) while a release build shares the box.
+  expect: { timeout: testBudget(15_000) },
+  timeout: testBudget(45_000),
   use: {
     baseURL: "http://127.0.0.1:19400",
     browserName: "chromium",
@@ -22,6 +22,6 @@ export default defineConfig({
     url: "http://127.0.0.1:19400/recover",
     env: { VITE_LUNAD_TARGET: "http://127.0.0.1:19401" },
     reuseExistingServer: false,
-    timeout: 60_000,
+    timeout: testBudget(60_000),
   },
 });

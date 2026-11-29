@@ -2,6 +2,10 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import sharedFonts from "../../../shared/ui/vite/sharedFonts.js";
+import { testBudget } from "../../../shared/ui/vite/testBudget.js";
+
+// One reading for both budgets, so test and hook timeouts agree.
+const budget = testBudget(20_000);
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), sharedFonts()],
@@ -37,9 +41,10 @@ export default defineConfig({
     setupFiles: ["./src/test/setup.js"],
     // Heavy pages take about a second alone and several times that when every
     // worker is busy; the 5s vitest default flaked the release gate while
-    // builds shared the machine. Luna web uses the same 20s budget.
-    testTimeout: 20_000,
-    hookTimeout: 20_000,
+    // builds shared the machine. The budget stretches (up to 2x, logged) under
+    // load and is capped so a real hang still fails promptly.
+    testTimeout: budget,
+    hookTimeout: budget,
     // Fewer forks beat many forks fighting for the CPU when the gate shares
     // the box. This suite never needs more than four at a time.
     maxWorkers: 4,

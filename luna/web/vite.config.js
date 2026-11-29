@@ -4,7 +4,11 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import sharedFonts from "../../shared/ui/vite/sharedFonts.js";
+import { testBudget } from "../../shared/ui/vite/testBudget.js";
 import { bundleReportPlugin } from "./scripts/bundle-report.js";
+
+// One reading for both budgets, so test and hook timeouts agree.
+const budget = testBudget(20000);
 
 // Dev proxies in front of Vite (browser preview, port forwards) rewrite
 // Host but leave Origin pointing at the outer port, so lunad's CSRF guard
@@ -244,8 +248,10 @@ export default defineConfig({
     include: ["src/**/*.test.{js,jsx}"],
     // Heavy jsdom pages (Settings, Files) take 1-2s alone and several times
     // that when every worker is busy; the 5s default flaked on a loaded machine.
-    testTimeout: 20000,
-    hookTimeout: 20000,
+    // The budget stretches (up to 2x, logged) while a release build shares the
+    // box, and is capped so a real hang still fails promptly.
+    testTimeout: budget,
+    hookTimeout: budget,
     // Four forks is the sweet spot on an 8-core box; more only queue behind
     // the CPU when a release build shares it.
     maxWorkers: 4,
