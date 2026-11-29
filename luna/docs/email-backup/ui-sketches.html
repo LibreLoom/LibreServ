@@ -324,7 +324,7 @@ function render(id) {
     <div class="main"><div class="top">
       <div class="search">${ico('search')}<span>Search all mail</span></div>
       ${pill(ico('sync') + ' Synced 4 min ago, 48,212 messages')}
-      ${btn('Settings', 'gear', 1)}</div>
+      <span class="sbtn" role="button" aria-label="Settings" title="Settings">${ico('gear')}</span></div>
     <div class="vtabs">${tabsRow}</div>
     <div class="view">${FN[id]()}</div></div>`;
   if (id === 'setup') fr.querySelectorAll('.top,.vtabs,[data-k="share"],[data-k="save"]').forEach(n => n.remove());
