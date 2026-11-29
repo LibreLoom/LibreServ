@@ -1,0 +1,25 @@
+{"model": "t8", "prec": "fp32", "mode": "image", "n": 1000, "load_s": 0.26, "loaded_MiB": 113.2, "peak_MiB": 120.3, "mean_ms": 133.56, "p90_ms": 148.01}
+{"model": "t8", "prec": "fp32", "mode": "text", "n": 5000, "load_s": 0.36, "loaded_MiB": 127.3, "peak_MiB": 179.7, "mean_ms": 3.54, "p90_ms": 4.6}
+{"model": "t8", "prec": "int8", "mode": "image", "n": 1000, "load_s": 0.15, "loaded_MiB": 81.1, "peak_MiB": 94.1, "mean_ms": 78.12, "p90_ms": 89.41}
+{"model": "t8", "prec": "int8", "mode": "text", "n": 5000, "load_s": 0.12, "loaded_MiB": 80.2, "peak_MiB": 134.0, "mean_ms": 1.99, "p90_ms": 2.67}
+{"model": "t39", "prec": "fp32", "mode": "image", "n": 1000, "load_s": 0.71, "loaded_MiB": 289.9, "peak_MiB": 294.1, "mean_ms": 537.73, "p90_ms": 647.91}
+{"model": "t39", "prec": "fp32", "mode": "text", "n": 5000, "load_s": 1.26, "loaded_MiB": 285.6, "peak_MiB": 328.2, "mean_ms": 22.79, "p90_ms": 30.46}
+{"model": "t39", "prec": "int8", "mode": "image", "n": 1000, "load_s": 0.76, "loaded_MiB": 134.3, "peak_MiB": 142.6, "mean_ms": 268.21, "p90_ms": 331.74}
+{"model": "t39", "prec": "int8", "mode": "text", "n": 5000, "load_s": 0.42, "loaded_MiB": 123.8, "peak_MiB": 159.5, "mean_ms": 8.39, "p90_ms": 11.2}
+{"model": "mc2s0", "prec": "fp32", "mode": "image", "n": 1000, "load_s": 0.32, "loaded_MiB": 161.6, "peak_MiB": 166.0, "mean_ms": 194.08, "p90_ms": 252.54}
+{"model": "mc2s0", "prec": "fp32", "mode": "text", "n": 5000, "load_s": 2.71, "loaded_MiB": 404.3, "peak_MiB": 420.0, "mean_ms": 198.76, "p90_ms": 256.21}
+{"model": "mc2s0", "prec": "int8", "mode": "text", "n": 5000, "load_s": 1.0, "loaded_MiB": 155.0, "peak_MiB": 179.3, "mean_ms": 70.76, "p90_ms": 81.56}
+t8 fp32 int8 {'R@1': 40.3, 'R@5': 68.8, 'R@10': 79.8, 'R@20': 88.8}
+t8 fp32 fp32 {'R@1': 41.0, 'R@5': 69.3, 'R@10': 80.4, 'R@20': 89.2}
+t39 fp32 int8 {'R@1': 59.6, 'R@5': 84.9, 'R@10': 91.7, 'R@20': 96.4}
+t39 fp32 fp32 {'R@1': 63.4, 'R@5': 86.6, 'R@10': 93.3, 'R@20': 97.1}
+mc2s0 fp32 int8 {'R@1': 59.7, 'R@5': 85.7, 'R@10': 92.1, 'R@20': 96.5}
+mc2s0 fp32 fp32 {'R@1': 64.7, 'R@5': 88.9, 'R@10': 94.2, 'R@20': 97.6}
+EXIT 0
+{"model": "t40", "prec": "fp32", "mode": "image", "n": 1000, "load_s": 0.75, "loaded_MiB": 290.1, "peak_MiB": 294.6, "mean_ms": 130.6, "p90_ms": 148.64}
+{"model": "t40", "prec": "fp32", "mode": "text", "n": 5000, "load_s": 0.76, "loaded_MiB": 285.7, "peak_MiB": 328.9, "mean_ms": 18.6, "p90_ms": 24.76}
+{"model": "t40", "prec": "int8", "mode": "image", "n": 1000, "load_s": 0.28, "loaded_MiB": 137.2, "peak_MiB": 143.1, "mean_ms": 75.59, "p90_ms": 88.03}
+{"model": "t40", "prec": "int8", "mode": "text", "n": 5000, "load_s": 0.29, "loaded_MiB": 121.8, "peak_MiB": 167.0, "mean_ms": 8.3, "p90_ms": 10.83}
+t40 fp32 int8 {'R@1': 39.3, 'R@5': 67.7, 'R@10': 78.9, 'R@20': 87.7}
+t40 fp32 fp32 {'R@1': 54.7, 'R@5': 81.2, 'R@10': 88.6, 'R@20': 94.7}
+EXIT 0

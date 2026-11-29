@@ -21,20 +21,31 @@ use super::clip::{self, DIM, Unavailable};
 use crate::files::search::{KindFilter, SearchHit};
 
 /// Bump with the model, its preprocessing, or the thumbnail recipe.
-pub const PHOTO_VERSION: i64 = 1 + 1000 * crate::photos::THUMB_RECIPE as i64;
+pub const PHOTO_VERSION: i64 = 2 + 1000 * crate::photos::THUMB_RECIPE as i64;
 /// A photo counts when its cosine with the query reaches this...
-pub const MIN_SIMILARITY: f32 = 0.36;
+///
+/// TinyCLIP-40M's cosines run lower than the 8M model's (a matching caption
+/// scores about 0.34, where the 8M scored 0.45), and they separate better:
+/// on Flickr8k the weakest 5% of captions still score 0.284 or more, while
+/// 30 queries about things the set doesn't show peaked at 0.282 at most.
+/// At 0.25 real captions find something 99.7% of the time and 80% of the
+/// unrelated queries find nothing; raising it to 0.28 turns away 97% of the
+/// unrelated ones but finds nothing for 4% of real captions.
+pub const MIN_SIMILARITY: f32 = 0.25;
 /// ...and is within this much of the drive's best match. Measured on the
-/// 1,000-photo / 5,000-caption Flickr8k set (float32 images, int8 text):
-/// the captioned photo is kept for 91% of captions, with about 23 photos
-/// per 1,000 returned.
+/// 1,000-photo / 5,000-caption Flickr8k set with the vectors the shipped
+/// worker produces (int8 images stored as int8, float32 text): the
+/// captioned photo is kept for 91% of captions, with about 12 photos per
+/// 1,000 returned.
 pub const NEAR_BEST: f32 = 0.07;
 /// Most photos one drive returns.
 const MAX_PHOTOS: usize = 120;
 /// "Shows a document" margin: best document prompt minus best ordinary
-/// prompt. On Flickr8k (no documents) 99% of photos scored at most 0.02;
-/// synthetic receipts, pages and screenshots scored 0.063–0.082.
-const DOC_MARGIN: f32 = 0.03;
+/// prompt. On Flickr8k (no documents) no photo scored above 0.009 and 99%
+/// scored at most -0.008; 92% of 40 synthetic receipts, pages, phone
+/// screenshots and forms (flat and photographed) scored above 0.02, the
+/// pale flat receipts being the ones that fell short.
+const DOC_MARGIN: f32 = 0.02;
 
 type Vector = [f32; DIM];
 /// (document prompts, plain-photo prompts).

@@ -4,9 +4,11 @@
 # looks for them (crates/lunad/src/files/content/{meaning,clip}.rs).
 #
 #   models/potion-base-8M/  Model2Vec static embeddings (meaning search), MIT
-#   models/tinyclip/        TinyCLIP-ViT-8M-16-Text-3M-YFCC15M (photo search), MIT:
-#                           image.onnx (float32 image encoder), text.onnx (int8
-#                           text encoder), tokenizer.json
+#   models/tinyclip/        TinyCLIP-ViT-40M-32-Text-19M-LAION400M (photo search), MIT:
+#                           image.onnx (int8 image encoder), text.onnx (float32
+#                           text encoder), tokenizer.json. The text encoder must
+#                           stay float32: int8 costs this model 15 points of
+#                           recall, while the int8 image encoder loses under 1.
 #
 # Every download is pinned by revision and sha256. The two TinyCLIP encoders
 # are cut out of the community ONNX export with onnx.utils.extract_model
@@ -27,8 +29,8 @@ STAMP="$TARBALL.sha256"
 
 HF="https://huggingface.co"
 M2V_REV="bf8b056651a2c21b8d2565580b8569da283cab23"
-CLIP_REV="9463a9c508a344c837ffefe9d724f3827bf2dc79"
-CLIP_REPO="onnx-community/TinyCLIP-ViT-8M-16-Text-3M-YFCC15M-ONNX"
+CLIP_REV="737108a175dc6c043d9e64cf738baa91a272f7cb"
+CLIP_REPO="onnx-community/TinyCLIP-ViT-40M-32-Text-19M-LAION400M-ONNX"
 ONNX_VERSION="1.23.2"
 PYTHON_IMAGE="docker.io/library/python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b"
 
@@ -36,14 +38,14 @@ PYTHON_IMAGE="docker.io/library/python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb81
 DOWNLOADS="
 potion-base-8M/model.safetensors|$HF/minishlab/potion-base-8M/resolve/$M2V_REV/model.safetensors|f65d0f325faadc1e121c319e2faa41170d3fa07d8c89abd48ca5358d9a223de2
 potion-base-8M/tokenizer.json|$HF/minishlab/potion-base-8M/resolve/$M2V_REV/tokenizer.json|e67e803f624fb4d67dea1c730d06e1067e1b14d830e2c2202569e3ef0f70bb50
-src/model.onnx|$HF/$CLIP_REPO/resolve/$CLIP_REV/onnx/model.onnx|31d28cb07209533d10fc4fef73ac324ce17de6741a2372e7e1531a4ac8fdaeb2
-src/model_int8.onnx|$HF/$CLIP_REPO/resolve/$CLIP_REV/onnx/model_int8.onnx|844d1a46ab18acf50c989e541b12fe3b6dc7f8d6004725b4e992d142788e0600
+src/model.onnx|$HF/$CLIP_REPO/resolve/$CLIP_REV/onnx/model.onnx|893cc6ae59654fb23d22747d3af35442bab5ed995a493834f65a58fc4af4cf84
+src/model_int8.onnx|$HF/$CLIP_REPO/resolve/$CLIP_REV/onnx/model_int8.onnx|0843578fa3e1c386a3be5250ccb13cc8836d062876a34756f380a2e371e86a75
 tinyclip/tokenizer.json|$HF/$CLIP_REPO/resolve/$CLIP_REV/tokenizer.json|6d9109cc838977f3ca94a379eec36aecc7c807e1785cd729660ca2fc0171fb35
 "
 # Extracted encoders: name|sha256
 EXTRACTED="
-tinyclip/image.onnx|0c0dc84f851b55901cfaadf18b52c77338c530cf2fb22d0409eeebb33b488ea5
-tinyclip/text.onnx|c4d75ebae0ae45b699a5bc9cceee1edffd73f60e465d4a6f64b56fd5f06c9a8c
+tinyclip/image.onnx|4752caf381efec6cf53d42f4191637ff1b48a06e4bdd4d277328e3e7dd4add9d
+tinyclip/text.onnx|fff7dd47ff2ae0fadccc7bb662e51e476993a23b74db3bf70e9ed0075f372711
 "
 
 check_sum() {
@@ -75,8 +77,8 @@ cp "$DL/tinyclip/tokenizer.json" "$STAGE/tinyclip/"
 EXTRACT_PY='
 import sys, onnx.utils as u
 src, out = sys.argv[1], sys.argv[2]
-u.extract_model(src + "/model.onnx", out + "/image.onnx", ["pixel_values"], ["image_embeds"])
-u.extract_model(src + "/model_int8.onnx", out + "/text.onnx", ["input_ids", "attention_mask"], ["text_embeds"])
+u.extract_model(src + "/model_int8.onnx", out + "/image.onnx", ["pixel_values"], ["image_embeds"])
+u.extract_model(src + "/model.onnx", out + "/text.onnx", ["input_ids", "attention_mask"], ["text_embeds"])
 '
 if python3 -c "import onnx, sys; sys.exit(0 if onnx.__version__ == '$ONNX_VERSION' else 1)" 2>/dev/null; then
 	python3 -I -c "$EXTRACT_PY" "$DL/src" "$STAGE/tinyclip"
@@ -101,11 +103,12 @@ Search models in this folder (both MIT licensed by their authors):
 potion-base-8M — Model2Vec static embeddings by Minish Lab
   $HF/minishlab/potion-base-8M (revision $M2V_REV)
 
-tinyclip — TinyCLIP-ViT-8M-16-Text-3M-YFCC15M by the TinyCLIP authors
-  $HF/wkcn/TinyCLIP-ViT-8M-16-Text-3M-YFCC15M
+tinyclip — TinyCLIP-ViT-40M-32-Text-19M-LAION400M by the TinyCLIP authors
+  $HF/wkcn/TinyCLIP-ViT-40M-32-Text-19M-LAION400M
   ONNX export: $HF/$CLIP_REPO (revision $CLIP_REV)
-  image.onnx and text.onnx are the image and text encoders cut out of
-  onnx/model.onnx and onnx/model_int8.onnx with onnx $ONNX_VERSION.
+  image.onnx is the image encoder cut out of onnx/model_int8.onnx and
+  text.onnx the text encoder cut out of onnx/model.onnx (float32), both
+  with onnx $ONNX_VERSION.
 EOF
 
 mkdir -p "$OUT"

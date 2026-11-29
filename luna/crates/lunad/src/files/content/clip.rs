@@ -9,9 +9,11 @@
 //! quick. Any failure turns photo search off for a while; ordinary search
 //! never notices.
 //!
-//! Model: TinyCLIP-ViT-8M-16-Text-3M-YFCC15M (MIT), community ONNX export
-//! revision 9463a9c: float32 image encoder, int8 text encoder, extracted at
-//! build time (see scripts/build-models-pack.sh).
+//! Model: TinyCLIP-ViT-40M-32-Text-19M-LAION400M (MIT), community ONNX
+//! export revision 737108a: int8 image encoder, float32 text encoder,
+//! extracted at build time (see scripts/build-models-pack.sh). The text
+//! encoder is not quantized on purpose: int8 text costs this model about 15
+//! points of recall, int8 images under 1 (docs/research/tinyclip).
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -37,11 +39,10 @@ const TOKENIZER: &str = "tokenizer.json";
 const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
 const STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
 
-/// Memory cap for one worker (address space, so well above its ~70 MiB
-/// resident peak: ONNX Runtime maps its library and reserves stacks).
+/// Memory cap for one worker (address space, so well above its resident
+/// peak of about 75 MiB for images and 295 MiB for text: ONNX Runtime maps
+/// its library and reserves stacks; both load fine down to 512 MiB).
 const WORKER_MEMORY: u64 = 768 * 1024 * 1024;
-/// Free memory needed to start a worker.
-const START_FREE_BYTES: u64 = 256 * 1024 * 1024;
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// After this many failures in a row, photo search rests for a while.
@@ -134,6 +135,16 @@ impl Mode {
         match self {
             Self::Image => IMAGE_MODEL,
             Self::Text => TEXT_MODEL,
+        }
+    }
+
+    /// Free memory needed to start this worker: its resident peak (about
+    /// 75 MiB for images, 295 MiB for the float32 text encoder) plus room
+    /// for the rest of Luna.
+    fn start_free_bytes(self) -> u64 {
+        match self {
+            Self::Image => 256 * 1024 * 1024,
+            Self::Text => 448 * 1024 * 1024,
         }
     }
 
@@ -241,7 +252,7 @@ impl Encoder {
         if !model.is_file() {
             return Err(Unavailable::NotInstalled);
         }
-        if crate::budget::meminfo().available_bytes < START_FREE_BYTES {
+        if crate::budget::meminfo().available_bytes < self.mode.start_free_bytes() {
             return Err(Unavailable::LowMemory);
         }
         let fail = |e: std::io::Error| Unavailable::Failed(e.to_string());
