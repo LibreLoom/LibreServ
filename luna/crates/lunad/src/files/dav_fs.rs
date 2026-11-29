@@ -62,6 +62,33 @@ impl JailedFs {
         }
     }
 
+    /// The open itself, without the async wrapper. `GrantFs` calls this while
+    /// holding the DB lock so a delete cannot stage a form between the staging
+    /// check and a write that truncates the live document.
+    fn open_rel(&self, rel: &str, options: OpenOptions) -> FsResult<Box<dyn DavFile>> {
+        if is_reserved(rel) {
+            return Err(FsError::NotFound);
+        }
+        let disk = if options.create || options.create_new {
+            check_dav_name(&self.root, rel)?;
+            resolve_for_create_nofollow(&self.root, rel).map_err(Self::map_err)?
+        } else {
+            resolve_child_nofollow(&self.root, rel).map_err(Self::map_err)?
+        };
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(options.read)
+            .write(options.write)
+            .append(options.append)
+            .truncate(options.truncate)
+            .create(options.create)
+            .create_new(options.create_new)
+            .custom_flags(libc::O_NOFOLLOW);
+        let file = opts.open(&disk).map_err(io_to_fs)?;
+        let durable = open_write_requested(&options)
+            && crate::files::fsrules::rules_at(&self.root).is_restricted();
+        Ok(Box::new(File { file, durable }) as Box<dyn DavFile>)
+    }
+
     /// The rename itself, without the async wrapper. `GrantFs` calls this
     /// while holding the DB lock so a form cannot be staged between its
     /// staging check and the disk move.
@@ -128,6 +155,14 @@ pub struct GrantFs {
     /// A buffered delete was refused because a form is staged under it. The
     /// whole request must fail: no sibling may be trashed at teardown.
     delete_aborted: Arc<Mutex<bool>>,
+    /// The path dav-server's DELETE walks from: its first `read_dir`. The
+    /// walk visits children first and this path last, so committing there
+    /// puts the result in the request's response instead of in `Drop`.
+    delete_root: Arc<Mutex<Option<String>>>,
+    /// Any other mutation in this request means its listing was not a DELETE
+    /// walk. Those requests must keep their buffered removes for an explicit
+    /// flush, so a later refusal can discard them.
+    other_mutation: Arc<Mutex<bool>>,
     /// Per-request caps context — filled on first use. A PROPFIND over a
     /// large folder evaluates caps for every child; fetching the member
     /// rows and the drive mount once keeps that to one lock + a few reads
@@ -163,6 +198,8 @@ impl GrantFs {
             cache: None,
             pending_removes: Arc::new(Mutex::new(BTreeSet::new())),
             delete_aborted: Arc::new(Mutex::new(false)),
+            delete_root: Arc::new(Mutex::new(None)),
+            other_mutation: Arc::new(Mutex::new(false)),
             caps_ctx: Arc::new(Mutex::new(None)),
         }
     }
@@ -352,12 +389,13 @@ impl GrantFs {
         }
     }
 
-    /// Buffer a delete for the end of the request. dav-server walks a tree
-    /// bottom-up — every child is removed before its directory — so an eager
-    /// `delete_to_trash` per call scatters one DELETE into per-child trash
-    /// entries. Buffering and flushing at `Drop` lets the requested path move
-    /// once, whole subtree included. Runs the checks eagerly so dav-server
-    /// still gets real errors.
+    /// Buffer a delete so dav-server's bottom-up tree walk lands as one trash
+    /// entry for the requested path. Children stay buffered until the walk
+    /// reaches that path (the first `read_dir` of the request): committing
+    /// there keeps the whole subtree in one entry and lets a staging conflict
+    /// reach the client instead of being logged at `Drop`. A single-file
+    /// DELETE has no `read_dir`, so it stays buffered for a later overwrite in
+    /// the same request to discard.
     fn buffer_remove(&self, rel: &str) -> FsResult<()> {
         // Check before `require_cap`: a real `.luna-trash/…` path would
         // otherwise compute caps through the alias's origin remap.
@@ -406,12 +444,41 @@ impl GrantFs {
                 return Err(FsError::Forbidden);
             }
         }
-        let mut pending = self
-            .pending_removes
+        {
+            let mut pending = self
+                .pending_removes
+                .lock()
+                .map_err(|_| FsError::GeneralFailure)?;
+            pending.insert(rel.to_string());
+        }
+        // dav-server walks children first and the requested path last. The
+        // last call is still inside the request, so commit there: the client
+        // sees a staging conflict instead of a success with only the siblings
+        // trashed, and the whole subtree still lands as one entry.
+        let is_delete_root = self
+            .delete_root
             .lock()
-            .map_err(|_| FsError::GeneralFailure)?;
-        pending.insert(rel.to_string());
+            .map(|guard| guard.as_deref() == Some(rel))
+            .unwrap_or(false);
+        if is_delete_root
+            && !self
+                .other_mutation
+                .lock()
+                .map(|guard| *guard)
+                .unwrap_or(true)
+        {
+            self.flush_pending_under(rel)?;
+        }
         Ok(())
+    }
+
+    /// Mark this request as more than a DELETE walk, so a listing it made for
+    /// a MOVE/COPY source (or an overwritten directory) is not mistaken for
+    /// the root of a buffered DELETE.
+    fn note_mutation(&self) {
+        if let Ok(mut mutated) = self.other_mutation.lock() {
+            *mutated = true;
+        }
     }
 
     /// Give up the whole buffered DELETE after a refusal: request teardown
@@ -431,6 +498,18 @@ impl GrantFs {
     /// gone — e.g. dav-server deleting an overwritten destination before a
     /// rename or copy lands on it.
     fn flush_pending_under(&self, rel: &str) -> FsResult<()> {
+        let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
+        self.flush_pending_under_with_conn(&conn, rel)
+    }
+
+    /// [`Self::flush_pending_under`] with a DB handle the caller already
+    /// holds, so a staging check and the whole commit are one critical
+    /// section.
+    fn flush_pending_under_with_conn(
+        &self,
+        conn: &rusqlite::Connection,
+        rel: &str,
+    ) -> FsResult<()> {
         let mut targets: Vec<String> = {
             let pending = self
                 .pending_removes
@@ -451,7 +530,7 @@ impl GrantFs {
             {
                 continue;
             }
-            self.delete_to_trash(&t)?;
+            self.delete_to_trash_with_conn(conn, &t)?;
             trashed.push(t);
         }
         if let Ok(mut pending) = self.pending_removes.lock() {
@@ -464,13 +543,16 @@ impl GrantFs {
     /// destination must fail — even when the caller cannot see it.
     /// dav-server deletes the destination first only when its
     /// (browse-gated) `symlink_metadata` succeeds, so the existence check
-    /// here must run on the *inner* fs: without it, an upload-only member
+    /// here must run on the inner fs: without it, an upload-only member
     /// could COPY/MOVE over a drop-box file they cannot even list.
-    async fn require_dest_free(&self, path: &DavPath) -> FsResult<()> {
-        match self.inner.symlink_metadata(path).await {
+    fn require_dest_free(&self, rel: &str) -> FsResult<()> {
+        if is_reserved(rel) {
+            return Ok(());
+        }
+        match resolve_child_nofollow(&self.inner.root, rel) {
             Ok(_) => Err(FsError::Exists),
-            Err(FsError::NotFound) => Ok(()),
-            Err(e) => Err(e),
+            Err(PathError::NotFound(_)) => Ok(()),
+            Err(e) => Err(JailedFs::map_err(e)),
         }
     }
 
@@ -480,10 +562,14 @@ impl GrantFs {
     /// a raw unlink would let member/link grants resurrect onto whatever
     /// later occupies the name.
     fn delete_to_trash(&self, rel: &str) -> FsResult<()> {
-        let subject = rel.to_string();
         let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
-        crate::files::delete_to_trash(&conn, &self.drive_id, &subject).map_err(files_to_fs)?;
-        drop(conn);
+        self.delete_to_trash_with_conn(&conn, rel)
+    }
+
+    /// [`Self::delete_to_trash`] on a handle the caller already holds.
+    fn delete_to_trash_with_conn(&self, conn: &rusqlite::Connection, rel: &str) -> FsResult<()> {
+        let subject = rel.to_string();
+        crate::files::delete_to_trash(conn, &self.drive_id, &subject).map_err(files_to_fs)?;
         if let Some(cache) = &self.cache {
             let parent = subject.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
             cache.invalidate_listing(&self.drive_id, parent);
@@ -531,6 +617,21 @@ impl Drop for GrantFs {
             std::mem::take(&mut *pending).into_iter().collect()
         };
         rels.sort_by_key(|r| r.matches('/').count());
+        // Re-check the whole buffered tree before trashing any of it. A form
+        // can be staged after the last call of a single-file DELETE; without
+        // this the teardown would refuse the staged path and still trash its
+        // siblings, reporting success over a half-finished DELETE.
+        let staging_conflict = match self.db.lock() {
+            Ok(conn) => rels.iter().any(|rel| {
+                let real = crate::files::real_rel(&self.inner.root, rel);
+                crate::files::form_delete_staging_pending(&conn, &self.drive_id, &real, None)
+                    .unwrap_or(true)
+            }),
+            Err(_) => true,
+        };
+        if staging_conflict {
+            return;
+        }
         let mut trashed: Vec<String> = Vec::new();
         for rel in rels {
             if trashed
@@ -541,6 +642,9 @@ impl Drop for GrantFs {
             }
             if let Err(e) = self.delete_to_trash(&rel) {
                 tracing::warn!(error = ?e, %rel, "could not trash a buffered WebDAV delete");
+                // Never leave a partial tree: whatever the reason, the rest
+                // of this batch must not land after a failure.
+                return;
             } else {
                 trashed.push(rel);
             }
@@ -574,6 +678,9 @@ fn io_to_fs(e: std::io::Error) -> FsError {
         std::io::ErrorKind::NotFound => FsError::NotFound,
         std::io::ErrorKind::PermissionDenied => FsError::Forbidden,
         std::io::ErrorKind::AlreadyExists => FsError::Exists,
+        // A staged form refuses a commit with the same "try again" conflict
+        // the API maps to 409; DAV's nearest answer is the refusal below.
+        std::io::ErrorKind::ResourceBusy => FsError::Forbidden,
         _ if e.raw_os_error() == Some(libc::ELOOP) => FsError::Forbidden,
         _ => FsError::GeneralFailure,
     }
@@ -750,27 +857,7 @@ impl DavFileSystem for JailedFs {
     ) -> FsFuture<'a, Box<dyn DavFile>> {
         Box::pin(async move {
             let rel = Self::rel(path)?;
-            if is_reserved(&rel) {
-                return Err(FsError::NotFound);
-            }
-            let disk = if options.create || options.create_new {
-                check_dav_name(&self.root, &rel)?;
-                resolve_for_create_nofollow(&self.root, &rel).map_err(Self::map_err)?
-            } else {
-                resolve_child_nofollow(&self.root, &rel).map_err(Self::map_err)?
-            };
-            let mut opts = std::fs::OpenOptions::new();
-            opts.read(options.read)
-                .write(options.write)
-                .append(options.append)
-                .truncate(options.truncate)
-                .create(options.create)
-                .create_new(options.create_new)
-                .custom_flags(libc::O_NOFOLLOW);
-            let file = opts.open(&disk).map_err(io_to_fs)?;
-            let durable = open_write_requested(&options)
-                && crate::files::fsrules::rules_at(&self.root).is_restricted();
-            Ok(Box::new(File { file, durable }) as Box<dyn DavFile>)
+            self.open_rel(&rel, options)
         })
     }
 
@@ -990,7 +1077,28 @@ impl DavFileSystem for GrantFs {
             }
             let options = self.require_open_caps(&rel, options)?;
             let writing = open_write_requested(&options);
-            let file = self.inner.open(path, options).await?;
+            if writing {
+                self.note_mutation();
+            }
+            let file = if writing {
+                // A write truncates the live document. If a delete has its
+                // answers staged at a Trash candidate, expiry recovery would
+                // attach those old answers to this rewritten form. Hold the
+                // DB lock from the check through the open so no delete can
+                // stage the form in between.
+                let real = crate::files::real_rel(&self.inner.root, &rel).into_owned();
+                let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
+                if crate::files::form_delete_staging_pending(&conn, &self.drive_id, &real, None)
+                    .map_err(files_to_fs)?
+                {
+                    return Err(FsError::Forbidden);
+                }
+                let file = self.inner.open_rel(&rel, options)?;
+                drop(conn);
+                file
+            } else {
+                self.inner.open(path, options).await?
+            };
             if writing {
                 // Create/truncate/append all land through this open — the
                 // name is on disk now, so its listing snapshot is stale.
@@ -1007,6 +1115,17 @@ impl DavFileSystem for GrantFs {
     ) -> FsFuture<'a, FsStream<Box<dyn DavDirEntry>>> {
         Box::pin(async move {
             let rel = Self::rel(path)?;
+            // dav-server's DELETE walks the requested path first and visits
+            // its children from this listing, then calls `remove_dir` on it
+            // last. Remembering that path lets the final call commit the
+            // whole buffered subtree while the request can still report an
+            // error. Other methods' listings are harmless here: only a
+            // DELETE follows a listing with removes on the same filesystem.
+            if let Ok(mut root) = self.delete_root.lock()
+                && root.is_none()
+            {
+                *root = Some(rel.clone());
+            }
             self.require_browse(&rel)?;
             let stream = self.inner.read_dir(path, meta).await?;
             // Filter to grant-visible children; traversal-waypoint ancestors
@@ -1055,6 +1174,7 @@ impl DavFileSystem for GrantFs {
     fn create_dir<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
         Box::pin(async move {
             let rel = Self::rel(path)?;
+            self.note_mutation();
             self.flush_pending_under(&rel)?;
             self.require_cap(&rel, CAP_UPLOAD)?;
             self.inner.create_dir(path).await?;
@@ -1081,32 +1201,23 @@ impl DavFileSystem for GrantFs {
         Box::pin(async move {
             let from_rel = Self::rel(from)?;
             let to_rel = Self::rel(to)?;
+            self.note_mutation();
             self.require_cap(&from_rel, CAP_EDIT)?;
             self.require_cap(&to_rel, CAP_UPLOAD)?;
-            // dav-server deletes an overwritten destination inside this same
-            // request; those removes are buffered, so run them now. A move
-            // carries any unreachable private folders whole — their boundary
-            // and owner travel with the rename, so it needs no reach into
-            // them.
+            // A staged form under the source owns answers at its Trash
+            // candidate. Moving the form (or a folder holding it) here would
+            // strand them. Check against the real path staging rows record
+            // BEFORE committing the destination's buffered delete: a refusal
+            // must leave both the source and the destination where they were,
+            // so discard the buffered removal instead of letting teardown
+            // trash it. One DB handle spans the check, the destination commit
+            // and the disk rename, so no delete can stage a form in between.
             // On exFAT a capitals-only rename "overwrites" itself: dav-server
             // deletes the destination first, which is the very file being
             // renamed. Drop those pending deletes and rename in place.
             let case_only = crate::files::fsrules::rules_at(&self.inner.root).case_insensitive
                 && from_rel != to_rel
                 && from_rel.to_lowercase() == to_rel.to_lowercase();
-            if case_only {
-                if let Ok(mut pending) = self.pending_removes.lock() {
-                    pending.retain(|r| !crate::access::path_contains(&to_rel, r));
-                }
-            } else {
-                self.flush_pending_under(&to_rel)?;
-                self.require_dest_free(to).await?;
-            }
-            // A staged form under the source owns answers at its Trash
-            // candidate. Moving the form (or a folder holding it) here would
-            // strand them. Check against the real path staging rows record,
-            // and keep the DB lock across the disk rename so no delete can
-            // stage a form in the gap between check and commit.
             let real_from = crate::files::real_rel(&self.inner.root, &from_rel).into_owned();
             {
                 let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
@@ -1116,9 +1227,23 @@ impl DavFileSystem for GrantFs {
                     &real_from,
                     None,
                 )
-                .map_err(|_| FsError::GeneralFailure)?
+                .map_err(files_to_fs)?
                 {
+                    drop(conn);
+                    self.abort_removes();
                     return Err(FsError::Forbidden);
+                }
+                if case_only {
+                    if let Ok(mut pending) = self.pending_removes.lock() {
+                        pending.retain(|r| !crate::access::path_contains(&to_rel, r));
+                    }
+                } else {
+                    // Now that the source is known to be movable, flush the
+                    // destination's buffer and check that nothing occupies it.
+                    // A move carries any unreachable private folders whole:
+                    // their boundary and owner travel with the rename.
+                    self.flush_pending_under_with_conn(&conn, &to_rel)?;
+                    self.require_dest_free(&to_rel)?;
                 }
                 self.inner.rename_rel(&from_rel, &to_rel)?;
             }
@@ -1133,10 +1258,11 @@ impl DavFileSystem for GrantFs {
         Box::pin(async move {
             let from_rel = Self::rel(from)?;
             let to_rel = Self::rel(to)?;
+            self.note_mutation();
             self.require_cap(&from_rel, CAP_VIEW)?;
             self.require_cap(&to_rel, CAP_UPLOAD)?;
             self.flush_pending_under(&to_rel)?;
-            self.require_dest_free(to).await?;
+            self.require_dest_free(&to_rel)?;
             self.inner.copy(from, to).await?;
             self.note_landed(&to_rel);
             Ok(())
@@ -1525,13 +1651,23 @@ mod tests {
         std::fs::write(fx.root.join("a/sub/g.txt"), b"g").unwrap();
         let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
 
+        // The DELETE sets the walk root on its first listing; the last
+        // `remove_dir` commits the whole tree while the request is live.
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("a"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
         fs.remove_file(&davpath("a/sub/g.txt")).await.unwrap();
         fs.remove_file(&davpath("a/f.txt")).await.unwrap();
         fs.remove_dir(&davpath("a/sub")).await.unwrap();
         fs.remove_dir(&davpath("a")).await.unwrap();
 
-        // Buffered until the per-request fs is torn down.
-        assert!(fx.root.join("a").exists());
+        assert!(
+            !fx.root.join("a").exists(),
+            "committed at the requested root"
+        );
         drop(fs);
 
         assert!(!fx.root.join("a").exists());
@@ -1819,6 +1955,174 @@ mod tests {
         assert!(
             trash_entries(&fx.root).is_empty(),
             "no sibling was trashed by a refused DELETE"
+        );
+    }
+
+    /// A refused MOVE must not leave the destination in Trash. The source is
+    /// checked before the buffered removal of the destination is committed,
+    /// and the buffer is discarded on refusal.
+    #[tokio::test]
+    async fn grantfs_move_refuses_a_staged_form_without_trashing_the_destination() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("docs")).unwrap();
+        std::fs::create_dir_all(fx.root.join("drop")).unwrap();
+        std::fs::write(fx.root.join("docs/rsvp.lunaform"), b"original").unwrap();
+        std::fs::write(fx.root.join("drop/existing.txt"), b"old").unwrap();
+        stage_form(&fx, "op-dav-move-dest", "docs/rsvp.lunaform");
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+
+        fs.remove_file(&davpath("drop/existing.txt")).await.unwrap();
+        assert_eq!(
+            fs.rename(
+                &davpath("docs/rsvp.lunaform"),
+                &davpath("drop/existing.txt")
+            )
+            .await
+            .unwrap_err(),
+            FsError::Forbidden
+        );
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("drop/existing.txt")).unwrap(),
+            b"old",
+            "the destination survived the refused MOVE"
+        );
+        assert!(fx.root.join("docs/rsvp.lunaform").exists());
+        assert!(
+            trash_entries(&fx.root).is_empty(),
+            "the buffered removal was discarded"
+        );
+    }
+
+    /// A form staged after the children were buffered is caught while the
+    /// request is still live: the parent's remove returns the conflict and no
+    /// sibling reaches Trash.
+    #[tokio::test]
+    async fn grantfs_tree_delete_propagates_a_late_staging_conflict() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("docs")).unwrap();
+        std::fs::write(fx.root.join("docs/a.txt"), b"a").unwrap();
+        std::fs::write(fx.root.join("docs/b.txt"), b"b").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("docs"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("docs/a.txt")).await.unwrap();
+        fs.remove_file(&davpath("docs/b.txt")).await.unwrap();
+        stage_form(&fx, "op-dav-late", "docs/b.txt");
+
+        assert_eq!(
+            fs.remove_dir(&davpath("docs")).await.unwrap_err(),
+            FsError::Forbidden
+        );
+        drop(fs);
+        assert!(fx.root.join("docs/a.txt").exists());
+        assert!(fx.root.join("docs/b.txt").exists());
+        assert!(trash_entries(&fx.root).is_empty());
+    }
+
+    /// Teardown re-checks staging over every buffered path, so a conflict in
+    /// the narrow window after the last DAV call cannot trash only the
+    /// siblings.
+    #[tokio::test]
+    async fn grantfs_teardown_never_trashes_half_a_staged_subtree() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("docs")).unwrap();
+        std::fs::write(fx.root.join("docs/a.txt"), b"a").unwrap();
+        std::fs::write(fx.root.join("docs/b.txt"), b"b").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+
+        fs.remove_file(&davpath("docs/a.txt")).await.unwrap();
+        fs.remove_file(&davpath("docs/b.txt")).await.unwrap();
+        stage_form(&fx, "op-dav-teardown", "docs/b.txt");
+        drop(fs);
+
+        assert!(fx.root.join("docs/a.txt").exists());
+        assert!(fx.root.join("docs/b.txt").exists());
+        assert!(trash_entries(&fx.root).is_empty());
+    }
+
+    /// A PUT cannot rewrite a form whose answers are staged at a Trash
+    /// candidate: expiry recovery would attach those answers to the new
+    /// document's inode.
+    #[tokio::test]
+    async fn grantfs_put_refuses_a_staged_form() {
+        let fx = fixture();
+        std::fs::write(fx.root.join("rsvp.lunaform"), b"original").unwrap();
+        stage_form(&fx, "op-dav-put", "rsvp.lunaform");
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+
+        let put = || OpenOptions {
+            write: true,
+            create: true,
+            truncate: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            fs.open(&davpath("rsvp.lunaform"), put()).await.unwrap_err(),
+            FsError::Forbidden
+        );
+        assert_eq!(
+            fs.open(
+                &davpath("rsvp.lunaform"),
+                OpenOptions {
+                    write: true,
+                    ..Default::default()
+                }
+            )
+            .await
+            .unwrap_err(),
+            FsError::Forbidden
+        );
+        assert_eq!(
+            std::fs::read(fx.root.join("rsvp.lunaform")).unwrap(),
+            b"original"
+        );
+    }
+
+    /// On a case-insensitive drive the staging journal must find a form even
+    /// when the MOVE or PUT spells it with different capitals.
+    #[tokio::test]
+    async fn grantfs_case_variant_of_a_staged_form_is_refused_on_exfat() {
+        let fx = fixture();
+        crate::files::fsrules::force_rules_for_tests(
+            &fx.root,
+            crate::files::fsrules::FsRules {
+                reserved_chars: true,
+                case_insensitive: true,
+                max_file: None,
+            },
+        );
+        std::fs::write(fx.root.join("Rsvp.LunaForm"), b"original").unwrap();
+        stage_form(&fx, "op-dav-case", "Rsvp.LunaForm");
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+
+        assert_eq!(
+            fs.rename(&davpath("rsvp.lunaform"), &davpath("moved"))
+                .await
+                .unwrap_err(),
+            FsError::Forbidden
+        );
+        assert_eq!(
+            fs.open(
+                &davpath("RSVP.LUNAFORM"),
+                OpenOptions {
+                    write: true,
+                    ..Default::default()
+                }
+            )
+            .await
+            .unwrap_err(),
+            FsError::Forbidden
+        );
+        assert_eq!(
+            std::fs::read(fx.root.join("Rsvp.LunaForm")).unwrap(),
+            b"original"
         );
     }
 }

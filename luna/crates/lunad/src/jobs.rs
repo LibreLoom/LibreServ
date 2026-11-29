@@ -1015,18 +1015,6 @@ fn run_job(
         };
         error = format!("{error} {suffix}");
     }
-    if let Ok(conn) = db.lock() {
-        let _ = db::set_job_state(&conn, &prepared.row.id, &state, &error);
-        // Only a finished job reports 100%. A failed one keeps the progress
-        // it really made.
-        if state == "done" {
-            let _ =
-                db::update_job_progress(&conn, &prepared.row.id, prepared.total, prepared.total);
-        } else {
-            // Progress writes are throttled, so record the last bytes copied.
-            let _ = db::update_job_progress(&conn, &prepared.row.id, st.done, prepared.total);
-        }
-    }
     if (state == "cancelled" || state == "error") && st.owned_dest {
         let _ = std::fs::remove_file(&prepared.dest);
         let _ = std::fs::remove_dir_all(&prepared.dest);
@@ -1049,6 +1037,21 @@ fn run_job(
         && let Ok(drive) = files::drive_root(&conn, &prepared.row.to_drive)
     {
         let _ = crate::private::remove_under(Path::new(&drive.mount_point), &prepared.dest_rel);
+    }
+    // Publish the terminal state only after the rollback is finished. A
+    // client polling the job must never read "error" while the copied
+    // document or its form companions are still on the destination drive.
+    if let Ok(conn) = db.lock() {
+        let _ = db::set_job_state(&conn, &prepared.row.id, &state, &error);
+        // Only a finished job reports 100%. A failed one keeps the progress
+        // it really made.
+        if state == "done" {
+            let _ =
+                db::update_job_progress(&conn, &prepared.row.id, prepared.total, prepared.total);
+        } else {
+            // Progress writes are throttled, so record the last bytes copied.
+            let _ = db::update_job_progress(&conn, &prepared.row.id, st.done, prepared.total);
+        }
     }
     if state == "done" {
         // The copy landed whole directories the listings never saw land —

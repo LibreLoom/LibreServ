@@ -421,6 +421,16 @@ fn map_upload_err(err: UploadError) -> (StatusCode, Json<Value>) {
                 "This drive can't use that name. Try a shorter name without special characters.",
             )
         }
+        // Same retryable conflict the multipart upload path reports when a
+        // form's answers are still staged at a Trash candidate.
+        UploadError::Io(e) | UploadError::Files(crate::files::FilesError::Io(e))
+            if e.kind() == std::io::ErrorKind::ResourceBusy =>
+        {
+            json_error(
+                StatusCode::CONFLICT,
+                "This form is still being moved to the trash. Try again in a moment.",
+            )
+        }
         other => {
             tracing::warn!(error = ?other, "an upload could not be finished");
             json_error(
@@ -756,6 +766,90 @@ mod http_tests {
         assert_eq!(
             std::fs::read(mount.path().join("drop/x.bin")).unwrap(),
             b"old!"
+        );
+    }
+
+    /// Completing a resumable overwrite of a form whose delete is staged is a
+    /// retryable conflict, not a 500: the same answer the multipart path gives.
+    #[tokio::test]
+    async fn a_staged_form_overwrite_is_a_retryable_conflict() {
+        let mount = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(mount.path().join("drop")).unwrap();
+        std::fs::write(mount.path().join("drop/rsvp.lunaform"), b"original").unwrap();
+        let (dir, app) = test_app(mount.path());
+        let ((sam_cookie, sam_csrf, sam_id), _) = two_members(&app).await;
+        grant(&dir, &sam_id, "drop", crate::access::CAP_ALL);
+        {
+            let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+            crate::files::note_trash_form_staging_state(
+                &conn,
+                "op-resumable",
+                "photos",
+                "drop/rsvp.lunaform",
+                "drop/rsvp.lunaform",
+                "1-rsvp.lunaform",
+                None,
+                None,
+                &[],
+            )
+            .unwrap();
+        }
+
+        let res = app
+            .clone()
+            .oneshot(req(
+                Method::POST,
+                "/api/v1/uploads",
+                &sam_cookie,
+                &sam_csrf,
+                Body::from(
+                    r#"{"drive_id":"photos","path":"drop","name":"rsvp.lunaform","size":11,"on_conflict":"overwrite"}"#,
+                ),
+                &[("content-type", "application/json")],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let v = json_of(res).await;
+        let upload_id = v["upload_id"].as_str().unwrap();
+
+        let res = app
+            .clone()
+            .oneshot(req(
+                Method::PUT,
+                format!("/api/v1/uploads/{upload_id}"),
+                &sam_cookie,
+                &sam_csrf,
+                Body::from("replacement"),
+                &[("content-range", "bytes 0-10/11")],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let res = app
+            .clone()
+            .oneshot(req(
+                Method::POST,
+                format!("/api/v1/uploads/{upload_id}/complete?overwrite=1"),
+                &sam_cookie,
+                &sam_csrf,
+                Body::empty(),
+                &[],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        let v = json_of(res).await;
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("still being moved to the trash")
+        );
+        assert_eq!(
+            std::fs::read(mount.path().join("drop/rsvp.lunaform")).unwrap(),
+            b"original"
         );
     }
 

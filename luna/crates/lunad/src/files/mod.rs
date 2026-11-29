@@ -3281,12 +3281,29 @@ pub fn form_delete_staging_pending(
         return Ok(false);
     }
     let except = except_op.unwrap_or("");
+    // A path names the same entry whatever capitals it uses on a drive whose
+    // format ignores case. Compare with the drive's own rules, so a MOVE,
+    // DELETE or overwrite that only changes capitalization cannot reach a form
+    // whose answers are staged. A drive missing from the index (or unplugged)
+    // keeps the exact match.
+    let case_insensitive = db::get_drive(conn, drive_id)
+        .ok()
+        .flatten()
+        .filter(|drive| !drive.mount_point.is_empty())
+        .is_some_and(|drive| fsrules::rules_at(Path::new(&drive.mount_point)).case_insensitive);
+    let key = |s: &str| {
+        if case_insensitive {
+            s.to_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
     // A form can also be staged *inside* a folder someone now wants to trash.
     // Moving that folder would strand the answers at the earlier Trash entry,
     // just as moving the form itself would, so compare every staged path as a
     // path prefix rather than by exact equality. Compare in Rust: a SQL LIKE
     // would treat `%` and `_` in a file name as wildcards.
-    let rel = rel.trim_end_matches('/');
+    let rel = key(rel.trim_end_matches('/'));
     let prefix = if rel.is_empty() {
         String::new()
     } else {
@@ -3304,6 +3321,7 @@ pub fn form_delete_staging_pending(
         .map_err(|e| FilesError::Db(e.into()))?;
     drop(stmt);
     Ok(staged.into_iter().any(|(op, path)| {
+        let path = key(path.trim_end_matches('/'));
         let descendant = !prefix.is_empty() && path.starts_with(&prefix);
         // The owning operation may retry its own form, but no operation may
         // move a parent folder out from under staged answers.
@@ -7634,5 +7652,40 @@ mod restore_folder_tests {
     fn a_drive_that_takes_every_character_still_does() {
         let (_dir, conn, id) = drive_dir();
         create(&conn, &id, "a:b.txt").unwrap();
+    }
+
+    fn stage(op: &str, id: &str, path: &str, conn: &rusqlite::Connection) {
+        note_trash_form_staging_state(conn, op, id, path, path, "1-rsvp.lunaform", None, None, &[])
+            .unwrap();
+    }
+
+    #[test]
+    fn staging_journal_matches_alternate_capitals_on_exfat() {
+        let (_dir, conn, id, _root) = exfat_drive();
+        stage("op-case", &id, "Docs/Rsvp.LunaForm", &conn);
+        assert!(
+            form_delete_staging_pending(&conn, &id, "docs/rsvp.lunaform", None).unwrap(),
+            "a differently capitalized form is the same entry on exFAT"
+        );
+        assert!(
+            form_delete_staging_pending(&conn, &id, "DOCS", None).unwrap(),
+            "a differently capitalized parent still covers staged answers"
+        );
+        assert!(
+            !form_delete_staging_pending(&conn, &id, "docs/rsvp.lunaform", Some("op-case"))
+                .unwrap(),
+            "the owning operation can retry its own form"
+        );
+    }
+
+    #[test]
+    fn staging_journal_keeps_exact_case_on_ext4() {
+        let (_dir, conn, id) = drive_dir();
+        stage("op-case", &id, "Docs/Rsvp.LunaForm", &conn);
+        assert!(
+            !form_delete_staging_pending(&conn, &id, "docs/rsvp.lunaform", None).unwrap(),
+            "ext4 keeps two names that differ only in capitals apart"
+        );
+        assert!(form_delete_staging_pending(&conn, &id, "Docs/Rsvp.LunaForm", None).unwrap());
     }
 }
