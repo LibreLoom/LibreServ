@@ -45,7 +45,7 @@
     "react-dom": "^19.2.0",
     "react-leaflet": "^5.0.0",
     "react-markdown": "^10.1.0",
-    "react-router-dom": "^7.10.1",
+    "react-router-dom": "^7.18.7",
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1",
     "sql.js": "^1.17.0",
