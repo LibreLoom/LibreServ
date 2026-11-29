@@ -60,7 +60,8 @@ describe("canViewerOpen", () => {
   it("opens real previews and office-adjacent hint cards", () => {
     expect(canViewerOpen("a.csv")).toBe(true);
     expect(canViewerOpen("a.doc")).toBe(true);
-    expect(canViewerOpen("a.stl")).toBe(false);
+    expect(canViewerOpen("a.stl")).toBe(true);
+    expect(canViewerOpen("a.step")).toBe(false);
   });
 });
 
