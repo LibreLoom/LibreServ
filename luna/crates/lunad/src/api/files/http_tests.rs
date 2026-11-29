@@ -9781,3 +9781,162 @@ fn a_purge_only_needs_proof_for_a_verified_incomplete_receipt() {
     }
     files::clear_test_trash_nonce(op);
 }
+
+/// A queued move must not relocate a form (or the folder holding it) while an
+/// earlier delete still has its answers staged at a Trash candidate. Expiry
+/// recovery looks at the original path alone: moving the document first would
+/// clear the journal there and strand the companions in Trash.
+#[tokio::test]
+async fn a_queued_move_refuses_a_staged_form() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    std::fs::write(mount.path().join("forms/rsvp.lunaform"), b"{}").unwrap();
+    std::fs::create_dir_all(mount.path().join("archive")).unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-staged-job",
+            "photos",
+            "forms/rsvp.lunaform",
+            "forms/rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    }
+    for from in ["forms/rsvp.lunaform", "forms"] {
+        let res = call(
+            &app,
+            json_req(
+                Method::POST,
+                "/api/v1/jobs",
+                &serde_json::json!({
+                    "kind": "move",
+                    "from_drive": "photos",
+                    "from_path": from,
+                    "to_drive": "photos",
+                    "to_path": "archive",
+                })
+                .to_string(),
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), 200, "the move of {from} should be queued");
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let job: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let job_id = job["id"].as_str().unwrap();
+        let mut final_state = String::new();
+        for _ in 0..200 {
+            let res = call(
+                &app,
+                json_req(
+                    Method::GET,
+                    &format!("/api/v1/jobs/{job_id}"),
+                    "",
+                    Some(&cookie),
+                    Some(&csrf),
+                ),
+            )
+            .await;
+            let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            final_state = v["state"].as_str().unwrap_or("").to_string();
+            if final_state != "running" {
+                assert_eq!(final_state, "error", "{}", v["error"]);
+                assert_eq!(
+                    v["error"].as_str().unwrap_or(""),
+                    "This form is still being moved to the trash. Try again in a moment."
+                );
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(final_state, "error", "the move of {from} never settled");
+        assert!(
+            mount.path().join("forms/rsvp.lunaform").exists(),
+            "the staged form stayed at its original path"
+        );
+        assert!(!mount.path().join("archive/rsvp.lunaform").exists());
+    }
+}
+
+/// Deleting one response must refuse a form whose delete is staged. Member
+/// and guest endpoints share this handler; without the guard it reports
+/// success while the answer's attachment is still in Trash, and expiry
+/// recovery can restore the orphan.
+#[tokio::test]
+async fn a_single_response_delete_refuses_a_staged_form() {
+    let mount = tempfile::tempdir().unwrap();
+    let live = mount.path().join("rsvp.lunaform");
+    std::fs::write(&live, b"{}").unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let answers = crate::api::forms::responses_db_for(mount.path(), &live).unwrap();
+    {
+        let mut store = crate::api::forms::store::FormStore::open(&answers).unwrap();
+        store
+            .insert("r1", "", crate::db::now_unix(), &serde_json::Map::new())
+            .unwrap();
+    }
+    let trash = crate::drives::layout::Layout::detect(mount.path())
+        .unwrap()
+        .trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let landed = trash.join("1-rsvp.lunaform");
+    let staged_answers = crate::api::forms::responses_db_for(mount.path(), &landed).unwrap();
+    std::fs::create_dir_all(staged_answers.parent().unwrap()).unwrap();
+    std::fs::rename(&answers, &staged_answers).unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-staged-single-delete",
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            Some(&landed),
+            Some(&landed),
+            &[landed.clone()],
+        )
+        .unwrap();
+    }
+    let res = call(
+        &app,
+        json_req(
+            Method::DELETE,
+            "/api/v1/forms/responses?drive_id=photos&path=rsvp.lunaform&id=r1",
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(
+        staged_answers.is_file(),
+        "the staged answers were left alone"
+    );
+    assert!(
+        !answers.exists(),
+        "the delete did not open a fresh answers database at the live path"
+    );
+    {
+        let conn = state.db.lock().unwrap();
+        assert!(
+            files::form_delete_staging_pending(&conn, "photos", "rsvp.lunaform", None).unwrap(),
+            "the staging journal still owns this form"
+        );
+    }
+}

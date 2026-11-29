@@ -680,6 +680,21 @@ fn recheck_job_caps_for(conn: &Connection, row: &JobRow, from_path: &str) -> Res
     Err(JobError::Denied)
 }
 
+/// A form delete that stopped after staging its answers and uploads still owns
+/// companions at a Trash candidate. Moving the form (or a folder holding it)
+/// would strand them there: expiry recovery clears the journal once the
+/// original path is vacant. Refuse the move while any staging row covers the
+/// source or one of its descendants. The caller holds the drive's mutation
+/// lock, so no delete can stage a form between this check and the commit.
+fn refuse_staged_move(conn: &Connection, prepared: &PreparedJob) -> Result<(), JobError> {
+    if files::form_delete_staging_pending(conn, &prepared.row.from_drive, &prepared.from_real, None)
+        .map_err(JobError::from)?
+    {
+        return Err(files::form_staging_busy().into());
+    }
+    Ok(())
+}
+
 fn run_job(
     db: Arc<crate::Db>,
     photos: Arc<PhotosIndexer>,
@@ -713,6 +728,21 @@ fn run_job(
                 })
         });
     if prepared.row.kind == "move" && !carries_private {
+        // Queue behind any other change on the source drive; taken before the
+        // database lock, like every other writer. Hold it through the rename
+        // so a staging row cannot appear between the check and the commit.
+        let drive_lock = db.drive_lock(&prepared.row.from_drive);
+        let _drive_guard = drive_lock.blocking_lock();
+        let staged = db
+            .lock()
+            .map_err(|_| index_busy())
+            .and_then(|conn| refuse_staged_move(&conn, &prepared));
+        if let Err(e) = staged {
+            if let Ok(conn) = db.lock() {
+                let _ = db::set_job_state(&conn, &prepared.row.id, "error", &plain_job_error(&e));
+            }
+            return;
+        }
         match files::try_rename_move(&prepared.src, &prepared.dest) {
             Ok(true) => {
                 if let Ok(conn) = db.lock() {
@@ -776,7 +806,8 @@ fn run_job(
                 return;
             }
             Ok(false) => {
-                // Cross-device: fall through to copy-then-trash.
+                // Cross-device: fall through to copy-then-trash. Release the
+                // drive lock here; that path takes the same lock again.
             }
             Err(FilesError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 if let Ok(conn) = db.lock() {
@@ -801,6 +832,7 @@ fn run_job(
                 return;
             }
         }
+        drop(_drive_guard);
     }
 
     let mut st = CopyState {
@@ -854,6 +886,10 @@ fn run_job(
             let drive_lock = db.drive_lock(&prepared.row.from_drive);
             let _drive_guard = drive_lock.blocking_lock();
             let conn = db.lock().map_err(|_| index_busy())?;
+            // The form may still have answers and uploads staged at a Trash
+            // candidate. Trashing the source here would strand them there;
+            // expiry recovery clears the journal once the source is gone.
+            refuse_staged_move(&conn, &prepared)?;
             // Retarget the subject rows to the destination BEFORE trashing
             // the source — delete_to_trash revokes whatever still points at
             // the old path, so shares must already live at the new one.
@@ -1384,6 +1420,9 @@ fn plain_job_error(err: &JobError) -> String {
             "Luna is erasing one of these drives right now. Try again when it finishes.".into()
         }
         JobError::Files(FilesError::MissingDriveDb) => files::MISSING_DRIVE_DB_MSG.into(),
+        JobError::Files(FilesError::Io(e)) if e.kind() == std::io::ErrorKind::ResourceBusy => {
+            "This form is still being moved to the trash. Try again in a moment.".into()
+        }
         JobError::Files(FilesError::Io(e)) if files::fsrules::problem_of(e).is_some() => {
             files::fsrules::problem_of(e).map(|p| p.to_string()).unwrap_or_default()
         }

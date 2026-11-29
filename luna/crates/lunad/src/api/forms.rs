@@ -296,6 +296,8 @@ struct FormLoc {
     files: PathBuf,
     /// The answer database, already resolved for trash and private forms.
     db: PathBuf,
+    /// The API path the form was opened by, for the staged-delete guard.
+    rel: String,
 }
 
 /// The form's files folder: `{drive prefix}-form-{hash}` beside the form.
@@ -571,9 +573,10 @@ pub fn remove_form_files(root: &FsPath, form_path: &FsPath) {
 fn resolve_form(
     conn: &rusqlite::Connection,
     drive_id: &str,
-    path: &str,
+    path_arg: &str,
 ) -> Result<FormLoc, (StatusCode, Json<Value>)> {
-    let path = resolve_form_file(conn, drive_id, path)?;
+    let rel = path_arg.to_string();
+    let path = resolve_form_file(conn, drive_id, path_arg)?;
     let drive = crate::files::drive_root(conn, drive_id).map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -593,7 +596,12 @@ fn resolve_form(
             "Luna couldn't find where this form keeps its answers.",
         )
     })?;
-    Ok(FormLoc { path, files, db })
+    Ok(FormLoc {
+        path,
+        files,
+        db,
+        rel,
+    })
 }
 
 /// Read and parse the form document. Returns the raw JSON object so
@@ -1350,7 +1358,7 @@ async fn guest_form_export(
 
 fn delete_response(
     state: &AppState,
-    _drive_id: &str,
+    drive_id: &str,
     form: &FormLoc,
     id: Option<&str>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -1364,10 +1372,18 @@ fn delete_response(
             )
         })?;
     let lock = form_write_lock(&form.path);
+    // Take the index lock before the form lock, as saves and the bulk clear
+    // do. A staged delete can leave the document live with its answers and
+    // uploads at a Trash candidate; deleting one response here would report
+    // success while its attachment stays in Trash, and recovery could then
+    // restore the orphan.
+    let conn = state.db.lock().map_err(|_| index_busy())?;
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
     if !form.path.is_file() {
         return Err(form_gone());
     }
+    refuse_staged_form(&conn, drive_id, &form.rel)?;
+    drop(conn);
     let Some(mut store) = open_store(&form.db)? else {
         return Err(json_error(
             StatusCode::NOT_FOUND,
