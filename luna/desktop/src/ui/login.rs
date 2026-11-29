@@ -25,7 +25,7 @@ fn auto_login_enabled() -> bool {
 }
 
 /// AdwEntryRow has no accessor for its inner GtkText, so walk the row to set
-/// the empty-field hint. The title stays short ("Luna URL") so the label
+/// the empty-field hint. The title stays short ("Luna address") so the label
 /// that floats up on focus never doubles as the hint.
 fn set_entry_hint(row: &adw::EntryRow, hint: &str) {
     fn apply(widget: &gtk::Widget, hint: &str) {
@@ -82,7 +82,7 @@ impl LoginView {
         let default_token = env_optional("LUNA_DESKTOP_TOKEN").unwrap_or_default();
 
         // Short title, hint inside the field; see set_entry_hint.
-        let url_row = adw::EntryRow::builder().title("Luna URL").build();
+        let url_row = adw::EntryRow::builder().title("Luna address").build();
         set_entry_hint(&url_row, LUNA_ADDRESS_PLACEHOLDER);
         if let Some(url) = prefill_url.as_ref() {
             url_row.set_text(url);
