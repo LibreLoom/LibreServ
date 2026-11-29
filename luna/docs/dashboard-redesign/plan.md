@@ -75,7 +75,7 @@ Recents                        │ Your folders
 - **Software update** stays a header pill.
 - **Healthy backups:** one quiet line, e.g. "Backed up 2 hours ago" (uses `backupHeadline` / `lastTestedLine`), with **See all backups** opening `AllBackupsModal`. Hidden when there are no backups.
 - **Storage** always shown on drive cards when the API returns it.
-- **Recents:** capped at 6. Each row is one link (name, location, time ago), no separate Open button. Hidden when empty.
+- **Recents:** capped at 15. Each row is one link (name, location, time ago), no separate Open button. Hidden when empty.
 
 ## 6. Removed
 - `UptimeCard`, `formatUptime`, and the dashboard's `/api/v1/health` query (the dashboard is its only user).
@@ -111,7 +111,7 @@ Greeting and `TipPill`. The drive picker modal and the Dashboard's `InspectModal
 - D13 NeedsYou.jsx shows 5 rows with "Show N more" / "Show fewer"; null when empty; region named "Needs you" with a mono heading; status color on the icon only; `surface="primary"` buttons; `Link` for href, `onAction(item)` for intents.
 - D14 BackupsLine hidden when there are no rows; shows `backupHeadline` and `lastTestedLine` plus "See all backups" (AllBackupsModal); sits below the Needs you zone, above Recents/Drives.
 - D15 DriveHomeCard: no counts line; storage only when usable space is returned, otherwise omitted; shortcuts as pills; Members get "See all shared items" when they have grants; heading "Drives" (Admin) or "Your folders" (Member).
-- D16 RecentsCard: server items capped at 6, each row a single Link (name, location, time ago); null when empty; heading "Recents".
+- D16 RecentsCard: server items capped at 15, each row a single Link (name, location, time ago); null when empty; heading "Recents".
 - D17 SystemHealthPill: warnings only, always the warning style, "N warning(s)"; null while loading, on error, or with none; dropdown kept.
 - D18 Removed: UptimeCard, formatUptime, ConnectionCard, RemoteAccessLink with its measuring code, connection helpers, countLine, the dashboard health query and `getHealth` if nothing else uses them, BackupsCard.jsx and its test. Kept: `useConnectActive`, `rootTerm`.
 - D19 Query keys reused so nothing is fetched twice: `["drive-summary", id]`, `["drive-health", id]`, `["connect-status"]`, `["network-status"]`, `["drives-detected"]`, `["system-health-check"]`, and the BackupsCard keys; Admin-only queries stay disabled for Members.

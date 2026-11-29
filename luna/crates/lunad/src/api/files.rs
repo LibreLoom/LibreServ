@@ -629,8 +629,11 @@ fn get_recents_sync(
     let mut to_delete = Vec::new();
     let mut to_update = Vec::new();
 
+    // Return everything the daemon keeps; the dashboard card shows the same list.
+    let limit = files::recents::RECENTS_LIMIT_PER_USER;
+
     // Every row (already capped at RECENTS_LIMIT_PER_USER) is checked so stale
-    // ones get pruned, but at most 10 items are returned.
+    // ones get pruned, and up to RECENTS_LIMIT_PER_USER items are returned.
     for (drive_id, path, kind, at) in rows {
         if !known_drives.contains(&drive_id) {
             to_delete.push((drive_id, path));
@@ -642,7 +645,7 @@ fn get_recents_sync(
         }
 
         if path.is_empty() {
-            if crate::auth::has_drive_access(&user, &conn, &drive_id) && items.len() < 10 {
+            if crate::auth::has_drive_access(&user, &conn, &drive_id) && items.len() < limit {
                 items.push(files::recents::RecentItem {
                     kind: "drive".into(),
                     drive_id,
@@ -654,7 +657,8 @@ fn get_recents_sync(
         }
 
         if files::stat(&conn, &drive_id, &path).is_ok() {
-            if items.len() < 10 && crate::auth::can_inspect_path(&user, &conn, &drive_id, &path) {
+            if items.len() < limit && crate::auth::can_inspect_path(&user, &conn, &drive_id, &path)
+            {
                 items.push(files::recents::RecentItem {
                     kind,
                     drive_id,
@@ -682,7 +686,7 @@ fn get_recents_sync(
                     kind.clone(),
                     at,
                 ));
-                if items.len() < 10 {
+                if items.len() < limit {
                     items.push(files::recents::RecentItem {
                         kind,
                         drive_id: new_drive,

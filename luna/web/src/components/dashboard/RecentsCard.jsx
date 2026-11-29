@@ -10,8 +10,8 @@ import {
   recentItemName,
 } from "../../lib/recentItems.js";
 
-/** The dashboard shows only the latest few; the full list is one folder away. */
-const MAX_RECENTS = 6;
+/** The dashboard shows the same 15 most recent items the daemon keeps. */
+const MAX_RECENTS = 15;
 
 /** Per-kind glyph, matching the icon the row would carry in Luna's file views. */
 const KIND_ICONS = {

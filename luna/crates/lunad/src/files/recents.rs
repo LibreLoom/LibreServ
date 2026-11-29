@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::normalize_subject_path;
 
-/// How many recent items to keep per user.
+/// How many recent items Luna keeps and shows per user.
 ///
-/// The full list shows 15 and the dashboard card shows fewer, so keeping 50 was
-/// over three times what anything reads — and every row is a path on the
-/// Luna's own disk, which drive encryption does not cover.
+/// The API returns and the dashboard card shows the same 15, so keeping more
+/// would only add rows nothing reads — and every row is a path on the Luna's
+/// own disk, which drive encryption does not cover.
 pub const RECENTS_LIMIT_PER_USER: usize = 15;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

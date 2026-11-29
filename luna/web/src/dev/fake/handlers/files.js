@@ -246,7 +246,7 @@ get("/api/v1/drives/:id/files/resolve", ({ world, user, params, query }) => {
 });
 
 // ── Recents ─────────────────────────────────────────────────────────────────
-const RECENTS_LIMIT = 50;
+const RECENTS_LIMIT = 15;
 
 get("/api/v1/me/recents", ({ world, user }) => {
   const mine = world.recents.filter((r) => r.user_id === user.id).sort((a, b) => b.at - a.at);
@@ -258,17 +258,17 @@ get("/api/v1/me/recents", ({ world, user }) => {
     // A drive that is only temporarily not ready keeps its rows.
     if (!driveReady(world, r.driveId)) continue;
     if (!r.path) {
-      if (hasDriveAccess(world, user, r.driveId) && items.length < 10) items.push({ kind: "drive", driveId: r.driveId, path: "", at: r.at });
+      if (hasDriveAccess(world, user, r.driveId) && items.length < RECENTS_LIMIT) items.push({ kind: "drive", driveId: r.driveId, path: "", at: r.at });
       continue;
     }
     if (pathExists(world, r.driveId, r.path)) {
-      if (items.length < 10 && canInspectPath(world, user, r.driveId, r.path)) items.push({ kind: r.kind, driveId: r.driveId, path: r.path, at: r.at });
+      if (items.length < RECENTS_LIMIT && canInspectPath(world, user, r.driveId, r.path)) items.push({ kind: r.kind, driveId: r.driveId, path: r.path, at: r.at });
       continue;
     }
     const hit = resolveMove(world, r.driveId, r.path, (d, p) => driveUsable(world, d) && pathExists(world, d, p));
     if (hit && driveReady(world, hit.drive_id) && canInspectPath(world, user, hit.drive_id, hit.path)) {
       retarget.push([r, hit]);
-      if (items.length < 10) items.push({ kind: r.kind, driveId: hit.drive_id, path: hit.path, at: r.at });
+      if (items.length < RECENTS_LIMIT) items.push({ kind: r.kind, driveId: hit.drive_id, path: hit.path, at: r.at });
     } else {
       drop.push(r);
     }
@@ -276,7 +276,7 @@ get("/api/v1/me/recents", ({ world, user }) => {
   for (const [r, hit] of retarget) { r.driveId = hit.drive_id; r.path = hit.path; }
   if (drop.length) world.recents = world.recents.filter((r) => !drop.includes(r));
   const seen = new Set();
-  return items.filter((i) => { const k = `${i.kind}\0${i.driveId}\0${i.path}`; return !seen.has(k) && seen.add(k); }).slice(0, 15);
+  return items.filter((i) => { const k = `${i.kind}\0${i.driveId}\0${i.path}`; return !seen.has(k) && seen.add(k); }).slice(0, RECENTS_LIMIT);
 });
 
 post("/api/v1/me/recents", ({ world, user, body }) => {
