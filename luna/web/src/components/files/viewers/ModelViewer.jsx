@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
+import { RotateCcw } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { BytesLoader } from "./bytesLoader.jsx";
 import { fileExtension } from "../../../lib/fileKinds.js";
 
@@ -232,24 +234,40 @@ function ModelStage({ bytes, ext }) {
 
   return (
     <div className="space-y-3">
-      <div
-        ref={hostRef}
-        className="h-[65vh] w-full overflow-hidden rounded-large-element surface-primary border-2 border-secondary/20 touch-none"
-      />
+      <div className="relative">
+        <div
+          ref={hostRef}
+          className="h-[65vh] w-full overflow-hidden rounded-large-element surface-primary border-2 border-secondary/20 touch-none"
+        />
+        {info && (
+          <Button
+            variant="ghost"
+            size="iconSm"
+            surface="primary"
+            className="absolute right-3 top-3"
+            aria-label="Reset view"
+            title="Reset view"
+            onClick={resetView}
+          >
+            <RotateCcw size={16} aria-hidden="true" />
+          </Button>
+        )}
+      </div>
       {info && (
-        <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
-          <dl className="flex flex-wrap gap-x-6 gap-y-1">
-            <div className="flex gap-2">
-              <dt>Size</dt>
-              <dd>{info.size.map(formatSize).join(" x ")}</dd>
-            </div>
-            <div className="flex gap-2">
-              <dt>Triangles</dt>
-              <dd>{info.triangles.toLocaleString()}</dd>
-            </div>
-          </dl>
-          <Button variant="outline" size="sm" onClick={resetView}>Reset view</Button>
-        </div>
+        <dl className="flex flex-wrap gap-2 text-sm">
+          <div className="flex items-center gap-2 rounded-pill surface-primary px-3 py-1">
+            <dt>Size</dt>
+            <dd>{info.size.map(formatSize).join(" x ")}</dd>
+            <InfoHint
+              surface="primary"
+              content="Width, depth and height in the file's own units. Most 3D files don't say whether that is millimeters or inches."
+            />
+          </div>
+          <div className="flex items-center gap-2 rounded-pill surface-primary px-3 py-1">
+            <dt>Triangles</dt>
+            <dd>{info.triangles.toLocaleString()}</dd>
+          </div>
+        </dl>
       )}
     </div>
   );
