@@ -14,6 +14,8 @@ describe("ThemeProvider", () => {
     localStorage.clear();
     document.documentElement.classList.remove("dark");
     document.documentElement.style.removeProperty("--primary");
+    delete document.documentElement.dataset.noThemeTransition;
+    delete document.documentElement.dataset.themeTransitioning;
     window.matchMedia = (query) => ({
       matches: String(query).includes("prefers-color-scheme: dark"),
       media: query,
@@ -76,5 +78,26 @@ describe("ThemeProvider", () => {
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     // color-scan: ignore-next-line -- asserting theme CSS variable value
     expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#000000");
+  });
+
+  it("keeps the color fade for later changes but not the first paint", () => {
+    /** @type {ReturnType<typeof useTheme>} */
+    let api;
+    render(
+      <ThemeProvider>
+        <Probe onReady={(t) => { api = t; }} />
+      </ThemeProvider>,
+    );
+    // The palette the page opens with is painted directly, never faded into.
+    expect(document.documentElement.dataset).toHaveProperty("noThemeTransition");
+
+    act(() => {
+      api.setTheme("light");
+    });
+
+    // The scheme change leaves the 1.5 s fade on (index.css) and keeps every
+    // element's own color transition out of it while it runs.
+    expect(document.documentElement.dataset.noThemeTransition).toBeUndefined();
+    expect(document.documentElement.dataset.themeTransitioning).toBe("");
   });
 });

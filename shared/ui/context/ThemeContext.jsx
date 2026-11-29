@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useState, useEffect, useLayoutEffect, useCallback } from "react";
+import { createContext, useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 
 export const ThemeContext = createContext(undefined);
 
@@ -94,6 +94,11 @@ export function ThemeProvider({ children }) {
     getStoredValue("theme-separate-dark", false)
   );
 
+  const initializedRef = useRef(false);
+  const appliedRef = useRef(
+    /** @type {null | { isDark: boolean, primary: string, secondary: string, accent: string }} */ (null),
+  );
+
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
     const mql = window.matchMedia("(prefers-color-scheme: dark)");
@@ -107,13 +112,35 @@ export function ThemeProvider({ children }) {
     const isDark = resolvedTheme === "dark";
     const target = resolveColors(isDark, customColors, darkColors, useSeparateDarkColors);
 
-    // A scheme change swaps instantly. Fading the color variables restyled
-    // the whole page every frame and made the chip and panel resizes stutter.
-    root.dataset.noThemeTransition = "";
+    // First paint is already the target palette, so it must not fade into it.
+    // Every later change keeps the transition that index.css defines on the
+    // color variables, and the page fades to the new palette over 1.5 s.
+    const applied = appliedRef.current;
+    if (
+      applied &&
+      applied.isDark === isDark &&
+      applied.primary === target.primary &&
+      applied.secondary === target.secondary &&
+      applied.accent === target.accent
+    ) {
+      // StrictMode runs this effect twice before the first paint; the palette
+      // is already applied and must not be re-flagged as a change.
+      return;
+    }
+    appliedRef.current = {
+      isDark,
+      primary: target.primary,
+      secondary: target.secondary,
+      accent: target.accent,
+    };
+    const first = !initializedRef.current;
+    initializedRef.current = true;
 
     // Toggle .dark class for shadcn semantic tokens (instant, non-animated)
     root.classList.toggle("dark", isDark);
 
+    // Keep each element's own color transitions out of the fade (the color
+    // values change every frame through the variables).
     root.dataset.themeTransitioning = "";
     root.style.colorScheme = isDark ? "dark" : "light";
     root.style.setProperty("--primary", target.primary);
@@ -128,18 +155,39 @@ export function ThemeProvider({ children }) {
     root.style.setProperty("--popover", target.secondary);
     root.style.setProperty("--popover-foreground", target.primary);
 
-    // Both attributes come off once the swapped frame has painted, so the
-    // color change itself never animates (and never restyles mid-animation).
-    let doneRaf = requestAnimationFrame(() => {
-      doneRaf = requestAnimationFrame(() => {
+    let noTransitionRaf = 0;
+    if (first) {
+      root.dataset.noThemeTransition = "";
+      noTransitionRaf = requestAnimationFrame(() => {
+        noTransitionRaf = 0;
         delete root.dataset.noThemeTransition;
-        delete root.dataset.themeTransitioning;
       });
-    });
+    }
+
+    // Dropping data-theme-transitioning restyles every element on the page.
+    // On first load nothing animates, so it goes once the first frame has
+    // painted; after a scheme change it stays until the fade ends.
+    let doneRaf = 0;
+    let timerId;
+    if (first) {
+      doneRaf = requestAnimationFrame(() => {
+        doneRaf = requestAnimationFrame(() => {
+          delete root.dataset.themeTransitioning;
+        });
+      });
+    } else {
+      timerId = setTimeout(() => {
+        delete root.dataset.themeTransitioning;
+      }, 1500);
+    }
 
     return () => {
-      cancelAnimationFrame(doneRaf);
-      delete root.dataset.noThemeTransition;
+      if (noTransitionRaf) {
+        cancelAnimationFrame(noTransitionRaf);
+        delete root.dataset.noThemeTransition;
+      }
+      if (doneRaf) cancelAnimationFrame(doneRaf);
+      clearTimeout(timerId);
       delete root.dataset.themeTransitioning;
     };
   }, [resolvedTheme, customColors, darkColors, useSeparateDarkColors]);
