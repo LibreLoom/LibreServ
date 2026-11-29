@@ -2,19 +2,19 @@
   "format": 1,
   "unit": "luna-android",
   "channel": "beta",
-  "version": "0.0.2",
-  "published": "2026-11-16T18:22:48Z",
-  "notes": "",
+  "version": "0.0.3",
+  "published": "2026-11-29T00:07:06Z",
+  "notes": "We will distribute our companion app without giving any monopilistic, anti-consumer corporations our identities or money. \n\n- fix(luna-android): skip files Luna refuses, mark unusable drives, clean names\n- refactor: ban Unicode arrows, replace every existing one\n- fix(luna): address audited security findings across Luna and companions\n- chore(luna): verify Gradle dependencies, pin EuroOffice assets\n- fix(luna,connect): close the first security audit batch\n- perf(luna): Android photo backup checks uploads in memory and sends 8 MiB chunks\n",
   "parts": [
     {
       "name": "apk",
       "os": "android",
       "arch": "any",
       "file": "luna-android.apk",
-      "size": 6129689,
-      "sha256": "e4c258da4fc1bba637fe7d760e430b58ce4f30d5395e1a9f9ee584b925332629",
+      "size": 6211488,
+      "sha256": "3d2e0a258d25e3700f6c6c70d1ace7bdccb21d50b2bc3b0028c85f12c6d32edf",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-android/0.0.2/luna-android.apk"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-android/0.0.3/luna-android.apk"
       ]
     }
   ]
