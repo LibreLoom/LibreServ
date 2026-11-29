@@ -26,10 +26,16 @@ export const BREACHED_PASSWORD_MESSAGE =
  *   shared 12-character policy).
  */
 export default function usePasswordBreachCheck(check, { shouldCheck = meetsPasswordPolicy } = {}) {
-  const [result, setResult] = useState(
+  // The state value only exists to trigger a render; readers use `resultRef`.
+  const [, setResult] = useState(
     /** @type {{ password: string, status: string, message: string } | null} */ (null),
   );
   const [pending, setPending] = useState(/** @type {string | null} */ (null));
+  // Kept in step with the rendered result so a caller that awaits `run` can
+  // read the verdict's message before React has re-rendered with the new state.
+  const resultRef = useRef(
+    /** @type {{ password: string, status: string, message: string } | null} */ (null),
+  );
   const latest = useRef(0);
   const inflight = useRef(/** @type {{ password: string, promise: Promise<string> } | null} */ (null));
   const cache = useRef(/** @type {{ password: string, status: string, message: string } | null} */ (null));
@@ -42,6 +48,7 @@ export default function usePasswordBreachCheck(check, { shouldCheck = meetsPassw
     (password) => {
       if (!password || !shouldCheck(password)) return Promise.resolve("skipped");
       if (cache.current?.password === password) {
+        resultRef.current = cache.current;
         setResult(cache.current);
         return Promise.resolve(cache.current.status);
       }
@@ -67,6 +74,7 @@ export default function usePasswordBreachCheck(check, { shouldCheck = meetsPassw
         const next = { password, ...verdict };
         // Only definite answers are worth remembering; "unavailable" retries.
         cache.current = verdict.status === "unavailable" ? null : next;
+        resultRef.current = next;
         setResult(next);
         setPending(null);
         return verdict.status;
@@ -81,6 +89,7 @@ export default function usePasswordBreachCheck(check, { shouldCheck = meetsPassw
   const clear = useCallback(() => {
     latest.current += 1;
     inflight.current = null;
+    resultRef.current = null;
     setResult(null);
     setPending(null);
   }, []);
@@ -89,11 +98,18 @@ export default function usePasswordBreachCheck(check, { shouldCheck = meetsPassw
     run,
     clear,
     /** The breach message for `password`, or "" when it is not known to be breached. */
-    breachMessageFor: (password) =>
-      result && result.password === password && result.status === "breached" ? result.message : "",
+    breachMessageFor: (password) => {
+      const current = resultRef.current;
+      return current && current.password === password && current.status === "breached"
+        ? current.message
+        : "";
+    },
     /** True while a check for exactly `password` is running. */
     checkingFor: (password) => pending !== null && pending === password,
     /** "clean" | "breached" | "unavailable" for `password`, or null when unchecked. */
-    statusFor: (password) => (result && result.password === password ? result.status : null),
+    statusFor: (password) => {
+      const current = resultRef.current;
+      return current && current.password === password ? current.status : null;
+    },
   };
 }
