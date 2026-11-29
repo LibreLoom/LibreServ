@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components -- useModalClose is the paired hook for ModalCard */
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "../../lib/utils.js";
@@ -213,11 +213,15 @@ export default function ModalCard({
     setScrollReady(true);
   }, []);
 
-  const content = !present || loading
-    ? null
-    : typeof children === "function"
-      ? children({ close: handleClose })
-      : children;
+  // Memoized so the dialog's own animation state (closing, scroll-ready, the
+  // scroll flag) never rebuilds the content: those flips land on the first
+  // frame of the exit and the last frame of the entrance, and re-running a
+  // function child there re-renders the whole subtree mid-animation. A parent
+  // re-render still passes new `children`, so the content stays current.
+  const content = useMemo(() => {
+    if (!present || loading) return null;
+    return typeof children === "function" ? children({ close: handleClose }) : children;
+  }, [present, loading, children, handleClose]);
 
   // Ctrl+Enter (⌘+Enter on Mac) sends the dialog's form from anywhere in it —
   // the way to submit from a multi-line box, where Enter starts a new line.
