@@ -184,9 +184,13 @@ lane_os() {
 	}
 	# Rootless: no live-build (`lb ...`), no sudo command, no privileged containers
 	# in the OS build. Prose mentions ("no sudo") and comments are fine.
+	# iso/wyse-vm.sh is the developer's QEMU harness, not a build step: it runs
+	# iso/provision-disk.sh as root to write the virtual eMMC through a loop
+	# device, so it is exempt from this rule.
 	if grep -rEn '^[^#]*((^|[;&|(]|\$\()[[:space:]]*(sudo|lb)[[:space:]]|--privileged|apt-get install[^#]*live-build)' \
 		os/*.sh os/build os/lib/*.sh os/iso/*.sh 2>/dev/null |
-		grep -v '_test\.sh:'; then
+		grep -v '_test\.sh:' |
+		grep -v 'wyse-vm\.sh:'; then
 		echo "OS build must stay rootless: no live-build, sudo or --privileged" >&2
 		exit 1
 	fi
