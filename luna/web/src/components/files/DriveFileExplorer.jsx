@@ -267,7 +267,9 @@ export default function DriveFileExplorer({
     // drive root and `Documents`, never the trash dir. Name it explicitly or
     // Trash keeps serving the rows it cached before the delete for the whole
     // staleTime, and the folder that was just trashed looks permanently gone.
-    if (!guest) keys.push(fileListKey(source, driveId, TRASH_PATH), ["jobs"], ["recents"]);
+    // Photos lists the same files, so a trash or restore here changes it too.
+    // Only lists on screen refetch; the rest just go stale until opened.
+    if (!guest) keys.push(fileListKey(source, driveId, TRASH_PATH), ["jobs"], ["recents"], ["photos"]);
     return keys;
   }
 

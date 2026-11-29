@@ -61,6 +61,7 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { perfCancel, perfDetailed, perfStart, perfWhenImagesShown } from "../lib/perf.js";
 import { INDEXING_REFRESH_MS, indexingRefreshDelay } from "../lib/photosIndexing.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
+import { driveSource, fileListKey } from "../lib/fileSource.jsx";
 import { whenIdleAndStill } from "../lib/whenStill.js";
 import { photosPlacesQuery } from "../lib/photosPlaces.js";
 import { useShortcut, useShortcutsSheet } from "@libreloom/ui/context/ShortcutsContext.jsx";
@@ -1124,6 +1125,14 @@ export default function PhotosPage() {
     onError: (err) => setError(apiErrorMessage(err)),
   });
 
+  /** Files shows the same photos: mark those drives' folder lists and Trash stale. */
+  function invalidateFilesFor(/** @type {{ drive_id?: string }[]} */ photos) {
+    for (const id of new Set(photos.map((p) => p.drive_id).filter(Boolean))) {
+      queryClient.invalidateQueries({ queryKey: fileListKey(driveSource, id) });
+    }
+    queryClient.invalidateQueries({ queryKey: ["recents"] });
+  }
+
   const trash = useMutation({
     /** @param {{ drive_id: string, path: string }} photo */
     mutationFn: async (photo) => {
@@ -1131,7 +1140,7 @@ export default function PhotosPage() {
         `/api/v1/drives/${photo.drive_id}/files?path=${encodeURIComponent(photo.path)}`,
       );
     },
-    onSuccess: () => {
+    onSuccess: (_d, photo) => {
       setTrashPhoto(null);
       setLightbox(null);
       addToast({
@@ -1144,6 +1153,7 @@ export default function PhotosPage() {
         ),
       });
       queryClient.invalidateQueries({ queryKey: ["photos"] });
+      invalidateFilesFor([photo]);
     },
     onError: (err) => setError(apiErrorMessage(err)),
   });
@@ -1170,6 +1180,7 @@ export default function PhotosPage() {
         ),
       });
       queryClient.invalidateQueries({ queryKey: ["photos"] });
+      invalidateFilesFor(items);
     },
     onError: (err) => setError(apiErrorMessage(err)),
   });
