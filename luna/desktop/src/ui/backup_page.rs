@@ -11,7 +11,7 @@ use luna_desktop::AppState;
 use luna_desktop::backup::BackupJob;
 
 use super::adaptive::{make_page_toolbar, touch_icon_button};
-use super::form_dialog::{FormDialog, destination_row};
+use super::form_dialog::{FormDialog, confirm_remove, destination_row};
 use super::spawn_blocking;
 use super::tick_while_mapped;
 use super::toast_error;
@@ -32,7 +32,7 @@ impl BackupPage {
         ));
         blurb.set_wrap(true);
         blurb.set_halign(gtk::Align::Start);
-        blurb.add_css_class("body");
+        blurb.add_css_class("dim-label");
 
         let new_btn = gtk::Button::with_label("New folder upload");
         new_btn.add_css_class("pill");
@@ -49,11 +49,12 @@ impl BackupPage {
         // Empty boxed-list still draws a border — looks like a thin divider.
         list.set_visible(false);
 
-        let empty = gtk::Label::new(Some(
-            "No folder uploads yet. Create one to copy folders onto Luna.",
-        ));
-        empty.add_css_class("dim-label");
-        empty.set_margin_top(24);
+        let empty = adw::StatusPage::builder()
+            .icon_name("folder-download-symbolic")
+            .title("No folder uploads yet")
+            .description("Create one to copy folders from this computer onto Luna.")
+            .vexpand(true)
+            .build();
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         content.append(&list);
@@ -118,7 +119,7 @@ impl BackupPage {
 fn make_refresh(
     state: Arc<AppState>,
     list: gtk::ListBox,
-    empty: gtk::Label,
+    empty: adw::StatusPage,
     toast: Rc<adw::ToastOverlay>,
     parent: gtk::Box,
     refresh_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
@@ -184,11 +185,17 @@ fn make_refresh(
                 let is_empty = list.row_at_index(0).is_none();
                 if is_empty {
                     if no_drives {
-                        empty.set_text("No drives on Luna that you can use. Make sure a drive is plugged in to Luna, or ask an Admin for access.");
+                        empty.set_icon_name(Some("dialog-warning-symbolic"));
+                        empty.set_title("No drives");
+                        empty.set_description(Some(
+                            "No drives on Luna that you can use. Make sure a drive is plugged in to Luna, or ask an Admin for access.",
+                        ));
                     } else {
-                        empty.set_text(
-                            "No folder uploads yet. Create one to copy folders onto Luna.",
-                        );
+                        empty.set_icon_name(Some("folder-download-symbolic"));
+                        empty.set_title("No folder uploads yet");
+                        empty.set_description(Some(
+                            "Create one to copy folders from this computer onto Luna.",
+                        ));
                     }
                 }
                 empty.set_visible(is_empty);
@@ -265,19 +272,31 @@ fn build_job_row(
         let state = state.clone();
         let toast = toast.clone();
         let refresh = refresh.clone();
-        move |_| {
+        let title = title.clone();
+        move |btn| {
             let state = state.clone();
             let id = id.clone();
-            spawn_blocking(move || luna_desktop::delete_backup_job(&state, &id), {
-                let toast = toast.clone();
-                let refresh = refresh.clone();
-                move |r| {
-                    if let Err(e) = r {
-                        toast_error(&toast, e);
-                    }
-                    refresh();
-                }
-            });
+            let toast = toast.clone();
+            let refresh = refresh.clone();
+            confirm_remove(
+                btn,
+                &format!("Remove \u{201c}{title}\u{201d}?"),
+                "Luna Desktop stops copying these folders. Files already on Luna stay there.",
+                move || {
+                    let state = state.clone();
+                    let id = id.clone();
+                    let toast = toast.clone();
+                    let refresh = refresh.clone();
+                    spawn_blocking(move || luna_desktop::delete_backup_job(&state, &id), {
+                        move |r| {
+                            if let Err(e) = r {
+                                toast_error(&toast, e);
+                            }
+                            refresh();
+                        }
+                    });
+                },
+            );
         }
     });
     row.add_suffix(&delete);

@@ -197,3 +197,24 @@ pub fn destination_row(
 
     row
 }
+
+/// Ask before removing a job. `on_confirm` runs only on "Remove"; the default
+/// answer is the safe one.
+pub fn confirm_remove(
+    parent: &impl IsA<gtk::Widget>,
+    heading: &str,
+    body: &str,
+    on_confirm: impl Fn() + 'static,
+) {
+    let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+    dialog.add_responses(&[("cancel", "Keep it"), ("remove", "Remove")]);
+    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |_, response| {
+        if response == "remove" {
+            on_confirm();
+        }
+    });
+    dialog.present(Some(parent));
+}

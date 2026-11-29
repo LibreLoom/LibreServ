@@ -32,7 +32,7 @@ impl StatusPage {
         blurb.set_margin_bottom(8);
         blurb.set_margin_start(16);
         blurb.set_margin_end(16);
-        blurb.add_css_class("body");
+        blurb.add_css_class("dim-label");
 
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::None);

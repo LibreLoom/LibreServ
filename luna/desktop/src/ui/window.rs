@@ -93,27 +93,34 @@ impl ShellView {
             .child(&list)
             .build();
 
-        let footer = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        footer.set_margin_top(6);
-        footer.set_margin_bottom(12);
-        footer.set_margin_start(12);
-        footer.set_margin_end(12);
+        // Who is signed in, with sign out one press away.
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        footer.set_margin_top(8);
+        footer.set_margin_bottom(8);
+        footer.set_margin_start(14);
+        footer.set_margin_end(8);
 
+        let avatar = adw::Avatar::new(32, Some(&username), true);
+
+        let who = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        who.set_hexpand(true);
+        who.set_valign(gtk::Align::Center);
         let user_lbl = gtk::Label::new(Some(&username));
         user_lbl.set_halign(gtk::Align::Start);
         user_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
         user_lbl.add_css_class("heading");
+        let signed_in_lbl = gtk::Label::new(Some("Signed in"));
+        signed_in_lbl.set_halign(gtk::Align::Start);
+        signed_in_lbl.add_css_class("caption");
+        signed_in_lbl.add_css_class("dim-label");
+        who.append(&user_lbl);
+        who.append(&signed_in_lbl);
 
-        let sign_out_content = adw::ButtonContent::builder()
-            .icon_name("system-log-out-symbolic")
-            .label("Sign out")
-            .build();
-        let sign_out = gtk::Button::new();
-        sign_out.set_child(Some(&sign_out_content));
-        sign_out.add_css_class("flat");
-        sign_out.set_halign(gtk::Align::Start);
+        let sign_out = adaptive::touch_icon_button("system-log-out-symbolic", "Sign out");
+        sign_out.set_valign(gtk::Align::Center);
 
-        footer.append(&user_lbl);
+        footer.append(&avatar);
+        footer.append(&who);
         footer.append(&sign_out);
 
         let sidebar_inner = gtk::Box::new(gtk::Orientation::Vertical, 0);

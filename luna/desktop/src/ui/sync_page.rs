@@ -10,7 +10,7 @@ use luna_desktop::AppState;
 use luna_desktop::sync::SyncPair;
 
 use super::adaptive::{make_page_toolbar, touch_icon_button};
-use super::form_dialog::{FormDialog, destination_row};
+use super::form_dialog::{FormDialog, confirm_remove, destination_row};
 use super::spawn_blocking;
 use super::tick_while_mapped;
 use super::toast_error;
@@ -31,7 +31,7 @@ impl SyncPage {
         ));
         blurb.set_wrap(true);
         blurb.set_halign(gtk::Align::Start);
-        blurb.add_css_class("body");
+        blurb.add_css_class("dim-label");
 
         let new_btn = gtk::Button::with_label("New sync");
         new_btn.add_css_class("pill");
@@ -48,11 +48,12 @@ impl SyncPage {
         // Empty boxed-list still draws a border — looks like a thin divider.
         list.set_visible(false);
 
-        let empty = gtk::Label::new(Some(
-            "No syncs yet. Choose a Luna folder or drive and a place for it on this computer.",
-        ));
-        empty.add_css_class("dim-label");
-        empty.set_margin_top(24);
+        let empty = adw::StatusPage::builder()
+            .icon_name("view-refresh-symbolic")
+            .title("No syncs yet")
+            .description("Choose a Luna folder or drive and a place for it on this computer.")
+            .vexpand(true)
+            .build();
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         content.append(&list);
@@ -135,11 +136,17 @@ impl SyncPage {
                         let is_empty = list.row_at_index(0).is_none();
                         if is_empty {
                             if no_drives {
-                                empty.set_text("No drives on Luna that you can use. Make sure a drive is plugged in to Luna, or ask an Admin for access.");
+                                empty.set_icon_name(Some("dialog-warning-symbolic"));
+                                empty.set_title("No drives");
+                                empty.set_description(Some(
+                                    "No drives on Luna that you can use. Make sure a drive is plugged in to Luna, or ask an Admin for access.",
+                                ));
                             } else {
-                                empty.set_text(
-                                    "No syncs yet. Choose a Luna folder or drive and a place for it on this computer.",
-                                );
+                                empty.set_icon_name(Some("view-refresh-symbolic"));
+                                empty.set_title("No syncs yet");
+                                empty.set_description(Some(
+                                    "Choose a Luna folder or drive and a place for it on this computer.",
+                                ));
                             }
                         }
                         empty.set_visible(is_empty);
@@ -299,19 +306,31 @@ fn build_row(
         let state = state.clone();
         let toast = toast.clone();
         let refresh = refresh.clone();
-        move |_| {
+        let title = title.clone();
+        move |btn| {
             let state = state.clone();
             let id = id.clone();
-            spawn_blocking(move || luna_desktop::delete_sync_pair(&state, &id), {
-                let toast = toast.clone();
-                let refresh = refresh.clone();
-                move |r| {
-                    if let Err(e) = r {
-                        toast_error(&toast, e);
-                    }
-                    refresh();
-                }
-            });
+            let toast = toast.clone();
+            let refresh = refresh.clone();
+            confirm_remove(
+                btn,
+                &format!("Stop syncing \u{201c}{title}\u{201d}?"),
+                "Files on Luna and on this computer stay where they are.",
+                move || {
+                    let state = state.clone();
+                    let id = id.clone();
+                    let toast = toast.clone();
+                    let refresh = refresh.clone();
+                    spawn_blocking(move || luna_desktop::delete_sync_pair(&state, &id), {
+                        move |r| {
+                            if let Err(e) = r {
+                                toast_error(&toast, e);
+                            }
+                            refresh();
+                        }
+                    });
+                },
+            );
         }
     });
     row.add_suffix(&delete);

@@ -66,7 +66,7 @@ impl LoginView {
         box_.set_margin_start(24);
         box_.set_margin_end(24);
 
-        let title = gtk::Label::new(Some("Luna"));
+        let title = gtk::Label::new(Some("Sign in to Luna"));
         title.add_css_class("title-1");
         title.set_halign(gtk::Align::Start);
 
@@ -75,7 +75,7 @@ impl LoginView {
         ));
         subtitle.set_wrap(true);
         subtitle.set_halign(gtk::Align::Start);
-        subtitle.add_css_class("body");
+        subtitle.add_css_class("dim-label");
 
         let group = adw::PreferencesGroup::new();
 
@@ -85,6 +85,8 @@ impl LoginView {
 
         // The example is a hint for the empty field. Focus floats the title up
         // into the same spot, so drop the hint while the field has the caret.
+        let token_row_slot: Rc<std::cell::RefCell<Option<adw::PasswordEntryRow>>> =
+            Rc::new(std::cell::RefCell::new(None));
         let url_row = adw::EntryRow::builder().title("Luna address").build();
         if let Some(text) = entry_text(&url_row) {
             text.set_placeholder_text(Some(LUNA_ADDRESS_PLACEHOLDER));
@@ -101,6 +103,14 @@ impl LoginView {
             url_row.set_text(url);
         }
         group.add(&url_row);
+        url_row.connect_entry_activated({
+            let token_row = token_row_slot.clone();
+            move |_| {
+                if let Some(t) = token_row.borrow().as_ref() {
+                    t.grab_focus();
+                }
+            }
+        });
 
         let token_row = adw::PasswordEntryRow::builder()
             .title("Access token")
@@ -109,10 +119,11 @@ impl LoginView {
             token_row.set_text(&default_token);
         }
         group.add(&token_row);
+        *token_row_slot.borrow_mut() = Some(token_row.clone());
 
         let sign_in = gtk::Button::builder()
             .label("Sign in")
-            .halign(gtk::Align::End)
+            .halign(gtk::Align::Fill)
             .build();
         sign_in.add_css_class("suggested-action");
         sign_in.add_css_class("pill");
