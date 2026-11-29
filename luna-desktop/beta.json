@@ -2,19 +2,19 @@
   "format": 1,
   "unit": "luna-desktop",
   "channel": "beta",
-  "version": "0.0.1",
-  "published": "2026-11-29T00:11:20Z",
-  "notes": "First release on the new system! I hope it works!\n\n- fix(luna-desktop): read Luna's own error sentences and mark unusable drives\n- style(luna): format the removed-files button\n- feat(luna): open the removed-files folder from a desktop sync row\n- refactor: ban Unicode arrows, replace every existing one\n- fix(luna-desktop): reject future-dated update feeds\n- perf(luna-desktop): idle under 60 MB with the window open\n- chore(luna): Desktop and Connect perf harness, README notes\n- fix(luna-desktop): edits upload at once; sign-in check no longer hangs\n- perf(luna): Desktop sync and backup stop rewriting and polling\n- fix(luna): second copy-truth pass, reviewing the 22 unreviewed chunks\n- fix(luna-desktop): truthful, concise companion app text\n- fix(deps): update packages with published security fixes\n- perf(luna-desktop): skip polling while pages are hidden\n- fix(luna-desktop): Windows build refetches a cut-off MSYS2 download\n- style(luna): cargo fmt the desktop crate\n- feat(luna): new drives get a dashboard card; Drives page becomes Files\n- chore(keys): rename lsluna signing key to luna\n- feat(luna): Backups card and See all backups show cloud and private backups, health checks, phrase reminder, upload copy on desktop and Android\n- chore: bump toolchains to Go 1.27.1 and Rust 1.99.0\n- docs(release): drop the release plan; feed spec and tool notes live beside the code\n- perf(release): write luna-desktop's version into the finished binary instead of compiling it in\n- feat(release): windows cross build writes nothing into the tree; image fixes\n- feat(release): per-unit VERSION files and fix Sol version stamping\n- feat(luna-desktop): check Luna's API version and update on Windows from the feed\n- feat(luna-desktop): move the Flatpak to GNOME 51 and build per-channel bundles\n- …and 64 more changes\n",
+  "version": "0.0.2",
+  "published": "2026-11-29T05:13:49Z",
+  "notes": "Minor updates.\n\n- feat(luna-desktop): show the display name in the sidebar and window title\n- feat(luna-desktop): polish the rest of the app around the new dialogs\n- feat(luna-desktop): rebuild the editor dialogs around a header-bar form and a folder page\n- fix(luna-desktop): drop the address hint while the field is focused\n- fix(luna-desktop): collapse to the tray in the Flatpak\n- fix(luna-desktop): title the Luna address row\n- fix(luna-desktop): label the Luna URL row instead of duplicating the hint\n",
   "parts": [
     {
       "name": "flatpak",
       "os": "linux",
       "arch": "amd64",
       "file": "luna-desktop-beta-x86_64.flatpak",
-      "size": 2350560,
-      "sha256": "9be4b4bb6d59ca3dcb7f1c31f8819a783d9cb85eeb1935f0343075ef63bc7dc5",
+      "size": 2358520,
+      "sha256": "bcb8edfcf14501464a49203d8b205dc152da522a7f9ccedb6f2b60788d8028c9",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.1/luna-desktop-beta-x86_64.flatpak"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.2/luna-desktop-beta-x86_64.flatpak"
       ]
     },
     {
@@ -22,10 +22,10 @@
       "os": "windows",
       "arch": "amd64",
       "file": "Luna-Desktop-Setup-x86_64.exe",
-      "size": 26120237,
-      "sha256": "47c7bd89ebf60d3dda3356047af66265632df29e8a07e5a4a432169310ebd503",
+      "size": 26125962,
+      "sha256": "9aef3f03161d4185bba90d89b28429abd70c74203471189979aa5f37676ec41d",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.1/Luna-Desktop-Setup-x86_64.exe"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-desktop/0.0.2/Luna-Desktop-Setup-x86_64.exe"
       ]
     }
   ]
