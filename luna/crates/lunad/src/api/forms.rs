@@ -182,6 +182,10 @@ pub fn router() -> Router<AppState> {
                 .delete(guest_delete_payment_key)
                 .layer(DefaultBodyLimit::max(PAYMENT_KEY_BODY_BYTES)),
         )
+        .route(
+            "/s/{token}/payment-intent",
+            post(respond_payment_intent).layer(DefaultBodyLimit::max(RESPOND_BODY_BYTES)),
+        )
         .route("/api/v1/forms/summary", get(member_form_summary))
         .route("/api/v1/forms/export", get(member_form_export))
         .route("/api/v1/forms/usage", get(member_form_usage))
@@ -2292,6 +2296,22 @@ fn keep_known_answers(doc: &Map<String, Value>, answers: &mut Map<String, Value>
     answers.retain(|key, _| known.contains(key.as_str()));
 }
 
+/// Remove answers to questions the respondent's logic hides or never reaches,
+/// so a price never reads a value the form would not have shown. Submit must
+/// run this same pass over its answers before it recomputes the amount.
+fn drop_hidden_answers(doc: &Map<String, Value>, answers: &mut Map<String, Value>) {
+    let owned = form_questions(doc);
+    let today = local_ymd(crate::db::now_unix());
+    let defs = doc
+        .get("variables")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let variables = formula::evaluate_variables(defs, answers, &today);
+    let states = logic::compute_flow(&owned, answers, &variables, &today);
+    answers.retain(|id, _| states.get(id.as_str()).is_none_or(|state| state.visible));
+}
+
 /// Ids of the questions of one type, in form order.
 fn question_ids_of_type(doc: &Map<String, Value>, wanted: &str) -> Vec<String> {
     form_questions(doc)
@@ -3934,6 +3954,239 @@ async fn guest_delete_payment_key(
     .await
 }
 
+/// What the respondent is shown when the amount cannot be worked out.
+const AMOUNT_REFUSED: &str = "Luna could not work out the amount to pay.";
+
+/// The amount to charge, in the currency's smallest unit, and the lowercase
+/// currency code. A fixed price is the stored `config.amountMinor`. A formula
+/// runs here over the answers the server kept, and its result is read as
+/// whole currency units (scaled by the exponent from
+/// `shape::currency_exponent`). The client never sends the amount, so nothing it sends can change
+/// the price beyond the answers a formula reads.
+fn payment_amount(
+    question: &Value,
+    doc: &Map<String, Value>,
+    answers: &Map<String, Value>,
+    today: &str,
+) -> Result<(i64, String), &'static str> {
+    let config = question.get("config");
+    let text = |key: &str| {
+        config
+            .and_then(|c| c.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+    };
+    let currency = text("currency")
+        .filter(|c| !c.is_empty())
+        .map(str::to_ascii_lowercase)
+        .ok_or(AMOUNT_REFUSED)?;
+    // Only currencies Luna supports have an exponent; the same table the
+    // browser mirrors decides how a formula result scales.
+    let exponent = shape::currency_exponent(&currency).ok_or(AMOUNT_REFUSED)?;
+    let minor = if text("amountMode") == Some("formula") {
+        let source = text("amountFormula").unwrap_or("");
+        let defs = doc
+            .get("variables")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let variables = formula::evaluate_variables(defs, answers, today);
+        let Value::Number(n) = formula::evaluate_expression(source, answers, &variables, today)
+            .map_err(|_| AMOUNT_REFUSED)?
+        else {
+            return Err(AMOUNT_REFUSED);
+        };
+        let major = n.as_f64().filter(|f| f.is_finite()).ok_or(AMOUNT_REFUSED)?;
+        let scaled = (major * 10f64.powi(exponent as i32)).round();
+        if !(1.0..=shape::MAX_AMOUNT_MINOR as f64).contains(&scaled) {
+            return Err(AMOUNT_REFUSED);
+        }
+        scaled as i64
+    } else {
+        config
+            .and_then(|c| c.get("amountMinor"))
+            .and_then(Value::as_i64)
+            .ok_or(AMOUNT_REFUSED)?
+    };
+    if !shape::amount_minor_ok(minor) {
+        return Err(AMOUNT_REFUSED);
+    }
+    Ok((minor, currency))
+}
+
+/// The form tag written into a payment's Stripe metadata. It hashes the form's
+/// stable key id (the one its Stripe key is stored under), so a rename, a move
+/// or a new respond link keeps the tag, and the id never reaches Stripe as is.
+/// The submit side recomputes it from `payment_key_id` the same way.
+fn payment_form_tag(key_id: &str) -> String {
+    blake3::hash(format!("payment-form\n{key_id}").as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+/// True when the request reached Luna over https, or the page was opened on
+/// this machine (`localhost`), where a secure page is not needed to try a payment.
+fn payment_link_is_secure(headers: &HeaderMap) -> bool {
+    if auth::request_is_https(headers) {
+        return true;
+    }
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1"
+    )
+}
+
+fn no_payment_key() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::BAD_REQUEST,
+        "This form needs a Stripe key before it can take payments.",
+    )
+}
+
+fn stripe_error(err: stripe::StripeError) -> (StatusCode, Json<Value>) {
+    let status = match err {
+        stripe::StripeError::BadAmount => StatusCode::BAD_REQUEST,
+        _ => StatusCode::BAD_GATEWAY,
+    };
+    json_error(status, err.message())
+}
+
+#[derive(Deserialize)]
+struct PaymentIntentBody {
+    /// The answers so far. Only a formula price reads them, and the server
+    /// keeps only the form's own questions before it does.
+    #[serde(default)]
+    answers: Value,
+}
+
+/// `POST /s/{token}/payment-intent` — start a Stripe payment for this respond
+/// link. The amount is worked out here from the form. The response carries the
+/// client secret the page confirms the card with, and the publishable key.
+async fn respond_payment_intent(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<PaymentIntentBody>,
+) -> Response {
+    let resolved = resolve_respond_link(&state, &addr, &token, &headers);
+    let (link_id, proof, res) = match resolved {
+        Err(e) => (String::new(), None, Err(e)),
+        Ok((link, proof)) => {
+            let ip = respondent_ip(&addr, &headers);
+            let secure = payment_link_is_secure(&headers);
+            let res = payment_intent_inner(&state, &ip, &link, secure, body.answers)
+                .await
+                .map(IntoResponse::into_response);
+            (link.id.clone(), proof, res)
+        }
+    };
+    crate::api::access::finish_public(res, &link_id, proof, &headers)
+}
+
+async fn payment_intent_inner(
+    state: &AppState,
+    ip: &str,
+    link: &db::AccessLinkRow,
+    secure: bool,
+    answers: Value,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !state.form_respond_limiter.allow(&respond_key("payment", ip)) {
+        return Err(too_many_tries());
+    }
+    // Every intent is a charge attempt, so it spends the form's shared budget too.
+    if !state
+        .form_submit_limiter
+        .allow(&form_key(&link.drive_id, &link.path))
+    {
+        return Err(form_busy());
+    }
+    if !secure {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Payments only work on secure (https) links.",
+        ));
+    }
+    let form = {
+        let conn = state.db.lock().map_err(|_| index_busy())?;
+        resolve_form(&conn, &link.drive_id, &link.path)?
+    };
+    purge_expired(state, &form);
+    let doc = read_form_document(&form.path)?;
+    if let Some(message) = hard_closed_message(&doc) {
+        return Err(json_error(StatusCode::FORBIDDEN, message));
+    }
+    if let Some(max) = form_max_responses(&doc) {
+        let count = open_store_read(&form.db)?
+            .map(|store| store.live_count())
+            .transpose()
+            .map_err(|_| answers_io_err())?
+            .unwrap_or(0);
+        // TODO(w25): this only checks the count now. Submit must let a
+        // verified paid intent through the cap (or a slot must be reserved
+        // here), or people who paid while the form filled up are refused.
+        if count >= max {
+            return Err(json_error(StatusCode::FORBIDDEN, full_text(&doc)));
+        }
+    }
+    let mut answers = match answers {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    keep_known_answers(&doc, &mut answers);
+    // The same checks and hidden-answer removal the submit uses, so the price
+    // shown here is the one a submit works out from these answers.
+    validate_answers(&doc, &answers, None)?;
+    drop_hidden_answers(&doc, &mut answers);
+    let question = form_questions(&doc)
+        .into_iter()
+        .find(|q| q.get("type").and_then(Value::as_str) == Some("payment"))
+        .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "This form has no payment."))?;
+    let key_id = payment_key_id(&form, false)?.ok_or_else(no_payment_key)?;
+    let key = stripe_key::load_key(&state.data_dir, &key_id)
+        .map_err(|_| payment_key_unreadable())?
+        .filter(|k| stripe_key::key_mode(k.as_str()) != stripe_key::KeyMode::Invalid)
+        .ok_or_else(no_payment_key)?;
+    let publishable = question
+        .get("config")
+        .and_then(|c| c.get("publishableKey"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .ok_or_else(no_payment_key)?
+        .to_string();
+    let today = local_ymd(crate::db::now_unix());
+    let (amount, currency) = payment_amount(question, &doc, &answers, &today)
+        .map_err(|message| json_error(StatusCode::BAD_REQUEST, message))?;
+    let response_currency = currency.clone();
+    let tag = payment_form_tag(&key_id);
+    let idempotency = new_uuid();
+    let intent = tokio::task::spawn_blocking(move || {
+        stripe::create_intent(key.as_str(), amount, &currency, &tag, &idempotency)
+    })
+    .await
+    .map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna could not start the payment. Try again.",
+        )
+    })?
+    .map_err(stripe_error)?;
+    Ok(Json(json!({
+        "client_secret": intent.client_secret,
+        "amount": amount,
+        "currency": response_currency,
+        "publishable_key": publishable,
+    })))
+}
+
 #[derive(Deserialize)]
 struct MemberPictureCopy {
     drive_id: String,
@@ -4113,3 +4366,153 @@ mod tests;
 
 #[cfg(test)]
 mod http_tests;
+
+#[cfg(test)]
+mod payment_amount_tests {
+    use super::payment_amount;
+    use serde_json::{Map, Value, json};
+
+    const TODAY: &str = "2026-11-30";
+
+    fn form(variables: Value) -> Map<String, Value> {
+        json!({ "variables": variables }).as_object().unwrap().clone()
+    }
+
+    fn answers(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    fn fixed(currency: &str, minor: i64) -> Value {
+        json!({
+            "id": "p",
+            "type": "payment",
+            "config": {
+                "amountMode": "fixed",
+                "amountMinor": minor,
+                "currency": currency,
+                "publishableKey": "pk_test_example",
+            },
+        })
+    }
+
+    fn formula(currency: &str, source: &str) -> Value {
+        json!({
+            "id": "p",
+            "type": "payment",
+            "config": {
+                "amountMode": "formula",
+                "amountFormula": source,
+                "currency": currency,
+                "publishableKey": "pk_test_example",
+            },
+        })
+    }
+
+    #[test]
+    fn a_fixed_price_is_taken_as_stored() {
+        let none = form(json!([]));
+        assert_eq!(
+            payment_amount(&fixed("usd", 1250), &none, &answers(json!({})), TODAY),
+            Ok((1250, "usd".to_string()))
+        );
+        assert_eq!(
+            payment_amount(&fixed("JPY", 500), &none, &answers(json!({})), TODAY),
+            Ok((500, "jpy".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_client_sent_amount_cannot_change_a_fixed_price() {
+        let none = form(json!([]));
+        let sent = answers(json!({ "amount": 1, "amountMinor": 1, "q_1": 999 }));
+        assert_eq!(
+            payment_amount(&fixed("usd", 1250), &none, &sent, TODAY),
+            Ok((1250, "usd".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_fixed_price_out_of_range_is_refused() {
+        let none = form(json!([]));
+        let empty = answers(json!({}));
+        for minor in [0, -5, 100_000_000] {
+            assert_eq!(
+                payment_amount(&fixed("usd", minor), &none, &empty, TODAY),
+                Err("Luna could not work out the amount to pay.")
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_currency_is_refused() {
+        let question = json!({
+            "id": "p",
+            "type": "payment",
+            "config": { "amountMode": "fixed", "amountMinor": 1250 },
+        });
+        assert_eq!(
+            payment_amount(&question, &form(json!([])), &answers(json!({})), TODAY),
+            Err("Luna could not work out the amount to pay.")
+        );
+    }
+
+    #[test]
+    fn a_formula_is_worked_out_from_the_answers_in_cents() {
+        let none = form(json!([]));
+        let sent = answers(json!({ "q_1": 3 }));
+        assert_eq!(
+            payment_amount(&formula("usd", "{q_1} * 5"), &none, &sent, TODAY),
+            Ok((1500, "usd".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_zero_decimal_currency_uses_the_formula_result_as_is() {
+        let none = form(json!([]));
+        let sent = answers(json!({ "q_1": 3 }));
+        assert_eq!(
+            payment_amount(&formula("jpy", "{q_1} * 5"), &none, &sent, TODAY),
+            Ok((15, "jpy".to_string()))
+        );
+        assert_eq!(
+            payment_amount(&formula("KRW", "{q_1} * 5"), &none, &sent, TODAY),
+            Ok((15, "krw".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_formula_can_read_a_variable() {
+        let with_fee = form(json!([{ "id": "v_fee", "expression": "2" }]));
+        let sent = answers(json!({ "q_1": 3 }));
+        assert_eq!(
+            payment_amount(&formula("usd", "{q_1} * 5 + {v_fee}"), &with_fee, &sent, TODAY),
+            Ok((1700, "usd".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_formula_result_is_rounded_to_the_nearest_minor_unit() {
+        let none = form(json!([]));
+        let sent = answers(json!({ "q_1": 1 }));
+        assert_eq!(
+            payment_amount(&formula("usd", "{q_1} / 3"), &none, &sent, TODAY),
+            Ok((33, "usd".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_formula_that_cannot_be_paid_is_refused() {
+        let none = form(json!([]));
+        let sent = answers(json!({ "q_1": 3 }));
+        let refused = Err("Luna could not work out the amount to pay.");
+        // A parse error, a zero or negative result, a missing answer (read as nothing),
+        // and a result above the largest payment.
+        for source in ["{q_1} *", "{q_1} * 0", "{q_1} * -5", "{q_2} * 5", "{q_1} * 100000000"] {
+            assert_eq!(
+                payment_amount(&formula("usd", source), &none, &sent, TODAY),
+                refused,
+                "formula {source}"
+            );
+        }
+    }
+}

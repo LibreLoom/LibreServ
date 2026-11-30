@@ -2901,3 +2901,145 @@ fn permanent_delete_removes_the_saved_stripe_key() {
     std::fs::write(&bare, FORM_DOC).unwrap();
     assert!(remove_form_files(mount.path(), &bare).is_none());
 }
+
+/// A request that looks like it came to the page over `host`, so the https
+/// rule for payments sees a real address.
+fn req_on_host(method: Method, uri: &str, body: &str, host: &str) -> HttpReq<Body> {
+    let mut http = req(method, uri, body);
+    http.headers_mut().insert(
+        axum::http::header::HOST,
+        host.parse().expect("a valid host header"),
+    );
+    http
+}
+
+const PAID_FORM: &str = r#"{
+    "version": 1,
+    "title": "Class trip",
+    "settings": { "collecting": true, "allowEdits": true },
+    "questions": [
+        { "id": "q_1", "type": "text", "label": "Name" },
+        { "id": "p_1", "type": "payment", "label": "Pay",
+          "config": { "amountMode": "fixed", "amountMinor": 1250, "currency": "usd",
+                      "publishableKey": "pk_test_example" } }
+    ]
+}"#;
+
+#[tokio::test]
+async fn payment_intent_refuses_a_form_with_no_payment() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("rsvp.lunaform"), FORM_DOC).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "rsvp.lunaform", crate::access::CAP_RESPOND);
+
+    let res = call(
+        &app,
+        req_on_host(
+            Method::POST,
+            &format!("/s/{token}/payment-intent"),
+            r#"{"answers":{}}"#,
+            "localhost",
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(res).await["error"], "This form has no payment.");
+}
+
+#[tokio::test]
+async fn payment_intent_refuses_a_form_with_no_saved_stripe_key() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("trip.lunaform"), PAID_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
+
+    let res = call(
+        &app,
+        req_on_host(
+            Method::POST,
+            &format!("/s/{token}/payment-intent"),
+            r#"{"answers":{"q_1":"Ada"}}"#,
+            "localhost",
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(res).await["error"],
+        "This form needs a Stripe key before it can take payments."
+    );
+}
+
+#[tokio::test]
+async fn payment_intent_refuses_a_plain_http_link_off_this_machine() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("trip.lunaform"), PAID_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
+
+    let res = call(
+        &app,
+        req_on_host(
+            Method::POST,
+            &format!("/s/{token}/payment-intent"),
+            r#"{"answers":{}}"#,
+            "photos.example.com",
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(res).await["error"],
+        "Payments only work on secure (https) links."
+    );
+}
+
+#[tokio::test]
+async fn payment_intent_accepts_a_forwarded_https_link_and_moves_on_to_the_key_check() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("trip.lunaform"), PAID_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
+
+    let mut http = req_on_host(
+        Method::POST,
+        &format!("/s/{token}/payment-intent"),
+        r#"{"answers":{}}"#,
+        "photos.example.com",
+    );
+    http.headers_mut().insert(
+        "x-forwarded-proto",
+        axum::http::HeaderValue::from_static("https"),
+    );
+    let res = call(&app, http).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(res).await["error"],
+        "This form needs a Stripe key before it can take payments."
+    );
+}
+
+#[tokio::test]
+async fn payment_intent_refuses_a_form_that_is_no_longer_collecting() {
+    let closed = PAID_FORM.replace("\"collecting\": true", "\"collecting\": false");
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("trip.lunaform"), closed).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
+
+    let res = call(
+        &app,
+        req_on_host(
+            Method::POST,
+            &format!("/s/{token}/payment-intent"),
+            r#"{"answers":{}}"#,
+            "localhost",
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        body_json(res).await["error"],
+        "This form isn't collecting answers anymore."
+    );
+}
