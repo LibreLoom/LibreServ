@@ -511,6 +511,15 @@ fn end_of(start: usize, segment: &str) -> usize {
     start + segment.len() + 1
 }
 
+/// The backup file's path when `rel` names something **inside** one; `None`
+/// for the file itself and for ordinary paths. Access checks use this so a
+/// virtual child answers exactly to whoever can open the backup.
+pub fn container_of(rel: &str) -> Option<&str> {
+    split_ref(rel)
+        .filter(|(_, inner)| !inner.is_empty())
+        .map(|(container, _)| container)
+}
+
 /// [`split_ref`] with owned strings.
 pub fn split(rel: &str) -> Option<(String, String)> {
     split_ref(rel).map(|(container, inner)| (container.to_string(), inner.to_string()))

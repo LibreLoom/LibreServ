@@ -871,6 +871,8 @@ fn stat_entry_sync(
 
     // Authorized above; resolution now only reports whether it exists.
     let drive = drive_row(&state, &id).map_err(map_files_err)?;
+    let virtual_entry =
+        files::mailbak_virtual_at(std::path::Path::new(&drive.mount_point), &rel).is_some();
     let mut stat = files::stat_at(&drive, &rel).map_err(map_files_err)?;
 
     // A browsed folder counts only the children this user can see — the
@@ -931,7 +933,10 @@ fn stat_entry_sync(
                 .unwrap_or_else(|| files::original_name_from_trash(rest)),
         };
     } else {
-        stat.writable = crate::auth::has_cap(&user, &conn, &id, &rel, crate::access::CAP_EDIT);
+        // A virtual entry is read-only: a backup is changed through the mail
+        // API, never through the file layer.
+        stat.writable = !virtual_entry
+            && crate::auth::has_cap(&user, &conn, &id, &rel, crate::access::CAP_EDIT);
     }
     stat.caps = crate::access::caps_to_str(crate::auth::caps_on_path(&user, &conn, &id, &rel));
 
@@ -944,11 +949,12 @@ fn stat_entry_sync(
 
     // Read the drive row under the lock, then drop the lock before any drive
     // IO. Trash never reads the index, but its root has no totals at all.
-    let totals_drive = if stat.kind == "dir" && !(in_trash && rel == files::TRASH_API_ALIAS) {
-        files::drive_root(&conn, &id).ok()
-    } else {
-        None
-    };
+    let totals_drive =
+        if stat.kind == "dir" && !virtual_entry && !(in_trash && rel == files::TRASH_API_ALIAS) {
+            files::drive_root(&conn, &id).ok()
+        } else {
+            None
+        };
     drop(conn);
 
     // Recursive totals for folders. The index answers instantly when every
@@ -1011,6 +1017,34 @@ async fn content(
         check_access(&state, &user, &id, &rel, crate::access::CAP_VIEW)?;
     }
     let drive = drive_row(&state, &id).map_err(map_files_err)?;
+    // A message or attachment inside an email backup is read from its
+    // container and served from memory; nothing exists on the drive.
+    if let Some((container_rel, inner)) =
+        files::mailbak_virtual_at(std::path::Path::new(&drive.mount_point), &rel)
+    {
+        let root = std::path::PathBuf::from(&drive.mount_point);
+        let (container_rel, inner) = (container_rel.to_string(), inner.to_string());
+        let (entry, bytes) = blocking(move || {
+            let container = files::container::Container::open_in_drive(&root, &container_rel)
+                .map_err(|err| map_files_err(files::mailbak_files_err(err)))?;
+            let entry = container
+                .stat(&inner)
+                .map_err(|err| map_files_err(files::mailbak_files_err(err)))?
+                .ok_or_else(|| {
+                    json_error_code(
+                        StatusCode::NOT_FOUND,
+                        "not_found",
+                        "This file doesn't exist anymore.",
+                    )
+                })?;
+            let bytes = container
+                .read(&inner)
+                .map_err(|err| map_files_err(files::mailbak_files_err(err)))?;
+            Ok::<_, (StatusCode, Json<Value>)>((entry, bytes))
+        })
+        .await?;
+        return serve_virtual_bytes(entry, bytes, query.download.as_deref(), headers);
+    }
     let resolved = {
         let rel = rel.clone();
         blocking(move || Ok(files::resolve_any_at(&drive, &rel, in_trash))).await?
@@ -1209,6 +1243,61 @@ impl futures_util::Stream for ZipBody {
     ) -> std::task::Poll<Option<Self::Item>> {
         std::pin::Pin::new(&mut self.stream).poll_next(cx)
     }
+}
+
+/// Serve one virtual file from an email backup. The bytes come from the
+/// container, so there is no path to open and no range support; the answer
+/// still carries the same headers a real file does.
+pub(crate) fn serve_virtual_bytes(
+    entry: crate::files::container::VirtualEntry,
+    bytes: Vec<u8>,
+    download: Option<&str>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let name = entry.name;
+    let mime = if entry.mime.is_empty() {
+        mime_guess::from_path(&name)
+            .first_or_octet_stream()
+            .to_string()
+    } else {
+        entry.mime
+    };
+    let disposition = if download == Some("1") || !files::inline_safe(&mime) {
+        "attachment"
+    } else {
+        "inline"
+    };
+    let etag = format!("\"{:x}-{:x}\"", bytes.len(), entry.modified.max(0) as u64);
+    if let Some(if_none_match) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        && if_none_match
+            .split(',')
+            .any(|candidate| candidate.trim() == etag)
+    {
+        return Ok(Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, etag)
+            .body(Body::empty())
+            .unwrap());
+    }
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, bytes.len().to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ETAG, etag)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!(
+                "{disposition}; filename=\"{}\"",
+                files::content_disposition_filename(&name)
+            ),
+        )
+        .body(Body::from(bytes))
+        .unwrap())
 }
 
 async fn serve_file_content(

@@ -85,6 +85,14 @@ pub struct SearchHit {
     pub kind: String,
     pub size: i64,
     pub modified: i64,
+    /// The `.lunamailbak` a virtual message or attachment lives in, for a
+    /// result the viewer opens at that message. `None` for ordinary files.
+    pub container: Option<String>,
+    /// The message a `kind: "message"` hit names.
+    pub message_id: Option<i64>,
+    /// A mail message's subject, so the result reads as mail and not as a
+    /// numeric virtual file name.
+    pub subject: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -489,6 +497,9 @@ fn mail_pass(
                 kind: "message".to_string(),
                 size,
                 modified,
+                container: Some(mail.container.clone()),
+                message_id: Some(mail.message.id),
+                subject: Some(mail.message.subject.clone()),
             },
             rank: mail.rank,
             doc: content_doc(conn, drive_id, &parent, &name, size, modified),
@@ -679,15 +690,17 @@ fn mark_mail_kind(hit: &mut SearchHit) {
     } else {
         format!("{}/{}", hit.parent, hit.name)
     };
-    let Some((_, inner)) = container::split_ref(&path) else {
+    let Some((container, inner)) = container::split_ref(&path) else {
         return;
     };
     let mut parts = inner.split('/');
     let (Some(_folder), Some(message), None) = (parts.next(), parts.next(), parts.next()) else {
         return;
     };
-    if message.parse::<i64>().is_ok() {
+    if let Ok(message_id) = message.parse::<i64>() {
         hit.kind = "message".to_string();
+        hit.container = Some(container.to_string());
+        hit.message_id = Some(message_id);
     }
 }
 
@@ -860,6 +873,9 @@ fn take(
                 kind,
                 size: row.get(3)?,
                 modified: row.get(4)?,
+                container: None,
+                message_id: None,
+                subject: None,
             },
             rank,
             doc: None,
@@ -1792,6 +1808,9 @@ mod tests {
                 kind: "file".into(),
                 size: 0,
                 modified: 0,
+                container: None,
+                message_id: None,
+                subject: None,
             },
             rank: Rank {
                 tier,
@@ -1958,6 +1977,9 @@ mod tests {
         assert_eq!(hit.parent, "Fastmail.lunamailbak/Inbox");
         assert_eq!(hit.name, "1");
         assert_eq!(hit.modified, 1_764_229_000);
+        assert_eq!(hit.container.as_deref(), Some("Fastmail.lunamailbak"));
+        assert_eq!(hit.message_id, Some(1));
+        assert_eq!(hit.subject.as_deref(), Some("Kitchen quote and timeline"));
 
         let by_sender = search("maria chen", KindFilter::All);
         assert_eq!(by_sender.len(), 1, "{by_sender:?}");
@@ -2054,6 +2076,9 @@ mod tests {
                 kind: kind.into(),
                 size: 1,
                 modified: 1,
+                container: None,
+                message_id: None,
+                subject: None,
             };
             mark_mail_kind(&mut hit);
             hit.kind

@@ -30,6 +30,7 @@ export default function FilePage() {
     path,
     selectPath,
     viewerPath,
+    messageId,
     onPathChange,
     onViewerPathChange,
     clearSelectParam,
@@ -248,6 +249,7 @@ export default function FilePage() {
           onViewerPathChange={onViewerPathChange}
           selectPath={selectPath || null}
           onSelectPathApplied={clearSelectParam}
+          initialMessageId={messageId}
           linkNavigation
           folderHref={folderHref}
           isAdmin={isAdmin}

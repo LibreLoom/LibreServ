@@ -341,6 +341,9 @@ pub fn candidates(
                     kind,
                     size,
                     modified,
+                    container: None,
+                    message_id: None,
+                    subject: None,
                 },
                 sim,
             ));

@@ -126,9 +126,10 @@ function useOverlayPresence(active) {
  *   open?: boolean,
  *   canWrite?: boolean,
  *   name?: string,
+ *   initialMessageId?: number | null,
  * }} props
  */
-export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath, onShare, open = true, canWrite = true, name: nameProp = "" }) {
+export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath, onShare, open = true, canWrite = true, name: nameProp = "", initialMessageId = null }) {
   const { addToast } = useToast();
   const source = useFileSource();
   const guest = source.guest === true;
@@ -489,6 +490,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
               onRegisterSave={onRegisterSave}
               onSaveStateChange={onSaveStateChange}
               onMenuItems={setEditorMenuItems}
+              initialMessageId={initialMessageId}
             />
           ) : (
             <TextFileEditor
@@ -706,4 +708,5 @@ FileViewer.propTypes = {
   open: PropTypes.bool,
   canWrite: PropTypes.bool,
   name: PropTypes.string,
+  initialMessageId: PropTypes.number,
 };

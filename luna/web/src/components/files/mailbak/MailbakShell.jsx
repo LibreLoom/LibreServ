@@ -29,6 +29,7 @@ const BAR_VIEWS = ["mail", "people", "attachments"];
  *   settingsOpen?: boolean,
  *   onSettingsOpenChange?: (open: boolean) => void,
  *   searchInputRef?: { current: HTMLInputElement | null },
+ *   initialMessageId?: number | null,
  * }} props
  */
 export default function MailbakShell({
@@ -38,10 +39,15 @@ export default function MailbakShell({
   settingsOpen = false,
   onSettingsOpenChange,
   searchInputRef,
+  initialMessageId = null,
 }) {
   const isMdUp = useIsMdUp();
   const [view, setView] = useState("mail");
-  const [selection, setSelection] = useState(/** @type {Record<string, any> | null} */ (null));
+  const [selection, setSelection] = useState(
+    /** @type {Record<string, any> | null} */ (
+      initialMessageId != null ? { messageId: initialMessageId } : null
+    ),
+  );
   const [search, setSearch] = useState("");
   const [moreOpen, setMoreOpen] = useState(false);
   // The phone menu's Settings item lives in MailbakEditor, which passes the
@@ -168,4 +174,5 @@ MailbakShell.propTypes = {
   settingsOpen: PropTypes.bool,
   onSettingsOpenChange: PropTypes.func,
   searchInputRef: PropTypes.shape({ current: PropTypes.any }),
+  initialMessageId: PropTypes.number,
 };

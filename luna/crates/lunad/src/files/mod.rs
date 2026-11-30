@@ -414,7 +414,12 @@ fn list_dir_unstamped(
 ) -> Result<Vec<FileEntry>, FilesError> {
     let drive_id = drive.id.as_str();
     let root = PathBuf::from(&drive.mount_point);
-    let rel = real_rel(&root, rel).into_owned();
+    let api_rel = canonical_rel(rel)?;
+    // A folder inside an email backup lists from the container.
+    if let Some((container_rel, inner)) = mailbak_virtual_at(&root, &api_rel) {
+        return list_virtual(&root, container_rel, inner);
+    }
+    let rel = real_rel(&root, &api_rel).into_owned();
     if is_internal_temp(&rel) {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -637,6 +642,107 @@ pub fn resolve_any_at(
     Ok((path, meta))
 }
 
+/// The backup file's path and the path inside it, for a read of a virtual
+/// child. `None` for the backup file itself and for ordinary paths.
+pub(crate) fn mailbak_virtual(rel: &str) -> Option<(&str, &str)> {
+    container::split_ref(rel).filter(|(_, inner)| !inner.is_empty())
+}
+
+/// [`mailbak_virtual`] when the container really is a file. A folder that
+/// merely ends in `.lunamailbak` is an ordinary folder, not a backup.
+pub(crate) fn mailbak_virtual_at<'a>(root: &Path, rel: &'a str) -> Option<(&'a str, &'a str)> {
+    let (container_rel, inner) = mailbak_virtual(rel)?;
+    let disk = crate::private::disk_rel(root, container_rel);
+    let meta = std::fs::metadata(root.join(disk)).ok()?;
+    meta.is_file().then_some((container_rel, inner))
+}
+
+/// A backup failure while reading a virtual child, as a file-layer error. A
+/// missing message or attachment is a 404; a file that cannot be opened is a
+/// real failure.
+pub(crate) fn mailbak_files_err(err: crate::mailbak::errors::MailbakError) -> FilesError {
+    use crate::mailbak::errors::MailbakError;
+
+    match err {
+        MailbakError::Internal(message) => FilesError::Io(std::io::Error::other(message)),
+        other => FilesError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            other.message(),
+        )),
+    }
+}
+
+/// One virtual entry as a [`FileStat`]. Virtual entries are read-only, have
+/// no disk path and no recursive totals; a folder's direct child counts come
+/// from the container's own listing.
+fn virtual_stat(root: &Path, container_rel: &str, inner: &str) -> Result<FileStat, FilesError> {
+    let container =
+        container::Container::open_in_drive(root, container_rel).map_err(mailbak_files_err)?;
+    let entry = container
+        .stat(inner)
+        .map_err(mailbak_files_err)?
+        .ok_or_else(|| {
+            FilesError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "not a virtual file",
+            ))
+        })?;
+    let children = if entry.kind.is_dir() {
+        let listing = container.list(inner).map_err(mailbak_files_err)?;
+        let mut counts = ChildCounts {
+            dirs: 0,
+            files: 0,
+            other: 0,
+        };
+        for child in listing {
+            if child.kind == container::VirtualKind::Folder {
+                counts.dirs += 1;
+            } else {
+                counts.files += 1;
+            }
+        }
+        Some(counts)
+    } else {
+        None
+    };
+    Ok(FileStat {
+        hidden: luna_core::scan::is_hidden_name(&entry.name),
+        name: entry.name,
+        kind: if entry.kind.is_dir() { "dir" } else { "file" }.to_string(),
+        size: entry.size,
+        modified: entry.modified,
+        created: None,
+        link_target: None,
+        children,
+        saving: false,
+        writable: false,
+        trashed_from: None,
+        original_name: None,
+        totals: None,
+        caps: String::new(),
+        private: false,
+        in_private: false,
+    })
+}
+
+/// List one folder inside an email backup, folders first like a real folder.
+fn list_virtual(
+    root: &Path,
+    container_rel: &str,
+    inner: &str,
+) -> Result<Vec<FileEntry>, FilesError> {
+    let container =
+        container::Container::open_in_drive(root, container_rel).map_err(mailbak_files_err)?;
+    let mut entries: Vec<FileEntry> = container
+        .list(inner)
+        .map_err(mailbak_files_err)?
+        .into_iter()
+        .map(|entry| entry.to_file_entry())
+        .collect();
+    entries.sort_by_cached_key(|entry| (entry.kind != "dir", entry.name.to_lowercase()));
+    Ok(entries)
+}
+
 /// Stat one path (file, folder, or symlink) inside a drive.
 ///
 /// `children` counts a folder's direct contents unfiltered — API callers that
@@ -654,6 +760,10 @@ pub fn stat(
 pub fn stat_at(drive: &DriveRow, rel: &str) -> Result<FileStat, FilesError> {
     let root = PathBuf::from(&drive.mount_point);
     let rel = canonical_rel(rel)?;
+    // A child of an email backup is read from the container, not the disk.
+    if let Some((container_rel, inner)) = mailbak_virtual_at(&root, &rel) {
+        return virtual_stat(&root, container_rel, inner);
+    }
     let real = real_rel(&root, &rel).into_owned();
     // Trash entries answer through the `.luna-trash` alias only — a raw
     // `{prefix}-trash` name would stat any entry with no origin check.

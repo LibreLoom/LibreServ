@@ -343,9 +343,14 @@ against the file's size and mtime. Each switch is read on the next pass: search
 text already stored is dropped when its switch goes off, a backup kept out of
 Photos loses its gallery rows, and OCR stops reading new pictures.
 
-`api/photos.rs` still resolves only real disk paths, so a Photos tile's
-thumbnail works while opening an attachment photo at full size returns 404.
-That is the main known gap in this layer.
+The Files API reads the same tree. `files::stat_at` and the directory listing
+resolve a path inside a backup through `container.rs`, and the content route
+serves a message or attachment from the container's bytes instead of a disk
+path; `api/photos.rs` does the same for a full-size attachment preview. Access
+is checked once on the backup file: `auth::caps_on_path` maps a virtual child
+to its container. What the Files page lacks is a way to *enter* a backup as a
+folder; its listing and content routes answer for virtual paths when something
+links to them, and a `message` search hit opens the editor at that message.
 
 System check reads the same state for its "Search finds words inside documents"
 and "Search also finds documents about what you type" rows: how many backups
@@ -359,7 +364,10 @@ level; a warning keeps its own text.
 `viewerNeedsSession`: the mail routes resolve by drive and path and need no
 editor session. `lib/createKinds.js` creates "Email backup" with empty initial
 bytes. `FileViewer.jsx` lazy-loads `MailbakEditor` and passes
-`editorKind="mailbak"` to the frame.
+`editorKind="mailbak"` to the frame. A message search hit links to
+`?file=<backup>&message=<id>`; `FilePage` carries that id through
+`DriveFileExplorer` to `MailbakEditor`, and `MailbakShell` opens Mail with that
+message selected.
 
 `MailbakEditor` picks the screen from `/status`: the six-step wizard in
 `setup`, `ReconnectView` in `reconnect`, and `MailbakShell` in `ready` or
@@ -402,11 +410,13 @@ None blocks the app-password providers; the first two are the ones that show.
 
 - Microsoft's client id is a placeholder. The Entra app registration and the
   real Outlook/Hotmail checks still have to happen before release.
-- The Files page cannot browse into a backup's virtual folders; the mail UI,
-  DAV and the index can. A search hit whose kind is `message` links to the
-  virtual folder path instead of opening the message in the mail viewer.
-- Opening an attachment photo at full size from Photos returns 404; its
-  thumbnail is fine.
+- The Files browser has no "enter this backup as a folder" affordance. The
+  listing, stat and content routes resolve virtual paths when a link or a
+  search hit supplies one, and a `kind: "message"` hit opens the mail viewer at
+  that message.
+- A full-size attachment photo is served as its original bytes. HEIC, TIFF and
+  RAW attachments get a JPEG thumbnail in Photos but no converted full-size
+  preview.
 - Storage rows grouped by year or folder have no bulk-delete body in the
   contract, so only sender, message-id and left-your-folders rows stage
   deletes in bulk. One large message stages on its own.

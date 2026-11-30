@@ -36,6 +36,7 @@ import Wizard from "./Wizard.jsx";
  *     disabled?: boolean,
  *     onSelect: () => void,
  *   }>) => void,
+ *   initialMessageId?: number | null,
  * }} props
  */
 export default function MailbakEditor({
@@ -47,6 +48,7 @@ export default function MailbakEditor({
   onRegisterSave,
   onSaveStateChange,
   onMenuItems,
+  initialMessageId = null,
 }) {
   const file = useMemo(() => ({ driveId, path }), [driveId, path]);
   const queryClient = useQueryClient();
@@ -174,6 +176,7 @@ export default function MailbakEditor({
       settingsOpen={settingsOpen}
       onSettingsOpenChange={setSettingsOpen}
       searchInputRef={searchInputRef}
+      initialMessageId={initialMessageId}
     />
   );
 }
@@ -187,4 +190,5 @@ MailbakEditor.propTypes = {
   onRegisterSave: PropTypes.func.isRequired,
   onSaveStateChange: PropTypes.func.isRequired,
   onMenuItems: PropTypes.func,
+  initialMessageId: PropTypes.number,
 };
