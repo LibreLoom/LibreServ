@@ -67,8 +67,17 @@ Search and filters, bulk delete, per-response detail view, XLSX export.
 
 ## Phase 5: payment field (last, optional)
 
-A required payment field guarantees every saved response was paid. Stripe only; the owner pastes a restricted
-key in Settings (stored by lunad, never in the `.lunaform` file). lunad creates the PaymentIntent, the respondent
-pays through Stripe's widget, and lunad verifies the payment with Stripe at submit time (no webhooks). Amount is
-fixed or a formula and is always computed on the server. One payment can back only one response. The form shows
-test or live mode. Needs a recovery path for "charged but not saved" before it ships.
+A required payment field guarantees every saved response was paid. Stripe only.
+
+- **Key:** the owner pastes a restricted Stripe key in the form's settings. It is stored with the same mechanism as
+  the email backup credentials (`secrets.rs`, 0600, atomic write, zeroize, keyed by the form file's id; a moved or
+  restored form asks to reconnect). Never in the `.lunaform` file, never sent to a browser. Only people with Write
+  access can set or replace it; the row shows saved or not, and test or live.
+- **Setup help:** one line with a link to Stripe's restricted-keys docs. No walkthrough from us.
+- **HTTPS only:** the field refuses to load over plain http with one plain sentence; the builder warns about it.
+- **Flow:** lunad creates the PaymentIntent, the respondent pays in Stripe's embedded widget, and lunad fetches the
+  PaymentIntent at submit time and checks status, amount, currency and form. No webhooks.
+- **Amount:** fixed or a formula, always computed on the server.
+- **One payment, one response:** the PaymentIntent id is stored on the response under a uniqueness rule. If the save
+  fails after paying, retrying with the same payment saves the response without charging again.
+- **Refunds and disputes:** left to Stripe's dashboard.
