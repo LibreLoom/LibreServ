@@ -4,7 +4,7 @@ use crate::drives::mount::shared_mock;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Method, Request as HttpReq, StatusCode};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::net::SocketAddr;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -3042,4 +3042,493 @@ async fn payment_intent_refuses_a_form_that_is_no_longer_collecting() {
         body_json(res).await["error"],
         "This form isn't collecting answers anymore."
     );
+}
+
+/// How many live responses the form's database holds (zero before the first save).
+fn live_responses(form: &std::path::Path) -> u64 {
+    let db = super::store::db_path_for(form).unwrap();
+    if !db.exists() {
+        return 0;
+    }
+    super::store::FormStore::open(&db)
+        .unwrap()
+        .live_count()
+        .unwrap()
+}
+
+const DOUBLE_PAY_FORM: &str = r#"{
+    "version": 1,
+    "title": "Two fees",
+    "settings": { "collecting": true, "allowEdits": false },
+    "questions": [
+        { "id": "p_1", "type": "payment", "label": "Entry",
+          "config": { "amountMode": "fixed", "amountMinor": 500, "currency": "usd",
+                      "publishableKey": "pk_test_example" } },
+        { "id": "p_2", "type": "payment", "label": "Lunch",
+          "config": { "amountMode": "fixed", "amountMinor": 900, "currency": "usd",
+                      "publishableKey": "pk_test_example" } }
+    ]
+}"#;
+
+#[tokio::test]
+async fn paid_submit_refuses_a_missing_payment_and_saves_nothing() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("trip.lunaform"), PAID_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
+
+    // The payment is required even though its form flag is not set.
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{token}/respond"),
+            r#"{"answers":{"q_1":"Ada"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(res).await["error"], "\"Pay\" still needs an answer.");
+    assert_eq!(live_responses(&mount.path().join("trip.lunaform")), 0);
+}
+
+#[tokio::test]
+async fn paid_submit_refuses_a_payment_id_that_is_not_a_stripe_intent() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("trip.lunaform"), PAID_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
+
+    // A card number or a made-up string never counts as proof of payment.
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{token}/respond"),
+            r#"{"answers":{"q_1":"Ada","p_1":"card_4242"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(res).await["error"],
+        "Check \"Pay\". Pay again before sending."
+    );
+    assert_eq!(live_responses(&mount.path().join("trip.lunaform")), 0);
+}
+
+#[tokio::test]
+async fn paid_submit_needs_a_saved_stripe_key_before_it_checks_anything() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("trip.lunaform"), PAID_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
+
+    // A well-formed id gets past validation, then stops at the missing key.
+    // Nothing is fetched and nothing is saved.
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{token}/respond"),
+            r#"{"answers":{"q_1":"Ada","p_1":"pi_3Example0123"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(res).await["error"],
+        "This form needs a Stripe key before it can take payments."
+    );
+    assert_eq!(live_responses(&mount.path().join("trip.lunaform")), 0);
+}
+
+#[tokio::test]
+async fn a_form_with_two_shown_payments_takes_neither_before_stripe_is_asked() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("two.lunaform"), DOUBLE_PAY_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "two.lunaform", crate::access::CAP_RESPOND);
+
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{token}/respond"),
+            r#"{"answers":{"p_1":"pi_one_1","p_2":"pi_two_2"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(res).await["error"],
+        "This form has more than one payment. Luna can take one payment per response."
+    );
+    assert_eq!(live_responses(&mount.path().join("two.lunaform")), 0);
+}
+
+#[tokio::test]
+async fn an_edit_keeps_the_payment_it_was_made_with_and_guests_never_see_it() {
+    let mount = tempfile::tempdir().unwrap();
+    let form = mount.path().join("trip.lunaform");
+    std::fs::write(&form, PAID_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
+
+    // A paid response as the submit would have left it, with the edit secret
+    // the respondent holds. The store keeps only its hash.
+    let edit_secret = "edit-secret-for-a-paid-response";
+    let db = super::store::db_path_for(&form).unwrap();
+    let mut store = super::store::FormStore::open(&db).unwrap();
+    let saved = json!({ "q_1": "Ada", "p_1": "pi_saved_1" })
+        .as_object()
+        .unwrap()
+        .clone();
+    let edit_hash = blake3::hash(edit_secret.as_bytes()).to_hex().to_string();
+    store
+        .insert_paid("r_paid", &edit_hash, 1, &saved, &[], "pi_saved_1")
+        .unwrap();
+    drop(store);
+
+    // The edit sends a different payment. Luna keeps the stored one and
+    // ignores the value it was sent with, while the text answer still changes.
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{token}/respond"),
+            &format!(
+                r#"{{"answers":{{"q_1":"Grace","p_1":"pi_swapped_2"}},"edit_token":"{edit_secret}","response_id":"r_paid"}}"#
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await["id"], "r_paid");
+    let store = super::store::FormStore::open(&db).unwrap();
+    let rec = store.get("r_paid").unwrap().unwrap();
+    assert_eq!(rec.answers["q_1"], "Grace");
+    assert_eq!(rec.answers["p_1"], "pi_saved_1");
+    assert_eq!(rec.payment_id.as_deref(), Some("pi_saved_1"));
+    assert_eq!(store.live_count().unwrap(), 1);
+
+    // The respondent's own lookup shows the text answer, not the payment id.
+    let res = call(
+        &app,
+        req(
+            Method::GET,
+            &format!("/s/{token}/respond?edit_token={edit_secret}"),
+            "",
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res).await;
+    assert_eq!(v["answers"]["q_1"], "Grace");
+    assert!(
+        v["answers"].get("p_1").is_none(),
+        "a guest lookup must not carry the payment id: {v}"
+    );
+}
+
+#[test]
+fn a_retried_payment_finds_the_response_it_already_saved() {
+    // The store side of a retry: the same payment id arriving a second time
+    // (a double send, or a reload after the charge) must not save again.
+    let mount = tempfile::tempdir().unwrap();
+    let form = mount.path().join("trip.lunaform");
+    std::fs::write(&form, PAID_FORM).unwrap();
+    let db = super::store::db_path_for(&form).unwrap();
+    let mut store = super::store::FormStore::open(&db).unwrap();
+    let answers = json!({ "q_1": "Ada", "p_1": "pi_once_1" })
+        .as_object()
+        .unwrap()
+        .clone();
+
+    let first = store
+        .insert_paid("r_first", "hash_first", 1, &answers, &[], "pi_once_1")
+        .unwrap();
+    assert_eq!(first, super::store::InsertPaid::Inserted);
+
+    // The retry is told which response holds the payment and writes nothing,
+    // so the submit can return success without a second edit secret.
+    let retry = store
+        .insert_paid("r_retry", "hash_retry", 2, &answers, &[], "pi_once_1")
+        .unwrap();
+    assert_eq!(
+        retry,
+        super::store::InsertPaid::AlreadySaved("r_first".to_string())
+    );
+    assert_eq!(store.live_count().unwrap(), 1);
+    assert!(store.get("r_retry").unwrap().is_none());
+    assert_eq!(
+        store.find_by_payment("pi_once_1").unwrap().as_deref(),
+        Some("r_first")
+    );
+}
+
+#[test]
+fn a_payment_used_for_one_response_cannot_pay_for_a_different_one() {
+    // A different response that names a payment already saved is refused as a
+    // duplicate, and the first response keeps its own answers.
+    let mount = tempfile::tempdir().unwrap();
+    let form = mount.path().join("trip.lunaform");
+    std::fs::write(&form, PAID_FORM).unwrap();
+    let db = super::store::db_path_for(&form).unwrap();
+    let mut store = super::store::FormStore::open(&db).unwrap();
+    let ada = json!({ "q_1": "Ada", "p_1": "pi_reused_1" })
+        .as_object()
+        .unwrap()
+        .clone();
+    let grace = json!({ "q_1": "Grace", "p_1": "pi_reused_1" })
+        .as_object()
+        .unwrap()
+        .clone();
+
+    store
+        .insert_paid("r_ada", "hash_ada", 1, &ada, &[], "pi_reused_1")
+        .unwrap();
+    let again = store
+        .insert_paid("r_grace", "hash_grace", 2, &grace, &[], "pi_reused_1")
+        .unwrap();
+    assert_eq!(
+        again,
+        super::store::InsertPaid::AlreadySaved("r_ada".to_string())
+    );
+    assert_eq!(store.live_count().unwrap(), 1);
+    assert_eq!(store.get("r_ada").unwrap().unwrap().answers["q_1"], "Ada");
+}
+
+// ---- Paid submits against a stand-in for Stripe ----------------------------
+
+/// A local server that answers every request with one canned PaymentIntent
+/// body, so the paid-submit path runs end to end without reaching Stripe.
+/// Returns its base URL. The thread ends with the test process.
+fn stripe_stand_in(status: u16, body: String) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut buf = [0u8; 2048];
+            let mut seen = Vec::new();
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => seen.extend_from_slice(&buf[..n]),
+                }
+            }
+            let reply = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    format!("http://{addr}/v1/payment_intents")
+}
+
+const STUB_KEY_ID: &str = "stubkeyid";
+const STUB_PAYMENT: &str = "pi_stub_1";
+
+/// An intent body as Stripe would return it for the stub payment.
+fn intent_body(status: &str, amount: i64, form_tag: &str) -> String {
+    json!({
+        "id": STUB_PAYMENT,
+        "client_secret": "pi_stub_1_secret_x",
+        "status": status,
+        "amount": amount,
+        "currency": "usd",
+        "metadata": { "form": form_tag },
+    })
+    .to_string()
+}
+
+type PaidForm = (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    axum::Router,
+    crate::AppState,
+    String,
+    std::path::PathBuf,
+);
+
+/// A paid form with a saved key that talks to `stripe_url`. Returns the mount,
+/// data dir, app, state, the guest link token and the form's path. `max` sets
+/// maxResponses.
+fn paid_form_with_stripe(stripe_url: &str, max: Option<u64>) -> PaidForm {
+    let mount = tempfile::tempdir().unwrap();
+    let form = mount.path().join("trip.lunaform");
+    let doc = match max {
+        Some(n) => PAID_FORM.replace(
+            "\"allowEdits\": true",
+            &format!("\"allowEdits\": true, \"maxResponses\": {n}"),
+        ),
+        None => PAID_FORM.to_string(),
+    };
+    std::fs::write(&form, doc).unwrap();
+    let (dir, app, state) = test_app(mount.path());
+    let files = super::files_dir_for(mount.path(), &form).unwrap();
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join(super::PAYMENT_KEY_ID_FILE), STUB_KEY_ID).unwrap();
+    let key = format!("sk_test_stub{}", Uuid::new_v4().simple());
+    super::stripe_key::save_key(&state.data_dir, STUB_KEY_ID, &key).unwrap();
+    super::stripe::route_key_to(&key, stripe_url);
+    let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
+    (mount, dir, app, state, token, form)
+}
+
+async fn submit_paid(app: &axum::Router, token: &str, name: &str) -> axum::response::Response {
+    call(
+        app,
+        req(
+            Method::POST,
+            &format!("/s/{token}/respond"),
+            &format!(r#"{{"answers":{{"q_1":"{name}","p_1":"{STUB_PAYMENT}"}}}}"#),
+        ),
+    )
+    .await
+}
+
+fn stub_tag() -> String {
+    super::payment_form_tag(STUB_KEY_ID)
+}
+
+#[tokio::test]
+async fn a_verified_paid_submit_saves_the_response_with_its_payment() {
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, None);
+
+    let res = submit_paid(&app, &token, "Ada").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res).await;
+    assert_eq!(v["ok"], true);
+    assert!(v["edit_token"].is_string());
+
+    let db = super::store::db_path_for(&form).unwrap();
+    let store = super::store::FormStore::open(&db).unwrap();
+    let id = store.find_by_payment(STUB_PAYMENT).unwrap().unwrap();
+    assert_eq!(v["id"], id.as_str());
+    let rec = store.get(&id).unwrap().unwrap();
+    assert_eq!(rec.answers["q_1"], "Ada");
+    assert_eq!(rec.payment_id.as_deref(), Some(STUB_PAYMENT));
+    assert_eq!(store.live_count().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_payment_that_does_not_check_out_saves_nothing() {
+    let wrong_tag = super::payment_form_tag("some-other-form");
+    let cases = [
+        (
+            "not paid",
+            intent_body("requires_payment_method", 1250, &stub_tag()),
+        ),
+        ("wrong amount", intent_body("succeeded", 100, &stub_tag())),
+        ("wrong form", intent_body("succeeded", 1250, &wrong_tag)),
+    ];
+    for (label, body) in cases {
+        let url = stripe_stand_in(200, body);
+        let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, None);
+        let res = submit_paid(&app, &token, "Ada").await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{label}");
+        assert_eq!(
+            body_json(res).await["error"],
+            "Luna could not confirm this payment. If you were charged, try sending again.",
+            "{label}"
+        );
+        assert_eq!(live_responses(&form), 0, "{label}");
+    }
+}
+
+#[tokio::test]
+async fn a_paid_submit_saves_nothing_when_stripe_cannot_be_reached() {
+    // A port nobody listens on: bind, note the address, close.
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/v1/payment_intents", l.local_addr().unwrap())
+    };
+    let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&closed, None);
+    let res = submit_paid(&app, &token, "Ada").await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(live_responses(&form), 0);
+
+    // A Stripe server error is treated the same way.
+    let url = stripe_stand_in(500, "{}".to_string());
+    let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, None);
+    let res = submit_paid(&app, &token, "Ada").await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(live_responses(&form), 0);
+}
+
+#[tokio::test]
+async fn sending_the_same_paid_answers_again_succeeds_without_saving_twice() {
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, None);
+
+    let first = body_json(submit_paid(&app, &token, "Ada").await).await;
+    let res = submit_paid(&app, &token, "Ada").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let again = body_json(res).await;
+    assert_eq!(again["ok"], true);
+    assert_eq!(again["id"], first["id"]);
+    assert!(again["edit_token"].is_null());
+    assert_eq!(live_responses(&form), 1);
+}
+
+#[tokio::test]
+async fn a_retry_still_succeeds_when_its_own_response_filled_the_form() {
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, Some(1));
+
+    let first = submit_paid(&app, &token, "Ada").await;
+    assert_eq!(first.status(), StatusCode::OK);
+    // The form is now full, but this payment already holds the last slot.
+    let res = submit_paid(&app, &token, "Ada").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await["ok"], true);
+    assert_eq!(live_responses(&form), 1);
+}
+
+#[tokio::test]
+async fn a_payment_cannot_be_reused_for_different_answers() {
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, None);
+
+    assert_eq!(
+        submit_paid(&app, &token, "Ada").await.status(),
+        StatusCode::OK
+    );
+    let res = submit_paid(&app, &token, "Grace").await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let v = body_json(res).await;
+    assert!(
+        v.get("id").is_none(),
+        "the saved response id must not leak: {v}"
+    );
+
+    let db = super::store::db_path_for(&form).unwrap();
+    let store = super::store::FormStore::open(&db).unwrap();
+    let id = store.find_by_payment(STUB_PAYMENT).unwrap().unwrap();
+    assert_eq!(store.get(&id).unwrap().unwrap().answers["q_1"], "Ada");
+    assert_eq!(store.live_count().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_verified_payment_is_saved_even_if_the_form_filled_up_meanwhile() {
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, Some(1));
+
+    // Someone else took the last slot after this respondent started paying.
+    let db = super::store::db_path_for(&form).unwrap();
+    let mut store = super::store::FormStore::open(&db).unwrap();
+    let other = json!({ "q_1": "Early bird" }).as_object().unwrap().clone();
+    store
+        .insert_with_numbers("r_early", "hash_early", 1, &other, &[])
+        .unwrap();
+    drop(store);
+
+    let res = submit_paid(&app, &token, "Ada").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(live_responses(&form), 2);
 }

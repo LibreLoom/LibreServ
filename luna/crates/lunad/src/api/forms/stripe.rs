@@ -22,6 +22,35 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Stripe's PaymentIntent answers are a few kilobytes. Anything larger is not one.
 const MAX_BODY_BYTES: u64 = 64 * 1024;
 
+/// Where PaymentIntents live. Tests point a key at a local stand-in server,
+/// so the whole paid-submit path runs without reaching Stripe.
+#[cfg(not(test))]
+fn intents_url(_key: &str) -> String {
+    PAYMENT_INTENTS_URL.to_string()
+}
+
+#[cfg(test)]
+static TEST_INTENT_URLS: std::sync::Mutex<Vec<(String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn intents_url(key: &str) -> String {
+    let urls = TEST_INTENT_URLS.lock().unwrap_or_else(|p| p.into_inner());
+    urls.iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, url)| url.clone())
+        .unwrap_or_else(|| PAYMENT_INTENTS_URL.to_string())
+}
+
+/// Sends every call made with `key` to `url` instead of Stripe. Keys are
+/// unique per test, so tests running side by side never share a stand-in.
+#[cfg(test)]
+pub(super) fn route_key_to(key: &str, url: &str) {
+    let mut urls = TEST_INTENT_URLS.lock().unwrap_or_else(|p| p.into_inner());
+    urls.retain(|(k, _)| k != key);
+    urls.push((key.to_string(), url.to_string()));
+}
+
 /// The parts of a Stripe PaymentIntent that Luna reads.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Intent {
@@ -121,7 +150,7 @@ pub(super) fn create_intent(
 ) -> Result<Intent, StripeError> {
     check_amount(amount_minor, currency)?;
     let amount = amount_minor.to_string();
-    let response = ureq::post(PAYMENT_INTENTS_URL)
+    let response = ureq::post(&intents_url(key))
         .config()
         .timeout_global(Some(API_TIMEOUT))
         .timeout_connect(Some(CONNECT_TIMEOUT))
@@ -144,7 +173,7 @@ pub(super) fn fetch_intent(key: &str, id: &str) -> Result<Intent, StripeError> {
     if !valid_intent_id(id) {
         return Err(StripeError::BadPaymentId);
     }
-    let url = format!("{PAYMENT_INTENTS_URL}/{id}");
+    let url = format!("{}/{id}", intents_url(key));
     let response = ureq::get(&url)
         .config()
         .timeout_global(Some(API_TIMEOUT))
