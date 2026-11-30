@@ -89,6 +89,12 @@ a failed cut on the same commit.
 - Caches are named podman volumes: cargo, per-target `target/`, Go, npm,
   gradle, flatpak-builder. `LIBRESERV_RELEASE_VOLUME_PREFIX` selects a separate
   set.
+- A build step that should keep its work between builds asks for it in the
+  image dir's `build-mounts`, one `<dir under the cache dir>:<path in the
+  container>` per line (podman build can attach a host directory, not a named
+  volume). The Luna OS image compiles its kernel in
+  `~/.cache/libreserv-release/kernel-build`, so a recipe change recompiles only
+  what it changed.
 - Source is a writable per-build export of the chosen SHA (`git archive`),
   never a `git worktree` (npm in a worktree damages the main checkout) and
   never the checkout itself.

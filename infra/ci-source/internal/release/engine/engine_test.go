@@ -45,6 +45,7 @@ func TestLoadImage(t *testing.T) {
 	os.MkdirAll(dir, 0o755)
 	os.WriteFile(filepath.Join(dir, "Containerfile"), []byte("FROM scratch\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, RunOptsFile), []byte("# bwrap\n--security-opt seccomp=unconfined\n--security-opt label=disable\n\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, BuildMountsFile), []byte("# kernel tree\nkernel-build:/build\n\n"), 0o644)
 	img, err := LoadImage(root, "flat")
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +57,16 @@ func TestLoadImage(t *testing.T) {
 	if strings.Join(img.RunOpts, " ") != strings.Join(want, " ") {
 		t.Fatalf("%v", img.RunOpts)
 	}
+	if strings.Join(img.BuildMounts, " ") != "kernel-build:/build" {
+		t.Fatalf("%v", img.BuildMounts)
+	}
+	for _, bad := range []string{"/abs:/build", "../up:/build", "kernel-build:build", "kernel-build", ":/build"} {
+		os.WriteFile(filepath.Join(dir, BuildMountsFile), []byte(bad+"\n"), 0o644)
+		if _, err := LoadImage(root, "flat"); err == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+	os.WriteFile(filepath.Join(dir, BuildMountsFile), []byte("kernel-build:/build\n"), 0o644)
 	if _, err := LoadImage(root, "../x"); err == nil {
 		t.Fatal("bad name accepted")
 	}
@@ -86,6 +97,36 @@ func TestRunArgs(t *testing.T) {
 	}
 	if strings.Contains(line, "--privileged") {
 		t.Fatal("never privileged")
+	}
+}
+
+func TestBuildArgs(t *testing.T) {
+	e, _ := New(Config{CacheDir: t.TempDir()})
+	img := Image{Name: "luna-os", Hash: "abc", Dir: "/d", Context: "/d",
+		BuildMounts: []string{"kernel-build:/build"}}
+	args, err := e.buildArgs(img, BuildOpts{NoCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Join(args, " ")
+	host := filepath.Join(e.CacheDir(), "kernel-build")
+	for _, want := range []string{"build --layers", "--no-cache", "--volume " + host + ":/build",
+		"label=disable", "libreserv-release/luna-os:abc /d"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("missing %q in %s", want, line)
+		}
+	}
+	if fi, err := os.Stat(host); err != nil || !fi.IsDir() {
+		t.Fatalf("build mount source was not created: %v", err)
+	}
+
+	// No mounts, no extra flags.
+	plain, err := e.buildArgs(Image{Name: "go", Hash: "abc", Dir: "/d", Context: "/d"}, BuildOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(plain, " "), "--volume") || strings.Contains(strings.Join(plain, " "), "label=disable") {
+		t.Fatalf("unexpected options: %v", plain)
 	}
 }
 

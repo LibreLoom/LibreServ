@@ -10,6 +10,9 @@ LUNA_BUILD_MEMORY="${LUNA_BUILD_MEMORY:-3g}"
 LUNA_ROOTFS_VOLUME="${LUNA_ROOTFS_VOLUME:-luna-os-rootfs}"
 LUNA_CACHE_VOLUME="${LUNA_CACHE_VOLUME:-luna-os-cache}"
 LUNA_ISO_CACHE_VOLUME="${LUNA_ISO_CACHE_VOLUME:-luna-iso-cache}"
+# Where the luna-os image build keeps the kernel's source and object tree, so a
+# changed kernel recipe only recompiles what changed (build/kernel-build.sh).
+LUNA_KERNEL_BUILD_DIR="${LUNA_KERNEL_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/luna-kernel-build}"
 
 luna_die() {
 	echo "ERROR: $*" >&2
@@ -32,8 +35,15 @@ luna_build_image() {
 	if ! podman image exists "$_tag"; then
 		_args=""
 		for _a in "$@"; do _args="$_args --build-arg $_a"; done
+		# The os image builds a kernel: keep its tree between builds. The iso
+		# image has no kernel stage, so it gets no mount.
+		_vol=""
+		if [ "$_name" = os ]; then
+			mkdir -p "$LUNA_KERNEL_BUILD_DIR"
+			_vol="--volume $LUNA_KERNEL_BUILD_DIR:/build --security-opt label=disable"
+		fi
 		# shellcheck disable=SC2086
-		podman build -q -t "$_tag" $_args -f "$_cf" "$(dirname "$_cf")" >/dev/null \
+		podman build -q -t "$_tag" $_args $_vol -f "$_cf" "$(dirname "$_cf")" >/dev/null \
 			|| luna_die "could not build the $_name build image"
 	fi
 	printf '%s\n' "$_tag"

@@ -32,9 +32,12 @@ make eurooffice-pack drawio-pack models-pack   # -> os/dist/*-pack.tar.zst
 #    (build/kernel-build.sh): Alpine's linux-lts config, with the common storage
 #    path switched to built-in. The rootfs step then builds a storage-only
 #    initramfs for the remaining root-disk controllers, so installation keeps
-#    broad root-disk support. The kernel stage is slow once and
-#    cached with the image: it downloads the pinned 6.18.65 source and needs
-#    about 12 GB of scratch, so budget 20-40 minutes on four cores.
+#    broad root-disk support. A full compile takes an hour or more on eight
+#    cores, and it only happens when the recipe changes: the source and object
+#    tree stay in LUNA_KERNEL_BUILD_DIR (default ~/.cache/luna-kernel-build, a
+#    few GB), so the next build compiles just the difference, and the GPU,
+#    media, sound and radio trees are never compiled because the image never
+#    ships them. KERNEL_CONFIG_ONLY=1 stops after the config is checked.
 
 # 3. Rapidinstall ISO (`dd` to a USB stick), rootless, no live-build
 #    Debian live (mmdebstrap + squashfs + grub-mkrescue) boots the installer
