@@ -579,11 +579,7 @@ fn default_true() -> bool {
 /// registered backup.
 ///
 /// The first sync is the scheduler's job: the new registry row has no
-/// `last_sync_at`, so it is due on the next tick. This handler does not start a
-/// job itself because the sync job kind belongs to the scheduler module.
-// BLOCKED(C4): the `mailbak_sync` job kind and its scheduler tick are task C2;
-// finish registers the file and leaves it due, so the first tick starts the
-// first sync.
+/// `last_sync_at`, so the next scheduler tick (C2) starts it at once.
 async fn finish(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,

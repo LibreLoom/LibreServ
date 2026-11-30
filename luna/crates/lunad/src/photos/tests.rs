@@ -1480,3 +1480,126 @@ fn a_marked_folder_and_its_subfolders_stay_out_of_the_gallery() {
     // Turning it off twice is not an error.
     set_folder_excluded(root, "Trips", false).unwrap();
 }
+
+#[test]
+fn an_all_index_marker_keeps_a_folder_out_of_search_and_photos() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let img = image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3]));
+    std::fs::create_dir_all(root.join("Trips/Spain")).unwrap();
+    std::fs::create_dir_all(root.join("Scans")).unwrap();
+    img.save(root.join("Trips/beach.jpg")).unwrap();
+    img.save(root.join("Scans/receipt.jpg")).unwrap();
+
+    set_folder_index_excluded(root, "Trips", true).unwrap();
+    assert!(root.join("Trips").join(NO_INDEX_MARKER).exists());
+    assert!(folder_index_excluded(&root.join("Trips")));
+    assert!(
+        folder_excluded(&root.join("Trips")),
+        "every index includes Photos"
+    );
+    assert!(rel_dir_index_excluded(root, "Trips/Spain"));
+    for part in [IndexPart::Search, IndexPart::Ocr, IndexPart::Photos] {
+        assert!(
+            excluded_from(root, "Trips/Spain/beach.jpg", part),
+            "{part:?}"
+        );
+    }
+    assert!(rel_excluded(root, "Trips/beach.jpg"));
+    assert!(!excluded_from(root, "Scans/receipt.jpg", IndexPart::Search));
+    assert!(!excluded_from(root, "Scans/receipt.jpg", IndexPart::Photos));
+    // A live-indexed photo in a marked folder is refused too.
+    assert!(
+        index_one_meta("d1", root, "Trips/beach.jpg")
+            .unwrap()
+            .is_none()
+    );
+
+    // The gallery-only marker leaves search and OCR alone.
+    set_folder_index_excluded(root, "Trips", false).unwrap();
+    set_folder_excluded(root, "Trips", true).unwrap();
+    assert!(excluded_from(root, "Trips/beach.jpg", IndexPart::Photos));
+    assert!(!excluded_from(root, "Trips/beach.jpg", IndexPart::Search));
+    assert!(!excluded_from(root, "Trips/beach.jpg", IndexPart::Ocr));
+
+    set_folder_excluded(root, "Trips", false).unwrap();
+    assert!(!excluded_from(root, "Trips/beach.jpg", IndexPart::Photos));
+}
+
+#[test]
+fn an_email_backup_follows_its_own_indexing_switches() {
+    use crate::mailbak::store::{Settings, Store};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("Mail")).unwrap();
+    let path = root.join("Mail/Fastmail.lunamailbak");
+    let mut store = Store::open(&path).unwrap();
+    store
+        .save_settings(&Settings {
+            index_search: false,
+            index_ocr: true,
+            index_photos: false,
+            ..Default::default()
+        })
+        .unwrap();
+    drop(store);
+
+    let mail = "Mail/Fastmail.lunamailbak/Inbox/981/quote.pdf";
+    assert!(excluded_from(root, mail, IndexPart::Search));
+    assert!(!excluded_from(root, mail, IndexPart::Ocr));
+    assert!(excluded_from(root, mail, IndexPart::Photos));
+    // The backup file itself follows the same switches.
+    assert!(excluded_from(
+        root,
+        "Mail/Fastmail.lunamailbak",
+        IndexPart::Search
+    ));
+    assert!(!excluded_from(
+        root,
+        "Mail/Fastmail.lunamailbak",
+        IndexPart::Ocr
+    ));
+
+    let switches = backup_indexing(root, "Mail/Fastmail.lunamailbak").expect("the switches");
+    assert!(!switches.allows(IndexPart::Search));
+    assert!(switches.allows(IndexPart::Ocr));
+    assert!(!switches.allows(IndexPart::Photos));
+
+    // A marker above the backup keeps all of its mail out.
+    set_folder_index_excluded(root, "Mail", true).unwrap();
+    assert!(excluded_from(root, mail, IndexPart::Ocr));
+    set_folder_index_excluded(root, "Mail", false).unwrap();
+    assert!(!excluded_from(root, mail, IndexPart::Ocr));
+
+    // A file that is not a backup has no switches.
+    assert!(backup_indexing(root, "Mail/notes.txt").is_none());
+}
+
+#[test]
+fn a_drive_scan_leaves_attachment_photos_for_the_container_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    adopt(root, "d1");
+    {
+        let conn = open_drive_db(root).unwrap();
+        conn.execute(
+            "INSERT INTO photos (path, name, size, mtime, taken_at, kind)
+             VALUES (?1, ?2, 100, 1, 1, 'image')",
+            params!["Fastmail.lunamailbak/Inbox/981/kitchen.jpg", "kitchen.jpg"],
+        )
+        .unwrap();
+    }
+
+    let report = scan("d1", root).unwrap();
+    assert_eq!(report.pruned, 0);
+    let left: i64 = open_drive_db(root)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM photos WHERE path LIKE 'Fastmail.lunamailbak/%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 1, "the container pass owns that row");
+}

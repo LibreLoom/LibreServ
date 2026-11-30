@@ -246,7 +246,7 @@ pub fn fresh_entries(
     // A row for the Photos marker can survive from before the listing hid it.
     Some(
         rows.filter_map(|r| r.ok())
-            .filter(|e| !crate::files::is_photos_marker(&e.name))
+            .filter(|e| !crate::files::is_index_marker(&e.name))
             .collect(),
     )
 }
@@ -304,7 +304,7 @@ pub fn folder_totals_indexed(
             let name = row.get_ref(0).ok()?.as_str().ok()?;
             let kind = row.get_ref(1).ok()?.as_str().ok()?;
             if crate::files::is_internal_temp(name)
-                || crate::files::is_photos_marker(name)
+                || crate::files::is_index_marker(name)
                 || (!readable && kind != "dir")
             {
                 continue;

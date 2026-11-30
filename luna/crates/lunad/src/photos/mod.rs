@@ -491,24 +491,90 @@ pub fn skip_photos_dir(name: &str) -> bool {
 /// Same name Android uses, so a folder a phone already marked stays out too.
 pub const NO_MEDIA_MARKER: &str = ".nomedia";
 
-/// True when this on-disk folder holds the exclusion marker.
-pub fn folder_excluded(dir: &Path) -> bool {
+/// Marker file that keeps a folder, and everything under it, out of every
+/// index: name search, file content, OCR, meaning search and Photos.
+pub const NO_INDEX_MARKER: &str = ".noindex";
+
+/// Which part of Luna's indexing a path can be kept out of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexPart {
+    /// Name, words and meaning search.
+    Search,
+    /// Reading the text inside attachments (OCR).
+    Ocr,
+    /// The Photos gallery.
+    Photos,
+}
+
+/// The indexing switches one email backup keeps. A backup's mail follows its
+/// own switches, set in the backup's Settings, not a folder marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackupIndexing {
+    /// "Search this backup from anywhere".
+    pub search: bool,
+    /// "Read text in attachments".
+    pub ocr: bool,
+    /// "Show attachment photos in Photos".
+    pub photos: bool,
+}
+
+impl BackupIndexing {
+    /// Whether this backup's mail may enter `part` of the index.
+    pub fn allows(self, part: IndexPart) -> bool {
+        match part {
+            IndexPart::Search => self.search,
+            IndexPart::Ocr => self.ocr,
+            IndexPart::Photos => self.photos,
+        }
+    }
+}
+
+/// True when this on-disk folder holds the Photos marker.
+fn photos_marker(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir.join(NO_MEDIA_MARKER)).is_ok()
+}
+
+/// True when this on-disk folder holds the all-indexing marker.
+fn index_marker(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(NO_INDEX_MARKER)).is_ok()
+}
+
+/// True when this on-disk folder holds either exclusion marker. A folder kept
+/// out of every index is also out of Photos.
+pub fn folder_excluded(dir: &Path) -> bool {
+    photos_marker(dir) || index_marker(dir)
+}
+
+/// True when this on-disk folder is kept out of every index.
+pub fn folder_index_excluded(dir: &Path) -> bool {
+    index_marker(dir)
 }
 
 /// True when the folder at `dir_rel` (a path as people see it), or any folder
 /// above it, is kept out of Photos.
 pub fn rel_dir_excluded(root: &Path, dir_rel: &str) -> bool {
-    let mut prefix = String::new();
-    if folder_excluded(root) {
+    prefix_marker(root, dir_rel, folder_excluded)
+}
+
+/// True when the folder at `dir_rel`, or any folder above it, is kept out of
+/// every index.
+pub fn rel_dir_index_excluded(root: &Path, dir_rel: &str) -> bool {
+    prefix_marker(root, dir_rel, folder_index_excluded)
+}
+
+/// Walk the on-disk folders spelling `dir_rel`, including the drive root, and
+/// report the first one that `marked` calls excluded.
+fn prefix_marker(root: &Path, dir_rel: &str, marked: fn(&Path) -> bool) -> bool {
+    if marked(root) {
         return true;
     }
+    let mut prefix = String::new();
     for part in dir_rel.split('/').filter(|p| !p.is_empty()) {
         if !prefix.is_empty() {
             prefix.push('/');
         }
         prefix.push_str(part);
-        if folder_excluded(&root.join(crate::private::disk_rel(root, &prefix))) {
+        if marked(&root.join(crate::private::disk_rel(root, &prefix))) {
             return true;
         }
     }
@@ -517,15 +583,109 @@ pub fn rel_dir_excluded(root: &Path, dir_rel: &str) -> bool {
 
 /// True when a photo's own folder, or one above it, is kept out of Photos.
 pub fn rel_excluded(root: &Path, rel: &str) -> bool {
-    rel_dir_excluded(root, rel.rsplit_once('/').map_or("", |(dir, _)| dir))
+    excluded_from(root, rel, IndexPart::Photos)
 }
 
-/// Turn the exclusion marker on or off for the folder at `dir_rel`.
+/// True when the path at `rel` is kept out of `part` of the index. `rel` may
+/// name a real file or folder, or a path inside an email backup: a marker
+/// above the backup and the backup's own switch both count.
+pub fn excluded_from(root: &Path, rel: &str, part: IndexPart) -> bool {
+    let rel = rel.trim_matches('/');
+    if rel.is_empty() {
+        return false;
+    }
+    // Inside a backup the only on-disk path is the backup file itself; the
+    // virtual folders below it cannot hold markers of their own.
+    let (real, backup) = match crate::files::container::split(rel) {
+        Some((container, _)) => (container, true),
+        None => (rel.to_string(), false),
+    };
+    let dir = real.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let own = root.join(crate::private::disk_rel(root, &real));
+    let marked = match part {
+        IndexPart::Photos => rel_dir_excluded(root, dir) || folder_excluded(&own),
+        IndexPart::Search | IndexPart::Ocr => {
+            rel_dir_index_excluded(root, dir) || folder_index_excluded(&own)
+        }
+    };
+    marked
+        || (backup && backup_indexing(root, &real).is_some_and(|switches| !switches.allows(part)))
+}
+
+/// The indexing switches of the backup at `container_rel`, or `None` when it
+/// is not a readable email backup. A caller walking many entries of one backup
+/// reads [`backup_indexing`] once and asks [`BackupIndexing::allows`] per entry.
+pub fn backup_indexing(root: &Path, container_rel: &str) -> Option<BackupIndexing> {
+    if !crate::files::container::is_mailbak_name(container_rel) {
+        return None;
+    }
+    let path = root.join(crate::private::disk_rel(root, container_rel));
+    let meta = std::fs::metadata(&path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or(0);
+    let key = (path.clone(), meta.len(), mtime);
+    if let Some(hit) = backup_switch_cache().lock().unwrap().get(&key) {
+        return Some(*hit);
+    }
+    let store = crate::mailbak::store::Store::open_readonly(&path).ok()?;
+    let settings = store.settings().ok()?;
+    let switches = BackupIndexing {
+        search: settings.index_search,
+        ocr: settings.index_ocr,
+        photos: settings.index_photos,
+    };
+    let mut cache = backup_switch_cache().lock().unwrap();
+    // A drive holds a handful of backups; this only bounds a long-lived Luna.
+    if cache.len() >= 128 {
+        cache.clear();
+    }
+    cache.insert(key, switches);
+    Some(switches)
+}
+
+/// A backup file's path, size and mtime: a settings change rewrites the file,
+/// so the key changes and the switches are read again.
+type BackupSwitchKey = (PathBuf, u64, i64);
+/// Switches already read, keyed by [`BackupSwitchKey`], so a scan of thousands
+/// of attachments opens the file once.
+type BackupSwitchCache = std::sync::Mutex<HashMap<BackupSwitchKey, BackupIndexing>>;
+
+/// Switches already read, keyed by the backup file and its size and mtime, so
+/// a scan of thousands of attachments opens the file once and a settings
+/// change (which rewrites the file) is seen at once.
+fn backup_switch_cache() -> &'static BackupSwitchCache {
+    static CACHE: std::sync::OnceLock<BackupSwitchCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+/// Turn the Photos exclusion marker on or off for the folder at `dir_rel`.
 pub fn set_folder_excluded(root: &Path, dir_rel: &str, excluded: bool) -> std::io::Result<()> {
+    set_marker(root, dir_rel, NO_MEDIA_MARKER, excluded)
+}
+
+/// Turn the all-indexing marker on or off for the folder at `dir_rel`.
+pub fn set_folder_index_excluded(
+    root: &Path,
+    dir_rel: &str,
+    excluded: bool,
+) -> std::io::Result<()> {
+    set_marker(root, dir_rel, NO_INDEX_MARKER, excluded)
+}
+
+fn set_marker(
+    root: &Path,
+    dir_rel: &str,
+    marker_name: &str,
+    excluded: bool,
+) -> std::io::Result<()> {
     let dir = root.join(crate::private::disk_rel(root, dir_rel));
-    let marker = dir.join(NO_MEDIA_MARKER);
+    let marker = dir.join(marker_name);
     if excluded {
-        if !folder_excluded(&dir) {
+        if std::fs::symlink_metadata(&marker).is_err() {
             std::fs::write(&marker, b"")?;
         }
         Ok(())
@@ -775,6 +935,11 @@ pub fn scan_drive(drive_id: &str, root: &Path) -> anyhow::Result<ScanReport> {
         while let Some(row) = rows.next()? {
             if let Ok(path) = row.get_ref(0)?.as_str()
                 && !seen.contains(path)
+                // An attachment photo inside an email backup has no on-disk
+                // file to be seen. Its own pass drops the row when the backup
+                // or a folder above it goes away, so this scan must not take
+                // it, its favorite or its album entry on every pass.
+                && crate::files::container::split_ref(path).is_none()
             {
                 stale.push(path.to_owned());
             }

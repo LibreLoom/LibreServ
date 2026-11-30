@@ -1507,6 +1507,9 @@ fn parent_of(rel: &str) -> &str {
 struct PhotosExcludedBody {
     path: String,
     excluded: bool,
+    /// `"photos"` (the default) keeps the folder out of the gallery only;
+    /// `"all"` keeps it, and everything under it, out of every index.
+    scope: Option<String>,
 }
 
 /// The on-disk folder behind `rel`, once it is known to be a folder.
@@ -1520,7 +1523,7 @@ fn photos_folder_root(
     if stat.kind != "dir" {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
-            "Only folders can be excluded from Photos.",
+            "Only folders can be excluded.",
         ));
     }
     Ok(std::path::PathBuf::from(drive.mount_point))
@@ -1548,7 +1551,8 @@ async fn photos_excluded_get(
     .await
 }
 
-/// Keep a folder, and everything under it, out of Photos (or bring it back).
+/// Keep a folder, and everything under it, out of Photos or out of every
+/// index (or bring it back).
 async fn photos_excluded_put(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
@@ -1556,11 +1560,26 @@ async fn photos_excluded_put(
     Json(body): Json<PhotosExcludedBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let rel = request_path(&body.path)?;
+    let all_index = match body.scope.as_deref() {
+        None | Some("photos") => false,
+        Some("all") => true,
+        Some(_) => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "Choose Photos, or every index.",
+            ));
+        }
+    };
     check_access(&state, &user, &id, &rel, crate::access::CAP_EDIT)?;
-    let (st, did, drel) = (state.clone(), id.clone(), rel.clone());
+    let (st, did, drel, excluded) = (state.clone(), id.clone(), rel.clone(), body.excluded);
     let _ = blocking(move || {
         let root = photos_folder_root(&st, &did, &drel)?;
-        crate::photos::set_folder_excluded(&root, &drel, body.excluded).map_err(|_| {
+        let change = if all_index {
+            crate::photos::set_folder_index_excluded(&root, &drel, excluded)
+        } else {
+            crate::photos::set_folder_excluded(&root, &drel, excluded)
+        };
+        change.map_err(|_| {
             json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Luna couldn't change this folder. Check that the drive isn't full or read-only.",

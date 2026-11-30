@@ -496,7 +496,7 @@ pub fn read_dir_entries_in(
         };
         let meta = entry.metadata().map_err(FilesError::Io)?;
         let item = private.get(name);
-        if item.is_none() && (is_internal_temp(name) || is_photos_marker(name)) {
+        if item.is_none() && (is_internal_temp(name) || is_index_marker(name)) {
             continue;
         }
         let shown = item.map_or(name, |i| i.name());
@@ -883,7 +883,7 @@ fn walk_totals(
                 continue;
             };
             let item = private.get(disk);
-            if item.is_none() && (is_internal_temp(disk) || is_photos_marker(disk)) {
+            if item.is_none() && (is_internal_temp(disk) || is_index_marker(disk)) {
                 continue;
             }
             let name = item.map_or(disk, |i| i.name());
@@ -1345,6 +1345,14 @@ pub fn inline_safe(mime: &str) -> bool {
 /// folder keeps its exclusion.
 pub fn is_photos_marker(name: &str) -> bool {
     name.rsplit('/').next() == Some(crate::photos::NO_MEDIA_MARKER)
+}
+
+/// A marker that keeps its folder out of an index: Photos' `.nomedia`, or the
+/// general `.noindex` that also covers search, OCR and the meaning index.
+/// Both are bookkeeping and never listed as user files.
+pub fn is_index_marker(name: &str) -> bool {
+    let base = name.rsplit('/').next();
+    base == Some(crate::photos::NO_MEDIA_MARKER) || base == Some(crate::photos::NO_INDEX_MARKER)
 }
 
 /// Names Luna owns on a drive plus in-flight temp files. Never list, index,
