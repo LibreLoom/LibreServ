@@ -111,6 +111,11 @@ CREATE INDEX events_start ON events(starts);
 CREATE TABLE tombstones (folder_id INTEGER NOT NULL, uid INTEGER NOT NULL, message_id TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (folder_id, uid)) WITHOUT ROWID;
 CREATE TABLE pending_deletes (message_id INTEGER PRIMARY KEY, staged_at INTEGER NOT NULL);
+-- Messages above the IMAP literal cap. Sync moves past them, so this list is
+-- the only record that they are missing from the backup.
+CREATE TABLE skipped_large (folder_id INTEGER NOT NULL, uid INTEGER NOT NULL,
+  size INTEGER NOT NULL DEFAULT 0, noticed_at INTEGER NOT NULL,
+  PRIMARY KEY (folder_id, uid)) WITHOUT ROWID;
 "#;
 
 /// Create the schema in an empty database and stamp [`SCHEMA_VERSION`].
@@ -220,6 +225,7 @@ mod tests {
                 "messages",
                 "meta",
                 "pending_deletes",
+                "skipped_large",
                 "tombstones",
             ]
         );

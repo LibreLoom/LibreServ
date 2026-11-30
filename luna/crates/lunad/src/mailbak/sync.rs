@@ -87,6 +87,9 @@ pub struct SyncResult {
     /// Messages the server returned that could not be stored: above the
     /// literal cap, or deleted from this backup while it was away.
     pub skipped: usize,
+    /// Messages left out because they are above the literal cap. Each is
+    /// recorded in the file, so the status can say how many are missing.
+    pub too_large: usize,
     /// Messages newly marked as left their folder during this run.
     pub left: i64,
     /// The file was paused, so nothing was fetched.
@@ -173,6 +176,7 @@ where
                 folders = result.folders,
                 fetched = result.fetched,
                 skipped = result.skipped,
+                too_large = result.too_large,
                 left = result.left,
                 "email backup sync finished"
             );
@@ -410,18 +414,10 @@ fn sync_folder<T: Transport>(
 
 /// The UIDs the file holds for one folder, in a stable order.
 ///
-/// The store keeps the UID per message rather than per folder, so this walks
-/// the rows. It runs once per folder per sync, after all the writes.
+/// One query for the UID column only: it runs once per folder per sync, and a
+/// large folder must not load every header into memory to answer it.
 fn held_uids(store: &Store, name: &str) -> Result<Vec<u32>, MailbakError> {
-    let mut uids = Vec::new();
-    for header in store.folder_messages(name)? {
-        if let Some((_, uid, _)) = store.message_identity(header.id)? {
-            uids.push(uid);
-        }
-    }
-    uids.sort_unstable();
-    uids.dedup();
-    Ok(uids)
+    store.folder_uids(name)
 }
 
 /// Search the UIDs above `last_uid`, or every UID after a `UIDVALIDITY`
@@ -570,7 +566,14 @@ fn fetch_and_store<T: Transport>(
 ) -> Result<(), MailbakError> {
     for batch in uids.chunks(BATCH) {
         pause_between_batches();
-        let fetches = client.uid_fetch_body(batch)?;
+        let report = client.uid_fetch_body_report(batch)?;
+        // Sync moves past these UIDs, so write them down: the file is the only
+        // place that can say these messages are missing from the backup.
+        if !report.too_large.is_empty() {
+            store.record_skipped(folder_id, &report.too_large, unix_now())?;
+            result.too_large += report.too_large.len();
+        }
+        let fetches = report.fetched;
         let returned: HashSet<u32> = fetches.iter().map(|fetch| fetch.uid).collect();
         // The client leaves a message above the literal cap out of the answer.
         result.skipped += batch.iter().filter(|uid| !returned.contains(uid)).count();

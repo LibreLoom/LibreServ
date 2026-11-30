@@ -273,6 +273,7 @@ function SettingsBody({
 
   const counts = status?.counts || {};
   const leftCount = Number(counts.left) || 0;
+  const skippedCount = Number(counts.skipped) || 0;
   const reclaimable = Number(storage?.reclaimable_bytes) || 0;
   const isGmail = status?.provider === "gmail";
   const needsSignIn = status?.state === "reconnect";
@@ -439,6 +440,14 @@ function SettingsBody({
                 leftCount.toLocaleString()
               )}
             </SettingsRow>
+            {skippedCount > 0 ? (
+              <SettingsRow label="Too large to back up">
+                <span className="flex items-center gap-2">
+                  <span>{skippedCount.toLocaleString()}</span>
+                  <InfoHint content="Luna skips single messages over 64 MB. They are still in your email account." />
+                </span>
+              </SettingsRow>
+            ) : null}
             <SettingsRow label="Deleted, not yet freed" hideDivider>
               <span className="flex items-center gap-3">
                 <span>{formatBytes(reclaimable)}</span>

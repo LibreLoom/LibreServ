@@ -264,12 +264,18 @@ impl<T: Transport> Client<T> {
     /// A message above the literal cap is left out of the answer with a logged
     /// reason; the caller sees fewer messages than it asked for.
     pub fn uid_fetch_body(&mut self, uids: &[u32]) -> Result<Vec<Fetch>, MailbakError> {
+        Ok(self.uid_fetch_body_report(uids)?.fetched)
+    }
+
+    /// [`Self::uid_fetch_body`], plus the messages that were left out for being
+    /// above the literal cap, so the caller can record that they are missing.
+    pub fn uid_fetch_body_report(&mut self, uids: &[u32]) -> Result<BodyFetch, MailbakError> {
         if uids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(BodyFetch::default());
         }
         let command = format!("UID FETCH {} (UID RFC822.SIZE BODY.PEEK[])", uid_set(uids));
         let reply = self.ok_command(&command, "UID FETCH body")?;
-        Ok(fetches(reply))
+        Ok(split_fetches(reply))
     }
 
     /// Fetch only the flags of `uids`, for refreshing a folder after a sync.
@@ -530,8 +536,20 @@ fn mark_skipped(lines: &mut [ReplyLine], len: u64) {
     }
 }
 
+/// The answer to a body fetch: the messages that arrived, and the ones the
+/// client discarded for being above [`wire::MAX_LITERAL`] (UID and size).
+#[derive(Debug, Default)]
+pub struct BodyFetch {
+    pub fetched: Vec<Fetch>,
+    pub too_large: Vec<(u32, u64)>,
+}
+
 fn fetches(reply: Reply) -> Vec<Fetch> {
-    let mut out = Vec::new();
+    split_fetches(reply).fetched
+}
+
+fn split_fetches(reply: Reply) -> BodyFetch {
+    let mut out = BodyFetch::default();
     for line in reply.lines {
         match wire::parse_fetch(&line.line, line.literal.as_deref()) {
             Some(fetch) if line.skipped.is_some() => {
@@ -539,8 +557,10 @@ fn fetches(reply: Reply) -> Vec<Fetch> {
                     uid = fetch.uid,
                     "Skipping a message above the IMAP literal cap"
                 );
+                let size = fetch.size.max(line.skipped.unwrap_or(0));
+                out.too_large.push((fetch.uid, size));
             }
-            Some(fetch) => out.push(fetch),
+            Some(fetch) => out.fetched.push(fetch),
             None => debug!(
                 line = %String::from_utf8_lossy(&line.line),
                 "IMAP line was not a FETCH response"

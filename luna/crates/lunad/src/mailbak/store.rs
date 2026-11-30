@@ -464,6 +464,8 @@ pub struct Counts {
     pub people: i64,
     pub left: i64,
     pub events: i64,
+    /// Messages above the literal cap that sync could not back up.
+    pub skipped: i64,
 }
 
 /// The one current problem `/status` shows, if any.
@@ -684,6 +686,7 @@ impl Store {
             people: self.people_count()?,
             left: self.count("SELECT COUNT(*) FROM messages WHERE left_folder_at IS NOT NULL")?,
             events: self.count("SELECT COUNT(*) FROM events")?,
+            skipped: self.count("SELECT COUNT(*) FROM skipped_large")?,
         })
     }
 
@@ -1161,6 +1164,44 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// Remember messages sync could not download because they are above the
+    /// literal cap. Sync moves past their UIDs, so this is the record that they
+    /// are missing. A UID seen again keeps one row.
+    pub fn record_skipped(
+        &mut self,
+        folder_id: i64,
+        items: &[(u32, u64)],
+        at: i64,
+    ) -> Result<(), MailbakError> {
+        let tx = self.conn.transaction()?;
+        for (uid, size) in items {
+            tx.execute(
+                "INSERT INTO skipped_large (folder_id, uid, size, noticed_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(folder_id, uid) DO UPDATE SET size = excluded.size",
+                params![folder_id, i64::from(*uid), *size as i64, at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The UIDs held for one folder, ascending. Only the UID column is read.
+    pub fn folder_uids(&self, folder: &str) -> Result<Vec<u32>, MailbakError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.uid FROM messages m JOIN folders f ON f.id = m.folder_id
+              WHERE f.name = ?1 ORDER BY m.uid",
+        )?;
+        let rows = stmt.query_map(params![folder], |row| row.get::<_, i64>(0))?;
+        let mut uids = Vec::new();
+        for row in rows {
+            if let Ok(uid) = u32::try_from(row?) {
+                uids.push(uid);
+            }
+        }
+        Ok(uids)
     }
 
     /// Every message in one folder, newest first, including messages that
@@ -3392,8 +3433,22 @@ mod tests {
                 people: 1,
                 left: 1,
                 events: 1,
+                skipped: 0,
             }
         );
+    }
+
+    #[test]
+    fn skipped_large_messages_are_recorded_once_and_counted() {
+        let mut store = seeded_store();
+        let inbox = add_folder(&mut store, "Inbox", "inbox", 1);
+        store
+            .record_skipped(inbox, &[(7, 70_000_000)], 100)
+            .unwrap();
+        store
+            .record_skipped(inbox, &[(7, 70_000_001), (8, 80_000_000)], 200)
+            .unwrap();
+        assert_eq!(store.counts().unwrap().skipped, 2);
     }
 
     #[test]

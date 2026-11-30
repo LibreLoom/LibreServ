@@ -141,6 +141,7 @@ function statusJson(world, user, driveId, path) {
       people: setup ? 0 : 412,
       left: setup ? 0 : mb.messages.filter((m) => m.left_folder_at).length,
       events: setup ? 0 : mb.events.length,
+      skipped: setup ? 0 : mb.skipped ?? 0,
     },
     problem: mb.problem || null,
     pending_deletes: setup ? 0 : staged.count,
