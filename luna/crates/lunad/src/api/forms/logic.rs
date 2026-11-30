@@ -1,7 +1,7 @@
 //! Form logic on the server: condition groups, the actions a rule can take,
-//! and section routing. This is a line-for-line mirror of
-//! `luna/web/src/lib/formConditions.js` and `formFlow.js`; change one and
-//! change the other. The respondent's browser hides questions for comfort,
+//! and section routing. This mirrors `luna/web/src/lib/formConditions.js`,
+//! `formLogic.js`, `formRouting.js` and `formFlow.js`; change one and
+//! change the other (`formFlow.vectors.json` is run by both). The respondent's browser hides questions for comfort,
 //! and this module is what actually decides, so a hand-made request cannot
 //! skip a required question or fill a hidden one.
 
@@ -234,11 +234,31 @@ pub fn evaluate_condition(
 
 /// Is a condition or a group of them true for these answers? An empty group
 /// is true; a node nested deeper than eight levels is false.
+#[cfg(test)]
 pub fn evaluate_group(node: &Value, answers: &Map<String, Value>, today: &str) -> bool {
-    evaluate_node(node, answers, today, 0)
+    evaluate_node(node, answers, today, 0, None)
 }
 
-fn evaluate_node(node: &Value, answers: &Map<String, Value>, today: &str, depth: usize) -> bool {
+/// Decides whether a condition may read an answer; see `item_states`.
+type CanRead<'a> = &'a dyn Fn(&str) -> bool;
+
+/// The children of a group. The builder stores them under `items`; `children`
+/// is read too so older stored groups keep working.
+fn group_children(obj: &Map<String, Value>) -> &[Value] {
+    obj.get("items")
+        .and_then(|v| v.as_array())
+        .or_else(|| obj.get("children").and_then(|v| v.as_array()))
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn evaluate_node(
+    node: &Value,
+    answers: &Map<String, Value>,
+    today: &str,
+    depth: usize,
+    can_read: Option<CanRead<'_>>,
+) -> bool {
     let Some(obj) = node.as_object() else {
         return false;
     };
@@ -247,15 +267,11 @@ fn evaluate_node(node: &Value, answers: &Map<String, Value>, today: &str, depth:
     }
     match obj.get("type").and_then(|v| v.as_str()) {
         Some("group") => {
-            let children: &[Value] = obj
-                .get("children")
-                .and_then(|v| v.as_array())
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let children = group_children(obj);
             if children.is_empty() {
                 return true;
             }
-            let test = |child: &Value| evaluate_node(child, answers, today, depth + 1);
+            let test = |child: &Value| evaluate_node(child, answers, today, depth + 1, can_read);
             if obj.get("operator").and_then(|v| v.as_str()) == Some("or") {
                 children.iter().any(test)
             } else {
@@ -263,13 +279,18 @@ fn evaluate_node(node: &Value, answers: &Map<String, Value>, today: &str, depth:
             }
         }
         Some("condition") => {
-            let question = obj.get("questionId").and_then(|v| v.as_str()).unwrap_or("");
-            let other = obj
+            let question = obj.get("questionId").and_then(|v| v.as_str());
+            let other_id = obj
                 .get("valueQuestionId")
                 .and_then(|v| v.as_str())
-                .filter(|id| !id.is_empty())
-                .and_then(|id| answers.get(id));
-            evaluate_condition(node, answers.get(question), other, today)
+                .filter(|id| !id.is_empty());
+            if let Some(gate) = can_read
+                && (!question.is_some_and(gate) || other_id.is_some_and(|id| !gate(id)))
+            {
+                return false;
+            }
+            let other = other_id.and_then(|id| answers.get(id));
+            evaluate_condition(node, answers.get(question.unwrap_or("")), other, today)
         }
         _ => false,
     }
@@ -277,6 +298,7 @@ fn evaluate_node(node: &Value, answers: &Map<String, Value>, today: &str, depth:
 
 /// Whether a question shows, is required and can be filled in, given its own
 /// logic. Actions apply in list order, so a later one wins.
+#[cfg(test)]
 pub fn resolve_logic(
     question: &Value,
     answers: &Map<String, Value>,
@@ -299,25 +321,145 @@ pub fn resolve_logic(
     let matched = logic
         .get("conditions")
         .is_some_and(|c| evaluate_group(c, answers, today));
-    for action in actions.iter().filter_map(|a| a.as_str()) {
-        match action {
-            "show" => state.visible = matched,
-            "hide" if matched => state.visible = false,
-            "require" if matched => state.required = true,
-            "optional" if matched => state.required = false,
-            "enable" => state.enabled = matched,
-            "disable" if matched => state.enabled = false,
-            _ => {}
-        }
-    }
+    apply_actions(
+        &mut state.visible,
+        &mut state.required,
+        &mut state.enabled,
+        actions,
+        matched,
+    );
     state
 }
 
+/// Apply a rule's actions in list order, so a later one wins.
+fn apply_actions(
+    visible: &mut bool,
+    required: &mut bool,
+    enabled: &mut bool,
+    actions: &[Value],
+    matched: bool,
+) {
+    for action in actions.iter().filter_map(|a| a.as_str()) {
+        match action {
+            "show" => *visible = matched,
+            "hide" if matched => *visible = false,
+            "require" if matched => *required = true,
+            "optional" if matched => *required = false,
+            "enable" => *enabled = matched,
+            "disable" if matched => *enabled = false,
+            _ => {}
+        }
+    }
+}
+
+/// Whether an item holds an answer, so a condition can read it.
+fn is_input(item: &Value) -> bool {
+    item.is_object()
+        && !item
+            .get("type")
+            .and_then(|t| t.as_str())
+            .is_some_and(is_layout_type)
+}
+
+/// Whether a condition tree reads a variable (`v_...`). The server has no
+/// formula engine, so a rule that reads one cannot be decided here.
+fn reads_variable(node: &Value, depth: usize) -> bool {
+    if depth > MAX_GROUP_DEPTH {
+        return false;
+    }
+    let Some(obj) = node.as_object() else {
+        return false;
+    };
+    match obj.get("type").and_then(|v| v.as_str()) {
+        Some("group") => group_children(obj)
+            .iter()
+            .any(|child| reads_variable(child, depth + 1)),
+        Some("condition") => ["questionId", "valueQuestionId"].iter().any(|key| {
+            obj.get(*key)
+                .and_then(|v| v.as_str())
+                .is_some_and(|id| id.starts_with("v_"))
+        }),
+        _ => false,
+    }
+}
+
+/// The state of every item, keyed by id, in display order. Mirrors
+/// `itemStates` in `formLogic.js`: a condition can only read an input item
+/// that comes earlier and is still visible, and a hidden section hides every
+/// item after it up to the next section. Page routing is applied on top by
+/// `compute_flow`. `today` is `YYYY-MM-DD`.
+///
+/// Variables are not evaluated on the server. An item whose rule reads a
+/// variable keeps its plain state (shown, enabled, not required), so the
+/// server never rejects an answer over something only the browser can work
+/// out.
+fn item_states(
+    items: &[&Value],
+    answers: &Map<String, Value>,
+    today: &str,
+) -> HashMap<String, QuestionState> {
+    let mut index_by_id: HashMap<&str, usize> = HashMap::new();
+    for (index, item) in items.iter().enumerate() {
+        if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+            index_by_id.entry(id).or_insert(index);
+        }
+    }
+    let mut visible: Vec<bool> = Vec::with_capacity(items.len());
+    let mut result: HashMap<String, QuestionState> = HashMap::new();
+    let mut section_hidden = false;
+    for (index, item) in items.iter().enumerate() {
+        let mut state = QuestionState {
+            visible: true,
+            required: item.get("required").and_then(|v| v.as_bool()) == Some(true),
+            enabled: true,
+        };
+        let rule = item.get("logic").and_then(|l| l.as_object());
+        let undecidable = rule
+            .and_then(|l| l.get("conditions"))
+            .is_some_and(|c| reads_variable(c, 0));
+        if undecidable {
+            state.required = false;
+        } else if let Some(actions) = rule
+            .and_then(|l| l.get("actions"))
+            .and_then(|a| a.as_array())
+        {
+            let can_read = |id: &str| {
+                index_by_id.get(id).is_some_and(|&earlier| {
+                    earlier < index && visible[earlier] && is_input(items[earlier])
+                })
+            };
+            let matched = rule
+                .and_then(|l| l.get("conditions"))
+                .is_some_and(|c| evaluate_node(c, answers, today, 0, Some(&can_read as CanRead<'_>)));
+            apply_actions(
+                &mut state.visible,
+                &mut state.required,
+                &mut state.enabled,
+                actions,
+                matched,
+            );
+        }
+        if item.get("type").and_then(|t| t.as_str()) == Some("section") {
+            section_hidden = !state.visible;
+        } else if section_hidden {
+            state.visible = false;
+        }
+        visible.push(state.visible);
+        if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+            result.insert(id.to_string(), state);
+        }
+    }
+    result
+}
+
+/// One page of the form: the items from a section up to the next one. Page 0
+/// holds the items before the first section and has no section.
 struct Page<'a> {
     section: Option<&'a Value>,
     items: Vec<&'a Value>,
 }
 
+/// Mirrors `buildPages` in `formRouting.js`. Page 0 is always present.
 fn split_pages<'a>(questions: &[&'a Value]) -> Vec<Page<'a>> {
     let mut pages = vec![Page {
         section: None,
@@ -333,9 +475,6 @@ fn split_pages<'a>(questions: &[&'a Value]) -> Vec<Page<'a>> {
             last.items.push(question);
         }
     }
-    if pages.len() > 1 && pages[0].items.is_empty() {
-        pages.remove(0);
-    }
     pages
 }
 
@@ -343,16 +482,50 @@ fn id_of(question: &Value) -> &str {
     question.get("id").and_then(|v| v.as_str()).unwrap_or("")
 }
 
-/// Where a page sends the respondent: a section id, `"submit"`, or `None`
-/// for the next page in order. A routed answer beats the section's own
-/// `afterSection`.
-fn next_target(
-    page: &Page<'_>,
+fn is_visible(states: &HashMap<String, QuestionState>, item: &Value) -> bool {
+    states.get(id_of(item)).is_none_or(|s| s.visible)
+}
+
+/// Whether a page takes part in the walk: its section is visible and at
+/// least one of its items is.
+fn is_active(page: &Page<'_>, states: &HashMap<String, QuestionState>) -> bool {
+    if page.section.is_some_and(|s| !is_visible(states, s)) {
+        return false;
+    }
+    page.items.iter().any(|item| is_visible(states, item))
+}
+
+/// Where a page sends the respondent.
+enum Target {
+    Submit,
+    Continue,
+    Page(usize),
+}
+
+/// Mirrors `toTarget` in `formRouting.js`: a missing target, or one that
+/// names no page, counts as continue.
+fn to_target(pages: &[Page<'_>], value: Option<&str>) -> Target {
+    match value {
+        Some("submit") => Target::Submit,
+        None | Some("continue") | Some("") => Target::Continue,
+        Some(id) => pages
+            .iter()
+            .position(|p| p.section.is_some_and(|s| id_of(s) == id))
+            .map_or(Target::Continue, Target::Page),
+    }
+}
+
+/// The first visible choice or dropdown on a page whose answer has a route.
+/// A routed answer beats the section's own `afterSection`.
+fn resolve_page(
+    pages: &[Page<'_>],
+    index: usize,
     answers: &Map<String, Value>,
     states: &HashMap<String, QuestionState>,
-) -> Option<String> {
+) -> Target {
+    let page = &pages[index];
     for item in &page.items {
-        if !states.get(id_of(item)).is_some_and(|s| s.visible) {
+        if !is_visible(states, item) {
             continue;
         }
         if !matches!(
@@ -367,73 +540,100 @@ fn next_target(
         ) else {
             continue;
         };
-        if let Some(target) = routes.get(answer).and_then(|t| t.as_str())
-            && !target.is_empty()
-        {
-            return Some(target.to_string());
+        if answer.is_empty() {
+            continue;
+        }
+        if let Some(target) = routes.get(answer).and_then(|t| t.as_str()) {
+            return to_target(pages, Some(target));
         }
     }
-    page.section
-        .and_then(|s| s.get("afterSection"))
-        .and_then(|a| a.as_str())
-        .filter(|a| !a.is_empty() && *a != "continue")
-        .map(str::to_string)
+    match page.section {
+        None => Target::Continue,
+        Some(section) => to_target(
+            pages,
+            section.get("afterSection").and_then(|a| a.as_str()),
+        ),
+    }
 }
 
-/// The state of every block for these answers. A block on a page the
-/// respondent never reaches is hidden and not required, and a hidden
-/// block's answer does not count for later rules. A page is visited at most
-/// once, so routing cannot loop.
+/// Mirrors `nextPageIndex` in `formRouting.js`: the page after `from`, or
+/// `None` for submit. Inactive pages are skipped, and a walk that keeps
+/// cycling through them ends with submit.
+fn next_page_index(
+    pages: &[Page<'_>],
+    from: usize,
+    answers: &Map<String, Value>,
+    states: &HashMap<String, QuestionState>,
+) -> Option<usize> {
+    let mut index = from;
+    for _ in 0..=pages.len() {
+        if index >= pages.len() {
+            return None;
+        }
+        index = match resolve_page(pages, index, answers, states) {
+            Target::Submit => return None,
+            Target::Continue => index + 1,
+            Target::Page(target) => target,
+        };
+        if index >= pages.len() {
+            return None;
+        }
+        if is_active(&pages[index], states) {
+            return Some(index);
+        }
+    }
+    None
+}
+
+/// Mirrors `reachablePages` in `formRouting.js`: the active pages the
+/// respondent can walk to from page 0, stopping at submit or a loop.
+fn reachable_pages(
+    pages: &[Page<'_>],
+    answers: &Map<String, Value>,
+    states: &HashMap<String, QuestionState>,
+) -> HashSet<usize> {
+    let mut reachable = HashSet::new();
+    let mut visited = HashSet::new();
+    let mut current = 0usize;
+    for _ in 0..=pages.len() {
+        if !visited.insert(current) {
+            break;
+        }
+        if is_active(&pages[current], states) {
+            reachable.insert(current);
+        }
+        match next_page_index(pages, current, answers, states) {
+            Some(next) if !visited.contains(&next) => current = next,
+            _ => break,
+        }
+    }
+    reachable
+}
+
+/// The state of every block for these answers. Mirrors `computeFlow` in
+/// `formFlow.js`: `item_states` first, then page routing. A block on a page
+/// the respondent never reaches is hidden, not required and disabled, and a
+/// layout block is never required.
 pub fn compute_flow(
     questions: &[&Value],
     answers: &Map<String, Value>,
     today: &str,
 ) -> HashMap<String, QuestionState> {
+    let mut states = item_states(questions, answers, today);
     let pages = split_pages(questions);
-    let mut states: HashMap<String, QuestionState> = questions
-        .iter()
-        .map(|q| (id_of(q).to_string(), UNREACHED))
-        .collect();
-    let mut effective = answers.clone();
-    let mut visited: HashSet<usize> = HashSet::new();
-    let mut index = 0usize;
-    while index < pages.len() && visited.insert(index) {
-        let page = &pages[index];
-        let section_state = page
-            .section
-            .map(|section| resolve_logic(section, &effective, today));
-        if section_state.is_some_and(|s| !s.visible) {
-            index += 1;
-            continue;
-        }
-        if let (Some(section), Some(state)) = (page.section, section_state) {
-            states.insert(id_of(section).to_string(), state);
-        }
-        for item in &page.items {
-            let mut state = resolve_logic(item, &effective, today);
-            let layout = item
+    let reachable = reachable_pages(&pages, answers, &states);
+    for (index, page) in pages.iter().enumerate() {
+        for block in page.section.iter().chain(page.items.iter()) {
+            let id = id_of(block).to_string();
+            if !reachable.contains(&index) {
+                states.insert(id, UNREACHED);
+            } else if block
                 .get("type")
                 .and_then(|t| t.as_str())
-                .is_some_and(is_layout_type);
-            if layout {
+                .is_some_and(is_layout_type)
+                && let Some(state) = states.get_mut(&id)
+            {
                 state.required = false;
-            }
-            if section_state.is_some_and(|s| !s.enabled) {
-                state.enabled = false;
-            }
-            states.insert(id_of(item).to_string(), state);
-            if !state.visible {
-                effective.remove(id_of(item));
-            }
-        }
-        match next_target(page, &effective, &states).as_deref() {
-            Some("submit") => break,
-            None => index += 1,
-            Some(target) => {
-                index = pages
-                    .iter()
-                    .position(|p| p.section.is_some_and(|s| id_of(s) == target))
-                    .unwrap_or(index + 1);
             }
         }
     }
@@ -596,10 +796,211 @@ mod tests {
         assert!(flow["q3"].visible);
     }
 
+    fn items_group(operator: &str, items: Vec<Value>) -> Value {
+        json!({ "type": "group", "operator": operator, "items": items })
+    }
+
+    fn rule(conditions: Value, actions: Value) -> Value {
+        json!({ "conditions": conditions, "actions": actions })
+    }
+
+    fn states(form: &[Value], given: Value) -> HashMap<String, QuestionState> {
+        let list: Vec<&Value> = form.iter().collect();
+        item_states(&list, &answers(given), TODAY)
+    }
+
+    #[test]
+    fn groups_read_items_and_nest() {
+        let a = answers(json!({ "a": "yes", "b": "no" }));
+        let inner = items_group("or", vec![eq("a", "no"), eq("b", "no")]);
+        let outer = items_group("and", vec![eq("a", "yes"), inner]);
+        assert!(evaluate_group(&outer, &a, TODAY));
+        assert!(evaluate_group(&items_group("and", vec![]), &a, TODAY));
+        let mut deep = eq("a", "yes");
+        for _ in 0..9 {
+            deep = items_group("and", vec![deep]);
+        }
+        assert!(!evaluate_group(&deep, &a, TODAY));
+        assert!(!evaluate_group(&json!({ "type": "other" }), &a, TODAY));
+    }
+
+    #[test]
+    fn every_operator_has_a_case() {
+        let check = |op: &str, answer: Value, value: Value| {
+            let cond = json!({ "type": "condition", "questionId": "q", "op": op, "value": value });
+            evaluate_condition(&cond, Some(&answer), None, TODAY)
+        };
+        assert!(check("not_contains", json!(["Red"]), json!("blue")));
+        assert!(!check("not_contains", json!(["Red"]), json!("red")));
+        assert!(check("ends_with", json!("Hello"), json!("LO")));
+        assert!(check("is_empty", json!("  "), json!(null)));
+        assert!(check("is_not_empty", json!(["a"]), json!(null)));
+        assert!(check("length_equals", json!("abc"), json!(3)));
+        assert!(check("length_less", json!(["a"]), json!(2)));
+        assert!(check("less_than", json!(3), json!(5)));
+        assert!(check("greater_equal", json!(5), json!(5)));
+        assert!(check("less_equal", json!("5"), json!(5)));
+        assert!(check("after", json!("2026-03-01"), json!("2026-02-01")));
+        assert!(check("on_or_before", json!("2026-02-01"), json!("2026-02-01")));
+        assert!(check("on_or_after", json!("2026-02-01"), json!("2026-02-01")));
+        assert!(!check("before", json!(""), json!("2026-02-01")));
+        assert!(!check("is_checked", json!(["yes"]), json!(null)));
+        assert!(check("is_checked", json!("Yes"), json!(null)));
+    }
+
+    #[test]
+    fn a_condition_can_compare_against_another_answer() {
+        let cond = json!({
+            "type": "condition", "questionId": "a", "op": "equals", "valueQuestionId": "b"
+        });
+        let same = answers(json!({ "a": "X", "b": "x" }));
+        assert!(evaluate_group(&cond, &same, TODAY));
+        let other = answers(json!({ "a": "X", "b": "y" }));
+        assert!(!evaluate_group(&cond, &other, TODAY));
+    }
+
+    #[test]
+    fn item_states_show_means_only_when() {
+        let form = vec![
+            json!({ "id": "q1", "type": "short_text" }),
+            json!({
+                "id": "q2", "type": "short_text",
+                "logic": rule(items_group("and", vec![eq("q1", "yes")]), json!(["show"]))
+            }),
+        ];
+        assert!(states(&form, json!({ "q1": "yes" }))["q2"].visible);
+        assert!(!states(&form, json!({ "q1": "no" }))["q2"].visible);
+    }
+
+    #[test]
+    fn item_states_enable_require_and_optional() {
+        let form = vec![
+            json!({ "id": "q1", "type": "short_text" }),
+            json!({
+                "id": "q2", "type": "short_text", "required": true,
+                "logic": rule(items_group("and", vec![eq("q1", "yes")]), json!(["enable", "optional"]))
+            }),
+            json!({
+                "id": "q3", "type": "short_text",
+                "logic": rule(items_group("and", vec![eq("q1", "yes")]), json!(["require"]))
+            }),
+        ];
+        let on = states(&form, json!({ "q1": "yes" }));
+        assert!(on["q2"].enabled && !on["q2"].required && on["q3"].required);
+        let off = states(&form, json!({ "q1": "no" }));
+        assert!(!off["q2"].enabled && off["q2"].required && !off["q3"].required);
+    }
+
+    #[test]
+    fn item_states_trigger_must_be_an_earlier_input() {
+        let form = vec![
+            json!({
+                "id": "q1", "type": "short_text",
+                "logic": rule(items_group("and", vec![eq("q2", "x")]), json!(["show"]))
+            }),
+            json!({ "id": "q2", "type": "short_text" }),
+            json!({ "id": "h", "type": "heading" }),
+            json!({
+                "id": "q3", "type": "short_text",
+                "logic": rule(items_group("and", vec![eq("h", "x")]), json!(["show"]))
+            }),
+            json!({
+                "id": "q4", "type": "short_text",
+                "logic": rule(items_group("and", vec![eq("missing", "x")]), json!(["show"]))
+            }),
+        ];
+        let got = states(&form, json!({ "q2": "x", "h": "x", "missing": "x" }));
+        assert!(!got["q1"].visible && !got["q3"].visible && !got["q4"].visible);
+    }
+
+    #[test]
+    fn item_states_a_hidden_trigger_cannot_fire() {
+        let form = vec![
+            json!({ "id": "q1", "type": "short_text" }),
+            json!({
+                "id": "q2", "type": "short_text",
+                "logic": rule(items_group("and", vec![eq("q1", "no")]), json!(["hide"]))
+            }),
+            json!({
+                "id": "q3", "type": "short_text",
+                "logic": rule(items_group("and", vec![eq("q2", "x")]), json!(["hide"]))
+            }),
+        ];
+        let got = states(&form, json!({ "q1": "no", "q2": "x" }));
+        assert!(!got["q2"].visible);
+        assert!(got["q3"].visible);
+    }
+
+    #[test]
+    fn item_states_a_hidden_section_hides_until_the_next_section() {
+        let form = vec![
+            json!({ "id": "q1", "type": "short_text" }),
+            json!({
+                "id": "s1", "type": "section",
+                "logic": rule(items_group("and", vec![eq("q1", "go")]), json!(["show"]))
+            }),
+            json!({ "id": "q2", "type": "short_text" }),
+            json!({ "id": "s2", "type": "section" }),
+            json!({ "id": "q3", "type": "short_text" }),
+        ];
+        let hidden = states(&form, json!({ "q1": "stop" }));
+        assert!(!hidden["s1"].visible && !hidden["q2"].visible);
+        assert!(hidden["s2"].visible && hidden["q3"].visible);
+        let shown = states(&form, json!({ "q1": "go" }));
+        assert!(shown["s1"].visible && shown["q2"].visible);
+    }
+
     #[test]
     fn layout_blocks_are_never_required() {
         let form = vec![json!({ "id": "h", "type": "heading", "required": true })];
         let list: Vec<&Value> = form.iter().collect();
         assert!(!compute_flow(&list, &Map::new(), TODAY)["h"].required);
+    }
+
+    #[test]
+    fn flow_matches_the_shared_vectors() {
+        let vectors: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../../../web/src/lib/formFlow.vectors.json"
+        ))
+        .unwrap();
+        for case in vectors {
+            let questions = case["questions"].as_array().unwrap();
+            let list: Vec<&Value> = questions.iter().collect();
+            let flow = compute_flow(&list, case["answers"].as_object().unwrap(), TODAY);
+            for (id, want) in case["expect"].as_object().unwrap() {
+                let want: Vec<bool> = want
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_bool().unwrap())
+                    .collect();
+                let got = flow[id.as_str()];
+                assert_eq!(
+                    (got.visible, got.required, got.enabled),
+                    (want[0], want[1], want[2]),
+                    "{} / {}",
+                    case["name"],
+                    id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_rule_that_reads_a_variable_is_left_alone() {
+        let form = vec![
+            json!({ "id": "q1", "type": "short_text" }),
+            json!({
+                "id": "q2", "type": "short_text", "required": true,
+                "logic": rule(items_group("and", vec![eq("v_total", "5")]), json!(["hide"]))
+            }),
+            json!({
+                "id": "q3", "type": "short_text",
+                "logic": rule(items_group("and", vec![eq("v_total", "5")]), json!(["show"]))
+            }),
+        ];
+        let got = states(&form, json!({ "q1": "x" }));
+        assert!(got["q2"].visible && !got["q2"].required);
+        assert!(got["q3"].visible);
     }
 }

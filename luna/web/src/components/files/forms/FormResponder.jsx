@@ -276,7 +276,8 @@ function Responder({
   /** True only for the screen right after a send — a return visit uses the older headings. */
   const [justSent, setJustSent] = useState(false);
 
-  const getVisibleQuestions = useMemo(() => buildQuestionVisibility(questions), [questions]);
+  const variables = useMemo(() => (Array.isArray(form?.variables) ? form.variables : []), [form]);
+  const getVisibleQuestions = useMemo(() => buildQuestionVisibility(questions, variables), [questions, variables]);
   const shown = useMemo(() => getVisibleQuestions(answers), [getVisibleQuestions, answers]);
   const order = useMemo(() => JSON.stringify(shown.map((question) => question.id)), [shown]);
   const errorOrder = useMemo(() => JSON.stringify(Object.keys(errors)), [errors]);

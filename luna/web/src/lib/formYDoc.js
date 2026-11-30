@@ -15,7 +15,9 @@
  *       label, help, imageAlt   Y.Text
  *       config        Y.Map: allowOther, min, max,
  *                     options -> Y.Array of Y.Map { id, label: Y.Text }
- *       logic         Y.Map: conditions (nested Y.Map / Y.Array), actions (Y.Array)
+ *       logic         Y.Map: conditions (the rule's Group as one JSON string, so
+ *                     two people editing one rule last-writer-wins on the whole
+ *                     rule), actions (Y.Array of strings, so toggles merge)
  *     variables    Y.Array of Y.Map { id, name: Y.Text, expression: Y.Text },
  *                  so two people editing different variables never clobber
  *                  each other and two people typing in one formula merge
@@ -35,7 +37,7 @@
  */
 
 import * as Y from "yjs";
-import { pruneGroup } from "./formConditions.js";
+import { sanitizeLogic } from "./formLogic.js";
 import {
   canonicalSettings,
   cleanVariables,
@@ -251,15 +253,47 @@ function readExtras(map, known) {
 }
 
 /**
- * A question's `logic` as Yjs, or null when it holds no rule. Only the
- * `{ conditions, actions }` shape is kept.
+ * Is this a logic group (`{ type: "group", items: [...] }`)?
+ * @param {any} value
+ */
+function isGroup(value) {
+  return isObject(value) && value.type === "group" && Array.isArray(value.items);
+}
+
+/**
+ * A question's `logic` as Yjs, or null when it holds no rule. The conditions
+ * are stored as one JSON string; the actions as a Y.Array of strings.
  * @param {any} logic
  */
 function buildLogic(logic) {
-  if (!isObject(logic) || !logic.conditions || typeof logic.conditions !== "object" || !Array.isArray(logic.actions)) {
+  if (!isObject(logic) || !isGroup(logic.conditions) || !Array.isArray(logic.actions)) return null;
+  const map = new Y.Map();
+  map.set("conditions", JSON.stringify(logic.conditions));
+  const actions = new Y.Array();
+  const list = logic.actions.filter((action) => typeof action === "string");
+  if (list.length) actions.push(list);
+  map.set("actions", actions);
+  return map;
+}
+
+/**
+ * The plain `{ conditions, actions }` a logic map stands for, or null when the
+ * conditions are not valid JSON for a group or the actions are not a list.
+ * @param {Y.Map<unknown>} map
+ * @returns {{ conditions: any, actions: string[] } | null}
+ */
+function readLogic(map) {
+  const text = map.get("conditions");
+  const actions = map.get("actions");
+  if (typeof text !== "string" || !(actions instanceof Y.Array)) return null;
+  let conditions;
+  try {
+    conditions = JSON.parse(text);
+  } catch {
     return null;
   }
-  return toY({ conditions: logic.conditions, actions: logic.actions });
+  if (!isGroup(conditions)) return null;
+  return { conditions, actions: actions.toArray().filter((action) => typeof action === "string") };
 }
 
 /** @param {{ id?: string, label: string }} option */
@@ -376,8 +410,8 @@ function readQuestion(map, withIds) {
   out.config = config instanceof Y.Map ? readConfig(config, withIds) : {};
   const logic = map.get("logic");
   if (logic instanceof Y.Map) {
-    const plain = fromY(logic);
-    if (plain.conditions && typeof plain.conditions === "object" && Array.isArray(plain.actions)) out.logic = plain;
+    const plain = readLogic(logic);
+    if (plain) out.logic = plain;
   }
   return out;
 }
@@ -621,28 +655,26 @@ function questionMap(ydoc, id) {
 
 /**
  * Drop rules that can no longer fire: conditions on a question that is gone
- * or no longer comes before the rule's owner, and section routes (a
- * section's `afterSection`, a question's `routes`) that point at a section
- * that is gone. A rule left with no conditions is removed.
+ * or no longer comes before the rule's owner (`sanitizeLogic`), and section
+ * routes (a section's `afterSection`, a question's `routes`) that point at a
+ * section that is gone. A logic rule is rewritten only when the cleaned value
+ * differs from the stored one, and is removed when nothing is left of it.
  * @param {Y.Doc} ydoc
  */
 function pruneLogic(ydoc) {
   const list = questionsArray(ydoc).toArray();
   const position = new Map(list.map((item, i) => [item.get("id"), i]));
+  const items = list.map((item) => ({ id: item.get("id"), type: item.get("type") }));
+  const variables = readVariables(formMap(ydoc).get("variables"));
   const aimsNowhere = (/** @type {unknown} */ target) =>
     typeof target !== "string" || (target !== "continue" && target !== "submit" && !position.has(target));
   list.forEach((item, i) => {
     const logic = item.get("logic");
     if (logic instanceof Y.Map) {
-      const plain = /** @type {Record<string, any>} */ (fromY(logic));
-      const kept = pruneGroup(plain.conditions, (id) => {
-        const at = position.get(id);
-        return at != null && at < i;
-      });
-      if (!kept) item.delete("logic");
-      else if (JSON.stringify(kept) !== JSON.stringify(plain.conditions)) {
-        logic.set("conditions", toY(kept));
-      }
+      const current = readLogic(logic);
+      const next = sanitizeLogic(current, items, i, variables);
+      if (!next) item.delete("logic");
+      else if (JSON.stringify(next) !== JSON.stringify(current)) item.set("logic", buildLogic(next));
     }
     if (item.has("afterSection") && aimsNowhere(item.get("afterSection"))) item.delete("afterSection");
     const routes = item.get("routes");
@@ -764,7 +796,10 @@ export function setFormSetting(ydoc, key, value) {
 export function addFormQuestion(ydoc, question, index) {
   const questions = questionsArray(ydoc);
   const at = typeof index === "number" ? Math.max(0, Math.min(index, questions.length)) : questions.length;
-  questions.insert(at, [buildQuestion(question)]);
+  ydoc.transact(() => {
+    questions.insert(at, [buildQuestion(question)]);
+    pruneLogic(ydoc);
+  });
 }
 
 /**

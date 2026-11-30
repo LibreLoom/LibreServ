@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { evaluateGroup, pruneGroup, resolveLogic } from "./formConditions.js";
 import { computeFlow, isLayoutType } from "./formFlow.js";
+import vectors from "./formFlow.vectors.json";
 
 /** @returns {any} */
 const eq = (questionId, value) => ({ type: "condition", questionId, op: "equals", value });
@@ -87,7 +88,9 @@ describe("computeFlow", () => {
 
   it("passes over a hidden section", () => {
     const withHidden = questions.map((q) =>
-      q.id === "s2" ? { ...q, logic: { conditions: group("and", eq("q1", "Never")), actions: ["show"] } } : q,
+      q.id === "s2"
+        ? { ...q, logic: { conditions: { type: "group", operator: "and", items: [eq("q1", "Never")] }, actions: ["show"] } }
+        : q,
     );
     const flow = computeFlow(withHidden, { q1: "Go" });
     expect(flow.get("q2").visible).toBe(false);
@@ -111,5 +114,37 @@ describe("computeFlow", () => {
     expect(isLayoutType("short_text")).toBe(false);
     const flow = computeFlow([{ id: "h", type: "heading", required: true }], {});
     expect(flow.get("h").required).toBe(false);
+  });
+});
+
+describe("computeFlow shared vectors", () => {
+  for (const { name, questions, answers, expect: want } of /** @type {any[]} */ (vectors)) {
+    it(name, () => {
+      const flow = computeFlow(questions, answers);
+      for (const [id, [visible, required, enabled]] of Object.entries(want)) {
+        expect(flow.get(id), id).toEqual({ visible, required, enabled });
+      }
+    });
+  }
+
+  it("lets a rule read a variable", () => {
+    const questions = [
+      { id: "q_a", type: "number" },
+      {
+        id: "q_b",
+        type: "short_text",
+        logic: {
+          conditions: {
+            type: "group",
+            operator: "and",
+            items: [{ type: "condition", questionId: "v_double", op: "greater_than", value: 5 }],
+          },
+          actions: ["show"],
+        },
+      },
+    ];
+    const variables = [{ id: "v_double", name: "Double", expression: "{q_a} * 2" }];
+    expect(computeFlow(questions, { q_a: 9 }, undefined, variables).get("q_b")?.visible).toBe(true);
+    expect(computeFlow(questions, { q_a: 1 }, undefined, variables).get("q_b")?.visible).toBe(false);
   });
 });

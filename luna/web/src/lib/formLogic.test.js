@@ -568,3 +568,113 @@ describe("buildItemStates", () => {
     expect(read({ a: "y" }).get("b").visible).toBe(false);
   });
 });
+
+describe("variables as condition sources", () => {
+  // Total = q_a + q_b, computed from every answer, not only the earlier ones.
+  const variables = [{ id: "v_total", name: "Total", expression: "{q_a} + {q_b}" }];
+  const totalOver = (threshold) =>
+    rule(group("and", [cond("v_total", "greater_than", threshold)]), ["show"]);
+
+  it("a variable condition fires when the variable's value matches", () => {
+    const items = [text("q_a"), text("q_b"), text("target", { logic: totalOver(5) })];
+    expect(itemStates(items, { q_a: "2", q_b: "4" }, NOW, variables).get("target").visible).toBe(
+      true,
+    );
+    expect(itemStates(items, { q_a: "1", q_b: "1" }, NOW, variables).get("target").visible).toBe(
+      false,
+    );
+  });
+
+  it("a variable is computed from answers that come after the item", () => {
+    // q_b is later in the list, yet the variable still sees it.
+    const items = [text("q_a"), text("target", { logic: totalOver(5) }), text("q_b")];
+    expect(itemStates(items, { q_a: 3, q_b: 4 }, NOW, variables).get("target").visible).toBe(true);
+  });
+
+  it("a variable condition is not blocked by the earlier-input rule", () => {
+    const items = [text("target", { logic: totalOver(5) }), text("q_a"), text("q_b")];
+    expect(itemStates(items, { q_a: 3, q_b: 4 }, NOW, variables).get("target").visible).toBe(true);
+  });
+
+  it("a variable that is not in the variable list is never readable", () => {
+    const items = [
+      text("q_a"),
+      text("target", {
+        logic: rule(group("and", [cond("v_ghost", "is_not_empty")]), ["show"]),
+      }),
+    ];
+    expect(itemStates(items, { q_a: "x" }, NOW, variables).get("target").visible).toBe(false);
+    expect(itemStates(items, { q_a: "x" }, NOW).get("target").visible).toBe(false);
+  });
+
+  it("a cycle of variables evaluates to 0 and its conditions use that value", () => {
+    const cyclic = [
+      { id: "v_x", expression: "{v_y} + 1" },
+      { id: "v_y", expression: "{v_x}" },
+    ];
+    const items = [
+      text("target", {
+        logic: rule(group("and", [cond("v_x", "equals", 0)]), ["show"]),
+      }),
+    ];
+    expect(itemStates(items, {}, NOW, cyclic).get("target").visible).toBe(true);
+  });
+
+  it("a variable can fire actions on a section, which then hides its items", () => {
+    const items = [
+      text("q_a"),
+      text("q_b"),
+      section("s1", { logic: rule(group("and", [cond("v_total", "greater_than", 5)]), ["show"]) }),
+      text("inside"),
+    ];
+    const map = itemStates(items, { q_a: 1, q_b: 1 }, NOW, variables);
+    expect(map.get("s1").visible).toBe(false);
+    expect(map.get("inside").visible).toBe(false);
+  });
+
+  it("a variable can be the comparison value of a condition", () => {
+    const items = [
+      text("q_a"),
+      text("target", {
+        logic: rule(
+          group("and", [cond("q_a", "greater_than", undefined, { valueQuestionId: "v_total" })]),
+          ["show"],
+        ),
+      }),
+    ];
+    expect(itemStates(items, { q_a: 7, q_b: 2 }, NOW, variables).get("target").visible).toBe(true);
+    expect(itemStates(items, { q_a: 1, q_b: 2 }, NOW, variables).get("target").visible).toBe(false);
+  });
+
+  it("buildItemStates passes variables through and keeps the same-object cache", () => {
+    const items = [text("q_a"), text("q_b"), text("target", { logic: totalOver(5) })];
+    const read = buildItemStates(items, variables);
+    const answers = { q_a: 2, q_b: 4 };
+    expect(read(answers).get("target").visible).toBe(true);
+    expect(read(answers)).toBe(read(answers));
+    expect(read({ q_a: 0, q_b: 0 }).get("target").visible).toBe(false);
+  });
+
+  it("visibleItems uses variables when they are given", () => {
+    const items = [text("q_a"), text("q_b"), text("target", { logic: totalOver(5) })];
+    expect(visibleItems(items, { q_a: 2, q_b: 4 }, variables).map((i) => i.id)).toEqual([
+      "q_a",
+      "q_b",
+      "target",
+    ]);
+    expect(visibleItems(items, { q_a: 2, q_b: 4 }).map((i) => i.id)).toEqual(["q_a", "q_b"]);
+  });
+
+  it("sanitizeLogic keeps a condition whose source is a known variable", () => {
+    const items = [text("q_a"), text("q_b"), text("target")];
+    const logic = rule(group("and", [cond("v_total", "is_not_empty")]), ["show"]);
+    expect(sanitizeLogic(logic, items, 2, variables)).toEqual(logic);
+  });
+
+  it("sanitizeLogic drops a condition whose variable is unknown", () => {
+    const items = [text("q_a"), text("q_b"), text("target")];
+    const logic = rule(group("and", [cond("v_ghost", "is_not_empty")]), ["show"]);
+    expect(sanitizeLogic(logic, items, 2, variables)).toBeNull();
+    expect(sanitizeLogic(logic, items, 2)).toBeNull();
+  });
+});

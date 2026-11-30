@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
+use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde_json::{Map, Value};
 
@@ -397,6 +398,36 @@ pub struct QuestionSummary {
     pub values: Vec<SummaryValue>,
 }
 
+/// Longest text search the store runs. Longer input is cut to this many
+/// characters so one request cannot build a huge LIKE pattern.
+pub const MAX_SEARCH_CHARS: usize = 200;
+
+/// Most column filters one listing applies. Any beyond this are ignored.
+pub const MAX_COLUMN_FILTERS: usize = 10;
+
+/// How a column filter compares one answer with its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterOp {
+    /// The answer is exactly this text. Case and spacing matter.
+    Equals,
+    /// The answer contains this text, ignoring ASCII case.
+    Contains,
+}
+
+/// Search and filter terms for the Responses list. The default filter
+/// matches every live response.
+#[derive(Debug, Clone, Default)]
+pub struct ResponseFilter {
+    /// Matches when any answer contains this text, ignoring ASCII case.
+    pub text: Option<String>,
+    /// Each entry needs an answer to `question_id` that passes its op.
+    pub column: Vec<(String, FilterOp, String)>,
+    /// Inclusive lower bound on `sent_at` (unix seconds).
+    pub from: Option<i64>,
+    /// Inclusive upper bound on `sent_at` (unix seconds).
+    pub to: Option<i64>,
+}
+
 pub struct FormStore {
     conn: Connection,
 }
@@ -573,6 +604,63 @@ impl FormStore {
             });
         }
         Ok(out)
+    }
+
+    /// A page of live responses that pass `filter`, first sent first. Uses
+    /// the same ordering and offset rules as [`FormStore::page`].
+    pub fn page_filtered(
+        &self,
+        offset: usize,
+        limit: usize,
+        filter: &ResponseFilter,
+    ) -> Result<Vec<StoredResponse>> {
+        let (clause, mut binds) = filter_clause(filter);
+        let limit_at = bind(&mut binds, SqlValue::Integer(limit as i64));
+        let offset_at = bind(&mut binds, SqlValue::Integer(offset as i64));
+        let sql = format!(
+            "SELECT r.id, r.edit_hash, r.sent_at, r.changed_at FROM responses r
+             WHERE {clause}
+             ORDER BY r.sent_at, r.id
+             LIMIT {limit_at} OFFSET {offset_at}"
+        );
+        let mut stmt = self
+            .conn
+            .prepare(&sql)
+            .context("prepare filtered form answer page")?;
+        let rows = stmt
+            .query_map(params_from_iter(binds.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .context("read filtered form answer page")?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, edit_hash, sent_at, changed_at) = row?;
+            out.push(StoredResponse {
+                answers: self.answers_for(&id)?,
+                id,
+                edit_hash,
+                sent_at,
+                changed_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// How many live responses pass `filter`. Pairs with
+    /// [`FormStore::page_filtered`] for the total under a search.
+    pub fn count_filtered(&self, filter: &ResponseFilter) -> Result<u64> {
+        let (clause, binds) = filter_clause(filter);
+        let sql = format!("SELECT COUNT(*) FROM responses r WHERE {clause}");
+        let n: i64 = self
+            .conn
+            .query_row(&sql, params_from_iter(binds.iter()), |row| row.get(0))
+            .context("count filtered form answers")?;
+        Ok(n as u64)
     }
 
     fn answers_for(&self, response_id: &str) -> Result<Map<String, Value>> {
@@ -863,6 +951,102 @@ impl FormStore {
         }
         Ok(())
     }
+}
+
+/// The WHERE condition (without the keyword) for a filter, with the values
+/// it binds. Every user-supplied value goes through a `?N` placeholder.
+fn filter_clause(filter: &ResponseFilter) -> (String, Vec<SqlValue>) {
+    let mut binds: Vec<SqlValue> = Vec::new();
+    let mut clauses = vec!["r.deleted = 0".to_string()];
+
+    let text = filter
+        .text
+        .as_deref()
+        .map(capped_text)
+        .filter(|t| !t.trim().is_empty());
+    if let Some(text) = text {
+        let pattern = bind(
+            &mut binds,
+            SqlValue::Text(like_contains(&json_fragment(&text))),
+        );
+        clauses.push(format!(
+            "EXISTS (SELECT 1 FROM answers a
+                     WHERE a.response_id = r.id AND a.value LIKE {pattern} ESCAPE '\\')"
+        ));
+    }
+
+    for (question_id, op, text) in filter.column.iter().take(MAX_COLUMN_FILTERS) {
+        let question = bind(&mut binds, SqlValue::Text(question_id.clone()));
+        let test = match op {
+            FilterOp::Equals => {
+                let value = bind(&mut binds, SqlValue::Text(json_encoded(text)));
+                format!("a.value = {value}")
+            }
+            FilterOp::Contains => {
+                let pattern = bind(
+                    &mut binds,
+                    SqlValue::Text(like_contains(&json_fragment(text))),
+                );
+                format!("a.value LIKE {pattern} ESCAPE '\\'")
+            }
+        };
+        clauses.push(format!(
+            "EXISTS (SELECT 1 FROM answers a
+                     WHERE a.response_id = r.id AND a.question_id = {question} AND {test})"
+        ));
+    }
+
+    if let Some(from) = filter.from {
+        let at = bind(&mut binds, SqlValue::Integer(from));
+        clauses.push(format!("r.sent_at >= {at}"));
+    }
+    if let Some(to) = filter.to {
+        let at = bind(&mut binds, SqlValue::Integer(to));
+        clauses.push(format!("r.sent_at <= {at}"));
+    }
+    (clauses.join(" AND "), binds)
+}
+
+/// Push a bound value and return its `?N` placeholder.
+fn bind(binds: &mut Vec<SqlValue>, value: SqlValue) -> String {
+    binds.push(value);
+    format!("?{}", binds.len())
+}
+
+/// The search text cut to [`MAX_SEARCH_CHARS`] characters.
+fn capped_text(text: &str) -> String {
+    text.chars().take(MAX_SEARCH_CHARS).collect()
+}
+
+/// The answer's JSON encoding as one string, quotes included. Answers are
+/// stored as JSON text, so this is what an exact match compares against.
+fn json_encoded(text: &str) -> String {
+    serde_json::to_string(&Value::String(text.to_owned())).unwrap_or_default()
+}
+
+/// The JSON encoding without its surrounding quotes, so a substring search
+/// finds text the way it is stored (for example `"` as `\"`).
+fn json_fragment(text: &str) -> String {
+    let encoded = json_encoded(text);
+    encoded
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// A LIKE pattern that matches `fragment` anywhere. `%`, `_` and the escape
+/// character `\` in the fragment are escaped so they match literally.
+fn like_contains(fragment: &str) -> String {
+    let mut out = String::from("%");
+    for ch in fragment.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('%');
+    out
 }
 
 fn bump(tx: &rusqlite::Transaction<'_>) -> Result<()> {
@@ -1335,5 +1519,301 @@ mod tests {
             .unwrap();
         assert_eq!(r3["b"], json!(2));
         assert!(!r3.contains_key("a"));
+    }
+
+    fn text_filter(text: &str) -> ResponseFilter {
+        ResponseFilter {
+            text: Some(text.to_string()),
+            ..Default::default()
+        }
+    }
+
+    fn column_filter(question: &str, op: FilterOp, text: &str) -> ResponseFilter {
+        ResponseFilter {
+            column: vec![(question.to_string(), op, text.to_string())],
+            ..Default::default()
+        }
+    }
+
+    fn filtered_ids(rows: Vec<StoredResponse>) -> Vec<String> {
+        rows.into_iter().map(|r| r.id).collect()
+    }
+
+    #[test]
+    fn text_search_matches_any_answer() {
+        let (_dir, mut store) = number_store();
+        store
+            .insert(
+                "r1",
+                "h1",
+                1,
+                &answers(&[("name", json!("Ada Lovelace")), ("note", json!("likes tea"))]),
+            )
+            .unwrap();
+        store
+            .insert(
+                "r2",
+                "h2",
+                2,
+                &answers(&[("name", json!("Bo")), ("note", json!("bring cake"))]),
+            )
+            .unwrap();
+
+        let hit = text_filter("lovelace");
+        assert_eq!(filtered_ids(store.page_filtered(0, 10, &hit).unwrap()), vec!["r1"]);
+        assert_eq!(store.count_filtered(&hit).unwrap(), 1);
+
+        // The second answer of r1 counts too, not only the first.
+        let tea = text_filter("tea");
+        assert_eq!(filtered_ids(store.page_filtered(0, 10, &tea).unwrap()), vec!["r1"]);
+
+        let none = text_filter("zebra");
+        assert!(store.page_filtered(0, 10, &none).unwrap().is_empty());
+        assert_eq!(store.count_filtered(&none).unwrap(), 0);
+
+        // Blank search text is no filter at all.
+        let blank = text_filter("   ");
+        assert_eq!(store.count_filtered(&blank).unwrap(), 2);
+    }
+
+    #[test]
+    fn text_search_ignores_ascii_case() {
+        let (_dir, mut store) = number_store();
+        store
+            .insert("r1", "h1", 1, &answers(&[("name", json!("Ada Lovelace"))]))
+            .unwrap();
+        assert_eq!(store.count_filtered(&text_filter("ADA")).unwrap(), 1);
+        assert_eq!(store.count_filtered(&text_filter("lOvElAcE")).unwrap(), 1);
+        // Equals is an exact match, so only the exact case passes.
+        assert_eq!(
+            store
+                .count_filtered(&column_filter("name", FilterOp::Equals, "ada lovelace"))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            store
+                .count_filtered(&column_filter("name", FilterOp::Contains, "ADA"))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn text_search_treats_wildcards_and_escape_as_plain_text() {
+        let (_dir, mut store) = number_store();
+        let rows = [
+            ("r1", "100% sure"),
+            ("r2", "1000 sure"),
+            ("r3", "a_b"),
+            ("r4", "axb"),
+            ("r5", "c:\\dir"),
+        ];
+        for (i, (id, value)) in rows.iter().enumerate() {
+            store
+                .insert(id, "h", i as i64, &answers(&[("q", json!(value))]))
+                .unwrap();
+        }
+
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 10, &text_filter("100%")).unwrap()),
+            vec!["r1"]
+        );
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 10, &text_filter("a_b")).unwrap()),
+            vec!["r3"]
+        );
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 10, &text_filter("\\")).unwrap()),
+            vec!["r5"]
+        );
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 10, &text_filter("%")).unwrap()),
+            vec!["r1"]
+        );
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 10, &text_filter("_")).unwrap()),
+            vec!["r3"]
+        );
+    }
+
+    #[test]
+    fn column_filter_needs_a_matching_answer_to_that_question() {
+        let (_dir, mut store) = number_store();
+        store
+            .insert("r1", "h1", 1, &answers(&[("q1", json!("yes")), ("q2", json!("x"))]))
+            .unwrap();
+        store
+            .insert("r2", "h2", 2, &answers(&[("q1", json!("no")), ("q2", json!("x"))]))
+            .unwrap();
+        store
+            .insert("r3", "h3", 3, &answers(&[("q1", json!("yes"))]))
+            .unwrap();
+        store
+            .insert("r4", "h4", 4, &answers(&[("q2", json!("y"))]))
+            .unwrap();
+
+        let yes = column_filter("q1", FilterOp::Equals, "yes");
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 10, &yes).unwrap()),
+            vec!["r1", "r3"]
+        );
+
+        // Equals is not a substring match, and it is case sensitive.
+        let partial = column_filter("q1", FilterOp::Equals, "ye");
+        assert_eq!(store.count_filtered(&partial).unwrap(), 0);
+        let capital = column_filter("q1", FilterOp::Equals, "Yes");
+        assert_eq!(store.count_filtered(&capital).unwrap(), 0);
+
+        let contains = column_filter("q1", FilterOp::Contains, "Y");
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 10, &contains).unwrap()),
+            vec!["r1", "r3"]
+        );
+
+        // Every column filter must pass, not just one.
+        let both = ResponseFilter {
+            column: vec![
+                ("q1".to_string(), FilterOp::Equals, "yes".to_string()),
+                ("q2".to_string(), FilterOp::Equals, "x".to_string()),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 10, &both).unwrap()),
+            vec!["r1"]
+        );
+    }
+
+    #[test]
+    fn date_range_is_inclusive_on_sent_at() {
+        let (_dir, mut store) = number_store();
+        for (id, at) in [("r1", 10), ("r2", 20), ("r3", 30)] {
+            store
+                .insert(id, "h", at, &answers(&[("q", json!("a"))]))
+                .unwrap();
+        }
+        let between = ResponseFilter {
+            from: Some(20),
+            to: Some(30),
+            ..Default::default()
+        };
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 10, &between).unwrap()),
+            vec!["r2", "r3"]
+        );
+        assert_eq!(store.count_filtered(&between).unwrap(), 2);
+
+        let gap = ResponseFilter {
+            from: Some(11),
+            to: Some(19),
+            ..Default::default()
+        };
+        assert_eq!(store.count_filtered(&gap).unwrap(), 0);
+
+        let until = ResponseFilter {
+            to: Some(20),
+            ..Default::default()
+        };
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 10, &until).unwrap()),
+            vec!["r1", "r2"]
+        );
+
+        let since = ResponseFilter {
+            from: Some(25),
+            ..Default::default()
+        };
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 10, &since).unwrap()),
+            vec!["r3"]
+        );
+    }
+
+    #[test]
+    fn paging_follows_the_filter_and_skips_deleted_rows() {
+        let (_dir, mut store) = number_store();
+        for i in 0..7i64 {
+            let value = if i % 2 == 0 { "match" } else { "other" };
+            store
+                .insert(
+                    &format!("r{i}"),
+                    "h",
+                    i,
+                    &answers(&[("q", json!(value))]),
+                )
+                .unwrap();
+        }
+        let filter = column_filter("q", FilterOp::Equals, "match");
+        assert_eq!(store.count_filtered(&filter).unwrap(), 4);
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 3, &filter).unwrap()),
+            vec!["r0", "r2", "r4"]
+        );
+        assert_eq!(
+            filtered_ids(store.page_filtered(3, 3, &filter).unwrap()),
+            vec!["r6"]
+        );
+        assert!(store.page_filtered(4, 3, &filter).unwrap().is_empty());
+
+        // A deleted match leaves both the page and the count.
+        assert!(store.delete("r2").unwrap());
+        assert_eq!(store.count_filtered(&filter).unwrap(), 3);
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 2, &filter).unwrap()),
+            vec!["r0", "r4"]
+        );
+        assert_eq!(
+            filtered_ids(store.page_filtered(2, 2, &filter).unwrap()),
+            vec!["r6"]
+        );
+
+        // A soft-deleted row is hidden from the filtered page and count too.
+        store
+            .conn
+            .execute("UPDATE responses SET deleted = 1 WHERE id = 'r4'", [])
+            .unwrap();
+        assert_eq!(store.count_filtered(&filter).unwrap(), 2);
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 10, &filter).unwrap()),
+            vec!["r0", "r6"]
+        );
+        let everything = ResponseFilter::default();
+        assert_eq!(
+            store.count_filtered(&everything).unwrap(),
+            store.live_count().unwrap()
+        );
+    }
+
+    #[test]
+    fn text_is_capped_and_extra_column_filters_are_ignored() {
+        let (_dir, mut store) = number_store();
+        let long = "a".repeat(MAX_SEARCH_CHARS);
+        store
+            .insert("r1", "h1", 1, &answers(&[("q", json!(long))]))
+            .unwrap();
+        // 201 characters are cut to 200, so the longer search still finds it.
+        let too_long = "a".repeat(MAX_SEARCH_CHARS + 1);
+        assert_eq!(store.count_filtered(&text_filter(&too_long)).unwrap(), 1);
+
+        let mut stored = Map::new();
+        for i in 0..10 {
+            stored.insert(format!("q{i}"), json!("v"));
+        }
+        store.insert("r2", "h2", 2, &stored).unwrap();
+        let mut column: Vec<(String, FilterOp, String)> = (0..10)
+            .map(|i| (format!("q{i}"), FilterOp::Equals, "v".to_string()))
+            .collect();
+        // The eleventh filter asks about a question nobody answered. It is
+        // ignored, so r2 still matches.
+        column.push(("missing".to_string(), FilterOp::Equals, "v".to_string()));
+        let filter = ResponseFilter {
+            column,
+            ..Default::default()
+        };
+        assert_eq!(
+            filtered_ids(store.page_filtered(0, 10, &filter).unwrap()),
+            vec!["r2"]
+        );
     }
 }

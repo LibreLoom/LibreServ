@@ -1,27 +1,43 @@
 /**
- * Luna Forms question type registry. Each type maps to a builder editor
- * (FormBuilder's question card), a responder screen (FormResponder), and a
+ * Luna Forms item type registry. Each type maps to a builder editor
+ * (FormBuilder's item card), a responder screen (FormResponder), and a
  * summary renderer (FormResponses). Adding a type is additive: a new entry
  * here plus an input branch in the responder — the `.lunaform` envelope
  * doesn't change.
+ *
+ * Every type has a `kind`:
+ * - `input`: the respondent gives an answer, stored under the item's id.
+ * - `layout`: shown to the respondent, takes no answer (text, headings, media).
+ * - `section`: starts a new page and carries the routing that follows it.
  */
 import {
   AlignLeft,
   CalendarDays,
   CheckSquare,
   CircleDot,
+  FileText,
   Hash,
+  Heading,
   HelpCircle,
+  Image as ImageIcon,
   ListOrdered,
   Mail,
+  Minus,
   Paperclip,
+  Rows3,
   Type,
   ToggleLeft,
+  Video,
 } from "lucide-react";
 import { computeFlow } from "../../../lib/formFlow.js";
 
 /**
+ * @typedef {"input" | "layout" | "section"} QuestionKind
+ */
+
+/**
  * @typedef {{
+ *   kind: QuestionKind,
  *   label: string,
  *   icon: import("react").ElementType,
  *   hint: string,
@@ -35,7 +51,9 @@ import { computeFlow } from "../../../lib/formFlow.js";
 /**
  * Per-type settings on a question. `options` is the editor's list — `null`
  * clears it when the type stops taking options. `optionIds` only exists while
- * the builder reads the doc (never serialized).
+ * the builder reads the doc (never serialized). `routes` maps an answer to the
+ * id of the section it jumps to. `url` is the link or media address a layout
+ * block shows.
  *
  * @typedef {{
  *   options?: string[] | null,
@@ -43,6 +61,8 @@ import { computeFlow } from "../../../lib/formFlow.js";
  *   allowOther?: boolean,
  *   min?: number | null,
  *   max?: number | null,
+ *   routes?: Record<string, string>,
+ *   url?: string,
  *   [key: string]: any,
  * }} QuestionConfig
  */
@@ -50,14 +70,19 @@ import { computeFlow } from "../../../lib/formFlow.js";
 /**
  * A rule: when `conditions` (a group, see `formConditions.js`) holds, apply
  * each of `actions` (show, hide, require, optional, enable, disable).
- * @typedef {{ conditions?: any, actions?: string[] }} QuestionLogic
+ * @typedef {{ conditions: any, actions: string[] }} QuestionLogic
  */
 
 /**
- * One question in a `.lunaform` document. Every field is optional on purpose:
- * the document is JSON from the drive, `parseFormDocument` only guarantees the
- * entries are objects, and a form written by a newer Luna carries fields this
- * version doesn't know — they pass through untouched.
+ * One item in a `.lunaform` document (an input, a layout block or a section).
+ * Every field is optional on purpose: the document is JSON from the drive,
+ * `parseFormDocument` only guarantees the entries are objects, and a form
+ * written by a newer Luna carries fields this version doesn't know — they pass
+ * through untouched.
+ *
+ * `afterSection` is set on a section and says where the respondent goes once
+ * it is done: `continue` (the next section), a section id, or `submit`.
+ * `width` lays an item out beside its neighbour when it is `half`.
  *
  * @typedef {{
  *   id?: string,
@@ -86,18 +111,21 @@ import { computeFlow } from "../../../lib/formFlow.js";
 /** @type {Record<string, QuestionType>} */
 export const QUESTION_TYPES = {
   short_text: {
+    kind: "input",
     label: "Short answer",
     icon: Type,
     hint: "One line of text, like a name or a place.",
     summary: "list",
   },
   long_text: {
+    kind: "input",
     label: "Long answer",
     icon: AlignLeft,
     hint: "A few sentences or paragraphs.",
     summary: "list",
   },
   choice: {
+    kind: "input",
     label: "Multiple choice",
     icon: CircleDot,
     hint: "Pick exactly one option.",
@@ -105,6 +133,7 @@ export const QUESTION_TYPES = {
     summary: "bars",
   },
   multi_choice: {
+    kind: "input",
     label: "Checkboxes",
     icon: CheckSquare,
     hint: "Pick as many options as apply.",
@@ -113,6 +142,7 @@ export const QUESTION_TYPES = {
     summary: "bars",
   },
   dropdown: {
+    kind: "input",
     label: "Dropdown",
     icon: ListOrdered,
     hint: "Pick one option from a compact list.",
@@ -120,12 +150,14 @@ export const QUESTION_TYPES = {
     summary: "bars",
   },
   date: {
+    kind: "input",
     label: "Date",
     icon: CalendarDays,
     hint: "A day on the calendar.",
     summary: "list",
   },
   yes_no: {
+    kind: "input",
     label: "Yes or no",
     icon: ToggleLeft,
     hint: "A quick yes/no pick.",
@@ -133,21 +165,66 @@ export const QUESTION_TYPES = {
     summary: "bars",
   },
   number: {
+    kind: "input",
     label: "Number",
     icon: Hash,
     hint: "A number, like a count, a price, or an age. Results show the total and the average.",
     summary: "number",
   },
   email: {
+    kind: "input",
     label: "Email",
     icon: Mail,
     hint: "An email address. Luna checks that it looks like one.",
     summary: "list",
   },
   file: {
+    kind: "input",
     label: "File",
     icon: Paperclip,
     hint: "A photo or PDF. Only people who can edit this form can open it.",
+    summary: "list",
+  },
+  section: {
+    kind: "section",
+    label: "Section",
+    icon: Rows3,
+    hint: "Starts a new page.",
+    summary: "list",
+  },
+  text: {
+    kind: "layout",
+    label: "Text block",
+    icon: FileText,
+    hint: "A block of plain text shown to the respondent.",
+    summary: "list",
+  },
+  heading: {
+    kind: "layout",
+    label: "Heading",
+    icon: Heading,
+    hint: "A large title that breaks up the form.",
+    summary: "list",
+  },
+  divider: {
+    kind: "layout",
+    label: "Divider",
+    icon: Minus,
+    hint: "A thin line between parts of the form.",
+    summary: "list",
+  },
+  image: {
+    kind: "layout",
+    label: "Image",
+    icon: ImageIcon,
+    hint: "A picture shown in the form.",
+    summary: "list",
+  },
+  video: {
+    kind: "layout",
+    label: "Video",
+    icon: Video,
+    hint: "A video shown in the form.",
     summary: "list",
   },
 };
@@ -180,22 +257,70 @@ export function isEmailAddress(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value ?? "").trim());
 }
 
+/** Every registered type id, input, layout and section alike. */
 export const QUESTION_TYPE_IDS = Object.keys(QUESTION_TYPES);
+
+/** Type ids whose items take an answer. */
+export const INPUT_TYPE_IDS = QUESTION_TYPE_IDS.filter((id) => QUESTION_TYPES[id].kind === "input");
+
+/**
+ * The add menu's groups, in order. Each group is a title and the type ids
+ * under it.
+ * @type {{ title: string, types: string[] }[]}
+ */
+export const ADDABLE_GROUPS = [
+  { title: "Questions", types: INPUT_TYPE_IDS },
+  { title: "Layout", types: ["section", "text", "heading", "divider", "image", "video"] },
+];
 
 /** @type {QuestionType} */
 const FALLBACK_TYPE = {
+  kind: "input",
   label: "Question",
   icon: HelpCircle,
   hint: "",
   summary: "list",
 };
 
-/** Type info for `type`; unknown future types degrade to a text-ish card. */
+/**
+ * Type info for `type`. Unknown future types degrade to a text-ish input card,
+ * so they still take an answer.
+ */
 export function typeInfo(type) {
   return QUESTION_TYPES[type] || { ...FALLBACK_TYPE, label: type || "Question" };
 }
 
-/** Fresh per-type config bag for a new question. */
+/** Does this type take an answer? Unknown types count as inputs. */
+export function isInputType(type) {
+  return typeInfo(type).kind === "input";
+}
+
+/** Is this a layout block (text, heading, divider, image, video)? */
+export function isLayoutType(type) {
+  return typeInfo(type).kind === "layout";
+}
+
+/** Is this a section, which starts a new page? */
+export function isSectionType(type) {
+  return typeInfo(type).kind === "section";
+}
+
+/** Can a logic rule read this item's answer? Only input items can trigger a rule. */
+export function canTriggerLogic(type) {
+  return isInputType(type);
+}
+
+/**
+ * Can a skip rule read this item's answer? Only types with a fixed set of
+ * answers (options or yes/no) can be the trigger, because the rule picks one of
+ * those answers to match.
+ */
+export function canTriggerSkip(type) {
+  const info = typeInfo(type);
+  return isInputType(type) && Boolean(info.options || info.fixedOptions);
+}
+
+/** Fresh per-type config bag for a new item. */
 export function defaultConfig(type) {
   return typeInfo(type).options ? { options: ["Option 1"] } : {};
 }
@@ -203,15 +328,6 @@ export function defaultConfig(type) {
 /** Types whose answers are picked from options the editor writes. */
 export function hasEditableOptions(type) {
   return Boolean(typeInfo(type).options);
-}
-
-/**
- * Skip rules match an exact stored answer, so only questions with a fixed
- * set of answers can trigger one.
- */
-export function canTriggerSkip(type) {
-  const info = typeInfo(type);
-  return Boolean(info.options || info.fixedOptions);
 }
 
 /**
@@ -233,46 +349,11 @@ export function answerOptions(question) {
 }
 
 /**
- * Is this question hidden for these answers? A question is hidden by its own
- * logic, or because it sits on a section the respondent never reaches. See
- * `computeFlow` in `formFlow.js` for the rules.
- *
- * @param {FormQuestion} question
- * @param {FormQuestion[]} questions in display order
- * @param {Record<string, unknown>} answers
+ * Does an answer value count as filled in? Used for required gating. A layout
+ * block or section takes no answer, so it never blocks a respondent.
  */
-export function isQuestionSkipped(question, questions, answers) {
-  const state = computeFlow(questions, answers || {}).get(question?.id);
-  return state ? !state.visible : false;
-}
-
-/**
- * The blocks to show for a set of answers. Forms with no logic and no
- * sections skip the work. The same array comes back while the visible set
- * stays the same, so React can bail out of re-rendering.
- * @param {FormQuestion[]} questions
- */
-export function buildQuestionVisibility(questions) {
-  const list = Array.isArray(questions) ? questions : [];
-  const indexed = list.filter(Boolean);
-  if (!indexed.some((q) => q.logic || q.type === "section")) return () => indexed;
-  let visible = indexed;
-  return (/** @type {Record<string, unknown>} */ answers) => {
-    const flow = computeFlow(indexed, answers || {});
-    const next = indexed.filter((question) => flow.get(question.id)?.visible);
-    const same = next.length === visible.length && next.every((question, i) => question === visible[i]);
-    if (!same) visible = next.length === indexed.length ? indexed : next;
-    return visible;
-  };
-}
-
-/** Questions the respondent should see, given the answers so far. */
-export function visibleQuestions(questions, answers) {
-  return buildQuestionVisibility(questions)(answers);
-}
-
-/** Does an answer value count as filled in? Used for required gating. */
-export function isAnswered(_question, value) {
+export function isAnswered(question, value) {
+  if (question && !isInputType(question.type)) return true;
   if (Array.isArray(value)) return value.length > 0;
   return value != null && String(value).trim() !== "";
 }
@@ -295,12 +376,14 @@ export function formatAnswer(question, value, separator = ", ") {
 /**
  * Fold responses into a per-question summary. Choice-ish types get counts
  * per option (options with zero answers still show); text-ish types get the
- * list of answers.
+ * list of answers. Layout blocks and sections have no answers, so they
+ * summarize to `{ kind: "none" }`.
  *
  * @param {FormQuestion} question
  * @param {AnsweredRecord[]} responses latest-wins records
  */
 export function summarizeAnswers(question, responses) {
+  if (!isInputType(question?.type)) return { kind: "none" };
   const info = typeInfo(question?.type);
   const answered = responses
     .map((r) => (r && typeof r === "object" ? r.answers : null))
@@ -343,3 +426,42 @@ export function summarizeAnswers(question, responses) {
 
 /** What people see after sending when the form has no thank-you message of its own. */
 export const DEFAULT_THANK_YOU = "Response submitted.";
+
+export { buildItemStates } from "../../../lib/formLogic.js";
+
+/**
+ * The items a respondent sees for these answers, in display order: logic
+ * rules, variables and section routing all applied (see `computeFlow`).
+ *
+ * @param {any[]} items
+ * @param {Record<string, unknown>} answers
+ * @param {Array<{ id: string, expression: string }>} [variables]
+ * @returns {any[]}
+ */
+export function visibleQuestions(items, answers, variables = []) {
+  const list = Array.isArray(items) ? items : [];
+  const flow = computeFlow(list, answers ?? {}, new Date(), variables);
+  return list.filter((item) => item && flow.get(item.id)?.visible === true);
+}
+
+/**
+ * A function from answers to the items that are visible for them, in display
+ * order. Like buildItemStates, it returns the same array for the same answers
+ * object, so callers can memoize on it.
+ *
+ * @param {any[]} items
+ * @param {Array<{ id: string, expression: string }>} [variables]
+ * @returns {(answers: Record<string, unknown>) => any[]}
+ */
+export function buildQuestionVisibility(items, variables = []) {
+  const list = Array.isArray(items) ? items : [];
+  let lastAnswers;
+  /** @type {any[] | null} */
+  let lastResult = null;
+  return (answers) => {
+    if (lastResult && answers === lastAnswers) return lastResult;
+    lastAnswers = answers;
+    lastResult = visibleQuestions(list, answers, variables);
+    return lastResult;
+  };
+}

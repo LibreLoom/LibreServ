@@ -7,8 +7,14 @@
  * may carry `logic = { conditions: Group, actions: Action[] }`. A Group is
  * `{ type: "group", operator: "and" | "or", items: (Condition | Group)[] }`,
  * and a Condition is defined in `formConditions.js`.
+ *
+ * A Condition's `questionId` (and `valueQuestionId`) may also be a variable id
+ * (`v_...`). Its value is the variable's evaluated value from `formFormula.js`,
+ * computed once from all answers. Variables are not items, so the earlier-input
+ * rule does not apply to them.
  */
 import { evaluateCondition } from "./formConditions.js";
+import { evaluateVariables } from "./formFormula.js";
 
 /**
  * Item types that take no answer, so a condition can never read them. Kept
@@ -117,22 +123,62 @@ function isInput(item) {
   return Boolean(item) && typeof item === "object" && !NON_INPUT.has(item.type);
 }
 
+/** @param {Record<string, any>} obj @param {string} key */
+const hasOwnKey = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
+/**
+ * The day "today" means for formulas, as YYYY-MM-DD in local time. An
+ * unreadable moment gives an empty string.
+ * @param {Date | number | string} now
+ * @returns {string}
+ */
+function localDay(now) {
+  if (typeof now === "string" && /^\d{4}-\d{2}-\d{2}/.test(now)) return now.slice(0, 10);
+  const date = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/**
+ * The values of every variable for these answers. Empty when there are none.
+ * @param {any} variables
+ * @param {Record<string, any>} answers
+ * @param {Date | number | string} now
+ * @returns {Record<string, number | string | boolean>}
+ */
+function variableValuesFor(variables, answers, now) {
+  const list = Array.isArray(variables)
+    ? variables.filter((v) => v && typeof v === "object" && typeof v.id === "string")
+    : [];
+  if (list.length === 0) return {};
+  return evaluateVariables(list, answers, localDay(now));
+}
+
 /**
  * Work out the state of every item in display order. Each item sees only the
  * earlier input items that are visible at that point. A section that is
  * hidden hides every item after it, up to the next section.
  *
+ * `variableValues` holds the evaluated value of each variable, keyed by `v_` id.
+ * A condition may read a variable from it, and it is never blocked by order.
+ *
  * @param {any[]} items
  * @param {Record<string, any>} answers
  * @param {Date | number | string} now
+ * @param {Record<string, number | string | boolean>} variableValues
  * @returns {Array<{ visible: boolean, required: boolean, enabled: boolean }>}
  */
-function computeStates(items, answers, now) {
+function computeStates(items, answers, now, variableValues) {
   /** @type {Map<string, number>} */
   const indexById = new Map();
   items.forEach((item, index) => {
     if (item && item.id != null && !indexById.has(item.id)) indexById.set(item.id, index);
   });
+
+  // Variable ids (`v_`) and question ids (`q_`) never collide, so one scope holds both.
+  const hasVariables = Object.keys(variableValues).length > 0;
+  const scope = hasVariables ? { ...answers, ...variableValues } : answers;
 
   /** @type {boolean[]} */
   const visible = [];
@@ -144,15 +190,19 @@ function computeStates(items, answers, now) {
     const logic = item?.logic;
 
     if (logic && typeof logic === "object" && Array.isArray(logic.actions)) {
-      // Only an earlier input that is still visible can fire a condition.
+      // Only an earlier input that is still visible can fire a condition. A
+      // variable is always readable, because it is computed from all answers.
       const getQuestion = (questionId) => {
+        if (typeof questionId === "string" && hasOwnKey(variableValues, questionId)) {
+          return { id: questionId, variable: true };
+        }
         const earlier = indexById.get(questionId);
         if (earlier === undefined || earlier >= index) return undefined;
         const trigger = items[earlier];
         if (!isInput(trigger) || !visible[earlier]) return undefined;
         return trigger;
       };
-      const matched = evaluateGroup(logic.conditions, answers, getQuestion, now);
+      const matched = evaluateGroup(logic.conditions, scope, getQuestion, now);
       for (const action of logic.actions) {
         if (action === "show") state.visible = matched;
         else if (action === "hide" && matched) state.visible = false;
@@ -184,11 +234,14 @@ function computeStates(items, answers, now) {
  * @param {any[]} items
  * @param {Record<string, any>} answers
  * @param {Date | number | string} [now]
+ * @param {Array<{ id: string, expression: string }>} [variables] the form's variables, evaluated once per call
  * @returns {Map<string, { visible: boolean, required: boolean, enabled: boolean }>}
  */
-export function itemStates(items, answers, now = new Date()) {
+export function itemStates(items, answers, now = new Date(), variables = []) {
   const list = Array.isArray(items) ? items : [];
-  const states = computeStates(list, answers ?? {}, now);
+  const safeAnswers = answers ?? {};
+  const values = variableValuesFor(variables, safeAnswers, now);
+  const states = computeStates(list, safeAnswers, now, values);
   const map = new Map();
   list.forEach((item, index) => {
     if (item && item.id != null) map.set(item.id, states[index]);
@@ -201,11 +254,14 @@ export function itemStates(items, answers, now = new Date()) {
  *
  * @param {any[]} items
  * @param {Record<string, any>} answers
+ * @param {Array<{ id: string, expression: string }>} [variables]
  * @returns {any[]}
  */
-export function visibleItems(items, answers) {
+export function visibleItems(items, answers, variables = []) {
   const list = Array.isArray(items) ? items : [];
-  const states = computeStates(list, answers ?? {}, new Date());
+  const safeAnswers = answers ?? {};
+  const values = variableValuesFor(variables, safeAnswers, new Date());
+  const states = computeStates(list, safeAnswers, new Date(), values);
   return list.filter((item, index) => item && states[index].visible);
 }
 
@@ -214,9 +270,10 @@ export function visibleItems(items, answers) {
  * answers object it saw and returns the same Map for that same object.
  *
  * @param {any[]} items
+ * @param {Array<{ id: string, expression: string }>} [variables]
  * @returns {(answers: Record<string, unknown>) => Map<string, { visible: boolean, required: boolean, enabled: boolean }>}
  */
-export function buildItemStates(items) {
+export function buildItemStates(items, variables = []) {
   const list = Array.isArray(items) ? items : [];
   let lastAnswers;
   /** @type {Map<string, { visible: boolean, required: boolean, enabled: boolean }> | null} */
@@ -224,7 +281,7 @@ export function buildItemStates(items) {
   return (answers) => {
     if (lastResult && answers === lastAnswers) return lastResult;
     lastAnswers = answers;
-    lastResult = itemStates(list, answers);
+    lastResult = itemStates(list, answers, undefined, variables);
     return lastResult;
   };
 }
@@ -255,19 +312,26 @@ function pruneGroup(node, isValid) {
 /**
  * Clean stored logic for the item at `index`. Drops every condition whose
  * trigger (or `valueQuestionId`) is missing, is a section or layout block, or
- * comes at or after this item. Drops unknown actions. Returns null when no
- * conditions or no actions remain.
+ * comes at or after this item. A known variable id is always kept. Drops
+ * unknown actions. Returns null when no conditions or no actions remain.
  *
  * @param {{ conditions?: any, actions?: any[] } | null | undefined} logic
  * @param {any[]} items
  * @param {number} index
+ * @param {Array<{ id: string, expression: string }>} [variables]
  * @returns {{ conditions: any, actions: string[] } | null}
  */
-export function sanitizeLogic(logic, items, index) {
+export function sanitizeLogic(logic, items, index, variables = []) {
   if (!logic || typeof logic !== "object") return null;
   const list = Array.isArray(items) ? items : [];
+  const variableIds = new Set(
+    (Array.isArray(variables) ? variables : [])
+      .map((v) => v?.id)
+      .filter((id) => typeof id === "string"),
+  );
   const isValid = (questionId) => {
     if (typeof questionId !== "string" || questionId === "") return false;
+    if (variableIds.has(questionId)) return true;
     const earlier = list.findIndex((item) => item && item.id === questionId);
     return earlier >= 0 && earlier < index && isInput(list[earlier]);
   };

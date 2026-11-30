@@ -1,0 +1,171 @@
+[
+  {
+    "name": "walks pages in order and stops at submit",
+    "questions": [
+      { "id": "q1", "type": "choice", "routes": { "Skip": "s3" } },
+      { "id": "s2", "type": "section" },
+      { "id": "q2", "type": "short_text", "required": true },
+      { "id": "s3", "type": "section", "afterSection": "submit" },
+      { "id": "q3", "type": "short_text", "required": true },
+      { "id": "s4", "type": "section" },
+      { "id": "q4", "type": "short_text", "required": true }
+    ],
+    "answers": { "q1": "Go" },
+    "expect": {
+      "q1": [true, false, true],
+      "s2": [true, false, true],
+      "q2": [true, true, true],
+      "s3": [true, false, true],
+      "q3": [true, true, true],
+      "s4": [false, false, false],
+      "q4": [false, false, false]
+    }
+  },
+  {
+    "name": "a route jumps over the pages between",
+    "questions": [
+      { "id": "q1", "type": "choice", "routes": { "Skip": "s3" } },
+      { "id": "s2", "type": "section" },
+      { "id": "q2", "type": "short_text", "required": true },
+      { "id": "s3", "type": "section", "afterSection": "submit" },
+      { "id": "q3", "type": "short_text", "required": true }
+    ],
+    "answers": { "q1": "Skip" },
+    "expect": {
+      "q1": [true, false, true],
+      "s2": [false, false, false],
+      "q2": [false, false, false],
+      "s3": [true, false, true],
+      "q3": [true, true, true]
+    }
+  },
+  {
+    "name": "a hidden section is passed over",
+    "questions": [
+      { "id": "q1", "type": "choice" },
+      {
+        "id": "s2",
+        "type": "section",
+        "logic": {
+          "conditions": {
+            "type": "group",
+            "operator": "and",
+            "items": [{ "type": "condition", "questionId": "q1", "op": "equals", "value": "Never" }]
+          },
+          "actions": ["show"]
+        }
+      },
+      { "id": "q2", "type": "short_text", "required": true },
+      { "id": "s3", "type": "section", "afterSection": "submit" },
+      { "id": "q3", "type": "short_text", "required": true }
+    ],
+    "answers": { "q1": "Go" },
+    "expect": {
+      "s2": [false, false, false],
+      "q2": [false, false, false],
+      "s3": [true, false, true],
+      "q3": [true, true, true]
+    }
+  },
+  {
+    "name": "routing that loops ends",
+    "questions": [
+      { "id": "s1", "type": "section", "afterSection": "s2" },
+      { "id": "a", "type": "short_text" },
+      { "id": "s2", "type": "section", "afterSection": "s1" },
+      { "id": "b", "type": "short_text" }
+    ],
+    "answers": {},
+    "expect": {
+      "s1": [true, false, true],
+      "a": [true, false, true],
+      "s2": [true, false, true],
+      "b": [true, false, true]
+    }
+  },
+  {
+    "name": "a hidden question cannot trigger a later rule",
+    "questions": [
+      { "id": "q1", "type": "yes_no" },
+      {
+        "id": "q2",
+        "type": "short_text",
+        "logic": {
+          "conditions": {
+            "type": "group",
+            "operator": "and",
+            "items": [{ "type": "condition", "questionId": "q1", "op": "equals", "value": "no" }]
+          },
+          "actions": ["hide"]
+        }
+      },
+      {
+        "id": "q3",
+        "type": "short_text",
+        "logic": {
+          "conditions": {
+            "type": "group",
+            "operator": "and",
+            "items": [{ "type": "condition", "questionId": "q2", "op": "equals", "value": "x" }]
+          },
+          "actions": ["hide"]
+        }
+      }
+    ],
+    "answers": { "q1": "no", "q2": "x" },
+    "expect": {
+      "q1": [true, false, true],
+      "q2": [false, false, true],
+      "q3": [true, false, true]
+    }
+  },
+  {
+    "name": "a rule cannot read a question that comes after it",
+    "questions": [
+      {
+        "id": "q1",
+        "type": "short_text",
+        "logic": {
+          "conditions": {
+            "type": "group",
+            "operator": "and",
+            "items": [{ "type": "condition", "questionId": "q2", "op": "equals", "value": "x" }]
+          },
+          "actions": ["show"]
+        }
+      },
+      { "id": "q2", "type": "short_text" }
+    ],
+    "answers": { "q2": "x" },
+    "expect": {
+      "q1": [false, false, true],
+      "q2": [true, false, true]
+    }
+  },
+  {
+    "name": "the first routed question on a page decides",
+    "questions": [
+      { "id": "q1", "type": "choice", "routes": { "A": "s3" } },
+      { "id": "q2", "type": "dropdown", "routes": { "A": "s2" } },
+      { "id": "s2", "type": "section", "afterSection": "submit" },
+      { "id": "qa", "type": "short_text" },
+      { "id": "s3", "type": "section" },
+      { "id": "qb", "type": "short_text" }
+    ],
+    "answers": { "q1": "A", "q2": "A" },
+    "expect": {
+      "q1": [true, false, true],
+      "q2": [true, false, true],
+      "s2": [false, false, false],
+      "qa": [false, false, false],
+      "s3": [true, false, true],
+      "qb": [true, false, true]
+    }
+  },
+  {
+    "name": "a layout block is never required",
+    "questions": [{ "id": "h", "type": "heading", "required": true }],
+    "answers": {},
+    "expect": { "h": [true, false, true] }
+  }
+]

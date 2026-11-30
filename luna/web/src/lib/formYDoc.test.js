@@ -12,6 +12,7 @@ import {
   patchFormVariable,
   removeFormVariable,
   formCollabAdapter,
+  formMap,
   moveFormQuestion,
   observeForm,
   patchFormQuestion,
@@ -26,6 +27,21 @@ import {
   setFormOptionLabel,
   setFormTitle,
 } from "./formYDoc.js";
+
+/** A logic group of AND conditions. */
+function group(items, operator = "and") {
+  return { type: "group", operator, items };
+}
+
+/** A condition on one earlier question. */
+function cond(questionId, op = "equals", value = "no") {
+  return { type: "condition", questionId, op, value };
+}
+
+/** The logic Y.Map of the question at `index`. */
+function logicMapAt(doc, index) {
+  return formMap(doc).get("questions").get(index).get("logic");
+}
 
 describe("formYDoc", () => {
   it("reuses unchanged questions across local and remote edits", () => {
@@ -76,7 +92,7 @@ describe("formYDoc", () => {
           image: "photos/cake.jpg",
           imageAlt: "A layered cake",
           config: { options: ["Yes", "No"], allowOther: true },
-          logic: { conditions: { type: "group", operator: "and", children: [{ type: "condition", questionId: "q_0", op: "equals", value: "yes" }] }, actions: ["hide"] },
+          logic: { conditions: group([cond("q_0", "equals", "yes")]), actions: ["hide"] },
         },
       ],
     });
@@ -98,7 +114,7 @@ describe("formYDoc", () => {
     expect(read.questions[0].imageAlt).toBe("A layered cake");
     expect(read.questions[0].config.allowOther).toBe(true);
     expect(read.questions[0].config.options).toEqual(["Yes", "No"]);
-    expect(read.questions[0].logic).toEqual({ conditions: { type: "group", operator: "and", children: [{ type: "condition", questionId: "q_0", op: "equals", value: "yes" }] }, actions: ["hide"] });
+    expect(read.questions[0].logic).toEqual({ conditions: group([cond("q_0", "equals", "yes")]), actions: ["hide"] });
     doc.destroy();
   });
 
@@ -160,8 +176,8 @@ describe("formYDoc", () => {
     const doc = new Y.Doc();
     seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));
     addFormQuestion(doc, { v: 1, id: "a", type: "yes_no", label: "Coming?", config: {} });
-    addFormQuestion(doc, { v: 1, id: "b", type: "short_text", label: "Meal", config: {}, logic: { conditions: { type: "group", operator: "and", children: [{ type: "condition", questionId: "a", op: "equals", value: "no" }] }, actions: ["hide"] } });
-    addFormQuestion(doc, { v: 1, id: "c", type: "short_text", label: "Car", config: {}, logic: { conditions: { type: "group", operator: "and", children: [{ type: "condition", questionId: "a", op: "equals", value: "no" }] }, actions: ["hide"] } });
+    addFormQuestion(doc, { v: 1, id: "b", type: "short_text", label: "Meal", config: {}, logic: { conditions: group([cond("a")]), actions: ["hide"] } });
+    addFormQuestion(doc, { v: 1, id: "c", type: "short_text", label: "Car", config: {}, logic: { conditions: group([cond("a")]), actions: ["hide"] } });
     moveFormQuestion(doc, 1, 0); // b now before its trigger
     expect(readForm(doc).questions.find((q) => q.id === "b").logic).toBeUndefined();
     const removed = removeFormQuestion(doc, "a");
@@ -170,6 +186,58 @@ describe("formYDoc", () => {
     // Undo puts it back where it was.
     addFormQuestion(doc, removed.question, removed.index);
     expect(readForm(doc).questions.map((q) => q.id)).toEqual(["b", "a", "c"]);
+    doc.destroy();
+  });
+
+  it("prunes a rule when its trigger is deleted, and keeps the conditions that still resolve", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));
+    addFormQuestion(doc, { v: 1, id: "a", type: "yes_no", label: "A", config: {} });
+    addFormQuestion(doc, { v: 1, id: "b", type: "yes_no", label: "B", config: {} });
+    addFormQuestion(doc, {
+      v: 1, id: "c", type: "short_text", label: "C", config: {},
+      logic: { conditions: group([cond("a"), cond("b")]), actions: ["show"] },
+    });
+    removeFormQuestion(doc, "a");
+    const c = readForm(doc).questions.find((q) => q.id === "c");
+    expect(c.logic).toEqual({ conditions: group([cond("b")]), actions: ["show"] });
+    // The stored copy was rewritten, not just filtered on read.
+    expect(JSON.parse(logicMapAt(doc, 1).get("conditions"))).toEqual(group([cond("b")]));
+    doc.destroy();
+  });
+
+  it("keeps a rule on a variable when questions are added, moved or removed", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));
+    addFormVariable(doc, { id: "v_total", name: "Total", expression: "1" });
+    const rule = { conditions: group([cond("v_total", "greater_than", "5")]), actions: ["show"] };
+    addFormQuestion(doc, { v: 1, id: "a", type: "short_text", label: "A", config: {}, logic: rule });
+    addFormQuestion(doc, { v: 1, id: "b", type: "short_text", label: "B", config: {} });
+    moveFormQuestion(doc, 1, 0);
+    removeFormQuestion(doc, "b");
+    expect(readForm(doc).questions.find((q) => q.id === "a").logic).toEqual(rule);
+    doc.destroy();
+  });
+
+  it("prunes a rule when its trigger is moved after the dependent", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));
+    addFormQuestion(doc, { v: 1, id: "a", type: "yes_no", label: "A", config: {} });
+    addFormQuestion(doc, { v: 1, id: "b", type: "short_text", label: "B", config: {}, logic: { conditions: group([cond("a")]), actions: ["hide"] } });
+    expect(readForm(doc).questions[1].logic).toBeDefined();
+    moveFormQuestion(doc, 0, 1); // a moves after b, so b can no longer read it
+    const read = readForm(doc);
+    expect(read.questions.map((q) => q.id)).toEqual(["b", "a"]);
+    expect(read.questions[0]).not.toHaveProperty("logic");
+    expect(formMap(doc).get("questions").get(0).has("logic")).toBe(false);
+    doc.destroy();
+  });
+
+  it("prunes a rule that points forward when it is added", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));
+    addFormQuestion(doc, { v: 1, id: "a", type: "short_text", label: "A", config: {}, logic: { conditions: group([cond("later")]), actions: ["hide"] } });
+    expect(readForm(doc).questions[0]).not.toHaveProperty("logic");
     doc.destroy();
   });
 
@@ -222,7 +290,7 @@ describe("formYDoc", () => {
   });
   it("keeps new question keys, config keys and form variables as their own entries", () => {
     const doc = new Y.Doc();
-    const group = { type: "group", operator: "or", children: [{ type: "condition", questionId: "a", op: "is_empty" }] };
+    const orGroup = group([{ type: "condition", questionId: "a", op: "is_empty" }], "or");
     seedForm(doc, JSON.stringify({
       version: 2,
       title: "T",
@@ -236,7 +304,7 @@ describe("formYDoc", () => {
           label: "M",
           config: { rows: ["R1"], columns: ["C1", "C2"], step: 5, maxLength: 20, mask: "99-99", url: "https://example.com" },
           routes: { Yes: "s" },
-          logic: { conditions: group, actions: ["require", "enable"] },
+          logic: { conditions: orGroup, actions: ["require", "enable"] },
         },
       ],
     }));
@@ -246,7 +314,7 @@ describe("formYDoc", () => {
     expect(read.questions[1].width).toBe("half");
     expect(read.questions[2].config).toMatchObject({ rows: ["R1"], columns: ["C1", "C2"], step: 5, maxLength: 20, mask: "99-99" });
     expect(read.questions[2].routes).toEqual({ Yes: "s" });
-    expect(read.questions[2].logic).toEqual({ conditions: group, actions: ["require", "enable"] });
+    expect(read.questions[2].logic).toEqual({ conditions: orGroup, actions: ["require", "enable"] });
     doc.destroy();
   });
 
@@ -272,7 +340,7 @@ describe("formYDoc", () => {
   it("patches logic, extras and form fields, and clears them with null", () => {
     const doc = new Y.Doc();
     seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [{ id: "a", type: "short_text", label: "A", config: {} }] }));
-    const logic = { conditions: { type: "group", operator: "and", children: [] }, actions: ["hide"] };
+    const logic = { conditions: group([]), actions: ["hide"] };
     patchFormQuestion(doc, "a", { logic, afterSection: "submit", config: { step: 2 } });
     setFormField(doc, "custom", [{ id: "v", name: "N" }]);
     setFormField(doc, "variables", [{ id: "ignored", expression: "1" }]);
@@ -289,6 +357,94 @@ describe("formYDoc", () => {
     expect(read.questions[0]).not.toHaveProperty("afterSection");
     expect(read.questions[0].config).not.toHaveProperty("step");
     expect(read).not.toHaveProperty("custom");
+    doc.destroy();
+  });
+
+  it("stores a rule as a JSON string of its conditions and a list of actions", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 4, title: "T", questions: [
+      { id: "a", type: "yes_no", label: "A", config: {} },
+      { id: "b", type: "short_text", label: "B", config: {} },
+    ] }));
+    const rule = { conditions: group([cond("a", "equals", "yes")]), actions: ["show", "require"] };
+    patchFormQuestion(doc, "b", { logic: rule });
+    const map = logicMapAt(doc, 1);
+    expect(map).toBeInstanceOf(Y.Map);
+    expect(typeof map.get("conditions")).toBe("string");
+    expect(JSON.parse(map.get("conditions"))).toEqual(rule.conditions);
+    expect(map.get("actions")).toBeInstanceOf(Y.Array);
+    expect(map.get("actions").toArray()).toEqual(["show", "require"]);
+    expect(readForm(doc).questions[1].logic).toEqual(rule);
+    doc.destroy();
+  });
+
+  it("merges two people toggling different actions on one rule", () => {
+    const first = new Y.Doc();
+    seedForm(first, JSON.stringify({ version: 4, title: "T", questions: [
+      { id: "a", type: "yes_no", label: "A", config: {} },
+      { id: "b", type: "short_text", label: "B", config: {} },
+    ] }));
+    patchFormQuestion(first, "b", { logic: { conditions: group([cond("a")]), actions: ["hide", "enable"] } });
+    const second = new Y.Doc();
+    Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
+    // Each person edits the action list directly, as the rule editor does.
+    first.transact(() => logicMapAt(first, 1).get("actions").push(["require"]));
+    second.transact(() => logicMapAt(second, 1).get("actions").delete(0, 1));
+    Y.applyUpdate(first, Y.encodeStateAsUpdate(second));
+    Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
+    expect(readForm(first).questions[1].logic.actions).toEqual(["enable", "require"]);
+    expect(readForm(second)).toEqual(readForm(first));
+    first.destroy();
+    second.destroy();
+  });
+
+  it("last writer wins on the whole conditions text of one rule", () => {
+    const first = new Y.Doc();
+    seedForm(first, JSON.stringify({ version: 4, title: "T", questions: [
+      { id: "a", type: "yes_no", label: "A", config: {} },
+      { id: "b", type: "yes_no", label: "B", config: {} },
+      { id: "c", type: "short_text", label: "C", config: {}, logic: { conditions: group([cond("a")]), actions: ["show"] } },
+    ] }));
+    const second = new Y.Doc();
+    Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
+    patchFormQuestion(first, "c", { logic: { conditions: group([cond("a", "equals", "yes")]), actions: ["show"] } });
+    patchFormQuestion(second, "c", { logic: { conditions: group([cond("b", "equals", "no")]), actions: ["hide"] } });
+    Y.applyUpdate(first, Y.encodeStateAsUpdate(second));
+    Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
+    const read = readForm(first).questions[2].logic;
+    // The whole rule comes from one writer, never a mix of the two.
+    expect([
+      { conditions: group([cond("a", "equals", "yes")]), actions: ["show"] },
+      { conditions: group([cond("b", "equals", "no")]), actions: ["hide"] },
+    ]).toContainEqual(read);
+    expect(readForm(second)).toEqual(readForm(first));
+    first.destroy();
+    second.destroy();
+  });
+
+  it("omits a rule whose stored conditions are not valid JSON", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 4, title: "T", questions: [
+      { id: "a", type: "yes_no", label: "A", config: {} },
+      { id: "b", type: "short_text", label: "B", config: {}, logic: { conditions: group([cond("a")]), actions: ["hide"] } },
+    ] }));
+    logicMapAt(doc, 1).set("conditions", "{not json");
+    expect(readForm(doc).questions[1]).not.toHaveProperty("logic");
+    doc.destroy();
+  });
+
+  it("clears a rule with null and rebuilds it from a new object", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 4, title: "T", questions: [
+      { id: "a", type: "yes_no", label: "A", config: {} },
+      { id: "b", type: "short_text", label: "B", config: {}, logic: { conditions: group([cond("a")]), actions: ["hide"] } },
+    ] }));
+    patchFormQuestion(doc, "b", { logic: { conditions: group([cond("a", "equals", "yes")]), actions: ["show"] } });
+    expect(readForm(doc).questions[1].logic.actions).toEqual(["show"]);
+    expect(JSON.parse(logicMapAt(doc, 1).get("conditions"))).toEqual(group([cond("a", "equals", "yes")]));
+    patchFormQuestion(doc, "b", { logic: null });
+    expect(readForm(doc).questions[1]).not.toHaveProperty("logic");
+    expect(formMap(doc).get("questions").get(1).has("logic")).toBe(false);
     doc.destroy();
   });
 
