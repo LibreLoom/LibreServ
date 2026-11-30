@@ -213,8 +213,8 @@ describe("item kinds", () => {
     expect(incompleteAnswerMessage(range, { start: "2026-01-01", end: "" })).toMatch(/start date and an end date/);
     expect(formatAnswer(range, { start: "2026-01-01", end: "2026-01-02" })).toBe("2026-01-01 to 2026-01-02");
     expect(formatAnswer(grid, { A: "x", B: "y" })).toBe("A: x, B: y");
-    expect(formatAnswer({ type: "agree" }, true)).toBe("Checked");
-    expect(formatAnswer({ type: "toggle" }, false)).toBe("Off");
+    expect(formatAnswer({ type: "agree" }, true)).toBe("Yes");
+    expect(formatAnswer({ type: "toggle" }, false)).toBe("No");
   });
 
   it("summarizes a checkbox as two bars and a rating as an average with a row per number", () => {
@@ -418,7 +418,7 @@ describe("registry entries for the grid, ranking, range, file, signature, scan a
     expect(incompleteAnswerMessage(ranking, ["B"])).toBe("Put every option in order, once each.");
     expect(incompleteAnswerMessage(ranking, [])).toBe("");
     expect(incompleteAnswerMessage(ranking, ["B", "A"])).toBe("");
-    expect(formatAnswer(ranking, ["B", "A"])).toBe("B, A");
+    expect(formatAnswer(ranking, ["B", "A"])).toBe("1. B, 2. A");
     expect(answerOptions(ranking)).toEqual(["A", "B"]);
     expect(answerOptions({ type: "ranking", config: { options: ["B", "A", "B", " "] } })).toEqual(["B", "A"]);
   });
@@ -464,6 +464,93 @@ function layoutGroup() {
   if (!group) throw new Error("no Layout group in ADDABLE_GROUPS");
   return group;
 }
+
+describe("display and required rules for the new answer types", () => {
+  it("shows a checkbox or switch as Yes or No", () => {
+    expect(formatAnswer({ type: "agree" }, true)).toBe("Yes");
+    expect(formatAnswer({ type: "agree" }, false)).toBe("No");
+    expect(formatAnswer({ type: "toggle" }, true)).toBe("Yes");
+    expect(formatAnswer({ type: "toggle" }, false)).toBe("No");
+  });
+
+  it("shows a date range as start to end", () => {
+    const range = { id: "d", type: "date_range" };
+    expect(formatAnswer(range, { start: "2026-01-02", end: "2026-01-09" })).toBe("2026-01-02 to 2026-01-09");
+    expect(formatAnswer(range, undefined)).toBe("");
+  });
+
+  it("shows a grid as one Row: Column pair per row, joined by the separator", () => {
+    const grid = { id: "m", type: "matrix", config: { rows: ["Ada", "Ben"], columns: ["Yes", "No"] } };
+    expect(formatAnswer(grid, { Ada: "Yes", Ben: "No" })).toBe("Ada: Yes, Ben: No");
+    expect(formatAnswer(grid, { Ada: "Yes", Ben: "No" }, "; ")).toBe("Ada: Yes; Ben: No");
+    expect(formatAnswer(grid, { Ada: "Yes", Ben: "No" }, "\n")).toBe("Ada: Yes\nBen: No");
+  });
+
+  it("shows a ranking as numbered places in the order given", () => {
+    const ranking = { id: "k", type: "ranking", config: { options: ["A", "B", "C"] } };
+    expect(formatAnswer(ranking, ["A", "B", "C"])).toBe("1. A, 2. B, 3. C");
+    expect(formatAnswer(ranking, ["C", "A", "B"], "\n")).toBe("1. C\n2. A\n3. B");
+    expect(formatAnswer(ranking, [])).toBe("");
+  });
+
+  it("shows a multi-file answer as the file names joined by the separator", () => {
+    const files = { id: "mf", type: "multi_file", config: { maxFiles: 3 } };
+    expect(formatAnswer(files, ["scan-1.pdf", "photo.jpg"])).toBe("scan-1.pdf, photo.jpg");
+    expect(formatAnswer(files, ["scan-1.pdf", "photo.jpg"], "\n")).toBe("scan-1.pdf\nphoto.jpg");
+  });
+
+  it("masks a password unless reveal is set", () => {
+    const password = { id: "p", type: "password" };
+    expect(formatAnswer(password, "hunter2")).toBe("********");
+    expect(formatAnswer(password, "hunter2", ", ", {})).toBe("********");
+    expect(formatAnswer(password, "hunter2", ", ", { reveal: false })).toBe("********");
+    expect(formatAnswer(password, "hunter2", ", ", { reveal: true })).toBe("hunter2");
+    expect(formatAnswer(password, "")).toBe("");
+    expect(formatAnswer(password, undefined)).toBe("");
+  });
+
+  it("shows a time answer as stored", () => {
+    expect(formatAnswer({ id: "t", type: "time" }, "09:30")).toBe("09:30");
+    expect(formatAnswer({ id: "t", type: "time" }, "")).toBe("");
+  });
+
+  it("counts a toggle as answered whether it is on or off", () => {
+    const toggle = { id: "t", type: "toggle" };
+    expect(isAnswered(toggle, true)).toBe(true);
+    expect(isAnswered(toggle, false)).toBe(true);
+    expect(isAnswered(toggle, undefined)).toBe(false);
+    expect(isAnswered(toggle, null)).toBe(false);
+  });
+
+  it("needs both ends of a date range before it counts as answered", () => {
+    const range = { id: "d", type: "date_range" };
+    expect(isAnswered(range, { start: "2026-01-02", end: "2026-01-09" })).toBe(true);
+    expect(isAnswered(range, { start: "2026-01-02", end: "" })).toBe(false);
+    expect(isAnswered(range, { start: "", end: "2026-01-09" })).toBe(false);
+    expect(isAnswered(range, undefined)).toBe(false);
+  });
+
+  it("needs a pick in every row of a grid before it counts as answered", () => {
+    const grid = { id: "m", type: "matrix", config: { rows: ["Ada", "Ben"], columns: ["Yes", "No"] } };
+    expect(isAnswered(grid, { Ada: "Yes" })).toBe(false);
+    expect(isAnswered(grid, { Ada: "Yes", Ben: "" })).toBe(false);
+    expect(isAnswered(grid, { Ada: "Yes", Ben: "No" })).toBe(true);
+    expect(isAnswered(grid, undefined)).toBe(false);
+    expect(isAnswered(grid, "Yes")).toBe(false);
+  });
+
+  it("needs a full order before a ranking counts as answered", () => {
+    const ranking = { id: "k", type: "ranking", config: { options: ["A", "B", "C"] } };
+    expect(isAnswered(ranking, ["A", "B"])).toBe(false);
+    expect(isAnswered(ranking, ["C", "A", "B"])).toBe(true);
+  });
+
+  it("counts a single checkbox as answered only when true", () => {
+    const agree = { id: "a", type: "agree" };
+    expect(isAnswered(agree, true)).toBe(true);
+    expect(isAnswered(agree, false)).toBe(false);
+  });
+});
 
 describe("answers for non-input items", () => {
   it("never counts a layout block or section as unanswered", () => {

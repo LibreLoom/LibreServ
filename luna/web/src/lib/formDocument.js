@@ -13,6 +13,12 @@
  * the Rust side (`crates/lunad/src/api/forms.rs`) must read the same shape.
  * Section routing (`afterSection`, choice `routes`) is not part of the settings
  * and is carried through untouched by this module.
+ *
+ * Version 4 (the current version) carries `variables`: named formulas, each
+ * `{ id, name, expression }`, that questions and other formulas read by id.
+ * Entries with no text id are dropped and a missing name or formula becomes
+ * empty (see `cleanVariables`). The version was not bumped for this because
+ * no released build wrote the earlier shape.
  */
 
 /**
@@ -173,9 +179,20 @@ export function canonicalSettings(raw) {
 }
 
 /**
- * Named formulas worked out from answers, in a stable shape. Entries without
- * a text `id`, and repeats of an id, are dropped; `name` and `expression`
- * default to "". Order is kept.
+ * A variable entry that can be kept: an object with a non-empty text `id`.
+ * @param {any} item
+ * @returns {boolean}
+ */
+function isWellFormedVariable(item) {
+  return isObject(item)
+    && typeof item.id === "string"
+    && item.id !== "";
+}
+
+/**
+ * Named formulas worked out from answers, in a stable shape. Only well-formed
+ * entries are kept (see `isWellFormedVariable`); a repeat of an id is dropped.
+ * Order is kept.
  * @param {unknown} raw
  * @returns {{ id: string, name: string, expression: string }[]}
  */
@@ -185,7 +202,7 @@ export function cleanVariables(raw) {
   /** @type {{ id: string, name: string, expression: string }[]} */
   const out = [];
   for (const item of raw) {
-    if (!isObject(item) || typeof item.id !== "string" || !item.id || seen.has(item.id)) continue;
+    if (!isWellFormedVariable(item) || seen.has(item.id)) continue;
     seen.add(item.id);
     out.push({
       id: item.id,
@@ -296,6 +313,11 @@ function randomHex(bytes) {
 /** Stable per-question id — answers key on this, never on position/label. */
 export function newQuestionId() {
   return `q_${randomHex(3)}`;
+}
+
+/** Stable per-variable id — formulas refer to a variable as `{v_...}`. */
+export function newVariableId() {
+  return `v_${randomHex(3)}`;
 }
 
 /**

@@ -126,6 +126,44 @@ describe("FormResponses", () => {
     expect(screen.getAllByText("1 answered")).toHaveLength(1);
   });
 
+  it("keeps password answers readable in the browser CSV but masks them on screen", async () => {
+    const created = [];
+    const original = URL.createObjectURL;
+    URL.createObjectURL = (blob) => {
+      created.push(blob);
+      return "blob:test";
+    };
+    URL.revokeObjectURL = URL.revokeObjectURL || (() => {});
+    try {
+      const source = { ...driveSource, formExportUrl: undefined };
+      render(
+        <ToastProvider>
+          <FileSourceProvider source={source}>
+            <FormResponses
+              driveId="d1"
+              formPath="forms/rsvp.lunaform"
+              questions={[{ id: "q_p", type: "password", label: "Secret" }]}
+              responses={[{ id: "r1", at: 1727000000, answers: { q_p: "hunter2" } }]}
+              total={1}
+              offset={0}
+              pageSize={100}
+              nextOffset={null}
+              summary={{ total: 1, questions: [] }}
+            />
+          </FileSourceProvider>
+        </ToastProvider>,
+      );
+      expect(screen.queryByText("hunter2")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Download CSV/ }));
+      expect(created).toHaveLength(1);
+      const text = await created[0].text();
+      expect(text).toContain("hunter2");
+      expect(text).not.toContain("********");
+    } finally {
+      URL.createObjectURL = original;
+    }
+  });
+
   it("downloads CSV through the server route as a link", () => {
     renderResponses({ total: 3 });
 

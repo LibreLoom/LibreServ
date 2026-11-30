@@ -577,17 +577,35 @@ export function answerOptions(question) {
   });
 }
 
+/** The non-blank row labels a matrix question asks a respondent to answer. */
+function matrixRows(question) {
+  const rows = question?.config?.rows;
+  return Array.isArray(rows) ? rows.filter((r) => typeof r === "string" && r.trim()) : [];
+}
+
 /**
  * Does an answer value count as filled in? Used for required gating. A layout
  * block or section takes no answer, so it never blocks a respondent.
+ *
+ * A switch (`toggle`) always sits in one position, so both `true` (on) and
+ * `false` (off) count as answered. Only a missing value is unanswered.
  */
 export function isAnswered(question, value) {
   if (question && !isInputType(question.type)) return true;
   // A single checkbox is answered only once it is ticked: "required" means it must be checked.
   if (question?.type === "agree") return value === true;
+  if (question?.type === "toggle") return typeof value === "boolean";
   // A ranking counts only once every option has a place, like lunad's ranking check.
   if (question?.type === "ranking") {
     return Array.isArray(value) && value.length > 0 && value.length === answerOptions(question).length;
+  }
+  // A grid counts only once every row has a pick. A grid with no rows yet needs at least one pick.
+  if (question?.type === "matrix") {
+    const picks = value && typeof value === "object" && !Array.isArray(value) ? value : null;
+    if (!picks) return false;
+    const rows = matrixRows(question);
+    if (rows.length === 0) return Object.keys(picks).length > 0;
+    return rows.every((row) => typeof picks[row] === "string" && picks[row] !== "");
   }
   if (Array.isArray(value)) return value.length > 0;
   if (question?.type === "date_range") {
@@ -605,9 +623,7 @@ export function isAnswered(question, value) {
  */
 export function incompleteAnswerMessage(question, value) {
   if (question?.type === "matrix") {
-    const rows = Array.isArray(question.config?.rows)
-      ? question.config.rows.filter((r) => typeof r === "string" && r.trim())
-      : [];
+    const rows = matrixRows(question);
     const picks = value && typeof value === "object" && !Array.isArray(value) ? value : {};
     const missing = rows.some((row) => !picks[row]);
     return missing && Object.keys(picks).length > 0 ? "Pick one choice in every row." : "";
@@ -626,23 +642,50 @@ export function incompleteAnswerMessage(question, value) {
   return "";
 }
 
+/** What a password answer shows wherever it is displayed without `reveal`. */
+export const PASSWORD_MASK = "********";
+
 /**
  * Display string for an answer (tables, review screen, CSV). Checkbox
  * answers join with `separator`; CSV uses a line break so an option that
  * contains a comma stays readable.
+ *
+ * - `agree` and `toggle` show "Yes" or "No".
+ * - `date_range` shows "start to end"; `matrix` shows one "Row: Column" per row.
+ * - `ranking` shows "1. A, 2. B" in the order the respondent put them.
+ * - `multi_file` shows the stored file names.
+ * - `password` shows PASSWORD_MASK unless `options.reveal` is true. Responses
+ *   tables and summaries never pass it; CSV export will pass `reveal: true`.
+ * - `time` and every other type show the stored value as it is.
+ *
+ * @param {{ id?: string, type?: string, config?: any } | null | undefined} question
+ * @param {unknown} value
+ * @param {string} [separator]
+ * @param {{ reveal?: boolean }} [options]
  */
-export function formatAnswer(question, value, separator = ", ") {
+export function formatAnswer(question, value, separator = ", ", options = {}) {
   if (value == null) return "";
+  const type = question?.type;
+  if (type === "password") {
+    const text = String(value);
+    if (text === "") return "";
+    return options.reveal ? text : PASSWORD_MASK;
+  }
+  if (type === "ranking" && Array.isArray(value)) {
+    return value.map((item, i) => `${i + 1}. ${item}`).join(separator);
+  }
   if (Array.isArray(value)) return value.map(String).join(separator);
   if (question?.type === "yes_no") {
     if (value === "yes") return "Yes";
     if (value === "no") return "No";
   }
-  const words = booleanLabels(question?.type);
-  if (words && typeof value === "boolean") return value ? words.yes : words.no;
+  if ((type === "agree" || type === "toggle") && typeof value === "boolean") {
+    return value ? "Yes" : "No";
+  }
   if (value && typeof value === "object") {
     if (question?.type === "date_range") {
-      return [value.start, value.end].filter(Boolean).join(" to ");
+      const range = /** @type {{ start?: string, end?: string }} */ (value);
+      return [range.start, range.end].filter(Boolean).join(" to ");
     }
     // A grid answer: one "Row: Column" per row.
     return Object.entries(value)

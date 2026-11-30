@@ -226,7 +226,9 @@ export default function FormResponses({
 
   function exportCsv() {
     const csv = responsesToCsv(columns, responses, (col, value) =>
-      formatAnswer(/** @type {ResponseColumn} */ (col).question, value, "\n"),
+      // A download is the owner's own data, so passwords stay readable (the
+      // server CSV does the same); the screen masks them.
+      formatAnswer(/** @type {ResponseColumn} */ (col).question, value, "\n", { reveal: true }),
     );
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);

@@ -458,7 +458,7 @@ describe("FormBuilder editing", () => {
     // The menu groups the types: Questions first, then Layout, where sections live.
     fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
     const menu = await screen.findByRole("menu", { name: "Add a question" });
-    expect(within(menu).getByText("Questions")).toBeInTheDocument();
+    expect(within(menu).getByText("Text")).toBeInTheDocument();
     expect(within(menu).getByText("Layout")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("menuitem", { name: /Section/ }));
     const page = await screen.findByRole("region", { name: "Page 1" });
@@ -533,7 +533,7 @@ describe("FormBuilder editing", () => {
     mountBuilder();
     await screen.findByDisplayValue("Dish?");
     fireEvent.click(screen.getAllByRole("button", { name: "Question type" })[0]);
-    fireEvent.click(await screen.findByRole("option", { name: /Checkboxes/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Checkboxes/ }));
     await waitFor(() => expect(screen.getByDisplayValue("Salad")).toBeInTheDocument());
     expect(screen.getByDisplayValue("Soup")).toBeInTheDocument();
   });
@@ -673,6 +673,112 @@ describe("FormBuilder editing", () => {
     expect(screen.getAllByRole("button", { name: /^Where / })).toHaveLength(2);
     expect(screen.getByRole("button", { name: /Where Salad goes/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Where Soup goes/ })).toBeInTheDocument();
+  });
+
+  it("adds a rating and sets how many stars it shows", async () => {
+    stubForm();
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+    fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Rating/ }));
+
+    const stars = () => document.querySelectorAll('[data-preview="stars"] svg');
+    await waitFor(() => expect(stars()).toHaveLength(5));
+    fireEvent.change(await screen.findByLabelText("Number of stars"), { target: { value: "7" } });
+    await waitFor(() => expect(stars()).toHaveLength(7));
+  });
+
+  it("the question type menu draws the same groups as Add a question", async () => {
+    stubForm();
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+    fireEvent.click(screen.getAllByRole("button", { name: "Question type" })[0]);
+    const menu = await screen.findByRole("menu", { name: "Question type" });
+    // Some titles also name a type ("Scale"), so look for at least one match each.
+    for (const title of ["Text", "Choice", "Scale", "Date and time", "Files", "Other", "Layout"]) {
+      expect(within(menu).getAllByText(title).length).toBeGreaterThan(0);
+    }
+  });
+
+  it("a type change starts from the new type's own settings", async () => {
+    stubForm();
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+    fireEvent.click(screen.getAllByRole("button", { name: "Question type" })[0]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Rating/ }));
+    await waitFor(() => expect(screen.queryByDisplayValue("Salad")).toBeNull());
+    expect(screen.queryByDisplayValue("Soup")).toBeNull();
+    expect(await screen.findByLabelText("Number of stars")).toHaveValue(5);
+  });
+
+  it("moving between text types keeps the placeholder", async () => {
+    stubFetch((u) => {
+      if (u.includes("/files/content")) {
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            title: "Potluck",
+            settings: {},
+            questions: [
+              { v: 1, id: "q_a", type: "short_text", label: "Nickname?", config: { placeholder: "Your nickname" } },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("/api/v1/forms/summary")) return json({ total: 0, questions: [] });
+      if (u.includes("/api/v1/forms/responses")) return json({ responses: [], total: 0, next_offset: null });
+      return json({}, 404);
+    });
+    mountBuilder();
+    await screen.findByDisplayValue("Nickname?");
+    expect(await screen.findByLabelText("Placeholder")).toHaveValue("Your nickname");
+
+    fireEvent.click(screen.getByRole("button", { name: "Question type" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Email/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Question type" })).toHaveTextContent("Email"),
+    );
+    expect(screen.getByLabelText("Placeholder")).toHaveValue("Your nickname");
+  });
+
+  it("generated types say Luna fills them in", async () => {
+    stubForm();
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+    fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Unique ID/ }));
+    expect(await screen.findByText("Luna fills this in. Respondents never see it.")).toBeInTheDocument();
+  });
+
+  it("shows the general options under an input question and writes them", async () => {
+    stubForm();
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+    // The options start folded away under each input question.
+    const [more] = screen.getAllByRole("button", { name: /More options/ });
+    fireEvent.click(more);
+    fireEvent.click(screen.getAllByRole("switch", { name: "Hide the label" })[0]);
+    await waitFor(() =>
+      expect(patchFormQuestion).toHaveBeenCalledWith(expect.anything(), "q_a", { hideLabel: true }),
+    );
+  });
+
+  it("start with today's date is written under the question's config", async () => {
+    stubForm();
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+    fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Date$/ }));
+    // The new date question is the last card, so its options button is the last one.
+    const moreButtons = screen.getAllByRole("button", { name: /More options/ });
+    fireEvent.click(moreButtons[moreButtons.length - 1]);
+    fireEvent.click(screen.getByRole("switch", { name: "Start with today's date" }));
+    await waitFor(() =>
+      expect(patchFormQuestion).toHaveBeenCalledWith(expect.anything(), expect.any(String), {
+        config: { prefillToday: true },
+      }),
+    );
   });
 });
 

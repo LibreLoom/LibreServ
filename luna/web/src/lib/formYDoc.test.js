@@ -4,6 +4,8 @@ import { CollabDocSync } from "../components/files/collabDocSync.js";
 import {
   blankFormDocument,
   canonicalSettings,
+  newVariableId,
+  parseFormDocument,
   serializeFormDocument,
 } from "./formDocument.js";
 import {
@@ -497,6 +499,108 @@ describe("formYDoc", () => {
     expect(removeFormVariable(doc, "v_a")).toBeNull();
     expect(readForm(doc).variables).toEqual([]);
     doc.destroy();
+  });
+
+  it("starts a blank form with no variables at version 4", () => {
+    const blank = blankFormDocument("Hi");
+    expect(blank.version).toBe(4);
+    expect(blank.variables).toEqual([]);
+    const doc = new Y.Doc();
+    seedForm(doc, serializeFormDocument(blank));
+    expect(readForm(doc).variables).toEqual([]);
+    doc.destroy();
+  });
+
+  it("mints variable ids as v_ plus six hex digits", () => {
+    const seen = new Set();
+    for (let i = 0; i < 50; i += 1) {
+      const id = newVariableId();
+      expect(id).toMatch(/^v_[0-9a-f]{6}$/);
+      seen.add(id);
+    }
+    expect(seen.size).toBeGreaterThan(40);
+  });
+
+  it("keeps only well-formed variables when a file is parsed", () => {
+    const parsed = parseFormDocument(JSON.stringify({ version: 4, variables: [
+      { id: "v_good01", name: "Good", expression: "1" },
+      { id: "q_wrong1", name: "Question id", expression: "2" },
+      { id: "v_noname", expression: "3" },
+      { id: "v_badexp", name: "Bad", expression: 4 },
+      { id: "v_good01", name: "Repeat", expression: "5" },
+      "not an object",
+      null,
+    ] }));
+    expect(parsed.ok).toBe(true);
+    expect(parsed.doc.variables).toEqual([{ id: "v_good01", name: "Good", expression: "1" }]);
+  });
+
+  it("writes variables as a Y.Array of Y.Map with Y.Text fields, and reads them back", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, serializeFormDocument({
+      ...blankFormDocument("T"),
+      variables: [{ id: "v_a1b2c3", name: "Total", expression: "{q_1} * 2" }],
+    }));
+    const list = formMap(doc).get("variables");
+    expect(list).toBeInstanceOf(Y.Array);
+    expect(list.get(0)).toBeInstanceOf(Y.Map);
+    expect(list.get(0).get("id")).toBe("v_a1b2c3");
+    expect(list.get(0).get("name")).toBeInstanceOf(Y.Text);
+    expect(list.get(0).get("expression")).toBeInstanceOf(Y.Text);
+    const read = readForm(doc);
+    expect(read.variables).toEqual([{ id: "v_a1b2c3", name: "Total", expression: "{q_1} * 2" }]);
+    expect(JSON.parse(serializeForm(doc)).variables).toEqual(read.variables);
+    doc.destroy();
+  });
+
+  it("ignores a variable id that does not start with v_", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 4, title: "T", questions: [] }));
+    addFormVariable(doc, { id: "q_nope", name: "Nope", expression: "1" });
+    expect(readForm(doc).variables).toEqual([]);
+    doc.destroy();
+  });
+
+  it("merges two people typing into one variable's formula", () => {
+    const one = new Y.Doc();
+    const two = new Y.Doc();
+    seedForm(one, JSON.stringify({ version: 4, title: "T", variables: [
+      { id: "v_a", name: "Total", expression: "1 + 2" },
+    ], questions: [] }));
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    // One person types at the end, the other at the start; both edits survive.
+    patchFormVariable(one, "v_a", { expression: "1 + 2 + 3" });
+    patchFormVariable(two, "v_a", { expression: "10 + 2" });
+    Y.applyUpdate(one, Y.encodeStateAsUpdate(two));
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    expect(readForm(one).variables).toEqual([{ id: "v_a", name: "Total", expression: "10 + 2 + 3" }]);
+    expect(readForm(two)).toEqual(readForm(one));
+    expect(serializeForm(two)).toBe(serializeForm(one));
+    one.destroy();
+    two.destroy();
+  });
+
+  it("merges a rename with another person's add and remove of other variables", () => {
+    const one = new Y.Doc();
+    const two = new Y.Doc();
+    seedForm(one, JSON.stringify({ version: 4, title: "T", variables: [
+      { id: "v_a", name: "A", expression: "1" },
+      { id: "v_b", name: "B", expression: "2" },
+    ], questions: [] }));
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    patchFormVariable(two, "v_a", { name: "Sum" });
+    removeFormVariable(one, "v_b");
+    addFormVariable(one, { id: "v_c", name: "C", expression: "3" });
+    Y.applyUpdate(one, Y.encodeStateAsUpdate(two));
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    const expected = [
+      { id: "v_a", name: "Sum", expression: "1" },
+      { id: "v_c", name: "C", expression: "3" },
+    ];
+    expect(readForm(one).variables).toEqual(expected);
+    expect(readForm(two)).toEqual(readForm(one));
+    one.destroy();
+    two.destroy();
   });
 
   it("drops routes and sections that point at a removed section", () => {

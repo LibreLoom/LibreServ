@@ -322,6 +322,7 @@ describe("form variables", () => {
         { id: "v_a", name: "Dup", expression: "2" },
         { name: "No id", expression: "3" },
         { id: "v_b" },
+        { id: "calc", name: "Old id", expression: "3" },
         "junk",
       ],
       questions: [],
@@ -329,6 +330,7 @@ describe("form variables", () => {
     expect(parsed.doc.variables).toEqual([
       { id: "v_a", name: "A", expression: "1" },
       { id: "v_b", name: "", expression: "" },
+      { id: "calc", name: "Old id", expression: "3" },
     ]);
     expect(parseFormDocument(JSON.stringify({ version: 3, variables: "x", questions: [] })).doc.variables).toEqual([]);
   });

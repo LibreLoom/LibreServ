@@ -39,6 +39,7 @@ import SlidePages from "../../common/SlidePages.jsx";
 import FormInput from "../../common/forms/FormInput.jsx";
 import FileBrowser from "../FileBrowser.jsx";
 import FileOptions from "./options/FileOptions.jsx";
+import GeneralOptions from "./options/GeneralOptions.jsx";
 import MatrixOptions from "./options/MatrixOptions.jsx";
 import ScaleOptions from "./options/ScaleOptions.jsx";
 import TextOptions from "./options/TextOptions.jsx";
@@ -52,7 +53,6 @@ import {
   isInputType,
   isSectionType,
   QUESTION_TYPES,
-  QUESTION_TYPE_IDS,
   scaleRange,
   typeInfo,
   DEFAULT_THANK_YOU,
@@ -103,11 +103,18 @@ const RESPONSES_PAGE_SIZE = 100;
 const EMPTY_LIST = [];
 const SqliteEditor = lazyWithPreload(() => import("./sqlite/SqliteEditor.jsx"));
 
-const TYPE_OPTIONS = QUESTION_TYPE_IDS.map((id) => ({
-  value: id,
-  label: QUESTION_TYPES[id].label,
-  icon: QUESTION_TYPES[id].icon,
-}));
+/**
+ * Type menus (the card's type picker and "Add a question") draw the same
+ * groups from the registry: one entry per type, the group title on its first.
+ */
+const TYPE_MENU_OPTIONS = ADDABLE_GROUPS.flatMap((group) =>
+  group.types.map((id, i) => ({
+    value: id,
+    label: QUESTION_TYPES[id].label,
+    icon: QUESTION_TYPES[id].icon,
+    group: i === 0 ? group.title : undefined,
+  })),
+);
 
 /** Every per-type setting, cleared when a question changes to a type that does not keep its options. */
 const CLEARED_CONFIG = {
@@ -133,6 +140,9 @@ const CLEARED_CONFIG = {
 
 /** Types whose settings are the text options: placeholder, length limit, format. */
 const TEXT_OPTION_TYPES = new Set(["short_text", "long_text", "phone", "url", "email", "password"]);
+
+/** Settings that carry over when a question moves between text types. */
+const TEXT_CARRY_KEYS = ["placeholder", "maxLength"];
 
 /** Cards and options spring into place; shared so everything moves alike. */
 /** @type {import("motion/react").Transition} */
@@ -615,13 +625,22 @@ function BuilderSession({
           });
           return;
         }
-        // Every setting of the old type goes; the new type starts from its own defaults.
+        // Every setting of the old type goes. Text types share a placeholder and
+        // a length limit, so those two carry over; the rest comes from the new type's defaults.
+        const carried = {};
+        if (TEXT_OPTION_TYPES.has(type)) {
+          for (const key of TEXT_CARRY_KEYS) {
+            const value = question.config?.[key];
+            if (value !== undefined && value !== null && value !== "") carried[key] = value;
+          }
+        }
         patchFormQuestion(ydoc, question.id, { type, config: CLEARED_CONFIG });
         const { options, rows, columns, ...scalars } = defaultConfig(type);
         if (Array.isArray(options)) setFormOptions(ydoc, question.id, options);
         if (Array.isArray(rows)) setFormOptions(ydoc, question.id, rows, "rows");
         if (Array.isArray(columns)) setFormOptions(ydoc, question.id, columns, "columns");
-        if (Object.keys(scalars).length > 0) patchFormQuestion(ydoc, question.id, { config: scalars });
+        const config = { ...scalars, ...carried };
+        if (Object.keys(config).length > 0) patchFormQuestion(ydoc, question.id, { config });
       })),
     );
   }
@@ -1449,6 +1468,17 @@ function QuestionCard({
     const listIds = Array.isArray(question.config?.[idKey]) ? question.config[idKey] : [];
     return list.map((label, i) => ({ id: listIds[i] || `${key}${i}`, label }));
   };
+  const currentType = QUESTION_TYPES[question.type] ? question.type : "short_text";
+  // GeneralOptions reports "Start with today's date" at the top level, but the
+  // document keeps that setting under config, so route it there.
+  const patchGeneral = (patch) => {
+    if (!("prefillToday" in patch)) {
+      onPatch(patch);
+      return;
+    }
+    const { prefillToday, ...rest } = patch;
+    onPatch({ ...rest, config: { prefillToday } });
+  };
   const typeOptions =
     TEXT_OPTION_TYPES.has(question.type) ? (
       <TextOptions question={question} canWrite={canWrite} onPatch={onPatch} />
@@ -1549,11 +1579,26 @@ function QuestionCard({
         ) : null}
         {canWrite ? (
           <Dropdown
-            options={TYPE_OPTIONS}
-            value={QUESTION_TYPES[question.type] ? question.type : "short_text"}
+            menu
+            menuLabel="Question type"
+            options={TYPE_MENU_OPTIONS}
+            value={currentType}
             onChange={(v) => onChangeType(v)}
-            bg="primary"
-            aria-label="Question type"
+            renderTrigger={({ open, toggle, onKeyDown }) => (
+              <Button
+                variant="outline"
+                surface="secondary"
+                size="sm"
+                onClick={toggle}
+                onKeyDown={onKeyDown}
+                aria-label="Question type"
+                aria-haspopup="menu"
+                aria-expanded={open}
+              >
+                {info.label}
+                <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
+              </Button>
+            )}
           />
         ) : (
           <span className="rounded-pill surface-primary px-3 py-1 font-mono text-xs font-normal">
@@ -1665,6 +1710,11 @@ function QuestionCard({
       {typeOptions && canWrite ? (
         // The panel is the page colour: the grid's row and column cards (drawn as cards) sit on it, and so do the field options.
         <div className="rounded-large-element surface-primary p-3">{typeOptions}</div>
+      ) : null}
+      {canWrite ? (
+        <div className="rounded-large-element surface-primary p-3">
+          <GeneralOptions question={question} canWrite={canWrite} onPatch={patchGeneral} />
+        </div>
       ) : null}
       </>
       )}
@@ -1832,11 +1882,11 @@ function typeSpecificPreview(question) {
   );
   switch (question.type) {
     case "phone":
-      return field({ placeholder: "Phone number" });
+      return field({ placeholder: question.config?.placeholder || "Phone number" });
     case "url":
-      return field({ placeholder: "https://" });
+      return field({ placeholder: question.config?.placeholder || "https://" });
     case "password":
-      return field({ type: "password", placeholder: "Hidden as people type" });
+      return field({ type: "password", placeholder: question.config?.placeholder || "Hidden as people type" });
     case "time":
       return field({ type: "time" });
     case "date_range":
@@ -1854,11 +1904,18 @@ function typeSpecificPreview(question) {
         </div>
       );
     case "toggle":
-      return pill("Off");
+      return (
+        <div aria-hidden="true" className="inline-flex items-center gap-3 self-start text-sm text-primary">
+          <span className="inline-flex h-6 w-11 items-center rounded-pill border-2 border-primary surface-primary">
+            <span className="ml-0.5 size-4 rounded-full border-2 border-primary" />
+          </span>
+          Off
+        </div>
+      );
     case "rating": {
       const { max } = scaleRange(question);
       return (
-        <div className="flex gap-1" aria-hidden="true">
+        <div className="flex gap-1" aria-hidden="true" data-preview="stars">
           {Array.from({ length: Math.min(20, Math.max(1, Math.round(max))) }, (_, i) => (
             <Star key={i} size={ICON_SIZE.md} />
           ))}
@@ -1898,7 +1955,7 @@ function typeSpecificPreview(question) {
       return pill("Scan a barcode or QR code");
     case "auto_id":
     case "uuid":
-      return <p className="text-sm text-primary">Luna fills this in when someone sends the form.</p>;
+      return <p className="text-sm text-primary">Luna fills this in. Respondents never see it.</p>;
     default:
       return null;
   }
@@ -1993,7 +2050,7 @@ function QuestionFace({
         aria-hidden="true"
         rows={4}
         className={cn(previewFieldClass, "min-h-32 resize-none rounded-large-element")}
-        placeholder="Type your answer"
+        placeholder={question.config?.placeholder || "Type your answer"}
       />
     );
   }
@@ -2029,7 +2086,7 @@ function QuestionFace({
         tabIndex={-1}
         aria-hidden="true"
         className={previewFieldClass}
-        placeholder="name@example.com"
+        placeholder={question.config?.placeholder || "name@example.com"}
       />
     );
   }
@@ -2057,7 +2114,7 @@ function QuestionFace({
       tabIndex={-1}
       aria-hidden="true"
       className={previewFieldClass}
-      placeholder="Type your answer"
+      placeholder={question.config?.placeholder || "Type your answer"}
     />
   );
 }
@@ -2344,21 +2401,11 @@ function formatStorage(bytes) {
 /** "+ Add a question" — the shared dropdown menu with an accent trigger. */
 function AddQuestionButton({ onAdd }) {
   // Menu mode draws the group headings: Questions, then Layout (sections live there).
-  const addOptions = useMemo(
-    () => ADDABLE_GROUPS.flatMap((group) =>
-      group.types.map((id, i) => ({
-        value: id,
-        label: QUESTION_TYPES[id].label,
-        icon: QUESTION_TYPES[id].icon,
-        group: i === 0 ? group.title : undefined,
-      }))),
-    [],
-  );
   return (
     <Dropdown
       menu
       menuLabel="Add a question"
-      options={addOptions}
+      options={TYPE_MENU_OPTIONS}
       value=""
       onChange={(type) => onAdd(type)}
       aria-label="Add a question"

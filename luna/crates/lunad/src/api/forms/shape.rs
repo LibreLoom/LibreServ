@@ -163,19 +163,25 @@ fn time_ok(text: &str) -> bool {
         && text[3..5].parse::<u8>().is_ok_and(|m| m < 60)
 }
 
-/// Check one non-empty answer. Returns `None` when this module has no rule
-/// for the type (the caller's own rules, or the newer-type fallback, apply),
-/// `Some(None)` when the answer is fine, and `Some(Some(sentence))` when it
-/// must change. `today` is `YYYY-MM-DD` on the server's clock.
-/// `can_attach` says whether a named upload may be claimed by this answer.
-pub fn check(
-    question: &Value,
+/// Whether `ymd` (a real `YYYY-MM-DD` day) is allowed by the question's
+/// `noPast` / `noFuture` options, given `today` on the server's clock.
+pub(super) fn date_in_window(question: &Value, ymd: &str, today: &str) -> bool {
+    !(config_flag(question, "noPast") && ymd < today)
+        && !(config_flag(question, "noFuture") && ymd > today)
+}
+
+/// Check one non-empty answer, window rules aside: this is the shape of the
+/// answer only. Returns `None` when this module has no rule for the type (the
+/// caller's own rules, or the newer-type fallback, apply), `Some(None)` when
+/// the answer is fine, and `Some(Some(sentence))` when it must change.
+/// `name_ok` says whether an upload name is one this answer may claim.
+pub fn shape_ok(
     qtype: &str,
+    question: &Value,
     value: &Value,
-    today: &str,
-    can_attach: Option<&dyn Fn(&str) -> bool>,
+    name_ok: &dyn Fn(&str) -> bool,
 ) -> Option<Option<String>> {
-    let attachable = |name: &str| super::upload_name_ok(name) && can_attach.is_none_or(|ok| ok(name));
+    let attachable = |name: &str| name_ok(name);
     let result = match qtype {
         "short_text" | "long_text" | "password" => text_rule(question, value, |_| None),
         "phone" => text_rule(question, value, |text| {
@@ -235,16 +241,10 @@ pub fn check(
         }
         "time" => (!value.as_str().is_some_and(time_ok))
             .then(|| "Enter a time in 24-hour form, like 09:30 or 18:05.".to_string()),
-        "date" => match value.as_str().filter(|d| day_number(d).is_some()) {
-            None => Some(DATE.into()),
-            Some(day) if config_flag(question, "noPast") && day < today => {
-                Some("Pick today or a later date.".into())
-            }
-            Some(day) if config_flag(question, "noFuture") && day > today => {
-                Some("Pick today or an earlier date.".into())
-            }
-            Some(_) => None,
-        },
+        "date" => value
+            .as_str()
+            .is_none_or(|d| day_number(d).is_none())
+            .then(|| DATE.to_string()),
         "date_range" => match value.as_object() {
             None => Some(SHAPE.into()),
             Some(range) => {
@@ -269,7 +269,9 @@ pub fn check(
             Some(items) if items.iter().all(|i| i.is_string()) => {
                 let names: Vec<&str> = items.iter().filter_map(|i| i.as_str()).collect();
                 let unique: std::collections::HashSet<&&str> = names.iter().collect();
-                match config_f64(question, "maxFiles") {
+                // Same rule as the browser: only a positive limit counts.
+                let max = config_f64(question, "maxFiles").filter(|m| *m > 0.0);
+                match max {
                     Some(max) if names.len() as f64 > max => {
                         Some(format!("Attach no more than {max} files."))
                     }
@@ -301,6 +303,40 @@ pub fn check(
     Some(result)
 }
 
+/// [`shape_ok`] plus the date window, for callers that hold `today` and the
+/// attach check. `today` is `YYYY-MM-DD` on the server's clock.
+/// `can_attach` says whether a named upload may be claimed by this answer.
+pub fn check(
+    question: &Value,
+    qtype: &str,
+    value: &Value,
+    today: &str,
+    can_attach: Option<&dyn Fn(&str) -> bool>,
+) -> Option<Option<String>> {
+    let name_ok = |name: &str| super::upload_name_ok(name) && can_attach.is_none_or(|ok| ok(name));
+    let result = shape_ok(qtype, question, value, &name_ok)?;
+    if result.is_some() {
+        return Some(result);
+    }
+    let days: Vec<&str> = match qtype {
+        "date" => value.as_str().into_iter().collect(),
+        "date_range" => ["start", "end"]
+            .iter()
+            .filter_map(|k| value.get(*k).and_then(|v| v.as_str()))
+            .collect(),
+        _ => return Some(None),
+    };
+    for day in days {
+        if config_flag(question, "noPast") && day < today {
+            return Some(Some("Pick today or a later date.".into()));
+        }
+        if config_flag(question, "noFuture") && day > today {
+            return Some(Some("Pick today or an earlier date.".into()));
+        }
+    }
+    Some(None)
+}
+
 fn matrix_problem(question: &Value, value: &Value) -> Option<String> {
     let Some(picked) = value.as_object() else {
         return Some(SHAPE.into());
@@ -321,7 +357,10 @@ fn ranking_problem(question: &Value, value: &Value) -> Option<String> {
         return Some(SHAPE.into());
     };
     let message = || Some("Put every option in order, once each.".to_string());
-    let options = config_list(question, "options");
+    let options: Vec<&str> = config_list(question, "options")
+        .into_iter()
+        .filter(|o| !o.trim().is_empty())
+        .collect();
     if items.len() != options.len() {
         return message();
     }
@@ -427,6 +466,12 @@ mod tests {
         assert_eq!(problem(sig.clone(), json!("0123456789abcdef.png")), None);
         assert!(problem(sig.clone(), json!("0123456789abcdef.jpg")).unwrap().contains("PNG"));
         assert!(problem(sig, json!("../etc/passwd.png")).is_some());
+        // No limit set (or a nonsense one) means no count limit, like the browser.
+        let six: Vec<String> = (0..6).map(|i| format!("{i:016x}.png")).collect();
+        for config in [json!({}), json!({ "maxFiles": null }), json!({ "maxFiles": -1 })] {
+            let any = json!({ "type": "multi_file", "config": config });
+            assert_eq!(problem(any, json!(six)), None);
+        }
         let files = json!({ "type": "multi_file", "config": { "maxFiles": 2 } });
         assert_eq!(problem(files.clone(), json!(["0123456789abcdef.png", "fedcba9876543210.pdf"])), None);
         assert!(problem(files.clone(), json!(["0123456789abcdef.png", "0123456789abcdef.png"])).is_some());
@@ -466,5 +511,32 @@ mod tests {
     fn unknown_types_are_left_to_the_caller() {
         let q = json!({ "type": "from_the_future" });
         assert!(check(&q, "from_the_future", &json!("x"), "2026-11-29", None).is_none());
+    }
+
+    #[test]
+    fn shape_ok_and_window_rules() {
+        let yes = |_: &str| true;
+        let no = |_: &str| false;
+        let q = json!({ "type": "multi_file" });
+        let six: Vec<String> = (0..6).map(|i| format!("{i:016x}.png")).collect();
+        assert_eq!(shape_ok("multi_file", &q, &json!(&six[..5]), &yes), Some(None));
+        assert!(shape_ok("multi_file", &q, &json!(&six), &yes).unwrap().is_some());
+        assert!(shape_ok("multi_file", &q, &json!(&six[..1]), &no).unwrap().is_some());
+        assert!(shape_ok("signature", &json!({}), &json!("a.png"), &no).unwrap().is_some());
+        assert_eq!(shape_ok("signature", &json!({}), &json!("a.png"), &yes), Some(None));
+        assert!(shape_ok("signature", &json!({}), &json!("a.jpg"), &yes).unwrap().is_some());
+        let bc = json!({});
+        assert!(shape_ok("barcode", &bc, &json!("x".repeat(513)), &yes).unwrap().is_some());
+        assert!(shape_ok("barcode", &bc, &json!("x".repeat(512)), &yes).unwrap().is_none());
+        let rank = json!({ "config": { "options": ["a", " ", "b"] } });
+        assert_eq!(shape_ok("ranking", &rank, &json!(["b", "a"]), &yes), Some(None));
+        let past = json!({ "config": { "noPast": true } });
+        let future = json!({ "config": { "noFuture": true } });
+        assert!(!date_in_window(&past, "2026-11-28", "2026-11-29"));
+        assert!(date_in_window(&past, "2026-11-29", "2026-11-29"));
+        assert!(!date_in_window(&future, "2026-11-30", "2026-11-29"));
+        assert!(date_in_window(&json!({}), "2000-01-01", "2026-11-29"));
+        let range = json!({ "type": "date_range", "config": { "noPast": true } });
+        assert!(problem(range, json!({ "start": "2026-11-20", "end": "2026-12-01" })).is_some());
     }
 }
