@@ -1,1 +1,184 @@
-// Owned by task U2.
+// Connection test step: the server is tried with the draft's answers, one
+// plain sentence per step. Nothing is saved. A failed test offers another try,
+// and an untrusted certificate can be trusted from here.
+import { useCallback, useEffect, useRef, useState } from "react";
+import PropTypes from "prop-types";
+import { Check, X } from "lucide-react";
+import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Card from "@libreloom/ui/components/cards/Card.jsx";
+import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
+import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import { apiErrorMessage } from "../../../../lib/api.js";
+import { setupTest } from "../api.js";
+import InsetRow from "../InsetRow.jsx";
+import SignInFailure from "./SignInFailure.jsx";
+
+/**
+ * The body the server expects, without the fields this step keeps for itself.
+ * @param {Record<string, any>} draft
+ * @param {string | null} [trustFingerprint]
+ */
+function testBody(draft, trustFingerprint) {
+  const { check: _check, test: _test, ...body } = draft || {};
+  if (trustFingerprint) body.trust_fingerprint = trustFingerprint;
+  return body;
+}
+
+/**
+ * @param {{
+ *   value: Record<string, any>,
+ *   onChange: (patch: any) => void,
+ *   ctx: {
+ *     file: { driveId: string, path: string },
+ *     canWrite: boolean,
+ *     mode: "wizard" | "settings",
+ *     onValid?: (ok: boolean) => void,
+ *     onTest?: (answer: any) => void,
+ *   },
+ * }} props
+ */
+export default function TestStep({ value, onChange, ctx }) {
+  const [steps, setSteps] = useState([]);
+  const [failure, setFailure] = useState(null);
+  const [running, setRunning] = useState(ctx.mode === "wizard");
+
+  const fileRef = useRef(ctx.file);
+  fileRef.current = ctx.file;
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const modeRef = useRef(ctx.mode);
+  modeRef.current = ctx.mode;
+  const onValidRef = useRef(ctx.onValid);
+  onValidRef.current = ctx.onValid;
+  const onTestRef = useRef(ctx.onTest);
+  onTestRef.current = ctx.onTest;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  const perform = useCallback(async (trustFingerprint) => {
+    try {
+      const answer = await setupTest(fileRef.current, testBody(valueRef.current, trustFingerprint));
+      setSteps(Array.isArray(answer?.steps) ? answer.steps : []);
+      setFailure(null);
+      onValidRef.current?.(true);
+      // The wizard needs the folders the test found for the next step.
+      if (modeRef.current === "wizard") {
+        onTestRef.current?.(answer);
+        onChangeRef.current?.({ test: answer });
+      }
+    } catch (err) {
+      const data = err?.data || {};
+      setSteps(Array.isArray(data.steps) ? data.steps : []);
+      setFailure({
+        code: err?.code || "",
+        message: apiErrorMessage(err, "The test didn't pass."),
+        fingerprint: typeof data.fingerprint === "string" ? data.fingerprint : null,
+      });
+      onValidRef.current?.(false);
+    } finally {
+      setRunning(false);
+    }
+  }, []);
+
+  /** Test again from a button: clear the last answer while the new one runs. */
+  const run = (trustFingerprint) => {
+    setRunning(true);
+    setFailure(null);
+    setSteps([]);
+    // Keep the trusted pin in the draft so /setup/finish saves it; otherwise
+    // the first sync refuses the same certificate again.
+    if (trustFingerprint && modeRef.current === "wizard") {
+      onChangeRef.current?.({ trust_fingerprint: trustFingerprint });
+    }
+    perform(trustFingerprint);
+  };
+
+  // The wizard tests as soon as the step opens; Settings asks first.
+  useEffect(() => {
+    if (ctx.mode === "wizard") perform();
+  }, [ctx.mode, perform]);
+
+  const fingerprint = failure?.fingerprint || null;
+  const showResults = running || steps.length > 0 || Boolean(fingerprint);
+
+  return (
+    <div className="space-y-3">
+      {showResults && (
+        <Card surface="primary" padding={false}>
+          {running ? (
+            <div className="flex justify-center px-4 py-6">
+              <Spinner size="md" label="Testing the connection" />
+            </div>
+          ) : (
+            <>
+              {steps.map((step, index) => (
+                <InsetRow
+                  key={`${index}-${step.label}`}
+                  label={step.label}
+                  hideDivider={index === steps.length - 1 && !fingerprint}
+                >
+                  {step.ok ? (
+                    <Check
+                      size={ICON_SIZE.md}
+                      className="text-success"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <X size={ICON_SIZE.md} className="text-error" aria-hidden="true" />
+                  )}
+                </InsetRow>
+              ))}
+              {fingerprint && (
+                <InsetRow label="Fingerprint" hideDivider>
+                  <InfoHint
+                    surface="primary"
+                    label="Certificate fingerprint"
+                    content={fingerprint}
+                  />
+                </InsetRow>
+              )}
+            </>
+          )}
+        </Card>
+      )}
+
+      {failure && !running && <SignInFailure error={failure.message} />}
+
+      <div className="flex flex-wrap gap-2">
+        {failure?.code === "certificate_not_trusted" && fingerprint && (
+          <Button
+            variant="outline"
+            size="sm"
+            surface="secondary"
+            onClick={() => run(fingerprint)}
+          >
+            Trust this certificate
+          </Button>
+        )}
+        {failure && (
+          <Button variant="outline" size="sm" surface="secondary" onClick={() => run()}>
+            Try again
+          </Button>
+        )}
+        {ctx.mode === "settings" && !failure && !running && (
+          <Button variant="outline" size="sm" surface="secondary" onClick={() => run()}>
+            Test connection
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+TestStep.propTypes = {
+  value: PropTypes.object.isRequired,
+  onChange: PropTypes.func.isRequired,
+  ctx: PropTypes.shape({
+    file: PropTypes.shape({ driveId: PropTypes.string, path: PropTypes.string }).isRequired,
+    canWrite: PropTypes.bool,
+    mode: PropTypes.oneOf(["wizard", "settings"]),
+    onValid: PropTypes.func,
+    onTest: PropTypes.func,
+  }).isRequired,
+};

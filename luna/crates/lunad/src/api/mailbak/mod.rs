@@ -27,6 +27,9 @@ use crate::mailbak::store::Store;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(setup::router())
+        .merge(mail::router())
+        .merge(views::router())
 }
 
 /// One opened backup, with its store on the drive and what the caller may do.
@@ -100,7 +103,10 @@ pub fn open_file(
     };
     // The drive's database lock is released before the backup is opened: the
     // store has its own connection and may wait on a sync's transaction.
-    let store = if cap & CAP_EDIT == CAP_EDIT {
+    // A zero-byte file is a brand-new backup, and opening it is what builds
+    // the tables, so it goes through the writing open even for a read.
+    let empty = std::fs::metadata(&abs_path).is_ok_and(|meta| meta.len() == 0);
+    let store = if empty || cap & CAP_EDIT == CAP_EDIT {
         Store::open(&abs_path)
     } else {
         Store::open_readonly(&abs_path)
