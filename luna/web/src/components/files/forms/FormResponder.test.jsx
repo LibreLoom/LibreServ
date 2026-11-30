@@ -953,3 +953,114 @@ describe("FormResponder logic states", () => {
     expect(lastPost(fetchMock).answers).toEqual({ q_a: true, q_r: 4 });
   });
 });
+
+/** Today on this device's clock as YYYY-MM-DD, the value a date input's min attribute should hold. */
+function localDay() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+describe("FormResponder answer types", () => {
+  it("explains an invalid phone number inline and does not send", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({ ...FORM, questions: [{ id: "q_p", type: "phone", label: "Phone" }] });
+    fireEvent.change(await screen.findByLabelText("Phone"), { target: { value: "call me" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    expect(
+      await screen.findByText("Use only digits, spaces, and the symbols + - ( ) . in a phone number."),
+    ).toBeInTheDocument();
+    expect(lastPost(fetchMock)).toBeNull();
+  });
+
+  it("hides a password by default and shows it only after Show is pressed", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder({ ...FORM, questions: [{ id: "q_s", type: "password", label: "Account password" }] });
+    expect(await screen.findByLabelText("Account password")).toHaveAttribute("type", "password");
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    expect(screen.getByLabelText("Account password")).toHaveAttribute("type", "text");
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+    expect(screen.getByLabelText("Account password")).toHaveAttribute("type", "password");
+  });
+
+  it("sets today as the earliest date a noPast date answer accepts", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder({
+      ...FORM,
+      questions: [{ id: "q_d", type: "date", label: "Visit day", config: { noPast: true } }],
+    });
+    expect(await screen.findByText("Visit day")).toBeInTheDocument();
+    expect(document.getElementById("q-q_d-field")).toHaveAttribute("min", localDay());
+  });
+
+  it("rejects a past date when the question says no past dates", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [{ id: "q_d", type: "date", label: "Visit day", config: { noPast: true } }],
+    });
+    await screen.findByText("Visit day");
+    fireEvent.change(document.getElementById("q-q_d-field"), { target: { value: "2000-01-01" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    expect(await screen.findByText("Pick today or a later date.")).toBeInTheDocument();
+    expect(lastPost(fetchMock)).toBeNull();
+  });
+
+  it("accepts a date with a time when the question includes time", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [{ id: "q_d", type: "date", label: "Visit", config: { includeTime: true } }],
+    });
+    await screen.findByText("Visit");
+    fireEvent.change(document.getElementById("q-q_d-field"), { target: { value: "2026-03-14T09:30" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_d: "2026-03-14T09:30" });
+  });
+
+  it("sends a valid answer for every text and date type", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        { id: "q_n", type: "short_text", label: "Name" },
+        { id: "q_l", type: "long_text", label: "Notes" },
+        { id: "q_e", type: "email", label: "Email" },
+        { id: "q_p", type: "phone", label: "Phone" },
+        { id: "q_u", type: "url", label: "Website" },
+        { id: "q_s", type: "password", label: "Password" },
+        { id: "q_d", type: "date", label: "Day" },
+        { id: "q_t", type: "time", label: "Time" },
+        { id: "q_r", type: "date_range", label: "Dates" },
+      ],
+    });
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Sam" } });
+    fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "Two lines\nof notes" } });
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "sam@example.com" } });
+    fireEvent.change(screen.getByLabelText("Phone"), { target: { value: "+1 (555) 010-2030" } });
+    fireEvent.change(screen.getByLabelText("Website"), { target: { value: "https://example.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "hunter22" } });
+    fireEvent.change(document.getElementById("q-q_d-field"), { target: { value: "2026-03-14" } });
+    fireEvent.change(document.getElementById("q-q_t-field"), { target: { value: "09:30" } });
+    fireEvent.change(document.getElementById("q-q_r-field-start"), { target: { value: "2026-03-01" } });
+    fireEvent.change(document.getElementById("q-q_r-field-end"), { target: { value: "2026-03-05" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({
+      q_n: "Sam",
+      q_l: "Two lines\nof notes",
+      q_e: "sam@example.com",
+      q_p: "+1 (555) 010-2030",
+      q_u: "https://example.com",
+      q_s: "hunter22",
+      q_d: "2026-03-14",
+      q_t: "09:30",
+      q_r: { start: "2026-03-01", end: "2026-03-05" },
+    });
+  });
+});

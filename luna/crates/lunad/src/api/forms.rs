@@ -1766,7 +1766,7 @@ fn answer_value_ok(value: &Value) -> bool {
 }
 
 /// A matrix or date-range answer: one level of named text values. Only a
-/// type's own shape rule ([`shape::check`]) accepts it as an answer; a type
+/// type's own shape rule ([`shape::shape_ok`]) accepts it as an answer; a type
 /// that takes no objects still refuses it in `validate_answers`.
 fn answer_object_ok(value: &Value) -> bool {
     value
@@ -1774,11 +1774,11 @@ fn answer_object_ok(value: &Value) -> bool {
         .is_some_and(|map| map.len() <= 100 && map.values().all(|v| v.is_string()))
 }
 
-/// An answer counts as filled in when it's a non-empty string, a non-empty
-/// list, or any scalar.
-/// Does this value count as filled in for this question? A single checkbox
-/// (`agree`) is answered only once it is ticked, so a required terms box
-/// cannot be bypassed with `false`; the web form's `isAnswered` says the same.
+/// Does this value count as filled in for this question? A non-empty string,
+/// a non-empty list, a non-empty object (matrix or date range), or any scalar
+/// counts. A single checkbox (`agree`) is answered only once it is ticked, so
+/// a required terms box cannot be bypassed with `false`; the web form's
+/// `isAnswered` says the same.
 fn is_answered(question: &Value, value: Option<&Value>) -> bool {
     if question.get("type").and_then(Value::as_str) == Some("agree") {
         return value == Some(&Value::Bool(true));
@@ -1786,9 +1786,32 @@ fn is_answered(question: &Value, value: Option<&Value>) -> bool {
     match value {
         Some(Value::String(s)) => !s.trim().is_empty(),
         Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(map)) => !object_is_blank(map),
         Some(Value::Null) | None => false,
         Some(_) => true,
     }
+}
+
+/// Whether a value was sent at all, so it must pass its type's check. Blank
+/// text, an empty list, an empty object and null mean "no answer" and are
+/// skipped when the question is optional. An unticked checkbox is a value:
+/// it is checked as a boolean, so `"yes"` cannot slip past an optional `agree`.
+fn has_value(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(s) => !s.trim().is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !object_is_blank(map),
+        _ => true,
+    }
+}
+
+/// An object with no entries, or whose entries are all blank text, holds no
+/// answer: a cleared date range is `{start: "", end: ""}`. The web form's
+/// `isAnswered` says the same.
+fn object_is_blank(map: &serde_json::Map<String, Value>) -> bool {
+    map.values()
+        .all(|v| v.as_str().is_some_and(|s| s.trim().is_empty()))
 }
 
 /// Check a submission against the form's questions: unknown ids mean the
@@ -1993,7 +2016,7 @@ fn validate_answers(
                 format!("\"{label}\" still needs an answer."),
             ));
         }
-        let Some(value) = value.filter(|_| answered) else {
+        let Some(value) = value.filter(|value| has_value(value)) else {
             continue;
         };
         // Text is bounded before the shape checks so a multi-megabyte string
@@ -2010,48 +2033,71 @@ fn validate_answers(
         if too_long {
             return Err(too_long_answer(question));
         }
-        match shape::check(question, qtype, value, &today, can_attach) {
-            Some(Some(sentence)) => {
-                return Err(json_error(
-                    StatusCode::BAD_REQUEST,
-                    format!("Check \"{label}\". {sentence}"),
-                ));
-            }
-            Some(None) => continue,
-            None => {}
+        let name_ok = |name: &str| upload_name_ok(name) && can_attach.is_none_or(|ok| ok(name));
+        // A date question with a time sends `YYYY-MM-DDTHH:MM`. The day goes
+        // through the date rule and window; the time through the time rule.
+        let mut checked = value.clone();
+        let mut bad_time = false;
+        if qtype == "date"
+            && question
+                .get("config")
+                .and_then(|c| c.get("includeTime"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            && let Some((day, time)) = value.as_str().and_then(|text| text.split_once('T'))
+        {
+            bad_time = !matches!(
+                shape::shape_ok("time", question, &Value::String(time.to_string()), &name_ok),
+                Some(None)
+            );
+            checked = Value::String(day.to_string());
         }
-        let options = question_options(question);
-        let other = allows_other(question);
-        let ok = match qtype {
-            "multi_choice" => value.as_array().is_some_and(|items| {
-                items.iter().all(|i| i.is_string())
-                    && (other
-                        || options.is_empty()
-                        || items
-                            .iter()
-                            .all(|i| i.as_str().is_some_and(|s| options.contains(&s))))
-            }),
-            "choice" | "dropdown" => {
-                value.is_string()
-                    && (other
-                        || options.is_empty()
-                        || value.as_str().is_some_and(|s| options.contains(&s)))
+        // The type's own shape rule decides first, then the date window.
+        // `None` means this build has no shape rule for the type, so the match
+        // below checks it instead. `problem` is the sentence to show.
+        let mut problem: Option<String> = None;
+        let ok = match shape::check(question, qtype, &checked, &today, can_attach) {
+            Some(result) => {
+                problem = result;
+                if bad_time && problem.is_none() {
+                    problem = Some("Enter a time in 24-hour form, like 09:30 or 18:05.".into());
+                }
+                problem.is_none()
             }
-            "yes_no" => matches!(value.as_str(), Some("yes") | Some("no")),
-            "date" | "short_text" | "long_text" => value.is_string(),
-            "email" => value.as_str().is_some_and(email_ok),
-            "number" => value.as_f64().is_some_and(|n| number_in_range(question, n)),
-            "file" => value
-                .as_str()
-                .is_some_and(|name| upload_name_ok(name) && can_attach.is_none_or(|ok| ok(name))),
-            // A type from a newer Luna — store whatever flat value came in.
-            _ => answer_value_ok(value),
+            None => {
+                let options = question_options(question);
+                let other = allows_other(question);
+                match qtype {
+                    "multi_choice" => value.as_array().is_some_and(|items| {
+                        items.iter().all(|i| i.is_string())
+                            && (other
+                                || options.is_empty()
+                                || items
+                                    .iter()
+                                    .all(|i| i.as_str().is_some_and(|s| options.contains(&s))))
+                    }),
+                    "choice" | "dropdown" => {
+                        value.is_string()
+                            && (other
+                                || options.is_empty()
+                                || value.as_str().is_some_and(|s| options.contains(&s)))
+                    }
+                    "yes_no" => matches!(value.as_str(), Some("yes") | Some("no")),
+                    "email" => value.as_str().is_some_and(email_ok),
+                    "number" => value.as_f64().is_some_and(|n| number_in_range(question, n)),
+                    "file" => value.as_str().is_some_and(&name_ok),
+                    // A type from a newer Luna — store whatever flat value came in.
+                    _ => answer_value_ok(value),
+                }
+            }
         };
         if !ok {
             // An unsent attachment expires after an hour, so a file answer
             // that no longer matches needs the file again, not a new value.
             let message = if FILE_TYPES.contains(&qtype) {
                 format!("Attach the file for \"{label}\" again.")
+            } else if let Some(sentence) = problem {
+                format!("Check \"{label}\". {sentence}")
             } else {
                 format!("Check the answer for \"{label}\" and try again.")
             };

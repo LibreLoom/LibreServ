@@ -782,3 +782,127 @@ describe("FormBuilder editing", () => {
   });
 });
 
+describe("FormBuilder grid, file and preview options", () => {
+  function stubDoc(questions) {
+    stubFetch((u) => {
+      if (u.includes("/files/content")) {
+        return new Response(
+          JSON.stringify({ version: 1, title: "Survey", settings: {}, questions }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("/api/v1/forms/summary")) return json({ total: 0, questions: [] });
+      if (u.includes("/api/v1/forms/responses")) return json({ responses: [], total: 0, next_offset: null });
+      return json({}, 404);
+    });
+  }
+
+  const GRID = {
+    v: 1,
+    id: "q_m",
+    type: "matrix",
+    label: "How was each meal?",
+    config: {
+      rows: ["Breakfast", "Lunch"],
+      rowIds: ["r1", "r2"],
+      columns: ["Good", "Bad"],
+      columnIds: ["c1", "c2"],
+    },
+  };
+
+  it("edits a grid's rows: renames, adds and removes one, and the preview follows", async () => {
+    stubDoc([GRID]);
+    mountBuilder();
+    await screen.findByDisplayValue("How was each meal?");
+    expect(screen.getByLabelText("Row 1")).toHaveValue("Breakfast");
+    expect(screen.getByLabelText("Row 2")).toHaveValue("Lunch");
+
+    // Rename the first row; the grid preview shows the new name.
+    fireEvent.change(screen.getByLabelText("Row 1"), { target: { value: "Brunch" } });
+    await waitFor(() => expect(screen.getByLabelText("Row 1")).toHaveValue("Brunch"));
+    const grid = /** @type {HTMLElement} */ (document.querySelector('[data-preview="grid"]'));
+    expect(grid).not.toBeNull();
+    expect(within(grid).getByText("Brunch")).toBeInTheDocument();
+
+    // Removing the second row leaves one, and a grid keeps at least one row.
+    fireEvent.click(screen.getByRole("button", { name: "Remove row 2" }));
+    await waitFor(() => expect(screen.queryByLabelText("Row 2")).toBeNull());
+    expect(screen.getByRole("button", { name: "Remove row 1" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add row" }));
+    expect(await screen.findByLabelText("Row 2")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("Row 2"), { target: { value: "Dinner" } });
+    await waitFor(() => expect(within(grid).getByText("Dinner")).toBeInTheDocument());
+  });
+
+  it("removes a grid column and keeps two columns at least", async () => {
+    stubDoc([GRID]);
+    mountBuilder();
+    await screen.findByDisplayValue("How was each meal?");
+    // Two columns is the least a grid keeps, so the first step adds a third.
+    expect(screen.getByRole("button", { name: "Remove column 2" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add column" }));
+    expect(await screen.findByLabelText("Column 3")).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "Remove column 3" }));
+    await waitFor(() => expect(screen.queryByLabelText("Column 3")).toBeNull());
+    expect(screen.getByRole("button", { name: "Remove column 1" })).toBeDisabled();
+  });
+
+  it("sets a file's largest size and most files, and never sends a number past the limit", async () => {
+    stubDoc([{ v: 1, id: "q_m", type: "multi_file", label: "Receipts", config: {} }]);
+    mountBuilder();
+    await screen.findByDisplayValue("Receipts");
+
+    const size = await screen.findByRole("spinbutton", { name: "Largest file (MB)" });
+    const count = await screen.findByRole("spinbutton", { name: "Most files" });
+    fireEvent.change(size, { target: { value: "4" } });
+    await waitFor(() =>
+      expect(patchFormQuestion).toHaveBeenCalledWith(expect.anything(), "q_m", { config: { maxFileMb: 4 } }),
+    );
+    // The file limit is 10 MB: the typed number stays visible but is not saved.
+    fireEvent.change(size, { target: { value: "50" } });
+    expect(size).toHaveValue(50);
+    expect(patchFormQuestion).not.toHaveBeenCalledWith(expect.anything(), "q_m", { config: { maxFileMb: 50 } });
+
+    fireEvent.change(count, { target: { value: "5" } });
+    await waitFor(() =>
+      expect(patchFormQuestion).toHaveBeenCalledWith(expect.anything(), "q_m", { config: { maxFiles: 5 } }),
+    );
+    // Twenty files is the most people can add.
+    fireEvent.change(count, { target: { value: "25" } });
+    expect(patchFormQuestion).not.toHaveBeenCalledWith(expect.anything(), "q_m", { config: { maxFiles: 25 } });
+
+    fireEvent.click(screen.getByRole("radio", { name: "Photos only" }));
+    await waitFor(() =>
+      expect(patchFormQuestion).toHaveBeenCalledWith(expect.anything(), "q_m", { config: { allowedFiles: "images" } }),
+    );
+  });
+
+  it("a single file question has the size limit but no count", async () => {
+    stubDoc([{ v: 1, id: "q_f", type: "file", label: "Receipt", config: {} }]);
+    mountBuilder();
+    await screen.findByDisplayValue("Receipt");
+    expect(await screen.findByRole("spinbutton", { name: "Largest file (MB)" })).toBeInTheDocument();
+    expect(screen.queryByRole("spinbutton", { name: "Most files" })).toBeNull();
+  });
+
+  it("previews a drop zone for files, a numbered list for a ranking, and a camera for a barcode", async () => {
+    stubDoc([
+      { v: 1, id: "q_m", type: "multi_file", label: "Receipts", config: {} },
+      { v: 1, id: "q_r", type: "ranking", label: "Rank these", config: { options: ["Tea", "Coffee"], optionIds: ["o1", "o2"] } },
+      { v: 1, id: "q_b", type: "barcode", label: "Ticket", config: {} },
+    ]);
+    mountBuilder();
+    await screen.findByDisplayValue("Receipts");
+    expect(screen.getByText(/Drop photos or PDFs here/)).toBeInTheDocument();
+
+    await screen.findByDisplayValue("Tea");
+    const places = document.querySelectorAll('[data-preview="rank"]');
+    expect(places).toHaveLength(2);
+    expect(places[0]).toHaveTextContent("1");
+    expect(places[1]).toHaveTextContent("2");
+
+    expect(document.querySelector(".lucide-camera")).not.toBeNull();
+  });
+});
+

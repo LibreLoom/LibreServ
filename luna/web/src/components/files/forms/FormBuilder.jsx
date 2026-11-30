@@ -3,6 +3,7 @@ import PropTypes from "prop-types";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, MotionConfig, Reorder, motion as Motion, useDragControls } from "motion/react";
 import {
+  Camera,
   ChevronDown,
   ChevronUp,
   GripVertical,
@@ -1479,17 +1480,20 @@ function QuestionCard({
     const { prefillToday, ...rest } = patch;
     onPatch({ ...rest, config: { prefillToday } });
   };
+  /** A grid's rows and columns, read once for its editor and its preview. */
+  const gridRows = question.type === "matrix" ? listItems("rows", "rowIds") : EMPTY_LIST;
+  const gridColumns = question.type === "matrix" ? listItems("columns", "columnIds") : EMPTY_LIST;
   const typeOptions =
     TEXT_OPTION_TYPES.has(question.type) ? (
       <TextOptions question={question} canWrite={canWrite} onPatch={onPatch} />
     ) : question.type === "rating" || question.type === "scale" || question.type === "slider" ? (
       <ScaleOptions question={question} canWrite={canWrite} onPatch={onPatch} />
-    ) : question.type === "multi_file" ? (
+    ) : question.type === "file" || question.type === "multi_file" ? (
       <FileOptions question={question} canWrite={canWrite} onPatch={onPatch} />
     ) : question.type === "matrix" ? (
       <MatrixOptions
-        rows={listItems("rows", "rowIds")}
-        columns={listItems("columns", "columnIds")}
+        rows={gridRows}
+        columns={gridColumns}
         canWrite={canWrite}
         onAdd={onAddListItem}
         onRename={onSetListLabel}
@@ -1702,6 +1706,8 @@ function QuestionCard({
         onAddOption={onAddOption}
         onSetOptionLabel={onSetOptionLabel}
         onRemoveOption={onRemoveOption}
+        gridRows={gridRows}
+        gridColumns={gridColumns}
       />
       {/* What this kind of question collects — a caption on the answer
           preview, above the divider, so it isn't read as describing the
@@ -1875,11 +1881,6 @@ ChoiceMark.propTypes = { multi: PropTypes.bool };
 /** A static, read-only look at the newer answer types, drawn like the control people will see. */
 function typeSpecificPreview(question) {
   const field = (props) => <input readOnly tabIndex={-1} aria-hidden="true" className={previewFieldClass} {...props} />;
-  const pill = (children) => (
-    <div aria-hidden="true" className="inline-flex items-center gap-2 self-start rounded-pill border-2 border-primary px-4 py-2 text-sm text-primary">
-      {children}
-    </div>
-  );
   switch (question.type) {
     case "phone":
       return field({ placeholder: question.config?.placeholder || "Phone number" });
@@ -1939,20 +1940,30 @@ function typeSpecificPreview(question) {
     case "slider":
       return <div aria-hidden="true" className="h-2 w-full rounded-pill surface-primary" />;
     case "multi_file":
-      return pill(
-        <>
-          <Upload size={ICON_SIZE.sm} aria-hidden="true" />
-          Attach photos or PDFs
-        </>,
+      return (
+        <div
+          aria-hidden="true"
+          data-preview="drop-zone"
+          className="flex flex-col items-center justify-center gap-2 rounded-large-element border-2 border-dashed border-secondary/30 surface-primary p-6 text-center text-sm"
+        >
+          <Upload size={ICON_SIZE.md} aria-hidden="true" />
+          Drop photos or PDFs here, or choose files.
+        </div>
       );
     case "signature":
+      // A blank pad with a signing line, nothing written in it.
       return (
-        <div aria-hidden="true" className="flex h-24 items-center justify-center rounded-large-element border-2 border-secondary/30 surface-primary text-sm">
-          Draw a signature here
+        <div aria-hidden="true" className="flex h-28 flex-col justify-end rounded-large-element border-2 border-secondary/30 surface-primary px-6 pb-4">
+          <div className="border-b-2 border-secondary/30" />
         </div>
       );
     case "barcode":
-      return pill("Scan a barcode or QR code");
+      return (
+        <div aria-hidden="true" className="flex items-center gap-2">
+          {field({ placeholder: "Scan or type the code" })}
+          <Camera size={ICON_SIZE.md} className="shrink-0" />
+        </div>
+      );
     case "auto_id":
     case "uuid":
       return <p className="text-sm text-primary">Luna fills this in. Respondents never see it.</p>;
@@ -1960,6 +1971,52 @@ function typeSpecificPreview(question) {
       return null;
   }
 }
+
+/** The grid people answer: one row of marks per row, under the column names. */
+function MatrixPreview({ rows, columns }) {
+  if (rows.length === 0 || columns.length === 0) return null;
+  return (
+    <div className="overflow-x-auto" data-preview="grid" aria-hidden="true">
+      <table className="w-full border-separate border-spacing-0 text-sm">
+        <thead>
+          <tr>
+            <td className="p-2" />
+            {columns.map((column) => (
+              <th key={column.id} scope="col" className="p-2 text-center font-normal text-primary">
+                {column.label.trim() || "Column"}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.id} className="border-t border-secondary/15">
+              <th scope="row" className="p-2 text-left font-normal text-primary">
+                {row.label.trim() || "Row"}
+              </th>
+              {columns.map((column) => (
+                <td key={column.id} className="p-2 text-center">
+                  <span className="inline-flex justify-center">
+                    <ChoiceMark />
+                  </span>
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const gridItemShape = PropTypes.arrayOf(
+  PropTypes.shape({ id: PropTypes.string, label: PropTypes.string }),
+);
+
+MatrixPreview.propTypes = {
+  rows: gridItemShape.isRequired,
+  columns: gridItemShape.isRequired,
+};
 
 /**
  * The face of a question — the same control the answer page shows.
@@ -1975,6 +2032,8 @@ function QuestionFace({
   onAddOption,
   onSetOptionLabel,
   onRemoveOption,
+  gridRows = EMPTY_LIST,
+  gridColumns = EMPTY_LIST,
 }) {
   if (hasEditableOptions(question.type)) {
     const dropdown = question.type === "dropdown";
@@ -1996,6 +2055,7 @@ function QuestionFace({
           canWrite={canWrite}
           pickedCounts={pickedCounts}
           mark={dropdown ? null : <ChoiceMark multi={multi} />}
+          numbered={question.type === "ranking"}
           compact={dropdown}
           onSetOptionLabel={onSetOptionLabel}
           onRemoveOption={onRemoveOption}
@@ -2103,10 +2163,11 @@ function QuestionFace({
     );
   }
 
+  if (question.type === "matrix") {
+    return <MatrixPreview rows={gridRows} columns={gridColumns} />;
+  }
   const preview = typeSpecificPreview(question);
   if (preview) return preview;
-  // A grid shows its rows and columns in the editor above, so it has no second preview.
-  if (question.type === "matrix") return null;
 
   return (
     <input
@@ -2128,13 +2189,15 @@ QuestionFace.propTypes = {
   onAddOption: PropTypes.func.isRequired,
   onSetOptionLabel: PropTypes.func.isRequired,
   onRemoveOption: PropTypes.func.isRequired,
+  gridRows: gridItemShape,
+  gridColumns: gridItemShape,
 };
 
 /**
  * Editable options, keyed by their stable ids so a new row slides in, a
  * removed one folds away, and focus stays on the row being typed in.
  */
-function OptionList({ options, canWrite, pickedCounts, mark, compact, onSetOptionLabel, onRemoveOption }) {
+function OptionList({ options, canWrite, pickedCounts, mark, numbered = false, compact, onSetOptionLabel, onRemoveOption }) {
   // Focus a row that appears after the first render (Add an option).
   const knownRef = useRef(new Set(options.map((o) => o.id)));
   const [focusId, setFocusId] = useState("");
@@ -2168,6 +2231,7 @@ function OptionList({ options, canWrite, pickedCounts, mark, compact, onSetOptio
               index={optionIndex}
               canWrite={canWrite}
               mark={mark}
+              numbered={numbered}
               compact={compact}
               autoFocus={focusId === option.id}
               duplicate={(counts.get(option.label.trim()) || 0) > 1}
@@ -2188,12 +2252,13 @@ OptionList.propTypes = {
   canWrite: PropTypes.bool,
   pickedCounts: PropTypes.instanceOf(Map).isRequired,
   mark: PropTypes.node,
+  numbered: PropTypes.bool,
   compact: PropTypes.bool,
   onSetOptionLabel: PropTypes.func.isRequired,
   onRemoveOption: PropTypes.func.isRequired,
 };
 
-function OptionRow({ option, index, canWrite, mark, compact, autoFocus, duplicate, pickedCounts, onChange, onRemove }) {
+function OptionRow({ option, index, canWrite, mark, numbered = false, compact, autoFocus, duplicate, pickedCounts, onChange, onRemove }) {
   const inputRef = useRef(/** @type {HTMLInputElement | null} */ (null));
   // The wording answers were stored under when the builder opened. Answers
   // keep that wording, so renaming a picked option says what happens.
@@ -2209,7 +2274,16 @@ function OptionRow({ option, index, canWrite, mark, compact, autoFocus, duplicat
     <div className="pb-2">
       <div className="flex items-center gap-2">
         <div className={cn(compact ? "" : answerPillClass, "min-w-0 flex-1", compact ? "" : "py-0 pr-2")}>
-          {mark}
+          {numbered ? (
+            // A ranking shows its place in line, not a pick mark.
+            <span
+              data-preview="rank"
+              aria-hidden="true"
+              className="flex size-5 shrink-0 items-center justify-center rounded-full border-2 border-secondary/50 text-xs tabular-nums text-primary"
+            >
+              {index + 1}
+            </span>
+          ) : mark}
           <input
             ref={inputRef}
             className={cn(

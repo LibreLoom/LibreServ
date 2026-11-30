@@ -217,24 +217,99 @@ describe("item kinds", () => {
     expect(formatAnswer({ type: "toggle" }, false)).toBe("No");
   });
 
-  it("summarizes a checkbox as two bars and a rating as an average with a row per number", () => {
+  it("summarizes a checkbox as Yes and No bars and a rating as an average with a distribution", () => {
     const agree = summarizeAnswers({ id: "a", type: "agree" }, [{ answers: { a: true } }, { answers: { a: false } }, { answers: { a: true } }]);
     expect(agree).toEqual({
       kind: "bars",
       rows: [
-        { label: "Checked", count: 2 },
-        { label: "Not checked", count: 1 },
+        { label: "Yes", count: 2 },
+        { label: "No", count: 1 },
       ],
       answered: 3,
     });
     const rating = summarizeAnswers({ id: "r", type: "rating", config: { max: 3 } }, [{ answers: { r: 3 } }, { answers: { r: 1 } }]);
-    expect(rating.kind).toBe("rating");
-    expect(rating.average).toBe(2);
-    expect(rating.rows).toEqual([
-      { label: "1", count: 1 },
-      { label: "2", count: 0 },
-      { label: "3", count: 1 },
+    expect(rating).toEqual({
+      kind: "rating",
+      answered: 2,
+      average: 2,
+      distribution: [
+        { value: 1, count: 1 },
+        { value: 2, count: 0 },
+        { value: 3, count: 1 },
+      ],
+    });
+  });
+
+  it("summarizes a switch as Yes and No bars and ignores non-boolean values", () => {
+    const toggle = summarizeAnswers({ id: "t", type: "toggle" }, [
+      { answers: { t: true } },
+      { answers: { t: "on" } },
+      { answers: { t: false } },
+      { answers: { t: false } },
     ]);
+    expect(toggle).toEqual({
+      kind: "bars",
+      rows: [
+        { label: "Yes", count: 1 },
+        { label: "No", count: 2 },
+      ],
+      answered: 4,
+    });
+    const empty = summarizeAnswers({ id: "t", type: "toggle" }, []);
+    expect(empty).toEqual({
+      kind: "bars",
+      rows: [
+        { label: "Yes", count: 0 },
+        { label: "No", count: 0 },
+      ],
+      answered: 0,
+    });
+  });
+
+  it("maps stored yes and no answers to the Yes and No rows of a yes or no question", () => {
+    const summary = summarizeAnswers({ id: "y", type: "yes_no" }, [
+      { answers: { y: "yes" } },
+      { answers: { y: "no" } },
+      { answers: { y: "yes" } },
+    ]);
+    expect(summary).toEqual({
+      kind: "bars",
+      rows: [
+        { label: "Yes", count: 2 },
+        { label: "No", count: 1 },
+      ],
+      answered: 3,
+    });
+  });
+
+  it("gives a scale its own range in the distribution and leaves out the numbers nobody picked for a huge range", () => {
+    const scale = summarizeAnswers({ id: "s", type: "scale", config: { min: 0, max: 2 } }, [{ answers: { s: 0 } }, { answers: { s: "2" } }]);
+    expect(scale).toEqual({
+      kind: "rating",
+      answered: 2,
+      average: 1,
+      distribution: [
+        { value: 0, count: 1 },
+        { value: 1, count: 0 },
+        { value: 2, count: 1 },
+      ],
+    });
+    const huge = summarizeAnswers({ id: "h", type: "rating", config: { max: 500 } }, [{ answers: { h: 400 } }]);
+    expect(huge.distribution).toEqual([{ value: 400, count: 1 }]);
+    expect(huge.average).toBe(400);
+  });
+
+  it("gives a rating no average and zero counts when no answer is a number", () => {
+    const summary = summarizeAnswers({ id: "r", type: "rating", config: { max: 2 } }, [{ answers: { r: "great" } }, { answers: { r: true } }]);
+    expect(summary).toEqual({
+      kind: "rating",
+      answered: 2,
+      average: null,
+      distribution: [
+        { value: 1, count: 0 },
+        { value: 2, count: 0 },
+      ],
+    });
   });
 
   it("registers the text, scale and toggle input types with their labels, hints and summaries", () => {
@@ -398,16 +473,50 @@ describe("registry entries for the grid, ranking, range, file, signature, scan a
     expect(defaultConfig("ranking")).toEqual({ options: ["Option 1", "Option 2"] });
   });
 
-  it("summarizes a grid per cell and a ranking by average position", () => {
-    const grid = { id: "g", type: "matrix", config: { rows: ["R1"], columns: ["X", "Y"] } };
-    const gs = summarizeAnswers(grid, [{ answers: { g: { R1: "X" } } }, { answers: { g: { R1: "X" } } }, { answers: { g: { R1: "Y" } } }]);
-    expect(gs.kind).toBe("matrix");
-    expect(gs.grid[0].cells).toEqual([{ column: "X", count: 2 }, { column: "Y", count: 1 }]);
-    const rk = { id: "k", type: "ranking", config: { options: ["A", "B"] } };
-    const rs = summarizeAnswers(rk, [{ answers: { k: ["B", "A"] } }, { answers: { k: ["B", "A"] } }, { answers: { k: ["A", "B"] } }]);
-    expect(rs.kind).toBe("ranking");
-    expect(rs.rows.map((r) => r.label)).toEqual(["B", "A"]);
-    expect(/** @type {any} */ (rs.rows[0]).average).toBeCloseTo(4 / 3);
+  it("summarizes a grid as a row by column count table", () => {
+    const grid = { id: "g", type: "matrix", config: { rows: ["R1", "R2"], columns: ["X", "Y"] } };
+    const summary = summarizeAnswers(grid, [
+      { answers: { g: { R1: "X", R2: "Y" } } },
+      { answers: { g: { R1: "X", R2: "X" } } },
+      { answers: { g: { R1: "Y" } } },
+    ]);
+    expect(summary).toEqual({
+      kind: "matrix",
+      rows: ["R1", "R2"],
+      columns: ["X", "Y"],
+      counts: [
+        [2, 1],
+        [1, 1],
+      ],
+      answered: 3,
+    });
+  });
+
+  it("summarizes a ranking by average position, rounded and best first", () => {
+    const rk = { id: "k", type: "ranking", config: { options: ["A", "B", "C"] } };
+    const summary = summarizeAnswers(rk, [
+      { answers: { k: ["B", "A"] } },
+      { answers: { k: ["B", "A"] } },
+      { answers: { k: ["A", "B", "C"] } },
+    ]);
+    expect(summary).toEqual({
+      kind: "ranking",
+      rows: [
+        { label: "B", averagePosition: 1.33, count: 3 },
+        { label: "A", averagePosition: 1.67, count: 3 },
+        { label: "C", averagePosition: null, count: 0 },
+      ],
+      answered: 3,
+    });
+  });
+
+  it("ignores grid and ranking answers of the wrong shape without throwing", () => {
+    const grid = { id: "g", type: "matrix", config: { rows: ["R1"], columns: ["X"] } };
+    expect(summarizeAnswers(grid, [{ answers: { g: ["X"] } }, { answers: { g: "X" } }]).counts).toEqual([[0]]);
+    const rk = { id: "k", type: "ranking", config: { options: ["A"] } };
+    expect(summarizeAnswers(rk, [{ answers: { k: "A" } }, { answers: { k: [null, {}, "A"] } }]).rows).toEqual([
+      { label: "A", averagePosition: 3, count: 1 },
+    ]);
   });
 
   it("answers a ranking only once every option has an order", () => {
@@ -577,6 +686,100 @@ describe("summaries", () => {
         { answers: { n: "" } },
       ],
     );
-    expect(summary).toEqual({ kind: "number", total: 5, count: 2, answered: 2 });
+    expect(summary).toEqual({
+      kind: "number",
+      total: 5,
+      count: 2,
+      answered: 2,
+      average: 2.5,
+      min: 2,
+      max: 3,
+      median: 2.5,
+    });
+  });
+
+  it("gives the median from the middle of an odd count and skips answers that are not numbers", () => {
+    const summary = summarizeAnswers(
+      { id: "n", type: "slider" },
+      [
+        { answers: { n: 10 } },
+        { answers: { n: "4" } },
+        { answers: { n: "not a number" } },
+        { answers: { n: true } },
+        { answers: { n: { low: 1 } } },
+        { answers: { n: 7 } },
+      ],
+    );
+    expect(summary).toEqual({
+      kind: "number",
+      total: 21,
+      count: 3,
+      answered: 6,
+      average: 7,
+      min: 4,
+      max: 10,
+      median: 7,
+    });
+  });
+
+  it("gives null for every statistic when no answer is a number", () => {
+    const summary = summarizeAnswers({ id: "n", type: "number" }, [{ answers: { n: "abc" } }]);
+    expect(summary).toEqual({
+      kind: "number",
+      total: 0,
+      count: 0,
+      answered: 1,
+      average: null,
+      min: null,
+      max: null,
+      median: null,
+    });
+  });
+
+  it("returns a summary and never throws for missing or malformed responses", () => {
+    const number = { id: "n", type: "number" };
+    expect(summarizeAnswers(number, undefined)).toEqual({
+      kind: "number",
+      total: 0,
+      count: 0,
+      answered: 0,
+      average: null,
+      min: null,
+      max: null,
+      median: null,
+    });
+    const junk = /** @type {any} */ ([null, "text", 5, { answers: null }]);
+    expect(summarizeAnswers(number, junk)).toMatchObject({ kind: "number", answered: 0 });
+    expect(summarizeAnswers(null, [])).toEqual({ kind: "none" });
+    expect(summarizeAnswers(undefined, [])).toEqual({ kind: "none" });
+    expect(summarizeAnswers({ id: "c", type: "choice", config: null }, [{ answers: { c: { nested: 1 } } }])).toEqual({
+      kind: "bars",
+      rows: [],
+      answered: 1,
+    });
+    expect(summarizeAnswers({ id: "d", type: "date_range" }, [{ answers: { d: 42 } }])).toEqual({
+      kind: "list",
+      items: ["42"],
+      answered: 1,
+    });
+  });
+
+  it("keeps date, time and barcode answers as a plain list", () => {
+    const responses = [{ answers: { t: "09:30" } }, { answers: { t: "" } }, { answers: { t: "17:00" } }];
+    expect(summarizeAnswers({ id: "t", type: "time" }, responses)).toEqual({
+      kind: "list",
+      items: ["09:30", "17:00"],
+      answered: 2,
+    });
+    expect(summarizeAnswers({ id: "b", type: "barcode" }, [{ answers: { b: "0012" } }])).toEqual({
+      kind: "list",
+      items: ["0012"],
+      answered: 1,
+    });
+    expect(summarizeAnswers({ id: "dr", type: "date_range" }, [{ answers: { dr: { start: "2026-01-01", end: "2026-01-05" } } }])).toEqual({
+      kind: "list",
+      items: ["2026-01-01 to 2026-01-05"],
+      answered: 1,
+    });
   });
 });

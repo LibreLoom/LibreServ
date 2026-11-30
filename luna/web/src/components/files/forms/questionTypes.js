@@ -696,34 +696,86 @@ export function formatAnswer(question, value, separator = ", ", options = {}) {
 }
 
 /**
- * Fold responses into a per-question summary. Choice-ish types get counts
- * per option (options with zero answers still show); text-ish types get the
- * list of answers. Layout blocks and sections have no answers, so they
- * summarize to `{ kind: "none" }`.
+ * A number from one answer, or `undefined`. Numbers and numeric text count;
+ * booleans, lists, objects and blank text are ignored.
+ * @param {unknown} value
+ */
+function finiteNumber(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return undefined;
+}
+
+/** The numeric answers in `answered`, in their original order. */
+function numericAnswers(answered) {
+  const numbers = [];
+  for (const value of answered) {
+    const n = finiteNumber(value);
+    if (n !== undefined) numbers.push(n);
+  }
+  return numbers;
+}
+
+/** Round to two decimal places. */
+function twoDecimals(n) {
+  return Math.round(n * 100) / 100;
+}
+
+/**
+ * Fold responses into a per-question summary. Each summary kind has its own
+ * shape:
+ *
+ * - `none`: layout blocks and sections, which have no answers.
+ * - `number`: `total`, `count`, `average`, `min`, `max`, `median` (number and
+ *   slider questions). `count` is how many answers were numbers.
+ * - `rating`: `average` and `distribution` (`[{ value, count }]` from the
+ *   lowest to the highest number). A range of more than 20 numbers lists
+ *   only the numbers people picked.
+ * - `bars`: `rows` (`[{ label, count }]`). Options with zero answers still
+ *   show. Checkbox and switch questions use the rows "Yes" and "No".
+ * - `matrix`: `rows`, `columns` and `counts`, where `counts[r][c]` is how many
+ *   people picked column `c` for row `r`.
+ * - `ranking`: `rows` (`[{ label, averagePosition, count }]`), best first.
+ *   `averagePosition` is 1 for first place, rounded to two decimals, and
+ *   `null` for an option nobody placed.
+ * - `list`: `items`, one display string per answer, for text-ish types.
+ *
+ * Every kind except `none` also has `answered`, the number of non-empty
+ * answers. Missing or malformed answers are skipped, never thrown on.
  *
  * @param {FormQuestion} question
  * @param {AnsweredRecord[]} responses latest-wins records
  */
 export function summarizeAnswers(question, responses) {
-  if (!isInputType(question?.type)) return { kind: "none" };
-  const info = typeInfo(question?.type);
-  const answered = responses
+  if (!question || !isInputType(question.type)) return { kind: "none" };
+  const list = Array.isArray(responses) ? responses : [];
+  const info = typeInfo(question.type);
+  const answered = list
     .map((r) => (r && typeof r === "object" ? r.answers : null))
     .map((a) => (a && typeof a === "object" ? a[question.id] : undefined))
     .filter((v) => v != null && !(typeof v === "string" && v.trim() === "")
       && !(Array.isArray(v) && v.length === 0));
 
   if (info.summary === "number") {
-    let total = 0;
-    let numeric = 0;
-    for (const value of answered) {
-      const n = typeof value === "number" ? value : Number(value);
-      if (Number.isFinite(n)) {
-        total += n;
-        numeric += 1;
-      }
-    }
-    return { kind: "number", total, count: numeric, answered: answered.length };
+    const numbers = numericAnswers(answered).sort((a, b) => a - b);
+    const total = numbers.reduce((sum, n) => sum + n, 0);
+    const count = numbers.length;
+    const middle = Math.floor(count / 2);
+    let median = null;
+    if (count) median = count % 2 ? numbers[middle] : (numbers[middle - 1] + numbers[middle]) / 2;
+    return {
+      kind: "number",
+      total,
+      count,
+      answered: answered.length,
+      average: count ? total / count : null,
+      min: count ? numbers[0] : null,
+      max: count ? numbers[count - 1] : null,
+      median,
+    };
   }
 
   if (info.summary === "rating") {
@@ -731,32 +783,28 @@ export function summarizeAnswers(question, responses) {
     const counts = new Map();
     // A short range keeps a row at zero; a huge one only lists what people picked.
     if (max - min <= 20) for (let n = min; n <= max; n += 1) counts.set(n, 0);
-    let total = 0;
-    let numeric = 0;
-    for (const value of answered) {
-      const n = typeof value === "number" ? value : Number(value);
-      if (!Number.isFinite(n)) continue;
-      counts.set(n, (counts.get(n) || 0) + 1);
-      total += n;
-      numeric += 1;
-    }
-    const rows = [...counts.entries()]
+    const numbers = numericAnswers(answered);
+    for (const n of numbers) counts.set(n, (counts.get(n) || 0) + 1);
+    const distribution = [...counts.entries()]
       .sort((a, b) => a[0] - b[0])
-      .map(([n, count]) => ({ label: String(n), count }));
-    return { kind: "rating", rows, average: numeric ? total / numeric : null, answered: answered.length };
+      .map(([value, count]) => ({ value, count }));
+    const total = numbers.reduce((sum, n) => sum + n, 0);
+    return {
+      kind: "rating",
+      answered: answered.length,
+      average: numbers.length ? total / numbers.length : null,
+      distribution,
+    };
   }
 
   if (info.summary === "matrix") {
-    const rows = Array.isArray(question.config?.rows) ? question.config.rows : [];
-    const columns = Array.isArray(question.config?.columns) ? question.config.columns : [];
-    const grid = rows.map((row) => ({
-      row,
-      cells: columns.map((column) => ({
-        column,
-        count: answered.filter((v) => v && typeof v === "object" && v[row] === column).length,
-      })),
-    }));
-    return { kind: "matrix", columns, grid, answered: answered.length };
+    const rows = matrixRows(question);
+    const columns = Array.isArray(question.config?.columns)
+      ? question.config.columns.filter((c) => typeof c === "string" && c.trim())
+      : [];
+    const counts = rows.map((row) => columns.map((column) =>
+      answered.filter((v) => v && typeof v === "object" && !Array.isArray(v) && v[row] === column).length));
+    return { kind: "matrix", rows, columns, counts, answered: answered.length };
   }
 
   if (info.summary === "ranking") {
@@ -772,24 +820,49 @@ export function summarizeAnswers(question, responses) {
         }
       });
     }
-    const rows = [...sums.entries()]
-      .map(([label, { total, count }]) => ({ label, average: count ? total / count : null, count }))
-      .sort((a, b) => (a.average ?? Infinity) - (b.average ?? Infinity));
+    const rows = [...sums.entries()].map(([label, { total, count }]) => ({
+      label,
+      averagePosition: count ? twoDecimals(total / count) : null,
+      count,
+    }));
+    // Best first; an option nobody placed goes last. Ties keep the option order.
+    rows.sort((a, b) => {
+      if (a.averagePosition === b.averagePosition) return 0;
+      if (a.averagePosition === null) return 1;
+      if (b.averagePosition === null) return -1;
+      return a.averagePosition - b.averagePosition;
+    });
     return { kind: "ranking", rows, answered: answered.length };
   }
 
   if (info.summary === "bars") {
-    const counts = new Map();
-    const words = booleanLabels(question.type);
-    if (words) {
-      counts.set(words.yes, 0);
-      counts.set(words.no, 0);
+    if (question.type === "agree" || question.type === "toggle") {
+      let yes = 0;
+      let no = 0;
+      for (const value of answered) {
+        if (value === true) yes += 1;
+        else if (value === false) no += 1;
+      }
+      return {
+        kind: "bars",
+        rows: [
+          { label: "Yes", count: yes },
+          { label: "No", count: no },
+        ],
+        answered: answered.length,
+      };
     }
+    const counts = new Map();
     for (const option of answerOptions(question)) counts.set(option, 0);
     for (const value of answered) {
       const picks = Array.isArray(value) ? value : [value];
       for (const pick of picks) {
-        const key = words && typeof pick === "boolean" ? (pick ? words.yes : words.no) : String(pick);
+        if (pick == null || typeof pick === "object") continue;
+        const text = String(pick);
+        // A yes/no answer is stored as "yes" or "no"; the rows read "Yes" and "No".
+        let key = text;
+        if (question.type === "yes_no" && text.toLowerCase() === "yes") key = "Yes";
+        if (question.type === "yes_no" && text.toLowerCase() === "no") key = "No";
         counts.set(key, (counts.get(key) || 0) + 1);
       }
     }

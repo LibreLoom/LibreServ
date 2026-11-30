@@ -15,6 +15,7 @@ import { clearDraft, draftKey, formFingerprint, loadDraft, saveDraft } from "../
 import { computeFlow, isLayoutType } from "../../../lib/formFlow.js";
 import { prefillFromSearch } from "../../../lib/formPrefill.js";
 import { buildPages, nextPageIndex, reachablePages } from "../../../lib/formRouting.js";
+import { checkAnswer } from "../../../lib/formAnswerShape.js";
 import { LayoutBlock, PageNav, PageProgress, SectionHeader } from "./ResponderBlocks.jsx";
 import {
   FILE_ACCEPT,
@@ -32,7 +33,7 @@ import { AgreeInput, MatrixInput, RankingInput, ToggleInput } from "./inputs/Cho
 import { BarcodeInput, MultiFileInput, SignatureInput } from "./inputs/CaptureInputs.jsx";
 import { RatingInput, ScaleInput, SliderInput } from "./inputs/ScaleInputs.jsx";
 import { LongTextAnswer, TextAnswer } from "./inputs/TextInputs.jsx";
-import { DateRangeAnswer, TimeAnswer } from "./inputs/WhenInputs.jsx";
+import { DateAnswer, DateRangeAnswer, TimeAnswer } from "./inputs/WhenInputs.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
@@ -461,6 +462,20 @@ function Responder({
       const incomplete = incompleteAnswerMessage(q, value);
       if (incomplete) {
         next[q.id] = incomplete;
+        continue;
+      }
+      // A date range that was cleared back to two blank dates is an empty answer, not a half-filled one.
+      const range = /** @type {{ start?: unknown, end?: unknown } | null | undefined} */ (value);
+      const cleared = q.type === "date_range" && range?.start === "" && range?.end === "";
+      // A date question with a time sends YYYY-MM-DDTHH:MM; the shared date rule knows only the day, so check the day and the time on their own.
+      const stamp = q.type === "date" && q.config?.includeTime && typeof value === "string" ? /^(.{10})T(.{5})$/.exec(value) : null;
+      const rejected = cleared
+        ? null
+        : stamp
+          ? checkAnswer(q, stamp[1]) || checkAnswer({ type: "time", config: {} }, stamp[2])
+          : checkAnswer(q, value);
+      if (rejected) {
+        next[q.id] = rejected;
         continue;
       }
       if (q.type === "email" && isAnswered(q, value) && !isEmailAddress(value)) {
@@ -1403,16 +1418,7 @@ function QuestionField({
           upload={upload}
         />
       ) : question.type === "date" ? (
-        <input
-          type="date"
-          className={inputClass}
-          disabled={disabled}
-          aria-disabled={disabled || undefined}
-          value={typeof value === "string" ? value : ""}
-          onFocus={focusField}
-          onChange={(e) => onAnswer(e.target.value)}
-          aria-labelledby={labelId}
-        />
+        <DateAnswer id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
       ) : question.type === "number" ? (
         <input
           type="number"

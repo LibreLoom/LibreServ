@@ -327,11 +327,12 @@ pub fn check(
         _ => return Some(None),
     };
     for day in days {
-        if config_flag(question, "noPast") && day < today {
-            return Some(Some("Pick today or a later date.".into()));
-        }
-        if config_flag(question, "noFuture") && day > today {
-            return Some(Some("Pick today or an earlier date.".into()));
+        if !date_in_window(question, day, today) {
+            return Some(Some(if config_flag(question, "noPast") && day < today {
+                "Pick today or a later date.".into()
+            } else {
+                "Pick today or an earlier date.".into()
+            }));
         }
     }
     Some(None)
