@@ -1,4 +1,4 @@
-import { ClipboardList, Database, FilePlus, FileSpreadsheet, FileText, FolderLock, FolderPlus, PenLine, Presentation, Workflow } from "lucide-react";
+import { ClipboardList, Database, FilePlus, FileSpreadsheet, FileText, FolderLock, FolderPlus, Mail, PenLine, Presentation, Workflow } from "lucide-react";
 import { blankFormDocument, serializeFormDocument } from "./formDocument.js";
 import { BLANK_DRAWIO_XML } from "./diagramFile.js";
 import { BLANK_EXCALIDRAW_JSON } from "./whiteboardFile.js";
@@ -22,7 +22,7 @@ import { blankSqliteBytes } from "./blankSqlite.js";
  *   defaultName: string,
  *   defaultExt?: string,
  *   stub?: "docx" | "xlsx" | "pptx",
- *   initialContent?: () => string,
+ *   initialContent?: () => string | Uint8Array<ArrayBuffer>,
  *   initialBytes?: () => Uint8Array,
  * }} CreateKind
  */
@@ -177,6 +177,23 @@ export const CREATE_KINDS = [
     defaultName: "Database.sqlite3",
     defaultExt: ".sqlite3",
     initialBytes: () => blankSqliteBytes(),
+  },
+  {
+    id: "mailbak",
+    label: "Email backup",
+    group: "Files",
+    icon: Mail,
+    action: "create-file",
+    openAfter: "viewer",
+    title: "New email backup",
+    nameLabel: "Name for this email backup",
+    placeholder: "e.g. Fastmail.lunamailbak",
+    confirmLabel: "Create email backup",
+    defaultName: "Email backup.lunamailbak",
+    defaultExt: ".lunamailbak",
+    // Starts empty on purpose: opening a zero-byte file is what builds the
+    // database, and the setup wizard is what fills it.
+    initialContent: () => new Uint8Array(0),
   },
 ];
 

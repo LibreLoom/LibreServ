@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { CREATE_KINDS, createKindsFor, groupedCreateKinds } from "./createKinds.js";
 
+/**
+ * Text a create kind starts from. Byte kinds (the email backup) return an
+ * empty string here; they have no JSON to parse.
+ *
+ * @param {string | Uint8Array<ArrayBuffer> | undefined} content
+ */
+const contentText = (content) => (typeof content === "string" ? content : "");
+
 describe("createKinds", () => {
   it("lists folder, text, office types, and forms", () => {
     // Files (text, database) sit below Office on purpose, so the New menu's
@@ -17,6 +25,7 @@ describe("createKinds", () => {
       "form",
       "text",
       "database",
+      "mailbak",
     ]);
   });
 
@@ -36,7 +45,7 @@ describe("createKinds", () => {
     const groups = groupedCreateKinds();
     expect(groups.map((group) => group.label)).toEqual(["Organize", "Office", "Files"]);
     expect(groups[0].items.map((kind) => kind.id)).toEqual(["folder", "private-folder"]);
-    expect(groups[2].items.map((kind) => kind.id)).toEqual(["text", "database"]);
+    expect(groups[2].items.map((kind) => kind.id)).toEqual(["text", "database", "mailbak"]);
     expect(groups[1].items.map((kind) => kind.id)).toEqual([
       "document",
       "spreadsheet",
@@ -70,7 +79,7 @@ describe("createKinds", () => {
     expect(whiteboard?.openAfter).toBe("viewer");
     expect(whiteboard?.defaultName).toBe("Whiteboard.excalidraw");
     expect(whiteboard?.defaultExt).toBe(".excalidraw");
-    const scene = JSON.parse(whiteboard?.initialContent?.() || "{}");
+    const scene = JSON.parse(contentText(whiteboard?.initialContent?.()) || "{}");
     expect(scene.type).toBe("excalidraw");
     expect(scene.elements).toEqual([]);
     expect(scene.appState).toBeTypeOf("object");
@@ -81,7 +90,7 @@ describe("createKinds", () => {
     const form = CREATE_KINDS.find((k) => k.id === "form");
     expect(form?.openAfter).toBe("viewer");
     expect(form?.defaultExt).toBe(".lunaform");
-    const doc = JSON.parse(form?.initialContent?.() || "{}");
+    const doc = JSON.parse(contentText(form?.initialContent?.()) || "{}");
     expect(doc.version).toBe(1);
     expect(doc.questions).toEqual([]);
     expect(doc.settings.collecting).toBe(true);
@@ -96,6 +105,21 @@ describe("createKinds", () => {
     const bytes = database?.initialBytes?.() || new Uint8Array();
     expect(new TextDecoder().decode(bytes.slice(0, 16))).toBe("SQLite format 3\0");
     expect(bytes.byteLength).toBe(4096);
+  });
+
+  it("creates email backups as an empty .lunamailbak file, opened in the viewer", () => {
+    const mailbak = CREATE_KINDS.find((k) => k.id === "mailbak");
+    expect(mailbak?.label).toBe("Email backup");
+    expect(mailbak?.group).toBe("Files");
+    expect(mailbak?.openAfter).toBe("viewer");
+    expect(mailbak?.title).toBe("New email backup");
+    expect(mailbak?.defaultName).toBe("Email backup.lunamailbak");
+    expect(mailbak?.defaultExt).toBe(".lunamailbak");
+    expect(mailbak?.initialBytes).toBeUndefined();
+    // Zero bytes on purpose: opening the file is what creates the database.
+    const bytes = mailbak?.initialContent?.();
+    expect(bytes).toBeInstanceOf(Uint8Array);
+    expect(bytes).toEqual(new Uint8Array(0));
   });
 
   it("defaults text files to markdown (.md)", () => {

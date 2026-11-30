@@ -8,6 +8,7 @@ import {
   isDiagramFile,
   isFormFile,
   isImageFile,
+  isMailbakFile,
   isMarkdownFile,
   isOfficeFile,
   isPdfFile,
@@ -18,6 +19,7 @@ import {
   OFFICE_FORMATS,
   OFFICE_SAVE_EXT,
   openableKind,
+  viewerNeedsSession,
 } from "./fileKinds.js";
 
 describe("fileKinds", () => {
@@ -81,6 +83,22 @@ describe("fileKinds", () => {
     // The answers database is binary and opens in the database editor.
     expect(isTextFile("rsvp.lunaform.responses.sqlite")).toBe(false);
     expect(openableKind("rsvp.lunaform.responses.sqlite")).toBe("sqlite");
+  });
+
+  it("classifies .lunamailbak files as email backups, never SQLite or text", () => {
+    expect(isMailbakFile("Fastmail.lunamailbak")).toBe(true);
+    expect(isMailbakFile("backups/Family Mail.LunaMailBak")).toBe(true);
+    expect(isMailbakFile("notes.txt")).toBe(false);
+    expect(isMailbakFile("Fastmail.lunamailbak.bak")).toBe(false);
+    expect(openableKind("Fastmail.lunamailbak")).toBe("mailbak");
+    expect(openableKind("backups/Family Mail.LunaMailBak")).toBe("mailbak");
+    expect(openableKind("Fastmail.lunamailbak.bak")).toBe(null);
+    // A SQLite container under the hood, but never the database editor's.
+    expect(openableKind("backup.sqlite")).toBe("sqlite");
+    expect(isTextFile("Fastmail.lunamailbak")).toBe(false);
+    // Mail routes resolve by drive and path, so no editor session: Trash and
+    // guests can still open it.
+    expect(viewerNeedsSession("Fastmail.lunamailbak")).toBe(false);
   });
 
   it("classifies drawio files — including the self-previewing variants — as diagrams", () => {
