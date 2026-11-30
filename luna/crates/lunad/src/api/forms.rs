@@ -613,38 +613,72 @@ fn hard_closed_message(doc: &Map<String, Value>) -> Option<String> {
     None
 }
 
+/// How often one form's auto-delete sweep may run. Opening, answering and
+/// listing a form all reach the sweep, so it is rate-limited per form.
+const AUTO_DELETE_EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// When each form's auto-delete sweep last ran, keyed by form file. Kept in
+/// memory only: after a restart the next visit simply sweeps again.
+fn auto_delete_runs()
+-> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, std::time::Instant>> {
+    static RUNS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, std::time::Instant>>,
+    > = std::sync::OnceLock::new();
+    RUNS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 /// Remove answers older than the form's `autoDeleteDays`, with their
-/// attachments. Runs whenever the form is opened, answered or read, under the
-/// same per-form lock as every other change, so there is no separate timer.
-/// Best effort: a failure is logged and the caller carries on.
-fn purge_expired(state: &AppState, form: &FormLoc) {
-    let Ok(doc) = read_form_document(&form.path) else {
-        return;
+/// attachments, and return how many answers went. The sweep runs under the
+/// form's write lock, like every other change, so there is no separate timer.
+/// It runs at most once per [`AUTO_DELETE_EVERY`] per form. Best effort: a
+/// failure is logged and the caller carries on.
+fn apply_auto_delete(form: &FormLoc, doc: &Map<String, Value>) -> usize {
+    let Some(days) = form_auto_delete_days(doc) else {
+        return 0;
     };
-    let Some(days) = form_auto_delete_days(&doc) else {
-        return;
-    };
+    let now = std::time::Instant::now();
+    {
+        let mut runs = auto_delete_runs().lock().unwrap_or_else(|p| p.into_inner());
+        if runs
+            .get(&form.path)
+            .is_some_and(|last| now.saturating_duration_since(*last) < AUTO_DELETE_EVERY)
+        {
+            return 0;
+        }
+        runs.insert(form.path.clone(), now);
+    }
     let cutoff = auto_delete_cutoff(crate::db::now_unix(), days);
     let lock = form_write_lock(&form.path);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
     if !form.path.is_file() {
-        return;
+        return 0;
     }
     let Ok(Some(mut store)) = open_store(&form.db) else {
-        return;
+        return 0;
     };
     match store.purge_older_than(cutoff) {
-        Ok(removed) if !removed.is_empty() => {
+        Ok(removed) => {
             for record in &removed {
-                let names = record_attachments(&doc, &response_json(record));
-                remove_attachments(&doc, &form.files, names.iter());
+                let names = record_attachments(doc, &response_json(record));
+                remove_attachments(doc, &form.files, names.iter());
             }
-            state.touch_io_activity();
+            removed.len()
         }
-        Ok(_) => {}
         Err(e) => {
             tracing::warn!(error = %e, path = %form.path.display(), "could not remove old form answers");
+            0
         }
+    }
+}
+
+/// Read the form and run [`apply_auto_delete`] on it, marking I/O activity
+/// when anything was removed. Every open, answer and list goes through here.
+fn purge_expired(state: &AppState, form: &FormLoc) {
+    let Ok(doc) = read_form_document(&form.path) else {
+        return;
+    };
+    if apply_auto_delete(form, &doc) > 0 {
+        state.touch_io_activity();
     }
 }
 

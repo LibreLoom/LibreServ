@@ -563,6 +563,90 @@ async fn edits_and_deletes_remove_attachments_but_keep_pictures() {
     assert!(files.join("00000000000000aa.png").is_file());
 }
 
+const AUTO_DELETE_FORM: &str = r#"{
+    "version": 1,
+    "title": "Receipts",
+    "settings": { "collecting": true, "allowEdits": true, "autoDeleteDays": 30 },
+    "questions": [
+        { "id": "q_name", "type": "short_text", "label": "Name" },
+        { "id": "q_file", "type": "file", "label": "Receipt" }
+    ]
+}"#;
+
+/// Answers older than `autoDeleteDays` vanish with their attachments when a
+/// new answer is submitted. A second submit within ten minutes skips the
+/// sweep, so a backdated answer written after the first sweep survives it.
+#[tokio::test]
+async fn auto_delete_removes_old_answers_and_attachments_on_submit() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("receipts.lunaform"), AUTO_DELETE_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "receipts.lunaform", crate::access::CAP_RESPOND);
+    let form = {
+        let conn = state.db.lock().unwrap();
+        super::resolve_form(&conn, "photos", "receipts.lunaform").unwrap()
+    };
+    let files = form.files.clone();
+    let old_at = crate::db::now_unix() - 40 * 86_400;
+
+    // Two answers from 40 days ago, one holding an attachment, written
+    // straight to the form's answer store.
+    let old_file = "00000000000000bb.pdf";
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join(old_file), b"%PDF-1.1\n").unwrap();
+    {
+        let mut store = super::store::FormStore::open(&form.db).unwrap();
+        let mut answers = serde_json::Map::new();
+        answers.insert("q_name".into(), Value::String("Old".into()));
+        answers.insert("q_file".into(), Value::String(old_file.into()));
+        store.insert("old_1", "HASH_OLD_1", old_at, &answers).unwrap();
+        let mut answers = serde_json::Map::new();
+        answers.insert("q_name".into(), Value::String("Older".into()));
+        store.insert("old_2", "HASH_OLD_2", old_at, &answers).unwrap();
+    }
+
+    // The submit sweeps before it inserts, so the new answer is the only one left.
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{token}/respond"),
+            r#"{"answers":{"q_name":"New"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let new_id = body_json(res).await["id"].as_str().unwrap().to_string();
+    {
+        let store = super::store::FormStore::open_read(&form.db).unwrap();
+        assert!(store.get("old_1").unwrap().is_none());
+        assert!(store.get("old_2").unwrap().is_none());
+        assert!(store.get(&new_id).unwrap().is_some());
+    }
+    assert!(!files.join(old_file).exists());
+
+    // A second backdated answer written now is inside the ten-minute window,
+    // so the next submit does not sweep it.
+    {
+        let mut store = super::store::FormStore::open(&form.db).unwrap();
+        let mut answers = serde_json::Map::new();
+        answers.insert("q_name".into(), Value::String("Late".into()));
+        store.insert("old_3", "HASH_OLD_3", old_at, &answers).unwrap();
+    }
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{token}/respond"),
+            r#"{"answers":{"q_name":"Newer"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let store = super::store::FormStore::open_read(&form.db).unwrap();
+    assert!(store.get("old_3").unwrap().is_some());
+}
+
 #[tokio::test]
 async fn form_file_route_shows_pictures_to_viewers_and_attachments_to_managers() {
     let mount = tempfile::tempdir().unwrap();

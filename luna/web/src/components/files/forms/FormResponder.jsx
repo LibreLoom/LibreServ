@@ -404,6 +404,8 @@ function Responder({
   );
   /** True only for the screen right after a send — a return visit uses the older headings. */
   const [justSent, setJustSent] = useState(false);
+  /** Where the done screen sends the person next. Set only by a fresh send, never by an edit. */
+  const [redirectTarget, setRedirectTarget] = useState("");
 
   const variables = useMemo(() => (Array.isArray(form?.variables) ? form.variables : []), [form]);
   // Every item's state for these answers: its own logic plus section routing. An item that is hidden, or on a page the answers route past, is left out of `shown`.
@@ -448,12 +450,12 @@ function Responder({
     return () => clearTimeout(timer);
   }, [autoSave, stage, isEdit, checkingEdit, answers, page, questions, draftStorageKey]);
 
-  // After a send, show the thank-you for a moment, then go where the form says.
+  // After a fresh send, show the thank-you for a moment, then go where the form says.
   useEffect(() => {
-    if (!justSent || !redirectUrl) return undefined;
-    const timer = setTimeout(() => window.location.assign(redirectUrl), REDIRECT_DELAY_MS);
+    if (!redirectTarget) return undefined;
+    const timer = setTimeout(() => window.location.assign(redirectTarget), REDIRECT_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [justSent, redirectUrl]);
+  }, [redirectTarget]);
 
   // Scrub ?edit=/?edit_token= once read — replace, so Back doesn't land on it.
   useEffect(() => {
@@ -541,6 +543,7 @@ function Responder({
     setIsEdit(true);
     setErrors({});
     setSubmitError("");
+    setRedirectTarget("");
     setSession((n) => n + 1);
     setStage("form");
   }
@@ -555,6 +558,7 @@ function Responder({
     setErrors({});
     setSubmitError("");
     setJustSent(false);
+    setRedirectTarget("");
     setSession((n) => n + 1);
     setStage("form");
   }
@@ -686,6 +690,8 @@ function Responder({
       }
       setEditToken(allowEdits ? issued || tokenToUse : "");
       if (id) setResponseId(id);
+      // Only a fresh send goes on to the form's redirect address; saving an edit stays on the done screen.
+      setRedirectTarget(!isEdit && redirectUrl ? redirectUrl : "");
       setIsEdit(true);
       setJustSent(true);
       setStage("done");
@@ -720,7 +726,7 @@ function Responder({
     setPageIndex(previous);
   }
 
-  const sendLabel = isEdit ? "Save changes" : submitText || "Send answers";
+  const sendLabel = isEdit ? "Save changes" : submitText || "Submit";
 
   if (!accepting) {
     return (
@@ -766,7 +772,7 @@ function Responder({
             editCount={editableResponses.length}
             canRespondAgain={!limitOne && !full && (!justSent || allowRefill)}
             refillText={refillText}
-            redirecting={justSent && Boolean(redirectUrl)}
+            redirecting={redirectTarget !== ""}
             limitOne={limitOne}
             onEdit={startEditing}
             onRespondAgain={respondAgain}
@@ -1114,7 +1120,7 @@ function DoneScreen({
         </div>
         {redirecting && (
           <p className="text-sm text-secondary" role="status">
-            Taking you to another page.
+            Taking you to the next page.
           </p>
         )}
         {limitOne && (
@@ -1148,7 +1154,7 @@ function StageCard({ title, subtitle, action }) {
     <div className="flex min-h-0 flex-1 items-center justify-center p-4">
       <div className="w-full max-w-xl space-y-3 text-center">
         <h1 className="font-mono text-2xl text-secondary">{title}</h1>
-        <p className="text-sm text-secondary">{subtitle}</p>
+        {subtitle && <p className="text-sm text-secondary">{subtitle}</p>}
         {action}
       </div>
     </div>
@@ -1157,7 +1163,7 @@ function StageCard({ title, subtitle, action }) {
 
 StageCard.propTypes = {
   title: PropTypes.string.isRequired,
-  subtitle: PropTypes.string.isRequired,
+  subtitle: PropTypes.string,
   action: PropTypes.node,
 };
 

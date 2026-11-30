@@ -971,7 +971,8 @@ impl FormStore {
     /// soft-deleted rows included, in one transaction with a single revision
     /// bump. Returns the removed records so the caller can delete their
     /// attachments. Auto-number counters are kept, so later responses never
-    /// reuse a number. Does nothing and leaves the revision alone when no
+    /// reuse a number. Paid responses are never purged: their `payment_id` is
+    /// the only guard against replaying a Stripe payment. Does nothing and leaves the revision alone when no
     /// response is old enough.
     pub fn purge_older_than(&mut self, cutoff_unix: i64) -> Result<Vec<StoredResponse>> {
         let tx = self.conn.unchecked_transaction()?;
@@ -979,7 +980,7 @@ impl FormStore {
             let mut stmt = tx
                 .prepare(
                     "SELECT id, edit_hash, sent_at, changed_at, payment_id FROM responses
-                     WHERE sent_at < ?1
+                     WHERE sent_at < ?1 AND payment_id IS NULL
                      ORDER BY sent_at, id",
                 )
                 .context("prepare form purge")?;
@@ -1703,6 +1704,23 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM responses", [], |row| row.get(0))
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn purge_keeps_paid_responses_so_a_payment_cannot_be_replayed() {
+        let (_dir, mut store) = number_store();
+        store
+            .insert_paid("r1", "h1", 1, &answers(&[("name", json!("Ada"))]), &[], "pi_1")
+            .unwrap();
+        store
+            .insert_with_numbers("r2", "h2", 2, &answers(&[]), &["num".to_string()])
+            .unwrap();
+        assert_eq!(purged_ids(store.purge_older_than(100).unwrap()), vec!["r2".to_string()]);
+        assert!(store.get("r1").unwrap().is_some());
+        let again = store
+            .insert_paid("r3", "h3", 200, &answers(&[]), &[], "pi_1")
+            .unwrap();
+        assert_eq!(again, InsertPaid::AlreadySaved("r1".to_string()));
     }
 
     #[test]

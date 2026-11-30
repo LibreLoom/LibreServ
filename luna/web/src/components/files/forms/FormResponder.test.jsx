@@ -54,7 +54,7 @@ function lastPost(fetchMock) {
 
 async function answerFlowAndSend() {
   fireEvent.click(await screen.findByRole("radio", { name: "Yes" }));
-  fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+  fireEvent.click(await screen.findByRole("button", { name: /Submit/i }));
   await screen.findByText(/Response submitted/i);
 }
 
@@ -256,14 +256,14 @@ describe("FormResponder", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    renderResponder(FORM);
+    renderResponder({ ...FORM, settings: { ...FORM.settings, allowRefill: true } });
 
     fireEvent.click(
       await screen.findByRole("button", { name: /Send another response/i }),
     );
     // The form itself, blank — the same page, not a stepped intro.
     fireEvent.click(await screen.findByRole("radio", { name: "No" }));
-    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Submit/i }));
 
     await waitFor(() => {
       const body = lastPost(fetchMock);
@@ -280,7 +280,7 @@ describe("FormResponder", () => {
   it("hides Send another response when the form takes one answer per browser", async () => {
     const oneOnly = {
       ...FORM,
-      settings: { ...FORM.settings, responseLimit: "one" },
+      settings: { ...FORM.settings, responseLimit: "one", allowRefill: true },
     };
     seedResponses([
       {
@@ -376,12 +376,12 @@ describe("FormResponder", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    renderResponder(FORM);
+    renderResponder({ ...FORM, settings: { ...FORM.settings, allowRefill: true } });
     fireEvent.click(
       await screen.findByRole("button", { name: /Send another response/i }),
     );
     fireEvent.click(await screen.findByRole("radio", { name: "Yes" }));
-    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
 
     const stored = storedResponses();
@@ -406,7 +406,7 @@ describe("FormResponder", () => {
     expect(
       await screen.findByText(/doesn't let you change answers/i),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Send answers/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Submit/i })).toBeInTheDocument();
   });
 
   it("keeps what's typed in one question out of another of the same type", async () => {
@@ -445,7 +445,7 @@ describe("FormResponder", () => {
     expect(screen.getByRole("radio", { name: "Other" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("radio", { name: "Soup" })).toHaveAttribute("aria-checked", "false");
     fireEvent.change(screen.getByLabelText("Other answer"), { target: { value: "Stew" } });
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await waitFor(() => expect(lastPost(fetchMock)?.answers.q_1).toBe("Stew"));
   });
 
@@ -595,7 +595,7 @@ describe("FormResponder capture uploads", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use this signature" }));
     expect(await screen.findByText("Signature saved")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
 
     const bodies = uploadBodies(fetchMock);
@@ -634,7 +634,7 @@ describe("FormResponder capture uploads", () => {
     expect(await screen.findByText("Attach a PDF for this question.")).toBeInTheDocument();
     expect(screen.queryByText("notes.txt")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(respondPost(fetchMock).answers).toEqual({});
   });
@@ -655,7 +655,7 @@ describe("FormResponder form settings", () => {
     vi.stubGlobal("fetch", sendOk());
     renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, submitText: "Register" } });
     expect(await screen.findByRole("button", { name: /Register/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Send answers/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Submit/ })).toBeNull();
   });
 
   it("fills answers from the link only when the form allows it", async () => {
@@ -676,7 +676,7 @@ describe("FormResponder form settings", () => {
     renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, autoSave: true } });
     fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Sam" } });
     await waitFor(() => expect(loadDraft(key)?.answers).toEqual({ q_2: "Sam" }));
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(loadDraft(key)).toBeNull();
   });
@@ -704,13 +704,13 @@ describe("FormResponder form settings", () => {
   it("shows Send another response after sending only when the form allows it, with its own words", async () => {
     vi.stubGlobal("fetch", sendOk());
     const { unmount } = renderResponder(NAME_ONLY);
-    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(screen.queryByRole("button", { name: /Send another response/i })).toBeNull();
     unmount();
     localStorage.clear();
     renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, allowRefill: true, refillText: "Add a guest" } });
-    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Submit/i }));
     expect(await screen.findByRole("button", { name: /Add a guest/i })).toBeInTheDocument();
   });
 
@@ -724,20 +724,126 @@ describe("FormResponder form settings", () => {
     });
     try {
       renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, redirectUrl: "https://example.com/thanks" } });
-      fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
-      await screen.findByText(/Taking you to another page/i);
+      fireEvent.click(await screen.findByRole("button", { name: /Submit/i }));
+      expect(await screen.findByText("Taking you to the next page.")).toBeInTheDocument();
+      // The thank-you stays up for a moment before the page changes.
+      expect(assign).not.toHaveBeenCalled();
       await waitFor(() => expect(assign).toHaveBeenCalledWith("https://example.com/thanks"));
     } finally {
       Object.defineProperty(window, "location", { configurable: true, value: original });
     }
   });
 
+  it("never sends a saved edit on to the redirect address", async () => {
+    const fetchMock = vi.fn(async (_url, options = {}) =>
+      options.method === "POST"
+        ? okJson({ ok: true, id: "r_1", edit_token: "tok-edit" })
+        : okJson({ ok: true, id: "r_1", answers: { q_1: "Yes", q_2: "Sam" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const assign = vi.fn();
+    const original = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { origin: original.origin, href: original.href, assign },
+    });
+    try {
+      renderResponder(
+        { ...FORM, settings: { ...FORM.settings, redirectUrl: "https://example.com/thanks" } },
+        "/s/tok?edit=tok-edit",
+      );
+      fireEvent.click(await screen.findByRole("radio", { name: "No" }));
+      fireEvent.click(screen.getByRole("button", { name: /Save changes/i }));
+      expect(await screen.findByText(/Response submitted/i)).toBeInTheDocument();
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+      expect(screen.queryByText(/Taking you to the next page/i)).toBeNull();
+      expect(assign).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: original });
+    }
+  });
+
+  it("labels the send button Submit when the form sets no button text", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(NAME_ONLY);
+    expect(await screen.findByRole("button", { name: /^Submit$/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Send answers/i })).toBeNull();
+  });
+
+  it("clears the answers when Send another response is pressed", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, allowRefill: true, autoSave: false } });
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Sam" } });
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
+    await screen.findByText(/Response submitted/i);
+    fireEvent.click(await screen.findByRole("button", { name: /Send another response/i }));
+    expect(await screen.findByRole("textbox")).toHaveValue("");
+    expect(screen.getByRole("button", { name: /Submit/i })).toBeInTheDocument();
+  });
+
+  it("shows Send another response on a return visit only when the form allows it", async () => {
+    seedResponses([
+      {
+        id: "r_9",
+        edit_token: "stored-tok",
+        at: 1727000000000,
+        answers: { q_1: "Yes", q_2: "Sam" },
+      },
+    ]);
+    vi.stubGlobal("fetch", vi.fn(async () => okJson({})));
+    const { unmount } = renderResponder(FORM);
+    expect(await screen.findByText(/You've answered this form/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Send another response/i })).toBeNull();
+    unmount();
+    renderResponder({ ...FORM, settings: { ...FORM.settings, allowRefill: true, refillText: "Add a guest" } });
+    expect(await screen.findByRole("button", { name: /Add a guest/i })).toBeInTheDocument();
+  });
+
+  it("shows the server's closed and full message before the form's own text", async () => {
+    const { unmount } = render(
+      <MemoryRouter>
+        <FormResponder
+          token="tok"
+          form={{ ...FORM, settings: { closedMessage: "Owner text." } }}
+          accepting={false}
+          closedMessage="Thanks, RSVPs closed on Friday."
+        />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Thanks, RSVPs closed on Friday.")).toBeInTheDocument();
+    expect(screen.queryByText("Owner text.")).toBeNull();
+    unmount();
+    render(
+      <MemoryRouter>
+        <FormResponder token="tok" form={{ ...FORM, settings: {} }} full closedMessage="Sold out for today." />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Sold out for today.")).toBeInTheDocument();
+  });
+
+  it("explains the closed and full screens with a default sentence when no message is set", async () => {
+    const { unmount } = render(
+      <MemoryRouter>
+        <FormResponder token="tok" form={{ ...FORM, settings: {} }} accepting={false} />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole("heading", { name: "Reunion RSVP" })).toBeInTheDocument();
+    expect(screen.getByText(/isn't collecting answers/i)).toBeInTheDocument();
+    unmount();
+    render(
+      <MemoryRouter>
+        <FormResponder token="tok" form={{ ...FORM, settings: {} }} full />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole("heading", { name: "Reunion RSVP" })).toBeInTheDocument();
+    expect(screen.getByText(/all the answers it can take/i)).toBeInTheDocument();
+  });
+
   it("ignores a redirect address that is not http or https", async () => {
     vi.stubGlobal("fetch", sendOk());
     renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, redirectUrl: "javascript:alert(1)" } });
-    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
-    expect(screen.queryByText(/Taking you to another page/i)).toBeNull();
+    expect(screen.queryByText(/Taking you to the next page/i)).toBeNull();
   });
 
   it("uses the closed and full messages the form sets", async () => {
@@ -774,7 +880,7 @@ describe("FormResponder pages", () => {
     renderResponder(PAGED);
     expect(await screen.findByText("Page 1 of 2")).toBeInTheDocument();
     expect(screen.queryByText("Second thing")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Send answers/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Submit/i })).toBeNull();
 
     // A required question blocks Next.
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
@@ -792,7 +898,7 @@ describe("FormResponder pages", () => {
     expect(await screen.findByText("First thing")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Two" } });
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_a: "One", q_b: "Two" });
   });
@@ -876,7 +982,7 @@ describe("FormResponder pages", () => {
     expect(await screen.findByRole("textbox")).toHaveValue("One");
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Two" } });
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_a: "One", q_b: "Two" });
   });
@@ -890,7 +996,7 @@ describe("FormResponder pages", () => {
     expect(screen.queryByText("Page two")).toBeNull();
   });
 
-  it("an answer route to submit replaces Next with Send answers and sends from this page", async () => {
+  it("an answer route to submit replaces Next with Submit and sends from this page", async () => {
     const fetchMock = sendOk();
     vi.stubGlobal("fetch", fetchMock);
     renderResponder({
@@ -908,7 +1014,7 @@ describe("FormResponder pages", () => {
     });
     fireEvent.click(await screen.findByRole("radio", { name: "No" }));
     expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_1: "No" });
   });
@@ -985,7 +1091,7 @@ describe("FormResponder logic states", () => {
         },
       ],
     });
-    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({});
   });
@@ -1010,7 +1116,7 @@ describe("FormResponder logic states", () => {
 
     fireEvent.change(screen.getByLabelText("Trigger"), { target: { value: "x" } });
     await waitFor(() => expect(screen.queryByLabelText("Guest name")).toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_t: "x" });
   });
@@ -1030,12 +1136,12 @@ describe("FormResponder logic states", () => {
 
     fireEvent.click(screen.getByRole("radio", { name: "Yes" }));
     expect(await screen.findByText(/· required/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
     expect(lastPost(fetchMock)).toBeNull();
 
     fireEvent.change(screen.getByLabelText("Your name"), { target: { value: "Sam" } });
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_1: "Yes", q_2: "Sam" });
   });
@@ -1065,7 +1171,7 @@ describe("FormResponder logic states", () => {
     expect(screen.getByLabelText("Your name")).toHaveAttribute("aria-disabled", "true");
     expect(screen.queryByText(/· required/)).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_1: "Yes" });
   });
@@ -1086,13 +1192,13 @@ describe("FormResponder logic states", () => {
 
     // A required checkbox stays unanswered until it is ticked, and Luna's own numbering is never shown.
     expect(screen.queryByText("Ticket number")).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Submit/i }));
     expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
     expect(lastPost(fetchMock)).toBeNull();
 
     fireEvent.click(screen.getByLabelText("I agree to the terms"));
     fireEvent.click(screen.getByRole("radio", { name: "4 of 5 stars" }));
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_a: true, q_r: 4 });
   });
@@ -1111,7 +1217,7 @@ describe("FormResponder answer types", () => {
     vi.stubGlobal("fetch", fetchMock);
     renderResponder({ ...FORM, questions: [{ id: "q_p", type: "phone", label: "Phone" }] });
     fireEvent.change(await screen.findByLabelText("Phone"), { target: { value: "call me" } });
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     expect(
       await screen.findByText("Use only digits, spaces, and the symbols + - ( ) . in a phone number."),
     ).toBeInTheDocument();
@@ -1147,7 +1253,7 @@ describe("FormResponder answer types", () => {
     });
     await screen.findByText("Visit day");
     fireEvent.change(document.getElementById("q-q_d-field"), { target: { value: "2000-01-01" } });
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     expect(await screen.findByText("Pick today or a later date.")).toBeInTheDocument();
     expect(lastPost(fetchMock)).toBeNull();
   });
@@ -1161,7 +1267,7 @@ describe("FormResponder answer types", () => {
     });
     await screen.findByText("Visit");
     fireEvent.change(document.getElementById("q-q_d-field"), { target: { value: "2026-03-14T09:30" } });
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_d: "2026-03-14T09:30" });
   });
@@ -1193,7 +1299,7 @@ describe("FormResponder answer types", () => {
     fireEvent.change(document.getElementById("q-q_t-field"), { target: { value: "09:30" } });
     fireEvent.change(document.getElementById("q-q_r-field-start"), { target: { value: "2026-03-01" } });
     fireEvent.change(document.getElementById("q-q_r-field-end"), { target: { value: "2026-03-05" } });
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({
       q_n: "Sam",
@@ -1221,7 +1327,7 @@ describe("FormResponder switches, ranking and matrix", () => {
     const sw = await screen.findByRole("switch", { name: "Email me updates" });
     expect(sw).toHaveAttribute("aria-checked", "false");
     expect(screen.getByText("Off")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_t: false });
   });
@@ -1236,7 +1342,7 @@ describe("FormResponder switches, ranking and matrix", () => {
 
     fireEvent.click(await screen.findByRole("switch", { name: "Email me updates" }));
     expect(screen.getByText("On")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_t: true });
   });
@@ -1262,7 +1368,7 @@ describe("FormResponder switches, ranking and matrix", () => {
     expect(items[1]).toHaveTextContent("Pears");
     expect(items[2]).toHaveTextContent("Plums");
 
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
     expect(lastPost(fetchMock)).toBeNull();
   });
@@ -1285,7 +1391,7 @@ describe("FormResponder switches, ranking and matrix", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Move Pears up" }));
     expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("Pears");
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_rk: ["Pears", "Apples", "Plums"] });
   });
@@ -1307,7 +1413,7 @@ describe("FormResponder switches, ranking and matrix", () => {
     });
 
     fireEvent.click(await screen.findByRole("button", { name: "Keep this order" }));
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_rk: ["Apples", "Pears", "Plums"] });
   });
@@ -1331,12 +1437,12 @@ describe("FormResponder switches, ranking and matrix", () => {
     const food = await screen.findByRole("radiogroup", { name: "Food" });
     const service = screen.getByRole("radiogroup", { name: "Service" });
     fireEvent.click(within(food).getByRole("radio", { name: "Good" }));
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
     expect(lastPost(fetchMock)).toBeNull();
 
     fireEvent.click(within(service).getByRole("radio", { name: "Poor" }));
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_m: { Food: "Good", Service: "Poor" } });
   });
@@ -1351,13 +1457,13 @@ describe("FormResponder number answers (rating, scale, slider)", () => {
       questions: [{ id: "q_r", type: "rating", label: "How was it", required: true, config: { max: 5 } }],
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Submit/i }));
     expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
     expect(lastPost(fetchMock)).toBeNull();
 
     fireEvent.click(screen.getByRole("radio", { name: "3 of 5 stars" }));
     expect(screen.getByRole("radio", { name: "3 of 5 stars" })).toHaveAttribute("aria-checked", "true");
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_r: 3 });
   });
@@ -1373,7 +1479,7 @@ describe("FormResponder number answers (rating, scale, slider)", () => {
     fireEvent.click(await screen.findByRole("radio", { name: "2 of 5 stars" }));
     fireEvent.click(screen.getByRole("radio", { name: "2 of 5 stars" }));
     expect(screen.getByRole("radio", { name: "2 of 5 stars" })).toHaveAttribute("aria-checked", "false");
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
     expect(lastPost(fetchMock)).toBeNull();
   });
@@ -1399,7 +1505,7 @@ describe("FormResponder number answers (rating, scale, slider)", () => {
     expect(screen.getByRole("radio", { name: "0" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "10" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: "7" }));
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_s: 7 });
   });
@@ -1415,13 +1521,13 @@ describe("FormResponder number answers (rating, scale, slider)", () => {
     });
 
     expect(await screen.findByTestId("slider-value")).toHaveTextContent("Not set");
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
     expect(lastPost(fetchMock)).toBeNull();
 
     fireEvent.change(screen.getByRole("slider"), { target: { value: "40" } });
     expect(screen.getByTestId("slider-value")).toHaveTextContent("40");
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_l: 40 });
   });
@@ -1437,7 +1543,7 @@ describe("FormResponder number answers (rating, scale, slider)", () => {
     fireEvent.change(await screen.findByRole("slider"), { target: { value: "25" } });
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(screen.getByTestId("slider-value")).toHaveTextContent("Not set");
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
     expect(lastPost(fetchMock)).toBeNull();
   });
@@ -1502,7 +1608,7 @@ describe("FormResponder field options", () => {
     const fetchMock = sendOk();
     vi.stubGlobal("fetch", fetchMock);
     renderResponder(formWith([{ id: "q_2", type: "short_text", label: "Your name", prefill: "Ben" }]));
-    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_2: "Ben" });
   });
@@ -1524,7 +1630,7 @@ describe("FormResponder field options", () => {
     vi.stubGlobal("fetch", fetchMock);
     renderResponder(formWith([{ id: "q_n", type: "number", label: "Guests", prefill: "4" }]));
     expect(await screen.findByRole("spinbutton", { name: "Guests" })).toHaveValue(4);
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_n: 4 });
   });
@@ -1558,7 +1664,7 @@ describe("FormResponder field options", () => {
     ]));
     expect(await screen.findByRole("radio", { name: "No" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "Yes" })).not.toBeChecked();
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_c: "No" });
   });
@@ -1579,7 +1685,7 @@ describe("FormResponder field options", () => {
       { id: "q_m", type: "multi_choice", label: "Bringing", prefill: "Bananas", config: { options: FRUITS } },
     ]));
     expect(await screen.findByRole("checkbox", { name: "Bananas" })).toBeChecked();
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_m: ["Bananas"] });
   });
@@ -1589,7 +1695,7 @@ describe("FormResponder field options", () => {
     vi.stubGlobal("fetch", fetchMock);
     renderResponder(formWith([{ id: "q_y", type: "yes_no", label: "Bringing a plus one", prefill: "Yes" }]));
     expect(await screen.findByRole("radio", { name: "Yes" })).toBeChecked();
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_y: "yes" });
   });
@@ -1620,7 +1726,7 @@ describe("FormResponder field options", () => {
     const pills = await screen.findAllByRole("radio");
     expect(pills.map((pill) => pill.textContent)).toEqual(FRUITS_SHUFFLED);
     fireEvent.click(screen.getByRole("radio", { name: "Cherries" }));
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_f: "Cherries" });
   });
@@ -1636,7 +1742,7 @@ describe("FormResponder field options", () => {
     expect(boxes.map((box) => box.textContent)).toEqual(FRUITS_SHUFFLED);
     fireEvent.click(screen.getByRole("checkbox", { name: "Cherries" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Apples" }));
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_m: ["Cherries", "Apples"] });
   });
@@ -1652,7 +1758,7 @@ describe("FormResponder field options", () => {
     const options = await screen.findAllByRole("option");
     expect(options.map((option) => option.textContent)).toEqual(FRUITS_SHUFFLED);
     fireEvent.click(screen.getByRole("option", { name: "Cherries" }));
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_d: "Cherries" });
   });
@@ -1710,7 +1816,7 @@ describe("FormResponder field options", () => {
     expect(screen.queryByText("Reference code")).toBeNull();
     expect(screen.queryByText("Ticket number")).toBeNull();
     fireEvent.change(name, { target: { value: "Mia" } });
-    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_2: "Mia" });
   });
