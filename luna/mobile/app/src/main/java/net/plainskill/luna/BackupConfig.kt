@@ -22,13 +22,14 @@ object BackupConfig {
     const val TIMEOUT_MESSAGE =
         "Luna didn't finish checking that folder in time. Check this phone's network connection and the drive on Luna's Files page, then try again."
 
+    fun isGranted(context: Context, permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
     fun hasPhotoAccess(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= 33) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ==
-                PackageManager.PERMISSION_GRANTED
+            isGranted(context, Manifest.permission.READ_MEDIA_IMAGES)
         } else {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                PackageManager.PERMISSION_GRANTED
+            isGranted(context, Manifest.permission.READ_EXTERNAL_STORAGE)
         }
     }
 
@@ -51,15 +52,11 @@ object BackupConfig {
 
     /** True when photos keep their GPS location when Luna reads them. */
     fun canReadOriginals(context: Context): Boolean =
-        Build.VERSION.SDK_INT >= 29 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_MEDIA_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
+        Build.VERSION.SDK_INT >= 29 && isGranted(context, Manifest.permission.ACCESS_MEDIA_LOCATION)
 
     /** Media permissions this phone still lacks (videos and location can be missing after an update). */
     fun missingMediaPermissions(context: Context): List<String> =
-        mediaPermissions().filter {
-            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
-        }
+        mediaPermissions().filter { !isGranted(context, it) }
 
     fun photosDeniedMessage(): String =
         "Luna needs access to the photos and videos on this phone. " +

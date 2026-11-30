@@ -30,32 +30,37 @@ object BackgroundAccess {
         return Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).setData(pkg)
     }
 
-    fun requestUnrestricted(activity: Activity) {
+    /** Opens the prompt to leave Luna unrestricted. True when a screen opened. */
+    fun requestUnrestricted(activity: Activity): Boolean {
         val prompt = unrestrictedIntent(activity)
         if (prompt != null) {
             try {
                 activity.startActivity(prompt)
-                return
+                return true
             } catch (_: ActivityNotFoundException) {
             } catch (_: SecurityException) {
             }
         }
         if (!isUnrestricted(activity)) {
-            openAppSettings(activity)
+            return openAppSettings(activity)
         }
+        return false
     }
 
-    fun openAppSettings(context: Context) {
+    /** Opens this app's settings, falling back to the battery list. True when a screen opened. */
+    fun openAppSettings(context: Context): Boolean {
         val pkg = Uri.parse("package:${context.packageName}")
         val app = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(pkg)
         try {
             context.startActivity(app)
-            return
+            return true
         } catch (_: ActivityNotFoundException) {
         }
         try {
             context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            return true
         } catch (_: ActivityNotFoundException) {
         }
+        return false
     }
 }

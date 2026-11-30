@@ -26,6 +26,12 @@ class SetupActivity : AppCompatActivity() {
     private var drives: List<LunaApi.Drive> = emptyList()
     private var selected: LunaApi.Drive? = null
     private var waitingForBattery = false
+    private var finishingSetup = false
+    private var reasked = false
+    private var asking = Asking.NOTHING
+
+    /** Which permission prompt is on screen, so its answer goes to the right step. */
+    private enum class Asking { NOTHING, MEDIA, NOTIFICATIONS }
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
@@ -39,21 +45,17 @@ class SetupActivity : AppCompatActivity() {
     }
 
     // Photos and videos first (they are required), then notifications, then background use.
-    private val requestMedia = registerForActivityResult(
+    // One launcher serves both prompts: a prompt that asked only some of its
+    // permissions is asked again from its own answer, and a registered launcher
+    // cannot launch itself from its initializer.
+    private val requestPermissions = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        if (!BackupConfig.hasPhotoAccess(this)) {
-            grantStatus.text = BackupConfig.photosDeniedMessage()
-            grantButton.isEnabled = true
-            return@registerForActivityResult
+    ) { answers ->
+        when (asking) {
+            Asking.MEDIA -> afterMedia(answers)
+            Asking.NOTIFICATIONS -> afterNotifications(answers)
+            Asking.NOTHING -> Unit
         }
-        askNotificationsThenBattery()
-    }
-
-    private val requestNotifications = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        askBatteryThenFinish()
     }
 
     private val batteryPrompt = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -100,6 +102,9 @@ class SetupActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Some phones never return a result for the battery screen, so coming
+        // back counts as an answer. waitingForBattery is armed only once that
+        // screen is up (see askBatteryThenFinish).
         if (waitingForBattery) {
             waitingForBattery = false
             finishSetup()
@@ -208,19 +213,70 @@ class SetupActivity : AppCompatActivity() {
     private fun startGrant() {
         grantButton.isEnabled = false
         grantStatus.text = getString(R.string.asking_permissions)
-        requestMedia.launch(BackupConfig.mediaPermissions())
+        finishingSetup = false
+        waitingForBattery = false
+        reasked = false
+        askMedia(BackupConfig.mediaPermissions())
     }
+
+    private fun askMedia(permissions: Array<String>) {
+        asking = Asking.MEDIA
+        requestPermissions.launch(permissions)
+    }
+
+    /**
+     * Setup moves on only once every permission has an answer. Photos, videos
+     * and their locations arrive as one prompt, but a phone that leaves one of
+     * them out of the answer never asked it: ask once more.
+     */
+    private fun afterMedia(answers: Map<String, Boolean>) {
+        val unanswered = unanswered(BackupConfig.mediaPermissions(), answers)
+        if (unanswered.isNotEmpty() && !reasked) {
+            reasked = true
+            askMedia(unanswered)
+            return
+        }
+        reasked = false
+        asking = Asking.NOTHING
+        if (!BackupConfig.hasPhotoAccess(this)) {
+            grantStatus.text = BackupConfig.photosDeniedMessage()
+            grantButton.isEnabled = true
+            return
+        }
+        askNotificationsThenBattery()
+    }
+
+    private fun afterNotifications(answers: Map<String, Boolean>) {
+        val unanswered = unanswered(BackupConfig.notificationPermissions(), answers)
+        if (unanswered.isNotEmpty() && !reasked) {
+            reasked = true
+            askNotifications(unanswered)
+            return
+        }
+        reasked = false
+        asking = Asking.NOTHING
+        askBatteryThenFinish()
+    }
+
+    /** Permissions the phone never put in front of the person, so they gave no answer. */
+    private fun unanswered(asked: Array<String>, answers: Map<String, Boolean>): Array<String> =
+        asked.filter { answers[it] == null && !BackupConfig.isGranted(this, it) }.toTypedArray()
 
     private fun askNotificationsThenBattery() {
         val missing = BackupConfig.notificationPermissions().filter {
-            androidx.core.content.ContextCompat.checkSelfPermission(this, it) !=
-                android.content.pm.PackageManager.PERMISSION_GRANTED
+            !BackupConfig.isGranted(this, it)
         }
         if (missing.isEmpty()) {
+            asking = Asking.NOTHING
             askBatteryThenFinish()
         } else {
-            requestNotifications.launch(missing.toTypedArray())
+            askNotifications(missing.toTypedArray())
         }
+    }
+
+    private fun askNotifications(permissions: Array<String>) {
+        asking = Asking.NOTIFICATIONS
+        requestPermissions.launch(permissions)
     }
 
     private fun askBatteryThenFinish() {
@@ -234,16 +290,26 @@ class SetupActivity : AppCompatActivity() {
             return
         }
         grantStatus.text = getString(R.string.asking_battery)
-        waitingForBattery = true
         try {
             batteryPrompt.launch(prompt)
+            armBatteryFallback()
         } catch (_: Exception) {
-            waitingForBattery = false
-            BackgroundAccess.requestUnrestricted(this)
+            if (BackgroundAccess.requestUnrestricted(this)) armBatteryFallback() else finishSetup()
         }
     }
 
+    /**
+     * The answer to a permission prompt arrives just before this screen
+     * resumes, so arm the fallback after that resume. Arming it earlier would
+     * let setup carry on while the battery screen still asks.
+     */
+    private fun armBatteryFallback() {
+        grantButton.post { if (!finishingSetup) waitingForBattery = true }
+    }
+
     private fun finishSetup() {
+        if (finishingSetup) return
+        finishingSetup = true
         grantButton.isEnabled = false
         grantStatus.text = getString(R.string.checking_folder)
         thread {
@@ -251,6 +317,7 @@ class SetupActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
                 if (!result.ok) {
+                    finishingSetup = false
                     grantStatus.text = result.message
                     grantButton.isEnabled = true
                     return@runOnUiThread
