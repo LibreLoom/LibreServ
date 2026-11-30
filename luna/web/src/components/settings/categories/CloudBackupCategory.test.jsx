@@ -268,7 +268,7 @@ describe("CloudBackupCategory", () => {
     renderCard();
     expect(await screen.findByText(/every 6 hours/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "What cloud backup means" }));
-    expect(await screen.findByText(/about one older copy from each of the last day, week, and month/)).toBeInTheDocument();
+    expect(await screen.findByText(/older copies from the last 7 days, 4 weeks, and 3 months/)).toBeInTheDocument();
   });
 
   it("says nothing is backed up yet when connected with no backups", async () => {
@@ -295,7 +295,7 @@ describe("CloudBackupCategory", () => {
       backups: [{ ...sampleBackup, state: "stale", last_ok_at: 0 }],
     });
     renderCard();
-    expect(await screen.findByText(/Luna copies files to the cloud every 6 hours/)).toBeInTheDocument();
+    expect(await screen.findByText(/Luna tries again every 6 hours/)).toBeInTheDocument();
     // The status pill and the notice line both say when the last copy finished.
     expect(screen.getAllByText("Not backed up yet.").length).toBeGreaterThan(0);
   });

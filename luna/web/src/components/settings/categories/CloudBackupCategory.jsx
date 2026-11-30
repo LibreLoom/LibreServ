@@ -57,7 +57,7 @@ function CloudBackupRow({ backup, needsPayment, onRun, onCheck, onDelete, pendin
                 lastError={backup.last_error}
                 lastOkAt={backup.last_ok_at}
                 surface="secondary"
-                staleText="Luna copies files to the cloud every 6 hours."
+                staleText="Luna tries again every 6 hours."
               />
             )
           ) : (
@@ -223,7 +223,7 @@ export default function CloudBackupCategory() {
           headerActions={
             <InfoHint
               label="What cloud backup means"
-              content="An off-site copy of your files, kept by Luna Connect. It keeps the latest copy and about one older copy from each of the last day, week, and month."
+              content="An off-site copy of your files, kept by Luna Connect. It keeps older copies from the last 7 days, 4 weeks, and 3 months."
             />
           }
         >
@@ -286,7 +286,7 @@ export default function CloudBackupCategory() {
                 </p>
               )}
               <p className="text-primary text-sm">
-                Luna copies the latest files every 6 hours.
+                Luna copies changes to the cloud every 6 hours.
               </p>
               {backups.map((row) => {
                 const backup = withConnectLinkReason(row, connect.data);

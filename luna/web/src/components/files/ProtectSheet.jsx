@@ -620,7 +620,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                   <InfoHint
                     surface="primary"
                     label="What cloud backup means"
-                    content="Luna Connect keeps the latest copy and about one older copy from each of the last day, week, and month. Cloud backup costs $8 per terabyte each month."
+                    content="Luna Connect keeps older copies from the last 7 days, 4 weeks, and 3 months. Cloud backup costs $8 per terabyte each month."
                   />
                 }
               >
@@ -632,8 +632,8 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                   <>
                     <p className="text-sm">
                       {cloudBackup
-                        ? `Luna copies this ${thingLabel} to the cloud every 6 hours.`
-                        : `Copy the latest files from this ${thingLabel} off-site. Luna copies them every 6 hours.`}
+                        ? `Luna copies changes from this ${thingLabel} to the cloud every 6 hours.`
+                        : `Copy the latest files from this ${thingLabel} off-site. After that, Luna copies changes every 6 hours.`}
                     </p>
                     {needsPayment && (
                       <p className="text-sm">
@@ -663,7 +663,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                           state={cloudBackup.state}
                           lastError={cloudBackup.last_error}
                           lastOkAt={cloudBackup.last_ok_at}
-                          staleText="Luna copies files to the cloud every 6 hours."
+                          staleText="Luna tries again every 6 hours."
                         />
                       )}
                     </>
