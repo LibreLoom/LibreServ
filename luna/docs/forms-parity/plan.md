@@ -75,7 +75,7 @@ A required payment field guarantees every saved response was paid. Stripe only.
   access can set or replace it; the row shows saved or not, and test or live.
 - **Setup help:** a link button to Stripe's restricted-keys docs, then a second "Ask ChatGPT" link button, the same
   pattern as the email backup wizard. The prompt is fixed text with no user or form data and opens only on click.
-  No walkthrough from us. Test the chatgpt.com prefill parameter (`prompt` vs `q`) in a browser before shipping.
+  The link is `https://chatgpt.com/?prompt=...`. No walkthrough from us.
 - **HTTPS only:** the field refuses to load over plain http with one plain sentence; the builder warns about it.
 - **Flow:** lunad creates the PaymentIntent, the respondent pays in Stripe's embedded widget, and lunad fetches the
   PaymentIntent at submit time and checks status, amount, currency and form. No webhooks.
