@@ -1,0 +1,117 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
+import ConversationList from "./ConversationList.jsx";
+
+const mocks = vi.hoisted(() => ({
+  conversations: vi.fn(),
+  deletes: vi.fn(),
+  unstageDeletes: vi.fn(),
+}));
+
+vi.mock("../api.js", () => ({
+  conversations: mocks.conversations,
+  deletes: mocks.deletes,
+  unstageDeletes: mocks.unstageDeletes,
+}));
+
+const file = { driveId: "d1", path: "Fastmail.lunamailbak" };
+
+const ITEMS = [
+  {
+    id: 981,
+    thread: "t_ab12",
+    subject: "Kitchen quote and timeline",
+    snippet: "Thanks for the call.",
+    people: [{ name: "Maria Chen", addr: "maria@chenbuilds.example" }],
+    count: 3,
+    date: 1764229000,
+    unread: true,
+    has_attachments: true,
+    folder: "Inbox",
+    pending_delete: false,
+  },
+  {
+    id: 982,
+    thread: "t_cd34",
+    subject: "Your invoice for November",
+    snippet: "Your payment was received.",
+    people: [{ name: "Fastmail", addr: "billing@fastmail.example" }],
+    count: 1,
+    date: 1764140000,
+    unread: false,
+    has_attachments: false,
+    folder: "Inbox",
+    pending_delete: true,
+  },
+];
+
+function renderList(props = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <ToastProvider>
+        <div className="surface-primary">
+          <ConversationList file={file} folder="Inbox" {...props} />
+        </div>
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  mocks.conversations.mockReset();
+  mocks.deletes.mockReset();
+  mocks.unstageDeletes.mockReset();
+  mocks.conversations.mockResolvedValue({ total: ITEMS.length, items: ITEMS });
+  mocks.deletes.mockResolvedValue({ message_ids: [], count: 0, bytes: 0 });
+  mocks.unstageDeletes.mockResolvedValue({});
+});
+
+describe("ConversationList", () => {
+  it("shows a row per conversation with sender, subject and snippet", async () => {
+    renderList();
+
+    expect(await screen.findByText("Maria Chen")).toBeInTheDocument();
+    expect(screen.getByText("Kitchen quote and timeline")).toBeInTheDocument();
+    expect(screen.getByText("Thanks for the call.")).toBeInTheDocument();
+    expect(screen.getByText("unread")).toBeInTheDocument();
+    expect(screen.getByText("Has attachments")).toBeInTheDocument();
+    expect(screen.getByText("3")).toBeInTheDocument();
+  });
+
+  it("strikes a row that is staged for deletion", async () => {
+    renderList();
+
+    const name = await screen.findByText("Fastmail");
+    expect(name.closest(".line-through")).not.toBeNull();
+    expect(screen.getByText("Deleted from this backup when you save")).toBeInTheDocument();
+  });
+
+  it("selects a conversation", async () => {
+    const onSelect = vi.fn();
+    renderList({ onSelect });
+
+    fireEvent.click(await screen.findByText("Maria Chen"));
+
+    expect(onSelect).toHaveBeenCalledWith(981);
+  });
+
+  it("switches to a flat message list", async () => {
+    const onFilters = vi.fn();
+    renderList({ onFilters });
+
+    fireEvent.click(await screen.findByRole("radio", { name: "Flat list" }));
+
+    expect(onFilters).toHaveBeenCalledWith({ flat: true });
+  });
+
+  it("shows the empty state when the folder has no mail", async () => {
+    mocks.conversations.mockResolvedValue({ total: 0, items: [] });
+    renderList();
+
+    expect(await screen.findByText("Nothing here yet")).toBeInTheDocument();
+    expect(screen.getByText("Mail shows up after the first backup finishes.")).toBeInTheDocument();
+  });
+});
