@@ -174,20 +174,19 @@ describe("FormResponses", () => {
     expect(screen.getByRole("cell", { name: "1" })).toBeInTheDocument();
   });
 
-  it("opens every attachment of a multi-file answer through the file route", () => {
-    const questions = [{ id: "q_f", type: "multi_file", label: "Photos" }];
+  it("opens a file answer through the file route from the detail view", async () => {
+    const questions = [{ id: "q_f", type: "file", label: "Photo" }];
     renderResponses({
       questions,
-      responses: [{ id: "r1", at: 1727000000, answers: { q_f: ["a.png", "b.png"] } }],
+      responses: [{ id: "r1", at: 1727000000, answers: { q_f: "a.png" } }],
       summary: { total: 1, questions: [] },
       total: 1,
     });
 
     fireEvent.click(screen.getByRole("button", { name: /View response sent/ }));
-    const links = screen.getAllByRole("link", { name: /Open attached file/ });
-    expect(links).toHaveLength(2);
-    expect(links[0]).toHaveAttribute("href", expect.stringContaining("a.png"));
-    expect(links[1]).toHaveAttribute("href", expect.stringContaining("b.png"));
+    const dialog = await screen.findByRole("dialog");
+    const link = within(dialog).getByRole("link", { name: "Open the attached file" });
+    expect(link).toHaveAttribute("href", expect.stringContaining("a.png"));
   });
 
   it("leaves headings and sections out of the columns and summaries", () => {
@@ -460,5 +459,97 @@ describe("FormResponses search and filters", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     await waitFor(() => expect(deleteMany).toHaveBeenCalledWith(["r1"]));
+  });
+});
+
+describe("FormResponses selection, bulk delete and detail", () => {
+  const TWO = [
+    { id: "r1", at: 1727000000, answers: { q_c: "Yes", q_n: 10, q_t: "Ada" } },
+    { id: "r2", at: 1727000100, answers: { q_c: "No", q_n: 4, q_t: "Grace" } },
+  ];
+  const SELECT_ALL = "Select all answers on this page";
+
+  it("ticks every loaded row from the header checkbox and clears them again", () => {
+    renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: vi.fn() });
+
+    fireEvent.click(screen.getByLabelText(SELECT_ALL));
+    expect(screen.getByText("2 selected")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText(SELECT_ALL));
+    expect(screen.queryByText("2 selected")).toBeNull();
+  });
+
+  it("ticking a row does not open the detail view", () => {
+    renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: vi.fn() });
+
+    fireEvent.click(screen.getAllByLabelText(/Select response sent/)[0]);
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("bulk deletes the ticked answers after one confirm and removes their rows", async () => {
+    const deleteMany = vi.fn().mockResolvedValue({});
+    renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: deleteMany });
+
+    fireEvent.click(screen.getByLabelText(SELECT_ALL));
+    fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Delete 2 answers?")).toBeInTheDocument();
+    expect(within(dialog).getByText("This also removes files people attached.")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(deleteMany).toHaveBeenCalledWith(["r1", "r2"]));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /View response sent/ })).toBeNull());
+    expect(await screen.findByText("2 responses deleted")).toBeInTheDocument();
+  });
+
+  it("opens the detail when a row is clicked and walks previous and next across the loaded rows", async () => {
+    renderResponses({ responses: TWO, total: 2 });
+
+    fireEvent.click(within(screen.getByRole("table")).getByText("Ada"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("1 of 2")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Previous answer" })).toBeDisabled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next answer" }));
+    expect(within(dialog).getByText("2 of 2")).toBeInTheDocument();
+    expect(within(dialog).getByText("Grace")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Next answer" })).toBeDisabled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Previous answer" }));
+    expect(within(dialog).getByText("1 of 2")).toBeInTheDocument();
+  });
+
+  it("deletes one answer from the detail view through the confirm prompt", async () => {
+    const deleteOne = vi.fn().mockResolvedValue({});
+    renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponse: deleteOne });
+
+    fireEvent.click(within(screen.getByRole("table")).getByText("Grace"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete this response" }));
+    expect(await screen.findByText("Delete this response?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(deleteOne).toHaveBeenCalledWith("r2"));
+    await waitFor(() =>
+      expect(within(screen.getByRole("table")).queryByText("Grace")).toBeNull(),
+    );
+  });
+
+  it("hides selection and delete controls for read-only access", async () => {
+    renderResponses({
+      responses: TWO,
+      total: 2,
+      canDelete: false,
+      onDeleteResponses: vi.fn(),
+      onDeleteResponse: vi.fn(),
+    });
+
+    expect(screen.queryByLabelText(SELECT_ALL)).toBeNull();
+    expect(screen.queryByLabelText(/Select response sent/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Delete selected/ })).toBeNull();
+
+    fireEvent.click(within(screen.getByRole("table")).getByText("Ada"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("button", { name: "Delete this response" })).toBeNull();
   });
 });

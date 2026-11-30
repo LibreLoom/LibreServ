@@ -1900,7 +1900,25 @@ fn export_response(
     }
     let xlsx = format.is_some_and(|f| f.eq_ignore_ascii_case("xlsx"));
     if xlsx {
-        let bytes = xlsx::build(&table).map_err(|e| {
+        // The header row is always pushed first, so the table is never empty.
+        debug_assert!(!table.is_empty());
+        // Columns after id and sent_at line up with `questions`.
+        let rows: Vec<Vec<xlsx::XlsxCell>> = table[1..]
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .enumerate()
+                    .map(|(col, cell)| {
+                        let numeric = col
+                            .checked_sub(2)
+                            .and_then(|i| questions.get(i))
+                            .is_some_and(|(_, _, q)| is_numeric_question(q));
+                        xlsx_cell(cell, numeric)
+                    })
+                    .collect()
+            })
+            .collect();
+        let bytes = xlsx::build_xlsx(&table[0], &rows).map_err(|e| {
             tracing::warn!(error = %e, "could not build the answers spreadsheet");
             answers_io_err()
         })?;
@@ -1933,6 +1951,32 @@ fn export_response(
         HeaderValue::from_static("attachment; filename=\"answers.csv\""),
     );
     Ok(no_store_headers(res))
+}
+
+/// Number-picking questions, whose answers the spreadsheet stores as numbers
+/// so they can be summed (the same kinds the results page totals).
+fn is_numeric_question(question: &Value) -> bool {
+    matches!(
+        question.get("type").and_then(Value::as_str),
+        Some("number" | "rating" | "scale" | "slider")
+    )
+}
+
+/// One spreadsheet cell from the CSV text. A numeric column keeps a number
+/// only when it prints back to exactly the same text, so the spreadsheet and
+/// the CSV always show the same value.
+fn xlsx_cell(text: &str, numeric: bool) -> xlsx::XlsxCell {
+    if text.is_empty() {
+        return xlsx::XlsxCell::Empty;
+    }
+    if numeric {
+        if let Ok(n) = text.parse::<f64>() {
+            if n.is_finite() && n.to_string() == text {
+                return xlsx::XlsxCell::Number(n);
+            }
+        }
+    }
+    xlsx::XlsxCell::Text(text.to_string())
 }
 
 /// One CSV cell, with formula injection neutralized the way the client does

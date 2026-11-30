@@ -5,7 +5,7 @@ import { ChevronLeft, ChevronRight, Database, Download, Eye, Inbox, RefreshCw, S
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
-import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
+import { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import Table from "@libreloom/ui/components/common/Table.jsx";
@@ -23,12 +23,12 @@ import {
 } from "./questionTypes.js";
 import { SummaryBody } from "./ResponseSummaries.jsx";
 import ResponsesToolbar from "./ResponsesToolbar.jsx";
+import ResponseDetail from "./ResponseDetail.jsx";
 import { apiErrorMessage } from "../../../lib/api.js";
 import { responseSentAt, responsesToCsv } from "../../../lib/formDocument.js";
 import { useFileSource } from "../../../lib/fileSource.jsx";
 import { pathBasename } from "../../../lib/paths.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
-import { cn } from "@libreloom/ui/lib/utils.js";
 
 /** @typedef {import("./questionTypes.js").FormQuestion} FormQuestion */
 /** @typedef {import("../../../lib/formDocument.js").FormResponse} FormResponse */
@@ -222,6 +222,9 @@ export default function FormResponses({
   const [confirmBulk, setConfirmBulk] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [bulkError, setBulkError] = useState("");
+  // Answers deleted on this screen. The server no longer returns them, but a
+  // page that hasn't reloaded yet still lists them, so they are hidden at once.
+  const [removedIds, setRemovedIds] = useState(/** @type {Set<string>} */ (new Set()));
 
   // What the person has typed or picked in the toolbar.
   const [query, setQuery] = useState("");
@@ -304,9 +307,13 @@ export default function FormResponses({
 
   // The rows and totals on screen: the filtered page while a search is
   // applied, otherwise the page the parent loaded.
-  const shownResponses = useMemo(
+  const pageRows = useMemo(
     () => (searchActive ? (searchData?.responses ?? NO_ROWS) : responses),
     [searchActive, searchData, responses],
+  );
+  const shownResponses = useMemo(
+    () => (removedIds.size === 0 ? pageRows : pageRows.filter((rec) => !removedIds.has(rec.id))),
+    [pageRows, removedIds],
   );
   const shownTotal = searchActive ? (searchData?.total ?? 0) : total;
   const shownOffset = searchActive ? searchOffset : offset;
@@ -328,6 +335,22 @@ export default function FormResponses({
       const next = new Set(prev);
       if (on) next.add(id);
       else next.delete(id);
+      return next;
+    });
+  }
+
+  // The header checkbox ticks every row on the loaded page, or clears them all.
+  const allOnPageSelected = shownResponses.length > 0 && shownResponses.every((rec) => selected.has(rec.id));
+  function toggleAllOnPage(on) {
+    setSelected(on ? new Set(shownResponses.map((rec) => rec.id)) : new Set());
+  }
+
+  // Hides deleted answers and drops them from the selection.
+  function markRemoved(ids) {
+    setRemovedIds((prev) => new Set([...prev, ...ids]));
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.delete(id);
       return next;
     });
   }
@@ -362,16 +385,6 @@ export default function FormResponses({
   function fileHref(name) {
     if (!driveId || typeof name !== "string" || !isAllowedUploadName(name)) return "";
     return source.formFileHref(driveId, formPath, name);
-  }
-
-  // File, signature and multi-file answers hold attachment names. Each name
-  // opens through the same file route; names the route refuses are left out.
-  function attachmentHrefs(question, value) {
-    if (!question) return [];
-    let names = [];
-    if (question.type === "multi_file") names = Array.isArray(value) ? value : [];
-    else if (question.type === "file" || question.type === "signature") names = [value];
-    return names.map((name) => fileHref(name)).filter(Boolean);
   }
 
   // Deleted questions keep a column even when their last answer sits on a
@@ -416,6 +429,11 @@ export default function FormResponses({
     setDeleteError("");
     setOpenId(rec.id);
   }, []);
+  // Previous and next walk the loaded rows only; another page is one click away.
+  const openIndex = openResponse ? shownResponses.indexOf(openResponse) : -1;
+  const prevResponse = openIndex > 0 ? shownResponses[openIndex - 1] : null;
+  const nextResponse =
+    openIndex >= 0 && openIndex < shownResponses.length - 1 ? shownResponses[openIndex + 1] : null;
 
   // Deleting the last row on a page leaves an offset past the end. Step back
   // once the new total arrives instead of showing an empty table. A filtered
@@ -465,14 +483,16 @@ export default function FormResponses({
     if (!openResponse || !onDeleteResponse) return;
     setDeleting(true);
     setDeleteError("");
+    const id = openResponse.id;
     try {
-      await onDeleteResponse(openResponse.id);
+      await onDeleteResponse(id);
       setConfirmDelete(false);
       setOpenId("");
+      markRemoved([id]);
       if (searchActive) setSearchRound((n) => n + 1);
       addToast({ type: "success", message: "Response deleted" });
     } catch (err) {
-      setConfirmDelete(false);
+      // The confirm prompt stays open and shows the error, so the person can retry.
       setDeleteError(apiErrorMessage(err, "Luna couldn't delete that response. Reload the page and try again."));
     } finally {
       setDeleting(false);
@@ -483,13 +503,13 @@ export default function FormResponses({
     if (!onDeleteResponses || selected.size === 0) return;
     setBulkDeleting(true);
     setBulkError("");
+    const ids = Array.from(selected);
     try {
-      const count = selected.size;
-      await onDeleteResponses(Array.from(selected));
+      await onDeleteResponses(ids);
       setConfirmBulk(false);
-      setSelected(new Set());
+      markRemoved(ids);
       if (searchActive) setSearchRound((n) => n + 1);
-      addToast({ type: "success", message: count === 1 ? "Response deleted" : `${count} responses deleted` });
+      addToast({ type: "success", message: ids.length === 1 ? "Response deleted" : `${ids.length} responses deleted` });
     } catch (err) {
       setBulkError(apiErrorMessage(err, "Luna couldn't delete those responses. Try again."));
     } finally {
@@ -736,6 +756,17 @@ export default function FormResponses({
                 </div>
               </nav>
 
+              {canBulkDelete ? (
+                <AnimatedCheckbox
+                  surface="primary"
+                  checked={allOnPageSelected}
+                  aria-label="Select all answers on this page"
+                  onChange={toggleAllOnPage}
+                >
+                  <span className="text-sm text-primary">Select all on this page</span>
+                </AnimatedCheckbox>
+              ) : null}
+
               <ResponsesTable
                 columns={columns}
                 responses={shownResponses}
@@ -778,64 +809,36 @@ export default function FormResponses({
         </>
       )}
 
-      <ModalCard
-        open={openResponse != null}
-        title="Response"
+      {/* One response in full. Previous and next walk the loaded rows. */}
+      <ResponseDetail
+        response={openResponse}
+        columns={columns}
+        renderFile={(name) => {
+          const href = fileHref(name);
+          return href ? (
+            <a href={href} className="text-secondary underline" target="_blank" rel="noreferrer">
+              Open the attached file
+            </a>
+          ) : (
+            name
+          );
+        }}
+        onPrev={() => {
+          if (prevResponse) setOpenId(prevResponse.id);
+        }}
+        onNext={() => {
+          if (nextResponse) setOpenId(nextResponse.id);
+        }}
+        hasPrev={prevResponse !== null}
+        hasNext={nextResponse !== null}
+        position={openIndex >= 0 ? `${openIndex + 1} of ${shownResponses.length}` : undefined}
+        canDelete={canDelete && Boolean(onDeleteResponse)}
+        onDelete={() => {
+          setDeleteError("");
+          setConfirmDelete(true);
+        }}
         onClose={() => setOpenId("")}
-        overlayClassName={NESTED_OVERLAY_CLASS}
-      >
-        {openResponse ? (
-          <div className="space-y-4">
-            <p className="text-sm text-primary">
-              Sent {formatSent(openResponse)}
-              {Number(openResponse.at) > responseSentAt(openResponse)
-                ? ` · changed ${formatTime(Number(openResponse.at))}`
-                : ""}
-            </p>
-            <dl className="max-h-[60vh] space-y-3 overflow-y-auto">
-              {columns.map((col) => {
-                const value = openResponse.answers?.[col.id];
-                const text = formatAnswer(col.question, value);
-                const hrefs = attachmentHrefs(col.question, value);
-                return (
-                  <div key={col.id} className="rounded-large-element surface-primary p-3">
-                    <dt className="font-mono text-xs font-normal text-secondary">
-                      {col.label}
-                    </dt>
-                    <dd className={cn("mt-1 whitespace-pre-wrap break-words text-sm", "text-secondary")}>
-                      {hrefs.length > 0 ? (
-                        <span className="flex flex-col items-start gap-1">
-                          {hrefs.map((href, i) => (
-                            <a key={href} href={href} className="text-secondary underline" target="_blank" rel="noreferrer">
-                              {hrefs.length === 1 ? "Open the attached file" : `Open attached file ${i + 1}`}
-                            </a>
-                          ))}
-                        </span>
-                      ) : text || "No answer"}
-                    </dd>
-                  </div>
-                );
-              })}
-            </dl>
-            <ModalErrorText error={deleteError} />
-            {canDelete && onDeleteResponse ? (
-              <div className="flex justify-end">
-                <Button
-                  variant="danger"
-                  surface="secondary"
-                  size="sm"
-                  // The confirm prompt buzzes as it opens.
-                  haptic={false}
-                  onClick={() => setConfirmDelete(true)}
-                >
-                  <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
-                  Delete this response
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </ModalCard>
+      />
 
       <ConfirmModal
         open={confirmDelete}
@@ -844,6 +847,7 @@ export default function FormResponses({
         message="Luna removes it from the results and the CSV, and deletes its attached files. You can't undo this."
         confirmLabel="Delete"
         loading={deleting}
+        error={deleteError || null}
         overlayClassName={NESTED_OVERLAY_CLASS}
         onClose={() => !deleting && setConfirmDelete(false)}
         onConfirm={deleteOpen}
@@ -852,8 +856,8 @@ export default function FormResponses({
       <ConfirmModal
         open={confirmBulk}
         variant="danger"
-        title={selected.size === 1 ? "Delete this response?" : `Delete ${selected.size} responses?`}
-        message="Luna removes them from the results and the CSV, and deletes their attached files. You can't undo this."
+        title={selected.size === 1 ? "Delete this answer?" : `Delete ${selected.size} answers?`}
+        message="This also removes files people attached."
         confirmLabel="Delete"
         loading={bulkDeleting}
         error={bulkError || null}
@@ -1119,14 +1123,6 @@ BarRows.propTypes = {
   rows: PropTypes.arrayOf(PropTypes.array).isRequired,
   answered: PropTypes.number,
 };
-
-/** Inline error inside the open response — the modal owns it, no toast. */
-function ModalErrorText({ error }) {
-  if (!error) return null;
-  return <PageNotice variant="error">{error}</PageNotice>;
-}
-
-ModalErrorText.propTypes = { error: PropTypes.string };
 
 function formatTime(unix) {
   return unix ? new Date(unix * 1000).toLocaleString() : "";

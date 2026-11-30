@@ -1869,6 +1869,58 @@ async fn answers_can_be_filtered_exported_and_deleted_in_bulk() {
         .unwrap();
     assert_eq!(&bytes[0..2], b"PK");
 
+    // The spreadsheet honors the same filter and dates as the CSV, and is
+    // sent as a download.
+    let res = call(
+        &app,
+        req(
+            Method::GET,
+            &format!("/s/{manage}/export?filter=q_1%3Aequals%3Ano&format=xlsx"),
+            "",
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(
+        res.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .contains("spreadsheetml")
+    );
+    assert_eq!(
+        res.headers()["content-disposition"],
+        "attachment; filename=\"answers.xlsx\""
+    );
+    let filtered = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert_eq!(&filtered[0..2], b"PK");
+    assert_ne!(filtered, bytes, "the filter should change the sheet");
+    let res = call(
+        &app,
+        req(
+            Method::GET,
+            &format!("/s/{manage}/export?from=99999999999&format=xlsx"),
+            "",
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let empty = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert!(empty.len() < bytes.len(), "no rows should make a smaller sheet");
+    let res = call(
+        &app,
+        req(
+            Method::GET,
+            &format!("/s/{manage}/export?filter=nocolons&format=xlsx"),
+            "",
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
     // A respond link cannot bulk delete; a manage link can, and a stale id
     // in the selection does not stop the rest.
     let body = serde_json::json!({ "path": "", "ids": [ids[0], ids[1], "r_gone"] }).to_string();
