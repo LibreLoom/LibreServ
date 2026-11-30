@@ -273,6 +273,32 @@ describe("ProtectSheet", () => {
     expect(await screen.findByRole("option", { name: "Archive" })).toBeInTheDocument();
   });
 
+  it("keeps a cloud backup out of the On other drives section", async () => {
+    stubBackupApi({
+      drives: [
+        { id: "d1", label: "Main", mount_point: "/mnt/main" },
+        { id: "d2", label: "Backup", mount_point: "/mnt/backup" },
+      ],
+      // Even if a cloud row ever reached the drive list, it must not show as a drive backup.
+      backups: [
+        backup({
+          id: "c1",
+          kind: "cloud",
+          target_drive: "",
+          target_drive_name: "Unnamed drive",
+          last_ok_at: 0,
+          first_done: false,
+        }),
+      ],
+      cloudBackups: [],
+    });
+    renderSheet();
+    const section = (await screen.findByRole("heading", { name: /On other drives/i })).closest("section");
+    expect(within(section).queryByText(/First backup in progress/)).not.toBeInTheDocument();
+    expect(within(section).queryByText("Unnamed drive")).not.toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Back up" })).toBeInTheDocument();
+  });
+
   it("hides the add form when every other drive already has a backup", async () => {
     stubBackupApi({
       drives: [

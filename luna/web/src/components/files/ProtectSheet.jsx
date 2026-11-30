@@ -189,7 +189,8 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
       ),
     enabled: open,
   });
-  const matchingBackups = backups.data || [];
+  // Only drive backups belong here; a cloud backup keeps its own row and state below.
+  const matchingBackups = (backups.data || []).filter((b) => b.kind !== "cloud");
   const driveList = drives.data || [];
   const covers = coveredQuery.data || [];
   const driveCovers = covers.filter((c) => c.kind === "drive");
@@ -531,7 +532,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                           size="sm"
                           variant="outline"
                           surface="secondary"
-                          loading={isRunning(b.id, false)}
+                          loading={isRunning(b.id, false) || b.running}
                           onClick={() => runBackup.mutate({ id: b.id, allowMassDelete: false })}
                         >
                           Back up now
@@ -543,7 +544,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                             size="sm"
                             variant="accent"
                             surface="secondary"
-                            loading={isRunning(b.id, true)}
+                            loading={isRunning(b.id, true) || b.running}
                             onClick={() => runBackup.mutate({ id: b.id, allowMassDelete: true })}
                           >
                             Back up anyway
