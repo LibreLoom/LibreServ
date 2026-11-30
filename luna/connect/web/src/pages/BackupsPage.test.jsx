@@ -101,16 +101,16 @@ describe("BackupsPage", () => {
     loadTree.mockResolvedValue([]);
   });
 
-  it("asks for a card when backups are locked", () => {
+  it("asks for a card when nothing is stored yet", () => {
     renderTab({ me: { has_card: false }, lunas: [] });
     expect(screen.getByTestId("backups-gated")).toBeTruthy();
-    expect(screen.getByTestId("backups-files")).toBeTruthy();
+    expect(screen.queryByTestId("backups-files")).toBeNull();
     expect(screen.getByText(/\$8 \/ terabyte \/ month/i)).toBeTruthy();
     expect(screen.getByText(/\$3 once you store something/i)).toBeTruthy();
     expect(screen.getByText(/Free up to 3× what you store/i)).toBeTruthy();
     expect(screen.queryByText(/average storage/i)).toBeNull();
     expect(screen.getByRole("button", { name: /Add a payment card/i })).toBeTruthy();
-    expect(screen.getByTestId("backup-empty-state")).toBeTruthy();
+    expect(screen.queryByLabelText("Recovery phrase")).toBeNull();
   });
 
   it("shows the monthly cost and the unlock card when unlocked", () => {
@@ -361,12 +361,20 @@ describe("BackupsPage", () => {
     expect(fresh.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("shows the empty state when no Luna is linked", () => {
+  it("hides the backup card when no Luna is linked", () => {
     renderTab({ lunas: [] });
-    expect(screen.getByTestId("backup-empty-state")).toBeTruthy();
+    expect(screen.queryByTestId("backups-files")).toBeNull();
     expect(screen.queryByLabelText("Recovery phrase")).toBeNull();
     expect(screen.queryByText(/We keep these backups/)).toBeNull();
     expect(screen.queryAllByTestId(/^backup-group-/)).toHaveLength(0);
+  });
+
+  it("hides the backup card for a Luna that stores nothing yet", () => {
+    renderTab({ lunas: [{ ...HOME, size: 0, last_backup_at: 0 }] });
+    expect(screen.queryByTestId("backups-files")).toBeNull();
+    expect(screen.queryByLabelText("Recovery phrase")).toBeNull();
+    expect(screen.getByTestId("backups-open")).toBeTruthy();
+    expect(screen.getByText("On Luna, choose folders or a whole drive to back up.")).toBeTruthy();
   });
 
   it("shows one expanded card for a single Luna, with its name, status, size and last backup", () => {
@@ -732,7 +740,7 @@ describe("BackupsPage opened from a Past Lunas link", () => {
     expect(screen.getByTestId("backup-group-l1")).toBeTruthy();
   });
 
-  it("shows the empty state and the delete notice when the last identity is deleted", async () => {
+  it("hides the backup card but keeps the delete notice when the last identity is deleted", async () => {
     listLunas
       .mockResolvedValueOnce([{ ...HOME, luna_id: "l3", name: "Old box", linked: false }])
       .mockResolvedValueOnce([]);
@@ -747,7 +755,7 @@ describe("BackupsPage opened from a Past Lunas link", () => {
     fireEvent.click(within(group).getByRole("button", { name: "Delete backups" }));
 
     await waitFor(() => expect(screen.queryByTestId("backup-group-l3")).toBeNull());
-    expect(screen.getByTestId("backup-empty-state")).toBeTruthy();
+    expect(screen.queryByTestId("backups-files")).toBeNull();
     expect(screen.getByTestId("backup-delete-notice")).toHaveTextContent("These backups are deleted.");
   });
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { HardDrive, Lock, LockOpen } from "lucide-react";
+import { Lock, LockOpen } from "lucide-react";
 import { Layout } from "../components/Layout.jsx";
 import { BackupIdentityGroup } from "../components/BackupIdentityGroup.jsx";
 import { Button } from "../components/ui/button.jsx";
@@ -61,23 +61,6 @@ function MonthlyCostHighlight({ amount, creditCents = 0 }) {
   );
 }
 
-function EmptyStorageState({ paired }) {
-  return (
-    <div
-      className="rounded-large-element border border-dashed border-border px-6 py-8 text-center space-y-2"
-      data-testid="backup-empty-state"
-    >
-      <HardDrive className="mx-auto size-8 text-muted-foreground" aria-hidden="true" />
-      <p className="font-mono text-sm">Nothing stored yet</p>
-      <p className="text-sm leading-relaxed max-w-md mx-auto">
-        {paired
-          ? "On Luna, choose folders or a whole drive to back up."
-          : "Link a Luna first, then on Luna choose folders or a whole drive to back up."}
-      </p>
-    </div>
-  );
-}
-
 function CancelPaymentSection({ confirmCancel, setConfirmCancel, busy, onCancel, storedBytes, estimatedMonth }) {
   // The card only goes with the cloud copies, so turning payment off deletes them.
   const stored = Number(storedBytes || 0) > 0;
@@ -132,16 +115,13 @@ function CancelPaymentSection({ confirmCancel, setConfirmCancel, busy, onCancel,
   );
 }
 
-function BackupFilesCard({ me, paying, lunas, paired, focusLunaId, reloadLunas }) {
+function BackupFilesCard({ me, paying, lunas, focusLunaId, reloadLunas, onNotice }) {
   const [chosenId, setChosenId] = useState("");
   // Decrypted backups for one Luna. Only shown while that Luna is still the chosen one.
   const [unlocked, setUnlocked] = useState(null);
   // Bumped after a link is created so the links list reloads.
   const [linkRefresh, setLinkRefresh] = useState(0);
   const bump = () => setLinkRefresh((n) => n + 1);
-  // Calm, inline confirmation of a completed delete. The total is left alone on
-  // purpose: it is a month-to-date average, and only a later sample starts to lower it.
-  const [notice, setNotice] = useState("");
 
   // The identity named by a "Past Lunas" link opens first.
   const focused = focusLunaId ? lunas?.find((luna) => luna.luna_id === focusLunaId) : null;
@@ -170,14 +150,14 @@ function BackupFilesCard({ me, paying, lunas, paired, focusLunaId, reloadLunas }
 
   async function removeIdentity(id, password) {
     // A delete that fails later must not leave the last success notice standing.
-    setNotice("");
+    onNotice("");
     try {
       await deleteLunaBackups(id, password);
     } catch (err) {
       // A lost answer can hide a delete that already happened: 404 means they are gone.
       if (err?.status !== 404) throw err;
     }
-    setNotice("These backups are deleted.");
+    onNotice("These backups are deleted.");
     // A decrypted list in memory belongs to the identity just deleted.
     setUnlocked((current) => (current?.lunaId === id ? null : current));
     setChosenId((current) => (current === id ? "" : current));
@@ -188,9 +168,7 @@ function BackupFilesCard({ me, paying, lunas, paired, focusLunaId, reloadLunas }
 
   let body = null;
 
-  if (lunas && lunas.length === 0) {
-    body = <EmptyStorageState paired={paired} />;
-  } else if (lunas) {
+  if (lunas) {
     const shownFiles = backups ? (
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-large-element bg-secondary px-4 py-2">
@@ -281,11 +259,6 @@ function BackupFilesCard({ me, paying, lunas, paired, focusLunaId, reloadLunas }
         {paying ? (
           <MonthlyCostHighlight amount={me.estimated_month} creditCents={me.credit_balance_cents} />
         ) : null}
-        {notice ? (
-          <p className="text-sm" role="status" data-testid="backup-delete-notice">
-            {notice}
-          </p>
-        ) : null}
         {body}
       </CardContent>
     </Card>
@@ -295,11 +268,17 @@ function BackupFilesCard({ me, paying, lunas, paired, focusLunaId, reloadLunas }
 export function BackupsTab({ me, lunas, paired, onRefresh, reloadLunas, setError, error, focusLunaId = "" }) {
   const [busy, setBusy] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  // Calm, inline confirmation of a completed delete. The total is left alone on
+  // purpose: it is a month-to-date average, and only a later sample starts to lower it.
+  const [notice, setNotice] = useState("");
   const purgeAfter = Number(me?.backup_purge_after || 0);
   const daysLeft = daysUntil(purgeAfter);
   const purging = purgeAfter > 0;
   // The "Payment on" state: a card pays and no deletion countdown is running.
   const paying = Boolean(me.has_card) && !purging && me.billing_status !== "canceling";
+  // A Luna row exists as soon as it links. Only a stored snapshot means there is
+  // something to open, so the backup list stays out of the way until then.
+  const hasBackups = (lunas || []).some((luna) => Number(luna.last_backup_at || 0) > 0);
 
   async function cancelPayment() {
     setError("");
@@ -350,7 +329,16 @@ export function BackupsTab({ me, lunas, paired, onRefresh, reloadLunas, setError
     </div>
   );
 
-  const filesCard = <BackupFilesCard me={me} paying={paying} lunas={lunas} paired={paired} focusLunaId={focusLunaId} reloadLunas={reloadLunas} />;
+  const filesCard = hasBackups ? (
+    <BackupFilesCard
+      me={me}
+      paying={paying}
+      lunas={lunas}
+      focusLunaId={focusLunaId}
+      reloadLunas={reloadLunas}
+      onNotice={setNotice}
+    />
+  ) : null;
 
   let billingCard;
 
@@ -431,6 +419,13 @@ export function BackupsTab({ me, lunas, paired, onRefresh, reloadLunas, setError
           </div>
         </CardHeader>
         <CardContent className="space-y-5">
+          {hasBackups ? null : (
+            <p className="text-sm leading-relaxed">
+              {paired
+                ? "On Luna, choose folders or a whole drive to back up."
+                : "Link a Luna first, then on Luna choose folders or a whole drive to back up."}
+            </p>
+          )}
           <BackupPricingTable />
           <Separator />
           <CancelPaymentSection
@@ -449,6 +444,11 @@ export function BackupsTab({ me, lunas, paired, onRefresh, reloadLunas, setError
 
   return (
     <div className="space-y-6">
+      {notice ? (
+        <p className="text-sm" role="status" data-testid="backup-delete-notice">
+          {notice}
+        </p>
+      ) : null}
       {filesCard}
       {billingCard}
     </div>
