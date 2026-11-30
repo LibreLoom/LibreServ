@@ -18,7 +18,7 @@ use axum::response::IntoResponse;
 use axum::routing::any;
 use dav_server::fakels::FakeLs;
 
-use crate::files::dav_fs::GrantFs;
+use crate::files::dav_fs::{GrantFs, WriteGate};
 
 use crate::AppState;
 use crate::api::response::{json_error, json_error_code};
@@ -56,8 +56,8 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     // destination lets private folders inside it copy as private.
     let method = req.method().clone();
     let copy = copy_endpoints(&id, &req);
-    let handler = match dav_handler_for(&state, &id, user, copy, &method) {
-        Ok(handler) => handler,
+    let (handler, writes) = match dav_handler_for(&state, &id, user, copy, &method) {
+        Ok(pair) => pair,
         Err(err) => return err.into_response(),
     };
     // dav-server drives its sync filesystem trait inline; on two worker
@@ -75,12 +75,22 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     })
     .await;
     let Ok(resp) = joined else {
+        writes.discard();
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna couldn't finish that file transfer. Try again.",
         )
         .into_response();
     };
+    // dav-server calls `flush` before it rejects a body whose length does not
+    // match Content-Length or Content-Range. Only now, with its answer in
+    // hand, may a streamed body replace the document.
+    if !resp.status().is_success() {
+        writes.discard();
+    } else if let Err(message) = writes.commit() {
+        writes.discard();
+        return json_error(StatusCode::CONFLICT, message).into_response();
+    }
     let (mut parts, body) = resp.into_parts();
     harden_dav_download(&method, &leaf, &mut parts.headers);
     axum::response::Response::from_parts(parts, axum::body::Body::new(body))
@@ -273,7 +283,7 @@ fn dav_handler_for(
     user: CurrentUser,
     copy: Option<(String, String)>,
     method: &Method,
-) -> Result<crate::DavHandler, (StatusCode, axum::Json<serde_json::Value>)> {
+) -> Result<(crate::DavHandler, WriteGate), (StatusCode, axum::Json<serde_json::Value>)> {
     let conn = state.db.lock().map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -328,16 +338,22 @@ fn dav_handler_for(
 
     // Per-request handler: grants are user-specific, so we must not share one
     // filesystem across sessions.
-    Ok(crate::DavHandler::builder()
-        .filesystem(Box::new(
-            GrantFs::new(&mount_point, user, drive_id.clone(), state.db.clone())
-                .with_cache(state.ram_cache.clone())
-                .with_copy(copy)
-                .with_method(method.as_str()),
-        ))
-        .locksystem(FakeLs::new())
-        .strip_prefix(format!("/dav/{drive_id}"))
-        .build_handler())
+    let fs = GrantFs::new(&mount_point, user, drive_id.clone(), state.db.clone())
+        .with_cache(state.ram_cache.clone())
+        .with_copy(copy)
+        .with_method(method.as_str());
+    // The handler owns the filesystem; keep a second handle on its staged
+    // writes so the caller can install them only after dav-server has
+    // accepted the whole body.
+    let writes = fs.write_gate();
+    Ok((
+        crate::DavHandler::builder()
+            .filesystem(Box::new(fs))
+            .locksystem(FakeLs::new())
+            .strip_prefix(format!("/dav/{drive_id}"))
+            .build_handler(),
+        writes,
+    ))
 }
 
 #[cfg(test)]
@@ -1258,6 +1274,72 @@ mod tests {
                 .unwrap()
                 .len(),
             300_000
+        );
+    }
+
+    /// dav-server discards an over-length frame, flushes the body and only
+    /// then answers 400. If the earlier frames already supplied the declared
+    /// length, installing at flush would replace the document behind a
+    /// rejected PUT. The handler commits only after it sees success.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dav_overlength_put_never_replaces_the_document() {
+        let mount = tempfile::tempdir().unwrap();
+        std::fs::write(mount.path().join("note.txt"), b"original").unwrap();
+        let (_dir, app, _state) = test_app(mount.path());
+        let token = setup_admin_and_token(&app).await;
+
+        // First frame supplies exactly Content-Length; the second pushes the
+        // body over it and is discarded by dav-server before it flushes.
+        let frames = vec![
+            Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(b"abc")),
+            Ok(bytes::Bytes::from_static(b"de")),
+        ];
+        let body = axum::body::Body::from_stream(futures_util::stream::iter(frames));
+        let mut req = HttpReq::builder()
+            .method(Method::PUT)
+            .uri("/dav/photos/note.txt")
+            .header("authorization", basic("max", &token))
+            .header("content-length", "3")
+            .body(body)
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(CLIENT));
+
+        let res = call(&app, req).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            std::fs::read(mount.path().join("note.txt")).unwrap(),
+            b"original",
+            "a rejected body must not replace the document"
+        );
+    }
+
+    /// A Content-Range-only PUT leaves dav-server's `OpenOptions::size` unset,
+    /// so a length check inside `flush` cannot guard it. The handler's own
+    /// validation decides, and a rejected body is discarded.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dav_rejected_content_range_put_keeps_the_document() {
+        let mount = tempfile::tempdir().unwrap();
+        std::fs::write(mount.path().join("note.txt"), b"original").unwrap();
+        let (_dir, app, _state) = test_app(mount.path());
+        let token = setup_admin_and_token(&app).await;
+
+        // Content-Range declares 3 bytes; the body sends 4, so dav-server
+        // answers 400 after flushing.
+        let body = axum::body::Body::from(&b"abcd"[..]);
+        let mut req = HttpReq::builder()
+            .method(Method::PUT)
+            .uri("/dav/photos/note.txt")
+            .header("authorization", basic("max", &token))
+            .header("content-range", "bytes 0-2/8")
+            .body(body)
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(CLIENT));
+
+        let res = call(&app, req).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            std::fs::read(mount.path().join("note.txt")).unwrap(),
+            b"original"
         );
     }
 }
