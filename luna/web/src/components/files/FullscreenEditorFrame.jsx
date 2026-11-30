@@ -21,6 +21,9 @@ import { EditorLoadingContext } from "./editorLoadingContext.js";
 
 const MD_UP_QUERY = "(min-width: 768px)";
 const editorLayers = [];
+// The frame's own phone-menu actions. An editor's `menuItems` may not take
+// these values: the menu already has them, and a second Save is never wanted.
+const FRAME_MENU_VALUES = new Set(["save", "share", "close"]);
 
 /**
  * The entrance wait below skips the animation under reduced motion, which a
@@ -139,12 +142,26 @@ function useIsMdUp() {
  * the same frame — the save chrome resets so one file's dirty flag can't
  * leak into the next.
  *
+ * `menuItems` lets an editor add its own actions to the phone's three-dot
+ * menu, between Save and Share. The desktop rail never draws them: there the
+ * editor puts its actions in its own chrome. `save`, `share` and `close` stay
+ * the frame's, so a menu item may not reuse those values.
+ *
  * @param {{
  *   name: string,
  *   sessionKey: string,
  *   isClosing?: boolean,
  *   canWrite?: boolean,
  *   onShare?: (() => void) | null,
+ *   menuItems?: Array<{
+ *     value: string,
+ *     label: string,
+ *     icon?: import("react").ElementType,
+ *     note?: string,
+ *     sub?: string,
+ *     disabled?: boolean,
+ *     onSelect: () => void,
+ *   }>,
  *   editorKind?: string,
  *   onClose: () => void,
  *   children: (api: {
@@ -163,6 +180,7 @@ export default function FullscreenEditorFrame({
   isClosing = false,
   canWrite = true,
   onShare = null,
+  menuItems = [],
   editorKind = "office",
   onClose,
   children,
@@ -523,6 +541,8 @@ export default function FullscreenEditorFrame({
   const canSaveNow = canWrite && saveReady && hasUnsaved && !saving;
   const saveNote = saving ? "Saving…" : saveError ? "Not saved" : hasUnsaved ? "Unsaved" : "Saved";
   const SaveIcon = saving ? LoaderCircle : saveError ? CircleAlert : hasUnsaved ? Save : Check;
+  // An editor may pass null while it has no actions yet.
+  const extraMenuItems = menuItems ?? [];
   const menuOptions = [
     ...(canWrite
       ? [{
@@ -534,6 +554,16 @@ export default function FullscreenEditorFrame({
           disabled: !canSaveNow,
         }]
       : []),
+    ...extraMenuItems
+      .filter((item) => !FRAME_MENU_VALUES.has(item.value))
+      .map(({ value, label, icon, note, sub, disabled }) => ({
+        value,
+        label,
+        icon,
+        note,
+        sub,
+        disabled,
+      })),
     ...(onShare ? [{ value: "share", label: "Share", icon: Share }] : []),
     { value: "close", label: "Close", icon: X, note: "Esc" },
   ];
@@ -541,6 +571,7 @@ export default function FullscreenEditorFrame({
     if (choice === "save") void runSave();
     else if (choice === "share") onShare?.();
     else if (choice === "close") requestClose();
+    else extraMenuItems.find((item) => item.value === choice)?.onSelect();
   };
 
   return (
@@ -844,6 +875,17 @@ FullscreenEditorFrame.propTypes = {
   isClosing: PropTypes.bool,
   canWrite: PropTypes.bool,
   onShare: PropTypes.func,
+  menuItems: PropTypes.arrayOf(
+    PropTypes.shape({
+      value: PropTypes.string.isRequired,
+      label: PropTypes.string.isRequired,
+      icon: PropTypes.elementType,
+      note: PropTypes.string,
+      sub: PropTypes.string,
+      disabled: PropTypes.bool,
+      onSelect: PropTypes.func.isRequired,
+    }),
+  ),
   editorKind: PropTypes.string,
   onClose: PropTypes.func.isRequired,
   children: PropTypes.func.isRequired,

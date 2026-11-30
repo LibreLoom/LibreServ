@@ -28,6 +28,13 @@ const onDrive = (build) => ({ url: (w) => { const d = driveId(w); return d ? bui
 /** @param {string} path */
 const plain = (path) => ({ url: () => path });
 
+/** The email backup file the demo drive holds. */
+const MAILBAK = "Fastmail.lunamailbak";
+/** A mailbak route with its two required query parameters; `extra` starts with "&". */
+const mailbak = (route, extra = "") => ({
+  url: () => `/api/v1/mailbak/${route}?drive_id=d1&path=${q(MAILBAK)}${extra}`,
+});
+
 /** @type {Record<string, Case>} */
 export const CASES = {
   // Sign-in and setup
@@ -154,6 +161,61 @@ export const CASES = {
   },
   "GET /s/:token/form-image": { skip: "image bytes, not JSON" },
   "GET /s/:token/file": { skip: "file bytes, not JSON" },
+
+  // Email backup. The three byte routes are skipped; everything else is a new route
+  // recorded in known-gaps.js until a full luna run writes the fixture.
+  "GET /api/v1/mailbak/status": mailbak("status"),
+  "POST /api/v1/mailbak/setup/check-address": {
+    ...mailbak("setup/check-address"),
+    body: () => ({ address: "maria@chenfamily.example" }),
+  },
+  "POST /api/v1/mailbak/setup/test": {
+    ...mailbak("setup/test"),
+    body: () => ({ address: "maria@chenfamily.example", signin: "app_password", password: "secret" }),
+  },
+  "POST /api/v1/mailbak/setup/microsoft/start": { ...mailbak("setup/microsoft/start"), body: () => ({}) },
+  "POST /api/v1/mailbak/setup/microsoft/poll": { ...mailbak("setup/microsoft/poll"), body: () => ({}) },
+  "PUT /api/v1/mailbak/setup/finish": {
+    ...mailbak("setup/finish"),
+    body: () => ({
+      address: "maria@chenfamily.example", provider: "fastmail", signin: "app_password", password: "secret",
+      folders: ["Inbox", "Sent"], schedule: "1h", index_search: true, index_ocr: true, index_photos: true,
+    }),
+  },
+  "PUT /api/v1/mailbak/setup/credentials": { ...mailbak("setup/credentials"), body: () => ({ password: "secret" }) },
+  "GET /api/v1/mailbak/settings": mailbak("settings"),
+  "PUT /api/v1/mailbak/settings": {
+    ...mailbak("settings"),
+    body: () => ({ folders: ["Inbox", "Sent"], schedule: "1h", paused: false, index_search: true, index_ocr: true, index_photos: true }),
+  },
+  "GET /api/v1/mailbak/folders": mailbak("folders"),
+  "POST /api/v1/mailbak/sync": { ...mailbak("sync"), body: () => ({}) },
+  "POST /api/v1/mailbak/stop": { ...mailbak("stop"), body: () => ({}) },
+  "GET /api/v1/mailbak/conversations": mailbak("conversations", `&folder=${q("Inbox")}&offset=0&limit=50`),
+  "GET /api/v1/mailbak/message": mailbak("message", "&id=1"),
+  "GET /api/v1/mailbak/message/raw": { skip: "file bytes, not JSON" },
+  "GET /api/v1/mailbak/attachment": { skip: "file bytes, not JSON" },
+  "GET /api/v1/mailbak/attachment/thumb": { skip: "image bytes, not JSON" },
+  "POST /api/v1/mailbak/attachment/save": {
+    ...mailbak("attachment/save"),
+    body: () => ({ id: 1, dest_drive_id: "d1", dest_dir: "Documents" }),
+  },
+  "GET /api/v1/mailbak/people": mailbak("people", "&sort=count"),
+  "GET /api/v1/mailbak/people/detail": mailbak("people/detail", `&key=${q("maria@chenbuilds.example")}`),
+  "POST /api/v1/mailbak/people/merge": {
+    ...mailbak("people/merge"),
+    body: () => ({ keys: ["maria@chenbuilds.example", "maria.chen@example.com"] }),
+  },
+  "GET /api/v1/mailbak/attachments": mailbak("attachments", "&kind=all&offset=0&limit=60"),
+  "GET /api/v1/mailbak/subscriptions": mailbak("subscriptions", "&sort=space"),
+  "GET /api/v1/mailbak/events": mailbak("events", "&from=0&to=2000000000"),
+  "GET /api/v1/mailbak/storage": mailbak("storage", "&by=sender"),
+  "GET /api/v1/mailbak/left": mailbak("left", "&offset=0&limit=50"),
+  "GET /api/v1/mailbak/deletes": mailbak("deletes"),
+  "POST /api/v1/mailbak/deletes": { ...mailbak("deletes"), body: () => ({ message_ids: [1] }) },
+  "POST /api/v1/mailbak/deletes/remove": { ...mailbak("deletes/remove"), body: () => ({ message_ids: [1] }) },
+  "POST /api/v1/mailbak/deletes/commit": { ...mailbak("deletes/commit"), body: () => ({}) },
+  "POST /api/v1/mailbak/compact": { ...mailbak("compact"), body: () => ({}) },
 
   // Photos
   "GET /api/v1/photos": plain("/api/v1/photos"),
