@@ -1954,11 +1954,12 @@ fn export_response(
 }
 
 /// Number-picking questions, whose answers the spreadsheet stores as numbers
-/// so they can be summed (the same kinds the results page totals).
+/// so they can be summed (the same kinds the results page totals), plus
+/// automatic numbers.
 fn is_numeric_question(question: &Value) -> bool {
     matches!(
         question.get("type").and_then(Value::as_str),
-        Some("number" | "rating" | "scale" | "slider")
+        Some("number" | "rating" | "scale" | "slider" | "auto_id")
     )
 }
 
