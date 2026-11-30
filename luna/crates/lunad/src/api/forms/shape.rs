@@ -20,6 +20,29 @@ const SHAPE: &str = "Answer this question in the form it asks for.";
 const BOOL: &str = "Answer yes or no.";
 const DATE: &str = "Enter a date like 2026-03-14.";
 
+/// Largest payment Stripe takes, in the currency's smallest unit.
+#[allow(dead_code)] // Used by payment verification, which is not built yet.
+pub const MAX_AMOUNT_MINOR: i64 = 99_999_999;
+
+/// Digits after the decimal point for a payment currency, or `None` for one
+/// Luna does not take. Amounts are whole numbers of the smallest unit, never
+/// floats. Mirrors `CURRENCY_EXPONENTS` in `web/src/lib/formCurrency.js`;
+/// both carry a test with the same list, so change them together.
+#[allow(dead_code)] // Used by payment verification, which is not built yet.
+pub fn currency_exponent(code: &str) -> Option<u32> {
+    match code.to_ascii_lowercase().as_str() {
+        "usd" | "eur" | "gbp" | "cad" | "aud" | "chf" => Some(2),
+        "jpy" => Some(0),
+        _ => None,
+    }
+}
+
+/// Whether `minor` is an amount a payment can take.
+#[allow(dead_code)] // Used by payment verification, which is not built yet.
+pub fn amount_minor_ok(minor: i64) -> bool {
+    (1..=MAX_AMOUNT_MINOR).contains(&minor)
+}
+
 fn config_f64(question: &Value, key: &str) -> Option<f64> {
     question
         .get("config")
@@ -406,6 +429,26 @@ mod tests {
             json!(["0123456789abcdef.png", "fedcba9876543210.pdf", "aaaaaaaaaaaaaaaa.png"])
         )
         .is_some());
+    }
+
+    #[test]
+    fn currency_exponents_match_the_browser_table() {
+        // Keep in step with CURRENCY_EXPONENTS in web/src/lib/formCurrency.js.
+        for code in ["usd", "eur", "gbp", "cad", "aud", "chf"] {
+            assert_eq!(currency_exponent(code), Some(2), "{code}");
+        }
+        assert_eq!(currency_exponent("JPY"), Some(0));
+        assert_eq!(currency_exponent("xyz"), None);
+        assert_eq!(currency_exponent(""), None);
+    }
+
+    #[test]
+    fn payment_amounts_are_whole_positive_and_capped() {
+        assert!(amount_minor_ok(1));
+        assert!(amount_minor_ok(MAX_AMOUNT_MINOR));
+        assert!(!amount_minor_ok(0));
+        assert!(!amount_minor_ok(-1));
+        assert!(!amount_minor_ok(MAX_AMOUNT_MINOR + 1));
     }
 
     #[test]

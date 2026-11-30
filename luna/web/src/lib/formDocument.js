@@ -5,13 +5,21 @@
  * fields are preserved on round-trip (the builder edits the parsed object
  * and serializes the whole thing back), and question/response records carry
  * their own `v` fields.
+ *
+ * Version 3 adds the form behavior settings: the submit button text, a
+ * redirect after submit, sending another response, prefilling from the link,
+ * auto-delete of old responses, the closed and full messages, and autosave.
+ * `canonicalSettings` is the one place these get their defaults and coercion;
+ * the Rust side (`crates/lunad/src/api/forms.rs`) must read the same shape.
+ * Section routing (`afterSection`, choice `routes`) is not part of the settings
+ * and is carried through untouched by this module.
  */
 
 /**
  * The envelope version this build writes. Readers accept any version up to
  * and including this one and refuse anything newer.
  */
-export const FORM_DOC_VERSION = 2;
+export const FORM_DOC_VERSION = 3;
 export const FORM_FILE_SUFFIX = ".lunaform";
 export const RESPONSES_SUFFIX = ".lunaform.responses.sqlite";
 
@@ -40,7 +48,17 @@ export function blankFormDocument(title = "Untitled form") {
       thankYou: "",
       closeOn: "",
       maxResponses: null,
+      submitText: "",
+      redirectUrl: "",
+      allowRefill: false,
+      refillText: "",
+      prefillFromUrl: false,
+      autoDeleteDays: 0,
+      closedMessage: "",
+      fullMessage: "",
+      autoSave: true,
     },
+    variables: [],
     questions: [],
   };
 }
@@ -76,7 +94,48 @@ const SETTING_DEFAULTS = {
   thankYou: "",
   closeOn: "",
   maxResponses: null,
+  submitText: "",
+  redirectUrl: "",
+  allowRefill: false,
+  refillText: "",
+  prefillFromUrl: false,
+  autoDeleteDays: 0,
+  closedMessage: "",
+  fullMessage: "",
+  autoSave: true,
 };
+
+/** Auto-delete never reaches past ten years. */
+export const AUTO_DELETE_MAX_DAYS = 3650;
+
+/**
+ * Keeps a redirect only when it parses as an http or https address. Anything
+ * else (a bare word, `javascript:`, a stray space) becomes "" so the form
+ * simply shows its thank-you message.
+ * @param {unknown} value
+ */
+export function cleanRedirectUrl(value) {
+  if (typeof value !== "string") return "";
+  const text = value.trim();
+  if (!text) return "";
+  try {
+    const { protocol } = new URL(text);
+    return protocol === "http:" || protocol === "https:" ? text : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Whole days, 0 meaning never, capped at `AUTO_DELETE_MAX_DAYS`. Numbers and
+ * numeric strings count; anything else is 0.
+ * @param {unknown} value
+ */
+function cleanAutoDeleteDays(value) {
+  const days = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+  if (!Number.isFinite(days) || days <= 0) return 0;
+  return Math.min(Math.floor(days), AUTO_DELETE_MAX_DAYS);
+}
 
 /**
  * Settings in a stable shape. Missing keys get the defaults (old forms
@@ -101,7 +160,40 @@ export function canonicalSettings(raw) {
     thankYou: typeof src.thankYou === "string" ? src.thankYou : "",
     closeOn: typeof src.closeOn === "string" ? src.closeOn : "",
     maxResponses: typeof max === "number" && Number.isFinite(max) && max > 0 ? Math.floor(max) : null,
+    submitText: typeof src.submitText === "string" ? src.submitText : "",
+    redirectUrl: cleanRedirectUrl(src.redirectUrl),
+    allowRefill: src.allowRefill === true,
+    refillText: typeof src.refillText === "string" ? src.refillText : "",
+    prefillFromUrl: src.prefillFromUrl === true,
+    autoDeleteDays: cleanAutoDeleteDays(src.autoDeleteDays),
+    closedMessage: typeof src.closedMessage === "string" ? src.closedMessage : "",
+    fullMessage: typeof src.fullMessage === "string" ? src.fullMessage : "",
+    autoSave: src.autoSave !== false,
   };
+}
+
+/**
+ * Named formulas worked out from answers, in a stable shape. Entries without
+ * a text `id`, and repeats of an id, are dropped; `name` and `expression`
+ * default to "". Order is kept.
+ * @param {unknown} raw
+ * @returns {{ id: string, name: string, expression: string }[]}
+ */
+export function cleanVariables(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  /** @type {{ id: string, name: string, expression: string }[]} */
+  const out = [];
+  for (const item of raw) {
+    if (!isObject(item) || typeof item.id !== "string" || !item.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push({
+      id: item.id,
+      name: typeof item.name === "string" ? item.name : "",
+      expression: typeof item.expression === "string" ? item.expression : "",
+    });
+  }
+  return out;
 }
 
 /**
@@ -155,6 +247,7 @@ export function parseFormDocument(text) {
   if (typeof doc.title !== "string") doc.title = "";
   if (typeof doc.description !== "string") doc.description = "";
   doc.settings = canonicalSettings(raw.settings);
+  doc.variables = cleanVariables(raw.variables);
   doc.questions = Array.isArray(raw.questions)
     ? raw.questions.filter(isObject).map((question) => {
         if (!isLegacyLogic(question.logic)) return question;

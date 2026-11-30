@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import FormResponder from "./FormResponder.jsx";
+import { draftKey, formFingerprint, loadDraft, saveDraft } from "../../../lib/formDraft.js";
 
 /** @type {{ version: number, title: string, description: string, settings: Record<string, unknown>, questions: Record<string, unknown>[] }} */
 const FORM = {
@@ -492,5 +493,183 @@ describe("FormResponder", () => {
     });
     expect(await screen.findByAltText("A salad bowl")).toBeInTheDocument();
     expect(screen.getByAltText("Picture for “Drink?”")).toBeInTheDocument();
+  });
+});
+
+function sendOk() {
+  return vi.fn(async (_url, options = {}) =>
+    options.method === "POST" ? okJson({ ok: true, id: "r_1", edit_token: "tok-one" }) : okJson({}));
+}
+
+const NAME_ONLY = {
+  ...FORM,
+  questions: [{ id: "q_2", type: "short_text", label: "Your name" }],
+};
+
+describe("FormResponder form settings", () => {
+  it("uses the submit button text the form sets", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, submitText: "Register" } });
+    expect(await screen.findByRole("button", { name: /Register/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Send answers/ })).toBeNull();
+  });
+
+  it("fills answers from the link only when the form allows it", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    const { unmount } = renderResponder(
+      { ...NAME_ONLY, settings: { ...FORM.settings, prefillFromUrl: true } },
+      "/s/tok?q_2=Mia",
+    );
+    expect(await screen.findByRole("textbox")).toHaveValue("Mia");
+    unmount();
+    renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, prefillFromUrl: false } }, "/s/tok?q_2=Mia");
+    expect(await screen.findByRole("textbox")).toHaveValue("");
+  });
+
+  it("saves a draft while typing when autosave is on, and clears it after sending", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    const key = draftKey("tok", formFingerprint(NAME_ONLY.questions));
+    renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, autoSave: true } });
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Sam" } });
+    await waitFor(() => expect(loadDraft(key)?.answers).toEqual({ q_2: "Sam" }));
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(loadDraft(key)).toBeNull();
+  });
+
+  it("writes no draft when autosave is off", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    const key = draftKey("tok", formFingerprint(NAME_ONLY.questions));
+    renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, autoSave: false } });
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Sam" } });
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(loadDraft(key)).toBeNull();
+  });
+
+  it("restores a saved draft only when autosave is on", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    const key = draftKey("tok", formFingerprint(NAME_ONLY.questions));
+    saveDraft(key, { answers: { q_2: "Ada" }, pageIndex: 0, questions: NAME_ONLY.questions });
+    const { unmount } = renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, autoSave: true } });
+    expect(await screen.findByRole("textbox")).toHaveValue("Ada");
+    unmount();
+    renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, autoSave: false } });
+    expect(await screen.findByRole("textbox")).toHaveValue("");
+  });
+
+  it("shows Send another response after sending only when the form allows it, with its own words", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    const { unmount } = renderResponder(NAME_ONLY);
+    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(screen.queryByRole("button", { name: /Send another response/i })).toBeNull();
+    unmount();
+    localStorage.clear();
+    renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, allowRefill: true, refillText: "Add a guest" } });
+    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    expect(await screen.findByRole("button", { name: /Add a guest/i })).toBeInTheDocument();
+  });
+
+  it("goes to the redirect address after sending", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    const assign = vi.fn();
+    const original = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { origin: original.origin, href: original.href, assign },
+    });
+    try {
+      renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, redirectUrl: "https://example.com/thanks" } });
+      fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+      await screen.findByText(/Taking you to another page/i);
+      await waitFor(() => expect(assign).toHaveBeenCalledWith("https://example.com/thanks"));
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: original });
+    }
+  });
+
+  it("ignores a redirect address that is not http or https", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, redirectUrl: "javascript:alert(1)" } });
+    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(screen.queryByText(/Taking you to another page/i)).toBeNull();
+  });
+
+  it("uses the closed and full messages the form sets", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    const { unmount } = render(
+      <MemoryRouter>
+        <FormResponder token="tok" form={{ ...FORM, settings: { closedMessage: "Back in March." } }} accepting={false} />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Back in March.")).toBeInTheDocument();
+    unmount();
+    render(
+      <MemoryRouter>
+        <FormResponder token="tok" form={{ ...FORM, settings: { fullMessage: "Sold out." } }} full />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Sold out.")).toBeInTheDocument();
+  });
+});
+
+describe("FormResponder pages", () => {
+  const PAGED = {
+    ...FORM,
+    questions: [
+      { id: "q_a", type: "short_text", label: "First thing", required: true },
+      { id: "s_2", type: "section", label: "Page two", help: "Almost done" },
+      { id: "q_b", type: "short_text", label: "Second thing" },
+    ],
+  };
+
+  it("walks the sections one page at a time and sends from the last", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(PAGED);
+    expect(await screen.findByText("Page 1 of 2")).toBeInTheDocument();
+    expect(screen.queryByText("Second thing")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Send answers/i })).toBeNull();
+
+    // A required question blocks Next.
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
+    expect(screen.queryByText("Second thing")).toBeNull();
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "One" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("Page two")).toBeInTheDocument();
+    expect(screen.getByText("Almost done")).toBeInTheDocument();
+    expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+    expect(screen.queryByText("First thing")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByText("First thing")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Two" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_a: "One", q_b: "Two" });
+  });
+
+  it("follows a section's route and skips the pages it jumps over", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder({
+      ...FORM,
+      // The first page jumps straight to the landing page.
+      questions: [
+        { id: "s_1", type: "section", label: "Start", afterSection: "s_3" },
+        { id: "q_a", type: "short_text", label: "First thing" },
+        { id: "s_2", type: "section", label: "Skipped page" },
+        { id: "q_b", type: "short_text", label: "Hidden thing" },
+        { id: "s_3", type: "section", label: "Landing page" },
+        { id: "q_c", type: "short_text", label: "Last thing" },
+      ],
+    });
+    expect(await screen.findByText("Page 1 of 2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("Landing page")).toBeInTheDocument();
+    expect(screen.queryByText("Hidden thing")).toBeNull();
   });
 });

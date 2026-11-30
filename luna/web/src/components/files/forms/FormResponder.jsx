@@ -10,7 +10,11 @@ import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { apiErrorMessage, withCsrfHeaders } from "../../../lib/api.js";
-import { newEditToken } from "../../../lib/formDocument.js";
+import { cleanRedirectUrl, newEditToken } from "../../../lib/formDocument.js";
+import { clearDraft, draftKey, formFingerprint, loadDraft, saveDraft } from "../../../lib/formDraft.js";
+import { isLayoutType } from "../../../lib/formFlow.js";
+import { prefillFromSearch } from "../../../lib/formPrefill.js";
+import { LayoutBlock, PageNav, PageProgress, SectionHeader } from "./ResponderBlocks.jsx";
 import {
   FILE_ACCEPT,
   MAX_UPLOAD_BYTES,
@@ -121,6 +125,36 @@ function formatSentAt(at) {
 }
 
 /**
+ * Split the questions a respondent can see into pages. Everything before the
+ * first section is the first page; each section starts the next. Routing has
+ * already hidden the pages a respondent skips, so the pages left are the
+ * path they walk, in order.
+ * @param {FormQuestion[]} shown
+ * @returns {{ items: FormQuestion[] }[]}
+ */
+function splitIntoPages(shown) {
+  /** @type {{ items: FormQuestion[] }[]} */
+  const pages = [{ items: [] }];
+  for (const question of shown) {
+    if (question.type === "section" && pages[pages.length - 1].items.length > 0) pages.push({ items: [] });
+    pages[pages.length - 1].items.push(question);
+  }
+  return pages;
+}
+
+/** A trimmed text setting, or "" when it is missing or not text. */
+function settingText(settings, key) {
+  const value = settings?.[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** How long the thank-you shows before a redirect, so it can be read. */
+const REDIRECT_DELAY_MS = 1500;
+
+/** How long typing pauses before a draft is written to this browser. */
+const DRAFT_DELAY_MS = 500;
+
+/**
  * "Coming?: Yes" — the first answered question, so entries are tellable apart.
  * @param {StoredResponse} entry
  * @param {FormQuestion[]} questions
@@ -187,6 +221,16 @@ function Responder({
   const thankYou = typeof settings.thankYou === "string" && settings.thankYou.trim()
     ? settings.thankYou.trim()
     : DEFAULT_THANK_YOU;
+  const submitText = settingText(settings, "submitText");
+  const redirectUrl = cleanRedirectUrl(settings.redirectUrl);
+  const allowRefill = settings.allowRefill === true;
+  const refillText = settingText(settings, "refillText");
+  const prefillFromUrl = settings.prefillFromUrl === true;
+  const autoSave = settings.autoSave !== false;
+  const draftStorageKey = useMemo(
+    () => draftKey(token, formFingerprint(questions)),
+    [token, questions],
+  );
 
   const urlEdit = (searchParams.get("edit") || searchParams.get("edit_token") || "").trim();
   // Captured before the scrub effect strips it — the token is a secret and
@@ -196,7 +240,24 @@ function Responder({
   const [remembered] = useState(
     () => readCookie(cookieName("done", token)) === "1" || storedResponses.length > 0,
   );
-  const [answers, setAnswers] = useState(/** @type {Record<string, unknown>} */ ({}));
+  // Where a fresh visit starts: link prefill first (only when the form allows
+  // it), then this browser's own saved draft on top (only when autosave is on).
+  const [start] = useState(() => {
+    if (editLinkToken) return { answers: /** @type {Record<string, unknown>} */ ({}), pageIndex: 0 };
+    let first = /** @type {Record<string, unknown>} */ ({});
+    if (prefillFromUrl) first = prefillFromSearch(searchParams.toString(), questions);
+    let pageIndex = 0;
+    if (autoSave) {
+      const draft = loadDraft(draftStorageKey);
+      if (draft) {
+        first = { ...first, ...draft.answers };
+        pageIndex = draft.pageIndex;
+      }
+    }
+    return { answers: first, pageIndex };
+  });
+  const [answers, setAnswers] = useState(start.answers);
+  const [pageIndex, setPageIndex] = useState(start.pageIndex);
   const [editToken, setEditToken] = useState("");
   const [responseId, setResponseId] = useState("");
   const [isEdit, setIsEdit] = useState(false);
@@ -220,6 +281,31 @@ function Responder({
   const order = useMemo(() => JSON.stringify(shown.map((question) => question.id)), [shown]);
   const errorOrder = useMemo(() => JSON.stringify(Object.keys(errors)), [errors]);
   const layoutRevision = `${order}:${errorOrder}`;
+  const pages = useMemo(() => splitIntoPages(shown), [shown]);
+  const lastPage = pages.length - 1;
+  const page = Math.min(pageIndex, lastPage);
+  const numbering = useMemo(() => {
+    const inputs = shown.filter((q) => !isLayoutType(q.type));
+    return { positions: new Map(inputs.map((q, i) => [q.id, i + 1])), count: inputs.length };
+  }, [shown]);
+
+  // Autosave a draft in this browser while someone fills the form in. Not for
+  // edits of a sent response, and nothing is written until something is typed.
+  useEffect(() => {
+    if (!autoSave || stage !== "form" || isEdit || checkingEdit) return undefined;
+    if (Object.keys(answers).length === 0) return undefined;
+    const timer = setTimeout(() => {
+      saveDraft(draftStorageKey, { answers, pageIndex: page, questions });
+    }, DRAFT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [autoSave, stage, isEdit, checkingEdit, answers, page, questions, draftStorageKey]);
+
+  // After a send, show the thank-you for a moment, then go where the form says.
+  useEffect(() => {
+    if (!justSent || !redirectUrl) return undefined;
+    const timer = setTimeout(() => window.location.assign(redirectUrl), REDIRECT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [justSent, redirectUrl]);
 
   // Scrub ?edit=/?edit_token= once read — replace, so Back doesn't land on it.
   useEffect(() => {
@@ -254,6 +340,7 @@ function Responder({
         setEditToken(editLinkToken);
         setResponseId(typeof data?.id === "string" ? data.id : "");
         setAnswers(data && typeof data.answers === "object" && data.answers ? data.answers : {});
+        setPageIndex(0);
         setIsEdit(true);
         setSession((n) => n + 1);
         setStage("form");
@@ -300,6 +387,7 @@ function Responder({
     setEditToken(typeof entry.edit_token === "string" ? entry.edit_token : "");
     setResponseId(entry.id);
     setAnswers(entry.answers && typeof entry.answers === "object" ? entry.answers : {});
+    setPageIndex(0);
     setIsEdit(true);
     setErrors({});
     setSubmitError("");
@@ -309,6 +397,7 @@ function Responder({
 
   function respondAgain() {
     setAnswers({});
+    setPageIndex(0);
     setEditToken("");
     setResponseId("");
     setIsEdit(false);
@@ -333,10 +422,10 @@ function Responder({
     return body;
   }
 
-  function validate() {
+  function validate(items = shown) {
     /** @type {Record<string, string>} */
     const next = {};
-    for (const q of shown) {
+    for (const q of items) {
       const value = answers[q.id];
       if (q.required && !isAnswered(q, value)) {
         next[q.id] = "This one needs an answer.";
@@ -367,6 +456,12 @@ function Responder({
     if (Object.keys(found).length) {
       setErrors(found);
       const first = shown.find((q) => found[q.id]);
+      // The problem may be on an earlier page: go there instead of failing silently.
+      const target = first ? pages.findIndex((p) => p.items.some((q) => q.id === first.id)) : -1;
+      if (target >= 0 && target !== page) {
+        setPageIndex(target);
+        return;
+      }
       if (first) {
         const el = document.getElementById(`q-${first.id}`);
         el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
@@ -405,6 +500,8 @@ function Responder({
       const id = typeof data?.id === "string" ? data.id : responseId;
       const issued = allowEdits && data && typeof data.edit_token === "string" ? data.edit_token : "";
       writeCookie(cookieName("done", token), "1");
+      // The answers are sent, so the draft has done its job.
+      clearDraft(draftStorageKey);
       if (id) {
         const entry = allowEdits
           ? { id, edit_token: issued || tokenToUse, at: Date.now(), answers: answersToSend() }
@@ -426,11 +523,34 @@ function Responder({
     }
   }
 
+  /** Check this page, then move to the next one. */
+  function goNext() {
+    const found = validate(pages[page]?.items ?? []);
+    if (Object.keys(found).length) {
+      setErrors(found);
+      const first = (pages[page]?.items ?? []).find((q) => found[q.id]);
+      const el = first ? document.getElementById(`q-${first.id}`) : null;
+      el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      const field = el?.querySelector?.("input, textarea, select, button");
+      if (field instanceof HTMLElement) field.focus();
+      shakeElement(el);
+      return;
+    }
+    setErrors({});
+    setPageIndex(Math.min(page + 1, lastPage));
+  }
+
+  function goBack() {
+    setPageIndex(Math.max(page - 1, 0));
+  }
+
+  const sendLabel = isEdit ? "Save changes" : submitText || "Send answers";
+
   if (!accepting) {
     return (
       <StageCard
         title={form?.title || "This form"}
-        subtitle={closedMessage || "This form isn't collecting answers anymore."}
+        subtitle={closedMessage || settingText(settings, "closedMessage") || "This form isn't collecting answers anymore."}
       />
     );
   }
@@ -468,7 +588,9 @@ function Responder({
             editLink={editLink}
             canEdit={editableResponses.length > 0}
             editCount={editableResponses.length}
-            canRespondAgain={!limitOne && !full}
+            canRespondAgain={!limitOne && !full && (!justSent || allowRefill)}
+            refillText={refillText}
+            redirecting={justSent && Boolean(redirectUrl)}
             limitOne={limitOne}
             onEdit={startEditing}
             onRespondAgain={respondAgain}
@@ -478,7 +600,7 @@ function Responder({
         <StageMotion key="full">
           <StageCard
             title={form?.title || "This form"}
-            subtitle={closedMessage || "This form has all the answers it can take."}
+            subtitle={closedMessage || settingText(settings, "fullMessage") || "This form has all the answers it can take."}
           />
         </StageMotion>
       ) : (
@@ -488,7 +610,9 @@ function Responder({
             noValidate
             onSubmit={(e) => {
               e.preventDefault();
-              submit();
+              // Enter in a field moves to the next page; only the last page sends.
+              if (page < lastPage) goNext();
+              else submit();
             }}
           >
             <div className="mx-auto w-full max-w-2xl space-y-4 p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:p-6">
@@ -512,18 +636,28 @@ function Responder({
                 )}
               </div>
 
+              <PageProgress current={page + 1} total={pages.length} />
+
               {shown.length === 0 ? (
                 <p className="text-sm text-secondary">
                   This form has no questions yet. Check back later.
                 </p>
               ) : (
                 <AnimatePresence initial={false}>
-                  {shown.map((question, index) => (
+                  {(pages[page]?.items ?? []).map((question) => (
+                    isLayoutType(question.type) ? (
+                      <LayoutItem
+                        key={question.id}
+                        question={question}
+                        token={token}
+                        layoutRevision={layoutRevision}
+                      />
+                    ) : (
                     <ResponseQuestion
                       key={question.id}
                       question={question}
-                      index={index}
-                      count={shown.length}
+                      index={(numbering.positions.get(question.id) ?? 1) - 1}
+                      count={numbering.count}
                       layoutRevision={layoutRevision}
                       session={session}
                       value={answers[question.id]}
@@ -533,13 +667,26 @@ function Responder({
                       onAnswer={setAnswer}
                       onUploadBusy={onUploadBusy}
                     />
+                    )
                   ))}
                 </AnimatePresence>
               )}
 
               {submitError && <InlineError surface="primary">{submitError}</InlineError>}
 
-              {shown.length > 0 && (
+              {shown.length > 0 && pages.length > 1 && (
+                <PageNav
+                  canBack={page > 0}
+                  isLast={page === lastPage}
+                  submitText={uploadsInFlight > 0 ? "Attaching…" : submitting ? "Sending…" : sendLabel}
+                  submitting={submitting || uploadsInFlight > 0}
+                  onBack={goBack}
+                  onNext={goNext}
+                  onSubmit={submit}
+                />
+              )}
+
+              {shown.length > 0 && pages.length === 1 && (
                 <Motion.div layout="position" layoutDependency={layoutRevision} transition={SPRING} className="flex justify-end">
                   <Button
                     variant="secondary"
@@ -551,9 +698,7 @@ function Responder({
                       ? "Attaching…"
                       : submitting
                         ? "Sending…"
-                        : isEdit
-                          ? "Save changes"
-                          : "Send answers"}
+                        : sendLabel}
                     <Send size={ICON_SIZE.sm} aria-hidden="true" />
                   </Button>
                 </Motion.div>
@@ -567,6 +712,52 @@ function Responder({
 }
 
 Responder.propTypes = FormResponder.propTypes;
+
+/**
+ * A block that shows something and takes no answer: a section title, text, a
+ * heading, a divider, a picture or a video. It sits on a card so its text has
+ * the card's contrast.
+ * @param {{ question: FormQuestion, token: string, layoutRevision: string }} props
+ */
+function LayoutItem({ question, token, layoutRevision }) {
+  return (
+    <Motion.section
+      layout="position"
+      layoutDependency={layoutRevision}
+      id={`q-${question.id}`}
+      initial={{ opacity: 0, height: 0, y: -8 }}
+      animate={{ opacity: 1, height: "auto", y: 0 }}
+      exit={{ opacity: 0, height: 0, transition: { duration: 0.18 } }}
+      transition={SPRING}
+      className="overflow-hidden"
+    >
+      <div className="rounded-large-element surface-secondary p-5">
+        {question.type === "section" ? (
+          <SectionHeader title={question.label || ""} description={question.help || ""} />
+        ) : (
+          <LayoutBlock
+            block={/** @type {any} */ (question)}
+            renderImage={(name) => (
+              <img
+                loading="lazy"
+                decoding="async"
+                src={`/s/${encodeURIComponent(token)}/form-image?name=${encodeURIComponent(name)}`}
+                alt={question.imageAlt || ""}
+                className="max-h-64 w-full object-contain"
+              />
+            )}
+          />
+        )}
+      </div>
+    </Motion.section>
+  );
+}
+
+LayoutItem.propTypes = {
+  question: PropTypes.object.isRequired,
+  token: PropTypes.string.isRequired,
+  layoutRevision: PropTypes.string.isRequired,
+};
 
 const ResponseQuestion = memo(/**
  * @param {{
@@ -667,12 +858,25 @@ StageMotion.propTypes = {
  *   canEdit: boolean,
  *   editCount: number,
  *   canRespondAgain: boolean,
+ *   refillText?: string,
+ *   redirecting?: boolean,
  *   limitOne: boolean,
  *   onEdit: () => void,
  *   onRespondAgain: () => void,
  * }} props
  */
-function DoneScreen({ title, editLink, canEdit, editCount, canRespondAgain, limitOne, onEdit, onRespondAgain }) {
+function DoneScreen({
+  title,
+  editLink,
+  canEdit,
+  editCount,
+  canRespondAgain,
+  refillText = "",
+  redirecting = false,
+  limitOne,
+  onEdit,
+  onRespondAgain,
+}) {
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-4">
       <div className="w-full max-w-xl space-y-4 text-center">
@@ -701,10 +905,15 @@ function DoneScreen({ title, editLink, canEdit, editCount, canRespondAgain, limi
           )}
           {canRespondAgain && (
             <Button variant="ghost" surface="primary" size="lg" onClick={onRespondAgain}>
-              Send another response
+              {refillText || "Send another response"}
             </Button>
           )}
         </div>
+        {redirecting && (
+          <p className="text-sm text-secondary" role="status">
+            Taking you to another page.
+          </p>
+        )}
         {limitOne && (
           <p className="text-xs text-secondary">
             This form takes one response per browser.
@@ -721,6 +930,8 @@ DoneScreen.propTypes = {
   canEdit: PropTypes.bool,
   editCount: PropTypes.number,
   canRespondAgain: PropTypes.bool,
+  refillText: PropTypes.string,
+  redirecting: PropTypes.bool,
   limitOne: PropTypes.bool,
   onEdit: PropTypes.func.isRequired,
   onRespondAgain: PropTypes.func.isRequired,

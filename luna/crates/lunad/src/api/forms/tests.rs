@@ -382,6 +382,63 @@ fn respondents_cannot_write_generated_or_layout_answers() {
 
 #[test]
 fn this_build_reads_the_envelope_version_the_browser_writes() {
-    // `FORM_DOC_VERSION` in web/src/lib/formDocument.js is 2.
-    assert_eq!(FORM_DOC_VERSION, 2);
+    // `FORM_DOC_VERSION` in web/src/lib/formDocument.js is 3.
+    assert_eq!(FORM_DOC_VERSION, 3);
+}
+
+fn doc_with(settings: Value) -> Map<String, Value> {
+    let mut doc = Map::new();
+    doc.insert("settings".into(), settings);
+    doc
+}
+
+#[test]
+fn closed_message_uses_the_owner_text_when_set() {
+    let doc = doc_with(json!({ "collecting": false, "closedMessage": "  Back in March.  " }));
+    assert_eq!(hard_closed_message(&doc).as_deref(), Some("Back in March."));
+
+    let doc = doc_with(json!({ "collecting": false, "closedMessage": "   " }));
+    assert_eq!(
+        hard_closed_message(&doc).as_deref(),
+        Some("This form isn't collecting answers anymore.")
+    );
+
+    let doc = doc_with(json!({ "closeOn": "2000-01-01", "closedMessage": "Too late." }));
+    assert_eq!(hard_closed_message(&doc).as_deref(), Some("Too late."));
+    let doc = doc_with(json!({ "closeOn": "2000-01-01" }));
+    assert!(hard_closed_message(&doc).unwrap().contains("2000-01-01"));
+
+    assert!(hard_closed_message(&doc_with(json!({ "closedMessage": "x" }))).is_none());
+}
+
+#[test]
+fn full_message_uses_the_owner_text_when_set() {
+    assert_eq!(
+        full_text(&doc_with(json!({ "fullMessage": "Sold out." }))),
+        "Sold out."
+    );
+    assert_eq!(
+        full_text(&doc_with(json!({ "fullMessage": "" }))),
+        "This form has all the answers it can take."
+    );
+    assert_eq!(
+        full_text(&doc_with(json!({}))),
+        "This form has all the answers it can take."
+    );
+}
+
+#[test]
+fn auto_delete_days_reads_like_the_browser() {
+    let days = |v: Value| form_auto_delete_days(&doc_with(json!({ "autoDeleteDays": v })));
+    assert_eq!(days(json!(30)), Some(30));
+    assert_eq!(days(json!(30.9)), Some(30));
+    assert_eq!(days(json!("45")), Some(45));
+    assert_eq!(days(json!(0)), None);
+    assert_eq!(days(json!(-5)), None);
+    assert_eq!(days(json!(0.5)), None);
+    assert_eq!(days(json!("soon")), None);
+    assert_eq!(days(json!(null)), None);
+    assert_eq!(days(json!(99999)), Some(AUTO_DELETE_MAX_DAYS));
+    assert_eq!(form_auto_delete_days(&doc_with(json!({}))), None);
+    assert_eq!(auto_delete_cutoff(1_000_000, 2), 1_000_000 - 172_800);
 }

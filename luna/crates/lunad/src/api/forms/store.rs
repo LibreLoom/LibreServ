@@ -758,6 +758,53 @@ impl FormStore {
         Ok(removed > 0)
     }
 
+    /// Remove every response sent before `cutoff_unix` and its answers,
+    /// soft-deleted rows included, in one transaction with a single revision
+    /// bump. Returns the removed records so the caller can delete their
+    /// attachments. Auto-number counters are kept, so later responses never
+    /// reuse a number. Does nothing and leaves the revision alone when no
+    /// response is old enough.
+    pub fn purge_older_than(&mut self, cutoff_unix: i64) -> Result<Vec<StoredResponse>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let heads: Vec<(String, String, i64, i64)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, edit_hash, sent_at, changed_at FROM responses
+                     WHERE sent_at < ?1
+                     ORDER BY sent_at, id",
+                )
+                .context("prepare form purge")?;
+            let rows = stmt
+                .query_map(params![cutoff_unix], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .context("read form purge candidates")?;
+            rows.collect::<rusqlite::Result<_>>()
+                .context("read form purge candidates")?
+        };
+        if heads.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut removed = Vec::with_capacity(heads.len());
+        for (id, edit_hash, sent_at, changed_at) in heads {
+            let answers = self.answers_for(&id)?;
+            tx.execute("DELETE FROM answers WHERE response_id = ?1", params![id])
+                .context("purge form answers")?;
+            tx.execute("DELETE FROM responses WHERE id = ?1", params![id])
+                .context("purge form response")?;
+            removed.push(StoredResponse {
+                id,
+                edit_hash,
+                sent_at,
+                changed_at,
+                answers,
+            });
+        }
+        bump(&tx)?;
+        tx.commit().context("commit form purge")?;
+        Ok(removed)
+    }
+
     /// Remove every answer. Used by the owner-facing clear action after a
     /// confirmation; the revision still moves so an open editor conflicts.
     pub fn clear(&mut self) -> Result<()> {
@@ -1132,6 +1179,136 @@ mod tests {
             .unwrap();
         assert_eq!(after["num"], json!(3));
         assert_eq!(store.live_count().unwrap(), 1);
+    }
+
+    fn answer_rows(store: &FormStore, id: &str) -> i64 {
+        store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM answers WHERE response_id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn purged_ids(rows: Vec<StoredResponse>) -> Vec<String> {
+        rows.into_iter().map(|r| r.id).collect()
+    }
+
+    #[test]
+    fn purge_removes_only_older_rows_and_returns_their_ids() {
+        let (_dir, mut store) = number_store();
+        let q = vec!["num".to_string()];
+        store
+            .insert_with_numbers("r1", "h1", 10, &answers(&[("name", json!("Ada"))]), &q)
+            .unwrap();
+        store
+            .insert_with_numbers("r2", "h2", 20, &answers(&[("name", json!("Bo"))]), &q)
+            .unwrap();
+        store
+            .insert_with_numbers("r3", "h3", 30, &answers(&[("name", json!("Cy"))]), &q)
+            .unwrap();
+
+        // The cutoff is strict: a response sent exactly at it stays.
+        let purged = purged_ids(store.purge_older_than(20).unwrap());
+        assert_eq!(purged, vec!["r1".to_string()]);
+        assert!(store.get("r1").unwrap().is_none());
+        assert_eq!(answer_rows(&store, "r1"), 0);
+        assert!(store.get("r2").unwrap().is_some());
+        assert!(store.get("r3").unwrap().is_some());
+        assert_eq!(store.live_count().unwrap(), 2);
+
+        let purged = purged_ids(store.purge_older_than(25).unwrap());
+        assert_eq!(purged, vec!["r2".to_string()]);
+        assert_eq!(answer_rows(&store, "r2"), 0);
+        assert_eq!(answer_rows(&store, "r3"), 2);
+        assert_eq!(store.live_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn purge_is_idempotent_and_keeps_revision_when_nothing_matches() {
+        let (_dir, mut store) = number_store();
+        let q = vec!["num".to_string()];
+        store
+            .insert_with_numbers("r1", "h1", 10, &answers(&[]), &q)
+            .unwrap();
+        store
+            .insert_with_numbers("r2", "h2", 50, &answers(&[]), &q)
+            .unwrap();
+
+        let before = store.revision().unwrap();
+        assert!(store.purge_older_than(5).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), before);
+        assert_eq!(store.live_count().unwrap(), 2);
+
+        assert_eq!(
+            purged_ids(store.purge_older_than(20).unwrap()),
+            vec!["r1".to_string()]
+        );
+        let after = store.revision().unwrap();
+        assert_eq!(after, before + 1, "one bump for the whole purge");
+
+        assert!(store.purge_older_than(20).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), after);
+        assert_eq!(store.live_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn purge_bumps_revision_once_for_many_rows() {
+        let (_dir, mut store) = number_store();
+        let q = vec!["num".to_string()];
+        for (i, id) in ["r1", "r2", "r3"].iter().enumerate() {
+            store
+                .insert_with_numbers(id, "h", i as i64, &answers(&[("a", json!(1))]), &q)
+                .unwrap();
+        }
+        let before = store.revision().unwrap();
+        let purged = store.purge_older_than(100).unwrap();
+        assert_eq!(purged.len(), 3);
+        assert_eq!(store.revision().unwrap(), before + 1);
+        assert_eq!(store.live_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn purge_returns_answers_and_takes_soft_deleted_rows() {
+        let (_dir, mut store) = number_store();
+        let q = vec!["num".to_string()];
+        store
+            .insert_with_numbers("r1", "h1", 10, &answers(&[("name", json!("Ada"))]), &q)
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE responses SET deleted = 1 WHERE id = 'r1'", [])
+            .unwrap();
+        let purged = store.purge_older_than(20).unwrap();
+        assert_eq!(purged.len(), 1);
+        assert_eq!(purged[0].answers.get("name"), Some(&json!("Ada")));
+        assert_eq!(answer_rows(&store, "r1"), 0);
+        let left: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM responses", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn purge_keeps_auto_number_counters() {
+        let (_dir, mut store) = number_store();
+        let q = vec!["num".to_string()];
+        store
+            .insert_with_numbers("r1", "h1", 1, &answers(&[]), &q)
+            .unwrap();
+        store
+            .insert_with_numbers("r2", "h2", 2, &answers(&[]), &q)
+            .unwrap();
+        assert_eq!(store.purge_older_than(10).unwrap().len(), 2);
+        assert_eq!(store.live_count().unwrap(), 0);
+
+        let next = store
+            .insert_with_numbers("r3", "h3", 11, &answers(&[]), &q)
+            .unwrap();
+        assert_eq!(next["num"], json!(3));
     }
 
     #[test]

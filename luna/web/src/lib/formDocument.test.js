@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   FORM_DOC_VERSION,
   blankFormDocument,
+  canonicalSettings,
   responseSentAt,
   latestResponses,
   newEditToken,
@@ -13,21 +14,137 @@ import {
 } from "./formDocument.js";
 
 describe("formDocument", () => {
-  it("writes blank forms at envelope version 2", () => {
-    expect(FORM_DOC_VERSION).toBe(2);
-    expect(blankFormDocument().version).toBe(2);
+  it("writes blank forms at envelope version 3", () => {
+    expect(FORM_DOC_VERSION).toBe(3);
+    expect(blankFormDocument().version).toBe(3);
     expect(blankFormDocument("Party").version).toBe(FORM_DOC_VERSION);
   });
 
-  it("opens version 1 and version 2 files, and refuses version 3", () => {
-    for (const version of [1, 2]) {
+  it("opens version 1 to 3 files, and refuses version 4", () => {
+    for (const version of [1, 2, 3]) {
       const parsed = parseFormDocument(JSON.stringify({ version, title: "Old", questions: [] }));
       expect(parsed.ok).toBe(true);
       expect(parsed.doc.version).toBe(version);
     }
-    const future = parseFormDocument(JSON.stringify({ version: 3, questions: [] }));
+    const future = parseFormDocument(JSON.stringify({ version: 4, questions: [] }));
     expect(future.ok).toBe(false);
     expect(future.error).toMatch(/newer version of Luna/i);
+  });
+
+  it("gives blank forms the form behavior defaults", () => {
+    const { settings } = blankFormDocument();
+    expect(settings).toMatchObject({
+      submitText: "",
+      redirectUrl: "",
+      allowRefill: false,
+      refillText: "",
+      prefillFromUrl: false,
+      autoDeleteDays: 0,
+      closedMessage: "",
+      fullMessage: "",
+      autoSave: true,
+    });
+  });
+
+  it("fills form behavior defaults for a version 2 file that predates them", () => {
+    const parsed = parseFormDocument(
+      JSON.stringify({ version: 2, settings: { collecting: false }, questions: [] }),
+    );
+    expect(parsed.ok).toBe(true);
+    expect(parsed.doc.settings).toMatchObject({
+      collecting: false,
+      submitText: "",
+      redirectUrl: "",
+      allowRefill: false,
+      refillText: "",
+      prefillFromUrl: false,
+      autoDeleteDays: 0,
+      closedMessage: "",
+      fullMessage: "",
+      autoSave: true,
+    });
+  });
+
+  it("keeps valid form behavior settings as written", () => {
+    const settings = canonicalSettings({
+      submitText: "Send it",
+      redirectUrl: "https://example.org/thanks",
+      allowRefill: true,
+      refillText: "Add another guest",
+      prefillFromUrl: true,
+      autoDeleteDays: 30,
+      closedMessage: "Closed for now.",
+      fullMessage: "All spots are taken.",
+      autoSave: false,
+    });
+    expect(settings).toMatchObject({
+      submitText: "Send it",
+      redirectUrl: "https://example.org/thanks",
+      allowRefill: true,
+      refillText: "Add another guest",
+      prefillFromUrl: true,
+      autoDeleteDays: 30,
+      closedMessage: "Closed for now.",
+      fullMessage: "All spots are taken.",
+      autoSave: false,
+    });
+  });
+
+  it("coerces bad form behavior values to their defaults", () => {
+    const settings = canonicalSettings({
+      submitText: 42,
+      redirectUrl: "javascript:alert(1)",
+      allowRefill: "yes",
+      refillText: null,
+      prefillFromUrl: 1,
+      autoDeleteDays: -5,
+      closedMessage: ["x"],
+      fullMessage: {},
+      autoSave: "no",
+    });
+    expect(settings).toMatchObject({
+      submitText: "",
+      redirectUrl: "",
+      allowRefill: false,
+      refillText: "",
+      prefillFromUrl: false,
+      autoDeleteDays: 0,
+      closedMessage: "",
+      fullMessage: "",
+      autoSave: true,
+    });
+    // autoSave only turns off on an explicit false, just like allowEdits.
+    expect(canonicalSettings({ autoSave: false }).autoSave).toBe(false);
+  });
+
+  it("keeps only http and https redirect addresses", () => {
+    expect(canonicalSettings({ redirectUrl: "  https://example.org/a  " }).redirectUrl).toBe(
+      "https://example.org/a",
+    );
+    expect(canonicalSettings({ redirectUrl: "http://localhost:3000/done" }).redirectUrl).toBe(
+      "http://localhost:3000/done",
+    );
+    for (const bad of ["", "   ", "example.org", "ftp://example.org/x", "javascript:void(0)", "not a url"]) {
+      expect(canonicalSettings({ redirectUrl: bad }).redirectUrl).toBe("");
+    }
+  });
+
+  it("caps and floors auto-delete days, with 0 meaning never", () => {
+    expect(canonicalSettings({ autoDeleteDays: 0 }).autoDeleteDays).toBe(0);
+    expect(canonicalSettings({ autoDeleteDays: 7.9 }).autoDeleteDays).toBe(7);
+    expect(canonicalSettings({ autoDeleteDays: "90" }).autoDeleteDays).toBe(90);
+    expect(canonicalSettings({ autoDeleteDays: 3650 }).autoDeleteDays).toBe(3650);
+    expect(canonicalSettings({ autoDeleteDays: 99999 }).autoDeleteDays).toBe(3650);
+    expect(canonicalSettings({ autoDeleteDays: Infinity }).autoDeleteDays).toBe(0);
+    expect(canonicalSettings({ autoDeleteDays: "soon" }).autoDeleteDays).toBe(0);
+    expect(canonicalSettings({ autoDeleteDays: true }).autoDeleteDays).toBe(0);
+  });
+
+  it("puts unknown settings ahead of the known ones after canonicalizing", () => {
+    const settings = canonicalSettings({ futureFlag: 1, submitText: "Go", autoSave: false });
+    expect(Object.keys(settings).slice(0, 1)).toEqual(["futureFlag"]);
+    expect(settings).toHaveProperty("futureFlag", 1);
+    expect(settings.submitText).toBe("Go");
   });
 
   it("refuses a file one version past the current one", () => {
@@ -192,5 +309,27 @@ describe("formDocument", () => {
     expect(live[1].at).toBe(6);
     // A tombstone with no earlier live record never creates a response.
     expect(latestResponses([{ id: "x", deleted: true }])).toEqual([]);
+  });
+});
+
+describe("form variables", () => {
+  it("a blank form has none and a parse cleans the list", () => {
+    expect(blankFormDocument().variables).toEqual([]);
+    const parsed = parseFormDocument(JSON.stringify({
+      version: 3,
+      variables: [
+        { id: "v_a", name: "A", expression: "1" },
+        { id: "v_a", name: "Dup", expression: "2" },
+        { name: "No id", expression: "3" },
+        { id: "v_b" },
+        "junk",
+      ],
+      questions: [],
+    }));
+    expect(parsed.doc.variables).toEqual([
+      { id: "v_a", name: "A", expression: "1" },
+      { id: "v_b", name: "", expression: "" },
+    ]);
+    expect(parseFormDocument(JSON.stringify({ version: 3, variables: "x", questions: [] })).doc.variables).toEqual([]);
   });
 });

@@ -8,6 +8,9 @@ import {
 import {
   addFormOption,
   addFormQuestion,
+  addFormVariable,
+  patchFormVariable,
+  removeFormVariable,
   formCollabAdapter,
   moveFormQuestion,
   observeForm,
@@ -271,19 +274,61 @@ describe("formYDoc", () => {
     seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [{ id: "a", type: "short_text", label: "A", config: {} }] }));
     const logic = { conditions: { type: "group", operator: "and", children: [] }, actions: ["hide"] };
     patchFormQuestion(doc, "a", { logic, afterSection: "submit", config: { step: 2 } });
-    setFormField(doc, "variables", [{ id: "v", name: "N", expression: "1" }]);
+    setFormField(doc, "custom", [{ id: "v", name: "N" }]);
+    setFormField(doc, "variables", [{ id: "ignored", expression: "1" }]);
     let read = readForm(doc);
     expect(read.questions[0].logic).toEqual(logic);
     expect(read.questions[0].afterSection).toBe("submit");
     expect(read.questions[0].config.step).toBe(2);
-    expect(read.variables).toHaveLength(1);
+    expect(read.custom).toHaveLength(1);
+    expect(read.variables).toEqual([]);
     patchFormQuestion(doc, "a", { logic: null, afterSection: null, config: { step: null } });
-    setFormField(doc, "variables", null);
+    setFormField(doc, "custom", null);
     read = readForm(doc);
     expect(read.questions[0]).not.toHaveProperty("logic");
     expect(read.questions[0]).not.toHaveProperty("afterSection");
     expect(read.questions[0].config).not.toHaveProperty("step");
-    expect(read).not.toHaveProperty("variables");
+    expect(read).not.toHaveProperty("custom");
+    doc.destroy();
+  });
+
+  it("keeps variables as a shared list so edits to different ones merge", () => {
+    const first = new Y.Doc();
+    seedForm(first, JSON.stringify({ version: 3, title: "T", variables: [
+      { id: "v_a", name: "A", expression: "1" },
+      { id: "v_b", name: "B", expression: "2" },
+    ], questions: [] }));
+    const second = new Y.Doc();
+    Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
+
+    patchFormVariable(first, "v_a", { expression: "10" });
+    patchFormVariable(second, "v_b", { name: "Bee" });
+    addFormVariable(second, { id: "v_c", name: "C", expression: "3" });
+    Y.applyUpdate(first, Y.encodeStateAsUpdate(second));
+    Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
+
+    const expected = [
+      { id: "v_a", name: "A", expression: "10" },
+      { id: "v_b", name: "Bee", expression: "2" },
+      { id: "v_c", name: "C", expression: "3" },
+    ];
+    expect(readForm(first).variables).toEqual(expected);
+    expect(readForm(second).variables).toEqual(expected);
+    first.destroy();
+    second.destroy();
+  });
+
+  it("adds a variable once, removes it and round-trips through the file", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 3, title: "T", questions: [] }));
+    expect(readForm(doc).variables).toEqual([]);
+    addFormVariable(doc, { id: "v_a", name: "Total", expression: "1" });
+    addFormVariable(doc, { id: "v_a", name: "Again", expression: "2" });
+    expect(readForm(doc).variables).toEqual([{ id: "v_a", name: "Total", expression: "1" }]);
+    expect(JSON.parse(serializeForm(doc)).variables).toEqual([{ id: "v_a", name: "Total", expression: "1" }]);
+    expect(removeFormVariable(doc, "v_a")).toEqual({ id: "v_a", name: "Total", expression: "1" });
+    expect(removeFormVariable(doc, "v_a")).toBeNull();
+    expect(readForm(doc).variables).toEqual([]);
     doc.destroy();
   });
 

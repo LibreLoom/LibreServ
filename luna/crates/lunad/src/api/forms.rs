@@ -70,7 +70,7 @@ pub const FORM_FILE_SUFFIX: &str = ".lunaform";
 /// Highest `.lunaform` envelope version this build understands. The browser
 /// (`FORM_DOC_VERSION` in `web/src/lib/formDocument.js`) writes the same number;
 /// the two move together.
-const FORM_DOC_VERSION: i64 = 2;
+const FORM_DOC_VERSION: i64 = 3;
 
 /// A form is a hand-editable JSON file — refuse absurdly large ones.
 const MAX_FORM_BYTES: u64 = 1024 * 1024;
@@ -529,19 +529,110 @@ fn local_ymd(unix: i64) -> String {
     )
 }
 
-/// Collecting switched off, or the close date has passed. The answer cap is
-/// separate — someone with an edit link can still change an answer.
+/// A text setting the owner typed (a message), trimmed. Empty or missing
+/// means "use Luna's own wording".
+fn form_message(doc: &Map<String, Value>, key: &str) -> Option<String> {
+    let text = form_setting(doc, key)?.as_str()?.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    }
+}
+
+/// What a respondent reads when the form is not collecting. The owner's
+/// `closedMessage` wins over Luna's wording for both ways of being closed.
+fn closed_text(doc: &Map<String, Value>, fallback: String) -> String {
+    form_message(doc, "closedMessage").unwrap_or(fallback)
+}
+
+/// What a respondent reads when the form has taken all the answers it can.
+/// The owner's `fullMessage` wins over Luna's wording.
+fn full_text(doc: &Map<String, Value>) -> String {
+    form_message(doc, "fullMessage")
+        .unwrap_or_else(|| "This form has all the answers it can take.".to_string())
+}
+
+/// Auto-delete never reaches past ten years. Mirrors `AUTO_DELETE_MAX_DAYS`
+/// in `web/src/lib/formDocument.js`.
+const AUTO_DELETE_MAX_DAYS: u64 = 3650;
+
+/// Whole days after which an answer is removed. Missing, zero, negative or
+/// junk means never. Numbers and numeric strings count, like the browser's
+/// `canonicalSettings`.
+fn form_auto_delete_days(doc: &Map<String, Value>) -> Option<u64> {
+    let raw = form_setting(doc, "autoDeleteDays")?;
+    let days = match raw {
+        Value::Number(n) => n.as_f64()?,
+        Value::String(text) => text.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    if !days.is_finite() || days <= 0.0 {
+        return None;
+    }
+    Some((days.floor() as u64).min(AUTO_DELETE_MAX_DAYS)).filter(|d| *d > 0)
+}
+
+/// Answers sent before this unix time are past their keep-for window.
+fn auto_delete_cutoff(now_unix: i64, days: u64) -> i64 {
+    now_unix.saturating_sub((days as i64).saturating_mul(86_400))
+}
+
+/// Collecting switched off, or the close date has passed.
+/// The answer cap is separate — someone with an edit link can still change
+/// an answer.
 fn hard_closed_message(doc: &Map<String, Value>) -> Option<String> {
     if !form_is_collecting(doc) {
-        return Some("This form isn't collecting answers anymore.".into());
+        return Some(closed_text(
+            doc,
+            "This form isn't collecting answers anymore.".into(),
+        ));
     }
     if let Some(date) = form_close_on(doc) {
         let today = local_ymd(crate::db::now_unix());
         if today.as_str() > date {
-            return Some(format!("This form stopped taking answers after {date}."));
+            return Some(closed_text(
+                doc,
+                format!("This form stopped taking answers after {date}."),
+            ));
         }
     }
     None
+}
+
+/// Remove answers older than the form's `autoDeleteDays`, with their
+/// attachments. Runs whenever the form is opened, answered or read, under the
+/// same per-form lock as every other change, so there is no separate timer.
+/// Best effort: a failure is logged and the caller carries on.
+fn purge_expired(state: &AppState, form: &FormLoc) {
+    let Ok(doc) = read_form_document(&form.path) else {
+        return;
+    };
+    let Some(days) = form_auto_delete_days(&doc) else {
+        return;
+    };
+    let cutoff = auto_delete_cutoff(crate::db::now_unix(), days);
+    let lock = form_write_lock(&form.path);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    if !form.path.is_file() {
+        return;
+    }
+    let Ok(Some(mut store)) = open_store(&form.db) else {
+        return;
+    };
+    match store.purge_older_than(cutoff) {
+        Ok(removed) if !removed.is_empty() => {
+            for record in &removed {
+                let names = record_attachments(&doc, &response_json(record));
+                remove_attachments(&doc, &form.files, names.iter());
+            }
+            state.touch_io_activity();
+        }
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, path = %form.path.display(), "could not remove old form answers");
+        }
+    }
 }
 
 fn form_questions(doc: &Map<String, Value>) -> Vec<&Value> {
@@ -575,9 +666,17 @@ pub fn public_form_document(
         })?;
         resolve_form(&conn, drive_id, path)?
     };
+    purge_expired(state, &form);
     let doc = read_form_document(&form.path)?;
     let mut body = Map::new();
-    for key in ["version", "title", "description", "settings", "questions"] {
+    for key in [
+        "version",
+        "title",
+        "description",
+        "settings",
+        "variables",
+        "questions",
+    ] {
         if let Some(v) = doc.get(key) {
             body.insert(key.to_string(), v.clone());
         }
@@ -596,11 +695,7 @@ pub fn public_form_document(
         "accepting": closed.is_none(),
         "full": full,
         "closed_message": closed.unwrap_or_else(|| {
-            if full {
-                "This form has all the answers it can take.".into()
-            } else {
-                String::new()
-            }
+            if full { full_text(&doc) } else { String::new() }
         }),
     }))
     .into_response())
@@ -751,6 +846,7 @@ async fn member_form_responses(
         return Err(too_many_tries());
     }
     let form = member_managed_form_view(&state, &user, &q.drive_id, &q.path)?;
+    purge_expired(&state, &form);
     let (offset, limit) = page_params(&q.offset, &q.limit);
     let query = query::AnswerQuery::from_pairs(&pairs);
     responses_response(&form.db, wants_count(&q.count), offset, limit, &query)
@@ -785,6 +881,7 @@ async fn member_form_summary(
         return Err(too_many_tries());
     }
     let form = member_managed_form_view(&state, &user, &q.drive_id, &q.path)?;
+    purge_expired(&state, &form);
     summary_response(&form.db, &form.path)
 }
 
@@ -802,6 +899,7 @@ async fn member_form_usage(
         return Err(too_many_tries());
     }
     let form = member_managed_form_view(&state, &user, &q.drive_id, &q.path)?;
+    purge_expired(&state, &form);
     let used = store::live_bytes(&form.db)
         .saturating_add(store::backup_bytes(&form.db))
         .saturating_add(dir_file_bytes(&form.files))
@@ -840,6 +938,7 @@ async fn member_form_export(
         return Err(too_many_tries());
     }
     let form = member_managed_form_view(&state, &user, &q.drive_id, &q.path)?;
+    purge_expired(&state, &form);
     let query = query::AnswerQuery::from_pairs(&pairs);
     export_response(&form.db, &form.path, q.format.as_deref(), &query)
 }
@@ -859,6 +958,7 @@ async fn member_form_sqlite(
         return Err(too_many_tries());
     }
     let form = member_managed_form_view(&state, &user, &q.drive_id, &q.path)?;
+    purge_expired(&state, &form);
     let db = form.db.clone();
     if !db.is_file() {
         return Err(json_error(
@@ -1041,6 +1141,7 @@ async fn guest_form_responses(
                 return Err(too_many_tries());
             }
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
+            purge_expired(&state, &form);
             let (offset, limit) = page_params(&q.offset, &q.limit);
             let query = query::AnswerQuery::from_pairs(&pairs);
             responses_response(&form.db, wants_count(&q.count), offset, limit, &query)
@@ -1151,6 +1252,7 @@ async fn guest_form_summary(
                 return Err(too_many_tries());
             }
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
+            purge_expired(&state, &form);
             summary_response(&form.db, &form.path)
         },
     )
@@ -1180,6 +1282,7 @@ async fn guest_form_export(
                 return Err(too_many_tries());
             }
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
+            purge_expired(&state, &form);
             let query = query::AnswerQuery::from_pairs(&pairs);
             export_response(&form.db, &form.path, q.format.as_deref(), &query)
         },
@@ -2003,6 +2106,7 @@ async fn respond_submit_inner(
         resolve_form(&conn, &link.drive_id, &link.path)?
     };
     let form_path = form.path.clone();
+    purge_expired(state, &form);
     let doc = read_form_document(&form_path)?;
     if let Some(message) = hard_closed_message(&doc) {
         return Err(json_error(StatusCode::FORBIDDEN, message));
@@ -2118,10 +2222,7 @@ async fn respond_submit_inner(
         if is_new && let Some(max) = form_max_responses(&doc) {
             let live = store.live_count().map_err(|_| save_err())?;
             if live >= max {
-                return Err(json_error(
-                    StatusCode::FORBIDDEN,
-                    "This form has all the answers it can take.",
-                ));
+                return Err(json_error(StatusCode::FORBIDDEN, full_text(&doc)));
             }
         }
         let (response_id, edit_hash, edit_token) = match editing_id.clone() {

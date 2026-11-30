@@ -16,7 +16,10 @@
  *       config        Y.Map: allowOther, min, max,
  *                     options -> Y.Array of Y.Map { id, label: Y.Text }
  *       logic         Y.Map: conditions (nested Y.Map / Y.Array), actions (Y.Array)
- *     any other key (variables, afterSection, routes, width, config.rows ...)
+ *     variables    Y.Array of Y.Map { id, name: Y.Text, expression: Y.Text },
+ *                  so two people editing different variables never clobber
+ *                  each other and two people typing in one formula merge
+ *     any other key (afterSection, routes, width, config.rows ...)
  *       is its own entry on the map that owns it. Objects become Y.Map and
  *       lists become Y.Array, so two people changing different keys, or
  *       different entries of one list, never overwrite each other.
@@ -35,6 +38,7 @@ import * as Y from "yjs";
 import { pruneGroup } from "./formConditions.js";
 import {
   canonicalSettings,
+  cleanVariables,
   parseFormDocument,
   serializeFormDocument,
 } from "./formDocument.js";
@@ -93,8 +97,25 @@ const CONFIG_PATCH_KEYS = /** @type {const} */ (["allowOther", "min", "max"]);
 const QUESTION_KEYS = ["v", "id", "type", "label", "help", "required", "image", "imageAlt", "config", "logic"];
 // `optionIds` only exists on a read for the builder; it is never stored.
 const CONFIG_KEYS = ["options", "optionIds", "allowOther", "min", "max"];
-const SETTING_KEYS = ["responseLimit", "allowEdits", "collecting", "thankYou", "closeOn", "maxResponses"];
-const FORM_KEYS = ["version", "title", "description", "settings", "questions"];
+const SETTING_KEYS = [
+  "responseLimit",
+  "allowEdits",
+  "collecting",
+  "thankYou",
+  "closeOn",
+  "maxResponses",
+  "submitText",
+  "redirectUrl",
+  "allowRefill",
+  "refillText",
+  "prefillFromUrl",
+  "autoDeleteDays",
+  "closedMessage",
+  "fullMessage",
+  "autoSave",
+];
+const FORM_KEYS = ["version", "title", "description", "settings", "variables", "questions"];
+const VARIABLE_KEYS = ["id", "name", "expression"];
 
 function isObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -376,6 +397,36 @@ function buildSettings(src) {
   return settings;
 }
 
+/**
+ * A fresh variable map. Writes only, so it is safe before insertion; every
+ * piece of text is a Y.Text.
+ * @param {{ id: string, name?: string, expression?: string }} variable
+ */
+function buildVariable(variable) {
+  const map = new Y.Map();
+  writeExtras(map, variable, VARIABLE_KEYS);
+  map.set("id", variable.id);
+  map.set("name", new Y.Text(variable.name ?? ""));
+  map.set("expression", new Y.Text(variable.expression ?? ""));
+  return map;
+}
+
+/** @param {unknown} list */
+function readVariables(list) {
+  if (!(list instanceof Y.Array)) return [];
+  return cleanVariables(
+    list
+      .toArray()
+      .filter((item) => item instanceof Y.Map)
+      .map((item) => ({
+        ...readExtras(item, VARIABLE_KEYS),
+        id: item.get("id"),
+        name: textOf(item.get("name")),
+        expression: textOf(item.get("expression")),
+      })),
+  );
+}
+
 /** @param {Y.Map<unknown>} settings */
 function readSettings(settings) {
   /** @type {Record<string, unknown>} */
@@ -401,6 +452,10 @@ export function writeForm(ydoc, doc) {
     map.set("title", new Y.Text(typeof src.title === "string" ? src.title : ""));
     map.set("description", new Y.Text(typeof src.description === "string" ? src.description : ""));
     map.set("settings", buildSettings(src.settings));
+    const variables = new Y.Array();
+    const vars = cleanVariables(src.variables);
+    if (vars.length) variables.push(vars.map(buildVariable));
+    map.set("variables", variables);
     const questions = new Y.Array();
     const list = Array.isArray(src.questions) ? src.questions.filter(isObject) : [];
     if (list.length) questions.push(list.map(buildQuestion));
@@ -435,6 +490,7 @@ function readFormWith(ydoc, read) {
     title: textOf(map.get("title")),
     description: textOf(map.get("description")),
     settings: settings instanceof Y.Map ? readSettings(settings) : canonicalSettings(null),
+    variables: readVariables(map.get("variables")),
     questions: questions instanceof Y.Array
       ? questions
         .toArray()
@@ -609,10 +665,70 @@ export function setFormDescription(ydoc, description) {
   setTextField(formMap(ydoc), "description", description);
 }
 
+/** @param {Y.Doc} ydoc */
+function variablesArray(ydoc) {
+  let list = formMap(ydoc).get("variables");
+  if (!(list instanceof Y.Array)) {
+    list = new Y.Array();
+    formMap(ydoc).set("variables", list);
+  }
+  return /** @type {Y.Array<Y.Map<unknown>>} */ (list);
+}
+
+/** @param {Y.Doc} ydoc @param {string} id */
+function variableIndex(ydoc, id) {
+  return variablesArray(ydoc)
+    .toArray()
+    .findIndex((item) => item instanceof Y.Map && item.get("id") === id);
+}
+
 /**
- * Set a top-level form key that has no setter of its own, such as
- * `variables`. null or undefined removes it. Keys the doc models itself
- * (title, settings, questions ...) are ignored.
+ * Add a variable at the end. An id that already exists is ignored, so a
+ * replayed add changes nothing.
+ * @param {Y.Doc} ydoc
+ * @param {{ id: string, name?: string, expression?: string }} variable
+ */
+export function addFormVariable(ydoc, variable) {
+  if (!isObject(variable) || typeof variable.id !== "string" || !variable.id) return;
+  if (variableIndex(ydoc, variable.id) >= 0) return;
+  variablesArray(ydoc).push([buildVariable(variable)]);
+}
+
+/**
+ * Change a variable's name or formula in place, as a text edit so two people
+ * typing in the same formula merge.
+ * @param {Y.Doc} ydoc
+ * @param {string} id
+ * @param {{ name?: string, expression?: string }} patch
+ */
+export function patchFormVariable(ydoc, id, patch) {
+  const idx = variableIndex(ydoc, id);
+  if (idx < 0) return;
+  const map = variablesArray(ydoc).get(idx);
+  ydoc.transact(() => {
+    if (typeof patch?.name === "string") setTextField(map, "name", patch.name);
+    if (typeof patch?.expression === "string") setTextField(map, "expression", patch.expression);
+  });
+}
+
+/**
+ * Remove a variable. Returns what was removed so the caller can offer Undo.
+ * @param {Y.Doc} ydoc
+ * @param {string} id
+ */
+export function removeFormVariable(ydoc, id) {
+  const idx = variableIndex(ydoc, id);
+  if (idx < 0) return null;
+  const list = variablesArray(ydoc);
+  const removed = readVariables(list).find((v) => v.id === id) ?? null;
+  list.delete(idx, 1);
+  return removed;
+}
+
+/**
+ * Set a top-level form key that has no setter of its own. null or undefined
+ * removes it. Keys the doc models itself
+ * (title, settings, variables, questions ...) are ignored.
  * @param {Y.Doc} ydoc @param {string} key @param {unknown} value
  */
 export function setFormField(ydoc, key, value) {
