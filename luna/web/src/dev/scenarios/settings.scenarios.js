@@ -244,7 +244,7 @@ export default [
     url: "/settings",
     seed: (w) => { w.connect = { state: "unbound", paired: false, device_token: "7K4M2Q9XR8N36T5W1PZH" }; },
     check: [
-      "Luna Connect is in the sidebar, with the pairing card, the recovery phrase card, and the line saying cloud backup needs Luna Connect",
+      "Luna Connect is in the sidebar, with one card for the pairing and address, the recovery phrase card, and the line saying cloud backup needs Luna Connect",
       "Settings opens on Appearance, not Luna Connect",
     ],
   },
