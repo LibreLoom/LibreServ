@@ -65,6 +65,7 @@ describe("CloudBrowser", () => {
       />,
     );
     expect(screen.getByRole("heading", { name: "Alex" })).toBeTruthy();
+    expect(screen.getAllByTestId(/^backup-card-/)).toHaveLength(2);
     expect(screen.getByText("2 versions", { exact: false })).toBeTruthy();
     expect(screen.getByText("1 version", { exact: false })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Group Alex" })).toBeTruthy();
