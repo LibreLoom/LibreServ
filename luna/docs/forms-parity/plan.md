@@ -2,9 +2,9 @@
 
 Goal: functional parity with OpnForm (source read at github.com/JhumanJ/OpnForm: `client/data/blocks_types.json`,
 `client/data/open_filters.json`, `client/lib/forms/FormLogic*.js`, `fields/components/FieldOptions.vue`) plus
-Google-Forms-style sections and a ranking question. Theming, Typeform-style presentation, payments,
-third-party integrations (Slack, Zapier, Sheets, and so on), captcha, PDF download, formulas (computed
-variables), and auto-save / partial submissions are out of scope.
+Google-Forms-style sections and a ranking question. Theming, Typeform-style presentation,
+third-party integrations (Slack, Zapier, Sheets, and so on), captcha, PDF download, and server-side partial
+submissions are out of scope. Rule: low value and easy is fine, high value and hard is fine, low value and hard is not.
 
 ## Where the code is
 
@@ -36,8 +36,8 @@ The JS and Rust logic must stay in step. Early development, no existing forms wo
 ## Phase 2: question types and field options
 
 New types: phone, URL, rating, scale, slider, matrix, signature, single checkbox (agree), toggle, ranking,
-time, date range, multi-file upload, rich text (display only). Dropped from OpnForm's list as low value:
-barcode/QR scan, password input, auto-increment id and UUID fields.
+time, date range, multi-file upload, rich text (display only), barcode/QR scan, password input, auto-increment
+id and UUID fields.
 
 Field options: placeholder, help text position, hide label, prefilled value, max character limit with counter,
 multi-line, input mask, allowed file types and max size, date options (include time, no past, no future, prefill
@@ -47,7 +47,13 @@ rating, matrix grid, ranking average position) and a CSV format.
 ## Phase 3: form behavior (the easy ones)
 
 Submit button text, success text (exists), redirect URL after send, re-fillable form and its button text,
-prefill from URL parameters, auto-delete old responses after a set time, custom closed and "full" messages.
+prefill from URL parameters, auto-delete old responses after a set time, custom closed and "full" messages,
+and auto-save of an unfinished response in the respondent's browser (localStorage only, nothing sent to lunad).
+
+## Phase 3b: formulas
+
+Computed variables: a small expression language over answers, evaluated in the browser, usable in conditions,
+text blocks and defaults. lunad re-evaluates only where the result matters (payment amount).
 
 ## Phase 4: responses
 
@@ -58,3 +64,11 @@ Search and filters, bulk delete, per-response detail view, XLSX export.
 - Whether "goes to section" routing lives on the question (Google) or on the section (OpnForm has no equivalent).
 - Whether to keep responses from deleted or hidden questions' columns exactly as today (answers key on question id).
 - Auto-delete needs a lunad job; confirm it fits the existing form limits and sweep code before committing to it.
+
+## Phase 5: payment field (last, optional)
+
+A required payment field guarantees every saved response was paid. Stripe only; the owner pastes a restricted
+key in Settings (stored by lunad, never in the `.lunaform` file). lunad creates the PaymentIntent, the respondent
+pays through Stripe's widget, and lunad verifies the payment with Stripe at submit time (no webhooks). Amount is
+fixed or a formula and is always computed on the server. One payment can back only one response. The form shows
+test or live mode. Needs a recovery path for "charged but not saved" before it ships.
