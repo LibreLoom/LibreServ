@@ -1766,6 +1766,75 @@ async fn answers_can_be_filtered_exported_and_deleted_in_bulk() {
     assert_eq!(v["total"], 2);
     assert_eq!(v["responses"].as_array().unwrap().len(), 2);
 
+    // Search text and a column filter combine; `total` follows the matches
+    // and `unfiltered_total` keeps the whole count.
+    let res = call(
+        &app,
+        req(
+            Method::GET,
+            &format!("/s/{manage}/responses?q=ye&filter=q_1%3Acontains%3Ays"),
+            "",
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res).await;
+    assert_eq!(v["total"], 0);
+    assert_eq!(v["unfiltered_total"], 3);
+    let res = call(
+        &app,
+        req(
+            Method::GET,
+            &format!("/s/{manage}/responses?q=ye&filter=q_1%3Acontains%3AYe"),
+            "",
+        ),
+    )
+    .await;
+    let v = body_json(res).await;
+    assert_eq!(v["total"], 2);
+    assert_eq!(v["unfiltered_total"], 3);
+    assert_eq!(v["responses"].as_array().unwrap().len(), 2);
+
+    // Unix-second bounds narrow by sent time.
+    let res = call(
+        &app,
+        req(Method::GET, &format!("/s/{manage}/responses?from=99999999999"), ""),
+    )
+    .await;
+    let v = body_json(res).await;
+    assert_eq!(v["total"], 0);
+    assert_eq!(v["unfiltered_total"], 3);
+    let res = call(
+        &app,
+        req(Method::GET, &format!("/s/{manage}/responses?from=0&to=99999999999"), ""),
+    )
+    .await;
+    assert_eq!(body_json(res).await["total"], 3);
+
+    // A malformed filter or date is a 400, not an ignored parameter.
+    for bad in ["filter=nocolons", "filter=%3Aequals%3Ax", "from=yesterday"] {
+        let res = call(
+            &app,
+            req(Method::GET, &format!("/s/{manage}/responses?{bad}"), ""),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(
+            body_json(res).await["error"],
+            "Check the filter and try again."
+        );
+    }
+    let many = (0..11)
+        .map(|_| "filter=q_1%3Acontains%3Ay")
+        .collect::<Vec<_>>()
+        .join("&");
+    let res = call(
+        &app,
+        req(Method::GET, &format!("/s/{manage}/responses?{many}"), ""),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
     // The export holds the same rows as the list.
     let res = call(
         &app,

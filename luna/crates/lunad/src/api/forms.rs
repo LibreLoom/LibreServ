@@ -794,6 +794,88 @@ struct GuestResponsesQuery {
     id: Option<String>,
 }
 
+/// Most `filter=` entries one request may carry.
+const MAX_REQUEST_FILTERS: usize = 10;
+
+/// The search, filters and date range of one responses request. Wraps
+/// [`query::AnswerQuery`] (which the web client's day-based dates and
+/// operators use) and adds `from`/`to` given as unix seconds.
+#[derive(Debug, Default)]
+struct ResponseParams {
+    query: query::AnswerQuery,
+    from_ts: Option<i64>,
+    to_ts: Option<i64>,
+}
+
+impl ResponseParams {
+    /// Read and check the request's `q`, `filter`, `from` and `to`. A
+    /// malformed filter or date is a 400, never silently ignored.
+    fn from_pairs(pairs: &[(String, String)]) -> Result<Self, (StatusCode, Json<Value>)> {
+        let bad = || {
+            json_error(
+                StatusCode::BAD_REQUEST,
+                "Check the filter and try again.",
+            )
+        };
+        let mut kept: Vec<(String, String)> = Vec::new();
+        let mut out = ResponseParams::default();
+        let mut filters = 0usize;
+        for (key, value) in pairs {
+            match key.as_str() {
+                "filter" => {
+                    filters += 1;
+                    let mut parts = value.splitn(3, ':');
+                    let id = parts.next().unwrap_or("");
+                    let op = parts.next().unwrap_or("");
+                    if filters > MAX_REQUEST_FILTERS || id.is_empty() || op.is_empty() {
+                        return Err(bad());
+                    }
+                    kept.push((key.clone(), value.clone()));
+                }
+                "from" | "to" => {
+                    let v = value.trim();
+                    if v.is_empty() {
+                        continue;
+                    }
+                    if v.bytes().all(|b| b.is_ascii_digit()) {
+                        let secs: i64 = v.parse().map_err(|_| bad())?;
+                        if key == "from" {
+                            out.from_ts = Some(secs);
+                        } else {
+                            out.to_ts = Some(secs);
+                        }
+                    } else if query::AnswerQuery::from_pairs(&[(key.clone(), v.to_string())])
+                        .is_empty()
+                    {
+                        return Err(bad());
+                    } else {
+                        kept.push((key.clone(), v.to_string()));
+                    }
+                }
+                _ => kept.push((key.clone(), value.clone())),
+            }
+        }
+        out.query = query::AnswerQuery::from_pairs(&kept);
+        Ok(out)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.query.is_empty() && self.from_ts.is_none() && self.to_ts.is_none()
+    }
+
+    /// Keep the responses that pass every part, in order.
+    fn retain(&self, rows: Vec<store::StoredResponse>, today: &str) -> Vec<store::StoredResponse> {
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|r| {
+                self.from_ts.is_none_or(|f| r.sent_at >= f)
+                    && self.to_ts.is_none_or(|t| r.sent_at <= t)
+            })
+            .collect();
+        query::retain_matching(rows, &self.query, today)
+    }
+}
+
 fn wants_count(raw: &Option<String>) -> bool {
     matches!(raw.as_deref(), Some("1") | Some("true"))
 }
@@ -904,7 +986,7 @@ async fn member_form_responses(
     let form = member_managed_form_view(&state, &user, &q.drive_id, &q.path)?;
     purge_expired(&state, &form);
     let (offset, limit) = page_params(&q.offset, &q.limit);
-    let query = query::AnswerQuery::from_pairs(&pairs);
+    let query = ResponseParams::from_pairs(&pairs)?;
     responses_response(&form.db, wants_count(&q.count), offset, limit, &query)
 }
 
@@ -995,7 +1077,7 @@ async fn member_form_export(
     }
     let form = member_managed_form_view(&state, &user, &q.drive_id, &q.path)?;
     purge_expired(&state, &form);
-    let query = query::AnswerQuery::from_pairs(&pairs);
+    let query = ResponseParams::from_pairs(&pairs)?;
     export_response(&form.db, &form.path, q.format.as_deref(), &query)
 }
 
@@ -1199,7 +1281,7 @@ async fn guest_form_responses(
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
             purge_expired(&state, &form);
             let (offset, limit) = page_params(&q.offset, &q.limit);
-            let query = query::AnswerQuery::from_pairs(&pairs);
+            let query = ResponseParams::from_pairs(&pairs)?;
             responses_response(&form.db, wants_count(&q.count), offset, limit, &query)
         },
     )
@@ -1339,7 +1421,7 @@ async fn guest_form_export(
             }
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
             purge_expired(&state, &form);
-            let query = query::AnswerQuery::from_pairs(&pairs);
+            let query = ResponseParams::from_pairs(&pairs)?;
             export_response(&form.db, &form.path, q.format.as_deref(), &query)
         },
     )
@@ -1512,13 +1594,13 @@ fn responses_response(
     count_only: bool,
     offset: usize,
     limit: usize,
-    query: &query::AnswerQuery,
+    query: &ResponseParams,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let Some(store) = open_store_read(db)? else {
         let body = if count_only {
             json!({ "count": 0 })
         } else {
-            json!({ "responses": [], "total": 0, "next_offset": Value::Null, "revision": 0 })
+            json!({ "responses": [], "total": 0, "unfiltered_total": 0, "next_offset": Value::Null, "revision": 0 })
         };
         return Ok(no_store_headers(Json(body).into_response()));
     };
@@ -1527,8 +1609,9 @@ fn responses_response(
     // With nothing to narrow, the database pages and counts. With a search or
     // filter, walk the answers in order and keep the matches: a form's size
     // is bounded by its storage quota, so one pass stays cheap.
+    let unfiltered_total = store.live_count().map_err(|_| answers_io_err())?;
     let (total, rows) = if query.is_empty() {
-        let total = store.live_count().map_err(|_| answers_io_err())?;
+        let total = unfiltered_total;
         let rows = if count_only {
             Vec::new()
         } else {
@@ -1545,7 +1628,7 @@ fn responses_response(
                 break;
             }
             at += page.len();
-            matching.extend(query::retain_matching(page, query, &today));
+            matching.extend(query.retain(page, &today));
         }
         let total = matching.len() as u64;
         let rows: Vec<_> = matching.into_iter().skip(offset).take(limit).collect();
@@ -1563,6 +1646,7 @@ fn responses_response(
         json!({
             "responses": rows.iter().map(response_json).collect::<Vec<_>>(),
             "total": total,
+            "unfiltered_total": unfiltered_total,
             "next_offset": next_offset,
             "revision": revision,
         })
@@ -1728,7 +1812,7 @@ fn export_response(
     db: &FsPath,
     form_path: &FsPath,
     format: Option<&str>,
-    query: &query::AnswerQuery,
+    query: &ResponseParams,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let Some(store) = open_store_read(db)? else {
         return Err(json_error(
@@ -1787,7 +1871,7 @@ fn export_response(
             break;
         }
         offset += page.len();
-        for rec in query::retain_matching(page, query, &today) {
+        for rec in query.retain(page, &today) {
             let mut row = vec![rec.id.clone(), rec.sent_at.to_string()];
             row.extend(
                 questions
