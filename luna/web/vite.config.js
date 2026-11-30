@@ -145,6 +145,12 @@ export default defineConfig({
     dedupe: ["react", "react-dom", "react-router-dom", "lucide-react", "@noble/ciphers", "@noble/curves", "@noble/hashes", "@noble/post-quantum", "@scure/bip39"],
   },
   publicDir: "public",
+  // Mermaid is imported lazily by the Markdown renderer. Left out, the first
+  // diagram makes Vite discover and optimize it mid-session (a reload plus a
+  // multi-second stall); pre-bundled, the lazy import is one request.
+  optimizeDeps: {
+    include: ["mermaid"],
+  },
   build: {
     outDir: "../crates/lunad/web/dist",
     emptyOutDir: true,
