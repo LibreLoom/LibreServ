@@ -16,7 +16,7 @@ import java.util.Date
 import kotlin.concurrent.thread
 
 /**
- * The Photo upload page: what the upload is doing right now, Upload now, and
+ * The Backup page: what the upload is doing right now, Upload now, and
  * the few switches people reach for. It re-reads everything once a second, so
  * the last-upload time moves while a backup runs.
  */

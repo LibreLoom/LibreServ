@@ -65,6 +65,24 @@ class LunaApiParseTest {
     }
 
     @Test
+    fun anUnavailableDriveSaysWhatActuallyFixesIt() {
+        val drives = LunaApi.parseDrives(
+            """[{"id":"a","label":"Vault","locked":true},
+               {"id":"b","label":"Spare","mounted":false},
+               {"id":"c","label":"Wiping","formatting":true,"mounted":true},
+               {"id":"d","label":"Shared","writable":false},
+               {"id":"e","label":"Photos","mounted":true,"writable":true}]"""
+        )
+        assertEquals(listOf(
+            "This drive is locked. Enter its password in Luna's Files page, then tap Upload now.",
+            "The drive is not plugged in. Plug it in, then tap Upload now.",
+            "Luna is erasing this drive. Wait for it to finish, then tap Upload now.",
+            "You can't save to this drive. Ask an Admin for Write on it.",
+        ), drives.dropLast(1).map { it.unavailableHelp })
+        assertEquals(null, drives.last().unavailableHelp)
+    }
+
+    @Test
     fun namePartsLoseOnlyTheCharactersADriveRefuses() {
         assertEquals("a_b_c_d_e_f_g_h_i", LunaApi.safeNamePart("a:b*c?d\"e<f>g|h\\i"))
         assertEquals("IMG_2024 (1)-é.x", LunaApi.safeNamePart("IMG_2024 (1)-é.x"))

@@ -175,6 +175,7 @@ class PhotoBackupWorkerTest {
         shadowOf(context as Application).grantPermissions(
             Manifest.permission.READ_MEDIA_IMAGES,
             Manifest.permission.READ_EXTERNAL_STORAGE,
+            Manifest.permission.POST_NOTIFICATIONS,
         )
     }
 
@@ -227,6 +228,9 @@ class PhotoBackupWorkerTest {
         val asked = uploadNames.size
         assertEquals(ListenableWorker.Result.success(), run())
         assertEquals(asked, uploadNames.size)
+        // The upload finished; a skipped file is not a stop alert.
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        assertTrue(shadowOf(manager).getAllNotifications().isEmpty())
     }
 
     @Test
@@ -291,6 +295,18 @@ class PhotoBackupWorkerTest {
         assertTrue(requests.isEmpty())
         assertEquals("Upload could not finish.", BackupProgress.snapshot.heading)
         assertEquals(BackupConfig.photosDeniedMessage(), BackupProgress.snapshot.lastError)
+    }
+
+    @Test
+    fun aLockedDriveStopsBeforeAnyUploadAndSaysWhatToDo() {
+        signInReady()
+        grantPhotos()
+        driveReply = 200 to "[{\"id\":\"d1\",\"label\":\"Vault\",\"locked\":true,\"mounted\":false}]"
+        assertEquals(ListenableWorker.Result.retry(), run())
+        assertTrue(requests.none { it.startsWith("POST /api/v1/uploads") })
+        val note = BackupProgress.snapshot.lastError
+        assertTrue(note, note.contains("This drive is locked"))
+        assertTrue("an Admin is not told to ask an Admin", !note.contains("Ask an Admin"))
     }
 
     @Test

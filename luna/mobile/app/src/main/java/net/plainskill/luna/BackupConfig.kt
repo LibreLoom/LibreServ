@@ -75,7 +75,7 @@ object BackupConfig {
         if (driveId.isNullOrBlank()) {
             return Result(
                 false,
-                "No drive is chosen yet. Open Settings and pick the drive and folder where photos should go.",
+                "No drive is chosen yet. Open Settings and pick the drive and folder where media should go.",
             )
         }
         return timed { testBlocking(url, token, driveId, BackupPrefs.folderPrefix(context)) }
@@ -83,7 +83,7 @@ object BackupConfig {
 
     fun testForBackupNow(context: Context): Result {
         if (!BackupPrefs.setupComplete(context)) {
-            return Result(false, "Finish setup first. Luna needs a drive, a folder, and photo access before it can upload.")
+            return Result(false, "Finish setup first. Luna needs a drive, a folder, and access to your photos and videos before it can upload.")
         }
         if (!BackupPrefs.backupEnabled(context)) {
             return Result(false, "Upload is paused. Turn on Upload automatically on the Backup page, then try Upload now.")
@@ -134,10 +134,11 @@ object BackupConfig {
                     false,
                     "Luna no longer shows the drive you picked. Make sure it is plugged in, or ask an Admin for access to it.",
                 )
+            drive.unavailableHelp?.let { return Result(false, it) }
             LunaApi.listFiles(baseUrl, token, driveId, folder)
             LunaApi.probeWrite(baseUrl, token, driveId, folder)
             val where = if (folder.isEmpty()) "${drive.label} (drive root)" else "${drive.label} / $folder"
-            Result(true, "Luna can save photos to $where.")
+            Result(true, "Luna can save media to $where.")
         } catch (e: Exception) {
             Result(false, LunaApi.describeError(e))
         }

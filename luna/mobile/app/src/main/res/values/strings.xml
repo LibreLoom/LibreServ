@@ -63,7 +63,7 @@
     <string name="perm_continue">Allow access</string>
     <string name="asking_permissions">This phone is asking for access…</string>
     <string name="asking_battery">On the next screen, let Luna run in the background. Then come back to Luna.</string>
-    <string name="checking_folder">Checking that Luna can save photos here…</string>
+    <string name="checking_folder">Checking that Luna can save here…</string>
 
     <!-- Location prompt for people who set up before it existed -->
     <string name="location_prompt_title">Keep photo locations</string>

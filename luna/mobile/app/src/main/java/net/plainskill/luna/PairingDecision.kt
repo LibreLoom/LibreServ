@@ -16,7 +16,7 @@ enum class PairingChoice {
  * A `luna://pair` link can be sent by anything — a web page, a chat message,
  * another app — so it never fills the sign-in fields without the person
  * saying yes. Signed in, the same Luna is a no-op and a different one asks
- * about switching (photo uploads move with the address). Signed out, every
+ * about switching (media uploads move with the address). Signed out, every
  * link asks before it fills the address and access token.
  */
 object PairingDecision {

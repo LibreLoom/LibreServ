@@ -8,7 +8,7 @@ import java.net.Socket
 import java.net.URL
 
 /**
- * Minimal Luna HTTP client for photo backup. Sign-in is a pasted (or scanned)
+ * Minimal Luna HTTP client for media backup. Sign-in is a pasted (or scanned)
  * access token, same as Luna Desktop. Uploads use the chunked protocol:
  * create -> PUT ranges -> complete.
  */
@@ -61,6 +61,19 @@ object LunaApi {
     data class Drive(val id: String, val label: String, val unavailable: String? = null) {
         /** The name to show in a list: the label, plus why it can't be used. */
         val displayName: String get() = if (unavailable == null) label else "$label ($unavailable)"
+
+        /**
+         * What to tell the person when Luna can't use this drive, with the
+         * step that actually fixes it. Null when the drive is usable.
+         */
+        val unavailableHelp: String? get() = when (unavailable) {
+            "locked" -> "This drive is locked. Enter its password in Luna's Files page, then tap Upload now."
+            "being erased" -> "Luna is erasing this drive. Wait for it to finish, then tap Upload now."
+            "not plugged in" -> "The drive is not plugged in. Plug it in, then tap Upload now."
+            // Luna sets this flag for members only; an Admin can always write.
+            "read only for you" -> "You can't save to this drive. Ask an Admin for Write on it."
+            else -> null
+        }
     }
     data class FileEntry(val name: String, val kind: String) {
         val isDir: Boolean get() = kind == "dir"
@@ -122,14 +135,23 @@ object LunaApi {
         }
         if (!preferredId.isNullOrBlank()) {
             val match = drives.firstOrNull { it.id == preferredId }
-            if (match != null) return match.id
-            throw ApiException(
-                404,
-                "Luna no longer shows the drive you picked. Make sure it is plugged in, or ask an Admin for access to it.",
-            )
+                ?: throw ApiException(
+                    404,
+                    "Luna no longer shows the drive you picked. Make sure it is plugged in, or ask an Admin for access to it.",
+                )
+            // A locked, unplugged or erasing drive answers the upload with a
+            // generic "no permission" refusal. Say what is really wrong first.
+            match.unavailableHelp?.let { throw ApiException(409, it, "drive_unavailable") }
+            return match.id
         }
         // Start on a drive Luna can use right now, not one that is locked or unplugged.
-        return (drives.firstOrNull { it.unavailable == null } ?: drives[0]).id
+        val usable = drives.firstOrNull { it.unavailable == null }
+            ?: throw ApiException(
+                409,
+                drives[0].unavailableHelp ?: "Luna can't use any of its drives right now. Try again.",
+                "drive_unavailable",
+            )
+        return usable.id
     }
 
     fun parseUser(body: String): UserInfo {
@@ -174,7 +196,7 @@ object LunaApi {
         if (result.code == 403) {
             throw ApiException(
                 403,
-                "Your Luna account can't open that folder. Ask an Admin for Read on it.",
+                "Luna won't open that folder. Choose another folder.",
             )
         }
         if (result.code == 404) {
@@ -202,7 +224,7 @@ object LunaApi {
                 401 -> ApiException(401, badTokenMessage())
                 403 -> ApiException(
                     403,
-                    "Your Luna account can't create a folder here. Ask an Admin for Write on this folder.",
+                    "Luna won't create a folder here. Choose another folder.",
                 )
                 // A 409 is a taken name, or a drive that is being erased: Luna's code says which.
                 409 -> if (e.reason == "drive_erasing" && !e.message.isNullOrBlank()) {
@@ -278,7 +300,7 @@ object LunaApi {
                 401 -> ApiException(401, badTokenMessage())
                 403 -> ApiException(
                     403,
-                    "Your Luna account can open this folder but can't save files in it. Ask an Admin for Write on this folder.",
+                    "Luna won't save files in this folder. Choose another folder.",
                 )
                 404 -> ApiException(
                     404,
@@ -308,7 +330,7 @@ object LunaApi {
             }
         is IllegalStateException ->
             error.message
-                ?: "This phone couldn't store the sign-in safely. Photo upload can't start. Try signing in again."
+                ?: "This phone couldn't store the sign-in safely. Media upload can't start. Try signing in again."
         // Other exceptions carry developer text (JSON parse errors and the like),
         // never a sentence for a person.
         else -> "Something unexpected went wrong. Try again."
@@ -340,12 +362,15 @@ object LunaApi {
                 401 -> ApiException(401, badTokenMessage())
                 403 -> ApiException(
                     403,
-                    "Your Luna account can't save files in that folder. Ask an Admin for Write on this folder.",
+                    // Luna doesn't say whether this is a private folder, a
+                    // missing grant or a drive that isn't open. Don't blame a
+                    // role; give a step that works for everyone.
+                    "Luna won't save in this folder. Choose a folder you can save to in this app's Settings.",
                 )
                 else -> ApiException(
                     e.code,
                     e.message?.takeIf { it.isNotBlank() && it != genericError(e.code) }
-                        ?: "Luna couldn't start the photo upload. Try again.",
+                        ?: "Luna couldn't start the upload. Try again.",
                     e.reason,
                 )
             }

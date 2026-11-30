@@ -10,8 +10,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
 /**
- * Quiet photo-backup notifications. Progress is silent and updates in place.
- * Alerts fire only when backup cannot continue (expired token or last retry).
+ * Quiet media-backup notifications. Progress is silent and updates in place.
+ * Alerts fire only when backup cannot continue (expired token, unmatched
+ * version, or last retry), and repeated runs update the same notice instead of
+ * alerting again.
  */
 class BackupNotifications(private val context: Context) {
 
@@ -27,7 +29,7 @@ class BackupNotifications(private val context: Context) {
         if (!allowed()) return
         val note = NotificationCompat.Builder(context, PROGRESS_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Uploading photos")
+            .setContentTitle("Uploading media")
             .setContentText(
                 if (remaining == 1) "Uploading 1 item to Luna…"
                 else "Uploading $remaining items to Luna…"
@@ -41,13 +43,20 @@ class BackupNotifications(private val context: Context) {
         notify(PROGRESS_ID, note)
     }
 
-    fun showFailure(message: String) {
+    /**
+     * The upload stopped and cannot finish without the person. The same
+     * notification updates in place without alerting again, so a permanent
+     * problem is stated once instead of on every run.
+     */
+    fun showStopped(message: String) {
         if (!allowed()) return
         val note = NotificationCompat.Builder(context, ALERT_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_error)
-            .setContentTitle("Photo upload stopped")
+            .setContentTitle("Media upload stopped")
             .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .build()
         notify(STATUS_ID, note)
@@ -56,6 +65,14 @@ class BackupNotifications(private val context: Context) {
     fun clearProgress() {
         try {
             manager.cancel(PROGRESS_ID)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    /** The problem is gone: take the old stop notice out of the shade too. */
+    fun clearStopped() {
+        try {
+            manager.cancel(STATUS_ID)
         } catch (_: SecurityException) {
         }
     }
@@ -79,20 +96,20 @@ class BackupNotifications(private val context: Context) {
             manager.createNotificationChannel(
                 NotificationChannel(
                     PROGRESS_CHANNEL,
-                    "Photo upload progress",
+                    "Media upload progress",
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
-                    description = "Quiet progress while photos upload to Luna"
+                    description = "Quiet progress while media uploads to Luna"
                     setShowBadge(false)
                 }
             )
             manager.createNotificationChannel(
                 NotificationChannel(
                     ALERT_CHANNEL,
-                    "Photo upload alerts",
+                    "Media upload alerts",
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply {
-                    description = "When photo upload stops and needs you to act"
+                    description = "When media upload stops and needs you to act"
                 }
             )
         }
