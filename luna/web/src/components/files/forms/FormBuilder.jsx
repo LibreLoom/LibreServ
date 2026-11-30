@@ -37,6 +37,7 @@ import LayoutBlockCard, { WidthToggle } from "./LayoutBlockCard.jsx";
 import LogicEditor from "./LogicEditor.jsx";
 import RoutesEditor from "./RoutesEditor.jsx";
 import SectionCard from "./SectionCard.jsx";
+import VariablesEditor from "./VariablesEditor.jsx";
 import SlidePages from "../../common/SlidePages.jsx";
 import FormInput from "../../common/forms/FormInput.jsx";
 import FileBrowser from "../FileBrowser.jsx";
@@ -65,18 +66,22 @@ import { CAP } from "../../../lib/access.js";
 import {
   latestResponses,
   newQuestionId,
+  newVariableId,
   parseFormDocument,
   writeFormSeen,
 } from "../../../lib/formDocument.js";
 import {
   addFormOption,
   addFormQuestion,
+  addFormVariable,
   formCollabAdapter,
   moveFormQuestion,
   observeForm,
   patchFormQuestion,
+  patchFormVariable,
   removeFormOption,
   removeFormQuestion,
+  removeFormVariable,
   repairQuestionIds,
   seedFormSnapshot,
   setFormDescription,
@@ -591,6 +596,18 @@ function BuilderSession({
     setFocusNewId(id);
   }
 
+  function addVariable() {
+    edit((ydoc) => addFormVariable(ydoc, { id: newVariableId(), name: "", expression: "" }));
+  }
+
+  function patchVariable(id, patch) {
+    edit((ydoc) => patchFormVariable(ydoc, id, patch));
+  }
+
+  function removeVariable(id) {
+    edit((ydoc) => removeFormVariable(ydoc, id));
+  }
+
   function removeQuestion(question) {
     const run = () => {
       const removed = edit((ydoc) => removeFormQuestion(ydoc, question.id));
@@ -678,6 +695,11 @@ function BuilderSession({
   const variableList = useMemo(
     () => (Array.isArray(docVariables) ? docVariables : EMPTY_LIST).map((v) => ({ id: v.id, name: v.name?.trim() || "Untitled value" })),
     [docVariables],
+  );
+  /** Only answers can feed a formula, so layout blocks and sections are left out. */
+  const answerQuestions = useMemo(
+    () => questions.filter((q) => isInputType(q.type)),
+    [questions],
   );
   const orderedIds = useMemo(
     () => dragOrder ? dragOrder.filter((id) => byId.has(id)) : Array.from(byId.keys()),
@@ -980,6 +1002,15 @@ function BuilderSession({
                       <AddQuestionButton onAdd={addQuestion} />
                     </Motion.div>
                   )}
+
+                  <VariablesEditor
+                    variables={Array.isArray(docVariables) ? docVariables : EMPTY_LIST}
+                    questions={answerQuestions}
+                    canWrite={canWrite}
+                    onAdd={addVariable}
+                    onPatch={patchVariable}
+                    onRemove={removeVariable}
+                  />
 
                   <Motion.section
                     layout
@@ -1659,14 +1690,29 @@ function QuestionCard({
           />
         </div>
       ) : kind === "layout" ? (
-        <LayoutBlockCard
-          block={question}
-          canWrite={canWrite}
-          onPatch={onPatch}
-          onPickImage={onPickImage}
-          onRemove={undefined}
-          renderImage={renderPicture}
-        />
+        <>
+          <LayoutBlockCard
+            block={question}
+            canWrite={canWrite}
+            onPatch={onPatch}
+            onPickImage={onPickImage}
+            onRemove={undefined}
+            renderImage={renderPicture}
+          />
+          {canWrite && (question.type === "text" || question.type === "heading") ? (
+            <p className="flex items-center gap-1.5 text-xs text-secondary">
+              Can show calculated values
+              <InfoHint
+                label="Calculated values in text"
+                content={
+                  <>
+                    Type <InlinePill>{"{{name}}"}</InlinePill> to show a calculated value.
+                  </>
+                }
+              />
+            </p>
+          ) : null}
+        </>
       ) : (
       <>
       <input

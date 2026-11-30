@@ -2334,6 +2334,7 @@ async fn respond_submit_inner(
             |name: &str| previous_files.contains(name) || regular_file(&pending.join(name));
         validate_answers(&doc, &answers, Some(&can_attach))?;
         let new_files = attachments_in(&doc, &answers);
+        claims_fit_questions(&doc, &answers, &previous_files, &pending)?;
         check_form_room(&form, answers_payload_len(&answers) as u64)?;
         // Claim the pending uploads before the answer is written, so a
         // stored answer never names a file the sweep could still remove.
@@ -2626,6 +2627,46 @@ fn attachments_in(
         .collect()
 }
 
+/// A newly claimed upload must still suit the question that names it: its
+/// kind and size are checked against that question's rules, so a file sent
+/// for one question can't be used as another question's answer.
+fn claims_fit_questions(
+    doc: &Map<String, Value>,
+    answers: &Map<String, Value>,
+    previous: &std::collections::HashSet<String>,
+    pending: &FsPath,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    for q in form_questions(doc) {
+        let Some(kinds) = FileKinds::for_question(q) else {
+            continue;
+        };
+        let Some(value) = q
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| answers.get(id))
+        else {
+            continue;
+        };
+        let names: Vec<&str> = match value {
+            Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
+            other => other.as_str().into_iter().collect(),
+        };
+        for name in names {
+            if previous.contains(name) || !upload_name_ok(name) {
+                continue;
+            }
+            if kinds.ext_of(name).is_none() {
+                return Err(json_error(StatusCode::BAD_REQUEST, kinds.refusal()));
+            }
+            let size = std::fs::metadata(pending.join(name)).map_or(0, |m| m.len());
+            if size > upload_limit(q) as u64 {
+                return Err(too_large_for(upload_limit(q)));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// [`attachments_in`] for a stored record.
 fn record_attachments(
     doc: &Map<String, Value>,
@@ -2750,8 +2791,39 @@ async fn respond_upload_inner(
             "This form doesn't ask for files.",
         ));
     }
-    let (ext, bytes) =
-        read_multipart_file(multipart, MAX_UPLOAD_BYTES, upload_ext, ATTACH_KIND_MESSAGE).await?;
+    let (question_id, picked) = read_upload_parts(multipart, MAX_UPLOAD_BYTES).await?;
+    let (filename, bytes) =
+        picked.ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "Choose a file to attach."))?;
+    // Every upload is bound to one question and must suit that question's own
+    // rules. Submitting re-checks the same rules (see `claims_fit_questions`).
+    let id = question_id.as_deref().ok_or_else(|| {
+        json_error(
+            StatusCode::BAD_REQUEST,
+            "Choose which question this file answers.",
+        )
+    })?;
+    let question = form_questions(&doc)
+        .into_iter()
+        .find(|q| q.get("id").and_then(Value::as_str) == Some(id))
+        .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "That question isn't on this form."))?;
+    let kinds = FileKinds::for_question(question)
+        .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "This question doesn't take files."))?;
+    let ext = kinds
+        .ext_of(&filename)
+        .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, kinds.refusal()))?;
+    let (limit, refusal) = (upload_limit(question), kinds.refusal());
+    if bytes.len() > limit {
+        return Err(too_large_for(limit));
+    }
+    if bytes.is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "That file was empty. Choose another one and try again.",
+        ));
+    }
+    if !content_matches(ext, &bytes) {
+        return Err(json_error(StatusCode::BAD_REQUEST, refusal));
+    }
     // The quota check and the write are one step, so two uploads cannot both
     // squeeze into the last few bytes of a form's allowance.
     let lock = form_write_lock(&form.path);
@@ -2852,6 +2924,118 @@ async fn read_multipart_file(
         "Choose a file to attach.",
     ))
 }
+
+/// The files one question takes, from its type and `config.allowedFiles`.
+#[derive(Clone, Copy)]
+enum FileKinds {
+    Images,
+    Pdf,
+    Both,
+    PngOnly,
+}
+
+impl FileKinds {
+    /// The rule for an attachment-owning question, or `None` for any other type.
+    fn for_question(question: &Value) -> Option<Self> {
+        let config = question.get("config");
+        match question.get("type").and_then(Value::as_str)? {
+            "signature" => Some(Self::PngOnly),
+            "file" | "multi_file" => Some(
+                match config
+                    .and_then(|c| c.get("allowedFiles"))
+                    .and_then(Value::as_str)
+                {
+                    Some("images") => Self::Images,
+                    Some("pdf") => Self::Pdf,
+                    _ => Self::Both,
+                },
+            ),
+            _ => None,
+        }
+    }
+
+    /// The extension a file name may carry under this rule.
+    fn ext_of(self, filename: &str) -> Option<&'static str> {
+        upload_ext(filename).filter(|ext| match self {
+            Self::Images => *ext != "pdf",
+            Self::Pdf => *ext == "pdf",
+            Self::Both => true,
+            Self::PngOnly => *ext == "png",
+        })
+    }
+
+    /// The plain sentence a refused file gets.
+    fn refusal(self) -> &'static str {
+        match self {
+            Self::Images => "This question only takes images.",
+            Self::Pdf => "This question only takes PDF files.",
+            Self::Both => "This question only takes images or PDF files.",
+            Self::PngOnly => "This question only takes PNG images.",
+        }
+    }
+}
+
+/// The largest file a question takes: its `config.maxFileMb` when that is a
+/// positive number, never more than the [`MAX_UPLOAD_BYTES`] cap.
+fn upload_limit(question: &Value) -> usize {
+    question
+        .get("config")
+        .and_then(|c| c.get("maxFileMb"))
+        .and_then(Value::as_f64)
+        .filter(|mb| mb.is_finite() && *mb > 0.0)
+        .map_or(MAX_UPLOAD_BYTES, |mb| {
+            ((mb * 1024.0 * 1024.0) as usize).min(MAX_UPLOAD_BYTES)
+        })
+}
+
+fn too_large_for(limit: usize) -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!(
+            "That file is over {} MB. Choose a smaller one.",
+            limit as f64 / (1024.0 * 1024.0)
+        ),
+    )
+}
+
+/// Every part of an upload body: the optional `question_id` text part (in any
+/// position) and the first `file` part, each capped at `max` bytes.
+async fn read_upload_parts(
+    multipart: &mut Multipart,
+    max: usize,
+) -> Result<(Option<String>, Option<PickedUpload>), (StatusCode, Json<Value>)> {
+    let torn = || {
+        json_error(
+            StatusCode::BAD_REQUEST,
+            "That file didn't come through whole. Try choosing it again.",
+        )
+    };
+    let mut question_id = None;
+    let mut picked = None;
+    while let Some(mut field) = multipart.next_field().await.map_err(|_| torn())? {
+        let name = field.name().map(str::to_string);
+        let filename = field.file_name().unwrap_or("").to_string();
+        if name.as_deref() == Some("question_id") {
+            let text = field.text().await.map_err(|_| torn())?;
+            question_id = Some(text.trim().to_string()).filter(|id| !id.is_empty());
+            continue;
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = field.chunk().await.map_err(|_| torn())? {
+            if bytes.len().saturating_add(chunk.len()) > max {
+                return Err(too_large_for(max));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if name.as_deref() == Some("file") && picked.is_none() {
+            picked = Some((filename, bytes));
+        }
+    }
+    Ok((question_id, picked))
+}
+
+/// A file as the browser named it, and its bytes.
+type PickedUpload = (String, Vec<u8>);
 
 /// Everything on one form — answers database, sent attachments, pictures,
 /// and unsent uploads — stays under the form quota, and the drive keeps a

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import FormResponder from "./FormResponder.jsx";
 import { draftKey, formFingerprint, loadDraft, saveDraft } from "../../../lib/formDraft.js";
@@ -480,6 +480,25 @@ describe("FormResponder", () => {
     fireEvent.click(await screen.findByText("No answers saved"));
     await screen.findByText(/Changing your answers/i);
     expect(screen.queryByText(/Attached:/)).toBeNull();
+  });
+
+  it("sends the question id with every file upload so lunad applies that question's rules", async () => {
+    const fetchMock = vi.fn(async (url, _options = {}) =>
+      String(url).endsWith("/respond-file") ? okJson({ ok: true, name: "0123456789abcdef.pdf" }) : okJson({}));
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [{ id: "q_f", type: "file", label: "Receipt" }],
+    });
+    await screen.findByText("Receipt");
+    const input = document.querySelector('input[type="file"]');
+    const pdf = new File(["%PDF-1.1"], "scan.pdf", { type: "application/pdf" });
+    fireEvent.change(input, { target: { files: [pdf] } });
+    await screen.findByText(/Attached:/);
+    const upload = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/respond-file"));
+    const sent = /** @type {FormData} */ (upload?.[1]?.body);
+    expect(sent.get("question_id")).toBe("q_f");
+    expect(sent.get("file")).toBeInstanceOf(File);
   });
 
   it("reads a picture's description aloud, falling back to the question", async () => {
@@ -1062,6 +1081,139 @@ describe("FormResponder answer types", () => {
       q_t: "09:30",
       q_r: { start: "2026-03-01", end: "2026-03-05" },
     });
+  });
+});
+
+describe("FormResponder switches, ranking and matrix", () => {
+  it("sends an untouched switch as off and a switched one as on", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [{ id: "q_t", type: "toggle", label: "Email me updates" }],
+    });
+
+    const sw = await screen.findByRole("switch", { name: "Email me updates" });
+    expect(sw).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByText("Off")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_t: false });
+  });
+
+  it("sends a switched-on toggle as true", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [{ id: "q_t", type: "toggle", label: "Email me updates" }],
+    });
+
+    fireEvent.click(await screen.findByRole("switch", { name: "Email me updates" }));
+    expect(screen.getByText("On")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_t: true });
+  });
+
+  it("starts a ranking in the option order and blocks sending until the person moves or keeps it", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        {
+          id: "q_rk",
+          type: "ranking",
+          label: "Favorite fruit",
+          required: true,
+          config: { options: ["Apples", "Pears", "Plums"] },
+        },
+      ],
+    });
+
+    const items = await screen.findAllByRole("listitem");
+    expect(items[0]).toHaveTextContent("Apples");
+    expect(items[1]).toHaveTextContent("Pears");
+    expect(items[2]).toHaveTextContent("Plums");
+
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
+    expect(lastPost(fetchMock)).toBeNull();
+  });
+
+  it("submits a ranking after the person moves an option", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        {
+          id: "q_rk",
+          type: "ranking",
+          label: "Favorite fruit",
+          required: true,
+          config: { options: ["Apples", "Pears", "Plums"] },
+        },
+      ],
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Move Pears up" }));
+    expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("Pears");
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_rk: ["Pears", "Apples", "Plums"] });
+  });
+
+  it("submits a ranking kept in its starting order with Keep this order", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        {
+          id: "q_rk",
+          type: "ranking",
+          label: "Favorite fruit",
+          required: true,
+          config: { options: ["Apples", "Pears", "Plums"] },
+        },
+      ],
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Keep this order" }));
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_rk: ["Apples", "Pears", "Plums"] });
+  });
+
+  it("submits a matrix only after every row has a pick", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        {
+          id: "q_m",
+          type: "matrix",
+          label: "Rate the trip",
+          required: true,
+          config: { rows: ["Food", "Service"], columns: ["Poor", "Good"] },
+        },
+      ],
+    });
+
+    const food = await screen.findByRole("radiogroup", { name: "Food" });
+    const service = screen.getByRole("radiogroup", { name: "Service" });
+    fireEvent.click(within(food).getByRole("radio", { name: "Good" }));
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
+    expect(lastPost(fetchMock)).toBeNull();
+
+    fireEvent.click(within(service).getByRole("radio", { name: "Poor" }));
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_m: { Food: "Good", Service: "Poor" } });
   });
 });
 

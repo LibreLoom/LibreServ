@@ -33,7 +33,12 @@ import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
 import FormBuilder from "./FormBuilder.jsx";
 import { driveSource, FileSourceProvider, shareSource } from "../../../lib/fileSource.jsx";
-import { patchFormQuestion, setFormSetting } from "../../../lib/formYDoc.js";
+import {
+  addFormVariable,
+  patchFormQuestion,
+  patchFormVariable,
+  setFormSetting,
+} from "../../../lib/formYDoc.js";
 
 vi.mock("../../share/ShareSheet.jsx", () => ({
   default: ({ startWithNewLink }) => (
@@ -56,6 +61,8 @@ vi.mock("../../../lib/formYDoc.js", async (importOriginal) => {
     ...actual,
     patchFormQuestion: vi.fn(actual.patchFormQuestion),
     setFormSetting: vi.fn(actual.setFormSetting),
+    addFormVariable: vi.fn(actual.addFormVariable),
+    patchFormVariable: vi.fn(actual.patchFormVariable),
   };
 });
 
@@ -605,8 +612,38 @@ describe("FormBuilder editing", () => {
     mountBuilder();
     await screen.findByDisplayValue("Drink?");
     fireEvent.click(await screen.findByRole("button", { name: /Question to check/ }));
-    expect(await screen.findByText("Calculated values")).toBeInTheDocument();
+    // The Calculated values card and the logic picker both carry the title now.
+    expect((await screen.findAllByText("Calculated values")).length).toBeGreaterThan(0);
     expect(await screen.findByText("Total price")).toBeInTheDocument();
+  });
+
+  it("adds a calculated value, names it, and offers the helper line on text blocks", async () => {
+    stubForm();
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add a calculated value" }));
+    await waitFor(() =>
+      expect(addFormVariable).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ id: expect.stringMatching(/^v_/), name: "", expression: "" }),
+      ),
+    );
+    const name = await screen.findByLabelText("Value name");
+    fireEvent.change(name, { target: { value: "Total" } });
+    await waitFor(() =>
+      expect(patchFormVariable).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.stringMatching(/^v_/),
+        { name: "Total" },
+      ),
+    );
+    expect(screen.getByDisplayValue("Total")).toBeInTheDocument();
+
+    // A heading block says how to drop a calculated value into its text.
+    fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Heading/ }));
+    expect(await screen.findByText("Can show calculated values")).toBeInTheDocument();
   });
 
   it("sets a question's width and where a section goes next", async () => {

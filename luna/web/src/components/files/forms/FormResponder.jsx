@@ -142,6 +142,18 @@ function stateOf(states, item) {
   return states.get(item.id) ?? { visible: true, required: item.required === true, enabled: true };
 }
 
+/**
+ * The answer a question counts as right now. A switch always sits on or off,
+ * so until the person touches it, it is off (false) and is sent that way.
+ * @param {FormQuestion} question
+ * @param {Record<string, unknown>} answers
+ */
+function answerFor(question, answers) {
+  const value = answers[question.id];
+  if (question.type === "toggle") return typeof value === "boolean" ? value : false;
+  return value;
+}
+
 /** A trimmed text setting, or "" when it is missing or not text. */
 function settingText(settings, key) {
   const value = settings?.[key];
@@ -441,7 +453,9 @@ function Responder({
     /** @type {Record<string, unknown>} */
     const body = {};
     for (const q of shown) {
-      if (!isLayoutType(q.type) && stateOf(states, q).enabled && q.id in answers) body[q.id] = answers[q.id];
+      if (!isLayoutType(q.type) && stateOf(states, q).enabled && (q.id in answers || q.type === "toggle")) {
+        body[q.id] = answerFor(q, answers);
+      }
     }
     return body;
   }
@@ -454,7 +468,7 @@ function Responder({
       if (isLayoutType(q.type)) continue;
       const state = stateOf(states, q);
       if (!state.enabled) continue;
-      const value = answers[q.id];
+      const value = answerFor(q, answers);
       if (state.required && !isAnswered(q, value)) {
         next[q.id] = "This one needs an answer.";
         continue;
@@ -718,7 +732,7 @@ function Responder({
                             count={numbering.count}
                             layoutRevision={layoutRevision}
                             session={session}
-                            value={answers[question.id]}
+                            value={answerFor(question, answers)}
                             error={errors[question.id] || ""}
                             required={stateOf(states, question).required}
                             disabled={!stateOf(states, question).enabled}
@@ -1206,7 +1220,7 @@ function QuestionField({
   async function upload(file) {
     onUploadBusy?.(true);
     try {
-      return await uploadAnswerFile(token, sharePassword, file);
+      return await uploadAnswerFile(token, sharePassword, question.id, file);
     } finally {
       onUploadBusy?.(false);
     }
@@ -1232,7 +1246,7 @@ function QuestionField({
     onUploadBusy?.(true);
     setUploadError("");
     try {
-      const name = await uploadAnswerFile(token, sharePassword, file);
+      const name = await uploadAnswerFile(token, sharePassword, question.id, file);
       setFileLabel(file.name);
       onAnswer(name);
       haptic("success");
@@ -1539,11 +1553,13 @@ const TEXT_TYPES = new Set(["short_text", "email", "phone", "url", "password"]);
  * under, which is what the answer holds.
  * @param {string} token
  * @param {string | undefined} sharePassword
+ * @param {string} questionId  The question this file answers; lunad checks its rules.
  * @param {File | Blob} file
  * @returns {Promise<string>}
  */
-async function uploadAnswerFile(token, sharePassword, file) {
+async function uploadAnswerFile(token, sharePassword, questionId, file) {
   const body = new FormData();
+  body.append("question_id", questionId);
   body.append("file", file, /** @type {File} */ (file).name || "signature.png");
   const headers = withCsrfHeaders("POST");
   if (sharePassword) headers["X-Share-Password"] = sharePassword;

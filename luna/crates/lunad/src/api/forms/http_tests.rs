@@ -385,28 +385,7 @@ async fn cap_blocks_new_answers_and_uploads_wait_until_sent() {
     let (_dir, app, state) = test_app(mount.path());
     let token = insert_link(&state, "rsvp.lunaform", crate::access::CAP_RESPOND);
 
-    let boundary = "----lunaformboundary";
-    let mut raw = Vec::new();
-    raw.extend(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"note.pdf\"\r\nContent-Type: application/pdf\r\n\r\n"
-        )
-        .as_bytes(),
-    );
-    raw.extend(b"%PDF-1.1\n");
-    raw.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let mut http = HttpReq::builder()
-        .method(Method::POST)
-        .uri(format!("/s/{token}/respond-file"))
-        .header(
-            "content-type",
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .header("accept", "application/json")
-        .body(Body::from(raw))
-        .unwrap();
-    http.extensions_mut().insert(ConnectInfo(CLIENT));
-    let res = call(&app, http).await;
+    let res = send_upload(&app, &token, Some("q_file"), "r.pdf", b"%PDF-1.1\n").await;
     assert_eq!(res.status(), StatusCode::OK, "{:?}", res.status());
     let uploaded = body_json(res).await;
     let name = uploaded["name"].as_str().unwrap().to_string();
@@ -476,28 +455,7 @@ const FILE_FORM: &str = r#"{
 
 /// Upload one small PDF through a respond link; returns the minted name.
 async fn upload_pdf(app: &axum::Router, token: &str) -> String {
-    let boundary = "----lunaformboundary";
-    let mut raw = Vec::new();
-    raw.extend(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"r.pdf\"\r\nContent-Type: application/pdf\r\n\r\n"
-        )
-        .as_bytes(),
-    );
-    raw.extend(b"%PDF-1.1\n");
-    raw.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let mut http = HttpReq::builder()
-        .method(Method::POST)
-        .uri(format!("/s/{token}/respond-file"))
-        .header(
-            "content-type",
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .header("accept", "application/json")
-        .body(Body::from(raw))
-        .unwrap();
-    http.extensions_mut().insert(ConnectInfo(CLIENT));
-    let res = call(app, http).await;
+    let res = send_upload(app, &token, Some("q_file"), "r.pdf", b"%PDF-1.1\n").await;
     assert_eq!(res.status(), StatusCode::OK);
     body_json(res).await["name"].as_str().unwrap().to_string()
 }
@@ -1936,4 +1894,252 @@ async fn summary_keeps_values_for_checkbox_switch_and_rating_questions() {
     assert_eq!(by("q_1")["values"][0]["value"], Value::Bool(true));
     assert_eq!(by("q_2")["values"].as_array().unwrap().len(), 2);
     assert_eq!(by("q_3")["values"].as_array().unwrap().len(), 0);
+}
+
+const CLAIM_FORM: &str = r#"{
+    "version": 1,
+    "title": "Claims",
+    "settings": { "collecting": true, "allowEdits": true },
+    "questions": [
+        { "id": "q_many", "type": "multi_file", "label": "Receipts" },
+        { "id": "q_sig", "type": "signature", "label": "Sign here" }
+    ]
+}"#;
+
+const UPLOAD_PNG: &[u8] = b"\x89PNG\r\n\x1a\nsigned page";
+
+/// One upload request: the optional question id part, then the file part.
+async fn send_upload(
+    app: &axum::Router,
+    token: &str,
+    question_id: Option<&str>,
+    filename: &str,
+    bytes: &[u8],
+) -> axum::response::Response {
+    let boundary = "----lunaformboundary";
+    let mut raw = Vec::new();
+    if let Some(id) = question_id {
+        raw.extend(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"question_id\"\r\n\r\n{id}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    raw.extend(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    raw.extend(bytes);
+    raw.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let mut http = HttpReq::builder()
+        .method(Method::POST)
+        .uri(format!("/s/{token}/respond-file"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .header("accept", "application/json")
+        .body(Body::from(raw))
+        .unwrap();
+    http.extensions_mut().insert(ConnectInfo(CLIENT));
+    call(app, http).await
+}
+
+/// Upload with a question id and return the minted name, asserting success.
+async fn upload_for(
+    app: &axum::Router,
+    token: &str,
+    question_id: &str,
+    filename: &str,
+    bytes: &[u8],
+) -> String {
+    let res = send_upload(app, token, Some(question_id), filename, bytes).await;
+    assert_eq!(res.status(), StatusCode::OK, "{filename}");
+    body_json(res).await["name"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn multi_file_and_signature_attachments_are_claimed_and_removed_with_the_response() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("claims.lunaform"), CLAIM_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "claims.lunaform", crate::access::CAP_RESPOND);
+    let files = files_dir(&state, "claims.lunaform");
+
+    let first = upload_for(&app, &token, "q_many", "receipt.pdf", b"%PDF-1.1\nfirst").await;
+    let second = upload_for(&app, &token, "q_many", "photo.png", UPLOAD_PNG).await;
+    let sig = upload_for(&app, &token, "q_sig", "sign.png", UPLOAD_PNG).await;
+    assert!(files.join(super::PENDING_DIR).join(&first).is_file());
+    assert!(files.join(super::PENDING_DIR).join(&second).is_file());
+    assert!(files.join(super::PENDING_DIR).join(&sig).is_file());
+
+    let body = format!(r#"{{"answers":{{"q_many":["{first}","{second}"],"q_sig":"{sig}"}}}}"#);
+    let res = call(
+        &app,
+        req(Method::POST, &format!("/s/{token}/respond"), &body),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let id = body_json(res).await["id"].as_str().unwrap().to_string();
+    // Sending claims all three out of pending into the form's files folder.
+    for name in [&first, &second, &sig] {
+        assert!(files.join(name).is_file(), "{name}");
+        assert!(!files.join(super::PENDING_DIR).join(name).exists(), "{name}");
+    }
+
+    let form = {
+        let conn = state.db.lock().unwrap();
+        super::resolve_form(&conn, "photos", "claims.lunaform").unwrap()
+    };
+    let _ = super::delete_response(&state, "photos", &form, Some(&id)).unwrap();
+    for name in [&first, &second, &sig] {
+        assert!(!files.join(name).exists(), "{name} should be removed");
+    }
+}
+
+#[tokio::test]
+async fn attachment_questions_refuse_files_outside_their_allowed_kinds() {
+    let mount = tempfile::tempdir().unwrap();
+    let doc = r#"{
+        "version": 1,
+        "title": "Kinds",
+        "settings": { "collecting": true, "allowEdits": true },
+        "questions": [
+            { "id": "q_any", "type": "file", "label": "Anything" },
+            { "id": "q_img", "type": "file", "label": "Photo", "config": { "allowedFiles": "images" } },
+            { "id": "q_pdf", "type": "multi_file", "label": "Pages", "config": { "allowedFiles": "pdf" } },
+            { "id": "q_sig", "type": "signature", "label": "Sign here" }
+        ]
+    }"#;
+    std::fs::write(mount.path().join("kinds.lunaform"), doc).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "kinds.lunaform", crate::access::CAP_RESPOND);
+
+    // Default (both): a text file is refused with the images-or-PDF sentence.
+    let res = send_upload(&app, &token, Some("q_any"), "notes.txt", b"hello").await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(res).await["error"],
+        "This question only takes images or PDF files."
+    );
+    // The default question takes both kinds.
+    upload_for(&app, &token, "q_any", "scan.pdf", b"%PDF-1.1\nscan").await;
+    upload_for(&app, &token, "q_any", "photo.png", UPLOAD_PNG).await;
+
+    // Images only: a PDF is refused.
+    let res = send_upload(&app, &token, Some("q_img"), "scan.pdf", b"%PDF-1.1\nscan").await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(res).await["error"],
+        "This question only takes images."
+    );
+    // A PDF renamed to a photo fails the content check with the same sentence.
+    let res = send_upload(&app, &token, Some("q_img"), "photo.jpg", b"%PDF-1.1\nscan").await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(res).await["error"],
+        "This question only takes images."
+    );
+
+    // PDF only: a PNG photo is refused.
+    let res = send_upload(&app, &token, Some("q_pdf"), "photo.png", UPLOAD_PNG).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(res).await["error"],
+        "This question only takes PDF files."
+    );
+
+    // Signature: a JPG is refused, a PNG is accepted.
+    let res = send_upload(&app, &token, Some("q_sig"), "sign.jpg", b"\xFF\xD8\xFF\xE0jpeg").await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(res).await["error"],
+        "This question only takes PNG images."
+    );
+    upload_for(&app, &token, "q_sig", "sign.png", UPLOAD_PNG).await;
+
+    // An id that is not on the form is refused in plain words.
+    let res = send_upload(&app, &token, Some("q_missing"), "sign.png", UPLOAD_PNG).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(res).await["error"],
+        "That question isn't on this form."
+    );
+}
+
+#[tokio::test]
+async fn attachment_questions_refuse_files_over_their_own_limit() {
+    let mount = tempfile::tempdir().unwrap();
+    let doc = r#"{
+        "version": 1,
+        "title": "Scans",
+        "settings": { "collecting": true, "allowEdits": true },
+        "questions": [
+            { "id": "q_small", "type": "file", "label": "Scan", "config": { "maxFileMb": 1 } }
+        ]
+    }"#;
+    std::fs::write(mount.path().join("scans.lunaform"), doc).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "scans.lunaform", crate::access::CAP_RESPOND);
+
+    // Just over one mebibyte is refused, and the message names the limit.
+    let mut too_big = b"%PDF-1.1\n".to_vec();
+    too_big.resize(1024 * 1024 + 1, b'0');
+    let res = send_upload(&app, &token, Some("q_small"), "scan.pdf", &too_big).await;
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        body_json(res).await["error"],
+        "That file is over 1 MB. Choose a smaller one."
+    );
+
+    // Half a mebibyte is accepted.
+    let mut fits = b"%PDF-1.1\n".to_vec();
+    fits.resize(512 * 1024, b'0');
+    upload_for(&app, &token, "q_small", "scan.pdf", &fits).await;
+}
+
+#[tokio::test]
+async fn signature_upload_accepts_a_png() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("claims.lunaform"), CLAIM_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "claims.lunaform", crate::access::CAP_RESPOND);
+    let files = files_dir(&state, "claims.lunaform");
+
+    let name = upload_for(&app, &token, "q_sig", "sign.png", UPLOAD_PNG).await;
+    assert!(name.ends_with(".png"), "{name}");
+    assert!(files.join(super::PENDING_DIR).join(&name).is_file());
+}
+
+#[tokio::test]
+async fn uploads_without_a_question_are_refused_and_claims_recheck_the_question() {
+    let mount = tempfile::tempdir().unwrap();
+    let doc = r#"{
+        "version": 1,
+        "title": "Bind",
+        "settings": { "collecting": true, "allowEdits": true },
+        "questions": [
+            { "id": "q_sig", "type": "signature", "label": "Sign here" },
+            { "id": "q_doc", "type": "file", "label": "Doc" }
+        ]
+    }"#;
+    std::fs::write(mount.path().join("bind.lunaform"), doc).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "bind.lunaform", crate::access::CAP_RESPOND);
+
+    let res = send_upload(&app, &token, None, "scan.pdf", b"%PDF-1.1\nscan").await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // A PDF sent for the document question can't be claimed as the signature.
+    let pdf = upload_for(&app, &token, "q_doc", "scan.pdf", b"%PDF-1.1\nscan").await;
+    let body = format!(r#"{{"answers":{{"q_sig":"{pdf}"}}}}"#);
+    let res = call(
+        &app,
+        req(Method::POST, &format!("/s/{token}/respond"), &body),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
