@@ -47,21 +47,25 @@ function renderBrowser(props = {}) {
 }
 
 describe("FileBrowser", () => {
-  it("offers Try again and Universal Search on listing failures", async () => {
+  it("offers Try again and Universal Search when the folder is not found", async () => {
     const seen = vi.fn();
     window.addEventListener("luna:open-file-search", seen);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(
-        JSON.stringify({ error: "Gone.", code: "not_found" }),
-        { status: 404, headers: { "Content-Type": "application/json" } },
-      )),
-    );
+    const fetchMock = vi.fn(async () => new Response(
+      JSON.stringify({ error: "Gone.", code: "not_found" }),
+      { status: 404, headers: { "Content-Type": "application/json" } },
+    ));
+    vi.stubGlobal("fetch", fetchMock);
     renderBrowser();
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Use Universal Search to look for it.");
+    expect(alert).toHaveTextContent("Luna can't find this folder.");
+    expect(alert).not.toHaveTextContent("deleted");
     await userEvent.click(within(alert).getByRole("button", { name: "Universal Search" }));
     expect(seen).toHaveBeenCalled();
+    // A folder that is really there can answer 404 once (a stale listing or a
+    // delete racing the read); never leave the person without a way to re-check.
+    const before = fetchMock.mock.calls.length;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before));
     window.removeEventListener("luna:open-file-search", seen);
   });
 

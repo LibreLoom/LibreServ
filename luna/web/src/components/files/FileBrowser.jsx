@@ -59,7 +59,9 @@ function isMissingDriveDb(error) {
     .includes("database for this drive is missing");
 }
 
-const FOLDER_GONE_MESSAGE = "This folder isn't here anymore. It may have been deleted.";
+// A missing folder is not always deleted: a listing can be stale, a folder can
+// be moved outside Luna, or a lookup can race a write. Say only what Luna saw.
+const FOLDER_GONE_MESSAGE = "Luna can't find this folder.";
 
 /** How long a folder may load before the list says it's still working. */
 const SLOW_LISTING_MS = 1500;
@@ -2665,18 +2667,16 @@ export default function FileBrowser({
                     </>
                   ) : null}
                 </p>
-                {isFolderGone(listing.error) ? null : (
-                  <Button
-                    variant="outline"
-                    surface={surface}
-                    size="sm"
-                    className="mt-4"
-                    disabled={listing.isFetching}
-                    onClick={() => listing.refetch()}
-                  >
-                    Try again
-                  </Button>
-                )}
+                <Button
+                  variant="outline"
+                  surface={surface}
+                  size="sm"
+                  className="mt-4"
+                  disabled={listing.isFetching}
+                  onClick={() => listing.refetch()}
+                >
+                  Try again
+                </Button>
               </li>
             ) : isFiltered ? (
             <li

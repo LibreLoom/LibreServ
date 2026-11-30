@@ -224,7 +224,10 @@ fn file_list_entry(
         }));
     }
     let drive = drive_row(state, id).map_err(map_files_err)?;
-    let stat = files::stat_at(&drive, rel).map_err(map_files_err)?;
+    // Only whether this path is a folder is needed here; counting the folder's
+    // children would walk the whole listing a second time (and a child leaving
+    // mid-walk must not make the folder itself look missing).
+    let stat = files::stat_kind_at(&drive, rel).map_err(map_files_err)?;
     if stat.kind == "dir" {
         return Ok(None);
     }
@@ -1511,7 +1514,7 @@ fn photos_folder_root(
     rel: &str,
 ) -> Result<std::path::PathBuf, (StatusCode, Json<Value>)> {
     let drive = drive_row(state, id).map_err(map_files_err)?;
-    let stat = files::stat_at(&drive, rel).map_err(map_files_err)?;
+    let stat = files::stat_kind_at(&drive, rel).map_err(map_files_err)?;
     if stat.kind != "dir" {
         return Err(json_error(
             StatusCode::BAD_REQUEST,

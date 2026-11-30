@@ -1271,6 +1271,36 @@ fn canonical_rel_gives_every_spelling_one_form() {
 }
 
 #[test]
+fn a_child_that_vanishes_mid_listing_is_skipped() {
+    // A save renames its temp file into place and a delete lands while the
+    // listing walks; neither may make the folder itself read as missing.
+    assert!(matches!(
+        skip_vanished::<std::fs::Metadata>(Err(std::io::Error::from(std::io::ErrorKind::NotFound))),
+        Ok(None)
+    ));
+    assert_eq!(skip_vanished(Ok(7u8)).unwrap(), Some(7));
+    assert!(matches!(
+        skip_vanished::<u8>(Err(std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        ))),
+        Err(FilesError::Io(ref e)) if e.kind() == std::io::ErrorKind::PermissionDenied
+    ));
+}
+
+#[test]
+fn a_kind_stat_skips_a_folders_children() {
+    let (_dir, conn, id) = drive_dir();
+    mkdir(&conn, &id, "folder").unwrap();
+    create(&conn, &id, "folder/a.txt").unwrap();
+    let drive = db::get_drive(&conn, &id).unwrap().unwrap();
+    let full = stat_at(&drive, "folder").unwrap();
+    assert_eq!(full.children.unwrap().files, 1);
+    let light = stat_kind_at(&drive, "folder").unwrap();
+    assert_eq!(light.kind, "dir");
+    assert!(light.children.is_none());
+}
+
+#[test]
 fn alternate_spellings_see_the_same_files_and_grants() {
     // The filesystem, the listing index and capability checks must all
     // answer `a//b` and `a/./b` the way `a/b` answers — a spelling that

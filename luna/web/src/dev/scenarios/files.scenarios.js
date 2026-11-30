@@ -96,7 +96,7 @@ export default [
   },
   {
     id: "files/missing-folder", area: A, title: "Link to a folder that no longer exists", url: "/files/d1?path=Gone%2FForever",
-    check: ["Says the folder isn't here anymore, not 'unplugged'", "Offers a way back to Files"],
+    check: ["Says Luna can't find the folder, not 'unplugged'", "Offers Try again and a way back to Files"],
   },
   {
     id: "files/moved-link", area: A, title: "Old link to a moved folder", url: "/files/d1?path=Old%20place",

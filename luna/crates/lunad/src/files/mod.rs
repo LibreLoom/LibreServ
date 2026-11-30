@@ -471,6 +471,19 @@ fn list_dir_unstamped(
     Ok(entries)
 }
 
+/// An entry that vanished between `read_dir` and its metadata is a normal race
+/// on a drive that people and programs write to: a save renames its temp file
+/// into place, a delete or a move lands mid-walk. Skipping it keeps the rest of
+/// the folder; failing the whole listing made the folder itself read "not
+/// found".
+fn skip_vanished<T>(result: std::io::Result<T>) -> Result<Option<T>, FilesError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(FilesError::Io(e)),
+    }
+}
+
 /// Read one directory into sorted entries, showing each private item under
 /// its real name.
 /// `private` maps on-disk names to rows (see [`crate::private::children_of`]);
@@ -486,7 +499,9 @@ pub fn read_dir_entries_in(
     let mut entries = Vec::new();
     let read = std::fs::read_dir(dir).map_err(FilesError::Io)?;
     for entry in read {
-        let entry = entry.map_err(FilesError::Io)?;
+        let Some(entry) = skip_vanished(entry)? else {
+            continue;
+        };
         // Skip names that aren't losslessly UTF-8: a lossy mangle would show a
         // file the UI can never resolve back to its real bytes (stranding it),
         // and two distinct names could collide in the index.
@@ -494,11 +509,16 @@ pub fn read_dir_entries_in(
         let Some(name) = file_name.to_str() else {
             continue;
         };
-        let meta = entry.metadata().map_err(FilesError::Io)?;
+        // Luna's own bookkeeping and temp names are skipped by name, before
+        // their metadata: a `.part` file being renamed into place is exactly
+        // the entry most likely to vanish under the walk.
         let item = private.get(name);
         if item.is_none() && (is_internal_temp(name) || is_photos_marker(name)) {
             continue;
         }
+        let Some(meta) = skip_vanished(entry.metadata())? else {
+            continue;
+        };
         let shown = item.map_or(name, |i| i.name());
         let kind = if meta.file_type().is_dir() {
             "dir"
@@ -652,6 +672,19 @@ pub fn stat(
 
 /// [`stat`] for a drive row already in hand.
 pub fn stat_at(drive: &DriveRow, rel: &str) -> Result<FileStat, FilesError> {
+    stat_at_ex(drive, rel, true)
+}
+
+/// [`stat_at`] without counting a folder's children.
+///
+/// The listing route asks what every browsed path is before it lists it; asking
+/// `stat_at` walked the whole folder there for counts the answer throws away.
+/// Callers that need `children` use [`stat_at`].
+pub fn stat_kind_at(drive: &DriveRow, rel: &str) -> Result<FileStat, FilesError> {
+    stat_at_ex(drive, rel, false)
+}
+
+fn stat_at_ex(drive: &DriveRow, rel: &str, count_children: bool) -> Result<FileStat, FilesError> {
     let root = PathBuf::from(&drive.mount_point);
     let rel = canonical_rel(rel)?;
     let real = real_rel(&root, &rel).into_owned();
@@ -678,7 +711,7 @@ pub fn stat_at(drive: &DriveRow, rel: &str) -> Result<FileStat, FilesError> {
             created: None,
             hidden: true,
             link_target: None,
-            children: Some(ChildCounts {
+            children: count_children.then_some(ChildCounts {
                 dirs: 0,
                 files: 0,
                 other: 0,
@@ -724,7 +757,7 @@ pub fn stat_at(drive: &DriveRow, rel: &str) -> Result<FileStat, FilesError> {
     } else {
         None
     };
-    let children = if file_type.is_dir() {
+    let children = if count_children && file_type.is_dir() {
         let entries = read_dir_entries_in(
             &path,
             &crate::private::children_of(&root, &rel),
