@@ -392,7 +392,11 @@ describe("ProtectSheet", () => {
     });
     renderSheet();
     await user.click(await screen.findByRole("button", { name: "Back up now" }));
-    expect(await screen.findByText("Backup is full, so the copy of photos stopped.")).toBeInTheDocument();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Backup is full, so the copy of photos stopped.");
+    // The refusal sits on an inverted card, so its words take that card's text color.
+    expect(alert.className).toContain("text-secondary");
+    expect(alert.closest(".surface-primary")).not.toBeNull();
   });
 
   it("offers Back up anyway for a blocked mass-delete and sends the override", async () => {

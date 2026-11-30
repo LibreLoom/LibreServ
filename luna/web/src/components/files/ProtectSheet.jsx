@@ -426,7 +426,11 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
         }
         onClose={onClose}
       >
-        {error && <InlineError className="mb-3">{error}</InlineError>}
+        {error && (
+          <div className="mb-3 rounded-large-element surface-primary p-4">
+            <InlineError surface="primary">{error}</InlineError>
+          </div>
+        )}
 
         <div className="mb-5 space-y-1">
           {isOthersPrivate ? (
