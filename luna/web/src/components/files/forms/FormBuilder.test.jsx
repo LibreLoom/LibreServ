@@ -27,7 +27,7 @@ vi.mock("../office/collabSocket.js", () => ({
     sendSaved() {}
   },
 }));
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
@@ -446,8 +446,48 @@ describe("FormBuilder editing", () => {
     await screen.findByDisplayValue("Dish?");
     expect(screen.queryByText(/Tell me when someone answers/i)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
-    fireEvent.click(await screen.findByRole("option", { name: /Email/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Email/ }));
     await waitFor(() => expect(screen.getAllByLabelText(/^Question \d$/)).toHaveLength(3));
+  });
+
+  it("adds a section and a heading from the menu and renders their cards", async () => {
+    stubForm();
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+
+    // The menu groups the types: Questions first, then Layout, where sections live.
+    fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
+    const menu = await screen.findByRole("menu", { name: "Add a question" });
+    expect(within(menu).getByText("Questions")).toBeInTheDocument();
+    expect(within(menu).getByText("Layout")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: /Section/ }));
+    const page = await screen.findByRole("region", { name: "Page 1" });
+    expect(within(page).getByLabelText("Section title")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Heading/ }));
+    const heading = await screen.findByLabelText("Heading");
+    expect(heading.closest("[data-layout-block]")).toHaveAttribute("data-layout-block", "heading");
+
+    // Layout blocks and sections take no number: the two questions still read 1 of 2 and 2 of 2.
+    expect(screen.getByText("1 of 2")).toBeInTheDocument();
+    expect(screen.getByText("2 of 2")).toBeInTheDocument();
+    expect(screen.queryByText("3 of 3")).toBeNull();
+    expect(screen.getAllByLabelText(/^Question \d$/)).toHaveLength(2);
+  });
+
+  it("names a new section as a page and removes it from its own card", async () => {
+    stubForm();
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+    fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Section/ }));
+    await screen.findByRole("region", { name: "Page 1" });
+    // The section's own card owns removal, so the header offers no second button.
+    expect(screen.getAllByRole("button", { name: "Remove this question" })).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove section" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Page 1" })).toBeNull());
   });
 
   it("Collect responses goes straight to the New link form", async () => {
@@ -494,6 +534,44 @@ describe("FormBuilder editing", () => {
       }),
     );
     expect(await screen.findByText("Has logic")).toBeInTheDocument();
+  });
+
+  it("offers the form's calculated values as a condition source", async () => {
+    const withLogic = JSON.stringify({
+      version: 1,
+      title: "Potluck",
+      settings: {},
+      variables: [{ id: "v_total", name: "Total price", expression: "1" }],
+      questions: [
+        { v: 1, id: "q_a", type: "short_text", label: "Dish?", config: {} },
+        {
+          v: 1,
+          id: "q_b",
+          type: "short_text",
+          label: "Drink?",
+          config: {},
+          logic: {
+            conditions: {
+              type: "group",
+              operator: "and",
+              items: [{ type: "condition", questionId: "q_a", op: "equals", value: "x" }],
+            },
+            actions: ["show"],
+          },
+        },
+      ],
+    });
+    stubFetch((u) => {
+      if (u.includes("/files/content")) return new Response(withLogic, { status: 200 });
+      if (u.includes("/api/v1/forms/summary")) return json({ total: 0, questions: [] });
+      if (u.includes("/api/v1/forms/responses")) return json({ responses: [], total: 0, next_offset: null });
+      return json({}, 404);
+    });
+    mountBuilder();
+    await screen.findByDisplayValue("Drink?");
+    fireEvent.click(await screen.findByRole("button", { name: /Question to check/ }));
+    expect(await screen.findByText("Calculated values")).toBeInTheDocument();
+    expect(await screen.findByText("Total price")).toBeInTheDocument();
   });
 
   it("sets a question's width and where a section goes next", async () => {

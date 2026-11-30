@@ -171,6 +171,7 @@ mod tests {
             sent_at,
             changed_at: sent_at,
             answers: answers.as_object().cloned().unwrap_or_default(),
+            payment_id: None,
         }
     }
 

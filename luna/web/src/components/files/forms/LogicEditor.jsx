@@ -28,6 +28,18 @@ const OPPOSITE = {
   disable: "enable",
 };
 
+/** Operators offered when a condition reads a calculated value. */
+const VARIABLE_OPERATORS = [
+  "equals",
+  "not_equals",
+  "greater_than",
+  "less_than",
+  "greater_equal",
+  "less_equal",
+  "is_empty",
+  "is_not_empty",
+];
+
 /** The input type a value field uses for a question type. */
 function valueInputType(type) {
   if (["number", "rating", "scale", "slider"].includes(type)) return "number";
@@ -51,9 +63,10 @@ function withoutValue(condition) {
  * One comparison: question, operator, then a value or another question.
  * Presentational; `onChange(next | null)` where null removes the row.
  */
-function ConditionRow({ condition, earlier, selfId, canWrite, onChange }) {
+function ConditionRow({ condition, earlier, variables = [], selfId, canWrite, onChange }) {
   const trigger = earlier.find((q) => q.id === condition.questionId) || null;
-  const operatorIds = operatorsForType(trigger?.type);
+  const isVariable = !trigger && variables.some((v) => v.id === condition.questionId);
+  const operatorIds = isVariable ? [...VARIABLE_OPERATORS] : operatorsForType(trigger?.type);
   // A stored operator the question type no longer offers stays pickable.
   if (condition.op && !operatorIds.includes(condition.op)) operatorIds.unshift(condition.op);
   const operator = OPERATORS[condition.op];
@@ -63,14 +76,23 @@ function ConditionRow({ condition, earlier, selfId, canWrite, onChange }) {
   const others = earlier.filter((q) => q.id !== condition.questionId && q.id !== selfId);
 
   const nameOf = (q) => q.label || `Question ${earlier.indexOf(q) + 1}`;
-  const questionOptions = earlier.map((q) => ({ value: q.id, label: nameOf(q) }));
+  const questionOptions = earlier.map((q) => ({
+    value: q.id,
+    label: nameOf(q),
+    ...(variables.length > 0 ? { group: "Questions" } : {}),
+  }));
+  const variableOptions = variables.map((v) => ({
+    value: v.id,
+    label: v.name || "Calculated value",
+    group: "Calculated values",
+  }));
   const otherOptions = others.map((q) => ({ value: q.id, label: nameOf(q) }));
 
   const patch = (changes) => onChange({ ...condition, ...changes });
 
   function pickQuestion(id) {
     const next = earlier.find((q) => q.id === id);
-    const ops = operatorsForType(next?.type);
+    const ops = next ? operatorsForType(next.type) : VARIABLE_OPERATORS;
     const op = ops.includes(condition.op) ? condition.op : ops[0];
     onChange({ ...withoutValue(condition), questionId: id, op });
   }
@@ -127,7 +149,8 @@ function ConditionRow({ condition, earlier, selfId, canWrite, onChange }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Dropdown
-        options={questionOptions}
+        options={[...questionOptions, ...variableOptions]}
+        menu={variables.length > 0}
         value={condition.questionId || ""}
         placeholder="Pick a question"
         disabled={!canWrite}
@@ -173,6 +196,7 @@ function ConditionRow({ condition, earlier, selfId, canWrite, onChange }) {
 ConditionRow.propTypes = {
   condition: PropTypes.object.isRequired,
   earlier: PropTypes.array.isRequired,
+  variables: PropTypes.array,
   selfId: PropTypes.string,
   canWrite: PropTypes.bool,
   onChange: PropTypes.func.isRequired,
@@ -183,7 +207,7 @@ ConditionRow.propTypes = {
  * another cannot hold groups of its own, so there is one visible level.
  * `onChange(next | null)` where null removes a nested group.
  */
-function GroupBlock({ group, earlier, selfId, canWrite, nested = false, onChange }) {
+function GroupBlock({ group, earlier, variables = [], selfId, canWrite, nested = false, onChange }) {
   const items = Array.isArray(group.items) ? group.items : [];
   const setItems = (next) => onChange({ ...group, items: next });
   const addCondition = () => setItems([...items, newCondition(earlier[0]?.id)]);
@@ -228,6 +252,7 @@ function GroupBlock({ group, earlier, selfId, canWrite, nested = false, onChange
               key={index}
               group={child}
               earlier={earlier}
+              variables={variables}
               selfId={selfId}
               canWrite={canWrite}
               nested
@@ -240,6 +265,7 @@ function GroupBlock({ group, earlier, selfId, canWrite, nested = false, onChange
             key={index}
             condition={child}
             earlier={earlier}
+            variables={variables}
             selfId={selfId}
             canWrite={canWrite}
             onChange={update}
@@ -272,6 +298,7 @@ function GroupBlock({ group, earlier, selfId, canWrite, nested = false, onChange
 GroupBlock.propTypes = {
   group: PropTypes.object.isRequired,
   earlier: PropTypes.array.isRequired,
+  variables: PropTypes.array,
   selfId: PropTypes.string,
   canWrite: PropTypes.bool,
   nested: PropTypes.bool,
@@ -288,11 +315,12 @@ const NO_EARLIER = "Add a question above this one to use it in a rule.";
  * @param {{
  *   item: { id?: string, logic?: { conditions: any, actions: string[] } | null },
  *   earlier: { id: string, label: string, type: string }[],
+ *   variables?: { id: string, name: string }[],
  *   canWrite: boolean,
  *   onChange: (logic: { conditions: any, actions: string[] } | null) => void,
  * }} props
  */
-export default function LogicEditor({ item, earlier, canWrite, onChange }) {
+export default function LogicEditor({ item, earlier, variables = [], canWrite, onChange }) {
   const logic = item?.logic && item.logic.conditions ? item.logic : null;
   const actions = Array.isArray(logic?.actions) ? logic.actions : [];
 
@@ -328,6 +356,7 @@ export default function LogicEditor({ item, earlier, canWrite, onChange }) {
           <GroupBlock
             group={logic.conditions}
             earlier={earlier}
+            variables={variables}
             selfId={item?.id}
             canWrite={canWrite}
             onChange={(conditions) => onChange({ ...logic, conditions })}
@@ -365,6 +394,7 @@ export default function LogicEditor({ item, earlier, canWrite, onChange }) {
 LogicEditor.propTypes = {
   item: PropTypes.object.isRequired,
   earlier: PropTypes.array.isRequired,
+  variables: PropTypes.arrayOf(PropTypes.shape({ id: PropTypes.string, name: PropTypes.string })),
   canWrite: PropTypes.bool,
   onChange: PropTypes.func.isRequired,
 };

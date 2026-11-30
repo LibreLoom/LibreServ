@@ -374,6 +374,10 @@ fn respondents_cannot_write_generated_or_layout_answers() {
     }))
     .unwrap();
     keep_known_answers(&doc, &mut answers);
+    // Generated and layout answers are dropped.
+    assert!(!answers.contains_key("q_2"));
+    assert!(!answers.contains_key("q_3"));
+    assert!(!answers.contains_key("q_4"));
     assert_eq!(answers.len(), 1);
     assert_eq!(question_ids_of_type(&doc, "auto_id"), vec!["q_2".to_string()]);
     assert_eq!(question_ids_of_type(&doc, "uuid"), vec!["q_3".to_string()]);
@@ -381,8 +385,169 @@ fn respondents_cannot_write_generated_or_layout_answers() {
 
 #[test]
 fn this_build_reads_the_envelope_version_the_browser_writes() {
-    // `FORM_DOC_VERSION` in web/src/lib/formDocument.js is 3.
-    assert_eq!(FORM_DOC_VERSION, 3);
+    // `FORM_DOC_VERSION` in web/src/lib/formDocument.js is 4.
+    assert_eq!(FORM_DOC_VERSION, 4);
+}
+
+#[test]
+fn show_when_reveals_a_required_question_only_when_matched() {
+    let doc: Map<String, Value> = serde_json::from_value(json!({
+        "version": 4,
+        "questions": [
+            { "id": "q_1", "type": "yes_no", "label": "Kids?" },
+            { "id": "q_2", "type": "short_text", "label": "Ages", "required": true,
+              "logic": { "actions": ["show"], "conditions": eq_group("q_1", "yes") } }
+        ]
+    }))
+    .unwrap();
+    // Hidden by the show rule, so the required flag does not apply.
+    let no: Map<String, Value> = serde_json::from_value(json!({ "q_1": "no" })).unwrap();
+    assert!(validate_answers(&doc, &no, None).is_ok());
+    // Shown, so the answer is required.
+    let yes: Map<String, Value> = serde_json::from_value(json!({ "q_1": "yes" })).unwrap();
+    let err = validate_answers(&doc, &yes, None).unwrap_err();
+    assert!(err.1.0["error"].as_str().unwrap().contains("Ages"), "{err:?}");
+}
+
+#[test]
+fn hide_when_stops_a_required_question_from_being_enforced() {
+    let doc: Map<String, Value> = serde_json::from_value(json!({
+        "version": 4,
+        "questions": [
+            { "id": "q_1", "type": "yes_no", "label": "Kids?" },
+            { "id": "q_2", "type": "short_text", "label": "Ages", "required": true,
+              "logic": { "actions": ["hide"], "conditions": eq_group("q_1", "yes") } }
+        ]
+    }))
+    .unwrap();
+    let yes: Map<String, Value> = serde_json::from_value(json!({ "q_1": "yes" })).unwrap();
+    assert!(validate_answers(&doc, &yes, None).is_ok());
+    let no: Map<String, Value> = serde_json::from_value(json!({ "q_1": "no" })).unwrap();
+    let err = validate_answers(&doc, &no, None).unwrap_err();
+    assert!(err.1.0["error"].as_str().unwrap().contains("Ages"), "{err:?}");
+}
+
+#[test]
+fn require_when_makes_an_optional_question_required() {
+    let doc: Map<String, Value> = serde_json::from_value(json!({
+        "version": 4,
+        "questions": [
+            { "id": "q_1", "type": "yes_no", "label": "Kids?" },
+            { "id": "q_2", "type": "short_text", "label": "Ages",
+              "logic": { "actions": ["require"], "conditions": eq_group("q_1", "yes") } }
+        ]
+    }))
+    .unwrap();
+    let no: Map<String, Value> = serde_json::from_value(json!({ "q_1": "no" })).unwrap();
+    assert!(validate_answers(&doc, &no, None).is_ok());
+    let yes: Map<String, Value> = serde_json::from_value(json!({ "q_1": "yes" })).unwrap();
+    let err = validate_answers(&doc, &yes, None).unwrap_err();
+    assert!(err.1.0["error"].as_str().unwrap().contains("Ages"), "{err:?}");
+}
+
+#[test]
+fn optional_when_relaxes_a_required_question() {
+    let doc: Map<String, Value> = serde_json::from_value(json!({
+        "version": 4,
+        "questions": [
+            { "id": "q_1", "type": "yes_no", "label": "Kids?" },
+            { "id": "q_2", "type": "short_text", "label": "Ages", "required": true,
+              "logic": { "actions": ["optional"], "conditions": eq_group("q_1", "yes") } }
+        ]
+    }))
+    .unwrap();
+    let yes: Map<String, Value> = serde_json::from_value(json!({ "q_1": "yes" })).unwrap();
+    assert!(validate_answers(&doc, &yes, None).is_ok());
+    let no: Map<String, Value> = serde_json::from_value(json!({ "q_1": "no" })).unwrap();
+    let err = validate_answers(&doc, &no, None).unwrap_err();
+    assert!(err.1.0["error"].as_str().unwrap().contains("Ages"), "{err:?}");
+}
+
+#[test]
+fn a_disabled_question_is_never_required() {
+    let doc: Map<String, Value> = serde_json::from_value(json!({
+        "version": 4,
+        "questions": [
+            { "id": "q_1", "type": "yes_no", "label": "Kids?" },
+            { "id": "q_2", "type": "short_text", "label": "Ages", "required": true,
+              "logic": { "actions": ["disable"], "conditions": eq_group("q_1", "yes") } }
+        ]
+    }))
+    .unwrap();
+    // Disabled: left empty, it passes.
+    let yes: Map<String, Value> = serde_json::from_value(json!({ "q_1": "yes" })).unwrap();
+    assert!(validate_answers(&doc, &yes, None).is_ok());
+    // A value sent for a disabled question still gets its shape checked, but
+    // a short text is a valid shape, so it passes too.
+    let yes_with_value: Map<String, Value> =
+        serde_json::from_value(json!({ "q_1": "yes", "q_2": "4" })).unwrap();
+    assert!(validate_answers(&doc, &yes_with_value, None).is_ok());
+    // Enabled again: the required flag applies.
+    let no: Map<String, Value> = serde_json::from_value(json!({ "q_1": "no" })).unwrap();
+    assert!(validate_answers(&doc, &no, None).is_err());
+}
+
+#[test]
+fn a_stale_answer_for_a_layout_block_is_dropped_not_refused() {
+    let doc: Map<String, Value> = serde_json::from_value(json!({
+        "version": 4,
+        "questions": [
+            { "id": "q_1", "type": "heading", "label": "Hello" },
+            { "id": "s_1", "type": "section", "label": "Next" },
+            { "id": "q_2", "type": "short_text", "label": "Name" }
+        ]
+    }))
+    .unwrap();
+    // The owner turned q_1 and s_1 into layout blocks after the respondent
+    // loaded the form: their old values are dropped and the rest still saves.
+    let mut sent: Map<String, Value> =
+        serde_json::from_value(json!({ "q_1": "x", "s_1": "y", "q_2": "Ada" })).unwrap();
+    keep_known_answers(&doc, &mut sent);
+    assert!(!sent.contains_key("q_1"));
+    assert!(!sent.contains_key("s_1"));
+    assert_eq!(sent.get("q_2").and_then(|v| v.as_str()), Some("Ada"));
+    assert!(validate_answers(&doc, &sent, None).is_ok());
+}
+
+#[test]
+fn required_item_inside_a_hidden_section_is_not_enforced() {
+    let doc: Map<String, Value> = serde_json::from_value(json!({
+        "version": 4,
+        "questions": [
+            { "id": "q_1", "type": "yes_no", "label": "Kids?" },
+            { "id": "s_1", "type": "section", "label": "Family",
+              "logic": { "actions": ["show"], "conditions": eq_group("q_1", "yes") } },
+            { "id": "q_2", "type": "short_text", "label": "Ages", "required": true }
+        ]
+    }))
+    .unwrap();
+    // The section is hidden, so the item after it is hidden too.
+    let no: Map<String, Value> = serde_json::from_value(json!({ "q_1": "no" })).unwrap();
+    assert!(validate_answers(&doc, &no, None).is_ok());
+    // The section shows, so the item after it is required.
+    let yes: Map<String, Value> = serde_json::from_value(json!({ "q_1": "yes" })).unwrap();
+    let err = validate_answers(&doc, &yes, None).unwrap_err();
+    assert!(err.1.0["error"].as_str().unwrap().contains("Ages"), "{err:?}");
+}
+
+#[test]
+fn required_item_on_a_reachable_page_is_enforced() {
+    let doc: Map<String, Value> = serde_json::from_value(json!({
+        "version": 4,
+        "questions": [
+            { "id": "q_1", "type": "short_text", "label": "Name", "required": true },
+            { "id": "s_1", "type": "section", "label": "Second page" },
+            { "id": "q_2", "type": "short_text", "label": "Email", "required": true }
+        ]
+    }))
+    .unwrap();
+    // The second page is always reached here, so its required item counts.
+    let first_only: Map<String, Value> = serde_json::from_value(json!({ "q_1": "Ada" })).unwrap();
+    let err = validate_answers(&doc, &first_only, None).unwrap_err();
+    assert!(err.1.0["error"].as_str().unwrap().contains("Email"), "{err:?}");
+    let both: Map<String, Value> =
+        serde_json::from_value(json!({ "q_1": "Ada", "q_2": "ada@example.com" })).unwrap();
+    assert!(validate_answers(&doc, &both, None).is_ok());
 }
 
 fn doc_with(settings: Value) -> Map<String, Value> {

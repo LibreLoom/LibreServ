@@ -7,7 +7,9 @@
 //!
 //! Schema:
 //!
-//! - `responses(id, edit_hash, sent_at, changed_at, deleted)`
+//! - `responses(id, edit_hash, sent_at, changed_at, deleted, payment_id)` —
+//!   `payment_id` ties a paid response to its Stripe payment and is unique
+//!   when set, so one payment can save only one response.
 //! - `answers(response_id, question_id, value)` — `value` is the answer as
 //!   JSON text (scalar or array), so the existing form validation and the
 //!   client keep their value shapes.
@@ -34,9 +36,10 @@ use serde_json::{Map, Value};
 
 use crate::drives::layout::Layout;
 
-/// Current schema version; stored in `PRAGMA user_version`. Version 2 adds
-/// the `counters` table.
-const SCHEMA_VERSION: i64 = 2;
+/// Current schema version; stored in `PRAGMA user_version`. Version 2 added
+/// the `counters` table; version 3 adds `responses.payment_id`. There are no
+/// migrations, so a sidecar written by an older version is not upgraded.
+const SCHEMA_VERSION: i64 = 3;
 
 /// Largest database the browser editor will load. The API can still read a
 /// larger form page by page; this limit only protects the whole-file editor.
@@ -372,6 +375,9 @@ pub struct StoredResponse {
     pub sent_at: i64,
     pub changed_at: i64,
     pub answers: Map<String, Value>,
+    /// The Stripe payment behind a paid response, or `None` for a free one.
+    /// Guest-facing lookups (`respond_lookup_inner`) must strip this field.
+    pub payment_id: Option<String>,
 }
 
 /// A response as the API returns it: no edit hash, `sent_at` kept separate
@@ -383,7 +389,18 @@ pub fn response_json(rec: &StoredResponse) -> Value {
         "at": rec.changed_at,
         "sent_at": rec.sent_at,
         "answers": Value::Object(rec.answers.clone()),
+        "payment_id": rec.payment_id,
     })
+}
+
+/// What [`FormStore::insert_paid`] did with a paid submission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InsertPaid {
+    /// The response was written.
+    Inserted,
+    /// A response already exists for this payment, so nothing was written.
+    /// Holds that response's id.
+    AlreadySaved(String),
 }
 
 /// One value's count in a form summary.
@@ -548,19 +565,34 @@ impl FormStore {
             .context("find edited form answer")
     }
 
+    /// The live or soft-deleted response id that a Stripe payment saved, or
+    /// `None`. A soft-deleted row still holds its payment id, because the
+    /// unique index covers every row.
+    pub fn find_by_payment(&self, payment_id: &str) -> Result<Option<String>> {
+        response_for_payment(&self.conn, payment_id)
+    }
+
     /// One live response by id, or `None` when it was deleted.
     pub fn get(&self, id: &str) -> Result<Option<StoredResponse>> {
-        let head: Option<(String, String, i64, i64)> = self
+        let head: Option<(String, String, i64, i64, Option<String>)> = self
             .conn
             .query_row(
-                "SELECT id, edit_hash, sent_at, changed_at FROM responses
+                "SELECT id, edit_hash, sent_at, changed_at, payment_id FROM responses
                  WHERE id = ?1 AND deleted = 0",
                 params![id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()
             .context("read form answer")?;
-        let Some((id, edit_hash, sent_at, changed_at)) = head else {
+        let Some((id, edit_hash, sent_at, changed_at, payment_id)) = head else {
             return Ok(None);
         };
         Ok(Some(StoredResponse {
@@ -569,6 +601,7 @@ impl FormStore {
             edit_hash,
             sent_at,
             changed_at,
+            payment_id,
         }))
     }
 
@@ -579,7 +612,7 @@ impl FormStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, edit_hash, sent_at, changed_at FROM responses
+                "SELECT id, edit_hash, sent_at, changed_at, payment_id FROM responses
                  WHERE deleted = 0
                  ORDER BY sent_at, id
                  LIMIT ?1 OFFSET ?2",
@@ -592,18 +625,20 @@ impl FormStore {
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
                     row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             })
             .context("read form answer page")?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, edit_hash, sent_at, changed_at) = row?;
+            let (id, edit_hash, sent_at, changed_at, payment_id) = row?;
             out.push(StoredResponse {
                 answers: self.answers_for(&id)?,
                 id,
                 edit_hash,
                 sent_at,
                 changed_at,
+                payment_id,
             });
         }
         Ok(out)
@@ -621,7 +656,7 @@ impl FormStore {
         let limit_at = bind(&mut binds, SqlValue::Integer(limit as i64));
         let offset_at = bind(&mut binds, SqlValue::Integer(offset as i64));
         let sql = format!(
-            "SELECT r.id, r.edit_hash, r.sent_at, r.changed_at FROM responses r
+            "SELECT r.id, r.edit_hash, r.sent_at, r.changed_at, r.payment_id FROM responses r
              WHERE {clause}
              ORDER BY r.sent_at, r.id
              LIMIT {limit_at} OFFSET {offset_at}"
@@ -637,18 +672,20 @@ impl FormStore {
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
                     row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             })
             .context("read filtered form answer page")?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, edit_hash, sent_at, changed_at) = row?;
+            let (id, edit_hash, sent_at, changed_at, payment_id) = row?;
             out.push(StoredResponse {
                 answers: self.answers_for(&id)?,
                 id,
                 edit_hash,
                 sent_at,
                 changed_at,
+                payment_id,
             });
         }
         Ok(out)
@@ -771,7 +808,7 @@ impl FormStore {
         answers: &Map<String, Value>,
     ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        insert_new_response(&tx, id, edit_hash, at, answers)?;
+        insert_new_response(&tx, id, edit_hash, at, answers, None)?;
         tx.commit().context("commit form response")?;
         Ok(())
     }
@@ -789,26 +826,47 @@ impl FormStore {
         number_questions: &[String],
     ) -> Result<Map<String, Value>> {
         let tx = self.conn.unchecked_transaction()?;
-        let mut stored = answers.clone();
-        let mut seen = std::collections::HashSet::new();
-        for question_id in number_questions {
-            if !seen.insert(question_id.as_str()) {
-                continue;
-            }
-            let last: i64 = tx
-                .query_row(
-                    "INSERT INTO counters (question_id, last) VALUES (?1, 1)
-                     ON CONFLICT (question_id) DO UPDATE SET last = last + 1
-                     RETURNING last",
-                    params![question_id],
-                    |row| row.get(0),
-                )
-                .context("advance form question number")?;
-            stored.insert(question_id.clone(), Value::from(last));
-        }
-        insert_new_response(&tx, id, edit_hash, at, &stored)?;
+        let stored = numbered_answers(&tx, answers, number_questions)?;
+        insert_new_response(&tx, id, edit_hash, at, &stored, None)?;
         tx.commit().context("commit form response")?;
         Ok(stored)
+    }
+
+    /// Append a response for a paid submission, keyed by its Stripe payment
+    /// id. If a response already holds that payment, nothing is written and
+    /// its id comes back as [`InsertPaid::AlreadySaved`], so a retried
+    /// webhook or a reload cannot save a second response. Numbers advance
+    /// only when the response is written.
+    ///
+    /// The check and the insert share one transaction. The unique index is
+    /// the final guard: if a racing writer gets in first, the rejected insert
+    /// rolls back and the winner's id is read back.
+    pub fn insert_paid(
+        &mut self,
+        id: &str,
+        edit_hash: &str,
+        at: i64,
+        answers: &Map<String, Value>,
+        number_questions: &[String],
+        payment_id: &str,
+    ) -> Result<InsertPaid> {
+        let tx = self.conn.unchecked_transaction()?;
+        if let Some(existing) = response_for_payment(&tx, payment_id)? {
+            return Ok(InsertPaid::AlreadySaved(existing));
+        }
+        let stored = numbered_answers(&tx, answers, number_questions)?;
+        let written = insert_new_response(&tx, id, edit_hash, at, &stored, Some(payment_id))
+            .and_then(|()| tx.commit().context("commit form response"));
+        match written {
+            Ok(()) => Ok(InsertPaid::Inserted),
+            Err(e) if is_unique_violation(&e) => {
+                match response_for_payment(&self.conn, payment_id)? {
+                    Some(existing) => Ok(InsertPaid::AlreadySaved(existing)),
+                    None => Err(e),
+                }
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Replace an existing response's answers and change time.
@@ -835,6 +893,10 @@ impl FormStore {
 
     /// Remove one response and its answers. Returns false when it was
     /// already gone, so the caller can keep the existing 404.
+    ///
+    /// The row is removed, not soft-deleted, so its `payment_id` is free
+    /// again and a later paid submission with that payment would insert a
+    /// second response. Refunds are handled in Stripe, not here.
     pub fn delete(&mut self, id: &str) -> Result<bool> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM answers WHERE response_id = ?1", params![id])
@@ -891,17 +953,17 @@ impl FormStore {
     /// response is old enough.
     pub fn purge_older_than(&mut self, cutoff_unix: i64) -> Result<Vec<StoredResponse>> {
         let tx = self.conn.unchecked_transaction()?;
-        let heads: Vec<(String, String, i64, i64)> = {
+        let heads: Vec<(String, String, i64, i64, Option<String>)> = {
             let mut stmt = tx
                 .prepare(
-                    "SELECT id, edit_hash, sent_at, changed_at FROM responses
+                    "SELECT id, edit_hash, sent_at, changed_at, payment_id FROM responses
                      WHERE sent_at < ?1
                      ORDER BY sent_at, id",
                 )
                 .context("prepare form purge")?;
             let rows = stmt
                 .query_map(params![cutoff_unix], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
                 })
                 .context("read form purge candidates")?;
             rows.collect::<rusqlite::Result<_>>()
@@ -911,7 +973,7 @@ impl FormStore {
             return Ok(Vec::new());
         }
         let mut removed = Vec::with_capacity(heads.len());
-        for (id, edit_hash, sent_at, changed_at) in heads {
+        for (id, edit_hash, sent_at, changed_at, payment_id) in heads {
             let answers = self.answers_for(&id)?;
             tx.execute("DELETE FROM answers WHERE response_id = ?1", params![id])
                 .context("purge form answers")?;
@@ -922,6 +984,7 @@ impl FormStore {
                 edit_hash,
                 sent_at,
                 changed_at,
+                payment_id,
                 answers,
             });
         }
@@ -961,7 +1024,7 @@ impl FormStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, sent_at, changed_at FROM responses
+                "SELECT id, sent_at, changed_at, payment_id FROM responses
                  WHERE deleted = 0 ORDER BY sent_at, id",
             )
             .context("prepare form export")?;
@@ -971,17 +1034,19 @@ impl FormStore {
                     row.get::<_, String>(0)?,
                     row.get::<_, i64>(1)?,
                     row.get::<_, i64>(2)?,
+                    row.get::<_, Option<String>>(3)?,
                 ))
             })
             .context("read form export")?;
         for row in rows {
-            let (id, sent_at, changed_at) = row?;
+            let (id, sent_at, changed_at, payment_id) = row?;
             let rec = StoredResponse {
                 answers: self.answers_for(&id)?,
                 id,
                 edit_hash: String::new(),
                 sent_at,
                 changed_at,
+                payment_id,
             };
             serde_json::to_writer(&mut out, &response_json(&rec))?;
             out.write_all(b"\n")?;
@@ -1096,22 +1161,72 @@ fn bump(tx: &rusqlite::Transaction<'_>) -> Result<()> {
 }
 
 /// The response row, its answers and the revision bump, inside the caller's
-/// transaction.
+/// transaction. `payment_id` is set only for a paid submission.
 fn insert_new_response(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
     edit_hash: &str,
     at: i64,
     answers: &Map<String, Value>,
+    payment_id: Option<&str>,
 ) -> Result<()> {
     tx.execute(
-        "INSERT INTO responses (id, edit_hash, sent_at, changed_at, deleted)
-         VALUES (?1, ?2, ?3, ?3, 0)",
-        params![id, edit_hash, at],
+        "INSERT INTO responses (id, edit_hash, sent_at, changed_at, deleted, payment_id)
+         VALUES (?1, ?2, ?3, ?3, 0, ?4)",
+        params![id, edit_hash, at, payment_id],
     )
     .context("insert form response")?;
     insert_answers(tx, id, answers)?;
     bump(tx)
+}
+
+/// The answers with each auto-numbered question filled from its counter.
+/// Runs inside the caller's transaction, so a rolled-back insert also gives
+/// its numbers back.
+fn numbered_answers(
+    tx: &rusqlite::Transaction<'_>,
+    answers: &Map<String, Value>,
+    number_questions: &[String],
+) -> Result<Map<String, Value>> {
+    let mut stored = answers.clone();
+    let mut seen = std::collections::HashSet::new();
+    for question_id in number_questions {
+        if !seen.insert(question_id.as_str()) {
+            continue;
+        }
+        let last: i64 = tx
+            .query_row(
+                "INSERT INTO counters (question_id, last) VALUES (?1, 1)
+                 ON CONFLICT (question_id) DO UPDATE SET last = last + 1
+                 RETURNING last",
+                params![question_id],
+                |row| row.get(0),
+            )
+            .context("advance form question number")?;
+        stored.insert(question_id.clone(), Value::from(last));
+    }
+    Ok(stored)
+}
+
+/// The response id that holds `payment_id`, live or soft-deleted.
+fn response_for_payment(conn: &Connection, payment_id: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT id FROM responses WHERE payment_id = ?1 LIMIT 1",
+        params![payment_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .context("find form answer for payment")
+}
+
+/// True when the error is a uniqueness violation from SQLite. The caller
+/// re-reads the payment to tell a lost race apart from a duplicate id.
+fn is_unique_violation(err: &anyhow::Error) -> bool {
+    matches!(
+        err.downcast_ref::<rusqlite::Error>(),
+        Some(rusqlite::Error::SqliteFailure(failure, _))
+            if failure.code == rusqlite::ErrorCode::ConstraintViolation
+    )
 }
 
 fn insert_answers(
@@ -1140,10 +1255,13 @@ fn init_schema(conn: &Connection) -> Result<()> {
             edit_hash TEXT NOT NULL,
             sent_at INTEGER NOT NULL,
             changed_at INTEGER NOT NULL,
-            deleted INTEGER NOT NULL DEFAULT 0
+            deleted INTEGER NOT NULL DEFAULT 0,
+            payment_id TEXT
         );
         CREATE INDEX IF NOT EXISTS responses_edit ON responses(edit_hash);
         CREATE INDEX IF NOT EXISTS responses_live ON responses(deleted, sent_at, id);
+        CREATE UNIQUE INDEX IF NOT EXISTS responses_payment ON responses(payment_id)
+            WHERE payment_id IS NOT NULL;
         CREATE TABLE IF NOT EXISTS answers (
             response_id TEXT NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
             question_id TEXT NOT NULL,
@@ -1872,6 +1990,123 @@ mod tests {
             store.count_filtered(&everything).unwrap(),
             store.live_count().unwrap()
         );
+    }
+
+    #[test]
+    fn paid_insert_twice_with_one_payment_keeps_one_response() {
+        let (_dir, mut store) = number_store();
+        let first = store
+            .insert_paid("r1", "h1", 1, &answers(&[("name", json!("Ada"))]), &[], "pi_1")
+            .unwrap();
+        assert_eq!(first, InsertPaid::Inserted);
+
+        let second = store
+            .insert_paid("r2", "h2", 2, &answers(&[("name", json!("Ada again"))]), &[], "pi_1")
+            .unwrap();
+        assert_eq!(second, InsertPaid::AlreadySaved("r1".to_string()));
+
+        assert_eq!(store.live_count().unwrap(), 1);
+        assert!(store.get("r2").unwrap().is_none());
+        let kept = store.get("r1").unwrap().unwrap();
+        assert_eq!(kept.answers["name"], json!("Ada"));
+        assert_eq!(kept.payment_id.as_deref(), Some("pi_1"));
+    }
+
+    #[test]
+    fn different_payments_each_insert() {
+        let (_dir, mut store) = number_store();
+        let a = store
+            .insert_paid("r1", "h1", 1, &answers(&[]), &[], "pi_1")
+            .unwrap();
+        let b = store
+            .insert_paid("r2", "h2", 2, &answers(&[]), &[], "pi_2")
+            .unwrap();
+        assert_eq!(a, InsertPaid::Inserted);
+        assert_eq!(b, InsertPaid::Inserted);
+        assert_eq!(store.live_count().unwrap(), 2);
+        assert_eq!(store.find_by_payment("pi_2").unwrap().as_deref(), Some("r2"));
+    }
+
+    #[test]
+    fn find_by_payment_returns_the_saved_response_or_none() {
+        let (_dir, mut store) = number_store();
+        store
+            .insert_paid("r1", "h1", 1, &answers(&[]), &[], "pi_1")
+            .unwrap();
+        // A free response has no payment and is never found by one.
+        store.insert("r2", "h2", 2, &answers(&[])).unwrap();
+        assert_eq!(store.find_by_payment("pi_1").unwrap().as_deref(), Some("r1"));
+        assert_eq!(store.find_by_payment("pi_9").unwrap(), None);
+        assert_eq!(store.get("r2").unwrap().unwrap().payment_id, None);
+    }
+
+    #[test]
+    fn unique_index_rejects_a_second_row_with_the_same_payment() {
+        let (_dir, mut store) = number_store();
+        store
+            .insert_paid("r1", "h1", 1, &answers(&[]), &[], "pi_1")
+            .unwrap();
+        // The index guards the table itself, not only insert_paid.
+        let raw = store.conn.execute(
+            "INSERT INTO responses (id, edit_hash, sent_at, changed_at, deleted, payment_id)
+             VALUES ('r2', 'h2', 2, 2, 0, 'pi_1')",
+            [],
+        );
+        assert!(raw.is_err());
+        // Free responses carry NULL, which the partial index ignores.
+        store.insert("r3", "h3", 3, &answers(&[])).unwrap();
+        store.insert("r4", "h4", 4, &answers(&[])).unwrap();
+        assert_eq!(store.live_count().unwrap(), 3);
+    }
+
+    #[test]
+    fn paid_insert_does_not_advance_numbers_when_already_saved() {
+        let (_dir, mut store) = number_store();
+        let q = vec!["num".to_string()];
+        let first = store
+            .insert_paid("r1", "h1", 1, &answers(&[]), &q, "pi_1")
+            .unwrap();
+        assert_eq!(first, InsertPaid::Inserted);
+        let again = store
+            .insert_paid("r2", "h2", 2, &answers(&[]), &q, "pi_1")
+            .unwrap();
+        assert_eq!(again, InsertPaid::AlreadySaved("r1".to_string()));
+
+        let next = store
+            .insert_with_numbers("r3", "h3", 3, &answers(&[]), &q)
+            .unwrap();
+        assert_eq!(next["num"], json!(2));
+        assert_eq!(store.get("r1").unwrap().unwrap().answers["num"], json!(1));
+    }
+
+    #[test]
+    fn deleted_response_frees_its_payment_id() {
+        // Deleting removes the row, so its payment id can be saved again.
+        // Refunds are handled in Stripe; this documents the behavior.
+        let (_dir, mut store) = number_store();
+        store
+            .insert_paid("r1", "h1", 1, &answers(&[]), &[], "pi_1")
+            .unwrap();
+        assert!(store.delete("r1").unwrap());
+        assert_eq!(store.find_by_payment("pi_1").unwrap(), None);
+        let again = store
+            .insert_paid("r2", "h2", 2, &answers(&[]), &[], "pi_1")
+            .unwrap();
+        assert_eq!(again, InsertPaid::Inserted);
+    }
+
+    #[test]
+    fn response_json_carries_the_payment_id() {
+        let (_dir, mut store) = number_store();
+        store
+            .insert_paid("r1", "h1", 1, &answers(&[]), &[], "pi_1")
+            .unwrap();
+        store.insert("r2", "h2", 2, &answers(&[])).unwrap();
+
+        let paid = response_json(&store.get("r1").unwrap().unwrap());
+        assert_eq!(paid["payment_id"], json!("pi_1"));
+        let free = response_json(&store.get("r2").unwrap().unwrap());
+        assert_eq!(free["payment_id"], Value::Null);
     }
 
     #[test]

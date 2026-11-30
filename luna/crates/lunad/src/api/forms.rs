@@ -1838,14 +1838,17 @@ const FILE_TYPES: [&str; 3] = ["file", "multi_file", "signature"];
 const GENERATED_TYPES: [&str; 2] = ["auto_id", "uuid"];
 
 /// Drop answers to questions the form no longer has (the owner removed one
-/// while someone was filling it in), to blocks that take no answer, and to
-/// numbered or ID questions, whose value only Luna writes.
+/// while someone was filling it in) and to numbered or ID questions, whose
+/// value only Luna writes. Headings, pictures and section breaks take no
+/// answer either: if the owner turned a question into one while someone was
+/// filling the form in, or an edit link replays stored answers, the stale
+/// value is dropped rather than failing the whole submit.
 fn keep_known_answers(doc: &Map<String, Value>, answers: &mut Map<String, Value>) {
     let known: std::collections::HashSet<&str> = form_questions(doc)
         .into_iter()
         .filter(|q| {
             let qtype = q.get("type").and_then(|t| t.as_str()).unwrap_or("");
-            !logic::is_layout_type(qtype) && !GENERATED_TYPES.contains(&qtype)
+            !GENERATED_TYPES.contains(&qtype) && !logic::is_layout_type(qtype)
         })
         .filter_map(|q| q.get("id").and_then(|id| id.as_str()))
         .filter(|id| !id.is_empty())
@@ -1924,34 +1927,39 @@ fn validate_answers(
     // cost them everything they typed.
     debug_assert!(answers.keys().all(|k| known.contains_key(k.as_str())));
     let today = local_ymd(crate::db::now_unix());
-    let flow = logic::compute_flow(&owned, answers, &today);
+    // `compute_flow` also hides every block on a page the respondent never
+    // reaches, so `visible` below already means "reachable".
+    let states = logic::compute_flow(&owned, answers, &today);
     for question in &owned {
         let Some(id) = question.get("id").and_then(|i| i.as_str()) else {
             continue;
         };
         let qtype = question.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        // Headings, pictures and section breaks take no answer.
-        if logic::is_layout_type(qtype) || GENERATED_TYPES.contains(&qtype) {
-            continue;
-        }
-        // A hidden question is not required, and neither is one that
-        // cannot be filled in. A value that was sent anyway still has to be
-        // a real answer: hiding does not turn off type checks.
-        let state = flow.get(id).copied().unwrap_or(logic::QuestionState {
-            visible: true,
-            required: false,
-            enabled: true,
-        });
-        let skipped = !state.visible || !state.enabled;
         let label = question
             .get("label")
             .and_then(|l| l.as_str())
             .filter(|l| !l.trim().is_empty())
             .unwrap_or("A question");
-        let required = state.required;
+        // Headings, pictures and section breaks take no answer;
+        // `keep_known_answers` already dropped any sent for one.
+        if logic::is_layout_type(qtype) {
+            continue;
+        }
+        if GENERATED_TYPES.contains(&qtype) {
+            continue;
+        }
+        let state = states.get(id).copied().unwrap_or(logic::QuestionState {
+            visible: true,
+            required: false,
+            enabled: true,
+        });
+        // A hidden, unreachable or disabled question is never required. A
+        // value that was sent anyway still has to be a real answer: hiding
+        // does not turn off type checks.
+        let enforced = state.visible && state.enabled && state.required;
         let value = answers.get(id);
         let answered = is_answered(value);
-        if required && !skipped && !answered {
+        if enforced && !answered {
             return Err(json_error(
                 StatusCode::BAD_REQUEST,
                 format!("\"{label}\" still needs an answer."),

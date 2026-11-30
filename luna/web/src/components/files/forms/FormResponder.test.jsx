@@ -642,7 +642,7 @@ describe("FormResponder pages", () => {
     expect(await screen.findByText("Page two")).toBeInTheDocument();
     expect(screen.getByText("Almost done")).toBeInTheDocument();
     expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
-    expect(screen.queryByText("First thing")).toBeNull();
+    await waitFor(() => expect(screen.queryByText("First thing")).toBeNull());
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByText("First thing")).toBeInTheDocument();
@@ -714,10 +714,87 @@ describe("FormResponder pages", () => {
     fireEvent.click(await screen.findByRole("radio", { name: "No" }));
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(await screen.findByText("Last page")).toBeInTheDocument();
-    expect(screen.queryByLabelText("How many guests")).toBeNull();
+    await waitFor(() => expect(screen.queryByLabelText("How many guests")).toBeNull());
     fireEvent.change(screen.getByLabelText("Last thing"), { target: { value: "Hi" } });
     fireEvent.click(screen.getByRole("button", { name: /send|submit/i }));
     await waitFor(() => expect(lastPost(fetchMock).answers).toEqual({ q_1: "No", q_3: "Hi" }));
+  });
+
+  it("keeps typed answers when Back returns to a page, then sends every page", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(PAGED);
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "One" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("Page two")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("textbox")).toHaveValue("One");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Two" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_a: "One", q_b: "Two" });
+  });
+
+  it("blocks Next while a required answer on this page is empty", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(PAGED);
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+    expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
+    expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
+    expect(screen.queryByText("Page two")).toBeNull();
+  });
+
+  it("an answer route to submit replaces Next with Send answers and sends from this page", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        {
+          id: "q_1",
+          type: "choice",
+          label: "Coming?",
+          config: { options: ["Yes", "No"], routes: { No: "submit" } },
+        },
+        { id: "s_2", type: "section", label: "Guests" },
+        { id: "q_2", type: "short_text", label: "Guest name", required: true },
+      ],
+    });
+    fireEvent.click(await screen.findByRole("radio", { name: "No" }));
+    expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_1: "No" });
+  });
+
+  it("Back returns to the page the person came from, not the one before it in order", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder({
+      ...FORM,
+      questions: [
+        {
+          id: "q_1",
+          type: "choice",
+          label: "Coming?",
+          config: { options: ["Yes", "No"], routes: { Yes: "s_3" } },
+        },
+        { id: "s_2", type: "section", label: "Guests" },
+        { id: "q_2", type: "short_text", label: "Guest name" },
+        { id: "s_3", type: "section", label: "Last page" },
+        { id: "q_3", type: "short_text", label: "Last thing" },
+      ],
+    });
+    fireEvent.click(await screen.findByRole("radio", { name: "Yes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("Last page")).toBeInTheDocument();
+    expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByText("Coming?")).toBeInTheDocument();
+    expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
+    expect(screen.queryByText("Guests")).toBeNull();
   });
 });
 

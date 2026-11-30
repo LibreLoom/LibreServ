@@ -683,4 +683,85 @@ describe("formYDoc", () => {
     });
     doc.destroy();
   });
+
+  it("round-trips the question and config scalars the builder adds", () => {
+    const doc = new Y.Doc();
+    const config = {
+      placeholder: "Your name", mask: "99-99", minLabel: "Low", maxLabel: "High", maxLength: 20, step: 5,
+      multiline: true, includeTime: true, noPast: true, noFuture: true, prefillToday: true, shuffle: true,
+      maxFiles: 3, maxFileMb: 10, allowedFiles: "pdf", min: 0, max: 9, allowOther: true,
+    };
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "q", type: "short_text", label: "Name", hideLabel: true, helpPosition: "above", prefill: "Type your name", config },
+      { id: "p", type: "short_text", label: "Plain", helpPosition: "below", config: { allowedFiles: "both", shuffle: false, maxLength: 0 } },
+    ] }));
+    const read = readForm(doc).questions;
+    expect(read[0]).toMatchObject({ hideLabel: true, helpPosition: "above", prefill: "Type your name" });
+    expect(read[0].config).toEqual(config);
+    expect(read[1]).not.toHaveProperty("hideLabel");
+    expect(read[1]).not.toHaveProperty("helpPosition");
+    expect(read[1]).not.toHaveProperty("prefill");
+    expect(read[1].config).toEqual({});
+    // A stored question keeps its scalars when it is copied by a move.
+    moveFormQuestion(doc, 0, 1);
+    expect(readForm(doc).questions[1]).toMatchObject({ hideLabel: true, helpPosition: "above", prefill: "Type your name" });
+    expect(readForm(doc).questions[1].config).toEqual(config);
+    doc.destroy();
+  });
+
+  it("patches each new scalar, and clears it with null, empty or false", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [{ id: "a", type: "short_text", label: "A", config: {} }] }));
+    patchFormQuestion(doc, "a", {
+      hideLabel: true,
+      helpPosition: "above",
+      prefill: "Hi",
+      config: {
+        placeholder: "Name", mask: "99", minLabel: "Lo", maxLabel: "Hi", maxLength: 12, step: 0.5,
+        multiline: true, includeTime: true, noPast: true, noFuture: true, prefillToday: true, shuffle: true,
+        maxFiles: 2, maxFileMb: 5, allowedFiles: "images", min: 1,
+      },
+    });
+    let q = readForm(doc).questions[0];
+    expect(q).toMatchObject({ hideLabel: true, helpPosition: "above", prefill: "Hi" });
+    expect(q.config).toEqual({
+      placeholder: "Name", mask: "99", minLabel: "Lo", maxLabel: "Hi", maxLength: 12, step: 0.5,
+      multiline: true, includeTime: true, noPast: true, noFuture: true, prefillToday: true, shuffle: true,
+      maxFiles: 2, maxFileMb: 5, allowedFiles: "images", min: 1,
+    });
+    patchFormQuestion(doc, "a", {
+      hideLabel: false,
+      helpPosition: "below",
+      prefill: "",
+      config: {
+        placeholder: "", mask: null, minLabel: "", maxLabel: null, maxLength: 0, step: null,
+        multiline: false, includeTime: false, noPast: false, noFuture: null, prefillToday: false,
+        shuffle: false, maxFiles: null, maxFileMb: 0, allowedFiles: "both", min: null,
+      },
+    });
+    q = readForm(doc).questions[0];
+    expect(q).not.toHaveProperty("hideLabel");
+    expect(q).not.toHaveProperty("helpPosition");
+    expect(q).not.toHaveProperty("prefill");
+    expect(q.config).toEqual({});
+    expect(formMap(doc).get("questions").get(0).get("config").has("placeholder")).toBe(false);
+    doc.destroy();
+  });
+
+  it("merges two people typing into one placeholder", () => {
+    const one = new Y.Doc();
+    const two = new Y.Doc();
+    seedForm(one, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "a", type: "short_text", label: "A", config: { placeholder: "Name" } },
+    ] }));
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    patchFormQuestion(one, "a", { config: { placeholder: "Your name" } });
+    patchFormQuestion(two, "a", { config: { placeholder: "Name here" } });
+    Y.applyUpdate(one, Y.encodeStateAsUpdate(two));
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    expect(readForm(one).questions[0].config.placeholder).toBe("Your name here");
+    expect(readForm(two)).toEqual(readForm(one));
+    one.destroy();
+    two.destroy();
+  });
 });

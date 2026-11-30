@@ -14,6 +14,7 @@ import { cleanRedirectUrl, newEditToken } from "../../../lib/formDocument.js";
 import { clearDraft, draftKey, formFingerprint, loadDraft, saveDraft } from "../../../lib/formDraft.js";
 import { computeFlow, isLayoutType } from "../../../lib/formFlow.js";
 import { prefillFromSearch } from "../../../lib/formPrefill.js";
+import { buildPages, nextPageIndex, reachablePages } from "../../../lib/formRouting.js";
 import { LayoutBlock, PageNav, PageProgress, SectionHeader } from "./ResponderBlocks.jsx";
 import {
   FILE_ACCEPT,
@@ -121,24 +122,6 @@ function formatSentAt(at) {
   return at && !Number.isNaN(when.getTime())
     ? when.toLocaleString()
     : "earlier";
-}
-
-/**
- * Split the questions a respondent can see into pages. Everything before the
- * first section is the first page; each section starts the next. Routing has
- * already hidden the pages a respondent skips, so the pages left are the
- * path they walk, in order.
- * @param {FormQuestion[]} shown
- * @returns {{ items: FormQuestion[] }[]}
- */
-function splitIntoPages(shown) {
-  /** @type {{ items: FormQuestion[] }[]} */
-  const pages = [{ items: [] }];
-  for (const question of shown) {
-    if (question.type === "section" && pages[pages.length - 1].items.length > 0) pages.push({ items: [] });
-    pages[pages.length - 1].items.push(question);
-  }
-  return pages;
 }
 
 /**
@@ -251,22 +234,22 @@ function Responder({
   );
   // Where a fresh visit starts: link prefill first (only when the form allows
   // it), then this browser's own saved draft on top (only when autosave is on).
-  const [start] = useState(() => {
-    if (editLinkToken) return { answers: /** @type {Record<string, unknown>} */ ({}), pageIndex: 0 };
+  // A restored draft keeps its answers but starts on the first page: Back has no
+  // trail of earlier pages to follow after a reload.
+  const [startAnswers] = useState(() => {
+    if (editLinkToken) return /** @type {Record<string, unknown>} */ ({});
     let first = /** @type {Record<string, unknown>} */ ({});
     if (prefillFromUrl) first = prefillFromSearch(searchParams.toString(), questions);
-    let pageIndex = 0;
     if (autoSave) {
       const draft = loadDraft(draftStorageKey);
-      if (draft) {
-        first = { ...first, ...draft.answers };
-        pageIndex = draft.pageIndex;
-      }
+      if (draft) first = { ...first, ...draft.answers };
     }
-    return { answers: first, pageIndex };
+    return first;
   });
-  const [answers, setAnswers] = useState(start.answers);
-  const [pageIndex, setPageIndex] = useState(start.pageIndex);
+  const [answers, setAnswers] = useState(startAnswers);
+  /** The page the person is on, and the pages they came from, so Back returns to the page they actually saw. */
+  const [pageIndex, setPageIndex] = useState(0);
+  const [history, setHistory] = useState(/** @type {number[]} */ ([]));
   const [editToken, setEditToken] = useState("");
   const [responseId, setResponseId] = useState("");
   const [isEdit, setIsEdit] = useState(false);
@@ -292,9 +275,26 @@ function Responder({
   const order = useMemo(() => JSON.stringify(shown.map((question) => question.id)), [shown]);
   const errorOrder = useMemo(() => JSON.stringify(Object.keys(errors)), [errors]);
   const layoutRevision = `${order}:${errorOrder}`;
-  const pages = useMemo(() => splitIntoPages(shown), [shown]);
-  const lastPage = pages.length - 1;
-  const page = Math.min(pageIndex, lastPage);
+  // Every page of the form, one per section, in order (a hidden page stays in the list).
+  const pages = useMemo(() => buildPages(questions), [questions]);
+  // The pages these answers let the person reach. Page 0 can be empty when a form opens with a section, so the person starts on the first reachable page.
+  const reachable = useMemo(() => reachablePages(pages, answers, states), [pages, answers, states]);
+  const reachableList = useMemo(() => [...reachable].sort((a, b) => a - b), [reachable]);
+  const page = (reachable.has(pageIndex) || reachableList.length === 0) ? pageIndex : reachableList[0];
+  const nextTarget = nextPageIndex(pages, page, answers, states);
+  const isLast = nextTarget === "submit";
+  const progressCurrent = Math.max(1, reachableList.filter((i) => i <= page).length);
+  const progressTotal = Math.max(1, reachableList.length);
+  const pageSection = pages[page]?.section ?? null;
+  const pageItems = useMemo(
+    () => (pages[page]?.items ?? []).filter((q) => stateOf(states, q).visible),
+    [pages, page, states],
+  );
+  const formRef = useRef(/** @type {HTMLFormElement | null} */ (null));
+  // A new page starts at its top, not wherever the last page was scrolled to.
+  useEffect(() => {
+    formRef.current?.scrollTo?.({ top: 0 });
+  }, [page]);
   const numbering = useMemo(() => {
     const inputs = shown.filter((q) => !isLayoutType(q.type));
     return { positions: new Map(inputs.map((q, i) => [q.id, i + 1])), count: inputs.length };
@@ -352,6 +352,7 @@ function Responder({
         setResponseId(typeof data?.id === "string" ? data.id : "");
         setAnswers(data && typeof data.answers === "object" && data.answers ? data.answers : {});
         setPageIndex(0);
+        setHistory([]);
         setIsEdit(true);
         setSession((n) => n + 1);
         setStage("form");
@@ -399,6 +400,7 @@ function Responder({
     setResponseId(entry.id);
     setAnswers(entry.answers && typeof entry.answers === "object" ? entry.answers : {});
     setPageIndex(0);
+    setHistory([]);
     setIsEdit(true);
     setErrors({});
     setSubmitError("");
@@ -409,6 +411,7 @@ function Responder({
   function respondAgain() {
     setAnswers({});
     setPageIndex(0);
+    setHistory([]);
     setEditToken("");
     setResponseId("");
     setIsEdit(false);
@@ -462,30 +465,28 @@ function Responder({
     return next;
   }
 
+  /** Show the errors on this page, then scroll to and shake the first one. */
+  function showPageErrors(items, found) {
+    setErrors(found);
+    const first = items.find((q) => found[q.id]);
+    const el = first ? document.getElementById(`q-${first.id}`) : null;
+    el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    const field = el?.querySelector?.("input, textarea, select, button");
+    if (field instanceof HTMLElement) field.focus();
+    // shakeElement fires the error haptic with the shake.
+    if (el) shakeElement(el);
+  }
+
   async function submit() {
     if (submitting) return;
     if (uploadsInFlight > 0) {
       setSubmitError("Wait for the file to finish attaching, then send.");
       return;
     }
-    const found = validate();
+    // Earlier pages were checked when the person pressed Next, so only this page is checked here.
+    const found = validate(pageItems);
     if (Object.keys(found).length) {
-      setErrors(found);
-      const first = shown.find((q) => found[q.id]);
-      // The problem may be on an earlier page: go there instead of failing silently.
-      const target = first ? pages.findIndex((p) => p.items.some((q) => q.id === first.id)) : -1;
-      if (target >= 0 && target !== page) {
-        setPageIndex(target);
-        return;
-      }
-      if (first) {
-        const el = document.getElementById(`q-${first.id}`);
-        el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-        const field = el?.querySelector?.("input, textarea, select, button");
-        if (field instanceof HTMLElement) field.focus();
-        // shakeElement fires the error haptic with the shake.
-        shakeElement(el);
-      }
+      showPageErrors(pageItems, found);
       return;
     }
     setSubmitting(true);
@@ -539,25 +540,26 @@ function Responder({
     }
   }
 
-  /** Check this page, then move to the next one. */
+  /** Check this page, then move to the page the answers route to. */
   function goNext() {
-    const found = validate(pages[page]?.items ?? []);
+    if (isLast) return;
+    const found = validate(pageItems);
     if (Object.keys(found).length) {
-      setErrors(found);
-      const first = (pages[page]?.items ?? []).find((q) => found[q.id]);
-      const el = first ? document.getElementById(`q-${first.id}`) : null;
-      el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-      const field = el?.querySelector?.("input, textarea, select, button");
-      if (field instanceof HTMLElement) field.focus();
-      shakeElement(el);
+      showPageErrors(pageItems, found);
       return;
     }
     setErrors({});
-    setPageIndex(Math.min(page + 1, lastPage));
+    setHistory((trail) => [...trail, page]);
+    setPageIndex(nextTarget);
   }
 
+  /** Go back to the page the person came from, which routing may not make the one before it. */
   function goBack() {
-    setPageIndex(Math.max(page - 1, 0));
+    const previous = history[history.length - 1];
+    if (previous === undefined) return;
+    setErrors({});
+    setHistory((trail) => trail.slice(0, -1));
+    setPageIndex(previous);
   }
 
   const sendLabel = isEdit ? "Save changes" : submitText || "Send answers";
@@ -622,12 +624,13 @@ function Responder({
       ) : (
         <StageMotion key={`form-${session}`} className="flex min-h-0 flex-1 flex-col">
           <form
+            ref={formRef}
             className="flex min-h-0 flex-1 flex-col overflow-y-auto"
             noValidate
             onSubmit={(e) => {
               e.preventDefault();
               // Enter in a field moves to the next page; only the last page sends.
-              if (page < lastPage) goNext();
+              if (!isLast) goNext();
               else submit();
             }}
           >
@@ -652,50 +655,63 @@ function Responder({
                 )}
               </div>
 
-              <PageProgress current={page + 1} total={pages.length} />
+              <PageProgress current={progressCurrent} total={progressTotal} />
 
               {shown.length === 0 ? (
                 <p className="text-sm text-secondary">
                   This form has no questions yet. Check back later.
                 </p>
               ) : (
-                <AnimatePresence initial={false}>
-                  {(pages[page]?.items ?? []).map((question) => (
-                    isLayoutType(question.type) ? (
-                      <LayoutItem
-                        key={question.id}
-                        question={question}
-                        token={token}
-                        layoutRevision={layoutRevision}
-                      />
-                    ) : (
-                    <ResponseQuestion
-                      key={question.id}
-                      question={question}
-                      index={(numbering.positions.get(question.id) ?? 1) - 1}
-                      count={numbering.count}
-                      layoutRevision={layoutRevision}
-                      session={session}
-                      value={answers[question.id]}
-                      error={errors[question.id] || ""}
-                      required={stateOf(states, question).required}
-                      disabled={!stateOf(states, question).enabled}
-                      token={token}
-                      sharePassword={sharePassword}
-                      onAnswer={setAnswer}
-                      onUploadBusy={onUploadBusy}
-                    />
-                    )
-                  ))}
-                </AnimatePresence>
+                <>
+                  {pageSection && (pageSection.label || pageSection.help) ? (
+                    <div className="rounded-large-element surface-secondary p-5">
+                      <SectionHeader title={pageSection.label || ""} description={pageSection.help || ""} />
+                    </div>
+                  ) : null}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <AnimatePresence initial={false}>
+                      {pageItems.map((question) => {
+                        // A half-width item shares a row with its neighbour on wide screens.
+                        const span = question.width === "half" ? "col-span-1" : "col-span-full";
+                        return isLayoutType(question.type) ? (
+                          <LayoutItem
+                            key={question.id}
+                            question={question}
+                            token={token}
+                            layoutRevision={layoutRevision}
+                            className={span}
+                          />
+                        ) : (
+                          <ResponseQuestion
+                            key={question.id}
+                            className={span}
+                            question={question}
+                            index={(numbering.positions.get(question.id) ?? 1) - 1}
+                            count={numbering.count}
+                            layoutRevision={layoutRevision}
+                            session={session}
+                            value={answers[question.id]}
+                            error={errors[question.id] || ""}
+                            required={stateOf(states, question).required}
+                            disabled={!stateOf(states, question).enabled}
+                            token={token}
+                            sharePassword={sharePassword}
+                            onAnswer={setAnswer}
+                            onUploadBusy={onUploadBusy}
+                          />
+                        );
+                      })}
+                    </AnimatePresence>
+                  </div>
+                </>
               )}
 
               {submitError && <InlineError surface="primary">{submitError}</InlineError>}
 
               {shown.length > 0 && pages.length > 1 && (
                 <PageNav
-                  canBack={page > 0}
-                  isLast={page === lastPage}
+                  canBack={history.length > 0}
+                  isLast={isLast}
                   submitText={uploadsInFlight > 0 ? "Attaching…" : submitting ? "Sending…" : sendLabel}
                   submitting={submitting || uploadsInFlight > 0}
                   onBack={goBack}
@@ -735,9 +751,9 @@ Responder.propTypes = FormResponder.propTypes;
  * A block that shows something and takes no answer: a section title, text, a
  * heading, a divider, a picture or a video. It sits on a card so its text has
  * the card's contrast.
- * @param {{ question: FormQuestion, token: string, layoutRevision: string }} props
+ * @param {{ question: FormQuestion, token: string, layoutRevision: string, className?: string }} props
  */
-function LayoutItem({ question, token, layoutRevision }) {
+function LayoutItem({ question, token, layoutRevision, className = "" }) {
   return (
     <Motion.section
       layout="position"
@@ -747,7 +763,7 @@ function LayoutItem({ question, token, layoutRevision }) {
       animate={{ opacity: 1, height: "auto", y: 0 }}
       exit={{ opacity: 0, height: 0, transition: { duration: 0.18 } }}
       transition={SPRING}
-      className="overflow-hidden"
+      className={cn("overflow-hidden", className)}
     >
       <div className="rounded-large-element surface-secondary p-5">
         {question.type === "section" ? (
@@ -775,6 +791,7 @@ LayoutItem.propTypes = {
   question: PropTypes.object.isRequired,
   token: PropTypes.string.isRequired,
   layoutRevision: PropTypes.string.isRequired,
+  className: PropTypes.string,
 };
 
 const ResponseQuestion = memo(/**
@@ -792,9 +809,10 @@ const ResponseQuestion = memo(/**
  *   sharePassword: string,
  *   onAnswer: (id: string, value: unknown) => void,
  *   onUploadBusy: (busy: boolean) => void,
+ *   className?: string,
  * }} props
  */ function ResponseQuestion({
-  question, index, count, layoutRevision, session, value, error, required, disabled, token, sharePassword, onAnswer, onUploadBusy,
+  question, index, count, layoutRevision, session, value, error, required, disabled, token, sharePassword, onAnswer, onUploadBusy, className,
 }) {
   return (
     <Motion.section
@@ -805,7 +823,7 @@ const ResponseQuestion = memo(/**
       animate={{ opacity: 1, height: "auto", y: 0 }}
       exit={{ opacity: 0, height: 0, transition: { duration: 0.18 } }}
       transition={SPRING}
-      className="overflow-hidden"
+      className={cn("overflow-hidden", className)}
     >
       <div className="rounded-large-element surface-secondary p-5 space-y-3">
         <p className="font-mono text-xs font-normal">

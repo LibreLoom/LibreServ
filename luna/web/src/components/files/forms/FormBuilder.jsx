@@ -33,14 +33,17 @@ import FormResponses from "./FormResponses.jsx";
 import LayoutBlockCard, { WidthToggle } from "./LayoutBlockCard.jsx";
 import LogicEditor from "./LogicEditor.jsx";
 import RoutesEditor from "./RoutesEditor.jsx";
+import SectionCard from "./SectionCard.jsx";
 import SlidePages from "../../common/SlidePages.jsx";
 import FormInput from "../../common/forms/FormInput.jsx";
 import FileBrowser from "../FileBrowser.jsx";
 import {
+  ADDABLE_GROUPS,
   defaultConfig,
   hasEditableOptions,
   isImageFileName,
   isInputType,
+  isSectionType,
   QUESTION_TYPES,
   QUESTION_TYPE_IDS,
   typeInfo,
@@ -609,10 +612,37 @@ function BuilderSession({
     () => questions.filter((q) => q.type === "section").map((q) => ({ id: q.id, label: q.label?.trim() || "Untitled section" })),
     [questions],
   );
+  /** Calculated values, offered as condition sources next to the questions. */
+  const docVariables = doc?.variables;
+  const variableList = useMemo(
+    () => (Array.isArray(docVariables) ? docVariables : EMPTY_LIST).map((v) => ({ id: v.id, name: v.name?.trim() || "Untitled value" })),
+    [docVariables],
+  );
   const orderedIds = useMemo(
     () => dragOrder ? dragOrder.filter((id) => byId.has(id)) : Array.from(byId.keys()),
     [dragOrder, byId],
   );
+  /**
+   * Page numbers for sections and question numbers for inputs, counted in the
+   * order items show (live while a card is dragged). Layout blocks take no number.
+   */
+  const numbering = useMemo(() => {
+    const pages = new Map();
+    const numbers = new Map();
+    let page = 0;
+    let input = 0;
+    for (const id of orderedIds) {
+      const type = byId.get(id)?.question.type;
+      if (isSectionType(type)) {
+        page += 1;
+        pages.set(id, page);
+      } else if (isInputType(type)) {
+        input += 1;
+        numbers.set(id, input);
+      }
+    }
+    return { pages, numbers, inputTotal: input };
+  }, [orderedIds, byId]);
   const watchersById = useMemo(() => {
     const groups = new Map();
     for (const person of focusHere) {
@@ -820,6 +850,9 @@ function BuilderSession({
                             question={question}
                             index={position}
                             count={questions.length}
+                            number={numbering.numbers.get(id) ?? 0}
+                            inputTotal={numbering.inputTotal}
+                            pageNumber={numbering.pages.get(id) ?? 0}
                             canWrite={canWrite}
                             autoFocus={focusNewId === id}
                             onFocused={() => setFocusNewId("")}
@@ -827,6 +860,7 @@ function BuilderSession({
                             answerSummary={summaryById.get(id) || null}
                             hasAnswers={answeredIds.has(id)}
                             sections={sectionList}
+                            variables={variableList}
                             earlier={questions.slice(0, index).filter((q) => isInputType(q.type))}
                             watchers={watchersById.get(id) || EMPTY_LIST}
                             imageHref={question.image
@@ -1268,6 +1302,9 @@ function QuestionCard({
   question,
   index,
   count,
+  number = 0,
+  inputTotal = 0,
+  pageNumber = 0,
   canWrite,
   autoFocus,
   onFocused,
@@ -1277,6 +1314,7 @@ function QuestionCard({
   dragControls,
   earlier = [],
   sections = EMPTY_LIST,
+  variables = EMPTY_LIST,
   watchers = [],
   imageHref,
   onFocus,
@@ -1342,15 +1380,16 @@ function QuestionCard({
   const kind = info.kind;
   const isInput = kind === "input";
   const canRoute = (question.type === "choice" || question.type === "dropdown") && sections.length > 0;
-  const afterChoices = useMemo(
-    () => [
-      { value: "continue", label: "Continue to the next section" },
-      { value: "submit", label: "Submit the form" },
-      ...sections.filter((s) => s.id !== question.id).map((s) => ({ value: s.id, label: `Go to ${s.label}` })),
-    ],
-    [sections, question.id],
+  /** A picture on a question or a layout block, as the respondent sees it. */
+  const renderPicture = () => (
+    <img
+      src={imageHref}
+      loading="lazy"
+      decoding="async"
+      alt={question.imageAlt || ""}
+      className="max-h-48 w-full rounded-large-element surface-primary object-contain"
+    />
   );
-  const afterValue = afterChoices.some((c) => c.value === question.afterSection) ? question.afterSection : "continue";
 
   const showOther = question.config?.allowOther === true;
   const watching = watcherLine(watchers);
@@ -1417,9 +1456,11 @@ function QuestionCard({
             </Button>
           </>
         )}
-        <span className="font-mono text-xs font-normal">
-          {index + 1} of {count}
-        </span>
+        {kind === "input" ? (
+          <span className="font-mono text-xs font-normal">
+            {number} of {inputTotal}
+          </span>
+        ) : null}
         {Array.isArray(question.logic?.actions) && question.logic.actions.length > 0 ? (
           <Pill variant="muted">Has logic</Pill>
         ) : null}
@@ -1450,7 +1491,7 @@ function QuestionCard({
             {info.label}
           </span>
         )}
-        {canWrite && (
+        {canWrite && kind !== "section" && (
           <Button
             variant="ghost"
             surface="secondary"
@@ -1464,22 +1505,26 @@ function QuestionCard({
         )}
       </div>
 
-      {kind === "layout" ? (
+      {kind === "section" ? (
+        // The page card sits on its own surface so it reads as a block inside this card.
+        <div className="rounded-large-element surface-primary p-2">
+          <SectionCard
+            section={question}
+            pageNumber={pageNumber}
+            sections={sections}
+            canWrite={canWrite}
+            onPatch={onPatch}
+            onRemove={onRemove}
+          />
+        </div>
+      ) : kind === "layout" ? (
         <LayoutBlockCard
           block={question}
           canWrite={canWrite}
           onPatch={onPatch}
           onPickImage={onPickImage}
           onRemove={undefined}
-          renderImage={() => (
-            <img
-              src={imageHref}
-              loading="lazy"
-              decoding="async"
-              alt={question.imageAlt || ""}
-              className="max-h-48 w-full rounded-large-element surface-primary object-contain"
-            />
-          )}
+          renderImage={renderPicture}
         />
       ) : (
       <>
@@ -1488,8 +1533,8 @@ function QuestionCard({
         className="w-full bg-transparent text-base text-primary outline-none no-focus-outline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         value={question.label || ""}
         onChange={(e) => onPatch({ label: e.target.value })}
-        placeholder={kind === "section" ? "Section title" : "Type the question"}
-        aria-label={`Question ${index + 1}`}
+        placeholder="Type the question"
+        aria-label={`Question ${number}`}
         disabled={!canWrite}
       />
 
@@ -1500,7 +1545,7 @@ function QuestionCard({
           value={question.help || ""}
           onChange={(e) => onPatch({ help: e.target.value })}
           placeholder="Add a hint under the question (optional)"
-          aria-label={`Hint for question ${index + 1}`}
+          aria-label={`Hint for question ${number}`}
           disabled={!canWrite}
         />
       ) : null}
@@ -1529,23 +1574,21 @@ function QuestionCard({
           value={question.imageAlt || ""}
           onChange={(e) => onPatch({ imageAlt: e.target.value })}
           placeholder="Describe the picture for people who can't see it (optional)"
-          aria-label={`Picture description for question ${index + 1}`}
+          aria-label={`Picture description for question ${number}`}
           disabled={!canWrite}
         />
       ) : null}
 
-      {kind === "section" ? null : (
-        <QuestionFace
-          question={question}
-          options={options}
-          canWrite={canWrite}
-          showOther={showOther}
-          pickedCounts={pickedCounts}
-          onAddOption={onAddOption}
-          onSetOptionLabel={onSetOptionLabel}
-          onRemoveOption={onRemoveOption}
-        />
-      )}
+      <QuestionFace
+        question={question}
+        options={options}
+        canWrite={canWrite}
+        showOther={showOther}
+        pickedCounts={pickedCounts}
+        onAddOption={onAddOption}
+        onSetOptionLabel={onSetOptionLabel}
+        onRemoveOption={onRemoveOption}
+      />
       {/* What this kind of question collects — a caption on the answer
           preview, above the divider, so it isn't read as describing the
           editing buttons below. */}
@@ -1554,24 +1597,6 @@ function QuestionCard({
       )}
 
       <div className="space-y-3 border-t border-primary/20 pt-3">
-        {kind === "section" && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm text-primary">After this section</span>
-            {canWrite ? (
-              <Dropdown
-                options={afterChoices}
-                value={afterValue}
-                onChange={(v) => onPatch({ afterSection: v })}
-                bg="primary"
-                aria-label="After this section"
-              />
-            ) : (
-              <span className="rounded-pill surface-primary px-3 py-1 text-sm">
-                {afterChoices.find((c) => c.value === afterValue)?.label}
-              </span>
-            )}
-          </div>
-        )}
         {kind !== "section" && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm text-primary">Width</span>
@@ -1642,6 +1667,7 @@ function QuestionCard({
         <LogicEditor
           item={question}
           earlier={earlier}
+          variables={variables}
           canWrite={canWrite}
           onChange={(logic) => onPatch({ logic })}
         />
@@ -1678,6 +1704,7 @@ QuestionCard.propTypes = {
   dragControls: PropTypes.object.isRequired,
   earlier: PropTypes.array,
   sections: PropTypes.array,
+  variables: PropTypes.array,
   watchers: PropTypes.array,
   imageHref: PropTypes.string,
   onFocus: PropTypes.func,
@@ -2153,9 +2180,22 @@ function formatStorage(bytes) {
 
 /** "+ Add a question" — the shared dropdown menu with an accent trigger. */
 function AddQuestionButton({ onAdd }) {
+  // Menu mode draws the group headings: Questions, then Layout (sections live there).
+  const addOptions = useMemo(
+    () => ADDABLE_GROUPS.flatMap((group) =>
+      group.types.map((id, i) => ({
+        value: id,
+        label: QUESTION_TYPES[id].label,
+        icon: QUESTION_TYPES[id].icon,
+        group: i === 0 ? group.title : undefined,
+      }))),
+    [],
+  );
   return (
     <Dropdown
-      options={TYPE_OPTIONS}
+      menu
+      menuLabel="Add a question"
+      options={addOptions}
       value=""
       onChange={(type) => onAdd(type)}
       aria-label="Add a question"
@@ -2167,7 +2207,7 @@ function AddQuestionButton({ onAdd }) {
           onClick={toggle}
           onKeyDown={onKeyDown}
           aria-expanded={open}
-          aria-haspopup="listbox"
+          aria-haspopup="menu"
         >
           <Plus
             size={ICON_SIZE.sm}

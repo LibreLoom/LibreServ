@@ -131,4 +131,13 @@ describe("LogicEditor", () => {
     expect(screen.queryByRole("button", { name: "Remove logic" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add condition" })).toBeNull();
   });
+
+  it("picks a calculated value as the condition source", async () => {
+    const { onChange } = setup(oneCondition, { variables: [{ id: "v_total", name: "Total price" }] });
+    fireEvent.click(screen.getByRole("button", { name: /Question to check/ }));
+    expect(await screen.findByText("Calculated values")).toBeInTheDocument();
+    fireEvent.click(await screen.findByText("Total price"));
+    const next = onChange.mock.calls[0][0].conditions.items[0];
+    expect(next).toEqual({ type: "condition", questionId: "v_total", op: "equals" });
+  });
 });

@@ -13,7 +13,8 @@
  *     questions    Y.Array of Y.Map
  *       v, id, type, required, image
  *       label, help, imageAlt   Y.Text
- *       config        Y.Map: allowOther, min, max,
+ *       config        Y.Map: the scalar options (CONFIG_SCALARS: allowOther, min, max,
+ *                     placeholder, mask, maxLength, step ... text options are Y.Text),
  *                     options -> Y.Array of Y.Map { id, label: Y.Text }
  *       logic         Y.Map: conditions (the rule's Group as one JSON string, so
  *                     two people editing one rule last-writer-wins on the whole
@@ -25,6 +26,8 @@
  *       afterSection string only; "continue" (the default) has no key
  *       config.routes  Y.Map<string, string>: option label -> section id or "submit"
  *       config.url     string: the video link of a video question
+ *       hideLabel      true only; helpPosition "above" only (default "below");
+ *       prefill        Y.Text: the typed starting answer
  *     any other key (config.rows ...)
  *       is its own entry on the map that owns it. Objects become Y.Map and
  *       lists become Y.Array, so two people changing different keys, or
@@ -92,25 +95,62 @@ import {
  *   label?: string,
  *   help?: string,
  *   imageAlt?: string,
+ *   hideLabel?: boolean | null,
+ *   helpPosition?: "above" | "below" | null,
+ *   prefill?: string | null,
  *   type?: string,
  *   required?: boolean,
  *   image?: string,
  *   width?: "full" | "half" | null,
  *   afterSection?: string | null,
- *   config?: (QuestionConfig & { routes?: Record<string, string> | null, url?: string | null }) | null,
+ *   config?: (QuestionConfig & { routes?: Record<string, string> | null, url?: string | null, [key: string]: unknown }) | null,
  *   logic?: QuestionLogic | null,
  *   [key: string]: unknown,
  * }} QuestionPatch
  */
 
-/** The config fields `patchFormQuestion` copies straight onto the map. */
-const CONFIG_PATCH_KEYS = /** @type {const} */ (["allowOther", "min", "max"]);
+/**
+ * One row per scalar config option. `text` is a Y.Text, so typed words merge.
+ * `bool` is stored only when true. `number` is stored when finite, and above
+ * zero when `positive`. `enum` is stored only when it is one of `values` and
+ * not `fallback`, the default that has no key. A patch with null, "" or false
+ * removes the key. A new scalar option is a new row here.
+ * @typedef {{
+ *   key: string,
+ *   kind: "text" | "bool" | "number" | "enum",
+ *   positive?: boolean,
+ *   values?: string[],
+ *   fallback?: string,
+ * }} ScalarRow
+ */
+/** @type {ScalarRow[]} */
+const CONFIG_SCALARS = [
+  { key: "allowOther", kind: "bool" },
+  { key: "min", kind: "number" },
+  { key: "max", kind: "number" },
+  { key: "placeholder", kind: "text" },
+  { key: "mask", kind: "text" },
+  { key: "minLabel", kind: "text" },
+  { key: "maxLabel", kind: "text" },
+  { key: "maxLength", kind: "number", positive: true },
+  { key: "step", kind: "number", positive: true },
+  { key: "multiline", kind: "bool" },
+  { key: "includeTime", kind: "bool" },
+  { key: "noPast", kind: "bool" },
+  { key: "noFuture", kind: "bool" },
+  { key: "prefillToday", kind: "bool" },
+  { key: "shuffle", kind: "bool" },
+  { key: "maxFiles", kind: "number", positive: true },
+  { key: "maxFileMb", kind: "number", positive: true },
+  { key: "allowedFiles", kind: "enum", values: ["images", "pdf", "both"], fallback: "both" },
+];
 
 const QUESTION_KEYS = [
   "v", "id", "type", "label", "help", "required", "image", "imageAlt", "width", "afterSection", "config", "logic",
+  "hideLabel", "helpPosition", "prefill",
 ];
 // `optionIds` only exists on a read for the builder; it is never stored.
-const CONFIG_KEYS = ["options", "optionIds", "allowOther", "min", "max", "routes", "url"];
+const CONFIG_KEYS = ["options", "optionIds", "routes", "url", ...CONFIG_SCALARS.map((row) => row.key)];
 /** The only section-routing target that is not a section id. */
 const SUBMIT = "submit";
 /** The default `afterSection`; stored as no key at all. */
@@ -376,6 +416,44 @@ function optionLabels(config) {
   return list.toArray().filter((o) => o instanceof Y.Map).map((o) => textOf(o.get("label")));
 }
 
+/**
+ * Does `value` belong in the doc for this row? Anything else is not stored.
+ * @param {ScalarRow} row
+ * @param {unknown} value
+ */
+function scalarStored(row, value) {
+  if (row.kind === "text") return typeof value === "string" && value !== "";
+  if (row.kind === "bool") return value === true;
+  if (row.kind === "number") {
+    return typeof value === "number" && Number.isFinite(value) && (!row.positive || value > 0);
+  }
+  return typeof value === "string" && (row.values ?? []).includes(value) && value !== row.fallback;
+}
+
+/**
+ * Write one scalar config option, or remove its key when the value is not stored.
+ * @param {Y.Map<unknown>} config
+ * @param {ScalarRow} row
+ * @param {unknown} value
+ */
+function setConfigScalar(config, row, value) {
+  if (!scalarStored(row, value)) config.delete(row.key);
+  else if (row.kind === "text") setTextField(config, row.key, String(value));
+  else config.set(row.key, value);
+}
+
+/**
+ * Read every stored scalar config option into `out` as a plain value.
+ * @param {Y.Map<unknown>} config
+ * @param {Record<string, unknown>} out
+ */
+function readConfigScalars(config, out) {
+  for (const row of CONFIG_SCALARS) {
+    const value = row.kind === "text" ? textOf(config.get(row.key)) : config.get(row.key);
+    if (scalarStored(row, value)) out[row.key] = value;
+  }
+}
+
 /** A fresh config map — writes only, safe before integration. */
 function buildConfig(src) {
   const raw = isObject(src) ? src : {};
@@ -387,9 +465,7 @@ function buildConfig(src) {
     if (entries.length) list.push(entries.map(buildOption));
     config.set("options", list);
   }
-  if (raw.allowOther === true) config.set("allowOther", true);
-  if (typeof raw.min === "number" && Number.isFinite(raw.min)) config.set("min", raw.min);
-  if (typeof raw.max === "number" && Number.isFinite(raw.max)) config.set("max", raw.max);
+  for (const row of CONFIG_SCALARS) setConfigScalar(config, row, raw[row.key]);
   if (typeof raw.url === "string" && raw.url) config.set("url", raw.url);
   const routes = buildRoutes(raw.routes);
   if (routes) config.set("routes", routes);
@@ -419,6 +495,9 @@ export function buildQuestion(question) {
   if (typeof src.imageAlt === "string" && src.imageAlt) {
     map.set("imageAlt", new Y.Text(src.imageAlt));
   }
+  if (src.hideLabel === true) map.set("hideLabel", true);
+  if (src.helpPosition === "above") map.set("helpPosition", "above");
+  if (typeof src.prefill === "string" && src.prefill) map.set("prefill", new Y.Text(src.prefill));
   map.set("config", buildConfig(src.config));
   const logic = buildLogic(src.logic);
   if (logic) map.set("logic", logic);
@@ -438,11 +517,7 @@ function readConfig(config, withIds) {
     out.options = list.map((o) => textOf(o.get("label")));
     if (withIds) out.optionIds = list.map((o) => String(o.get("id") || ""));
   }
-  if (config.get("allowOther") === true) out.allowOther = true;
-  const min = config.get("min");
-  const max = config.get("max");
-  if (typeof min === "number") out.min = min;
-  if (typeof max === "number") out.max = max;
+  readConfigScalars(config, out);
   const url = config.get("url");
   if (typeof url === "string" && url) out.url = url;
   const routes = config.get("routes");
@@ -472,6 +547,10 @@ function readQuestion(map, withIds) {
   const image = map.get("image");
   if (typeof image === "string" && image) out.image = image;
   if (map.get("width") === "half") out.width = "half";
+  if (map.get("hideLabel") === true) out.hideLabel = true;
+  if (map.get("helpPosition") === "above") out.helpPosition = "above";
+  const prefill = textOf(map.get("prefill"));
+  if (prefill) out.prefill = prefill;
   const afterSection = map.get("afterSection");
   if (typeof afterSection === "string" && afterSection) out.afterSection = afterSection;
   const imageAlt = textOf(map.get("imageAlt"));
@@ -966,6 +1045,19 @@ export function patchFormQuestion(ydoc, id, patch) {
     if ("label" in patch) setTextField(map, "label", String(patch.label ?? ""));
     if ("help" in patch) setTextField(map, "help", String(patch.help ?? ""));
     if ("imageAlt" in patch) setTextField(map, "imageAlt", String(patch.imageAlt ?? ""));
+    if ("prefill" in patch) {
+      const prefill = typeof patch.prefill === "string" ? patch.prefill : "";
+      if (prefill) setTextField(map, "prefill", prefill);
+      else map.delete("prefill");
+    }
+    if ("hideLabel" in patch) {
+      if (patch.hideLabel === true) map.set("hideLabel", true);
+      else map.delete("hideLabel");
+    }
+    if ("helpPosition" in patch) {
+      if (patch.helpPosition === "above") map.set("helpPosition", "above");
+      else map.delete("helpPosition");
+    }
     if ("type" in patch) map.set("type", String(patch.type ?? "short_text"));
     if ("required" in patch) {
       if (patch.required) map.set("required", true);
@@ -989,14 +1081,8 @@ export function patchFormQuestion(ydoc, id, patch) {
       const config = configMap(map);
       // `options: null` drops the list (a type change away from choices).
       if (patch.config.options === null) config.delete("options");
-      for (const key of CONFIG_PATCH_KEYS) {
-        if (!(key in patch.config)) continue;
-        const value = patch.config[key];
-        if (key === "allowOther" ? value === true : typeof value === "number" && Number.isFinite(value)) {
-          config.set(key, value);
-        } else {
-          config.delete(key);
-        }
+      for (const row of CONFIG_SCALARS) {
+        if (row.key in patch.config) setConfigScalar(config, row, patch.config[row.key]);
       }
       if ("url" in patch.config) {
         const url = patch.config.url;
@@ -1008,7 +1094,7 @@ export function patchFormQuestion(ydoc, id, patch) {
         if (routes) config.set("routes", routes);
         else config.delete("routes");
       }
-      // Every other option (rows, columns, step, mask ...) is its own
+      // Every other option (rows, columns, shape ...) is its own
       // entry; null or undefined removes it.
       for (const [key, value] of Object.entries(patch.config)) {
         if (CONFIG_KEYS.includes(key)) continue;
