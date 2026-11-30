@@ -89,7 +89,7 @@
             android:background="@color/luna_divider" />
 
         <TextView
-            android:id="@+id/usernameLabel"
+            android:id="@+id/accountLabel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:ellipsize="end"

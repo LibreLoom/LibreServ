@@ -51,7 +51,8 @@ object LunaApi {
 
     private val REFUSED_FILE_REASONS = setOf("bad_name", "name_case_clash", "file_too_big_for_drive")
 
-    data class UserInfo(val id: String, val username: String)
+    /** [displayName] is what the app shows; the username when the person has no display name. */
+    data class UserInfo(val id: String, val username: String, val displayName: String)
     /**
      * [unavailable] says in a few words why Luna can't use this drive for files
      * right now (null when it can). An older Luna sends no flags, and a missing
@@ -138,7 +139,11 @@ object LunaApi {
         }
         val username = JsonFields.string(trimmed, "username").orEmpty()
         if (username.isEmpty()) throw ApiException(401, badTokenMessage())
-        return UserInfo(JsonFields.string(trimmed, "id").orEmpty(), username)
+        val displayName = JsonFields.string(trimmed, "display_name")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: username
+        return UserInfo(JsonFields.string(trimmed, "id").orEmpty(), username, displayName)
     }
 
     /** Why a drive can't hold files right now, from the flags on `GET /api/v1/drives`. */

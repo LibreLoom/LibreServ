@@ -58,16 +58,31 @@ class BackupPrefsTest {
     fun savingASessionSignsInAndRestartsSetup() {
         BackupPrefs.setSetupComplete(context, true)
         BackupPrefs.setBackupEnabled(context, false)
-        BackupPrefs.saveSession(context, "http://luna.local", "tok", "max", "d1", "Photos")
+        BackupPrefs.saveSession(
+            context, "http://luna.local", "tok", "max", "d1", "Photos",
+            displayName = "Max Mustermann",
+        )
         assertTrue(BackupPrefs.signedIn(context))
         assertEquals("tok", BackupPrefs.token(context))
         assertEquals("max", BackupPrefs.username(context))
+        assertEquals("Max Mustermann", BackupPrefs.displayName(context))
         assertEquals("http://luna.local", BackupPrefs.baseUrl(context))
         assertEquals("d1", BackupPrefs.driveId(context))
         assertEquals("Photos", BackupPrefs.driveLabel(context))
         // A new sign-in turns backup on but makes the person confirm the destination again.
         assertTrue(BackupPrefs.backupEnabled(context))
         assertFalse(BackupPrefs.setupComplete(context))
+    }
+
+    @Test
+    fun anOldSessionWithoutADisplayNameShowsTheUsernameUntilLunaSaysOtherwise() {
+        // Sessions saved before display names were stored have no display_name key.
+        context.getSharedPreferences("test_backup", Context.MODE_PRIVATE).edit()
+            .putString("username", "max")
+            .apply()
+        assertEquals("max", BackupPrefs.displayName(context))
+        BackupPrefs.setDisplayName(context, "Max Mustermann")
+        assertEquals("Max Mustermann", BackupPrefs.displayName(context))
     }
 
     @Test

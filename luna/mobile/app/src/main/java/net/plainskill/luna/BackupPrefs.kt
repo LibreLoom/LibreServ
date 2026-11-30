@@ -55,6 +55,11 @@ object BackupPrefs {
 
     fun token(context: Context): String? = prefs(context)?.getString("token", null)
     fun username(context: Context): String? = prefs(context)?.getString("username", null)
+
+    /** What the app shows for this person; the username when none is saved. */
+    fun displayName(context: Context): String? =
+        prefs(context)?.getString("display_name", null)?.takeIf { it.isNotBlank() }
+            ?: username(context)
     fun baseUrl(context: Context): String? = prefs(context)?.getString("base_url", null)
     fun driveId(context: Context): String? = prefs(context)?.getString("drive_id", null)
     fun driveLabel(context: Context): String? = prefs(context)?.getString("drive_label", null)
@@ -86,6 +91,7 @@ object BackupPrefs {
         username: String,
         driveId: String? = null,
         driveLabel: String? = null,
+        displayName: String = username,
     ) {
         val p = prefs(context)
             ?: throw IllegalStateException("This phone couldn't store the sign-in safely. Photo upload can't start.")
@@ -93,6 +99,7 @@ object BackupPrefs {
             .putString("base_url", baseUrl)
             .putString("token", token)
             .putString("username", username)
+            .putString("display_name", displayName.ifBlank { username })
             .putBoolean("backup_enabled", true)
             .putBoolean("setup_complete", false)
             .apply {
@@ -100,6 +107,10 @@ object BackupPrefs {
                 if (driveLabel != null) putString("drive_label", driveLabel)
             }
             .apply()
+    }
+
+    fun setDisplayName(context: Context, displayName: String) {
+        prefs(context)?.edit()?.putString("display_name", displayName)?.apply()
     }
 
     fun setBackupEnabled(context: Context, enabled: Boolean) {

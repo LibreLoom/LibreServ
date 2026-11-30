@@ -198,7 +198,10 @@ class LoginActivity : AppCompatActivity() {
             try {
                 LunaApi.requireCompatible(url)
                 val user = LunaApi.authMe(url, accessToken)
-                BackupPrefs.saveSession(this, url, accessToken, user.username)
+                BackupPrefs.saveSession(
+                    this, url, accessToken, user.username,
+                    displayName = user.displayName,
+                )
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
                     startActivity(Intent(this, if (BackupPrefs.setupComplete(this)) ShellActivity::class.java else SetupActivity::class.java))

@@ -6,10 +6,19 @@ import org.junit.Test
 
 class LunaApiParseTest {
     @Test
-    fun parseUserReadsUsername() {
-        val user = LunaApi.parseUser("""{"id":"u1","username":"max","role":"admin"}""")
+    fun parseUserReadsUsernameAndDisplayName() {
+        val user = LunaApi.parseUser(
+            """{"id":"u1","username":"max","display_name":"Max Mustermann","role":"admin"}"""
+        )
         assertEquals("u1", user.id)
         assertEquals("max", user.username)
+        assertEquals("Max Mustermann", user.displayName)
+    }
+
+    @Test
+    fun parseUserFallsBackToTheUsernameWithoutADisplayName() {
+        val user = LunaApi.parseUser("""{"id":"u1","username":"max","display_name":"  "}""")
+        assertEquals("max", user.displayName)
     }
 
     @Test
