@@ -24,7 +24,7 @@ each photo it hands over.
 
 Android's battery saver pauses apps. That stops photo backup. After sign-in,
 Luna asks Android to leave this app **Unrestricted** (Don't optimize). If that
-prompt is dismissed, open **Photo upload** and tap **Allow** next to
+prompt is dismissed, open **Backup** and tap **Allow** next to
 **Background upload**.
 
 The backup worker also runs as a short **foreground data-sync** job while

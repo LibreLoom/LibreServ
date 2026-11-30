@@ -10,10 +10,10 @@
     <string name="sign_out">Sign out</string>
 
     <!-- Navigation -->
-    <string name="nav_backup">Photo upload</string>
+    <string name="nav_backup">Backup</string>
     <string name="nav_settings">Settings</string>
 
-    <!-- Photo upload page -->
+    <!-- Backup page -->
     <string name="backup_automatically">Upload automatically</string>
     <string name="backup_now">Upload now</string>
     <string name="last_upload_label">Last upload</string>

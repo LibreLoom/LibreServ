@@ -89,7 +89,7 @@ object BackupConfig {
             return Result(false, "Finish setup first. Luna needs a drive, a folder, and photo access before it can upload.")
         }
         if (!BackupPrefs.backupEnabled(context)) {
-            return Result(false, "Upload is paused. Turn on Upload automatically on the Photo upload page, then try Upload now.")
+            return Result(false, "Upload is paused. Turn on Upload automatically on the Backup page, then try Upload now.")
         }
         if (!hasPhotoAccess(context)) {
             return Result(false, photosDeniedMessage())
