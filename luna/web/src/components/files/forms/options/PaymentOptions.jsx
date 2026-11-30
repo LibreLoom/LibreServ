@@ -11,6 +11,7 @@ import {
   convertMinor,
   isValidAmountMinor,
   majorTextToMinor,
+  minAmountMinor,
   minorToMajorText,
 } from "../../../../lib/formCurrency.js";
 
@@ -85,8 +86,12 @@ export default function PaymentOptions({
   const [draft, setDraft] = useState(null);
   const [amountError, setAmountError] = useState("");
   const shownAmount = draft ?? storedText;
+  const minAmount = minAmountMinor(currency);
+  const belowMinimum = storedAmount !== null && minAmount !== null && storedAmount < minAmount;
   const amountProblem =
-    amountError || (config.amountMinor != null && storedAmount === null ? "Enter an amount above zero." : "");
+    amountError ||
+    (config.amountMinor != null && storedAmount === null ? "Enter an amount above zero." : "") ||
+    (belowMinimum ? `Stripe takes at least ${minorToMajorText(minAmount, currency)} ${currency.toUpperCase()}.` : "");
 
   return (
     <div className="space-y-3" data-slot="payment-options">

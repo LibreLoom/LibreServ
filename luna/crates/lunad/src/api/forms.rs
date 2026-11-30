@@ -48,6 +48,7 @@ pub(crate) mod store;
 mod formula;
 mod xlsx;
 mod stripe_key;
+mod stripe;
 use store::{FormStore, response_json};
 
 /// Share permission for answer links: the public page renders the form and

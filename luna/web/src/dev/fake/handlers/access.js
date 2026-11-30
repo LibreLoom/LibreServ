@@ -463,6 +463,29 @@ post("/api/v1/forms/picture", ({ body }) => ({ name: pathName(body.source) || "p
 post("/api/v1/forms/picture-upload", ({ body }) => ({ name: body.file?.name || "picture.png" }));
 put("/api/v1/forms/picture", () => ({}));
 
+// Stripe key for a form's payments. Kept in memory per form, like the answers, and never echoed back:
+// the status only says whether a key is saved and which mode it is for.
+const paymentKeysOf = (w) => (w.paymentKeys ||= {});
+const PAYMENT_KEY_MAX_LEN = 200;
+const paymentKeyMode = (key) => /^rk_(test|live)_/.exec(key)?.[1] ?? null;
+const paymentKeyStatus = (w, q) => {
+  const mode = paymentKeyMode(paymentKeysOf(w)[formKey(q)] || "");
+  return { saved: Boolean(mode), mode };
+};
+get("/api/v1/forms/payment-key", ({ world, query }) => paymentKeyStatus(world, query));
+put("/api/v1/forms/payment-key", ({ world, query, body }) => {
+  if (!body.key) return fail(400, "Paste your Stripe key before saving.");
+  if (body.key.length > PAYMENT_KEY_MAX_LEN || !paymentKeyMode(body.key)) {
+    return fail(400, "That does not look like a Stripe key. It should start with rk_live_ or rk_test_.");
+  }
+  paymentKeysOf(world)[formKey(query)] = body.key;
+  return paymentKeyStatus(world, query);
+});
+del("/api/v1/forms/payment-key", ({ world, query }) => {
+  delete paymentKeysOf(world)[formKey(query)];
+  return { saved: false, mode: null };
+});
+
 // ── Public /s/:token ────────────────────────────────────────────────────────
 function lookup(w, token) {
   for (const s of sharing(w).subjects) {
@@ -598,6 +621,17 @@ post("/s/:token/respond", ({ world, params, headers, body }) => {
   return { id, edit_token: body.edit_token };
 }, { public: true });
 post("/s/:token/respond-file", () => ({ name: "attachment.png" }), { public: true });
+// Stand-in for Stripe so the dev app can run a payment without a real key.
+post("/s/:token/payment-intent", ({ world, params, headers, body }) => {
+  const r = open(world, params.token, headers);
+  if (r.err) return r.err;
+  return {
+    client_secret: "pi_fake_secret_x",
+    amount: Number(body.amount) || 500,
+    currency: body.currency || "usd",
+    publishable_key: "pk_test_fake",
+  };
+}, { public: true });
 get("/s/:token/form-image", () => json({}), { public: true });
 get("/s/:token/file", () => json({}), { public: true });
 

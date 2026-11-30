@@ -37,6 +37,17 @@ pub fn currency_exponent(code: &str) -> Option<u32> {
     }
 }
 
+/// Smallest charge Stripe accepts, in the currency's smallest unit. Mirrors
+/// `MIN_AMOUNT_MINOR` in `web/src/lib/formCurrency.js`; change them together.
+#[allow(dead_code)] // Used by payment verification, which is not built yet.
+pub fn min_amount_minor(code: &str) -> Option<i64> {
+    match code.to_ascii_lowercase().as_str() {
+        "gbp" => Some(30),
+        "usd" | "eur" | "cad" | "aud" | "chf" | "jpy" => Some(50),
+        _ => None,
+    }
+}
+
 /// Whether `minor` is an amount a payment can take.
 #[allow(dead_code)] // Used by payment verification, which is not built yet.
 pub fn amount_minor_ok(minor: i64) -> bool {

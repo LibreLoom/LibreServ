@@ -32,6 +32,8 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import ShareSheet from "../../share/ShareSheet.jsx";
 import EditorLoadingScreen from "../EditorLoadingScreen.jsx";
 import FormBehaviorSettings from "./FormBehaviorSettings.jsx";
+import PaymentKeyCard from "./PaymentKeyCard.jsx";
+import PaymentOptions from "./options/PaymentOptions.jsx";
 import FormResponses from "./FormResponses.jsx";
 import LayoutBlockCard, { WidthToggle } from "./LayoutBlockCard.jsx";
 import LogicEditor from "./LogicEditor.jsx";
@@ -91,6 +93,7 @@ import {
   setFormTitle,
 } from "../../../lib/formYDoc.js";
 import { fileSourceScope, requireOk, useFileSource } from "../../../lib/fileSource.jsx";
+import { parseFormula } from "../../../lib/formFormula.js";
 import { parentPath } from "../../../lib/paths.js";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
@@ -116,14 +119,37 @@ const SqliteEditor = lazyWithPreload(() => import("./sqlite/SqliteEditor.jsx"));
  * Type menus (the card's type picker and "Add a question") draw the same
  * groups from the registry: one entry per type, the group title on its first.
  */
-const TYPE_MENU_OPTIONS = ADDABLE_GROUPS.flatMap((group) =>
-  group.types.map((id, i) => ({
-    value: id,
-    label: QUESTION_TYPES[id].label,
-    icon: QUESTION_TYPES[id].icon,
-    group: i === 0 ? group.title : undefined,
-  })),
-);
+// Payment stays out of ADDABLE_GROUPS until the responder flow and lunad verification exist, so
+// only a question that is already a payment (a form from another build) shows it, to keep its label.
+const PAYMENT_GROUP = { title: "Payment", types: ["payment"] };
+
+/** @param {boolean} includePayment */
+function menuOptionsFor(includePayment) {
+  const groups = includePayment ? [...ADDABLE_GROUPS, PAYMENT_GROUP] : ADDABLE_GROUPS;
+  return groups.flatMap((group) =>
+    group.types.map((id, i) => ({
+      value: id,
+      label: QUESTION_TYPES[id].label,
+      icon: QUESTION_TYPES[id].icon,
+      group: i === 0 ? group.title : undefined,
+    })),
+  );
+}
+const TYPE_MENU_OPTIONS = menuOptionsFor(false);
+const TYPE_MENU_OPTIONS_WITH_PAYMENT = menuOptionsFor(true);
+
+/** The form's own route for its Stripe key: the member API, or the link's twin for a guest. */
+function paymentKeyUrl(source, driveId, path) {
+  const params = new URLSearchParams();
+  if (source.guest) {
+    if (!source.isFile && path) params.set("path", path);
+    const q = params.toString();
+    return `/s/${source.token}/payment-key${q ? `?${q}` : ""}`;
+  }
+  params.set("drive_id", driveId);
+  params.set("path", path);
+  return `/api/v1/forms/payment-key?${params.toString()}`;
+}
 
 /** Every per-type setting, cleared when a question changes to a type that does not keep its options. */
 const CLEARED_CONFIG = {
@@ -145,6 +171,11 @@ const CLEARED_CONFIG = {
   maxFiles: null,
   maxFileMb: null,
   allowedFiles: null,
+  amountMode: null,
+  amountMinor: null,
+  amountFormula: null,
+  currency: null,
+  publishableKey: null,
 };
 
 /** Types whose settings are the text options: placeholder, length limit, format. */
@@ -684,6 +715,66 @@ function BuilderSession({
 
   const questions = Array.isArray(doc?.questions) ? doc.questions : EMPTY_LIST;
   const settings = doc?.settings || {};
+  /** Ids of every payment question; only the first one counts. */
+  const paymentIds = useMemo(() => questions.filter((q) => q.type === "payment").map((q) => q.id), [questions]);
+  /** The saved Stripe key's state, or null until lunad has answered. The key itself never comes back. */
+  const [keyStatus, setKeyStatus] = useState(/** @type {null | { saved: boolean, mode: "test" | "live" | null }} */ (null));
+  const [keySaving, setKeySaving] = useState(false);
+  const [keyError, setKeyError] = useState("");
+  useEffect(() => {
+    if (loading || error) return undefined;
+    const ctl = new AbortController();
+    (async () => {
+      try {
+        const res = await source.fetch(paymentKeyUrl(source, driveId, path), { signal: ctl.signal });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!ctl.signal.aborted) setKeyStatus({ saved: Boolean(data.saved), mode: data.mode ?? null });
+      } catch {
+        // No status: the card stays hidden rather than claiming "Not saved".
+      }
+    })();
+    return () => ctl.abort();
+  }, [loading, error, source, driveId, path]);
+
+  async function saveStripeKey(key) {
+    if (!canWrite) return false;
+    setKeySaving(true);
+    setKeyError("");
+    try {
+      const res = await source.fetch(paymentKeyUrl(source, driveId, path), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key }),
+      });
+      await requireOk(res, "Luna couldn't save the Stripe key.");
+      const data = await res.json();
+      setKeyStatus({ saved: Boolean(data.saved), mode: data.mode ?? null });
+      addToast({ type: "success", message: "Stripe key saved." });
+      return true;
+    } catch (err) {
+      setKeyError(err?.message || "Luna couldn't save the Stripe key.");
+      return false;
+    } finally {
+      setKeySaving(false);
+    }
+  }
+
+  async function removeStripeKey() {
+    if (!canWrite) return;
+    setKeySaving(true);
+    setKeyError("");
+    try {
+      const res = await source.fetch(paymentKeyUrl(source, driveId, path), { method: "DELETE" });
+      await requireOk(res, "Luna couldn't remove the Stripe key.");
+      setKeyStatus({ saved: false, mode: null });
+      addToast({ type: "success", message: "Stripe key removed." });
+    } catch (err) {
+      setKeyError(err?.message || "Luna couldn't remove the Stripe key.");
+    } finally {
+      setKeySaving(false);
+    }
+  }
   const byId = useMemo(() => new Map(questions.map((question, index) => [question.id, { question, index }])), [questions]);
   /** Every section in the form, for the pickers that name one. */
   const sectionList = useMemo(
@@ -950,6 +1041,8 @@ function BuilderSession({
                             inputTotal={numbering.inputTotal}
                             pageNumber={numbering.pages.get(id) ?? 0}
                             canWrite={canWrite}
+                            duplicatePayment={question.type === "payment" && paymentIds[0] !== id}
+                            keySaved={keyStatus?.saved === true}
                             showQuestionIds={settings.prefillFromUrl === true}
                             autoFocus={focusNewId === id}
                             onFocused={() => setFocusNewId("")}
@@ -1167,6 +1260,17 @@ function BuilderSession({
                       canWrite={canWrite}
                       onSetting={setSetting}
                     />
+
+                    {keyStatus && (
+                      <PaymentKeyCard
+                        status={keyStatus}
+                        canWrite={canWrite}
+                        saving={keySaving}
+                        error={keyError}
+                        onSave={saveStripeKey}
+                        onRemove={removeStripeKey}
+                      />
+                    )}
                   </Motion.section>
                 </div>
               )}
@@ -1423,6 +1527,8 @@ function QuestionCard({
   inputTotal = 0,
   pageNumber = 0,
   canWrite,
+  duplicatePayment = false,
+  keySaved = false,
   autoFocus,
   onFocused,
   responses,
@@ -1540,6 +1646,11 @@ function QuestionCard({
   /** A grid's rows and columns, read once for its editor and its preview. */
   const gridRows = question.type === "matrix" ? listItems("rows", "rowIds") : EMPTY_LIST;
   const gridColumns = question.type === "matrix" ? listItems("columns", "columnIds") : EMPTY_LIST;
+  const paymentFormulaError = (() => {
+    if (question.type !== "payment" || question.config?.amountMode !== "formula") return undefined;
+    const parsed = parseFormula(question.config.amountFormula);
+    return parsed.ok === false ? parsed.error : undefined;
+  })();
   const typeOptions =
     TEXT_OPTION_TYPES.has(question.type) ? (
       <TextOptions question={question} canWrite={canWrite} onPatch={onPatch} />
@@ -1547,6 +1658,15 @@ function QuestionCard({
       <ScaleOptions question={question} canWrite={canWrite} onPatch={onPatch} />
     ) : question.type === "file" || question.type === "multi_file" ? (
       <FileOptions question={question} canWrite={canWrite} onPatch={onPatch} />
+    ) : question.type === "payment" ? (
+      <PaymentOptions
+        question={question}
+        canWrite={canWrite}
+        onPatch={onPatch}
+        keySaved={keySaved}
+        isHttps={typeof window !== "undefined" && window.location.protocol === "https:"}
+        formulaError={paymentFormulaError}
+      />
     ) : question.type === "matrix" ? (
       <MatrixOptions
         rows={gridRows}
@@ -1652,7 +1772,7 @@ function QuestionCard({
           <Dropdown
             menu
             menuLabel="Question type"
-            options={TYPE_MENU_OPTIONS}
+            options={question.type === "payment" ? TYPE_MENU_OPTIONS_WITH_PAYMENT : TYPE_MENU_OPTIONS}
             value={currentType}
             onChange={(v) => onChangeType(v)}
             renderTrigger={({ open, toggle, onKeyDown }) => (
@@ -1795,6 +1915,9 @@ function QuestionCard({
           preview, above the divider, so it isn't read as describing the
           editing buttons below. */}
       {info.hint ? <p className="-mt-1 text-xs">{info.hint}</p> : null}
+      {duplicatePayment ? (
+        <PageNotice variant="warning">A form can only take one payment.</PageNotice>
+      ) : null}
       {typeOptions && canWrite ? (
         // The panel is the page colour: the grid's row and column cards (drawn as cards) sit on it, and so do the field options.
         <div className="rounded-large-element surface-primary p-3">{typeOptions}</div>
@@ -1903,6 +2026,8 @@ function QuestionCard({
 }
 
 QuestionCard.propTypes = {
+  duplicatePayment: PropTypes.bool,
+  keySaved: PropTypes.bool,
   question: PropTypes.object.isRequired,
   index: PropTypes.number.isRequired,
   count: PropTypes.number.isRequired,

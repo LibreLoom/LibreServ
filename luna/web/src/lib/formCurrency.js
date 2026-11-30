@@ -23,6 +23,29 @@ export const CURRENCY_EXPONENTS = Object.freeze({
 export const MAX_AMOUNT_MINOR = 99_999_999;
 
 /**
+ * Smallest charge Stripe accepts, in the currency's smallest unit. Mirrored in
+ * lunad (`min_amount_minor` in shape.rs); change them together.
+ */
+export const MIN_AMOUNT_MINOR = Object.freeze({
+  usd: 50,
+  eur: 50,
+  gbp: 30,
+  cad: 50,
+  aud: 50,
+  chf: 50,
+  jpy: 50,
+});
+
+/**
+ * @param {unknown} code
+ * @returns {number | null} the smallest chargeable amount, or null for a currency Luna does not know
+ */
+export function minAmountMinor(code) {
+  const key = typeof code === "string" ? code.toLowerCase() : "";
+  return Object.hasOwn(MIN_AMOUNT_MINOR, key) ? MIN_AMOUNT_MINOR[/** @type {keyof typeof MIN_AMOUNT_MINOR} */ (key)] : null;
+}
+
+/**
  * @param {unknown} code
  * @returns {number | null} digits after the point, or null for a currency
  *   Luna does not know

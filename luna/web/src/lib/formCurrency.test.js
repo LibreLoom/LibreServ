@@ -6,6 +6,7 @@ import {
   currencyExponent,
   isValidAmountMinor,
   majorTextToMinor,
+  minAmountMinor,
   minorToMajorText,
 } from "./formCurrency.js";
 
@@ -71,5 +72,13 @@ describe("formCurrency", () => {
     expect(convertMinor(1250, "usd", "jpy")).toBeNull();
     expect(convertMinor(1200, "usd", "jpy")).toBe(12);
     expect(convertMinor(null, "usd", "eur")).toBeNull();
+  });
+});
+
+describe("minAmountMinor", () => {
+  it("knows each currency minimum", () => {
+    expect(minAmountMinor("usd")).toBe(50);
+    expect(minAmountMinor("GBP")).toBe(30);
+    expect(minAmountMinor("xyz")).toBeNull();
   });
 });

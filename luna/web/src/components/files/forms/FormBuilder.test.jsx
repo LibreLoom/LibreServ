@@ -959,3 +959,100 @@ describe("FormBuilder grid, file and preview options", () => {
   });
 });
 
+describe("FormBuilder payments", () => {
+  /** A form fetch stub that keeps the Stripe key in memory like lunad does. */
+  function stubPayments(questions, { saved = false, saveFails = false } = {}) {
+    const state = { saved };
+    const calls = stubFetch((u, m) => {
+      if (u.includes("/files/content")) {
+        return new Response(
+          JSON.stringify({ version: 1, title: "Shop", settings: {}, questions }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("/api/v1/forms/payment-key")) {
+        if (m === "PUT") {
+          if (saveFails) return json({ error: "Stripe did not accept that key." }, 400);
+          state.saved = true;
+          return json({ saved: true, mode: "test" });
+        }
+        if (m === "DELETE") {
+          state.saved = false;
+          return json({ saved: false, mode: null });
+        }
+        return json({ saved: state.saved, mode: state.saved ? "test" : null });
+      }
+      if (u.includes("/api/v1/forms/summary")) return json({ total: 0, questions: [] });
+      if (u.includes("/api/v1/forms/responses")) return json({ responses: [], total: 0, next_offset: null });
+      return json({}, 404);
+    });
+    return { calls, state };
+  }
+
+  const NAME_Q = { v: 1, id: "q_n", type: "short_text", label: "Your name?", config: {} };
+  const PAY_Q = { v: 1, id: "q_p", type: "payment", label: "Deposit", config: {} };
+
+  it("saves a restricted Stripe key, announces it once and clears the field", async () => {
+    const { calls, state } = stubPayments([NAME_Q]);
+    mountBuilder();
+    const field = await screen.findByLabelText("Stripe key");
+    expect(screen.getByText("Not saved")).toBeInTheDocument();
+
+    fireEvent.change(field, { target: { value: "rk_test_abc123" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+
+    expect(await screen.findByText("Saved, test mode")).toBeInTheDocument();
+    expect(state.saved).toBe(true);
+    expect(
+      calls.some(([u, m]) => u.includes("/api/v1/forms/payment-key?drive_id=d1&path=rsvp.lunaform") && m === "PUT"),
+    ).toBe(true);
+    expect(await screen.findAllByText("Stripe key saved.")).toHaveLength(1);
+    expect(screen.getByLabelText("Stripe key")).toHaveValue("");
+  });
+
+  it("shows a failed save inside the card and keeps the pasted key", async () => {
+    stubPayments([NAME_Q], { saveFails: true });
+    mountBuilder();
+    const field = await screen.findByLabelText("Stripe key");
+    fireEvent.change(field, { target: { value: "rk_live_abc123" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+    expect(await screen.findByText("Stripe did not accept that key.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Stripe key")).toHaveValue("rk_live_abc123");
+    expect(screen.queryByText("Stripe key saved.")).toBeNull();
+  });
+
+  it("removes a saved key", async () => {
+    const { state } = stubPayments([NAME_Q], { saved: true });
+    mountBuilder();
+    expect(await screen.findByText("Saved, test mode")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("Not saved")).toBeInTheDocument();
+    expect(state.saved).toBe(false);
+    expect(await screen.findAllByText("Stripe key removed.")).toHaveLength(1);
+  });
+
+  it("readers see the key's state but no way to save or remove it", async () => {
+    stubPayments([NAME_Q], { saved: true });
+    mountBuilder({ canWrite: false });
+    expect(await screen.findByText("Saved, test mode")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Stripe key")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+  });
+
+  it("keeps Payment out of the Add a question menu until payments work", async () => {
+    stubPayments([NAME_Q]);
+    mountBuilder();
+    await screen.findByDisplayValue("Your name?");
+    fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
+    await screen.findByRole("menu", { name: "Add a question" });
+    expect(screen.queryByRole("menuitem", { name: /Payment/ })).toBeNull();
+  });
+
+  it("warns on a second payment that arrived by co-editing", async () => {
+    stubPayments([NAME_Q, PAY_Q, { ...PAY_Q, id: "q_p2", label: "Tip" }]);
+    mountBuilder();
+    await screen.findByDisplayValue("Tip");
+    expect(screen.getAllByText("A form can only take one payment.")).toHaveLength(1);
+  });
+});
+
