@@ -171,6 +171,19 @@ func loadScopeRecord(d Deps, s readScope, scope string) (scopeRecord, bool, erro
 	if !storageScopePattern.MatchString(scope) {
 		return scopeRecord{}, false, nil
 	}
+	// Only a private backup has a pscopes record. Every other pack carries a scope tag
+	// for share links but has no record, so check the index first: an ordinary backup's
+	// pack must never ask the object store for a record that was never written.
+	var one int
+	err := d.DB.QueryRow(`SELECT 1 FROM storage_records
+WHERE account_id = ? AND luna_id = ? AND kind = 'pscopes' AND name = ?`,
+		s.AccountID, s.LunaID, scope).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return scopeRecord{}, false, nil
+	}
+	if err != nil {
+		return scopeRecord{}, false, err
+	}
 	_, signingHex, found, err := lookupLuna(d, s.AccountID, s.LunaID)
 	if err != nil {
 		return scopeRecord{}, false, err

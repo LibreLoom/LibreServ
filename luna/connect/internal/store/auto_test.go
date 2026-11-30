@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -162,6 +163,58 @@ VALUES ('acct_1', 'luna-t', '000000000000000000000000000000000000000000000000000
 	}
 	if _, err := local.Get("acct_1", "storage-luna-t", "packs/0000000000000000000000000000000000000000000000000000000000000001"); !os.IsNotExist(err) {
 		t.Fatalf("expected local deleted, err=%v", err)
+	}
+}
+
+func TestAutoGetMissingObjectIsNotExist(t *testing.T) {
+	prev := os.Getenv("LUNACONNECT_DEV")
+	_ = os.Setenv("LUNACONNECT_DEV", "1")
+	t.Cleanup(func() { _ = os.Setenv("LUNACONNECT_DEV", prev) })
+	config.C.Server.AtRestKey = ""
+
+	dir := t.TempDir()
+	db, err := database.Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := database.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = db.Exec(`INSERT INTO accounts (id, email, password_hash, has_card, billing_status, created_at)
+VALUES ('acct_1', 'a@example.com', 'x', 1, 'active', 1)`)
+
+	local, err := NewLocal(filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := map[string][]byte{}
+	ts := httptest.NewServer(b2TestHandler(objects))
+	defer ts.Close()
+	b2, err := NewB2(db, filepath.Join(dir, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := providers.NewB2Client(ts.Client())
+	providers.SetAuthorizeURLForTest(client, ts.URL+"/b2api/v3/b2_authorize_account")
+	b2.Client = client
+	b2.Provisioner.B2 = client
+
+	if _, err := providers.NewService(db).Create("backup", "B2", map[string]string{
+		"account_id": "acc", "application_key": "master",
+	}, map[string]string{"bucket_prefix": "luna-backup"}, true); err != nil {
+		t.Fatal(err)
+	}
+	auto := &Auto{DB: db, Local: local, B2: b2}
+
+	// A Put makes the device bucket, so a miss below is a missing object, not a missing bucket.
+	if _, _, err := auto.Put("acct_1", "storage-luna-t", "packs/aa", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	// An ordinary backup has no pscopes record. Its absence must read as "not there",
+	// because the browser opens a normal backup by looking one up for every pack.
+	if _, err := auto.Get("acct_1", "storage-luna-t", "records/pscopes/normal"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing object: %v, want a not-exist error", err)
 	}
 }
 

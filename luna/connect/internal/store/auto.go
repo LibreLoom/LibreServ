@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
 	"io"
 	"os"
@@ -72,6 +73,15 @@ func (a *Auto) Get(accountID, deviceID, relPath string) (io.ReadCloser, error) {
 	rc2, err2 := a.get(other, accountID, deviceID, relPath)
 	if err2 == nil {
 		return rc2, nil
+	}
+	// Both backends refused. When both say the object is not there, report a missing
+	// file, so a record that was never written reads as absent instead of as a storage
+	// failure. Otherwise keep the real error.
+	if isNotExist(err) && isNotExist(err2) {
+		return nil, fmt.Errorf("storage object %s: %w", relPath, os.ErrNotExist)
+	}
+	if isNotExist(err) {
+		return nil, err2
 	}
 	return nil, err
 }

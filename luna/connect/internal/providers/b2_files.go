@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"path"
@@ -89,7 +90,7 @@ func (c *B2Client) DownloadFile(accountID, applicationKey, bucketName, fileName 
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		resp.Body.Close()
-		return nil, fmt.Errorf("file not found")
+		return nil, fmt.Errorf("file %s: %w", fileName, fs.ErrNotExist)
 	}
 	if resp.StatusCode >= 400 {
 		raw, _ := io.ReadAll(resp.Body)

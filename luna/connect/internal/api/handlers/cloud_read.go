@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -548,12 +549,16 @@ func writePack(d Deps, w http.ResponseWriter, s readScope, packID, linkID, token
 	}
 	_, isPrivate, err := loadScopeRecord(d, s, packScope)
 	if err != nil {
+		slog.Error("cloud backup: could not check a pack's private scope",
+			"account", s.AccountID, "luna", s.LunaID, "pack", packID, "error", err)
 		JSONError(w, http.StatusInternalServerError, privatePackReadErr)
 		return 0
 	}
 	if isPrivate {
 		sess, err := privateSessionScope(d, s, linkID, token, time.Now())
 		if err != nil {
+			slog.Error("cloud backup: could not read the pack's private session",
+				"account", s.AccountID, "luna", s.LunaID, "pack", packID, "error", err)
 			JSONError(w, http.StatusInternalServerError, privatePackReadErr)
 			return 0
 		}
@@ -574,6 +579,10 @@ func writePack(d Deps, w http.ResponseWriter, s readScope, packID, linkID, token
 	}
 	rc, err := d.Store.Get(s.AccountID, store.StorageSlot(s.LunaID), store.StoragePackPath(packID))
 	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			slog.Error("cloud backup: could not read a pack",
+				"account", s.AccountID, "luna", s.LunaID, "pack", packID, "error", err)
+		}
 		notFound()
 		return 0
 	}

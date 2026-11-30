@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -226,6 +227,36 @@ func TestCloudGetPack(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s: status %d, want 404", name, rec.Code)
 		}
+	}
+}
+
+// noPrivateScopeReads fails the test when a pack read looks up a pscopes record.
+type noPrivateScopeReads struct {
+	store.Store
+	t *testing.T
+}
+
+func (s noPrivateScopeReads) Get(accountID, deviceID, relPath string) (io.ReadCloser, error) {
+	if strings.HasPrefix(relPath, store.StorageRecordPath("pscopes", "")) {
+		s.t.Errorf("read %s for a pack that has no private scope", relPath)
+	}
+	return s.Store.Get(accountID, deviceID, relPath)
+}
+
+func TestCloudGetPackIgnoresScopesWithoutAPrivateRecord(t *testing.T) {
+	d := testDeps(t)
+	owner := cloudAccount(t, d, "owner@example.com")
+	cloudLuna(t, d, owner, "home-luna", "Drive")
+	data := []byte("pack bytes")
+	// A normal backup's packs carry a scope tag for share links, but no pscopes record.
+	cloudPack(t, d, owner, "home-luna", hexPack('a'), "backup-scope", data)
+	d.Store = noPrivateScopeReads{Store: d.Store, t: t}
+
+	rec := httptest.NewRecorder()
+	CloudReadHandler{Deps: d}.GetPack(rec, cloudReq(owner, http.MethodGet, "/x",
+		map[string]string{"lunaID": "home-luna", "id": hexPack('a')}))
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), data) {
+		t.Fatalf("status %d body %q", rec.Code, rec.Body.String())
 	}
 }
 
