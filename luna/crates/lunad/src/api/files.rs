@@ -1474,6 +1474,11 @@ async fn delete_entry(
         }
         Err(e) => return Err(map_files_err(e)),
     };
+    // An email backup that leaves Files stops syncing and forgets its saved
+    // password. Restoring it asks the person to sign in again.
+    if let Ok(conn) = state.db.lock() {
+        crate::mailbak::registry::forget(&conn, &id, &rel, &state.data_dir);
+    }
     state.photos.remove(&id, &rel);
     // Eagerly drop album refs so shared albums update without waiting on the indexer.
     if let Ok(conn) = state.db.lock()

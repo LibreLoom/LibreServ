@@ -597,7 +597,21 @@ pub fn migrate_schema(conn: &Connection) -> anyhow::Result<()> {
             start INTEGER NOT NULL,
             end INTEGER NOT NULL,
             PRIMARY KEY (upload_id, start)
-         );",
+         );
+         -- Email backups (`.lunamailbak`) on this drive. The row only holds
+         -- what the scheduler needs to decide a sync is due without opening
+         -- the file; the account and folders stay inside the backup itself.
+         CREATE TABLE IF NOT EXISTS mailbaks (
+            file_id TEXT PRIMARY KEY,
+            rel_path TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            schedule TEXT NOT NULL DEFAULT '1h',
+            paused INTEGER NOT NULL DEFAULT 0,
+            last_result TEXT,
+            last_error TEXT
+         );
+         CREATE INDEX IF NOT EXISTS mailbaks_path
+            ON mailbaks(rel_path COLLATE NOCASE);",
     )?;
     ensure_search_fts(conn)?;
     crate::files::content::store::ensure_schema(conn)?;
@@ -757,6 +771,34 @@ mod tests {
         assert!(!dir.path().join(format!("{prefix}.sqlite3-wal")).exists());
         assert!(!dir.path().join(format!("{prefix}.sqlite3-shm")).exists());
         assert_eq!(prefix_for(dir.path()).as_deref(), Some(prefix.as_str()));
+    }
+
+    #[test]
+    fn the_schema_carries_the_email_backup_registry() {
+        let dir = tempdir().unwrap();
+        let marker = Marker::new("drive-1", "Mail");
+        let prefix = marker::pick_prefix(dir.path()).unwrap();
+        let conn = create(dir.path(), &marker, &prefix).unwrap();
+        assert!(table_exists(&conn, "mailbaks"));
+        let columns: Vec<String> = {
+            let mut stmt = conn.prepare("PRAGMA table_info(mailbaks)").unwrap();
+            stmt.query_map([], |row| row.get(1))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(
+            columns,
+            vec![
+                "file_id",
+                "rel_path",
+                "created_by",
+                "schedule",
+                "paused",
+                "last_result",
+                "last_error"
+            ]
+        );
     }
 
     #[test]
