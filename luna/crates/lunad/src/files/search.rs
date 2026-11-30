@@ -169,6 +169,10 @@ pub fn search_all_with(
         .iter_mut()
         .flat_map(|(_, _, found)| std::mem::take(&mut found.out))
         .collect();
+    // A folder marked `.noindex`, or a backup whose owner turned its search
+    // switch off, must not surface through the name index either. Content,
+    // meaning and Photos already ask the same helper.
+    names.retain(|candidate| !excluded_from_search(drives, &candidate.hit));
     sort_candidates(&mut names);
     for candidate in &mut names {
         mark_mail_kind(&mut candidate.hit);
@@ -360,6 +364,20 @@ impl Found {
             self.tracking = true;
         }
     }
+}
+
+/// Is this hit's path outside every index, through a `.noindex` marker on an
+/// ancestor folder or an email backup's own search switch?
+fn excluded_from_search(drives: &[DriveRef], hit: &SearchHit) -> bool {
+    let Some(drive) = drives.iter().find(|drive| drive.id == hit.drive_id) else {
+        return true;
+    };
+    let path = if hit.parent.is_empty() {
+        hit.name.clone()
+    } else {
+        format!("{}/{}", hit.parent, hit.name)
+    };
+    crate::photos::excluded_from(&drive.mount, &path, crate::photos::IndexPart::Search)
 }
 
 fn photo_pass(
