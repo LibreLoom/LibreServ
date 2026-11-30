@@ -1,6 +1,30 @@
 import PropTypes from "prop-types";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { videoEmbedUrl } from "./LayoutBlockCard.jsx";
+import { formattedBlocks } from "./formattedText.js";
+
+/** Paragraphs and bullet lists for a formatted text block. */
+function FormattedText({ text }) {
+  return (
+    <div className="space-y-2 text-sm text-primary" data-layout-block="rich_text">
+      {formattedBlocks(text).map((block, i) =>
+        block.kind === "ul" ? (
+          <ul key={i} className="list-disc space-y-1 pl-5">
+            {block.items.map((item, j) => (
+              <li key={j}>{item}</li>
+            ))}
+          </ul>
+        ) : (
+          <p key={i} className="whitespace-pre-wrap">
+            {block.text}
+          </p>
+        ),
+      )}
+    </div>
+  );
+}
+
+FormattedText.propTypes = { text: PropTypes.string };
 
 /** Read-only rendering of a non-question block for the responder page. */
 export function LayoutBlock({ block, renderImage = undefined }) {
@@ -11,6 +35,9 @@ export function LayoutBlock({ block, renderImage = undefined }) {
         {block.label || ""}
       </p>
     );
+  }
+  if (type === "rich_text") {
+    return <FormattedText text={block.label || ""} />;
   }
   if (type === "heading") {
     return (

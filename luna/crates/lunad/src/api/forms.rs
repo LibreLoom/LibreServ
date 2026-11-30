@@ -642,6 +642,14 @@ fn form_questions(doc: &Map<String, Value>) -> Vec<&Value> {
         .unwrap_or_default()
 }
 
+/// Is this form item an answer slot? Headings, section breaks, text blocks,
+/// dividers, pictures and videos are layout: they take no answer, so they
+/// never become a column in a summary or an export.
+fn is_input_item(q: &Value) -> bool {
+    let qtype = q.get("type").and_then(Value::as_str).unwrap_or("");
+    !logic::is_layout_type(qtype)
+}
+
 /// `GET /s/{token}` for a respond link: hand the SPA the form document as
 /// `kind: "form"`. Never response data, never edit hashes — the form file
 /// doesn't contain them and we whitelist the envelope keys anyway. Call this
@@ -1526,7 +1534,8 @@ fn summary_response(
         ));
     };
     let total = store.live_count().map_err(|_| answers_io_err())?;
-    // Only choice and number summaries need every distinct value. A form
+    // Only choice, number, checkbox, switch and rating summaries need every
+    // distinct value (each has a small, bounded set). A form
     // with tens of thousands of free-text answers must not ship all of them
     // just to draw an "answered" count.
     let summarizable: std::collections::HashSet<String> = read_form_document(form_path)
@@ -1534,10 +1543,22 @@ fn summary_response(
         .map(|doc| {
             form_questions(&doc)
                 .into_iter()
+                .filter(|q| is_input_item(q))
                 .filter(|q| {
                     matches!(
                         q.get("type").and_then(Value::as_str),
-                        Some("choice" | "multi_choice" | "dropdown" | "yes_no" | "number")
+                        Some(
+                            "choice"
+                                | "multi_choice"
+                                | "dropdown"
+                                | "yes_no"
+                                | "number"
+                                | "agree"
+                                | "toggle"
+                                | "rating"
+                                | "scale"
+                                | "slider"
+                        )
                     )
                 })
                 .filter_map(|q| q.get("id").and_then(Value::as_str).map(str::to_string))
@@ -1618,6 +1639,7 @@ fn export_response(
     let doc = read_form_document(form_path)?;
     let questions: Vec<(String, String)> = form_questions(&doc)
         .into_iter()
+        .filter(|q| is_input_item(q))
         .filter_map(|q| {
             let id = q.get("id").and_then(Value::as_str)?.to_string();
             let label = q
@@ -1754,7 +1776,13 @@ fn answer_object_ok(value: &Value) -> bool {
 
 /// An answer counts as filled in when it's a non-empty string, a non-empty
 /// list, or any scalar.
-fn is_answered(value: Option<&Value>) -> bool {
+/// Does this value count as filled in for this question? A single checkbox
+/// (`agree`) is answered only once it is ticked, so a required terms box
+/// cannot be bypassed with `false`; the web form's `isAnswered` says the same.
+fn is_answered(question: &Value, value: Option<&Value>) -> bool {
+    if question.get("type").and_then(Value::as_str) == Some("agree") {
+        return value == Some(&Value::Bool(true));
+    }
     match value {
         Some(Value::String(s)) => !s.trim().is_empty(),
         Some(Value::Array(items)) => !items.is_empty(),
@@ -1958,7 +1986,7 @@ fn validate_answers(
         // does not turn off type checks.
         let enforced = state.visible && state.enabled && state.required;
         let value = answers.get(id);
-        let answered = is_answered(value);
+        let answered = is_answered(question, value);
         if enforced && !answered {
             return Err(json_error(
                 StatusCode::BAD_REQUEST,

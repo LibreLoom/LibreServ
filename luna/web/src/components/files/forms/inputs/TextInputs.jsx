@@ -42,9 +42,9 @@ function shape(raw, mask, max) {
 
 /**
  * One-line text answer: short text, phone, link, email or password.
- * @param {{ question: { type?: string, config?: Record<string, any> }, value: unknown, onChange: (v: string) => void, disabled?: boolean, error?: string, id?: string }} props
+ * @param {{ question: { type?: string, config?: Record<string, any> }, value: unknown, onChange: (v: string) => void, disabled?: boolean, error?: string, id?: string, labelledBy?: string }} props
  */
-export function TextAnswer({ question, value, onChange, disabled, error, id }) {
+export function TextAnswer({ question, value, onChange, disabled, error, id, labelledBy }) {
   const cfg = question?.config || {};
   const kind = KIND[question?.type] || KIND.short_text;
   const max = limitOf(cfg.maxLength);
@@ -58,6 +58,8 @@ export function TextAnswer({ question, value, onChange, disabled, error, id }) {
     disabled,
     placeholder,
     "aria-invalid": error ? true : undefined,
+    "aria-labelledby": labelledBy,
+    "aria-disabled": disabled || undefined,
     onChange: (e) => onChange(shape(e.target.value, cfg.mask, max)),
   };
 
@@ -98,9 +100,9 @@ export function TextAnswer({ question, value, onChange, disabled, error, id }) {
 
 /**
  * Multi-line answer that grows as the person types.
- * @param {{ question: { config?: Record<string, any> }, value: unknown, onChange: (v: string) => void, disabled?: boolean, error?: string, id?: string }} props
+ * @param {{ question: { config?: Record<string, any> }, value: unknown, onChange: (v: string) => void, disabled?: boolean, error?: string, id?: string, labelledBy?: string }} props
  */
-export function LongTextAnswer({ question, value, onChange, disabled, error, id }) {
+export function LongTextAnswer({ question, value, onChange, disabled, error, id, labelledBy }) {
   const cfg = question?.config || {};
   const max = limitOf(cfg.maxLength);
   const text = typeof value === "string" ? value : "";
@@ -122,6 +124,8 @@ export function LongTextAnswer({ question, value, onChange, disabled, error, id 
         disabled={disabled}
         placeholder={typeof cfg.placeholder === "string" && cfg.placeholder ? cfg.placeholder : "Type your answer"}
         aria-invalid={error ? true : undefined}
+        aria-labelledby={labelledBy}
+        aria-disabled={disabled || undefined}
         className={cn(inputClass, "rounded-large-element min-h-32 resize-none overflow-hidden")}
         onChange={(e) => onChange(shape(e.target.value, undefined, max))}
       />
@@ -138,6 +142,7 @@ const props = {
   disabled: PropTypes.bool,
   error: PropTypes.string,
   id: PropTypes.string,
+  labelledBy: PropTypes.string,
 };
 TextAnswer.propTypes = props;
 LongTextAnswer.propTypes = props;

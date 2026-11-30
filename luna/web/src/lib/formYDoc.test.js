@@ -716,11 +716,11 @@ describe("formYDoc", () => {
       hideLabel: true,
       helpPosition: "above",
       prefill: "Hi",
-      config: {
+      config: /** @type {any} */ ({
         placeholder: "Name", mask: "99", minLabel: "Lo", maxLabel: "Hi", maxLength: 12, step: 0.5,
         multiline: true, includeTime: true, noPast: true, noFuture: true, prefillToday: true, shuffle: true,
         maxFiles: 2, maxFileMb: 5, allowedFiles: "images", min: 1,
-      },
+      }),
     });
     let q = readForm(doc).questions[0];
     expect(q).toMatchObject({ hideLabel: true, helpPosition: "above", prefill: "Hi" });
@@ -761,6 +761,161 @@ describe("formYDoc", () => {
     Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
     expect(readForm(one).questions[0].config.placeholder).toBe("Your name here");
     expect(readForm(two)).toEqual(readForm(one));
+    one.destroy();
+    two.destroy();
+  });
+
+  it("stores matrix rows and columns as Y.Array of Y.Map with a Y.Text label, and reads them back with ids", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "m", type: "matrix", label: "M", config: { rows: ["Food", "Travel"], columns: ["Yes", "No"] } },
+    ] }));
+    const config = formMap(doc).get("questions").get(0).get("config");
+    expect(config.get("rows")).toBeInstanceOf(Y.Array);
+    expect(config.get("columns")).toBeInstanceOf(Y.Array);
+    expect(config.get("rows").get(0)).toBeInstanceOf(Y.Map);
+    expect(config.get("rows").get(0).get("label")).toBeInstanceOf(Y.Text);
+    expect(readForm(doc).questions[0].config).toEqual({ rows: ["Food", "Travel"], columns: ["Yes", "No"] });
+    const withIds = readForm(doc, { withIds: true }).questions[0].config;
+    expect(withIds.rowIds).toHaveLength(2);
+    expect(new Set(withIds.rowIds).size).toBe(2);
+    expect(withIds.columnIds).toHaveLength(2);
+    expect(withIds.rowIds.every((id) => id.length > 0)).toBe(true);
+    doc.destroy();
+  });
+
+  it("adds, renames and removes rows and columns by id, and leaves options alone", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "m", type: "matrix", label: "M", config: { rows: ["Food"], columns: ["Yes", "No"] } },
+    ] }));
+    const rowAdded = addFormOption(doc, "m", "Travel", "rows");
+    expect(rowAdded).not.toBe("");
+    let config = readForm(doc, { withIds: true }).questions[0].config;
+    expect(config.rows).toEqual(["Food", "Travel"]);
+    expect(config.rowIds[1]).toBe(rowAdded);
+    setFormOptionLabel(doc, "m", config.rowIds[0], "Groceries", "rows");
+    expect(readForm(doc).questions[0].config.rows).toEqual(["Groceries", "Travel"]);
+    removeFormOption(doc, "m", config.columnIds[1], "columns");
+    expect(readForm(doc).questions[0].config.columns).toEqual(["Yes"]);
+    // Without a list key the helpers still work on options, as before.
+    addFormOption(doc, "m", "Maybe");
+    const after = readForm(doc).questions[0].config;
+    expect(after.options).toEqual(["Maybe"]);
+    expect(after.rows).toEqual(["Groceries", "Travel"]);
+    expect(after.columns).toEqual(["Yes"]);
+    doc.destroy();
+  });
+
+  it("removes a middle column and keeps the other columns in order with their ids", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "m", type: "matrix", label: "M", config: { rows: ["R"], columns: ["A", "B", "C"] } },
+    ] }));
+    const before = readForm(doc, { withIds: true }).questions[0].config;
+    removeFormOption(doc, "m", before.columnIds[1], "columns");
+    const after = readForm(doc, { withIds: true }).questions[0].config;
+    expect(after.columns).toEqual(["A", "C"]);
+    expect(after.columnIds).toEqual([before.columnIds[0], before.columnIds[2]]);
+    doc.destroy();
+  });
+
+  it("reorders rows and columns through a patch, and each label keeps its id", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "m", type: "matrix", label: "M", config: { rows: ["A", "B", "C"], columns: ["X", "Y"] } },
+    ] }));
+    const idsByLabel = (labels, ids) => Object.fromEntries(labels.map((label, i) => [label, ids[i]]));
+    const before = readForm(doc, { withIds: true }).questions[0].config;
+    patchFormQuestion(doc, "m", { config: { rows: ["C", "A", "B"], columns: ["Y", "X"] } });
+    const after = readForm(doc, { withIds: true }).questions[0].config;
+    expect(after.rows).toEqual(["C", "A", "B"]);
+    expect(after.columns).toEqual(["Y", "X"]);
+    expect(idsByLabel(after.rows, after.rowIds)).toEqual(idsByLabel(before.rows, before.rowIds));
+    expect(idsByLabel(after.columns, after.columnIds)).toEqual(idsByLabel(before.columns, before.columnIds));
+    doc.destroy();
+  });
+
+  it("drops blank and repeated labels from a replaced list, and drops routes to labels that are gone", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "s", type: "section", label: "S" },
+      { id: "q", type: "choice", label: "Q", config: { options: ["Yes", "No"], routes: { Yes: "s", No: "submit" } } },
+    ] }));
+    patchFormQuestion(doc, "q", { config: { options: ["Yes", " ", "Yes", "Maybe"] } });
+    const config = readForm(doc).questions[1].config;
+    expect(config.options).toEqual(["Yes", "Maybe"]);
+    // "No" left the list, so its route went with it; "Yes" keeps its route.
+    expect(config.routes).toEqual({ Yes: "s" });
+    patchFormQuestion(doc, "q", { config: { options: [] } });
+    expect(readForm(doc).questions[1].config.routes).toBeUndefined();
+    // A value that is not a list changes nothing.
+    patchFormQuestion(doc, "q", /** @type {any} */ ({ config: { options: "Yes" } }));
+    expect(readForm(doc).questions[1].config.options).toEqual([]);
+    doc.destroy();
+  });
+
+  it("clears rows or columns with a null patch and leaves the other list", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "m", type: "matrix", label: "M", config: { rows: ["A"], columns: ["X"] } },
+    ] }));
+    patchFormQuestion(doc, "m", { config: { columns: null } });
+    expect(readForm(doc).questions[0].config).toEqual({ rows: ["A"] });
+    doc.destroy();
+  });
+
+  it("keeps row and column ids when the matrix question is moved", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "s", type: "section", label: "Page" },
+      { id: "m", type: "matrix", label: "M", config: { rows: ["A", "B"], columns: ["X"] } },
+    ] }));
+    const before = readForm(doc, { withIds: true }).questions[1].config;
+    moveFormQuestion(doc, 1, 0);
+    const after = readForm(doc, { withIds: true }).questions[0].config;
+    expect(after.rowIds).toEqual(before.rowIds);
+    expect(after.columnIds).toEqual(before.columnIds);
+    expect(after.rows).toEqual(["A", "B"]);
+    doc.destroy();
+  });
+
+  it("merges a row rename from each of two people when they rename different rows", () => {
+    const one = new Y.Doc();
+    const two = new Y.Doc();
+    seedForm(one, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "m", type: "matrix", label: "M", config: { rows: ["Food", "Travel"], columns: ["Yes"] } },
+    ] }));
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    const rowIds = readForm(one, { withIds: true }).questions[0].config.rowIds;
+    setFormOptionLabel(one, "m", rowIds[0], "Groceries", "rows");
+    setFormOptionLabel(two, "m", rowIds[1], "Holidays", "rows");
+    Y.applyUpdate(one, Y.encodeStateAsUpdate(two));
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    expect(readForm(one).questions[0].config.rows).toEqual(["Groceries", "Holidays"]);
+    expect(readForm(two)).toEqual(readForm(one));
+    expect(serializeForm(two)).toBe(serializeForm(one));
+    one.destroy();
+    two.destroy();
+  });
+
+  it("converges when two people rename the same row at once", () => {
+    const one = new Y.Doc();
+    const two = new Y.Doc();
+    seedForm(one, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "m", type: "matrix", label: "M", config: { rows: ["Food"], columns: ["Yes"] } },
+    ] }));
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    const rowId = readForm(one, { withIds: true }).questions[0].config.rowIds[0];
+    setFormOptionLabel(one, "m", rowId, "Alpha", "rows");
+    setFormOptionLabel(two, "m", rowId, "Apple", "rows");
+    Y.applyUpdate(one, Y.encodeStateAsUpdate(two));
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    const rows = readForm(one).questions[0].config.rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].startsWith("A")).toBe(true);
+    expect(readForm(two)).toEqual(readForm(one));
+    expect(serializeForm(two)).toBe(serializeForm(one));
     one.destroy();
     two.destroy();
   });

@@ -1769,3 +1769,151 @@ async fn answers_can_be_filtered_exported_and_deleted_in_bulk() {
     .await;
     assert_eq!(body_json(res).await, serde_json::json!({ "count": 1 }));
 }
+
+#[tokio::test]
+async fn export_columns_leave_out_layout_items() {
+    // A heading and a section break take no answer, so only the short text
+    // question may become a column in the CSV export.
+    const LAYOUT_DOC: &str = r#"{
+        "version": 1,
+        "title": "Layout export",
+        "settings": { "collecting": true, "allowEdits": true, "responseLimit": "one" },
+        "questions": [
+            { "id": "h_1", "type": "heading", "label": "About you" },
+            { "id": "s_1", "type": "section", "label": "Details" },
+            { "id": "q_1", "type": "short_text", "label": "Name", "required": true }
+        ]
+    }"#;
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("layout.lunaform"), LAYOUT_DOC).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let respond = insert_link(&state, "layout.lunaform", crate::access::CAP_RESPOND);
+    let manage = insert_link(&state, "layout.lunaform", crate::access::CAP_ALL);
+
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{respond}/respond"),
+            r#"{"answers":{"q_1":"Ada"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = call(
+        &app,
+        req(Method::GET, &format!("/s/{manage}/export?format=csv"), ""),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let csv = String::from_utf8(bytes.to_vec()).unwrap();
+    let header = csv.lines().next().unwrap();
+    // The header holds the row identity columns, then only the input label.
+    assert_eq!(header, "id,sent_at,Name", "{csv}");
+    assert!(!csv.contains("About you"), "{csv}");
+    assert!(!csv.contains("Details"), "{csv}");
+    assert_eq!(csv.lines().count(), 2, "{csv}");
+}
+
+#[tokio::test]
+async fn a_required_single_checkbox_must_be_ticked() {
+    // `false` is a boolean, so it passes the shape check, but "required" on a
+    // terms box means ticked. A direct POST must not get around it.
+    const AGREE_DOC: &str = r#"{
+        "version": 1,
+        "title": "Terms",
+        "settings": { "collecting": true, "allowEdits": true, "responseLimit": "one" },
+        "questions": [
+            { "id": "q_1", "type": "agree", "label": "I agree to the terms", "required": true },
+            { "id": "q_2", "type": "toggle", "label": "Send me news", "required": true }
+        ]
+    }"#;
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("terms.lunaform"), AGREE_DOC).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let respond = insert_link(&state, "terms.lunaform", crate::access::CAP_RESPOND);
+
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{respond}/respond"),
+            r#"{"answers":{"q_1":false,"q_2":false}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        body_json(res).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("I agree to the terms")
+    );
+
+    // A required switch that is off is still an answer; only the checkbox
+    // has to be ticked.
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{respond}/respond"),
+            r#"{"answers":{"q_1":true,"q_2":false}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn summary_keeps_values_for_checkbox_switch_and_rating_questions() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(
+        mount.path().join("mix.lunaform"),
+        r#"{
+    "version": 1,
+    "title": "Mix",
+    "settings": { "collecting": true, "allowEdits": true },
+    "questions": [
+        { "id": "q_1", "type": "agree", "label": "Agree?" },
+        { "id": "q_2", "type": "rating", "label": "Stars" },
+        { "id": "q_3", "type": "phone", "label": "Phone" }
+    ]
+}"#,
+    )
+    .unwrap();
+    let (_dir, app, _state) = test_app(mount.path());
+    let db = super::store::db_path_for(&mount.path().join("mix.lunaform")).unwrap();
+    let mut store = super::store::FormStore::open(&db).unwrap();
+    for (i, stars) in [4, 5].into_iter().enumerate() {
+        let mut answers = serde_json::Map::new();
+        answers.insert("q_1".into(), Value::Bool(true));
+        answers.insert("q_2".into(), Value::from(stars));
+        answers.insert("q_3".into(), Value::String("555 010 9999".into()));
+        store
+            .insert(&format!("r_{i}"), "h", i as i64, &answers)
+            .unwrap();
+    }
+    drop(store);
+    let (cookie, _csrf) = register_and_login(&app, "max", "hunter22hunter1").await;
+    let res = call(
+        &app,
+        authed_req(
+            Method::GET,
+            "/api/v1/forms/summary?drive_id=photos&path=mix.lunaform",
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let questions = body["questions"].as_array().unwrap();
+    let by = |id: &str| questions.iter().find(|q| q["id"] == id).unwrap();
+    assert_eq!(by("q_1")["values"].as_array().unwrap().len(), 1);
+    assert_eq!(by("q_1")["values"][0]["value"], Value::Bool(true));
+    assert_eq!(by("q_2")["values"].as_array().unwrap().len(), 2);
+    assert_eq!(by("q_3")["values"].as_array().unwrap().len(), 0);
+}

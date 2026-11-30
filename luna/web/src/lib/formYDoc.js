@@ -15,7 +15,8 @@
  *       label, help, imageAlt   Y.Text
  *       config        Y.Map: the scalar options (CONFIG_SCALARS: allowOther, min, max,
  *                     placeholder, mask, maxLength, step ... text options are Y.Text),
- *                     options -> Y.Array of Y.Map { id, label: Y.Text }
+ *                     options, rows, columns -> Y.Array of Y.Map { id, label: Y.Text }
+ *                     (rows and columns are the matrix question's two lists)
  *       logic         Y.Map: conditions (the rule's Group as one JSON string, so
  *                     two people editing one rule last-writer-wins on the whole
  *                     rule), actions (Y.Array of strings, so toggles merge)
@@ -149,8 +150,17 @@ const QUESTION_KEYS = [
   "v", "id", "type", "label", "help", "required", "image", "imageAlt", "width", "afterSection", "config", "logic",
   "hideLabel", "helpPosition", "prefill",
 ];
-// `optionIds` only exists on a read for the builder; it is never stored.
-const CONFIG_KEYS = ["options", "optionIds", "routes", "url", ...CONFIG_SCALARS.map((row) => row.key)];
+/** Config lists of plain labels. Each is a Y.Array of Y.Map { id, label: Y.Text }. */
+const LIST_KEYS = ["options", "rows", "columns"];
+/** The id list that goes with each list key. It only exists on a read for the builder; it is never stored. */
+const LIST_ID_KEYS = { options: "optionIds", rows: "rowIds", columns: "columnIds" };
+const CONFIG_KEYS = [
+  ...LIST_KEYS,
+  ...Object.values(LIST_ID_KEYS),
+  "routes",
+  "url",
+  ...CONFIG_SCALARS.map((row) => row.key),
+];
 /** The only section-routing target that is not a section id. */
 const SUBMIT = "submit";
 /** The default `afterSection`; stored as no key at all. */
@@ -459,11 +469,12 @@ function buildConfig(src) {
   const raw = isObject(src) ? src : {};
   const config = new Y.Map();
   writeExtras(config, raw, CONFIG_KEYS);
-  if (Array.isArray(raw.options)) {
+  for (const key of LIST_KEYS) {
+    if (!Array.isArray(raw[key])) continue;
     const list = new Y.Array();
-    const entries = optionEntries(raw.options);
+    const entries = optionEntries(raw[key]);
     if (entries.length) list.push(entries.map(buildOption));
-    config.set("options", list);
+    config.set(key, list);
   }
   for (const row of CONFIG_SCALARS) setConfigScalar(config, row, raw[row.key]);
   if (typeof raw.url === "string" && raw.url) config.set("url", raw.url);
@@ -511,11 +522,12 @@ export function buildQuestion(question) {
 function readConfig(config, withIds) {
   /** @type {Record<string, unknown>} */
   const out = readExtras(config, CONFIG_KEYS);
-  const options = config.get("options");
-  if (options instanceof Y.Array) {
-    const list = options.toArray().filter((o) => o instanceof Y.Map);
-    out.options = list.map((o) => textOf(o.get("label")));
-    if (withIds) out.optionIds = list.map((o) => String(o.get("id") || ""));
+  for (const key of LIST_KEYS) {
+    const list = config.get(key);
+    if (!(list instanceof Y.Array)) continue;
+    const items = list.toArray().filter((o) => o instanceof Y.Map);
+    out[key] = items.map((o) => textOf(o.get("label")));
+    if (withIds) out[LIST_ID_KEYS[key]] = items.map((o) => String(o.get("id") || ""));
   }
   readConfigScalars(config, out);
   const url = config.get("url");
@@ -997,17 +1009,19 @@ export function removeFormQuestion(ydoc, id) {
 }
 
 /**
- * Turn `config.options` + `config.optionIds` back into `{id, label}`
- * entries so a copy keeps its option ids.
+ * Turn each config list and its id list back into `{id, label}` entries
+ * (`optionIds` for options, `rowIds`, `columnIds`) so a copy keeps its ids.
  * @param {Record<string, any>} question
  */
 function withOptionEntries(question) {
   const config = { ...(question.config || {}) };
-  if (Array.isArray(config.options)) {
-    const ids = Array.isArray(config.optionIds) ? config.optionIds : [];
-    config.options = config.options.map((label, i) => ({ id: ids[i], label }));
+  for (const key of LIST_KEYS) {
+    if (!Array.isArray(config[key])) continue;
+    const idKey = LIST_ID_KEYS[key];
+    const ids = Array.isArray(config[idKey]) ? config[idKey] : [];
+    config[key] = config[key].map((label, i) => ({ id: ids[i], label }));
   }
-  delete config.optionIds;
+  for (const idKey of Object.values(LIST_ID_KEYS)) delete config[idKey];
   return { ...question, config };
 }
 
@@ -1079,8 +1093,16 @@ export function patchFormQuestion(ydoc, id, patch) {
     }
     if ("config" in patch && isObject(patch.config)) {
       const config = configMap(map);
-      // `options: null` drops the list (a type change away from choices).
-      if (patch.config.options === null) config.delete("options");
+      // A list key takes null to drop the list (a type change away from
+      // choices), or an array of labels to replace it. See replaceList.
+      for (const key of LIST_KEYS) {
+        if (!(key in patch.config)) continue;
+        const value = patch.config[key];
+        if (value === null) config.delete(key);
+        else if (Array.isArray(value)) replaceList(config, key, value);
+        // Anything else is not a list and changes nothing; pruneSectionReferences
+        // below still runs, so a replaced or emptied options list never leaves a route behind.
+      }
       for (const row of CONFIG_SCALARS) {
         if (row.key in patch.config) setConfigScalar(config, row, patch.config[row.key]);
       }
@@ -1159,15 +1181,61 @@ function configMap(question) {
   return /** @type {Y.Map<unknown>} */ (config);
 }
 
-/** @param {Y.Map<unknown>} question */
-function optionsArray(question) {
-  const config = configMap(question);
-  let list = config.get("options");
+/**
+ * The Y.Array behind one list key of a config map, made when missing.
+ * @param {Y.Map<unknown>} config
+ * @param {string} listKey
+ */
+function listArray(config, listKey) {
+  let list = config.get(listKey);
   if (!(list instanceof Y.Array)) {
     list = new Y.Array();
-    config.set("options", list);
+    config.set(listKey, list);
   }
   return /** @type {Y.Array<Y.Map<unknown>>} */ (list);
+}
+
+/**
+ * @param {Y.Map<unknown>} question
+ * @param {"options" | "rows" | "columns"} [listKey]
+ */
+function questionList(question, listKey = "options") {
+  return listArray(configMap(question), listKey);
+}
+
+/**
+ * Replace a whole list with `labels`. An entry whose label is already in
+ * the list keeps its id, wherever it moves to, so a reorder keeps every
+ * option's id and a concurrent rename of that option still finds it.
+ * Labels not in the list get a fresh id.
+ * @param {Y.Map<unknown>} config
+ * @param {string} listKey
+ * @param {unknown[]} wanted
+ */
+function replaceList(config, listKey, wanted) {
+  const list = listArray(config, listKey);
+  // A whole-list write never stores a blank or repeated label: nobody can
+  // pick a blank pill, and two identical ones would store the same answer.
+  const seen = new Set();
+  const labels = /** @type {string[]} */ (
+    wanted.filter((label) => {
+      if (typeof label !== "string" || !label.trim() || seen.has(label)) return false;
+      seen.add(label);
+      return true;
+    })
+  );
+  const spare = list
+    .toArray()
+    .filter((o) => o instanceof Y.Map)
+    .map((o) => ({ id: String(o.get("id") || ""), label: textOf(o.get("label")) }));
+  const entries = labels.map((label) => {
+    const at = spare.findIndex((item) => item.label === label);
+    if (at < 0) return { label };
+    const [kept] = spare.splice(at, 1);
+    return { id: kept.id, label };
+  });
+  if (list.length) list.delete(0, list.length);
+  if (entries.length) list.push(entries.map(buildOption));
 }
 
 /** @param {Y.Array<Y.Map<unknown>>} list @param {string} optionId */
@@ -1176,33 +1244,37 @@ function optionIndex(list, optionId) {
 }
 
 /**
- * Add one option to a question; returns its id.
+ * Add one item to a question's list (an option, a matrix row or a matrix
+ * column); returns its id.
  * @param {Y.Doc} ydoc @param {string} questionId @param {string} label
+ * @param {"options" | "rows" | "columns"} [listKey]
  */
-export function addFormOption(ydoc, questionId, label) {
+export function addFormOption(ydoc, questionId, label, listKey = "options") {
   const map = questionMap(ydoc, questionId);
   if (!map) return "";
   const id = randomId();
-  ydoc.transact(() => optionsArray(map).push([buildOption({ id, label })]));
+  ydoc.transact(() => questionList(map, listKey).push([buildOption({ id, label })]));
   return id;
 }
 
 /**
- * Rename an option. Its section route moves to the new label, so a renamed
- * option keeps where it sends people.
+ * Rename one item of a list. For an option, its section route moves to the
+ * new label, so a renamed option keeps where it sends people. Rows and
+ * columns have no routes.
  * @param {Y.Doc} ydoc @param {string} questionId @param {string} optionId @param {string} label
+ * @param {"options" | "rows" | "columns"} [listKey]
  */
-export function setFormOptionLabel(ydoc, questionId, optionId, label) {
+export function setFormOptionLabel(ydoc, questionId, optionId, label, listKey = "options") {
   const map = questionMap(ydoc, questionId);
   if (!map) return;
-  const list = optionsArray(map);
+  const list = questionList(map, listKey);
   const idx = optionIndex(list, optionId);
   if (idx < 0) return;
   const option = list.get(idx);
   ydoc.transact(() => {
     const previous = textOf(option.get("label"));
     setTextField(option, "label", label);
-    const routes = configMap(map).get("routes");
+    const routes = listKey === "options" ? configMap(map).get("routes") : undefined;
     // Only move onto a label that has no route yet, so typing through a
     // sibling's label never overwrites that sibling's route.
     if (previous !== label && routes instanceof Y.Map && routes.has(previous)) {
@@ -1214,11 +1286,15 @@ export function setFormOptionLabel(ydoc, questionId, optionId, label) {
   });
 }
 
-/** @param {Y.Doc} ydoc @param {string} questionId @param {string} optionId */
-export function removeFormOption(ydoc, questionId, optionId) {
+/**
+ * Remove one item of a list by its id.
+ * @param {Y.Doc} ydoc @param {string} questionId @param {string} optionId
+ * @param {"options" | "rows" | "columns"} [listKey]
+ */
+export function removeFormOption(ydoc, questionId, optionId, listKey = "options") {
   const map = questionMap(ydoc, questionId);
   if (!map) return;
-  const list = optionsArray(map);
+  const list = questionList(map, listKey);
   const idx = optionIndex(list, optionId);
   if (idx < 0) return;
   ydoc.transact(() => {
@@ -1228,17 +1304,16 @@ export function removeFormOption(ydoc, questionId, optionId) {
 }
 
 /**
- * Replace a question's options wholesale (a type change to a choice type
- * that had none yet).
+ * Replace a question's list wholesale (a type change to a choice type that
+ * had none yet). Labels that were already there keep their ids.
  * @param {Y.Doc} ydoc @param {string} questionId @param {string[]} labels
+ * @param {"options" | "rows" | "columns"} [listKey]
  */
-export function setFormOptions(ydoc, questionId, labels) {
+export function setFormOptions(ydoc, questionId, labels, listKey = "options") {
   const map = questionMap(ydoc, questionId);
   if (!map) return;
   ydoc.transact(() => {
-    const list = optionsArray(map);
-    if (list.length) list.delete(0, list.length);
-    if (labels.length) list.push(labels.map((label) => buildOption({ label })));
+    replaceList(configMap(map), listKey, labels);
     pruneSectionReferences(ydoc);
   });
 }

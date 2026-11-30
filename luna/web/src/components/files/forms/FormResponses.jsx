@@ -10,7 +10,15 @@ import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import Table from "@libreloom/ui/components/common/Table.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
-import { answerOptions, formatAnswer, isAllowedUploadName, isInputType, typeInfo } from "./questionTypes.js";
+import {
+  answerOptions,
+  booleanLabels,
+  formatAnswer,
+  isAllowedUploadName,
+  isInputType,
+  scaleRange,
+  typeInfo,
+} from "./questionTypes.js";
 import { apiErrorMessage } from "../../../lib/api.js";
 import { responseSentAt, responsesToCsv } from "../../../lib/formDocument.js";
 import { useFileSource } from "../../../lib/fileSource.jsx";
@@ -396,6 +404,8 @@ export default function FormResponses({
                     <NumberSummary entry={entry} />
                   ) : info.summary === "bars" ? (
                     <BarSummary question={question} entry={entry} />
+                  ) : info.summary === "rating" ? (
+                    <RatingSummary question={question} entry={entry} />
                   ) : (
                     <p className="text-sm">
                       {entry && entry.answered === 0
@@ -642,6 +652,12 @@ NumberSummary.propTypes = { entry: PropTypes.object };
 function BarSummary({ question, entry }) {
   if (!entry) return null;
   const rows = new Map();
+  // A checkbox or switch always shows both of its answers, even at zero.
+  const words = booleanLabels(question.type);
+  if (words) {
+    rows.set(words.yes, 0);
+    rows.set(words.no, 0);
+  }
   for (const option of answerOptions(question)) rows.set(option, 0);
   for (const item of entry.values) {
     const picks = Array.isArray(item.value)
@@ -654,12 +670,57 @@ function BarSummary({ question, entry }) {
       rows.set(label, (rows.get(label) || 0) + item.count);
     }
   }
+  return <BarRows rows={[...rows.entries()]} answered={entry.answered} />;
+}
+
+BarSummary.propTypes = { question: PropTypes.object.isRequired, entry: PropTypes.object };
+
+/**
+ * Stars or numbers: the average, then how many people picked each number.
+ * The range comes from the question's own settings, with the shared
+ * defaults for anything left empty (see `scaleRange`).
+ *
+ * @param {{ question: FormQuestion, entry: FormSummaryQuestion | null }} props
+ */
+function RatingSummary({ question, entry }) {
+  if (!entry) return null;
+  const { min, max } = scaleRange(question);
+  const counts = new Map();
+  if (max - min <= 20) for (let n = min; n <= max; n += 1) counts.set(n, 0);
+  let total = 0;
+  let answers = 0;
+  for (const item of entry.values) {
+    const n = typeof item.value === "number" ? item.value : Number(item.value);
+    if (item.value == null || item.value === "" || !Number.isFinite(n)) continue;
+    counts.set(n, (counts.get(n) || 0) + item.count);
+    total += n * item.count;
+    answers += item.count;
+  }
+  /** @type {Array<[string, number]>} */
+  const rows = [...counts.entries()].sort((a, b) => a[0] - b[0]).map(([n, count]) => [String(n), count]);
   return (
     <div className="space-y-1.5">
-      {[...rows.entries()].map(([label, count]) => {
+      {answers > 0 ? (
+        <p className="text-sm text-primary">Average {formatNumber(total / answers)}</p>
+      ) : null}
+      <BarRows rows={rows} answered={entry.answered} />
+    </div>
+  );
+}
+
+RatingSummary.propTypes = { question: PropTypes.object.isRequired, entry: PropTypes.object };
+
+/**
+ * One bar per row: a label, a bar sized by share, and the count with its percentage.
+ * @param {{ rows: Array<[string, number]>, answered: number }} props
+ */
+function BarRows({ rows, answered }) {
+  return (
+    <div className="space-y-1.5">
+      {rows.map(([label, count]) => {
         // Share of people who answered this question. With checkboxes the
         // shares can add up past 100%.
-        const share = entry.answered ? count / entry.answered : 0;
+        const share = answered ? count / answered : 0;
         return (
           <div key={label} className="flex items-center gap-2 text-sm">
             <span className="w-32 shrink-0 truncate text-primary" title={label}>{label}</span>
@@ -681,9 +742,9 @@ function BarSummary({ question, entry }) {
   );
 }
 
-BarSummary.propTypes = {
-  question: PropTypes.object.isRequired,
-  entry: PropTypes.object,
+BarRows.propTypes = {
+  rows: PropTypes.arrayOf(PropTypes.array).isRequired,
+  answered: PropTypes.number,
 };
 
 /** Inline error inside the open response — the modal owns it, no toast. */

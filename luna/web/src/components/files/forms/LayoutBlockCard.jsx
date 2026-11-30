@@ -90,17 +90,17 @@ export default function LayoutBlockCard({
 
   return (
     <div className="space-y-3" data-layout-block={type}>
-      {type === "text" ? (
+      {type === "text" || type === "rich_text" ? (
         <Textarea
           className={`${bareInput} resize-none text-sm`}
-          rows={3}
+          rows={type === "rich_text" ? 6 : 3}
           value={block.label || ""}
           onChange={(e) => {
             const v = typeof e === "string" ? e : e.target.value;
             onPatch({ label: v });
           }}
-          placeholder="Write some text"
-          aria-label="Text"
+          placeholder={type === "rich_text" ? "Write some text. Start a line with - for a bullet." : "Write some text"}
+          aria-label={type === "rich_text" ? "Formatted text" : "Text"}
           disabled={!canWrite}
         />
       ) : null}
@@ -193,7 +193,7 @@ export default function LayoutBlockCard({
 LayoutBlockCard.propTypes = {
   block: PropTypes.shape({
     id: PropTypes.string,
-    type: PropTypes.oneOf(["text", "heading", "divider", "image", "video"]).isRequired,
+    type: PropTypes.oneOf(["text", "rich_text", "heading", "divider", "image", "video"]).isRequired,
     label: PropTypes.string,
     image: PropTypes.string,
     imageAlt: PropTypes.string,

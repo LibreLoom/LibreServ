@@ -379,6 +379,12 @@ mod tests {
         assert_eq!(problem(json!({ "type": "rating" }), json!(5)), None);
         assert!(problem(json!({ "type": "rating" }), json!(6)).is_some());
         assert!(problem(json!({ "type": "rating" }), json!(2.5)).is_some());
+        // A scale or rating with no config uses the same 1 to 5 the form builder shows.
+        assert_eq!(problem(json!({ "type": "scale" }), json!(5)), None);
+        assert!(problem(json!({ "type": "scale" }), json!(6)).is_some());
+        assert!(problem(json!({ "type": "scale" }), json!(0)).is_some());
+        assert_eq!(problem(json!({ "type": "rating", "config": { "max": 0 } }), json!(5)), None);
+        assert!(problem(json!({ "type": "rating", "config": { "max": 0 } }), json!(6)).is_some());
         let scale = json!({ "type": "scale", "config": { "min": 0, "max": 10 } });
         assert_eq!(problem(scale.clone(), json!(0)), None);
         assert!(problem(scale, json!(11)).is_some());

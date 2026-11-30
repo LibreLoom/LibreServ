@@ -10,6 +10,7 @@ import {
   ListChecks,
   Pencil,
   Plus,
+  Star,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -37,15 +38,22 @@ import SectionCard from "./SectionCard.jsx";
 import SlidePages from "../../common/SlidePages.jsx";
 import FormInput from "../../common/forms/FormInput.jsx";
 import FileBrowser from "../FileBrowser.jsx";
+import FileOptions from "./options/FileOptions.jsx";
+import MatrixOptions from "./options/MatrixOptions.jsx";
+import ScaleOptions from "./options/ScaleOptions.jsx";
+import TextOptions from "./options/TextOptions.jsx";
 import {
   ADDABLE_GROUPS,
+  answerOptions,
   defaultConfig,
   hasEditableOptions,
+  isGeneratedType,
   isImageFileName,
   isInputType,
   isSectionType,
   QUESTION_TYPES,
   QUESTION_TYPE_IDS,
+  scaleRange,
   typeInfo,
   DEFAULT_THANK_YOU,
 } from "./questionTypes.js";
@@ -100,6 +108,31 @@ const TYPE_OPTIONS = QUESTION_TYPE_IDS.map((id) => ({
   label: QUESTION_TYPES[id].label,
   icon: QUESTION_TYPES[id].icon,
 }));
+
+/** Every per-type setting, cleared when a question changes to a type that does not keep its options. */
+const CLEARED_CONFIG = {
+  options: null,
+  rows: null,
+  columns: null,
+  routes: null,
+  allowOther: null,
+  min: null,
+  max: null,
+  step: null,
+  minLabel: null,
+  maxLabel: null,
+  placeholder: null,
+  mask: null,
+  maxLength: null,
+  multiline: null,
+  shuffle: null,
+  maxFiles: null,
+  maxFileMb: null,
+  allowedFiles: null,
+};
+
+/** Types whose settings are the text options: placeholder, length limit, format. */
+const TEXT_OPTION_TYPES = new Set(["short_text", "long_text", "phone", "url", "email", "password"]);
 
 /** Cards and options spring into place; shared so everything moves alike. */
 /** @type {import("motion/react").Transition} */
@@ -575,15 +608,20 @@ function BuilderSession({
       () => edit((ydoc) => ydoc.transact(() => {
         // Choices <-> checkboxes <-> dropdown keep the options people wrote.
         if (keepsOptions) {
-          patchFormQuestion(ydoc, question.id, { type });
+          // A ranking has no "Other" entry, so that setting goes when the type becomes one.
+          patchFormQuestion(ydoc, question.id, {
+            type,
+            ...(typeInfo(type).noOther ? { config: { allowOther: null, routes: null } } : {}),
+          });
           return;
         }
-        patchFormQuestion(ydoc, question.id, {
-          type,
-          config: { options: null, allowOther: false, min: null, max: null },
-        });
-        const fresh = defaultConfig(type);
-        if (Array.isArray(fresh.options)) setFormOptions(ydoc, question.id, fresh.options);
+        // Every setting of the old type goes; the new type starts from its own defaults.
+        patchFormQuestion(ydoc, question.id, { type, config: CLEARED_CONFIG });
+        const { options, rows, columns, ...scalars } = defaultConfig(type);
+        if (Array.isArray(options)) setFormOptions(ydoc, question.id, options);
+        if (Array.isArray(rows)) setFormOptions(ydoc, question.id, rows, "rows");
+        if (Array.isArray(columns)) setFormOptions(ydoc, question.id, columns, "columns");
+        if (Object.keys(scalars).length > 0) patchFormQuestion(ydoc, question.id, { config: scalars });
       })),
     );
   }
@@ -887,6 +925,11 @@ function BuilderSession({
                             onChangeType={(type) => changeType(question, type)}
                             onRemove={() => removeQuestion(question)}
                             onMove={(to) => moveQuestion(index, to)}
+                            onAddListItem={(list) => edit((ydoc) => addFormOption(ydoc, id, "", list))}
+                            onSetListLabel={(list, itemId, label) =>
+                              edit((ydoc) => setFormOptionLabel(ydoc, id, itemId, label, list))}
+                            onRemoveListItem={(list, itemId) =>
+                              edit((ydoc) => removeFormOption(ydoc, id, itemId, list))}
                             onAddOption={() => edit((ydoc) => addFormOption(ydoc, id, ""))}
                             onSetOptionLabel={(optionId, label) =>
                               edit((ydoc) => setFormOptionLabel(ydoc, id, optionId, label))}
@@ -1327,6 +1370,9 @@ function QuestionCard({
   onAddOption,
   onSetOptionLabel,
   onRemoveOption,
+  onAddListItem,
+  onSetListLabel,
+  onRemoveListItem,
 }) {
   const info = typeInfo(question.type);
   const labelRef = useRef(/** @type {HTMLInputElement | null} */ (null));
@@ -1397,6 +1443,29 @@ function QuestionCard({
   const labels = Array.isArray(question.config?.options) ? question.config.options : [];
   const ids = Array.isArray(question.config?.optionIds) ? question.config.optionIds : [];
   const options = labels.map((label, i) => ({ id: ids[i] || `i${i}`, label }));
+  /** The rows or columns of a grid question, each with the id the editor renames and removes it by. */
+  const listItems = (key, idKey) => {
+    const list = Array.isArray(question.config?.[key]) ? question.config[key] : [];
+    const listIds = Array.isArray(question.config?.[idKey]) ? question.config[idKey] : [];
+    return list.map((label, i) => ({ id: listIds[i] || `${key}${i}`, label }));
+  };
+  const typeOptions =
+    TEXT_OPTION_TYPES.has(question.type) ? (
+      <TextOptions question={question} canWrite={canWrite} onPatch={onPatch} />
+    ) : question.type === "rating" || question.type === "scale" || question.type === "slider" ? (
+      <ScaleOptions question={question} canWrite={canWrite} onPatch={onPatch} />
+    ) : question.type === "multi_file" ? (
+      <FileOptions question={question} canWrite={canWrite} onPatch={onPatch} />
+    ) : question.type === "matrix" ? (
+      <MatrixOptions
+        rows={listItems("rows", "rowIds")}
+        columns={listItems("columns", "columnIds")}
+        canWrite={canWrite}
+        onAdd={onAddListItem}
+        onRename={onSetListLabel}
+        onRemove={onRemoveListItem}
+      />
+    ) : null;
 
   return (
     <div
@@ -1593,6 +1662,10 @@ function QuestionCard({
           preview, above the divider, so it isn't read as describing the
           editing buttons below. */}
       {info.hint ? <p className="-mt-1 text-xs">{info.hint}</p> : null}
+      {typeOptions && canWrite ? (
+        // The panel is the page colour: the grid's row and column cards (drawn as cards) sit on it, and so do the field options.
+        <div className="rounded-large-element surface-primary p-3">{typeOptions}</div>
+      ) : null}
       </>
       )}
 
@@ -1603,10 +1676,10 @@ function QuestionCard({
             <WidthToggle width={question.width} disabled={!canWrite} onChange={(width) => onPatch({ width })} />
           </div>
         )}
-        {canRoute && labels.length > 0 && (
+        {canRoute && answerOptions(question).length > 0 && (
           <div className="rounded-large-element surface-primary p-2">
             <RoutesEditor
-              options={labels}
+              options={answerOptions(question)}
               routes={question.config?.routes}
               sections={sections}
               canWrite={canWrite}
@@ -1632,7 +1705,7 @@ function QuestionCard({
             ) : null}
           </div>
         )}
-        {info.options && (
+        {info.options && !info.noOther && (
           <Toggle
             surface="secondary"
             label="Let people type their own answer"
@@ -1676,7 +1749,7 @@ function QuestionCard({
             <span className="text-xs">People have answered this</span>
           )}
           <div className="min-w-0 flex-1" />
-          {isInput && (
+          {isInput && !isGeneratedType(question.type) && (
             <Toggle
               surface="secondary"
               label="Required"
@@ -1717,6 +1790,9 @@ QuestionCard.propTypes = {
   onAddOption: PropTypes.func.isRequired,
   onSetOptionLabel: PropTypes.func.isRequired,
   onRemoveOption: PropTypes.func.isRequired,
+  onAddListItem: PropTypes.func,
+  onSetListLabel: PropTypes.func,
+  onRemoveListItem: PropTypes.func,
 };
 
 /** @param {{ id: string, name: string }[]} watchers */
@@ -1745,6 +1821,88 @@ function ChoiceMark({ multi = false }) {
 }
 
 ChoiceMark.propTypes = { multi: PropTypes.bool };
+
+/** A static, read-only look at the newer answer types, drawn like the control people will see. */
+function typeSpecificPreview(question) {
+  const field = (props) => <input readOnly tabIndex={-1} aria-hidden="true" className={previewFieldClass} {...props} />;
+  const pill = (children) => (
+    <div aria-hidden="true" className="inline-flex items-center gap-2 self-start rounded-pill border-2 border-primary px-4 py-2 text-sm text-primary">
+      {children}
+    </div>
+  );
+  switch (question.type) {
+    case "phone":
+      return field({ placeholder: "Phone number" });
+    case "url":
+      return field({ placeholder: "https://" });
+    case "password":
+      return field({ type: "password", placeholder: "Hidden as people type" });
+    case "time":
+      return field({ type: "time" });
+    case "date_range":
+      return (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {field({ type: "date", "aria-label": "Start date" })}
+          {field({ type: "date", "aria-label": "End date" })}
+        </div>
+      );
+    case "agree":
+      return (
+        <div className={answerPillClass} aria-hidden="true">
+          <ChoiceMark multi />
+          {question.label || "I agree"}
+        </div>
+      );
+    case "toggle":
+      return pill("Off");
+    case "rating": {
+      const { max } = scaleRange(question);
+      return (
+        <div className="flex gap-1" aria-hidden="true">
+          {Array.from({ length: Math.min(20, Math.max(1, Math.round(max))) }, (_, i) => (
+            <Star key={i} size={ICON_SIZE.md} />
+          ))}
+        </div>
+      );
+    }
+    case "scale": {
+      const { min, max } = scaleRange(question);
+      const low = Math.round(min);
+      const high = Math.min(low + 20, Math.max(low, Math.round(max)));
+      return (
+        <div className="flex flex-wrap gap-1.5" aria-hidden="true">
+          {Array.from({ length: high - low + 1 }, (_, i) => (
+            <span key={low + i} className="flex size-9 items-center justify-center rounded-pill border-2 border-secondary/30 surface-primary text-sm">
+              {low + i}
+            </span>
+          ))}
+        </div>
+      );
+    }
+    case "slider":
+      return <div aria-hidden="true" className="h-2 w-full rounded-pill surface-primary" />;
+    case "multi_file":
+      return pill(
+        <>
+          <Upload size={ICON_SIZE.sm} aria-hidden="true" />
+          Attach photos or PDFs
+        </>,
+      );
+    case "signature":
+      return (
+        <div aria-hidden="true" className="flex h-24 items-center justify-center rounded-large-element border-2 border-secondary/30 surface-primary text-sm">
+          Draw a signature here
+        </div>
+      );
+    case "barcode":
+      return pill("Scan a barcode or QR code");
+    case "auto_id":
+    case "uuid":
+      return <p className="text-sm text-primary">Luna fills this in when someone sends the form.</p>;
+    default:
+      return null;
+  }
+}
 
 /**
  * The face of a question — the same control the answer page shows.
@@ -1887,6 +2045,11 @@ function QuestionFace({
       </div>
     );
   }
+
+  const preview = typeSpecificPreview(question);
+  if (preview) return preview;
+  // A grid shows its rows and columns in the editor above, so it has no second preview.
+  if (question.type === "matrix") return null;
 
   return (
     <input

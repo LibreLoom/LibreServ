@@ -925,4 +925,31 @@ describe("FormResponder logic states", () => {
     await screen.findByText(/Response submitted/i);
     expect(lastPost(fetchMock).answers).toEqual({ q_1: "Yes" });
   });
+
+  it("draws the newer answer types and sends their real values", async () => {
+    const form = {
+      ...FORM,
+      questions: [
+        { id: "q_a", type: "agree", label: "I agree to the terms", required: true },
+        { id: "q_r", type: "rating", label: "How was it", config: { max: 5 } },
+        { id: "q_t", type: "time", label: "Pick-up time" },
+        { id: "q_n", type: "auto_id", label: "Ticket number" },
+      ],
+    };
+    const fetchMock = vi.fn(async () => okJson({ ok: true, id: "r_1", edit_token: "tok-edit" }));
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(form);
+
+    // A required checkbox stays unanswered until it is ticked, and Luna's own numbering is never shown.
+    expect(screen.queryByText("Ticket number")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
+    expect(lastPost(fetchMock)).toBeNull();
+
+    fireEvent.click(screen.getByLabelText("I agree to the terms"));
+    fireEvent.click(screen.getByRole("radio", { name: "4 of 5 stars" }));
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_a: true, q_r: 4 });
+  });
 });

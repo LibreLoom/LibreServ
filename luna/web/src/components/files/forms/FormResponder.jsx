@@ -22,10 +22,17 @@ import {
   answerOptions,
   formatAnswer,
   isAllowedUploadName,
+  incompleteAnswerMessage,
   isAnswered,
   isEmailAddress,
+  isGeneratedType,
   DEFAULT_THANK_YOU,
 } from "./questionTypes.js";
+import { AgreeInput, MatrixInput, RankingInput, ToggleInput } from "./inputs/ChoiceInputs.jsx";
+import { BarcodeInput, MultiFileInput, SignatureInput } from "./inputs/CaptureInputs.jsx";
+import { RatingInput, ScaleInput, SliderInput } from "./inputs/ScaleInputs.jsx";
+import { LongTextAnswer, TextAnswer } from "./inputs/TextInputs.jsx";
+import { DateRangeAnswer, TimeAnswer } from "./inputs/WhenInputs.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
@@ -203,8 +210,9 @@ function Responder({
   closedMessage = "",
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
+  // An auto number or unique ID is made up by Luna when the response is saved, so the form never shows it.
   const questions = useMemo(
-    () => (Array.isArray(form?.questions) ? form.questions : []),
+    () => (Array.isArray(form?.questions) ? form.questions.filter((q) => !isGeneratedType(q?.type)) : []),
     [form],
   );
   const settings = form?.settings || {};
@@ -448,6 +456,11 @@ function Responder({
       const value = answers[q.id];
       if (state.required && !isAnswered(q, value)) {
         next[q.id] = "This one needs an answer.";
+        continue;
+      }
+      const incomplete = incompleteAnswerMessage(q, value);
+      if (incomplete) {
+        next[q.id] = incomplete;
         continue;
       }
       if (q.type === "email" && isAnswered(q, value) && !isEmailAddress(value)) {
@@ -1172,6 +1185,17 @@ function QuestionField({
   const fileRef = useRef(/** @type {HTMLInputElement | null} */ (null));
   const otherRef = useRef(/** @type {HTMLInputElement | null} */ (null));
   const labelId = `q-${question.id}-label`;
+  const fieldId = `q-${question.id}-field`;
+
+  /** Upload for the signature and several-files questions; keeps the Send button waiting while it runs. */
+  async function upload(file) {
+    onUploadBusy?.(true);
+    try {
+      return await uploadAnswerFile(token, sharePassword, file);
+    } finally {
+      onUploadBusy?.(false);
+    }
+  }
 
   function focusField(e) {
     e.currentTarget.scrollIntoView?.({ block: "center", behavior: "smooth" });
@@ -1193,21 +1217,9 @@ function QuestionField({
     onUploadBusy?.(true);
     setUploadError("");
     try {
-      const body = new FormData();
-      body.append("file", file);
-      const headers = withCsrfHeaders("POST");
-      if (sharePassword) headers["X-Share-Password"] = sharePassword;
-      const res = await fetch(`/s/${encodeURIComponent(token)}/respond-file`, {
-        method: "POST",
-        headers,
-        body,
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data?.name) {
-        throw new Error((data && data.error) || "Luna couldn't attach that file. Try again.");
-      }
+      const name = await uploadAnswerFile(token, sharePassword, file);
       setFileLabel(file.name);
-      onAnswer(data.name);
+      onAnswer(name);
       haptic("success");
     } catch (err) {
       haptic("error");
@@ -1352,6 +1364,44 @@ function QuestionField({
             ) : null}
           </AnimatePresence>
         </div>
+      ) : question.type === "agree" ? (
+        <AgreeInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "toggle" ? (
+        <ToggleInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "rating" ? (
+        <RatingInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "scale" ? (
+        <ScaleInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "slider" ? (
+        <SliderInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "ranking" ? (
+        <RankingInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "matrix" ? (
+        <MatrixInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "time" ? (
+        <TimeAnswer id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "date_range" ? (
+        <DateRangeAnswer id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "barcode" ? (
+        <BarcodeInput id={fieldId} question={/** @type {any} */ (question)} value={typeof value === "string" ? value : ""} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "signature" ? (
+        <SignatureInput
+          id={fieldId}
+          question={/** @type {any} */ (question)}
+          value={typeof value === "string" ? value : ""}
+          onChange={onAnswer}
+          disabled={disabled}
+          upload={upload}
+        />
+      ) : question.type === "multi_file" ? (
+        <MultiFileInput
+          id={fieldId}
+          question={/** @type {any} */ (question)}
+          value={Array.isArray(value) ? value : []}
+          onChange={onAnswer}
+          disabled={disabled}
+          upload={upload}
+        />
       ) : question.type === "date" ? (
         <input
           type="date"
@@ -1378,18 +1428,15 @@ function QuestionField({
           placeholder="0"
           aria-labelledby={labelId}
         />
-      ) : question.type === "email" ? (
-        <input
-          type="email"
-          className={inputClass}
+      ) : TEXT_TYPES.has(question.type) ? (
+        // The question's own placeholder, length limit, format and several lines apply here.
+        <TextAnswer
+          id={fieldId}
+          labelledBy={labelId}
+          question={question}
+          value={value}
+          onChange={onAnswer}
           disabled={disabled}
-          aria-disabled={disabled || undefined}
-          value={typeof value === "string" ? value : ""}
-          onFocus={focusField}
-          onChange={(e) => onAnswer(e.target.value)}
-          placeholder="name@example.com"
-          aria-labelledby={labelId}
-          autoComplete="email"
         />
       ) : question.type === "file" ? (
         <div className="space-y-2">
@@ -1441,15 +1488,13 @@ function QuestionField({
           {uploadError && <InlineError>{uploadError}</InlineError>}
         </div>
       ) : question.type === "long_text" ? (
-        <textarea
+        <LongTextAnswer
+          id={fieldId}
+          labelledBy={labelId}
+          question={question}
+          value={value}
+          onChange={onAnswer}
           disabled={disabled}
-          aria-disabled={disabled || undefined}
-          className={cn(inputClass, "rounded-large-element min-h-32 resize-y")}
-          value={typeof value === "string" ? value : ""}
-          onFocus={focusField}
-          onChange={(e) => onAnswer(e.target.value)}
-          placeholder="Type your answer"
-          aria-labelledby={labelId}
         />
       ) : (
         <input
@@ -1478,6 +1523,34 @@ function QuestionField({
       </AnimatePresence>
     </fieldset>
   );
+}
+
+/** Question types answered in a one-line text box (or a few lines, when the owner turns that on). */
+const TEXT_TYPES = new Set(["short_text", "email", "phone", "url", "password"]);
+
+/**
+ * Send one file or drawn image to lunad and return the name it stored it
+ * under, which is what the answer holds.
+ * @param {string} token
+ * @param {string | undefined} sharePassword
+ * @param {File | Blob} file
+ * @returns {Promise<string>}
+ */
+async function uploadAnswerFile(token, sharePassword, file) {
+  const body = new FormData();
+  body.append("file", file, /** @type {File} */ (file).name || "signature.png");
+  const headers = withCsrfHeaders("POST");
+  if (sharePassword) headers["X-Share-Password"] = sharePassword;
+  const res = await fetch(`/s/${encodeURIComponent(token)}/respond-file`, {
+    method: "POST",
+    headers,
+    body,
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.name) {
+    throw new Error((data && data.error) || "Luna couldn't attach that file. Try again.");
+  }
+  return data.name;
 }
 
 /** Dropdown value for the Other entry — never stored as an answer. */

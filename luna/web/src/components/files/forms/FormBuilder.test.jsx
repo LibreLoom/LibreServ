@@ -476,6 +476,25 @@ describe("FormBuilder editing", () => {
     expect(screen.getAllByLabelText(/^Question \d$/)).toHaveLength(2);
   });
 
+  it("adds a grid and edits its rows and columns, and adds a scale with its range options", async () => {
+    stubForm();
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+
+    fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Grid/ }));
+    expect(await screen.findByLabelText("Row 1")).toHaveValue("Row 1");
+    expect(screen.getByLabelText("Column 2")).toHaveValue("Column 2");
+    fireEvent.click(screen.getByRole("button", { name: "Add row" }));
+    expect(await screen.findByLabelText("Row 2")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("Row 2"), { target: { value: "Food" } });
+    await waitFor(() => expect(screen.getByLabelText("Row 2")).toHaveValue("Food"));
+
+    fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Scale/ }));
+    expect(await screen.findByLabelText("Highest number")).toHaveValue(5);
+  });
+
   it("names a new section as a page and removes it from its own card", async () => {
     stubForm();
     mountBuilder();
@@ -613,6 +632,47 @@ describe("FormBuilder editing", () => {
         config: { routes: { Soup: "s_2" } },
       }),
     );
+  });
+
+  it("sets the width of a layout block, offers width only on items that are not sections, and routes only real answers", async () => {
+    stubFetch((u) => {
+      if (u.includes("/files/content")) {
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            title: "Potluck",
+            settings: {},
+            questions: [
+              // A blank and a repeated option must not become routing rows.
+              { v: 1, id: "q_a", type: "choice", label: "Dish?", config: { options: ["Salad", "", "Salad", "Soup"] } },
+              { v: 1, id: "s_2", type: "section", label: "Extras" },
+              { v: 1, id: "h_1", type: "heading", label: "Thanks for coming", config: {} },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("/api/v1/forms/summary")) return json({ total: 0, questions: [] });
+      if (u.includes("/api/v1/forms/responses")) return json({ responses: [], total: 0, next_offset: null });
+      return json({}, 404);
+    });
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+
+    // Width sits on the choice and the layout block only: the section has none.
+    const widthToggles = screen.getAllByRole("radio", { name: "Half width" });
+    expect(widthToggles).toHaveLength(2);
+
+    // The second toggle belongs to the heading block (cards are listed in order).
+    fireEvent.click(widthToggles[1]);
+    await waitFor(() =>
+      expect(patchFormQuestion).toHaveBeenCalledWith(expect.anything(), "h_1", { width: "half" }),
+    );
+
+    // One routing row per distinct, non-blank option.
+    expect(screen.getAllByRole("button", { name: /^Where / })).toHaveLength(2);
+    expect(screen.getByRole("button", { name: /Where Salad goes/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Where Soup goes/ })).toBeInTheDocument();
   });
 });
 

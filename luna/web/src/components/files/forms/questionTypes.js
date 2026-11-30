@@ -12,21 +12,38 @@
  */
 import {
   AlignLeft,
+  ArrowUpDown,
+  Barcode,
   CalendarDays,
+  CalendarRange,
   CheckSquare,
+  Files,
+  FileSignature,
+  FingerprintPattern,
+  Grid3x3,
+  TextQuote,
   CircleDot,
+  Clock,
+  FileCheck,
   FileText,
+  Gauge,
+  Globe,
   Hash,
   Heading,
   HelpCircle,
   Image as ImageIcon,
+  KeyRound,
   ListOrdered,
   Mail,
   Minus,
   Paperclip,
+  Phone,
   Rows3,
+  SlidersHorizontal,
+  Star,
   Type,
   ToggleLeft,
+  ToggleRight,
   Video,
 } from "lucide-react";
 import { computeFlow } from "../../../lib/formFlow.js";
@@ -44,7 +61,9 @@ import { computeFlow } from "../../../lib/formFlow.js";
  *   options?: boolean,
  *   multi?: boolean,
  *   fixedOptions?: string[],
- *   summary: "bars" | "list" | "number",
+ *   noOther?: boolean,
+ *   generated?: boolean,
+ *   summary: "bars" | "list" | "number" | "rating",
  * }} QuestionType
  */
 
@@ -61,6 +80,13 @@ import { computeFlow } from "../../../lib/formFlow.js";
  *   allowOther?: boolean,
  *   min?: number | null,
  *   max?: number | null,
+ *   step?: number,
+ *   minLabel?: string,
+ *   maxLabel?: string,
+ *   placeholder?: string,
+ *   maxLength?: number | null,
+ *   multiline?: boolean,
+ *   mask?: boolean,
  *   routes?: Record<string, string>,
  *   url?: string,
  *   [key: string]: any,
@@ -178,11 +204,134 @@ export const QUESTION_TYPES = {
     hint: "An email address. Luna checks that it looks like one.",
     summary: "list",
   },
+  phone: {
+    kind: "input",
+    label: "Phone number",
+    icon: Phone,
+    hint: "A phone number, like a mobile or home line.",
+    summary: "list",
+  },
+  url: {
+    kind: "input",
+    label: "Web address",
+    icon: Globe,
+    hint: "A web address, like a website or a profile link.",
+    summary: "list",
+  },
+  password: {
+    kind: "input",
+    label: "Password",
+    icon: KeyRound,
+    hint: "Shows dots as people type. Use it for a PIN, not for real passwords.",
+    summary: "list",
+  },
+  agree: {
+    kind: "input",
+    label: "Single checkbox",
+    icon: FileCheck,
+    hint: "One box, like agreeing to terms.",
+    summary: "bars",
+  },
+  toggle: {
+    kind: "input",
+    label: "Switch",
+    icon: ToggleRight,
+    hint: "An on or off switch.",
+    summary: "bars",
+  },
+  rating: {
+    kind: "input",
+    label: "Rating",
+    icon: Star,
+    hint: "Stars, like a score out of five.",
+    summary: "rating",
+  },
+  scale: {
+    kind: "input",
+    label: "Scale",
+    icon: Gauge,
+    hint: "A row of numbers, like 1 to 10, with a label at each end.",
+    summary: "rating",
+  },
+  slider: {
+    kind: "input",
+    label: "Slider",
+    icon: SlidersHorizontal,
+    hint: "A bar to drag to a number.",
+    summary: "number",
+  },
+  time: {
+    kind: "input",
+    label: "Time",
+    icon: Clock,
+    hint: "A time of day, like 14:30.",
+    summary: "list",
+  },
   file: {
     kind: "input",
     label: "File",
     icon: Paperclip,
     hint: "A photo or PDF. Only people who can edit this form can open it.",
+    summary: "list",
+  },
+  matrix: {
+    kind: "input",
+    label: "Grid",
+    icon: Grid3x3,
+    hint: "Rows to answer, with the same choices in each row.",
+    summary: "list",
+  },
+  ranking: {
+    kind: "input",
+    label: "Ranking",
+    icon: ArrowUpDown,
+    hint: "People put the options in order.",
+    options: true,
+    noOther: true,
+    summary: "list",
+  },
+  date_range: {
+    kind: "input",
+    label: "Date range",
+    icon: CalendarRange,
+    hint: "A start date and an end date.",
+    summary: "list",
+  },
+  multi_file: {
+    kind: "input",
+    label: "Several files",
+    icon: Files,
+    hint: "Photos or PDFs, more than one. Only people who can edit this form can open them.",
+    summary: "list",
+  },
+  signature: {
+    kind: "input",
+    label: "Signature",
+    icon: FileSignature,
+    hint: "People draw their signature with a finger or mouse.",
+    summary: "list",
+  },
+  barcode: {
+    kind: "input",
+    label: "Barcode scan",
+    icon: Barcode,
+    hint: "People scan a barcode or QR code with their camera.",
+    summary: "list",
+  },
+  auto_id: {
+    kind: "input",
+    label: "Auto number",
+    icon: Hash,
+    hint: "Luna numbers each response 1, 2, 3 and so on. People don't see it.",
+    generated: true,
+    summary: "list",
+  },
+  uuid: {
+    kind: "input",
+    label: "Unique ID",
+    icon: FingerprintPattern,
+    hint: "Luna gives each response a random ID. People don't see it.",
+    generated: true,
     summary: "list",
   },
   section: {
@@ -204,6 +353,13 @@ export const QUESTION_TYPES = {
     label: "Heading",
     icon: Heading,
     hint: "A large title that breaks up the form.",
+    summary: "list",
+  },
+  rich_text: {
+    kind: "layout",
+    label: "Formatted text",
+    icon: TextQuote,
+    hint: "Text with paragraphs and bullet lists. Start a line with - for a bullet.",
     summary: "list",
   },
   divider: {
@@ -270,7 +426,7 @@ export const INPUT_TYPE_IDS = QUESTION_TYPE_IDS.filter((id) => QUESTION_TYPES[id
  */
 export const ADDABLE_GROUPS = [
   { title: "Questions", types: INPUT_TYPE_IDS },
-  { title: "Layout", types: ["section", "text", "heading", "divider", "image", "video"] },
+  { title: "Layout", types: ["section", "text", "rich_text", "heading", "divider", "image", "video"] },
 ];
 
 /** @type {QuestionType} */
@@ -307,7 +463,12 @@ export function isSectionType(type) {
 
 /** Can a logic rule read this item's answer? Only input items can trigger a rule. */
 export function canTriggerLogic(type) {
-  return isInputType(type);
+  return isInputType(type) && !typeInfo(type).generated;
+}
+
+/** Does Luna make up this item's value itself (auto number, unique ID)? People never see or answer it. */
+export function isGeneratedType(type) {
+  return Boolean(typeInfo(type).generated);
 }
 
 /**
@@ -317,12 +478,60 @@ export function canTriggerLogic(type) {
  */
 export function canTriggerSkip(type) {
   const info = typeInfo(type);
-  return isInputType(type) && Boolean(info.options || info.fixedOptions);
+  return isInputType(type) && Boolean((info.options && !info.noOther) || info.fixedOptions);
 }
+
+/**
+ * The range each number-picking type uses when its config has no value. One
+ * table for the builder, the answer page, the summaries and lunad (shape.rs
+ * uses the same numbers), so a cleared limit means the same thing everywhere.
+ */
+export const SCALE_DEFAULTS = {
+  rating: { min: 1, max: 5 },
+  scale: { min: 1, max: 5 },
+  slider: { min: 0, max: 100, step: 1 },
+};
 
 /** Fresh per-type config bag for a new item. */
 export function defaultConfig(type) {
-  return typeInfo(type).options ? { options: ["Option 1"] } : {};
+  if (type === "matrix") return { rows: ["Row 1"], columns: ["Column 1", "Column 2"] };
+  if (typeInfo(type).options) return { options: ["Option 1"] };
+  switch (type) {
+    case "rating":
+      return { max: SCALE_DEFAULTS.rating.max };
+    case "scale":
+      return { min: SCALE_DEFAULTS.scale.min, max: SCALE_DEFAULTS.scale.max };
+    case "slider":
+      return { ...SCALE_DEFAULTS.slider };
+    default:
+      return {};
+  }
+}
+
+/**
+ * The lowest and highest number a rating or scale question accepts, with the
+ * shared defaults filled in for anything the owner left empty. A rating
+ * always starts at 1, and a max of 0 means "not set", as lunad reads it.
+ * @param {{ type?: string, config?: { min?: number, max?: number } }} question
+ */
+export function scaleRange(question) {
+  const config = question?.config || {};
+  const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  if (question?.type === "rating") {
+    const max = finite(config.max);
+    return { min: 1, max: max && max > 0 ? max : SCALE_DEFAULTS.rating.max };
+  }
+  return {
+    min: finite(config.min) ?? SCALE_DEFAULTS.scale.min,
+    max: finite(config.max) ?? SCALE_DEFAULTS.scale.max,
+  };
+}
+
+/** The words for a true and a false answer on a checkbox or switch question, or null for any other type. */
+export function booleanLabels(type) {
+  if (type === "agree") return { yes: "Checked", no: "Not checked" };
+  if (type === "toggle") return { yes: "On", no: "Off" };
+  return null;
 }
 
 /** Types whose answers are picked from options the editor writes. */
@@ -354,8 +563,38 @@ export function answerOptions(question) {
  */
 export function isAnswered(question, value) {
   if (question && !isInputType(question.type)) return true;
+  // A single checkbox is answered only once it is ticked: "required" means it must be checked.
+  if (question?.type === "agree") return value === true;
   if (Array.isArray(value)) return value.length > 0;
+  if (question?.type === "date_range") {
+    return Boolean(value && typeof value === "object" && value.start && value.end);
+  }
+  if (value && typeof value === "object") return Object.keys(value).length > 0;
   return value != null && String(value).trim() !== "";
+}
+
+/**
+ * The sentence to show when a grid or date range is only half filled in, or
+ * "" when the answer is fine. lunad refuses these shapes, so say so first.
+ * @param {{ type?: string, config?: { rows?: unknown } }} question
+ * @param {unknown} value
+ */
+export function incompleteAnswerMessage(question, value) {
+  if (question?.type === "matrix") {
+    const rows = Array.isArray(question.config?.rows)
+      ? question.config.rows.filter((r) => typeof r === "string" && r.trim())
+      : [];
+    const picks = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    const missing = rows.some((row) => !picks[row]);
+    return missing && Object.keys(picks).length > 0 ? "Pick one choice in every row." : "";
+  }
+  if (question?.type === "date_range") {
+    /** @type {{ start?: string, end?: string }} */
+    const range = value && typeof value === "object" ? value : {};
+    const some = Boolean(range.start) || Boolean(range.end);
+    return some && !(range.start && range.end) ? "Pick both a start date and an end date." : "";
+  }
+  return "";
 }
 
 /**
@@ -369,6 +608,17 @@ export function formatAnswer(question, value, separator = ", ") {
   if (question?.type === "yes_no") {
     if (value === "yes") return "Yes";
     if (value === "no") return "No";
+  }
+  const words = booleanLabels(question?.type);
+  if (words && typeof value === "boolean") return value ? words.yes : words.no;
+  if (value && typeof value === "object") {
+    if (question?.type === "date_range") {
+      return [value.start, value.end].filter(Boolean).join(" to ");
+    }
+    // A grid answer: one "Row: Column" per row.
+    return Object.entries(value)
+      .map(([row, pick]) => `${row}: ${pick}`)
+      .join(separator);
   }
   return String(value);
 }
@@ -404,13 +654,38 @@ export function summarizeAnswers(question, responses) {
     return { kind: "number", total, count: numeric, answered: answered.length };
   }
 
+  if (info.summary === "rating") {
+    const { min, max } = scaleRange(question);
+    const counts = new Map();
+    // A short range keeps a row at zero; a huge one only lists what people picked.
+    if (max - min <= 20) for (let n = min; n <= max; n += 1) counts.set(n, 0);
+    let total = 0;
+    let numeric = 0;
+    for (const value of answered) {
+      const n = typeof value === "number" ? value : Number(value);
+      if (!Number.isFinite(n)) continue;
+      counts.set(n, (counts.get(n) || 0) + 1);
+      total += n;
+      numeric += 1;
+    }
+    const rows = [...counts.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([n, count]) => ({ label: String(n), count }));
+    return { kind: "rating", rows, average: numeric ? total / numeric : null, answered: answered.length };
+  }
+
   if (info.summary === "bars") {
     const counts = new Map();
+    const words = booleanLabels(question.type);
+    if (words) {
+      counts.set(words.yes, 0);
+      counts.set(words.no, 0);
+    }
     for (const option of answerOptions(question)) counts.set(option, 0);
     for (const value of answered) {
       const picks = Array.isArray(value) ? value : [value];
       for (const pick of picks) {
-        const key = String(pick);
+        const key = words && typeof pick === "boolean" ? (pick ? words.yes : words.no) : String(pick);
         counts.set(key, (counts.get(key) || 0) + 1);
       }
     }

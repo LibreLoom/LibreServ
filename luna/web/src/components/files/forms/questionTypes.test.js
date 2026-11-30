@@ -3,16 +3,22 @@ import {
   ADDABLE_GROUPS,
   INPUT_TYPE_IDS,
   QUESTION_TYPES,
+  SCALE_DEFAULTS,
   buildItemStates,
   buildQuestionVisibility,
   canTriggerLogic,
   canTriggerSkip,
   defaultConfig,
+  formatAnswer,
+  hasEditableOptions,
+  incompleteAnswerMessage,
   isAnswered,
   isEmailAddress,
+  isGeneratedType,
   isInputType,
   isLayoutType,
   isSectionType,
+  scaleRange,
   summarizeAnswers,
   visibleQuestions,
 } from "./questionTypes.js";
@@ -144,8 +150,152 @@ describe("item kinds", () => {
       "yes_no",
       "number",
       "email",
+      "phone",
+      "url",
+      "password",
+      "agree",
+      "toggle",
+      "rating",
+      "scale",
+      "slider",
+      "time",
       "file",
+      "matrix",
+      "ranking",
+      "date_range",
+      "multi_file",
+      "signature",
+      "barcode",
+      "auto_id",
+      "uuid",
     ]);
+  });
+
+  it("registers the grid, ranking, range, file, signature, scan and generated types", () => {
+    for (const id of ["matrix", "ranking", "date_range", "multi_file", "signature", "barcode", "auto_id", "uuid"]) {
+      expect(QUESTION_TYPES[id].icon).toBeTruthy();
+      expect(QUESTION_TYPES[id].hint.length).toBeGreaterThan(0);
+      expect(isInputType(id)).toBe(true);
+    }
+    expect(QUESTION_TYPES.rich_text.kind).toBe("layout");
+    expect(ADDABLE_GROUPS[1].types).toContain("rich_text");
+    expect(isGeneratedType("auto_id")).toBe(true);
+    expect(isGeneratedType("uuid")).toBe(true);
+    expect(isGeneratedType("short_text")).toBe(false);
+    expect(canTriggerLogic("uuid")).toBe(false);
+    // A ranking has options the owner writes, but a rule cannot pick one of them.
+    expect(hasEditableOptions("ranking")).toBe(true);
+    expect(canTriggerSkip("ranking")).toBe(false);
+    expect(defaultConfig("ranking")).toEqual({ options: ["Option 1"] });
+    expect(defaultConfig("matrix")).toEqual({ rows: ["Row 1"], columns: ["Column 1", "Column 2"] });
+  });
+
+  it("keeps the same default range as lunad when a limit is left empty", () => {
+    expect(scaleRange({ type: "scale", config: {} })).toEqual({ min: 1, max: 5 });
+    expect(scaleRange({ type: "scale" })).toEqual({ min: 1, max: 5 });
+    expect(scaleRange({ type: "scale", config: { min: 0, max: 10 } })).toEqual({ min: 0, max: 10 });
+    expect(scaleRange({ type: "rating", config: { max: 0 } })).toEqual({ min: 1, max: 5 });
+    expect(scaleRange({ type: "rating", config: { max: 7 } })).toEqual({ min: 1, max: 7 });
+    expect(defaultConfig("scale")).toEqual(SCALE_DEFAULTS.scale);
+  });
+
+  it("answers for grids, ranges and checkbox words", () => {
+    const grid = { id: "m", type: "matrix", config: { rows: ["A", "B"], columns: ["x", "y"] } };
+    expect(isAnswered(grid, {})).toBe(false);
+    expect(isAnswered(grid, { A: "x", B: "y" })).toBe(true);
+    expect(incompleteAnswerMessage(grid, { A: "x" })).toMatch(/every row/);
+    expect(incompleteAnswerMessage(grid, { A: "x", B: "y" })).toBe("");
+    expect(incompleteAnswerMessage(grid, {})).toBe("");
+    const range = { id: "d", type: "date_range" };
+    expect(isAnswered(range, { start: "2026-01-01", end: "" })).toBe(false);
+    expect(isAnswered(range, { start: "2026-01-01", end: "2026-01-02" })).toBe(true);
+    expect(incompleteAnswerMessage(range, { start: "2026-01-01", end: "" })).toMatch(/start date and an end date/);
+    expect(formatAnswer(range, { start: "2026-01-01", end: "2026-01-02" })).toBe("2026-01-01 to 2026-01-02");
+    expect(formatAnswer(grid, { A: "x", B: "y" })).toBe("A: x, B: y");
+    expect(formatAnswer({ type: "agree" }, true)).toBe("Checked");
+    expect(formatAnswer({ type: "toggle" }, false)).toBe("Off");
+  });
+
+  it("summarizes a checkbox as two bars and a rating as an average with a row per number", () => {
+    const agree = summarizeAnswers({ id: "a", type: "agree" }, [{ answers: { a: true } }, { answers: { a: false } }, { answers: { a: true } }]);
+    expect(agree).toEqual({
+      kind: "bars",
+      rows: [
+        { label: "Checked", count: 2 },
+        { label: "Not checked", count: 1 },
+      ],
+      answered: 3,
+    });
+    const rating = summarizeAnswers({ id: "r", type: "rating", config: { max: 3 } }, [{ answers: { r: 3 } }, { answers: { r: 1 } }]);
+    expect(rating.kind).toBe("rating");
+    expect(rating.average).toBe(2);
+    expect(rating.rows).toEqual([
+      { label: "1", count: 1 },
+      { label: "2", count: 0 },
+      { label: "3", count: 1 },
+    ]);
+  });
+
+  it("registers the text, scale and toggle input types with their labels, hints and summaries", () => {
+    expect(QUESTION_TYPES.phone).toMatchObject({ kind: "input", label: "Phone number", hint: "A phone number, like a mobile or home line.", summary: "list" });
+    expect(QUESTION_TYPES.url).toMatchObject({ kind: "input", label: "Web address", hint: "A web address, like a website or a profile link.", summary: "list" });
+    expect(QUESTION_TYPES.password).toMatchObject({
+      kind: "input",
+      label: "Password",
+      hint: "Shows dots as people type. Use it for a PIN, not for real passwords.",
+      summary: "list",
+    });
+    expect(QUESTION_TYPES.agree).toMatchObject({ kind: "input", label: "Single checkbox", hint: "One box, like agreeing to terms.", summary: "bars" });
+    expect(QUESTION_TYPES.toggle).toMatchObject({ kind: "input", label: "Switch", hint: "An on or off switch.", summary: "bars" });
+    expect(QUESTION_TYPES.rating).toMatchObject({ kind: "input", label: "Rating", hint: "Stars, like a score out of five.", summary: "rating" });
+    expect(QUESTION_TYPES.scale).toMatchObject({
+      kind: "input",
+      label: "Scale",
+      hint: "A row of numbers, like 1 to 10, with a label at each end.",
+      summary: "rating",
+    });
+    expect(QUESTION_TYPES.slider).toMatchObject({ kind: "input", label: "Slider", hint: "A bar to drag to a number.", summary: "number" });
+    expect(QUESTION_TYPES.time).toMatchObject({ kind: "input", label: "Time", hint: "A time of day, like 14:30.", summary: "list" });
+  });
+
+  it("gives every new input type an icon and a one-line hint", () => {
+    for (const id of ["phone", "url", "password", "agree", "toggle", "rating", "scale", "slider", "time"]) {
+      expect(QUESTION_TYPES[id].icon).toBeTruthy();
+      expect(QUESTION_TYPES[id].hint.length).toBeGreaterThan(0);
+      expect(QUESTION_TYPES[id].hint).not.toMatch(/[←-⇿]/);
+      expect(isInputType(id)).toBe(true);
+      expect(canTriggerSkip(id)).toBe(false);
+    }
+  });
+
+  it("gives the rating, scale and slider types their default settings", () => {
+    expect(defaultConfig("rating")).toEqual({ max: 5 });
+    expect(defaultConfig("scale")).toEqual({ min: 1, max: 5 });
+    expect(defaultConfig("slider")).toEqual({ min: 0, max: 100, step: 1 });
+  });
+
+  it("gives the new text, agree and toggle types no default settings", () => {
+    for (const id of ["phone", "url", "password", "agree", "toggle", "time"]) {
+      expect(defaultConfig(id)).toEqual({});
+    }
+  });
+
+  it("returns a fresh default config object each time", () => {
+    const first = defaultConfig("scale");
+    first.max = 99;
+    expect(defaultConfig("scale")).toEqual({ min: 1, max: 5 });
+  });
+
+  it("only counts a single checkbox as answered once it is ticked", () => {
+    expect(isAnswered({ id: "a1", type: "agree" }, true)).toBe(true);
+    expect(isAnswered({ id: "a1", type: "agree" }, false)).toBe(false);
+    expect(isAnswered({ id: "a1", type: "agree" }, undefined)).toBe(false);
+  });
+
+  it("counts a switch or scale answer of zero or false as answered", () => {
+    expect(isAnswered({ id: "t1", type: "toggle" }, false)).toBe(true);
+    expect(isAnswered({ id: "r1", type: "rating" }, 0)).toBe(true);
+    expect(isAnswered({ id: "r1", type: "rating" }, undefined)).toBe(false);
   });
 
   it("groups the add menu into Questions and Layout, with section under Layout", () => {
