@@ -1342,4 +1342,46 @@ mod tests {
             b"original"
         );
     }
+
+    /// A rejected PUT to a new path must not leave a partial file at the final
+    /// address: a retry with `If-None-Match: *` still has to find it free.
+    /// Creates go through the same gate as replacements for exactly this
+    /// reason.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dav_rejected_new_file_put_leaves_no_file() {
+        let mount = tempfile::tempdir().unwrap();
+        let (_dir, app, _state) = test_app(mount.path());
+        let token = setup_admin_and_token(&app).await;
+
+        // First frame supplies exactly Content-Length; the second pushes the
+        // body over it and is discarded before dav-server flushes and
+        // answers 400.
+        let frames = vec![
+            Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(b"abc")),
+            Ok(bytes::Bytes::from_static(b"de")),
+        ];
+        let body = axum::body::Body::from_stream(futures_util::stream::iter(frames));
+        let mut req = HttpReq::builder()
+            .method(Method::PUT)
+            .uri("/dav/photos/fresh.txt")
+            .header("authorization", basic("max", &token))
+            .header("content-length", "3")
+            .body(body)
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(CLIENT));
+
+        let res = call(&app, req).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            !mount.path().join("fresh.txt").exists(),
+            "a rejected create must not leave a file at the final address"
+        );
+        assert!(
+            std::fs::read_dir(mount.path())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .all(|e| !e.file_name().to_string_lossy().contains("-upload.")),
+            "a rejected create must not leave a staged temp file"
+        );
+    }
 }
