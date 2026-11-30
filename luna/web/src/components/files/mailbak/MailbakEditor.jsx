@@ -170,6 +170,7 @@ export default function MailbakEditor({
 
   return (
     <MailbakShell
+      key={initialMessageId ?? "no-message"}
       file={file}
       canWrite={canWrite}
       status={status}
