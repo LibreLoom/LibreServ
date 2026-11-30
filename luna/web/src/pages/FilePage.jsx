@@ -20,7 +20,7 @@ import useMovedLinkForwarding from "../hooks/useMovedLinkForwarding.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 import { useAuth } from "../context/AuthContext";
 import { CAP, hasCapOnDrive, memberWritableRoots } from "../lib/shareTree.js";
-import { isLocked, isPresentDrive, isUnopenable } from "../lib/drives.js";
+import { isPresentDrive, isUnopenable, isWaitingForPassword } from "../lib/drives.js";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import UnlockPrompt from "../components/drives/UnlockPrompt.jsx";
 
@@ -55,7 +55,7 @@ export default function FilePage() {
   const moveFilesMutation = useDriveMove({ driveId: id, driveLabel: drive?.label });
 
   const unopenable = drive != null && isUnopenable(drive);
-  const locked = drive != null && isLocked(drive) && drive.state !== "missing" && drive.state !== "ejected";
+  const locked = drive != null && isWaitingForPassword(drive);
   const browsable = drive != null && drive.state !== "missing" && !unopenable && !locked;
   // Only an Admin sees a drive's health; a failing or worn drive still browses.
   const health = useDriveHealth(drive ?? { id: id ?? "" }, isAdmin && drive != null);
@@ -169,7 +169,9 @@ export default function FilePage() {
           title="Drive unplugged"
           description={
             isAdmin
-              ? "Plug it in to open its files. If it is already plugged in, unplug it and plug it in again."
+              ? (drive.encrypted
+                ? "Plug it in, then unlock it with its password. If it is already plugged in, unplug it and plug it in again."
+                : "Plug it in to open its files. If it is already plugged in, unplug it and plug it in again.")
               : "This drive is unplugged. Ask an Admin, or wait until it's plugged back in."
           }
           action={

@@ -389,6 +389,30 @@ describe("DriveHomeCard drives that are not ready", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("tells someone a protected unplugged drive needs unlocking after it is plugged in", () => {
+    const fetchMock = stubSummary(FULL_SUMMARY);
+    renderCard({
+      drive: { ...notReady("missing"), encrypted: true, locked: true },
+      isAdmin: true,
+    });
+    expect(
+      screen.getByText("Unplugged. Plug it back in, then unlock it with its password."),
+    ).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("tells someone a protected ejected drive needs unlocking after it is plugged in", () => {
+    const fetchMock = stubSummary(FULL_SUMMARY);
+    renderCard({
+      drive: { ...notReady("ejected"), encrypted: true, locked: true },
+      isAdmin: true,
+    });
+    expect(
+      screen.getByText("Ejected. To use its files again, unplug it and plug it back in, then unlock it with its password."),
+    ).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("shows an Admin that Luna can't open a drive, with a link to its card on Files", () => {
     const fetchMock = stubSummary(FULL_SUMMARY);
     renderCard({ drive: { ...notReady("as_is"), mounted: false }, isAdmin: true });

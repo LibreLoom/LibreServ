@@ -40,7 +40,7 @@ import { withDevMockDetected, isMockUnknownDrive, mockInspectResult } from "../l
 import { DRIVE_POLL_MS, detectedDrivesQueryOptions } from "../hooks/detectedDrives.js";
 import { describeDriveHealth } from "../lib/driveHealth";
 import { formatBytes } from "../lib/formatBytes.js";
-import { isLocked, isUnopenable } from "../lib/drives.js";
+import { isLocked, isUnopenable, isWaitingForPassword } from "../lib/drives.js";
 import useDriveHealth from "../hooks/useDriveHealth.js";
 import DriveHealthDetails from "../components/files/DriveHealthDetails.jsx";
 import { ROOT_TERM_HINT } from "../lib/rootTerm.js";
@@ -398,7 +398,7 @@ function AdoptedCard({ drive, showHealth, onEject, onRemove, onShare, onProtect,
   // actions apply.
   const erasing = drive.formatting === true;
   // A locked drive isn't broken: it waits for its password, and the card asks for it.
-  const locked = isLocked(drive) && !erasing && drive.state !== "missing" && drive.state !== "ejected";
+  const locked = !erasing && isWaitingForPassword(drive);
   const ready = (drive.state === "as_is" || drive.state === "readonly") && !unopenable && !erasing && !locked;
   const health = useDriveHealth(drive, !!showHealth);
   const summary = useQuery({
@@ -506,14 +506,50 @@ function removeKeepsDriveDatabase(drive) {
 
 /** Status line for non-ready drives, or the read-only note. Ready drives use Drive details instead. */
 function driveStatusMessage(drive) {
-  if (drive.state === "missing") return "Unplugged. Plug it in. If it is already plugged in, unplug it and plug it in again.";
-  if (drive.state === "ejected") return "Ejected. To use its files again, unplug it and plug it back in.";
+  if (drive.state === "missing") {
+    return drive.encrypted
+      ? "Unplugged. Plug it back in, then unlock it with its password. If it is already plugged in, unplug it and plug it in again."
+      : "Unplugged. Plug it in. If it is already plugged in, unplug it and plug it in again.";
+  }
+  if (drive.state === "ejected") {
+    return drive.encrypted
+      ? "Ejected. Unplug it and plug it back in, then unlock it with its password."
+      : "Ejected. To use its files again, unplug it and plug it back in.";
+  }
   if (drive.formatting) return ERASING_MESSAGE;
   if (isUnopenable(drive)) return CANT_OPEN_MESSAGE;
   if (drive.state === "readonly") {
     return "Read only: Luna tried to save a test file here and could not. A write-lock switch on the drive or a file system error can cause this.";
   }
   return null;
+}
+
+/**
+ * A titled group of drive cards under the main grid. The heading carries the id
+ * the Dashboard links to, so the page can scroll to the group once its drives
+ * have loaded.
+ *
+ * @param {{
+ *   id: string,
+ *   title: string,
+ *   hint: string,
+ *   headingRef?: { current: HTMLDivElement | null },
+ *   children: React.ReactNode,
+ * }} props
+ */
+function DriveGroup({ id, title, hint, headingRef, children }) {
+  const titleId = `${id}-title`;
+  return (
+    <section aria-labelledby={titleId} className="mt-10">
+      <div id={id} ref={headingRef} className="mb-4 flex items-center gap-2 scroll-mt-6">
+        <h2 id={titleId} className="font-mono text-sm text-secondary">{title}</h2>
+        <InfoHint surface="primary" content={hint} />
+      </div>
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 md:grid-cols-2">
+        {children}
+      </div>
+    </section>
+  );
 }
 
 export default function FilesPage() {
@@ -622,6 +658,17 @@ export default function FilesPage() {
   const protectDrive = useCallback((drive) => setProtectingDrive({ id: drive.id, path: "" }), []);
   const grants = useMemo(() => memberAccessRoots(access.data).filter((grant) => grant.kind !== KIND_ALBUM), [access.data]);
   const lockedDriveIds = useMemo(() => new Set((drives.data || []).filter(isLocked).map((drive) => drive.id)), [drives.data]);
+  // An added encrypted drive gets its own group, above unrecognized drives, so
+  // the two can't be mistaken for each other. One being erased stays in the
+  // main list, where its progress shows.
+  const lockedDrives = useMemo(
+    () => (drives.data || []).filter((drive) => isLocked(drive) && !drive.formatting),
+    [drives.data],
+  );
+  const otherDrives = useMemo(
+    () => (drives.data || []).filter((drive) => !isLocked(drive) || drive.formatting),
+    [drives.data],
+  );
 
   const eject = useMutation({
     mutationFn: (/** @type {any} */ drive) => postJson(`/api/v1/drives/${drive.id}/eject`, {}),
@@ -728,6 +775,20 @@ export default function FilesPage() {
     );
   }
 
+  const renderDrive = (/** @type {any} */ drive) => (
+    <AdoptedCard
+      key={drive.id}
+      drive={drive}
+      showHealth
+      onEject={setEjectTarget}
+      onRemove={setRemoveTarget}
+      onShare={shareDrive}
+      onProtect={protectAvailable ? protectDrive : undefined}
+      onShowProgress={isAdmin ? showAdoptedProgress : undefined}
+      onEncryption={isAdmin ? setEncryptionDrive : undefined}
+    />
+  );
+
   return (
     <Page title="Files" titleId="files-title" rightContent={<FileSearchButton />}>
       {drives.isError && !drives.data && (
@@ -749,45 +810,38 @@ export default function FilesPage() {
         </Card>
       )}
 
-      {(drives.data || []).length > 0 && (
+      {otherDrives.length > 0 && (
         <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 md:grid-cols-2 mb-6">
-          {drives.data.map((drive) => (
-            <AdoptedCard
-              key={drive.id}
-              drive={drive}
-              showHealth
-              onEject={setEjectTarget}
-              onRemove={setRemoveTarget}
-              onShare={shareDrive}
-              onProtect={protectAvailable ? protectDrive : undefined}
-              onShowProgress={isAdmin ? showAdoptedProgress : undefined}
-              onEncryption={isAdmin ? setEncryptionDrive : undefined}
-            />
-          ))}
+          {otherDrives.map(renderDrive)}
         </div>
       )}
 
+      {lockedDrives.length > 0 && (
+        <DriveGroup
+          id="locked-drives"
+          title="Locked drives"
+          hint="These drives are already added to Luna."
+        >
+          {lockedDrives.map(renderDrive)}
+        </DriveGroup>
+      )}
+
       {isAdmin && unknownDrives.length > 0 && (
-        <>
-          <div
-            id="unrecognized-drives"
-            ref={unrecognizedRef}
-            className="mt-10 mb-4 flex items-center gap-2 scroll-mt-6"
-          >
-            <h2 className="font-mono text-sm text-secondary">Unrecognized drives</h2>
-            <InfoHint surface="primary" content="Luna shows what's on a drive before adding it, and changes nothing until you confirm." />
-          </div>
-          <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 md:grid-cols-2">
-            {unknownDrives.map((drive) => (
-              <DetectedCard
-                key={drive.name}
-                drive={drive}
-                onShowProgress={showDetectedProgress}
-                onOpen={openDetectedDrive}
-              />
-            ))}
-          </div>
-        </>
+        <DriveGroup
+          id="unrecognized-drives"
+          title="Unrecognized drives"
+          hint="Luna shows what's on a drive before adding it, and changes nothing until you confirm."
+          headingRef={unrecognizedRef}
+        >
+          {unknownDrives.map((drive) => (
+            <DetectedCard
+              key={drive.name}
+              drive={drive}
+              onShowProgress={showDetectedProgress}
+              onOpen={openDetectedDrive}
+            />
+          ))}
+        </DriveGroup>
       )}
 
       <ShareSheet

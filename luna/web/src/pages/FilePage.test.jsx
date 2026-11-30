@@ -201,6 +201,20 @@ describe("FilePage", () => {
     expect(screen.queryByRole("heading", { name: /Open as a folder on a computer/i })).not.toBeInTheDocument();
   });
 
+  it("tells an Admin to plug in a protected drive and unlock it", async () => {
+    stubFilesApi({
+      __drives: [{
+        id: "d1", label: "Photos Drive", state: "missing", fs_type: "crypto_LUKS",
+        encrypted: true, locked: true, mounted: false,
+      }],
+    });
+    renderFiles();
+    expect(await screen.findByText("Drive unplugged")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Plug it in, then unlock it with its password\./),
+    ).toBeInTheDocument();
+  });
+
   it("shows only the upload surface for an upload-only member grant", async () => {
     stubFilesApi({
       __role: "user",
