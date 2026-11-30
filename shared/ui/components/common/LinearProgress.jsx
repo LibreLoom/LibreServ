@@ -7,30 +7,38 @@ const EXIT_MS = 260;
 
 // Track tint: the colour of the text that sits on the surface, so it reads there.
 const TRACK = { primary: "bg-secondary/10", secondary: "bg-primary/10" };
+// A determinate bar fills with the surface's text colour, the same token the
+// track is a tint of.
+const FILL = { primary: "bg-secondary", secondary: "bg-primary" };
 
 /**
- * Material 3 indeterminate linear progress, the same bar as the Sol
- * Sol loading screen: a 4px pill track with two accent bars sweeping across
- * it (`animate-md-bar-1` / `animate-md-bar-2` in the app stylesheet).
+ * Material 3 linear progress: indeterminate by default (a 4px pill track with
+ * two accent bars sweeping across it, `animate-md-bar-1` / `animate-md-bar-2`
+ * in the app stylesheet), or determinate when `value` is a number.
  *
  * It eases in when `active` turns on (after `delayMs`, so a fast answer never
- * flashes one) and eases out when it turns off, instead of vanishing.
+ * flashes one) and eases out when it turns off, instead of vanishing. A
+ * determinate bar is still at once: its fill is the value.
  *
  * @param {{
  *   active?: boolean,
+ *   value?: number | null,
  *   label?: string,
  *   delayMs?: number,
  *   surface?: "primary" | "secondary",
  *   className?: string,
- * }} props `surface` is the surface the bar sits on.
+ * }} props `surface` is the surface the bar sits on; `value` is 0 to 100.
  */
 export default function LinearProgress({
   active = true,
+  value = null,
   label = "Loading",
   delayMs = 0,
   surface = "primary",
   className = "",
 }) {
+  const determinate = typeof value === "number" && Number.isFinite(value);
+  const percent = determinate ? Math.max(0, Math.min(100, Math.round(value))) : 0;
   const [phase, setPhase] = useState(/** @type {"off" | "in" | "out"} */ ("off"));
 
   useEffect(() => {
@@ -48,6 +56,29 @@ export default function LinearProgress({
     const t = setTimeout(() => setPhase((p) => (p === "out" ? "off" : p)), EXIT_MS);
     return () => clearTimeout(t);
   }, [phase]);
+
+  if (determinate) {
+    return (
+      <div
+        role="progressbar"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent}
+        data-slot="linear-progress"
+        className={cn(
+          "relative h-2 w-full overflow-hidden rounded-pill",
+          TRACK[surface] || TRACK.primary,
+          className,
+        )}
+      >
+        <div
+          className={cn("h-full rounded-pill", FILL[surface] || FILL.primary)}
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+    );
+  }
 
   if (phase === "off") return null;
   return (
@@ -72,6 +103,7 @@ export default function LinearProgress({
 
 LinearProgress.propTypes = {
   active: PropTypes.bool,
+  value: PropTypes.number,
   label: PropTypes.string,
   delayMs: PropTypes.number,
   surface: PropTypes.oneOf(["primary", "secondary"]),

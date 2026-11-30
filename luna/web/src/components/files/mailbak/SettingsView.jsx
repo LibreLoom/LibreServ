@@ -16,6 +16,7 @@ import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
 import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
+import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { apiErrorMessage } from "../../../lib/api.js";
 import { putSettings, setCredentials, stopSyncing as stopSync } from "./api.js";
 import { invalidateAll, useCompact, useSettings, useStorage } from "./queries.js";
@@ -288,10 +289,10 @@ function SettingsBody({
       provider_name: status?.provider_name || "",
       signin: status?.signin || "app_password",
       password: "",
-      host: "",
-      port: "",
-      security: "tls",
-      username: status?.address || "",
+      host: status?.host || "",
+      port: status?.port ? String(status.port) : "",
+      security: status?.security || "tls",
+      username: status?.username || status?.address || "",
     });
     setConnectionOpen(true);
   };
@@ -364,11 +365,21 @@ function SettingsBody({
         <div className="flex min-w-0 flex-col gap-3">
           <SettingsCard title="Account" index={0}>
             <SettingsRow label={status?.address || "This backup"}>
-              <Pill variant={needsSignIn ? "error" : "success"}>
-                {needsSignIn ? "Needs sign-in" : "Connected"}
+              <Pill
+                variant={needsSignIn ? "error" : status?.state === "paused" ? "muted" : "success"}
+              >
+                {needsSignIn ? "Needs sign-in" : status?.state === "paused" ? "Paused" : "Connected"}
               </Pill>
             </SettingsRow>
             <SettingsRow label="Provider">{status?.provider_name || "Unknown"}</SettingsRow>
+            {status?.provider === "generic" && status?.host ? (
+              <SettingsRow label="Server">
+                <InfoHint
+                  content={`${status.host}${status.port ? `:${status.port}` : ""}`}
+                  label="Server address"
+                />
+              </SettingsRow>
+            ) : null}
             <SettingsRow label="Sign-in">
               {SIGNIN_LABELS[status?.signin] || SIGNIN_LABELS.app_password}
             </SettingsRow>

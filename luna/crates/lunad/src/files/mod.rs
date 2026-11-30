@@ -1357,6 +1357,17 @@ pub fn is_internal_temp(name: &str) -> bool {
     name.split('/')
         .any(crate::drives::layout::Layout::is_luna_name)
         || (base.starts_with('.') && base.ends_with(".part"))
+        || is_mailbak_scratch(base)
+}
+
+/// SQLite's scratch beside an email backup: `Fastmail.lunamailbak-journal`,
+/// `-wal` or `-shm`. A `.lunamailbak` is one file to copy and back up, so a
+/// live journal must never be listed, served or copied beside it.
+fn is_mailbak_scratch(name: &str) -> bool {
+    ["-journal", "-wal", "-shm"].iter().any(|suffix| {
+        name.strip_suffix(suffix)
+            .is_some_and(|stem| stem.ends_with(".lunamailbak"))
+    })
 }
 
 /// [`is_internal_temp`] for an absolute on-disk path: a private item's

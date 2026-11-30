@@ -449,6 +449,11 @@ fn internal_temps_are_hidden() {
     assert!(is_internal_temp(&format!("{p}-trash/entry")));
     assert!(is_internal_temp(&format!("docs/{p}-trash/entry")));
     assert!(is_internal_temp("notes/.x.part"));
+    assert!(is_internal_temp("Fastmail.lunamailbak-journal"));
+    assert!(is_internal_temp("backups/Fastmail.lunamailbak-wal"));
+    assert!(is_internal_temp("Fastmail.lunamailbak-shm"));
+    assert!(!is_internal_temp("Fastmail.lunamailbak"));
+    assert!(!is_internal_temp("notes.sqlite-wal"));
     assert!(!is_internal_temp("photo.jpg"));
     assert!(!is_internal_temp("notes.part"));
     // Fixed legacy names are ordinary files now — users may see them.

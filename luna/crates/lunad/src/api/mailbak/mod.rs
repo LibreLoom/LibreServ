@@ -30,6 +30,8 @@ pub fn router() -> Router<AppState> {
         .merge(setup::router())
         .merge(mail::router())
         .merge(views::router())
+        .merge(settings::router())
+        .merge(deletes::router())
 }
 
 /// One opened backup, with its store on the drive and what the caller may do.
