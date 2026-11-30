@@ -100,10 +100,19 @@ function applyAnswerQuery(params, query = {}) {
 /**
  * Per-question totals for the Responses tab. `values` holds one stored answer
  * value with how many responses carry it; text-ish questions only need
- * `answered`, so their values may be empty.
+ * `answered`, so their values may be empty. A grid sends `matrix` totals and a
+ * ranking sends `ranking` position totals instead of values.
  *
  * @typedef {{ value: unknown, count: number }} FormSummaryValue
- * @typedef {{ id: string, answered: number, values: FormSummaryValue[] }} FormSummaryQuestion
+ * @typedef {{ rows: string[], columns: string[], counts: number[][] }} FormSummaryMatrix
+ * @typedef {{ rows: Array<{ label: string, total: number, count: number }> }} FormSummaryRanking
+ * @typedef {{
+ *   id: string,
+ *   answered: number,
+ *   values: FormSummaryValue[],
+ *   matrix?: FormSummaryMatrix,
+ *   ranking?: FormSummaryRanking,
+ * }} FormSummaryQuestion
  * @typedef {{ total: number, questions: FormSummaryQuestion[] }} FormSummary
  */
 

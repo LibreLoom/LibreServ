@@ -16,8 +16,8 @@ import {
   formatAnswer,
   isAllowedUploadName,
   isInputType,
+  rankedRows,
   scaleRange,
-  summarizeAnswers,
   typeInfo,
 } from "./questionTypes.js";
 import { SummaryBody } from "./ResponseSummaries.jsx";
@@ -717,23 +717,24 @@ function RatingSummary({ question, entry }) {
 RatingSummary.propTypes = { question: PropTypes.object.isRequired, entry: PropTypes.object };
 
 /**
- * Matrix and ranking summaries. The server sends each distinct answer with
- * its count over the whole answers file, so the records are rebuilt from those
- * counts and the shared summary code does the rest.
+ * Matrix and ranking summaries. lunad folds every answer into totals (a count
+ * per row and column, a position total per option), so nothing here grows with
+ * the number of responses.
  *
  * @param {{ question: FormQuestion, entry: FormSummaryQuestion | null }} props
  */
 function CountedSummary({ question, entry }) {
   const summary = useMemo(() => {
     if (!entry) return null;
-    const records = [];
-    for (const item of entry.values) {
-      for (let i = 0; i < item.count; i += 1) records.push({ answers: { [question.id]: item.value } });
+    if (question.type === "matrix" && entry.matrix) {
+      return { kind: "matrix", ...entry.matrix, answered: entry.answered };
     }
-    return summarizeAnswers(question, records);
+    if (question.type === "ranking" && entry.ranking) {
+      return { kind: "ranking", rows: rankedRows(entry.ranking.rows), answered: entry.answered };
+    }
+    return null;
   }, [question, entry]);
-  if (!summary) return null;
-  if (!summary.answered) return <p className="text-sm">No answers yet.</p>;
+  if (!summary || !summary.answered) return <p className="text-sm">No answers yet.</p>;
   return <SummaryBody summary={summary} />;
 }
 

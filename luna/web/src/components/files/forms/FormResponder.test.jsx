@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import FormResponder from "./FormResponder.jsx";
@@ -512,6 +512,131 @@ describe("FormResponder", () => {
     });
     expect(await screen.findByAltText("A salad bowl")).toBeInTheDocument();
     expect(screen.getByAltText("Picture for “Drink?”")).toBeInTheDocument();
+  });
+});
+
+/** The POST that carries the answers to /respond, not the file uploads. */
+function respondPost(fetchMock) {
+  const call = fetchMock.mock.calls.find(
+    ([url, o]) => String(url).endsWith("/respond") && o && o.method === "POST",
+  );
+  return call ? JSON.parse(call[1].body) : null;
+}
+
+/** Each upload gets the next name in `names`, in the order the uploads happen. */
+function uploadFetch(names) {
+  const queue = [...names];
+  return vi.fn(async (url, options = {}) => {
+    if (String(url).endsWith("/respond-file")) {
+      return okJson({ ok: true, name: queue.shift() });
+    }
+    return options.method === "POST"
+      ? okJson({ ok: true, id: "r_1", edit_token: "tok-one" })
+      : okJson({});
+  });
+}
+
+/** The FormData bodies sent to /respond-file, in order. */
+function uploadBodies(fetchMock) {
+  return fetchMock.mock.calls
+    .filter(([url]) => String(url).endsWith("/respond-file"))
+    .map(([, o]) => /** @type {FormData} */ (o.body));
+}
+
+/** jsdom has no canvas, so the signature pad gets a stub context and a PNG blob. */
+function stubCanvas() {
+  const ctx = {
+    fillRect: vi.fn(),
+    beginPath: vi.fn(),
+    arc: vi.fn(),
+    fill: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    stroke: vi.fn(),
+  };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(/** @type {any} */ (ctx));
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(function toBlob(cb) {
+    cb(new Blob(["png"], { type: "image/png" }));
+  });
+}
+
+describe("FormResponder capture uploads", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("uploads two files and a signature, and sends the names lunad returns", async () => {
+    stubCanvas();
+    const fetchMock = uploadFetch(["0000000000000001.pdf", "0000000000000002.png", "0000000000000003.png"]);
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        { id: "q_docs", type: "multi_file", label: "Receipts", config: { maxFiles: 3, allowedFiles: "pdf, png" } },
+        { id: "q_sig", type: "signature", label: "Sign here" },
+      ],
+    });
+
+    fireEvent.change(await screen.findByTestId("multi-file-input"), {
+      target: {
+        files: [
+          new File(["%PDF-1.4"], "gas.pdf", { type: "application/pdf" }),
+          new File(["png"], "water.png", { type: "image/png" }),
+        ],
+      },
+    });
+    expect(await screen.findByText("gas.pdf")).toBeInTheDocument();
+    expect(await screen.findByText("water.png")).toBeInTheDocument();
+
+    const canvas = document.querySelector("canvas");
+    fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(canvas, { clientX: 80, clientY: 40, pointerId: 1 });
+    fireEvent.pointerUp(canvas, { pointerId: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "Use this signature" }));
+    expect(await screen.findByText("Signature saved")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+
+    const bodies = uploadBodies(fetchMock);
+    expect(bodies).toHaveLength(3);
+    expect(bodies.map((body) => body.get("question_id"))).toEqual(["q_docs", "q_docs", "q_sig"]);
+    expect(bodies[0].get("file")).toBeInstanceOf(File);
+    expect(bodies[0].get("file").name).toBe("gas.pdf");
+    expect(bodies[1].get("file").name).toBe("water.png");
+    expect(bodies[2].get("file").name).toBe("signature.png");
+
+    expect(respondPost(fetchMock).answers).toEqual({
+      q_docs: ["0000000000000001.pdf", "0000000000000002.png"],
+      q_sig: "0000000000000003.png",
+    });
+  });
+
+  it("shows the server's plain reason when it refuses a file, and keeps that file out of the answer", async () => {
+    const fetchMock = vi.fn(async (url, options = {}) => {
+      if (String(url).endsWith("/respond-file")) {
+        return new Response(JSON.stringify({ error: "Attach a PDF for this question." }), {
+          status: 415,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return options.method === "POST" ? okJson({ ok: true, id: "r_1" }) : okJson({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [{ id: "q_docs", type: "multi_file", label: "Receipts", config: { maxFiles: 3 } }],
+    });
+
+    fireEvent.change(await screen.findByTestId("multi-file-input"), {
+      target: { files: [new File(["notes"], "notes.txt", { type: "text/plain" })] },
+    });
+    expect(await screen.findByText("Attach a PDF for this question.")).toBeInTheDocument();
+    expect(screen.queryByText("notes.txt")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(respondPost(fetchMock).answers).toEqual({});
   });
 });
 

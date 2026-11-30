@@ -97,6 +97,34 @@ describe("FormResponses", () => {
     expect(screen.queryByText("A long answer nobody should see here")).toBeNull();
   });
 
+  it("draws a ranking from the position totals lunad folded", () => {
+    const questions = [
+      { id: "q_r", type: "ranking", label: "Order", config: { options: ["a", "b"] } },
+    ];
+    const summary = {
+      total: 3,
+      questions: [
+        {
+          id: "q_r",
+          answered: 3,
+          values: [],
+          ranking: {
+            rows: [
+              { label: "a", total: 5, count: 3 },
+              { label: "b", total: 4, count: 3 },
+            ],
+          },
+        },
+      ],
+    };
+    renderResponses({ questions, summary, responses: [], total: 3 });
+    // b has the lower average (1.33), so it ranks first.
+    const items = screen.getAllByRole("listitem");
+    expect(items[0]).toHaveTextContent("b");
+    expect(items[0]).toHaveTextContent("average position 1.3");
+    expect(items[1]).toHaveTextContent("average position 1.7");
+  });
+
   it("leaves headings and sections out of the columns and summaries", () => {
     const questions = [
       { id: "q_h", type: "heading", label: "Welcome heading" },

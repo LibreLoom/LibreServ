@@ -1534,39 +1534,90 @@ fn summary_response(
         ));
     };
     let total = store.live_count().map_err(|_| answers_io_err())?;
-    // Only choice, number, checkbox, switch and rating summaries need every
-    // distinct value (each has a small, bounded set). A form
-    // with tens of thousands of free-text answers must not ship all of them
-    // just to draw an "answered" count.
-    let summarizable: std::collections::HashSet<String> = read_form_document(form_path)
-        .ok()
+    // Only choice-like questions (choice, dropdown, yes/no, number, checkbox,
+    // switch, rating, scale and slider) need every distinct value. Free-text
+    // questions must not ship tens of thousands of answers just to draw an
+    // "answered" count. A matrix or ranking has far too many distinct answers
+    // (n! orders, columns^rows picks), so the server folds those into totals
+    // that are as large as the question, never as large as the response count.
+    let doc = read_form_document(form_path).ok();
+    let input_questions: Vec<&Value> = doc
+        .as_ref()
         .map(|doc| {
-            form_questions(&doc)
+            form_questions(doc)
                 .into_iter()
                 .filter(|q| is_input_item(q))
-                .filter(|q| {
-                    matches!(
-                        q.get("type").and_then(Value::as_str),
-                        Some(
-                            "choice"
-                                | "multi_choice"
-                                | "dropdown"
-                                | "yes_no"
-                                | "number"
-                                | "agree"
-                                | "toggle"
-                                | "rating"
-                                | "scale"
-                                | "slider"
-                                | "matrix"
-                                | "ranking"
-                        )
-                    )
-                })
-                .filter_map(|q| q.get("id").and_then(Value::as_str).map(str::to_string))
                 .collect()
         })
         .unwrap_or_default();
+    let mut summarizable: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut folded: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    for q in input_questions {
+        let Some(id) = q.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        match q.get("type").and_then(Value::as_str) {
+            Some(
+                "choice" | "multi_choice" | "dropdown" | "yes_no" | "number" | "agree" | "toggle"
+                | "rating" | "scale" | "slider",
+            ) => {
+                summarizable.insert(id.to_string());
+            }
+            Some("matrix") => {
+                let rows = config_labels(q, "rows", false);
+                let columns = config_labels(q, "columns", false);
+                let mut counts = vec![vec![0u64; columns.len()]; rows.len()];
+                store
+                    .for_each_answer(id, |value| {
+                        let Some(picks) = value.as_object() else {
+                            return;
+                        };
+                        for (r, row) in rows.iter().enumerate() {
+                            let Some(pick) = picks.get(row).and_then(Value::as_str) else {
+                                continue;
+                            };
+                            for (c, column) in columns.iter().enumerate() {
+                                if column == pick {
+                                    counts[r][c] += 1;
+                                }
+                            }
+                        }
+                    })
+                    .map_err(|_| answers_io_err())?;
+                folded.insert(
+                    id.to_string(),
+                    json!({ "matrix": { "rows": rows, "columns": columns, "counts": counts } }),
+                );
+            }
+            Some("ranking") => {
+                let options = config_labels(q, "options", true);
+                let mut totals = vec![(0u64, 0u64); options.len()];
+                store
+                    .for_each_answer(id, |value| {
+                        let Some(picks) = value.as_array() else {
+                            return;
+                        };
+                        for (index, pick) in picks.iter().enumerate() {
+                            let pick = csv_scalar(pick);
+                            if let Some(at) = options.iter().position(|o| *o == pick) {
+                                totals[at].0 += index as u64 + 1;
+                                totals[at].1 += 1;
+                            }
+                        }
+                    })
+                    .map_err(|_| answers_io_err())?;
+                let rows: Vec<Value> = options
+                    .iter()
+                    .zip(totals)
+                    .map(|(label, (total, count))| {
+                        json!({ "label": label, "total": total, "count": count })
+                    })
+                    .collect();
+                folded.insert(id.to_string(), json!({ "ranking": { "rows": rows } }));
+            }
+            _ => {}
+        }
+    }
     let questions = store.summary(&summarizable).map_err(|_| answers_io_err())?;
     let questions: Vec<Value> = questions
         .into_iter()
@@ -1579,16 +1630,37 @@ fn summary_response(
             } else {
                 Vec::new()
             };
-            json!({
+            let mut entry = json!({
                 "id": q.question_id,
                 "answered": q.answered,
                 "values": values,
-            })
+            });
+            if let Some(Value::Object(extra)) = folded.remove(&q.question_id) {
+                entry.as_object_mut().unwrap().extend(extra);
+            }
+            entry
         })
         .collect();
     Ok(no_store_headers(
         Json(json!({ "total": total, "questions": questions })).into_response(),
     ))
+}
+
+/// The non-blank text entries of a question's `config` list (`rows`,
+/// `columns` or `options`), like `matrixRows` and `answerOptions` in
+/// `questionTypes.js`. `unique` drops repeats, as `answerOptions` does.
+fn config_labels(question: &Value, key: &str, unique: bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Some(list) = question.pointer(&format!("/config/{key}")).and_then(Value::as_array) else {
+        return out;
+    };
+    for label in list.iter().filter_map(Value::as_str) {
+        if label.trim().is_empty() || (unique && out.iter().any(|seen| seen == label)) {
+            continue;
+        }
+        out.push(label.to_string());
+    }
+    out
 }
 
 fn no_store_headers(mut res: Response) -> Response {
@@ -1639,7 +1711,7 @@ fn export_response(
     }
 
     let doc = read_form_document(form_path)?;
-    let questions: Vec<(String, String)> = form_questions(&doc)
+    let questions: Vec<(String, String, Value)> = form_questions(&doc)
         .into_iter()
         .filter(|q| is_input_item(q))
         .filter_map(|q| {
@@ -1649,7 +1721,7 @@ fn export_response(
                 .and_then(Value::as_str)
                 .unwrap_or("Untitled question")
                 .to_string();
-            Some((id, label))
+            Some((id, label, q.clone()))
         })
         .collect();
     let total = store.live_count().map_err(|_| answers_io_err())? as usize;
@@ -1657,7 +1729,7 @@ fn export_response(
     // The table, header first, holding only the rows the query keeps.
     let mut table: Vec<Vec<String>> = Vec::new();
     let mut header_row = vec!["id".to_string(), "sent_at".to_string()];
-    header_row.extend(questions.iter().map(|(_, label)| label.clone()));
+    header_row.extend(questions.iter().map(|(_, label, _)| label.clone()));
     table.push(header_row);
     let mut size = 0usize;
     let mut offset = 0usize;
@@ -1672,7 +1744,7 @@ fn export_response(
             row.extend(
                 questions
                     .iter()
-                    .map(|(id, _)| csv_value(rec.answers.get(id))),
+                    .map(|(id, _, question)| csv_value(question, rec.answers.get(id))),
             );
             size += row.iter().map(|cell| cell.len() + 1).sum::<usize>();
             if size > MAX_EXPORT_BYTES {
@@ -1739,20 +1811,85 @@ fn csv_cell(value: &str) -> String {
     }
 }
 
-fn csv_value(value: Option<&Value>) -> String {
+/// One CSV cell for an answer. It mirrors `formatAnswer` in
+/// `web/src/components/files/forms/questionTypes.js` with a line break as the
+/// separator, so the two stay in step:
+///
+/// - `ranking` writes "1. A" per line, in the order the respondent chose.
+/// - `yes_no` writes "Yes" or "No" for the stored "yes" or "no".
+/// - `agree` and `toggle` write "Yes" or "No" for a boolean.
+/// - `date_range` writes "start to end", leaving out an empty side.
+/// - `matrix` writes "Row: Column" per line, in the question's row order.
+/// - Any other list writes one item per line. Text, such as a password, is
+///   written exactly as stored.
+fn csv_value(question: &Value, value: Option<&Value>) -> String {
+    let kind = question.get("type").and_then(Value::as_str);
     match value {
         None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.clone(),
+        Some(Value::String(s)) => match (kind, s.as_str()) {
+            (Some("yes_no"), "yes") => "Yes".to_string(),
+            (Some("yes_no"), "no") => "No".to_string(),
+            _ => s.clone(),
+        },
+        Some(Value::Bool(b)) if matches!(kind, Some("agree" | "toggle")) => {
+            yes_or_no(*b).to_string()
+        }
+        Some(Value::Array(items)) if kind == Some("ranking") => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| format!("{}. {}", i + 1, csv_scalar(item)))
+            .collect::<Vec<_>>()
+            .join("\n"),
         Some(Value::Array(items)) => items
             .iter()
-            .map(|item| match item {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            })
+            .map(csv_scalar)
             .collect::<Vec<_>>()
-            .join("; "),
+            .join("\n"),
+        Some(Value::Object(map)) if kind == Some("date_range") => ["start", "end"]
+            .iter()
+            .filter_map(|key| map.get(*key))
+            .map(csv_scalar)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" to "),
+        Some(Value::Object(map)) => {
+            // Rows follow the question's own order; any key it no longer lists
+            // (a removed row) comes after, in stored order.
+            let mut keys: Vec<&String> = Vec::new();
+            if let Some(rows) = question.pointer("/config/rows").and_then(Value::as_array) {
+                for row in rows.iter().filter_map(Value::as_str) {
+                    if let Some(key) = map.keys().find(|key| key.as_str() == row) {
+                        if !keys.contains(&key) {
+                            keys.push(key);
+                        }
+                    }
+                }
+            }
+            for key in map.keys() {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            keys.into_iter()
+                .map(|row| format!("{row}: {}", csv_scalar(&map[row.as_str()])))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
         Some(other) => other.to_string(),
     }
+}
+
+/// A single item inside a list or object answer, written as plain text.
+fn csv_scalar(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn yes_or_no(value: bool) -> &'static str {
+    if value { "Yes" } else { "No" }
 }
 
 /// Values Luna will store as an answer: strings, numbers, booleans, null, or

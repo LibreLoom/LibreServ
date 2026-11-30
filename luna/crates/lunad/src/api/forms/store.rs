@@ -798,6 +798,28 @@ impl FormStore {
             .collect())
     }
 
+    /// Stream every live answer to one question to `each`, parsed from its
+    /// stored JSON. Nothing is collected, so a caller can fold thousands of
+    /// answers (a ranking or a grid) into a small total.
+    pub fn for_each_answer(&self, question_id: &str, mut each: impl FnMut(Value)) -> Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT a.value FROM answers a
+                 JOIN responses r ON r.id = a.response_id
+                 WHERE r.deleted = 0 AND a.question_id = ?1",
+            )
+            .context("prepare form answer stream")?;
+        let rows = stmt
+            .query_map(params![question_id], |row| row.get::<_, String>(0))
+            .context("read form answer stream")?;
+        for row in rows {
+            let text = row?;
+            each(serde_json::from_str(&text).unwrap_or(Value::String(text)));
+        }
+        Ok(())
+    }
+
     /// Append a brand-new response. The caller holds the per-form lock and
     /// has already checked the form's response cap.
     pub fn insert(

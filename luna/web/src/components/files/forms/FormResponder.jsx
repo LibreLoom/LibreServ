@@ -1216,11 +1216,16 @@ function QuestionField({
   const labelId = `q-${question.id}-label`;
   const fieldId = `q-${question.id}-field`;
 
-  /** Upload for the signature and several-files questions; keeps the Send button waiting while it runs. */
-  async function upload(file) {
+  /**
+   * Upload for the signature and several-files questions; keeps the Send button
+   * waiting while it runs. The name lunad returns is the answer, unchanged.
+   * @param {File | Blob} file
+   * @param {string} [questionId]
+   */
+  async function upload(file, questionId = question.id) {
     onUploadBusy?.(true);
     try {
-      return await uploadAnswerFile(token, sharePassword, question.id, file);
+      return await uploadAnswerFile(token, sharePassword, questionId, file);
     } finally {
       onUploadBusy?.(false);
     }

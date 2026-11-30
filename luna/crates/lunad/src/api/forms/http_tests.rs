@@ -1896,6 +1896,192 @@ async fn summary_keeps_values_for_checkbox_switch_and_rating_questions() {
     assert_eq!(by("q_3")["values"].as_array().unwrap().len(), 0);
 }
 
+const SHAPES_SUMMARY_FORM: &str = r#"{
+    "version": 1,
+    "title": "Shapes",
+    "settings": { "collecting": true, "allowEdits": true },
+    "questions": [
+        { "id": "q_stars", "type": "rating", "label": "Stars", "config": { "max": 5 } },
+        { "id": "q_grid", "type": "matrix", "label": "Pets", "config": { "rows": ["Cats", "Dogs"], "columns": ["Yes", "No"] } },
+        { "id": "q_order", "type": "ranking", "label": "Order", "config": { "options": ["a", "b"] } }
+    ]
+}"#;
+
+#[tokio::test]
+async fn summary_folds_matrix_and_ranking_into_totals() {
+    // A matrix and a ranking never ship one value per distinct answer; the
+    // server folds them into per-cell counts and per-option position totals.
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("shapes.lunaform"), SHAPES_SUMMARY_FORM).unwrap();
+    let (_dir, app, _state) = test_app(mount.path());
+    let db = super::store::db_path_for(&mount.path().join("shapes.lunaform")).unwrap();
+    let mut store = super::store::FormStore::open(&db).unwrap();
+    let rows = [
+        (4, serde_json::json!({ "Cats": "Yes", "Dogs": "No" }), serde_json::json!(["a", "b"])),
+        (4, serde_json::json!({ "Cats": "Yes", "Dogs": "No" }), serde_json::json!(["b", "a"])),
+        (5, serde_json::json!({ "Cats": "No", "Dogs": "No" }), serde_json::json!(["a", "b"])),
+    ];
+    for (i, (stars, grid, order)) in rows.into_iter().enumerate() {
+        let mut answers = serde_json::Map::new();
+        answers.insert("q_stars".into(), Value::from(stars));
+        answers.insert("q_grid".into(), grid);
+        answers.insert("q_order".into(), order);
+        store
+            .insert(&format!("r_{i}"), "h", i as i64, &answers)
+            .unwrap();
+    }
+    drop(store);
+    let (cookie, _csrf) = register_and_login(&app, "max", "hunter22hunter1").await;
+    let res = call(
+        &app,
+        authed_req(
+            Method::GET,
+            "/api/v1/forms/summary?drive_id=photos&path=shapes.lunaform",
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let questions = body["questions"].as_array().unwrap();
+    let by = |id: &str| questions.iter().find(|q| q["id"] == id).unwrap();
+
+    assert_eq!(by("q_stars")["answered"], 3);
+    assert_eq!(
+        by("q_stars")["values"],
+        serde_json::json!([{ "value": 4, "count": 2 }, { "value": 5, "count": 1 }])
+    );
+    assert_eq!(by("q_grid")["answered"], 3);
+    assert_eq!(by("q_grid")["values"], serde_json::json!([]));
+    assert_eq!(
+        by("q_grid")["matrix"],
+        serde_json::json!({
+            "rows": ["Cats", "Dogs"],
+            "columns": ["Yes", "No"],
+            "counts": [[2, 1], [0, 3]]
+        })
+    );
+    assert_eq!(by("q_order")["answered"], 3);
+    assert_eq!(by("q_order")["values"], serde_json::json!([]));
+    // a was first twice and second once (total 4); b the reverse (total 5).
+    assert_eq!(
+        by("q_order")["ranking"],
+        serde_json::json!({ "rows": [
+            { "label": "a", "total": 4, "count": 3 },
+            { "label": "b", "total": 5, "count": 3 }
+        ] })
+    );
+}
+
+const SHAPES_EXPORT_FORM: &str = r#"{
+    "version": 1,
+    "title": "Shapes export",
+    "settings": { "collecting": true, "allowEdits": true },
+    "questions": [
+        { "id": "q_on", "type": "toggle", "label": "Subscribed" },
+        { "id": "q_grid", "type": "matrix", "label": "Pets", "config": { "rows": ["Cats", "Dogs"], "columns": ["Yes", "No"] } },
+        { "id": "q_dates", "type": "date_range", "label": "Stay" },
+        { "id": "q_order", "type": "ranking", "label": "Order", "config": { "options": ["a", "b"] } },
+        { "id": "q_pick", "type": "multi_choice", "label": "Colors", "config": { "options": ["red", "blue"] } },
+        { "id": "q_pw", "type": "password", "label": "Secret" }
+    ]
+}"#;
+
+#[tokio::test]
+async fn csv_export_flattens_object_list_and_boolean_answers() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("shapes-export.lunaform"), SHAPES_EXPORT_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let manage = insert_link(&state, "shapes-export.lunaform", crate::access::CAP_ALL);
+    let db = super::store::db_path_for(&mount.path().join("shapes-export.lunaform")).unwrap();
+    let mut store = super::store::FormStore::open(&db).unwrap();
+    let mut first = serde_json::Map::new();
+    first.insert("q_on".into(), Value::Bool(true));
+    first.insert("q_grid".into(), serde_json::json!({ "Cats": "Yes", "Dogs": "No" }));
+    first.insert(
+        "q_dates".into(),
+        serde_json::json!({ "start": "2026-01-01", "end": "2026-01-03" }),
+    );
+    first.insert("q_order".into(), serde_json::json!(["b", "a"]));
+    first.insert("q_pick".into(), serde_json::json!(["red", "blue"]));
+    first.insert("q_pw".into(), Value::String("hunter22".into()));
+    store.insert("r_0", "h", 1, &first).unwrap();
+    let mut second = serde_json::Map::new();
+    second.insert("q_on".into(), Value::Bool(false));
+    second.insert("q_grid".into(), serde_json::json!({ "Cats": "No", "Dogs": "No" }));
+    second.insert(
+        "q_dates".into(),
+        serde_json::json!({ "start": "2026-02-01", "end": "2026-02-02" }),
+    );
+    second.insert("q_order".into(), serde_json::json!(["a", "b"]));
+    second.insert("q_pick".into(), serde_json::json!(["blue"]));
+    second.insert("q_pw".into(), Value::String("s3cret".into()));
+    store.insert("r_1", "h", 2, &second).unwrap();
+    drop(store);
+
+    let res = call(
+        &app,
+        req(Method::GET, &format!("/s/{manage}/export?format=csv"), ""),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let csv = String::from_utf8(bytes.to_vec()).unwrap();
+    let header = csv.lines().next().unwrap();
+    assert_eq!(header, "id,sent_at,Subscribed,Pets,Stay,Order,Colors,Secret", "{csv}");
+    // Booleans read Yes or No; the matrix is one "Row: Column" line per row.
+    assert!(csv.contains(",Yes,\"Cats: Yes\nDogs: No\","), "{csv}");
+    assert!(csv.contains(",No,\"Cats: No\nDogs: No\","), "{csv}");
+    // A date range reads "start to end"; a ranking and a list go one item per line.
+    assert!(csv.contains(",2026-01-01 to 2026-01-03,"), "{csv}");
+    assert!(csv.contains(",2026-02-01 to 2026-02-02,"), "{csv}");
+    assert!(csv.contains("\"1. b\n2. a\""), "{csv}");
+    assert!(csv.contains("\"1. a\n2. b\""), "{csv}");
+    assert!(csv.contains("\"red\nblue\""), "{csv}");
+    // A password is written exactly as stored.
+    assert!(csv.contains(",hunter22\r\n"), "{csv}");
+    assert!(csv.contains(",s3cret\r\n"), "{csv}");
+    // No raw JSON leaks into a cell.
+    assert!(!csv.contains('{'), "{csv}");
+    assert!(!csv.contains("true"), "{csv}");
+    assert!(!csv.contains("[\""), "{csv}");
+}
+
+#[test]
+fn csv_value_matches_the_web_format_answer() {
+    // Each case pins the cell `formatAnswer` in questionTypes.js writes for the
+    // same answer with a line break as the separator.
+    let cell = |question: Value, value: Value| super::csv_value(&question, Some(&value));
+    let ranking = serde_json::json!({ "type": "ranking" });
+    assert_eq!(cell(ranking, serde_json::json!(["B", "A"])), "1. B\n2. A");
+    let yes_no = serde_json::json!({ "type": "yes_no" });
+    assert_eq!(cell(yes_no.clone(), serde_json::json!("yes")), "Yes");
+    assert_eq!(cell(yes_no, serde_json::json!("no")), "No");
+    let range = serde_json::json!({ "type": "date_range" });
+    assert_eq!(
+        cell(range.clone(), serde_json::json!({ "start": "2026-01-01", "end": "" })),
+        "2026-01-01"
+    );
+    assert_eq!(
+        cell(range.clone(), serde_json::json!({ "start": "", "end": "2026-01-02" })),
+        "2026-01-02"
+    );
+    assert_eq!(
+        cell(range, serde_json::json!({ "start": "2026-01-01", "end": "2026-01-02" })),
+        "2026-01-01 to 2026-01-02"
+    );
+    // Rows follow the question's row order, not alphabetical order.
+    let grid = serde_json::json!({ "type": "matrix", "config": { "rows": ["Zebra", "Ant"] } });
+    assert_eq!(
+        cell(grid, serde_json::json!({ "Ant": "No", "Zebra": "Yes" })),
+        "Zebra: Yes\nAnt: No"
+    );
+    let toggle = serde_json::json!({ "type": "toggle" });
+    assert_eq!(cell(toggle, Value::Bool(false)), "No");
+}
+
 const CLAIM_FORM: &str = r#"{
     "version": 1,
     "title": "Claims",

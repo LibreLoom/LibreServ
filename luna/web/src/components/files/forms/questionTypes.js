@@ -746,6 +746,28 @@ function twoDecimals(n) {
 }
 
 /**
+ * Ranking rows, best first, from each option's position total and how many
+ * people placed it. `averagePosition` is 1 for first place, rounded to two
+ * decimals, and `null` for an option nobody placed, which goes last. Ties keep
+ * the option order. lunad sends these totals already folded for a whole form.
+ * @param {Array<{ label: string, total: number, count: number }>} totals
+ */
+export function rankedRows(totals) {
+  const rows = totals.map(({ label, total, count }) => ({
+    label,
+    averagePosition: count ? twoDecimals(total / count) : null,
+    count,
+  }));
+  rows.sort((a, b) => {
+    if (a.averagePosition === b.averagePosition) return 0;
+    if (a.averagePosition === null) return 1;
+    if (b.averagePosition === null) return -1;
+    return a.averagePosition - b.averagePosition;
+  });
+  return rows;
+}
+
+/**
  * Fold responses into a per-question summary. Each summary kind has its own
  * shape:
  *
@@ -841,18 +863,7 @@ export function summarizeAnswers(question, responses) {
         }
       });
     }
-    const rows = [...sums.entries()].map(([label, { total, count }]) => ({
-      label,
-      averagePosition: count ? twoDecimals(total / count) : null,
-      count,
-    }));
-    // Best first; an option nobody placed goes last. Ties keep the option order.
-    rows.sort((a, b) => {
-      if (a.averagePosition === b.averagePosition) return 0;
-      if (a.averagePosition === null) return 1;
-      if (b.averagePosition === null) return -1;
-      return a.averagePosition - b.averagePosition;
-    });
+    const rows = rankedRows([...sums.entries()].map(([label, { total, count }]) => ({ label, total, count })));
     return { kind: "ranking", rows, answered: answered.length };
   }
 
