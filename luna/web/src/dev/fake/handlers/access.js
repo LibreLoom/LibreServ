@@ -385,6 +385,14 @@ del("/api/v1/forms/responses", ({ world, query }) => {
   formsOf(world)[k] = (formsOf(world)[k] || []).filter((x) => x.id !== query.id);
   return {};
 });
+// Several answers at once. A stale id is skipped, like lunad.
+post("/api/v1/forms/responses/delete", ({ world, body }) => {
+  const k = formKey(body);
+  const ids = new Set(body.ids || []);
+  const before = formsOf(world)[k] || [];
+  formsOf(world)[k] = before.filter((x) => !ids.has(x.id));
+  return { ok: true, deleted: before.length - formsOf(world)[k].length, revision: 0 };
+});
 get("/api/v1/forms/file", () => json({}));
 post("/api/v1/forms/picture", ({ body }) => ({ name: pathName(body.source) || "picture.png" }));
 post("/api/v1/forms/picture-upload", ({ body }) => ({ name: body.file?.name || "picture.png" }));

@@ -18,6 +18,7 @@ import {
   Type,
   ToggleLeft,
 } from "lucide-react";
+import { computeFlow } from "../../../lib/formFlow.js";
 
 /**
  * @typedef {{
@@ -42,12 +43,14 @@ import {
  *   allowOther?: boolean,
  *   min?: number | null,
  *   max?: number | null,
+ *   [key: string]: any,
  * }} QuestionConfig
  */
 
 /**
- * Skip rule: show this question only when an earlier answer equals `equals`.
- * @typedef {{ questionId?: string, equals?: unknown }} QuestionLogic
+ * A rule: when `conditions` (a group, see `formConditions.js`) holds, apply
+ * each of `actions` (show, hide, require, optional, enable, disable).
+ * @typedef {{ conditions?: any, actions?: string[] }} QuestionLogic
  */
 
 /**
@@ -66,6 +69,10 @@ import {
  *   imageAlt?: string,
  *   config?: QuestionConfig,
  *   logic?: QuestionLogic,
+ *   afterSection?: string,
+ *   routes?: Record<string, string>,
+ *   width?: "full" | "half",
+ *   [key: string]: any,
  * }} FormQuestion
  */
 
@@ -226,65 +233,35 @@ export function answerOptions(question) {
 }
 
 /**
- * Skip this question when an earlier answer matches `logic`. A trigger that
- * is itself skipped never fires — the condition can't be met.
+ * Is this question hidden for these answers? A question is hidden by its own
+ * logic, or because it sits on a section the respondent never reaches. See
+ * `computeFlow` in `formFlow.js` for the rules.
  *
  * @param {FormQuestion} question
  * @param {FormQuestion[]} questions in display order
  * @param {Record<string, unknown>} answers
  */
 export function isQuestionSkipped(question, questions, answers) {
-  const logic = question?.logic;
-  if (!logic || typeof logic.questionId !== "string" || !logic.questionId) return false;
-  const list = Array.isArray(questions) ? questions : [];
-  const idx = list.findIndex((q) => q && q.id === question.id);
-  const triggerIdx = list.findIndex((q) => q && q.id === logic.questionId);
-  if (triggerIdx < 0 || idx < 0 || triggerIdx >= idx) return false;
-  const trigger = list[triggerIdx];
-  if (isQuestionSkipped(trigger, list, answers)) return false;
-  const expect = logic.equals == null ? "" : String(logic.equals);
-  return answerMatches(answers?.[logic.questionId], expect);
-}
-
-/** @param {unknown} value @param {string} expect */
-function answerMatches(value, expect) {
-  if (Array.isArray(value)) return value.some((item) => String(item) === expect);
-  if (value == null) return expect === "";
-  return String(value) === expect;
+  const state = computeFlow(questions, answers || {}).get(question?.id);
+  return state ? !state.visible : false;
 }
 
 /**
- * Index skip rules once. Each rule points to an earlier question, so one
- * forward pass per answer also knows whether the trigger itself was hidden.
+ * The blocks to show for a set of answers. Forms with no logic and no
+ * sections skip the work. The same array comes back while the visible set
+ * stays the same, so React can bail out of re-rendering.
  * @param {FormQuestion[]} questions
  */
 export function buildQuestionVisibility(questions) {
   const list = Array.isArray(questions) ? questions : [];
   const indexed = list.filter(Boolean);
-  const first = new Map();
-  indexed.forEach(({ id }, index) => {
-    if (!first.has(id)) first.set(id, index);
-  });
-  const rules = indexed.flatMap((question, index) => {
-    const logic = question.logic;
-    if (!logic || typeof logic.questionId !== "string" || !logic.questionId) return [];
-    const trigger = first.get(logic.questionId);
-    if (trigger === undefined || trigger >= first.get(question.id)) return [];
-    return [{ index, trigger, id: logic.questionId, expected: logic.equals == null ? "" : String(logic.equals) }];
-  });
-  if (rules.length === 0) return () => indexed;
-  const skipped = new Uint8Array(indexed.length);
+  if (!indexed.some((q) => q.logic || q.type === "section")) return () => indexed;
   let visible = indexed;
   return (/** @type {Record<string, unknown>} */ answers) => {
-    let changed = false;
-    let anySkipped = false;
-    for (const { index, trigger, id, expected } of rules) {
-      const next = !skipped[trigger] && answerMatches(answers?.[id], expected) ? 1 : 0;
-      if (skipped[index] !== next) changed = true;
-      if (next) anySkipped = true;
-      skipped[index] = next;
-    }
-    if (changed) visible = anySkipped ? indexed.filter((_question, index) => !skipped[index]) : indexed;
+    const flow = computeFlow(indexed, answers || {});
+    const next = indexed.filter((question) => flow.get(question.id)?.visible);
+    const same = next.length === visible.length && next.every((question, i) => question === visible[i]);
+    if (!same) visible = next.length === indexed.length ? indexed : next;
     return visible;
   };
 }

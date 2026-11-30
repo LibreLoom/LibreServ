@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  FORM_DOC_VERSION,
+  blankFormDocument,
   responseSentAt,
   latestResponses,
   newEditToken,
@@ -11,6 +13,57 @@ import {
 } from "./formDocument.js";
 
 describe("formDocument", () => {
+  it("writes blank forms at envelope version 2", () => {
+    expect(FORM_DOC_VERSION).toBe(2);
+    expect(blankFormDocument().version).toBe(2);
+    expect(blankFormDocument("Party").version).toBe(FORM_DOC_VERSION);
+  });
+
+  it("opens version 1 and version 2 files, and refuses version 3", () => {
+    for (const version of [1, 2]) {
+      const parsed = parseFormDocument(JSON.stringify({ version, title: "Old", questions: [] }));
+      expect(parsed.ok).toBe(true);
+      expect(parsed.doc.version).toBe(version);
+    }
+    const future = parseFormDocument(JSON.stringify({ version: 3, questions: [] }));
+    expect(future.ok).toBe(false);
+    expect(future.error).toMatch(/newer version of Luna/i);
+  });
+
+  it("refuses a file one version past the current one", () => {
+    const next = parseFormDocument(JSON.stringify({ version: FORM_DOC_VERSION + 1, questions: [] }));
+    expect(next.ok).toBe(false);
+    expect(next.error).toMatch(/newer version of Luna/i);
+  });
+
+  it("drops the legacy logic shape and keeps section-style logic", () => {
+    const doc = {
+      version: 2,
+      questions: [
+        { id: "q_1", type: "yes_no", label: "Coming?", logic: { questionId: "q_0", equals: "yes" } },
+        {
+          id: "q_2",
+          type: "choice",
+          label: "Meal",
+          logic: { conditions: [{ questionId: "q_1", equals: "yes" }] },
+        },
+        { id: "q_3", type: "short_text", label: "Name" },
+      ],
+    };
+    const { ok, doc: parsed } = parseFormDocument(JSON.stringify(doc));
+    expect(ok).toBe(true);
+    expect(parsed.questions[0]).not.toHaveProperty("logic");
+    expect(parsed.questions[0].label).toBe("Coming?");
+    expect(parsed.questions[1].logic).toEqual({ conditions: [{ questionId: "q_1", equals: "yes" }] });
+    expect(parsed.questions[2]).not.toHaveProperty("logic");
+  });
+
+  it("parses a version 1 form with the current defaults", () => {
+    const parsed = parseFormDocument(JSON.stringify({ version: 1, questions: [] }));
+    expect(parsed.ok).toBe(true);
+    expect(parsed.doc.settings.responseLimit).toBe("unlimited");
+  });
+
   it("names the sibling responses file next to the form", () => {
     expect(responsesSiblingPath("forms/rsvp.lunaform")).toBe("forms/.rsvp.lunaform.responses.sqlite");
     expect(responsesSiblingPath("Party.LUNAFORM")).toBe(".Party.lunaform.responses.sqlite");

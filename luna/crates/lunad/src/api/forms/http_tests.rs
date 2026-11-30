@@ -1557,3 +1557,215 @@ async fn oversized_answers_are_refused_with_the_question_named() {
         "{v}"
     );
 }
+
+#[tokio::test]
+async fn share_page_carries_the_stripe_and_video_policy() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("rsvp.lunaform"), FORM_DOC).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "rsvp.lunaform", crate::access::CAP_RESPOND);
+
+    // The page a respondent opens in a browser is served by the same route
+    // the JSON lookup uses; its policy must allow the payment widget.
+    let mut page = HttpReq::builder()
+        .method(Method::GET)
+        .uri(format!("/s/{token}"))
+        .header("accept", "text/html")
+        .body(Body::empty())
+        .unwrap();
+    page.extensions_mut().insert(ConnectInfo(CLIENT));
+    let res = call(&app, page).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let csp = res.headers()["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://js.stripe.com"));
+    assert!(csp.contains("https://hooks.stripe.com"));
+    assert!(csp.contains("https://www.youtube-nocookie.com"));
+    assert!(csp.contains("https://player.vimeo.com"));
+}
+
+const NUMBERED_DOC: &str = r#"{
+    "version": 2,
+    "title": "Tickets",
+    "settings": { "collecting": true, "allowEdits": true },
+    "questions": [
+        { "id": "q_1", "type": "short_text", "label": "Name" },
+        { "id": "q_2", "type": "auto_id", "label": "Ticket" },
+        { "id": "q_3", "type": "uuid", "label": "Code" }
+    ]
+}"#;
+
+#[tokio::test]
+async fn numbered_and_id_questions_are_filled_by_luna_and_survive_edits() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("tickets.lunaform"), NUMBERED_DOC).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let respond = insert_link(&state, "tickets.lunaform", crate::access::CAP_RESPOND);
+
+    // A respondent cannot pick their own number or ID.
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{respond}/respond"),
+            r#"{"answers":{"q_1":"Ada","q_2":999,"q_3":"mine"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let first = body_json(res).await;
+    assert_eq!(first["generated"]["q_2"], 1);
+    assert_ne!(first["generated"]["q_3"], "mine");
+    assert_eq!(first["generated"]["q_3"].as_str().unwrap().len(), 36);
+
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{respond}/respond"),
+            r#"{"answers":{"q_1":"Grace"}}"#,
+        ),
+    )
+    .await;
+    let second = body_json(res).await;
+    assert_eq!(second["generated"]["q_2"], 2);
+
+    // An edit keeps the number and the ID it was given.
+    let edit_token = first["edit_token"].as_str().unwrap();
+    let id = first["id"].as_str().unwrap();
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{respond}/respond"),
+            &format!(
+                r#"{{"answers":{{"q_1":"Ada L"}},"edit_token":"{edit_token}","response_id":"{id}"}}"#
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let edited = body_json(res).await;
+    assert_eq!(edited["generated"]["q_2"], 1);
+    assert_eq!(edited["generated"]["q_3"], first["generated"]["q_3"]);
+
+    // Deleting a response never lowers the counter.
+    let manage = insert_link(&state, "tickets.lunaform", crate::access::CAP_ALL);
+    let res = call(
+        &app,
+        req(Method::DELETE, &format!("/s/{manage}/responses?id={id}"), ""),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{respond}/respond"),
+            r#"{"answers":{"q_1":"Hedy"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(body_json(res).await["generated"]["q_2"], 3);
+}
+
+#[tokio::test]
+async fn answers_can_be_filtered_exported_and_deleted_in_bulk() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("rsvp.lunaform"), FORM_DOC).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let respond = insert_link(&state, "rsvp.lunaform", crate::access::CAP_RESPOND);
+    let manage = insert_link(&state, "rsvp.lunaform", crate::access::CAP_ALL);
+    let mut ids = Vec::new();
+    for answer in ["Yes", "No", "Yes"] {
+        let res = call(
+            &app,
+            req(
+                Method::POST,
+                &format!("/s/{respond}/respond"),
+                &format!(r#"{{"answers":{{"q_1":"{answer}"}}}}"#),
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        ids.push(body_json(res).await["id"].as_str().unwrap().to_string());
+    }
+
+    // The filter splits on its first two colons; the list counts matches only.
+    let res = call(
+        &app,
+        req(
+            Method::GET,
+            &format!("/s/{manage}/responses?filter=q_1%3Aequals%3Ayes"),
+            "",
+        ),
+    )
+    .await;
+    let v = body_json(res).await;
+    assert_eq!(v["total"], 2);
+    assert_eq!(v["responses"].as_array().unwrap().len(), 2);
+
+    // The export holds the same rows as the list.
+    let res = call(
+        &app,
+        req(
+            Method::GET,
+            &format!("/s/{manage}/export?filter=q_1%3Aequals%3Ano&format=csv"),
+            "",
+        ),
+    )
+    .await;
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let csv = String::from_utf8(bytes.to_vec()).unwrap();
+    assert_eq!(csv.lines().count(), 2, "{csv}");
+    assert!(csv.contains(",No"), "{csv}");
+
+    let res = call(
+        &app,
+        req(Method::GET, &format!("/s/{manage}/export?format=xlsx"), ""),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(
+        res.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .contains("spreadsheetml")
+    );
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[0..2], b"PK");
+
+    // A respond link cannot bulk delete; a manage link can, and a stale id
+    // in the selection does not stop the rest.
+    let body = serde_json::json!({ "path": "", "ids": [ids[0], ids[1], "r_gone"] }).to_string();
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{respond}/responses/delete"),
+            &body,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{manage}/responses/delete"),
+            &body,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await["deleted"], 2);
+    let res = call(
+        &app,
+        req(Method::GET, &format!("/s/{manage}/responses?count=1"), ""),
+    )
+    .await;
+    assert_eq!(body_json(res).await, serde_json::json!({ "count": 1 }));
+}

@@ -122,7 +122,8 @@ fn email_number_other_and_skip_are_enforced() {
             { "id": "q_3", "type": "number", "label": "Guests",
               "config": { "min": 1, "max": 8 } },
             { "id": "q_4", "type": "short_text", "label": "Meal", "required": true,
-              "logic": { "questionId": "q_1", "equals": "No" } },
+              "logic": { "actions": ["hide"], "conditions": { "type": "group", "operator": "and",
+                "children": [{ "type": "condition", "questionId": "q_1", "op": "equals", "value": "No" }] } } },
             { "id": "q_5", "type": "choice", "label": "Dish",
               "config": { "options": ["Salad"], "allowOther": true } }
         ]
@@ -276,4 +277,111 @@ fn a_form_bucket_bounds_submissions_from_every_address() {
     assert!(!key.contains("rsvp"), "{key}");
     // The per-IP submit bucket is separate from the per-form one.
     assert!(limiter.allow(&respond_key("submit", "203.0.113.7")));
+}
+
+fn eq_group(question: &str, value: &str) -> Value {
+    json!({ "type": "group", "operator": "and", "children": [
+        { "type": "condition", "questionId": question, "op": "equals", "value": value }
+    ] })
+}
+
+#[test]
+fn require_and_hide_rules_decide_what_is_required() {
+    let doc: Map<String, Value> = serde_json::from_value(json!({
+        "version": 2,
+        "questions": [
+            { "id": "q_1", "type": "yes_no", "label": "Kids?" },
+            { "id": "q_2", "type": "short_text", "label": "Ages",
+              "logic": { "actions": ["require"], "conditions": eq_group("q_1", "yes") } },
+            { "id": "q_3", "type": "short_text", "label": "Nickname", "required": true,
+              "logic": { "actions": ["hide"], "conditions": eq_group("q_1", "yes") } }
+        ]
+    }))
+    .unwrap();
+    let no: Map<String, Value> =
+        serde_json::from_value(json!({ "q_1": "no", "q_3": "Bo" })).unwrap();
+    assert!(validate_answers(&doc, &no, None).is_ok());
+    // Kids: ages become required, and the hidden nickname no longer is.
+    let yes: Map<String, Value> = serde_json::from_value(json!({ "q_1": "yes" })).unwrap();
+    let err = validate_answers(&doc, &yes, None).unwrap_err();
+    assert!(err.1.0["error"].as_str().unwrap().contains("Ages"), "{err:?}");
+    let yes: Map<String, Value> =
+        serde_json::from_value(json!({ "q_1": "yes", "q_2": "4 and 7" })).unwrap();
+    assert!(validate_answers(&doc, &yes, None).is_ok());
+}
+
+#[test]
+fn a_section_the_respondent_never_reaches_is_not_required() {
+    let doc: Map<String, Value> = serde_json::from_value(json!({
+        "version": 2,
+        "questions": [
+            { "id": "q_1", "type": "choice", "label": "Route", "config": { "options": ["A", "B"] },
+              "routes": { "B": "s_3" } },
+            { "id": "s_2", "type": "section", "label": "Only A" },
+            { "id": "q_2", "type": "short_text", "label": "A details", "required": true },
+            { "id": "s_3", "type": "section", "label": "Only B" },
+            { "id": "q_3", "type": "short_text", "label": "B details", "required": true }
+        ]
+    }))
+    .unwrap();
+    let b: Map<String, Value> =
+        serde_json::from_value(json!({ "q_1": "B", "q_3": "yes" })).unwrap();
+    assert!(validate_answers(&doc, &b, None).is_ok());
+    let a: Map<String, Value> =
+        serde_json::from_value(json!({ "q_1": "A", "q_2": "x", "q_3": "y" })).unwrap();
+    assert!(validate_answers(&doc, &a, None).is_ok());
+    let a_missing: Map<String, Value> = serde_json::from_value(json!({ "q_1": "A" })).unwrap();
+    assert!(validate_answers(&doc, &a_missing, None).is_err());
+}
+
+#[test]
+fn matrix_and_phone_shapes_are_enforced_on_the_server() {
+    let doc: Map<String, Value> = serde_json::from_value(json!({
+        "version": 2,
+        "questions": [
+            { "id": "q_1", "type": "matrix", "label": "Grid",
+              "config": { "rows": ["Food"], "columns": ["Good", "Bad"] } },
+            { "id": "q_2", "type": "phone", "label": "Phone" }
+        ]
+    }))
+    .unwrap();
+    let ok: Map<String, Value> =
+        serde_json::from_value(json!({ "q_1": { "Food": "Good" }, "q_2": "555 010 9999" }))
+            .unwrap();
+    assert!(answer_object_ok(&ok["q_1"]));
+    assert!(validate_answers(&doc, &ok, None).is_ok());
+    let wrong: Map<String, Value> =
+        serde_json::from_value(json!({ "q_1": { "Food": "Meh" } })).unwrap();
+    assert!(validate_answers(&doc, &wrong, None).is_err());
+    let letters: Map<String, Value> =
+        serde_json::from_value(json!({ "q_2": "call me maybe" })).unwrap();
+    assert!(validate_answers(&doc, &letters, None).is_err());
+}
+
+#[test]
+fn respondents_cannot_write_generated_or_layout_answers() {
+    let doc: Map<String, Value> = serde_json::from_value(json!({
+        "version": 2,
+        "questions": [
+            { "id": "q_1", "type": "short_text", "label": "Name" },
+            { "id": "q_2", "type": "auto_id", "label": "Ticket" },
+            { "id": "q_3", "type": "uuid", "label": "Code" },
+            { "id": "q_4", "type": "heading", "label": "Hello" }
+        ]
+    }))
+    .unwrap();
+    let mut answers: Map<String, Value> = serde_json::from_value(json!({
+        "q_1": "Ada", "q_2": 999, "q_3": "mine", "q_4": "x"
+    }))
+    .unwrap();
+    keep_known_answers(&doc, &mut answers);
+    assert_eq!(answers.len(), 1);
+    assert_eq!(question_ids_of_type(&doc, "auto_id"), vec!["q_2".to_string()]);
+    assert_eq!(question_ids_of_type(&doc, "uuid"), vec!["q_3".to_string()]);
+}
+
+#[test]
+fn this_build_reads_the_envelope_version_the_browser_writes() {
+    // `FORM_DOC_VERSION` in web/src/lib/formDocument.js is 2.
+    assert_eq!(FORM_DOC_VERSION, 2);
 }

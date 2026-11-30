@@ -7,16 +7,19 @@
  * are the only translation.
  *
  *   form (Y.Map)
- *     passthrough  JSON of unknown top-level keys
  *     version
  *     title, description   Y.Text
- *     settings     Y.Map of primitives + a passthrough string
+ *     settings     Y.Map of primitives
  *     questions    Y.Array of Y.Map
- *       v, id, type, required, image, passthrough
+ *       v, id, type, required, image
  *       label, help, imageAlt   Y.Text
- *       config        Y.Map: allowOther, min, max, passthrough,
+ *       config        Y.Map: allowOther, min, max,
  *                     options -> Y.Array of Y.Map { id, label: Y.Text }
- *       logic         Y.Map: questionId, equals
+ *       logic         Y.Map: conditions (nested Y.Map / Y.Array), actions (Y.Array)
+ *     any other key (variables, afterSection, routes, width, config.rows ...)
+ *       is its own entry on the map that owns it. Objects become Y.Map and
+ *       lists become Y.Array, so two people changing different keys, or
+ *       different entries of one list, never overwrite each other.
  *
  * Every piece of text people type is a Y.Text, so two people typing in the
  * same field merge instead of overwriting each other. Option ids only live
@@ -29,6 +32,7 @@
  */
 
 import * as Y from "yjs";
+import { pruneGroup } from "./formConditions.js";
 import {
   canonicalSettings,
   parseFormDocument,
@@ -53,7 +57,7 @@ import {
 /**
  * A `.lunaform` document. Every field is optional because it comes off the
  * drive: `parseFormDocument` fills the gaps, and unknown top-level keys ride
- * along in `passthrough` so a newer Luna's fields survive a save here.
+ * along as their own map entries so a newer Luna's fields survive a save here.
  *
  * @typedef {{
  *   version?: number,
@@ -79,6 +83,7 @@ import {
  *   image?: string,
  *   config?: QuestionConfig | null,
  *   logic?: QuestionLogic | null,
+ *   [key: string]: unknown,
  * }} QuestionPatch
  */
 
@@ -86,8 +91,10 @@ import {
 const CONFIG_PATCH_KEYS = /** @type {const} */ (["allowOther", "min", "max"]);
 
 const QUESTION_KEYS = ["v", "id", "type", "label", "help", "required", "image", "imageAlt", "config", "logic"];
-const CONFIG_KEYS = ["options", "allowOther", "min", "max"];
+// `optionIds` only exists on a read for the builder; it is never stored.
+const CONFIG_KEYS = ["options", "optionIds", "allowOther", "min", "max"];
 const SETTING_KEYS = ["responseLimit", "allowEdits", "collecting", "thankYou", "closeOn", "maxResponses"];
+const FORM_KEYS = ["version", "title", "description", "settings", "questions"];
 
 function isObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -148,29 +155,90 @@ function setTextField(map, key, text) {
 }
 
 /**
+ * A plain JSON value as Yjs types: objects become Y.Map and lists become
+ * Y.Array, so concurrent edits to different keys or entries merge.
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function toY(value) {
+  if (Array.isArray(value)) {
+    const list = new Y.Array();
+    const items = value.filter((item) => item !== undefined).map(toY);
+    if (items.length) list.push(items);
+    return list;
+  }
+  if (isObject(value)) {
+    const map = new Y.Map();
+    for (const [key, item] of Object.entries(value)) {
+      if (item !== undefined) map.set(key, toY(item));
+    }
+    return map;
+  }
+  return value;
+}
+
+/**
+ * The plain JSON a value written with `toY` stands for.
+ * @param {unknown} value
+ * @returns {any}
+ */
+function fromY(value) {
+  if (value instanceof Y.Array) return value.toArray().map(fromY);
+  if (value instanceof Y.Map) {
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    value.forEach((item, key) => {
+      out[key] = fromY(item);
+    });
+    return out;
+  }
+  if (value instanceof Y.Text) return value.toString();
+  return value;
+}
+
+/**
+ * Write every key of `obj` that is not in `known` onto `map`, each as its
+ * own entry. A key that was on the map but is no longer in `obj` is removed.
+ * @param {Y.Map<unknown>} map
  * @param {Record<string, unknown>} obj
  * @param {string[]} known
  */
-function extrasOf(obj, known) {
-  const skip = new Set([...known, "passthrough"]);
-  /** @type {Record<string, unknown>} */
-  const extras = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (!skip.has(key)) extras[key] = value;
+function writeExtras(map, obj, known) {
+  const skip = new Set(known);
+  for (const key of [...map.keys()]) {
+    if (!skip.has(key) && !(key in obj)) map.delete(key);
   }
-  return Object.keys(extras).length ? JSON.stringify(extras) : "";
+  for (const [key, value] of Object.entries(obj)) {
+    if (!skip.has(key) && value !== undefined) map.set(key, toY(value));
+  }
 }
 
-/** @param {Y.Map<unknown>} map */
-function readPassthrough(map) {
-  const raw = map.get("passthrough");
-  if (typeof raw !== "string" || !raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return isObject(parsed) ? parsed : {};
-  } catch {
-    return {};
+/**
+ * Every entry of `map` that is not in `known`, as plain JSON.
+ * @param {Y.Map<unknown>} map
+ * @param {string[]} known
+ * @returns {Record<string, any>}
+ */
+function readExtras(map, known) {
+  const skip = new Set(known);
+  /** @type {Record<string, any>} */
+  const out = {};
+  map.forEach((value, key) => {
+    if (!skip.has(key)) out[key] = fromY(value);
+  });
+  return out;
+}
+
+/**
+ * A question's `logic` as Yjs, or null when it holds no rule. Only the
+ * `{ conditions, actions }` shape is kept.
+ * @param {any} logic
+ */
+function buildLogic(logic) {
+  if (!isObject(logic) || !logic.conditions || typeof logic.conditions !== "object" || !Array.isArray(logic.actions)) {
+    return null;
   }
+  return toY({ conditions: logic.conditions, actions: logic.actions });
 }
 
 /** @param {{ id?: string, label: string }} option */
@@ -204,8 +272,7 @@ function optionEntries(raw) {
 function buildConfig(src) {
   const raw = isObject(src) ? src : {};
   const config = new Y.Map();
-  const extras = extrasOf(raw, CONFIG_KEYS);
-  if (extras) config.set("passthrough", extras);
+  writeExtras(config, raw, CONFIG_KEYS);
   if (Array.isArray(raw.options)) {
     const list = new Y.Array();
     const entries = optionEntries(raw.options);
@@ -226,8 +293,7 @@ function buildConfig(src) {
 export function buildQuestion(question) {
   const src = isObject(question) ? question : {};
   const map = new Y.Map();
-  const extras = extrasOf(src, QUESTION_KEYS);
-  if (extras) map.set("passthrough", extras);
+  writeExtras(map, src, QUESTION_KEYS);
   map.set("v", typeof src.v === "number" ? src.v : 1);
   map.set("id", typeof src.id === "string" ? src.id : "");
   map.set("type", typeof src.type === "string" ? src.type : "short_text");
@@ -239,12 +305,8 @@ export function buildQuestion(question) {
     map.set("imageAlt", new Y.Text(src.imageAlt));
   }
   map.set("config", buildConfig(src.config));
-  if (isObject(src.logic) && typeof src.logic.questionId === "string" && src.logic.questionId) {
-    const logic = new Y.Map();
-    logic.set("questionId", src.logic.questionId);
-    logic.set("equals", src.logic.equals == null ? "" : String(src.logic.equals));
-    map.set("logic", logic);
-  }
+  const logic = buildLogic(src.logic);
+  if (logic) map.set("logic", logic);
   return map;
 }
 
@@ -254,7 +316,7 @@ export function buildQuestion(question) {
  */
 function readConfig(config, withIds) {
   /** @type {Record<string, unknown>} */
-  const out = { ...readPassthrough(config) };
+  const out = readExtras(config, CONFIG_KEYS);
   const options = config.get("options");
   if (options instanceof Y.Array) {
     const list = options.toArray().filter((o) => o instanceof Y.Map);
@@ -276,7 +338,7 @@ function readConfig(config, withIds) {
 function readQuestion(map, withIds) {
   /** @type {Record<string, unknown>} */
   const out = {
-    ...readPassthrough(map),
+    ...readExtras(map, QUESTION_KEYS),
     v: typeof map.get("v") === "number" ? map.get("v") : 1,
     id: typeof map.get("id") === "string" ? map.get("id") : "",
     type: typeof map.get("type") === "string" ? map.get("type") : "short_text",
@@ -292,11 +354,9 @@ function readQuestion(map, withIds) {
   const config = map.get("config");
   out.config = config instanceof Y.Map ? readConfig(config, withIds) : {};
   const logic = map.get("logic");
-  if (logic instanceof Y.Map && typeof logic.get("questionId") === "string") {
-    out.logic = {
-      questionId: logic.get("questionId"),
-      equals: logic.get("equals") == null ? "" : String(logic.get("equals")),
-    };
+  if (logic instanceof Y.Map) {
+    const plain = fromY(logic);
+    if (plain.conditions && typeof plain.conditions === "object" && Array.isArray(plain.actions)) out.logic = plain;
   }
   return out;
 }
@@ -305,8 +365,7 @@ function readQuestion(map, withIds) {
 function buildSettings(src) {
   const canon = canonicalSettings(src);
   const settings = new Y.Map();
-  const extras = extrasOf(canon, SETTING_KEYS);
-  if (extras) settings.set("passthrough", extras);
+  writeExtras(settings, canon, SETTING_KEYS);
   for (const key of SETTING_KEYS) {
     // Empty string and null are real defaults — keep them so a re-read
     // canonicalizes the same way parseFormDocument does. maxResponses
@@ -320,9 +379,9 @@ function buildSettings(src) {
 /** @param {Y.Map<unknown>} settings */
 function readSettings(settings) {
   /** @type {Record<string, unknown>} */
-  const raw = { ...readPassthrough(settings) };
+  const raw = {};
   settings.forEach((value, key) => {
-    if (key !== "passthrough") raw[key] = value;
+    raw[key] = fromY(value);
   });
   if (raw.maxResponses === 0) raw.maxResponses = null;
   return canonicalSettings(raw);
@@ -337,9 +396,7 @@ export function writeForm(ydoc, doc) {
   const map = formMap(ydoc);
   const src = isObject(doc) ? doc : {};
   ydoc.transact(() => {
-    const extras = extrasOf(src, ["version", "title", "description", "settings", "questions"]);
-    if (extras) map.set("passthrough", extras);
-    else map.delete("passthrough");
+    writeExtras(map, src, FORM_KEYS);
     map.set("version", typeof src.version === "number" ? src.version : 1);
     map.set("title", new Y.Text(typeof src.title === "string" ? src.title : ""));
     map.set("description", new Y.Text(typeof src.description === "string" ? src.description : ""));
@@ -356,19 +413,24 @@ export function writeForm(ydoc, doc) {
  * `withIds` adds `config.optionIds` for the builder; never serialize that.
  * @param {Y.Doc} ydoc
  * @param {{ withIds?: boolean }} [opts]
+ * @returns {Record<string, any> | null}
  */
 export function readForm(ydoc, { withIds = false } = {}) {
   return readFormWith(ydoc, (question) => readQuestion(question, withIds));
 }
 
-/** @param {Y.Doc} ydoc @param {(question: Y.Map<unknown>) => Record<string, unknown>} read */
+/**
+ * @param {Y.Doc} ydoc
+ * @param {(question: Y.Map<unknown>) => Record<string, unknown>} read
+ * @returns {Record<string, any> | null}
+ */
 function readFormWith(ydoc, read) {
   const map = formMap(ydoc);
   if (map.size === 0) return null;
   const settings = map.get("settings");
   const questions = map.get("questions");
   return {
-    ...readPassthrough(map),
+    ...readExtras(map, FORM_KEYS),
     version: typeof map.get("version") === "number" ? map.get("version") : 1,
     title: textOf(map.get("title")),
     description: textOf(map.get("description")),
@@ -502,18 +564,38 @@ function questionMap(ydoc, id) {
 }
 
 /**
- * Drop skip rules that can no longer fire: the question they depend on is
- * gone or no longer comes before them.
+ * Drop rules that can no longer fire: conditions on a question that is gone
+ * or no longer comes before the rule's owner, and section routes (a
+ * section's `afterSection`, a question's `routes`) that point at a section
+ * that is gone. A rule left with no conditions is removed.
  * @param {Y.Doc} ydoc
  */
 function pruneLogic(ydoc) {
   const list = questionsArray(ydoc).toArray();
   const position = new Map(list.map((item, i) => [item.get("id"), i]));
+  const aimsNowhere = (/** @type {unknown} */ target) =>
+    typeof target !== "string" || (target !== "continue" && target !== "submit" && !position.has(target));
   list.forEach((item, i) => {
     const logic = item.get("logic");
-    if (!(logic instanceof Y.Map)) return;
-    const trigger = position.get(logic.get("questionId"));
-    if (trigger == null || trigger >= i) item.delete("logic");
+    if (logic instanceof Y.Map) {
+      const plain = /** @type {Record<string, any>} */ (fromY(logic));
+      const kept = pruneGroup(plain.conditions, (id) => {
+        const at = position.get(id);
+        return at != null && at < i;
+      });
+      if (!kept) item.delete("logic");
+      else if (JSON.stringify(kept) !== JSON.stringify(plain.conditions)) {
+        logic.set("conditions", toY(kept));
+      }
+    }
+    if (item.has("afterSection") && aimsNowhere(item.get("afterSection"))) item.delete("afterSection");
+    const routes = item.get("routes");
+    if (routes instanceof Y.Map) {
+      for (const [option, target] of [...routes.entries()]) {
+        if (aimsNowhere(target)) routes.delete(option);
+      }
+      if (routes.size === 0) item.delete("routes");
+    }
   });
 }
 
@@ -525,6 +607,19 @@ export function setFormTitle(ydoc, title) {
 /** @param {Y.Doc} ydoc @param {string} description */
 export function setFormDescription(ydoc, description) {
   setTextField(formMap(ydoc), "description", description);
+}
+
+/**
+ * Set a top-level form key that has no setter of its own, such as
+ * `variables`. null or undefined removes it. Keys the doc models itself
+ * (title, settings, questions ...) are ignored.
+ * @param {Y.Doc} ydoc @param {string} key @param {unknown} value
+ */
+export function setFormField(ydoc, key, value) {
+  if (FORM_KEYS.includes(key)) return;
+  const map = formMap(ydoc);
+  if (value === null || value === undefined) map.delete(key);
+  else map.set(key, toY(value));
 }
 
 /** @param {Y.Doc} ydoc @param {string} key @param {unknown} value */
@@ -646,16 +741,25 @@ export function patchFormQuestion(ydoc, id, patch) {
           config.delete(key);
         }
       }
+      // Every other option (rows, columns, step, mask, url ...) is its own
+      // entry; null or undefined removes it.
+      for (const [key, value] of Object.entries(patch.config)) {
+        if (CONFIG_KEYS.includes(key)) continue;
+        if (value === null || value === undefined) config.delete(key);
+        else config.set(key, toY(value));
+      }
     }
     if ("logic" in patch) {
-      if (isObject(patch.logic) && patch.logic.questionId) {
-        const logic = new Y.Map();
-        logic.set("questionId", String(patch.logic.questionId));
-        logic.set("equals", patch.logic.equals == null ? "" : String(patch.logic.equals));
-        map.set("logic", logic);
-      } else {
-        map.delete("logic");
-      }
+      const logic = buildLogic(patch.logic);
+      if (logic) map.set("logic", logic);
+      else map.delete("logic");
+    }
+    // Question-level keys with no special handling (afterSection, routes,
+    // width ...). null or undefined removes the key.
+    for (const [key, value] of Object.entries(patch)) {
+      if (QUESTION_KEYS.includes(key)) continue;
+      if (value === null || value === undefined) map.delete(key);
+      else map.set(key, toY(value));
     }
   });
 }

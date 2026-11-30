@@ -1,0 +1,421 @@
+//! What a stored answer must look like for each question type. This mirrors
+//! `luna/web/src/lib/formAnswerShape.js`: the same type gets the same accept
+//! and reject decision in the browser and here, so a respondent sees a
+//! problem before sending, and a hand-made request cannot store a shape the
+//! form never asked for. Every error is one plain sentence.
+//!
+//! An absent answer is not checked here; whether a question must be
+//! answered is decided by the caller.
+
+use serde_json::Value;
+
+use super::logic::day_number;
+
+const PHONE_MIN: usize = 5;
+const PHONE_MAX: usize = 20;
+const BARCODE_MAX: usize = 512;
+const SIGNATURE_EXT: &str = ".png";
+
+const SHAPE: &str = "Answer this question in the form it asks for.";
+const BOOL: &str = "Answer yes or no.";
+const DATE: &str = "Enter a date like 2026-03-14.";
+
+fn config_f64(question: &Value, key: &str) -> Option<f64> {
+    question
+        .get("config")
+        .and_then(|c| c.get(key))
+        .and_then(|v| v.as_f64())
+        .filter(|n| n.is_finite())
+}
+
+fn config_flag(question: &Value, key: &str) -> bool {
+    question
+        .get("config")
+        .and_then(|c| c.get(key))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+fn config_list<'a>(question: &'a Value, key: &str) -> Vec<&'a str> {
+    question
+        .get("config")
+        .and_then(|c| c.get(key))
+        .and_then(|v| v.as_array())
+        .map(|list| list.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default()
+}
+
+fn is_whole(value: &Value) -> Option<f64> {
+    let n = value.as_f64()?;
+    (n.is_finite() && n.fract() == 0.0).then_some(n)
+}
+
+/// Does `text` fit `mask`? `9` is a digit, `a` a letter, `*` a letter or
+/// digit; any other character must appear exactly as written.
+pub fn mask_matches(mask: &str, text: &str) -> bool {
+    let mut input = text.chars();
+    for slot in mask.chars() {
+        let Some(ch) = input.next() else {
+            return false;
+        };
+        let fits = match slot {
+            '9' => ch.is_ascii_digit(),
+            'a' => ch.is_alphabetic(),
+            '*' => ch.is_alphabetic() || ch.is_ascii_digit(),
+            literal => ch == literal,
+        };
+        if !fits {
+            return false;
+        }
+    }
+    input.next().is_none()
+}
+
+/// The mask with each slot shown as a sample character, for the hint.
+fn mask_sample(mask: &str) -> String {
+    mask.chars()
+        .map(|slot| match slot {
+            '9' => '0',
+            'a' | '*' => 'A',
+            literal => literal,
+        })
+        .collect()
+}
+
+/// Length and mask checks shared by the text-like types.
+fn length_and_mask(question: &Value, text: &str) -> Option<String> {
+    if let Some(max) = config_f64(question, "maxLength")
+        && max > 0.0
+        && text.chars().count() as f64 > max
+    {
+        return Some(format!("Keep it to {max} characters or fewer."));
+    }
+    let mask = question
+        .get("config")
+        .and_then(|c| c.get("mask"))
+        .and_then(|m| m.as_str())
+        .filter(|m| !m.is_empty())?;
+    (!mask_matches(mask, text)).then(|| format!("Enter it in this format: {}.", mask_sample(mask)))
+}
+
+fn text_rule(
+    question: &Value,
+    value: &Value,
+    extra: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let Some(text) = value.as_str() else {
+        return Some(SHAPE.into());
+    };
+    extra(text).or_else(|| length_and_mask(question, text))
+}
+
+fn url_ok(text: &str) -> bool {
+    let Some(rest) = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    let host = host.rsplit_once(':').map_or(host, |(h, port)| {
+        if port.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            host
+        }
+    });
+    !host.is_empty()
+}
+
+fn time_ok(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.len() == 5
+        && b[2] == b':'
+        && [0usize, 1, 3, 4].iter().all(|i| b[*i].is_ascii_digit())
+        && text[0..2].parse::<u8>().is_ok_and(|h| h < 24)
+        && text[3..5].parse::<u8>().is_ok_and(|m| m < 60)
+}
+
+/// Check one non-empty answer. Returns `None` when this module has no rule
+/// for the type (the caller's own rules, or the newer-type fallback, apply),
+/// `Some(None)` when the answer is fine, and `Some(Some(sentence))` when it
+/// must change. `today` is `YYYY-MM-DD` on the server's clock.
+/// `can_attach` says whether a named upload may be claimed by this answer.
+pub fn check(
+    question: &Value,
+    qtype: &str,
+    value: &Value,
+    today: &str,
+    can_attach: Option<&dyn Fn(&str) -> bool>,
+) -> Option<Option<String>> {
+    let attachable = |name: &str| super::upload_name_ok(name) && can_attach.is_none_or(|ok| ok(name));
+    let result = match qtype {
+        "short_text" | "long_text" | "password" => text_rule(question, value, |_| None),
+        "phone" => text_rule(question, value, |text| {
+            if !text
+                .chars()
+                .all(|c| c.is_ascii_digit() || " +-().".contains(c))
+            {
+                return Some(
+                    "Use only digits, spaces, and the symbols + - ( ) . in a phone number.".into(),
+                );
+            }
+            let count = text.chars().count();
+            (!(PHONE_MIN..=PHONE_MAX).contains(&count)).then(|| {
+                format!("Enter a phone number between {PHONE_MIN} and {PHONE_MAX} characters.")
+            })
+        }),
+        "url" => text_rule(question, value, |text| {
+            (!url_ok(text))
+                .then(|| "Enter a valid web address starting with http:// or https://.".into())
+        }),
+        "barcode" => text_rule(question, value, |text| {
+            let count = text.chars().count();
+            (!(1..=BARCODE_MAX).contains(&count))
+                .then(|| format!("Enter a barcode between 1 and {BARCODE_MAX} characters."))
+        }),
+        "agree" | "toggle" => (!value.is_boolean()).then(|| BOOL.to_string()),
+        "rating" => {
+            let max = config_f64(question, "max").filter(|m| *m != 0.0).unwrap_or(5.0);
+            match is_whole(value) {
+                Some(n) if (1.0..=max).contains(&n) => None,
+                _ => Some(format!("Pick a rating from 1 to {max}.")),
+            }
+        }
+        "scale" => {
+            let min = config_f64(question, "min").unwrap_or(1.0);
+            let max = config_f64(question, "max").unwrap_or(5.0);
+            match is_whole(value) {
+                Some(n) if (min..=max).contains(&n) => None,
+                _ => Some(format!("Pick a whole number from {min} to {max}.")),
+            }
+        }
+        "slider" => {
+            let min = config_f64(question, "min").unwrap_or(0.0);
+            let max = config_f64(question, "max").unwrap_or(100.0);
+            match value.as_f64().filter(|n| n.is_finite()) {
+                Some(n) if (min..=max).contains(&n) => match config_f64(question, "step") {
+                    Some(step) if step > 0.0 => {
+                        let steps = (n - min) / step;
+                        ((steps - steps.round()).abs() > 1e-9).then(|| {
+                            format!("Pick a number that moves in steps of {step} from {min}.")
+                        })
+                    }
+                    _ => None,
+                },
+                _ => Some(format!("Pick a number from {min} to {max}.")),
+            }
+        }
+        "time" => (!value.as_str().is_some_and(time_ok))
+            .then(|| "Enter a time in 24-hour form, like 09:30 or 18:05.".to_string()),
+        "date" => match value.as_str().filter(|d| day_number(d).is_some()) {
+            None => Some(DATE.into()),
+            Some(day) if config_flag(question, "noPast") && day < today => {
+                Some("Pick today or a later date.".into())
+            }
+            Some(day) if config_flag(question, "noFuture") && day > today => {
+                Some("Pick today or an earlier date.".into())
+            }
+            Some(_) => None,
+        },
+        "date_range" => match value.as_object() {
+            None => Some(SHAPE.into()),
+            Some(range) => {
+                let day = |key: &str| {
+                    range
+                        .get(key)
+                        .and_then(|v| v.as_str())
+                        .filter(|d| day_number(d).is_some())
+                };
+                match (day("start"), day("end")) {
+                    (Some(start), Some(end)) if start > end => {
+                        Some("The end date must be the same as or after the start date.".into())
+                    }
+                    (Some(_), Some(_)) => None,
+                    _ => Some("Enter both a start date and an end date.".into()),
+                }
+            }
+        },
+        "matrix" => matrix_problem(question, value),
+        "ranking" => ranking_problem(question, value),
+        "multi_file" => match value.as_array() {
+            Some(items) if items.iter().all(|i| i.is_string()) => {
+                let names: Vec<&str> = items.iter().filter_map(|i| i.as_str()).collect();
+                let unique: std::collections::HashSet<&&str> = names.iter().collect();
+                match config_f64(question, "maxFiles") {
+                    Some(max) if names.len() as f64 > max => {
+                        Some(format!("Attach no more than {max} files."))
+                    }
+                    _ if unique.len() != names.len() => {
+                        Some("Each file can be attached only once.".into())
+                    }
+                    _ if !names.iter().all(|n| attachable(n)) => {
+                        Some("Attach the files again.".into())
+                    }
+                    _ => None,
+                }
+            }
+            _ => Some(SHAPE.into()),
+        },
+        "signature" => match value.as_str() {
+            Some(name) if name.ends_with(SIGNATURE_EXT) && attachable(name) => None,
+            Some(name) if !name.ends_with(SIGNATURE_EXT) => {
+                Some("The signature must be a PNG image.".into())
+            }
+            _ => Some("Draw the signature again.".into()),
+        },
+        // A payment answer is a Stripe payment id, and only lunad may vouch
+        // that it was paid (it fetches the payment from Stripe itself). That
+        // check does not exist yet, so a made-up id must never be stored as
+        // proof of payment.
+        "payment" => Some("Payments can't be taken on this Luna yet.".into()),
+        _ => return None,
+    };
+    Some(result)
+}
+
+fn matrix_problem(question: &Value, value: &Value) -> Option<String> {
+    let Some(picked) = value.as_object() else {
+        return Some(SHAPE.into());
+    };
+    let rows: std::collections::HashSet<&str> = config_list(question, "rows").into_iter().collect();
+    let columns = config_list(question, "columns");
+    if picked.len() != rows.len() || picked.keys().any(|k| !rows.contains(k.as_str())) {
+        return Some("Answer each row once, and only the rows this question lists.".into());
+    }
+    let all_listed = picked
+        .values()
+        .all(|v| v.as_str().is_some_and(|c| columns.contains(&c)));
+    (!all_listed).then(|| "Pick one of the listed columns for each row.".into())
+}
+
+fn ranking_problem(question: &Value, value: &Value) -> Option<String> {
+    let Some(items) = value.as_array() else {
+        return Some(SHAPE.into());
+    };
+    let message = || Some("Put every option in order, once each.".to_string());
+    let options = config_list(question, "options");
+    if items.len() != options.len() {
+        return message();
+    }
+    let mut remaining: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for option in options {
+        *remaining.entry(option).or_insert(0) += 1;
+    }
+    for item in items {
+        let Some(left) = item.as_str().and_then(|s| remaining.get_mut(s)) else {
+            return message();
+        };
+        if *left == 0 {
+            return message();
+        }
+        *left -= 1;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn problem(question: Value, value: Value) -> Option<String> {
+        let qtype = question["type"].as_str().unwrap().to_string();
+        check(&question, &qtype, &value, "2026-11-29", None).expect("type has a rule")
+    }
+
+    #[test]
+    fn text_types_check_length_and_mask() {
+        let q = json!({ "type": "short_text", "config": { "maxLength": 3, "mask": "99-9" } });
+        assert!(problem(q.clone(), json!("12-3")).unwrap().contains("3 characters"));
+        let q = json!({ "type": "short_text", "config": { "mask": "99-9" } });
+        assert_eq!(problem(q.clone(), json!("12-3")), None);
+        assert!(problem(q, json!("1a-3")).unwrap().contains("00-0"));
+        assert!(problem(json!({ "type": "short_text" }), json!(5)).is_some());
+    }
+
+    #[test]
+    fn phone_url_time_and_barcode() {
+        assert_eq!(problem(json!({ "type": "phone" }), json!("+1 (555) 010-9999")), None);
+        assert!(problem(json!({ "type": "phone" }), json!("call me")).is_some());
+        assert!(problem(json!({ "type": "phone" }), json!("12")).is_some());
+        assert_eq!(problem(json!({ "type": "url" }), json!("https://example.com/a?b=1")), None);
+        assert!(problem(json!({ "type": "url" }), json!("example.com")).is_some());
+        assert!(problem(json!({ "type": "url" }), json!("https://")).is_some());
+        assert_eq!(problem(json!({ "type": "time" }), json!("09:30")), None);
+        assert!(problem(json!({ "type": "time" }), json!("24:00")).is_some());
+        assert_eq!(problem(json!({ "type": "barcode" }), json!("123")), None);
+    }
+
+    #[test]
+    fn numbers_ratings_and_sliders() {
+        assert_eq!(problem(json!({ "type": "rating" }), json!(5)), None);
+        assert!(problem(json!({ "type": "rating" }), json!(6)).is_some());
+        assert!(problem(json!({ "type": "rating" }), json!(2.5)).is_some());
+        let scale = json!({ "type": "scale", "config": { "min": 0, "max": 10 } });
+        assert_eq!(problem(scale.clone(), json!(0)), None);
+        assert!(problem(scale, json!(11)).is_some());
+        let slider = json!({ "type": "slider", "config": { "min": 0, "max": 100, "step": 5 } });
+        assert_eq!(problem(slider.clone(), json!(15)), None);
+        assert!(problem(slider, json!(16)).is_some());
+        assert!(problem(json!({ "type": "agree" }), json!("yes")).is_some());
+        assert_eq!(problem(json!({ "type": "toggle" }), json!(true)), None);
+    }
+
+    #[test]
+    fn dates_and_ranges() {
+        assert_eq!(problem(json!({ "type": "date" }), json!("2026-03-14")), None);
+        assert!(problem(json!({ "type": "date" }), json!("2026-02-30")).is_some());
+        let past = json!({ "type": "date", "config": { "noPast": true } });
+        assert!(problem(past, json!("2026-11-28")).is_some());
+        let future = json!({ "type": "date", "config": { "noFuture": true } });
+        assert!(problem(future, json!("2026-11-30")).is_some());
+        let range = json!({ "type": "date_range" });
+        assert_eq!(problem(range.clone(), json!({ "start": "2026-01-01", "end": "2026-01-02" })), None);
+        assert!(problem(range.clone(), json!({ "start": "2026-01-03", "end": "2026-01-02" })).is_some());
+        assert!(problem(range, json!({ "start": "2026-01-03" })).is_some());
+    }
+
+    #[test]
+    fn matrix_and_ranking() {
+        let matrix = json!({ "type": "matrix", "config": { "rows": ["A", "B"], "columns": ["x", "y"] } });
+        assert_eq!(problem(matrix.clone(), json!({ "A": "x", "B": "y" })), None);
+        assert!(problem(matrix.clone(), json!({ "A": "x" })).is_some());
+        assert!(problem(matrix, json!({ "A": "x", "B": "z" })).is_some());
+        let ranking = json!({ "type": "ranking", "config": { "options": ["a", "b"] } });
+        assert_eq!(problem(ranking.clone(), json!(["b", "a"])), None);
+        assert!(problem(ranking.clone(), json!(["a", "a"])).is_some());
+        assert!(problem(ranking, json!(["a"])).is_some());
+    }
+
+    #[test]
+    fn signature_and_multi_file_need_server_named_uploads() {
+        let sig = json!({ "type": "signature" });
+        assert_eq!(problem(sig.clone(), json!("0123456789abcdef.png")), None);
+        assert!(problem(sig.clone(), json!("0123456789abcdef.jpg")).unwrap().contains("PNG"));
+        assert!(problem(sig, json!("../etc/passwd.png")).is_some());
+        let files = json!({ "type": "multi_file", "config": { "maxFiles": 2 } });
+        assert_eq!(problem(files.clone(), json!(["0123456789abcdef.png", "fedcba9876543210.pdf"])), None);
+        assert!(problem(files.clone(), json!(["0123456789abcdef.png", "0123456789abcdef.png"])).is_some());
+        assert!(problem(
+            files,
+            json!(["0123456789abcdef.png", "fedcba9876543210.pdf", "aaaaaaaaaaaaaaaa.png"])
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn a_payment_answer_is_never_accepted_without_server_verification() {
+        assert!(problem(json!({ "type": "payment" }), json!("pi_made_up")).is_some());
+    }
+
+    #[test]
+    fn unknown_types_are_left_to_the_caller() {
+        let q = json!({ "type": "from_the_future" });
+        assert!(check(&q, "from_the_future", &json!("x"), "2026-11-29", None).is_none());
+    }
+}

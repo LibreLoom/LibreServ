@@ -41,7 +41,11 @@ use crate::api::response::{json_error, json_error_code};
 use crate::auth::{self, CurrentUser};
 use crate::db;
 
+mod logic;
+mod query;
+mod shape;
 pub(crate) mod store;
+mod xlsx;
 use store::{FormStore, response_json};
 
 /// Share permission for answer links: the public page renders the form and
@@ -63,8 +67,10 @@ pub const FORM_FILE_SUFFIX: &str = ".lunaform";
 /// `.name.lunaform.responses.sqlite`. See [`store`] for the schema and the
 /// snapshot rules. The old JSONL family is not read.
 ///
-/// Highest `.lunaform` envelope version this build understands.
-const FORM_DOC_VERSION: i64 = 1;
+/// Highest `.lunaform` envelope version this build understands. The browser
+/// (`FORM_DOC_VERSION` in `web/src/lib/formDocument.js`) writes the same number;
+/// the two move together.
+const FORM_DOC_VERSION: i64 = 2;
 
 /// A form is a hand-editable JSON file — refuse absurdly large ones.
 const MAX_FORM_BYTES: u64 = 1024 * 1024;
@@ -155,6 +161,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/forms/responses",
             get(member_form_responses).delete(member_delete_response),
         )
+        .route(
+            "/api/v1/forms/responses/delete",
+            post(member_delete_responses).layer(DefaultBodyLimit::max(RESPOND_BODY_BYTES)),
+        )
         .route("/api/v1/forms/summary", get(member_form_summary))
         .route("/api/v1/forms/export", get(member_form_export))
         .route("/api/v1/forms/usage", get(member_form_usage))
@@ -169,6 +179,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/s/{token}/responses",
             get(guest_form_responses).delete(guest_delete_response),
+        )
+        .route(
+            "/s/{token}/responses/delete",
+            post(guest_delete_responses).layer(DefaultBodyLimit::max(RESPOND_BODY_BYTES)),
         )
         .route("/s/{token}/summary", get(guest_form_summary))
         .route("/s/{token}/export", get(guest_form_export))
@@ -537,41 +551,6 @@ fn form_questions(doc: &Map<String, Value>) -> Vec<&Value> {
         .unwrap_or_default()
 }
 
-fn question_skipped(question: &Value, questions: &[&Value], answers: &Map<String, Value>) -> bool {
-    let Some(logic) = question.get("logic").and_then(|l| l.as_object()) else {
-        return false;
-    };
-    let Some(trigger_id) = logic.get("questionId").and_then(|v| v.as_str()) else {
-        return false;
-    };
-    if trigger_id.is_empty() {
-        return false;
-    }
-    let id = question.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let idx = questions
-        .iter()
-        .position(|q| q.get("id").and_then(|v| v.as_str()) == Some(id));
-    let trigger_idx = questions
-        .iter()
-        .position(|q| q.get("id").and_then(|v| v.as_str()) == Some(trigger_id));
-    let (Some(idx), Some(trigger_idx)) = (idx, trigger_idx) else {
-        return false;
-    };
-    if trigger_idx >= idx {
-        return false;
-    }
-    if question_skipped(questions[trigger_idx], questions, answers) {
-        return false;
-    }
-    let expect = logic.get("equals").and_then(|v| v.as_str()).unwrap_or("");
-    match answers.get(trigger_id) {
-        Some(Value::Array(items)) => items.iter().any(|i| i.as_str() == Some(expect)),
-        Some(Value::String(s)) => s == expect,
-        Some(other) => other == expect,
-        None => expect.is_empty(),
-    }
-}
-
 /// `GET /s/{token}` for a respond link: hand the SPA the form document as
 /// `kind: "form"`. Never response data, never edit hashes — the form file
 /// doesn't contain them and we whitelist the envelope keys anyway. Call this
@@ -763,6 +742,7 @@ async fn member_form_responses(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
     Query(q): Query<MemberResponsesQuery>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     if !state
         .form_read_limiter
@@ -772,7 +752,8 @@ async fn member_form_responses(
     }
     let form = member_managed_form_view(&state, &user, &q.drive_id, &q.path)?;
     let (offset, limit) = page_params(&q.offset, &q.limit);
-    responses_response(&form.db, wants_count(&q.count), offset, limit)
+    let query = query::AnswerQuery::from_pairs(&pairs);
+    responses_response(&form.db, wants_count(&q.count), offset, limit, &query)
 }
 
 /// `DELETE /api/v1/forms/responses?drive_id=&path=&id=` — remove one
@@ -850,6 +831,7 @@ async fn member_form_export(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
     Query(q): Query<MemberExportQuery>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     if !state
         .form_read_limiter
@@ -858,7 +840,8 @@ async fn member_form_export(
         return Err(too_many_tries());
     }
     let form = member_managed_form_view(&state, &user, &q.drive_id, &q.path)?;
-    export_response(&form.db, &form.path, q.format.as_deref())
+    let query = query::AnswerQuery::from_pairs(&pairs);
+    export_response(&form.db, &form.path, q.format.as_deref(), &query)
 }
 
 /// `GET /api/v1/forms/sqlite` — a consistent copy of the answers database
@@ -1042,6 +1025,7 @@ async fn guest_form_responses(
     Path(token): Path<String>,
     headers: HeaderMap,
     Query(q): Query<GuestResponsesQuery>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let ip = respondent_ip(&addr, &headers);
     crate::api::access::run_public(
@@ -1058,7 +1042,8 @@ async fn guest_form_responses(
             }
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
             let (offset, limit) = page_params(&q.offset, &q.limit);
-            responses_response(&form.db, wants_count(&q.count), offset, limit)
+            let query = query::AnswerQuery::from_pairs(&pairs);
+            responses_response(&form.db, wants_count(&q.count), offset, limit, &query)
         },
     )
     .await
@@ -1088,6 +1073,56 @@ async fn guest_delete_response(
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
             delete_response(&state, &link.drive_id, &form, q.id.as_deref())
                 .map(IntoResponse::into_response)
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct BulkDeleteBody {
+    #[serde(default)]
+    drive_id: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    ids: Vec<String>,
+}
+
+/// `POST /api/v1/forms/responses/delete` — remove several responses (and
+/// their attachments) in one step. The ids travel in the body so a long
+/// selection never runs into URL limits.
+async fn member_delete_responses(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Json(body): Json<BulkDeleteBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let form = member_managed_form(&state, &user, &body.drive_id, &body.path)?;
+    delete_responses(&state, &form, &body.ids)
+}
+
+/// `POST /s/{token}/responses/delete` — the guest side of the bulk delete.
+async fn guest_delete_responses(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<BulkDeleteBody>,
+) -> Response {
+    let ip = respondent_ip(&addr, &headers);
+    crate::api::access::run_public(
+        &state,
+        &addr,
+        &token,
+        &headers,
+        move |state, link| async move {
+            if !state
+                .form_respond_limiter
+                .allow(&respond_key("responses_delete", &ip))
+            {
+                return Err(too_many_tries());
+            }
+            let (_, form) = guest_managed_form(&state, &link, &body.path)?;
+            delete_responses(&state, &form, &body.ids).map(IntoResponse::into_response)
         },
     )
     .await
@@ -1129,6 +1164,7 @@ async fn guest_form_export(
     Path(token): Path<String>,
     headers: HeaderMap,
     Query(q): Query<GuestResponsesQuery>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let ip = respondent_ip(&addr, &headers);
     crate::api::access::run_public(
@@ -1144,7 +1180,8 @@ async fn guest_form_export(
                 return Err(too_many_tries());
             }
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
-            export_response(&form.db, &form.path, q.format.as_deref())
+            let query = query::AnswerQuery::from_pairs(&pairs);
+            export_response(&form.db, &form.path, q.format.as_deref(), &query)
         },
     )
     .await
@@ -1197,6 +1234,63 @@ fn delete_response(
     state.touch_io_activity();
     Ok(Json(json!({
         "ok": true,
+        "revision": store.revision().unwrap_or(0),
+    })))
+}
+
+/// Most responses one bulk delete may name.
+const MAX_BULK_DELETE: usize = 1000;
+
+/// Remove the named responses and their attachments under one lock. Ids that
+/// are already gone are skipped, so deleting a stale selection still works;
+/// `deleted` says how many were really removed.
+fn delete_responses(
+    state: &AppState,
+    form: &FormLoc,
+    ids: &[String],
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ids: Vec<&str> = ids
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty())
+        .collect();
+    if ids.is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Luna didn't get which responses to delete. Reload the page and try again.",
+        ));
+    }
+    if ids.len() > MAX_BULK_DELETE {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            format!("Delete up to {MAX_BULK_DELETE} responses at a time."),
+        ));
+    }
+    let lock = form_write_lock(&form.path);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    if !form.path.is_file() {
+        return Err(form_gone());
+    }
+    let Some(mut store) = open_store(&form.db)? else {
+        return Ok(Json(json!({ "ok": true, "deleted": 0, "revision": 0 })));
+    };
+    let doc = read_form_document(&form.path)?;
+    let mut deleted = 0u64;
+    for id in ids {
+        let Some(record) = store.get(id).map_err(|_| answers_io_err())? else {
+            continue;
+        };
+        if !store.delete(id).map_err(|_| answers_io_err())? {
+            continue;
+        }
+        deleted += 1;
+        let names = record_attachments(&doc, &response_json(&record));
+        remove_attachments(&doc, &form.files, names.iter());
+    }
+    state.touch_io_activity();
+    Ok(Json(json!({
+        "ok": true,
+        "deleted": deleted,
         "revision": store.revision().unwrap_or(0),
     })))
 }
@@ -1259,6 +1353,7 @@ fn responses_response(
     count_only: bool,
     offset: usize,
     limit: usize,
+    query: &query::AnswerQuery,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let Some(store) = open_store_read(db)? else {
         let body = if count_only {
@@ -1268,13 +1363,38 @@ fn responses_response(
         };
         return Ok(no_store_headers(Json(body).into_response()));
     };
-    let total = store.live_count().map_err(|_| answers_io_err())?;
     let revision = store.revision().map_err(|_| answers_io_err())?;
+    let limit = limit.clamp(1, MAX_RESPONSE_PAGE);
+    // With nothing to narrow, the database pages and counts. With a search or
+    // filter, walk the answers in order and keep the matches: a form's size
+    // is bounded by its storage quota, so one pass stays cheap.
+    let (total, rows) = if query.is_empty() {
+        let total = store.live_count().map_err(|_| answers_io_err())?;
+        let rows = if count_only {
+            Vec::new()
+        } else {
+            store.page(offset, limit).map_err(|_| answers_io_err())?
+        };
+        (total, rows)
+    } else {
+        let today = local_ymd(crate::db::now_unix());
+        let mut matching = Vec::new();
+        let mut at = 0usize;
+        loop {
+            let page = store.page(at, 500).map_err(|_| answers_io_err())?;
+            if page.is_empty() {
+                break;
+            }
+            at += page.len();
+            matching.extend(query::retain_matching(page, query, &today));
+        }
+        let total = matching.len() as u64;
+        let rows: Vec<_> = matching.into_iter().skip(offset).take(limit).collect();
+        (total, rows)
+    };
     let body = if count_only {
         json!({ "count": total })
     } else {
-        let limit = limit.clamp(1, MAX_RESPONSE_PAGE);
-        let rows = store.page(offset, limit).map_err(|_| answers_io_err())?;
         let next = offset.saturating_add(rows.len());
         let next_offset = if next < total as usize {
             Value::from(next)
@@ -1362,6 +1482,7 @@ fn export_response(
     db: &FsPath,
     form_path: &FsPath,
     format: Option<&str>,
+    query: &query::AnswerQuery,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let Some(store) = open_store_read(db)? else {
         return Err(json_error(
@@ -1405,36 +1526,61 @@ fn export_response(
         })
         .collect();
     let total = store.live_count().map_err(|_| answers_io_err())? as usize;
-    let mut out = String::new();
-    out.push_str("id,sent_at");
-    for (_, label) in &questions {
-        out.push(',');
-        out.push_str(&csv_cell(label));
-    }
-    out.push_str("\r\n");
+    let today = local_ymd(crate::db::now_unix());
+    // The table, header first, holding only the rows the query keeps.
+    let mut table: Vec<Vec<String>> = Vec::new();
+    let mut header_row = vec!["id".to_string(), "sent_at".to_string()];
+    header_row.extend(questions.iter().map(|(_, label)| label.clone()));
+    table.push(header_row);
+    let mut size = 0usize;
     let mut offset = 0usize;
     while offset < total {
         let page = store.page(offset, 500).map_err(|_| answers_io_err())?;
         if page.is_empty() {
             break;
         }
-        for rec in &page {
-            out.push_str(&csv_cell(&rec.id));
-            out.push(',');
-            out.push_str(&rec.sent_at.to_string());
-            for (id, _) in &questions {
-                out.push(',');
-                out.push_str(&csv_cell(&csv_value(rec.answers.get(id))));
-            }
-            out.push_str("\r\n");
-            if out.len() > MAX_EXPORT_BYTES {
+        offset += page.len();
+        for rec in query::retain_matching(page, query, &today) {
+            let mut row = vec![rec.id.clone(), rec.sent_at.to_string()];
+            row.extend(
+                questions
+                    .iter()
+                    .map(|(id, _)| csv_value(rec.answers.get(id))),
+            );
+            size += row.iter().map(|cell| cell.len() + 1).sum::<usize>();
+            if size > MAX_EXPORT_BYTES {
                 return Err(json_error(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "This form is too large for one download. Delete some answers and try again.",
                 ));
             }
+            table.push(row);
         }
-        offset += page.len();
+    }
+    let xlsx = format.is_some_and(|f| f.eq_ignore_ascii_case("xlsx"));
+    if xlsx {
+        let bytes = xlsx::build(&table).map_err(|e| {
+            tracing::warn!(error = %e, "could not build the answers spreadsheet");
+            answers_io_err()
+        })?;
+        let mut res = axum::response::Response::new(axum::body::Body::from(bytes));
+        res.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ),
+        );
+        res.headers_mut().insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment; filename=\"answers.xlsx\""),
+        );
+        return Ok(no_store_headers(res));
+    }
+    let mut out = String::new();
+    for row in &table {
+        let cells: Vec<String> = row.iter().map(|cell| csv_cell(cell)).collect();
+        out.push_str(&cells.join(","));
+        out.push_str("\r\n");
     }
     let mut res = axum::response::Response::new(axum::body::Body::from(out));
     res.headers_mut().insert(
@@ -1492,6 +1638,15 @@ fn answer_value_ok(value: &Value) -> bool {
             .all(|item| matches!(item, Value::String(_) | Value::Number(_) | Value::Bool(_))),
         _ => false,
     }
+}
+
+/// A matrix or date-range answer: one level of named text values. Only a
+/// type's own shape rule ([`shape::check`]) accepts it as an answer; a type
+/// that takes no objects still refuses it in `validate_answers`.
+fn answer_object_ok(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|map| map.len() <= 100 && map.values().all(|v| v.is_string()))
 }
 
 /// An answer counts as filled in when it's a non-empty string, a non-empty
@@ -1572,15 +1727,38 @@ fn number_in_range(question: &Value, n: f64) -> bool {
     min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m)
 }
 
+/// Question types whose answer names files Luna stored beside the form: a
+/// file, several files, or a drawn signature (a PNG the browser uploads).
+const FILE_TYPES: [&str; 3] = ["file", "multi_file", "signature"];
+
+/// Question types whose value Luna makes up itself, never the respondent.
+const GENERATED_TYPES: [&str; 2] = ["auto_id", "uuid"];
+
 /// Drop answers to questions the form no longer has (the owner removed one
-/// while someone was filling it in).
+/// while someone was filling it in), to blocks that take no answer, and to
+/// numbered or ID questions, whose value only Luna writes.
 fn keep_known_answers(doc: &Map<String, Value>, answers: &mut Map<String, Value>) {
     let known: std::collections::HashSet<&str> = form_questions(doc)
         .into_iter()
+        .filter(|q| {
+            let qtype = q.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            !logic::is_layout_type(qtype) && !GENERATED_TYPES.contains(&qtype)
+        })
         .filter_map(|q| q.get("id").and_then(|id| id.as_str()))
         .filter(|id| !id.is_empty())
         .collect();
     answers.retain(|key, _| known.contains(key.as_str()));
+}
+
+/// Ids of the questions of one type, in form order.
+fn question_ids_of_type(doc: &Map<String, Value>, wanted: &str) -> Vec<String> {
+    form_questions(doc)
+        .into_iter()
+        .filter(|q| q.get("type").and_then(|t| t.as_str()) == Some(wanted))
+        .filter_map(|q| q.get("id").and_then(|id| id.as_str()))
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// A question's own `config.maxLength`, when the form sets one. Only a
@@ -1642,22 +1820,32 @@ fn validate_answers(
     // get here — a question removed while someone was answering must not
     // cost them everything they typed.
     debug_assert!(answers.keys().all(|k| known.contains_key(k.as_str())));
+    let today = local_ymd(crate::db::now_unix());
+    let flow = logic::compute_flow(&owned, answers, &today);
     for question in &owned {
         let Some(id) = question.get("id").and_then(|i| i.as_str()) else {
             continue;
         };
-        // A hidden question is not required. A value that was sent anyway
-        // still has to be a real answer — skip does not turn off type checks.
-        let skipped = question_skipped(question, &owned, answers);
+        let qtype = question.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        // Headings, pictures and section breaks take no answer.
+        if logic::is_layout_type(qtype) || GENERATED_TYPES.contains(&qtype) {
+            continue;
+        }
+        // A hidden question is not required, and neither is one that
+        // cannot be filled in. A value that was sent anyway still has to be
+        // a real answer: hiding does not turn off type checks.
+        let state = flow.get(id).copied().unwrap_or(logic::QuestionState {
+            visible: true,
+            required: false,
+            enabled: true,
+        });
+        let skipped = !state.visible || !state.enabled;
         let label = question
             .get("label")
             .and_then(|l| l.as_str())
             .filter(|l| !l.trim().is_empty())
             .unwrap_or("A question");
-        let required = question
-            .get("required")
-            .and_then(|r| r.as_bool())
-            .unwrap_or(false);
+        let required = state.required;
         let value = answers.get(id);
         let answered = is_answered(value);
         if required && !skipped && !answered {
@@ -1683,7 +1871,16 @@ fn validate_answers(
         if too_long {
             return Err(too_long_answer(question));
         }
-        let qtype = question.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        match shape::check(question, qtype, value, &today, can_attach) {
+            Some(Some(sentence)) => {
+                return Err(json_error(
+                    StatusCode::BAD_REQUEST,
+                    format!("Check \"{label}\". {sentence}"),
+                ));
+            }
+            Some(None) => continue,
+            None => {}
+        }
         let options = question_options(question);
         let other = allows_other(question);
         let ok = match qtype {
@@ -1714,7 +1911,7 @@ fn validate_answers(
         if !ok {
             // An unsent attachment expires after an hour, so a file answer
             // that no longer matches needs the file again, not a new value.
-            let message = if qtype == "file" {
+            let message = if FILE_TYPES.contains(&qtype) {
                 format!("Attach the file for \"{label}\" again.")
             } else {
                 format!("Check the answer for \"{label}\" and try again.")
@@ -1838,7 +2035,11 @@ async fn respond_submit_inner(
             ));
         }
     };
-    if answers.len() > MAX_ANSWER_KEYS || !answers.values().all(answer_value_ok) {
+    if answers.len() > MAX_ANSWER_KEYS
+        || !answers
+            .values()
+            .all(|v| answer_value_ok(v) || answer_object_ok(v))
+    {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "Some answers are in a shape Luna can't store. Try again.",
@@ -1879,7 +2080,7 @@ async fn respond_submit_inner(
     };
     // Cap check, secret match, attachment claim and write are one step under
     // this form's lock. Other forms never wait on it.
-    let (response_id, edit_token, is_new, revision) = {
+    let (response_id, edit_token, is_new, revision, generated) = {
         let lock = form_write_lock(&form_path);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         if !form_path.is_file() {
@@ -1969,9 +2170,31 @@ async fn respond_submit_inner(
             claimed.push(name);
         }
         let at = crate::db::now_unix();
+        // Numbered and ID questions are Luna's to fill: a new response gets
+        // the next number and a fresh ID, and an edit keeps what it had.
+        let mut generated: Map<String, Value> = Map::new();
+        let number_ids = question_ids_of_type(&doc, "auto_id");
+        let uuid_ids = question_ids_of_type(&doc, "uuid");
         let written = if is_new {
-            store.insert(&response_id, &edit_hash, at, &answers)
+            for id in &uuid_ids {
+                answers.insert(id.clone(), Value::String(new_uuid()));
+            }
+            store
+                .insert_with_numbers(&response_id, &edit_hash, at, &answers, &number_ids)
+                .map(|stored| {
+                    generated = generated_values(&stored, &number_ids, &uuid_ids);
+                })
         } else {
+            let before = editing_id
+                .as_deref()
+                .and_then(|id| store.get(id).ok().flatten())
+                .map(|rec| response_json(&rec))
+                .and_then(|rec| rec.get("answers").and_then(|a| a.as_object()).cloned())
+                .unwrap_or_default();
+            generated = generated_values(&before, &number_ids, &uuid_ids);
+            for (id, value) in &generated {
+                answers.insert(id.clone(), value.clone());
+            }
             store.update(&response_id, at, &answers)
         };
         if let Err(e) = written {
@@ -1988,6 +2211,7 @@ async fn respond_submit_inner(
             edit_token,
             is_new,
             store.revision().unwrap_or(0),
+            generated,
         )
     };
     if is_new {
@@ -2005,7 +2229,29 @@ async fn respond_submit_inner(
         // client may have omitted the secret, so hand back the one in use.
         "edit_token": if allow_edits { Value::String(edit_token) } else { Value::Null },
         "revision": revision,
+        // The numbers and IDs Luna filled in, by question id, so the thank-you
+        // page can show them.
+        "generated": Value::Object(generated),
     })))
+}
+
+/// A fresh random ID for a `uuid` question.
+fn new_uuid() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// The values Luna wrote for the numbered and ID questions, read from a
+/// stored answer set.
+fn generated_values(
+    answers: &Map<String, Value>,
+    number_ids: &[String],
+    uuid_ids: &[String],
+) -> Map<String, Value> {
+    number_ids
+        .iter()
+        .chain(uuid_ids)
+        .filter_map(|id| answers.get(id).map(|v| (id.clone(), v.clone())))
+        .collect()
 }
 
 /// `GET /s/{token}/respond?edit_token=…` — a returning respondent re-fetches
@@ -2164,9 +2410,18 @@ fn attachments_in(
 ) -> std::collections::HashSet<String> {
     form_questions(doc)
         .into_iter()
-        .filter(|q| q.get("type").and_then(|t| t.as_str()) == Some("file"))
+        .filter(|q| {
+            q.get("type")
+                .and_then(|t| t.as_str())
+                .is_some_and(|t| FILE_TYPES.contains(&t))
+        })
         .filter_map(|q| q.get("id").and_then(|id| id.as_str()))
-        .filter_map(|id| answers.get(id).and_then(|v| v.as_str()))
+        .filter_map(|id| answers.get(id))
+        .flat_map(|value| match value {
+            // A multiple-file answer names several uploads.
+            Value::Array(items) => items.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
+            other => other.as_str().into_iter().collect(),
+        })
         .filter(|name| upload_name_ok(name))
         .map(str::to_string)
         .collect()
@@ -2285,9 +2540,11 @@ async fn respond_upload_inner(
     }
     // Attachments only exist to answer a file question — a form without one
     // takes no uploads, so the link can't be used as free storage.
-    let has_file_question = form_questions(&doc)
-        .iter()
-        .any(|q| q.get("type").and_then(|t| t.as_str()) == Some("file"));
+    let has_file_question = form_questions(&doc).iter().any(|q| {
+        q.get("type")
+            .and_then(|t| t.as_str())
+            .is_some_and(|t| FILE_TYPES.contains(&t))
+    });
     if !has_file_question {
         return Err(json_error(
             StatusCode::BAD_REQUEST,

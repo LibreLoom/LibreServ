@@ -19,6 +19,7 @@ import {
   seedForm,
   seedFormSnapshot,
   serializeForm,
+  setFormField,
   setFormOptionLabel,
   setFormTitle,
 } from "./formYDoc.js";
@@ -72,7 +73,7 @@ describe("formYDoc", () => {
           image: "photos/cake.jpg",
           imageAlt: "A layered cake",
           config: { options: ["Yes", "No"], allowOther: true },
-          logic: { questionId: "q_0", equals: "yes" },
+          logic: { conditions: { type: "group", operator: "and", children: [{ type: "condition", questionId: "q_0", op: "equals", value: "yes" }] }, actions: ["hide"] },
         },
       ],
     });
@@ -94,7 +95,7 @@ describe("formYDoc", () => {
     expect(read.questions[0].imageAlt).toBe("A layered cake");
     expect(read.questions[0].config.allowOther).toBe(true);
     expect(read.questions[0].config.options).toEqual(["Yes", "No"]);
-    expect(read.questions[0].logic).toEqual({ questionId: "q_0", equals: "yes" });
+    expect(read.questions[0].logic).toEqual({ conditions: { type: "group", operator: "and", children: [{ type: "condition", questionId: "q_0", op: "equals", value: "yes" }] }, actions: ["hide"] });
     doc.destroy();
   });
 
@@ -156,8 +157,8 @@ describe("formYDoc", () => {
     const doc = new Y.Doc();
     seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));
     addFormQuestion(doc, { v: 1, id: "a", type: "yes_no", label: "Coming?", config: {} });
-    addFormQuestion(doc, { v: 1, id: "b", type: "short_text", label: "Meal", config: {}, logic: { questionId: "a", equals: "no" } });
-    addFormQuestion(doc, { v: 1, id: "c", type: "short_text", label: "Car", config: {}, logic: { questionId: "a", equals: "no" } });
+    addFormQuestion(doc, { v: 1, id: "b", type: "short_text", label: "Meal", config: {}, logic: { conditions: { type: "group", operator: "and", children: [{ type: "condition", questionId: "a", op: "equals", value: "no" }] }, actions: ["hide"] } });
+    addFormQuestion(doc, { v: 1, id: "c", type: "short_text", label: "Car", config: {}, logic: { conditions: { type: "group", operator: "and", children: [{ type: "condition", questionId: "a", op: "equals", value: "no" }] }, actions: ["hide"] } });
     moveFormQuestion(doc, 1, 0); // b now before its trigger
     expect(readForm(doc).questions.find((q) => q.id === "b").logic).toBeUndefined();
     const removed = removeFormQuestion(doc, "a");
@@ -214,6 +215,93 @@ describe("formYDoc", () => {
     const doc = new Y.Doc();
     expect(repairQuestionIds(doc, () => "unused")).toBe(false);
     expect(formIsEmpty(doc)).toBe(true);
+    doc.destroy();
+  });
+  it("keeps new question keys, config keys and form variables as their own entries", () => {
+    const doc = new Y.Doc();
+    const group = { type: "group", operator: "or", children: [{ type: "condition", questionId: "a", op: "is_empty" }] };
+    seedForm(doc, JSON.stringify({
+      version: 2,
+      title: "T",
+      variables: [{ id: "v_1", name: "Total", expression: "1 + 1" }],
+      questions: [
+        { id: "a", type: "short_text", label: "A", config: {} },
+        { id: "s", type: "section", label: "Page", afterSection: "submit", width: "half" },
+        {
+          id: "m",
+          type: "matrix",
+          label: "M",
+          config: { rows: ["R1"], columns: ["C1", "C2"], step: 5, maxLength: 20, mask: "99-99", url: "https://example.com" },
+          routes: { Yes: "s" },
+          logic: { conditions: group, actions: ["require", "enable"] },
+        },
+      ],
+    }));
+    const read = readForm(doc);
+    expect(read.variables).toEqual([{ id: "v_1", name: "Total", expression: "1 + 1" }]);
+    expect(read.questions[1].afterSection).toBe("submit");
+    expect(read.questions[1].width).toBe("half");
+    expect(read.questions[2].config).toMatchObject({ rows: ["R1"], columns: ["C1", "C2"], step: 5, maxLength: 20, mask: "99-99" });
+    expect(read.questions[2].routes).toEqual({ Yes: "s" });
+    expect(read.questions[2].logic).toEqual({ conditions: group, actions: ["require", "enable"] });
+    doc.destroy();
+  });
+
+  it("merges two people changing different keys of one question", () => {
+    const first = new Y.Doc();
+    seedForm(first, JSON.stringify({ version: 2, title: "T", questions: [{ id: "m", type: "matrix", label: "M", config: { rows: ["R"], columns: ["C"] } }] }));
+    const second = new Y.Doc();
+    Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
+    patchFormQuestion(first, "m", { config: { rows: ["R", "R2"] }, width: "half" });
+    patchFormQuestion(second, "m", { config: { columns: ["C", "C2"] }, routes: { Yes: "s" } });
+    Y.applyUpdate(first, Y.encodeStateAsUpdate(second));
+    Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
+    const read = readForm(first).questions[0];
+    expect(read.config.rows).toEqual(["R", "R2"]);
+    expect(read.config.columns).toEqual(["C", "C2"]);
+    expect(read.width).toBe("half");
+    expect(read.routes).toEqual({ Yes: "s" });
+    expect(readForm(second)).toEqual(readForm(first));
+    first.destroy();
+    second.destroy();
+  });
+
+  it("patches logic, extras and form fields, and clears them with null", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [{ id: "a", type: "short_text", label: "A", config: {} }] }));
+    const logic = { conditions: { type: "group", operator: "and", children: [] }, actions: ["hide"] };
+    patchFormQuestion(doc, "a", { logic, afterSection: "submit", config: { step: 2 } });
+    setFormField(doc, "variables", [{ id: "v", name: "N", expression: "1" }]);
+    let read = readForm(doc);
+    expect(read.questions[0].logic).toEqual(logic);
+    expect(read.questions[0].afterSection).toBe("submit");
+    expect(read.questions[0].config.step).toBe(2);
+    expect(read.variables).toHaveLength(1);
+    patchFormQuestion(doc, "a", { logic: null, afterSection: null, config: { step: null } });
+    setFormField(doc, "variables", null);
+    read = readForm(doc);
+    expect(read.questions[0]).not.toHaveProperty("logic");
+    expect(read.questions[0]).not.toHaveProperty("afterSection");
+    expect(read.questions[0].config).not.toHaveProperty("step");
+    expect(read).not.toHaveProperty("variables");
+    doc.destroy();
+  });
+
+  it("drops routes and sections that point at a removed section", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({
+      version: 2,
+      title: "T",
+      questions: [
+        { id: "q", type: "choice", label: "Q", config: { options: ["Yes", "No"] }, routes: { Yes: "s2", No: "submit" } },
+        { id: "s1", type: "section", label: "One", afterSection: "s2" },
+        { id: "s2", type: "section", label: "Two" },
+      ],
+    }));
+    removeFormQuestion(doc, "s2");
+    const read = readForm(doc);
+    expect(read.questions[0].routes).toEqual({ No: "submit" });
+    expect(read.questions[1]).not.toHaveProperty("afterSection");
     doc.destroy();
   });
 });

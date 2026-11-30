@@ -7,10 +7,16 @@ import {
   visibleQuestions,
 } from "./questionTypes.js";
 
+/** @returns {any} */
+const when = (questionId, value) => ({
+  conditions: { type: "group", operator: "and", children: [{ type: "condition", questionId, op: "contains", value }] },
+  actions: ["hide"],
+});
+
 const questions = [
   { id: "q1", type: "yes_no", label: "Coming?" },
-  { id: "q2", type: "short_text", label: "Name", logic: { questionId: "q1", equals: "no" } },
-  { id: "q3", type: "email", label: "Email", logic: { questionId: "q2", equals: "skip-me" } },
+  { id: "q2", type: "short_text", label: "Name", logic: when("q1", "no") },
+  { id: "q3", type: "email", label: "Email", logic: when("q2", "skip-me") },
 ];
 
 describe("question skip and summaries", () => {

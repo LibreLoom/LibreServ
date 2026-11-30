@@ -14,6 +14,9 @@
 //! - `form_meta(id = 1, revision)` — bumped on every write; the editor uses
 //!   it to refuse a stale save instead of overwriting answers that arrived
 //!   while someone was editing.
+//! - `counters(question_id, last)` — the last number handed out to each
+//!   auto-numbered question. Only ever moves up: deleting responses or
+//!   clearing the form does not lower it, so a number never repeats.
 //!
 //! The file is authoritative, so it is safe to copy only through
 //! [`snapshot_db`] (or the SQLite backup API on the caller's side). A raw
@@ -30,8 +33,9 @@ use serde_json::{Map, Value};
 
 use crate::drives::layout::Layout;
 
-/// Current schema version; stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 1;
+/// Current schema version; stored in `PRAGMA user_version`. Version 2 adds
+/// the `counters` table.
+const SCHEMA_VERSION: i64 = 2;
 
 /// Largest database the browser editor will load. The API can still read a
 /// larger form page by page; this limit only protects the whole-file editor.
@@ -319,9 +323,11 @@ pub fn install_upload(dest: &Path, bytes: &[u8], revision: i64) -> Result<()> {
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 revision INTEGER NOT NULL
             );
-            INSERT OR IGNORE INTO form_meta (id, revision) VALUES (1, 0);
-            PRAGMA user_version = 1;",
+            INSERT OR IGNORE INTO form_meta (id, revision) VALUES (1, 0);",
         )?;
+        // Creates any table an older upload lacks (such as `counters`).
+        init_schema(&conn)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         conn.execute(
             "UPDATE form_meta SET revision = ?1 WHERE id = 1",
             params![revision],
@@ -674,16 +680,44 @@ impl FormStore {
         answers: &Map<String, Value>,
     ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO responses (id, edit_hash, sent_at, changed_at, deleted)
-             VALUES (?1, ?2, ?3, ?3, 0)",
-            params![id, edit_hash, at],
-        )
-        .context("insert form response")?;
-        insert_answers(&tx, id, answers)?;
-        bump(&tx)?;
+        insert_new_response(&tx, id, edit_hash, at, answers)?;
         tx.commit().context("commit form response")?;
         Ok(())
+    }
+
+    /// Append a brand-new response and fill each auto-numbered question with
+    /// the next value from its counter. The counters and the response are
+    /// written in one transaction, so two submissions never share a number.
+    /// Returns the answers as stored, including the generated numbers.
+    pub fn insert_with_numbers(
+        &mut self,
+        id: &str,
+        edit_hash: &str,
+        at: i64,
+        answers: &Map<String, Value>,
+        number_questions: &[String],
+    ) -> Result<Map<String, Value>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut stored = answers.clone();
+        let mut seen = std::collections::HashSet::new();
+        for question_id in number_questions {
+            if !seen.insert(question_id.as_str()) {
+                continue;
+            }
+            let last: i64 = tx
+                .query_row(
+                    "INSERT INTO counters (question_id, last) VALUES (?1, 1)
+                     ON CONFLICT (question_id) DO UPDATE SET last = last + 1
+                     RETURNING last",
+                    params![question_id],
+                    |row| row.get(0),
+                )
+                .context("advance form question number")?;
+            stored.insert(question_id.clone(), Value::from(last));
+        }
+        insert_new_response(&tx, id, edit_hash, at, &stored)?;
+        tx.commit().context("commit form response")?;
+        Ok(stored)
     }
 
     /// Replace an existing response's answers and change time.
@@ -793,6 +827,25 @@ fn bump(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The response row, its answers and the revision bump, inside the caller's
+/// transaction.
+fn insert_new_response(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    edit_hash: &str,
+    at: i64,
+    answers: &Map<String, Value>,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO responses (id, edit_hash, sent_at, changed_at, deleted)
+         VALUES (?1, ?2, ?3, ?3, 0)",
+        params![id, edit_hash, at],
+    )
+    .context("insert form response")?;
+    insert_answers(tx, id, answers)?;
+    bump(tx)
+}
+
 fn insert_answers(
     tx: &rusqlite::Transaction<'_>,
     response_id: &str,
@@ -830,6 +883,10 @@ fn init_schema(conn: &Connection) -> Result<()> {
             PRIMARY KEY (response_id, question_id)
         );
         CREATE INDEX IF NOT EXISTS answers_question ON answers(question_id, value);
+        CREATE TABLE IF NOT EXISTS counters (
+            question_id TEXT PRIMARY KEY,
+            last INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS form_meta (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             revision INTEGER NOT NULL
@@ -1002,5 +1059,104 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.lines().count(), 1);
         assert!(text.contains("\"no\""));
+    }
+
+    fn number_store() -> (tempfile::TempDir, FormStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let form = form_path(dir.path(), "rsvp.lunaform");
+        let db = db_path_for(&form).unwrap();
+        let store = FormStore::open(&db).unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn numbers_count_up_in_order_and_keep_other_answers() {
+        let (_dir, mut store) = number_store();
+        let q = vec!["num".to_string()];
+        for (i, id) in ["r1", "r2", "r3"].iter().enumerate() {
+            let n = i as i64 + 1;
+            let stored = store
+                .insert_with_numbers(id, "hash", n, &answers(&[("name", json!("Ada"))]), &q)
+                .unwrap();
+            assert_eq!(stored["num"], json!(n));
+            assert_eq!(stored["name"], json!("Ada"));
+            let saved = store.get(id).unwrap().unwrap();
+            assert_eq!(saved.answers["num"], json!(n));
+        }
+    }
+
+    #[test]
+    fn numbers_continue_after_deletes_and_never_repeat() {
+        let (_dir, mut store) = number_store();
+        let q = vec!["num".to_string()];
+        let first = store
+            .insert_with_numbers("r1", "h1", 1, &answers(&[]), &q)
+            .unwrap();
+        let second = store
+            .insert_with_numbers("r2", "h2", 2, &answers(&[]), &q)
+            .unwrap();
+        assert_eq!(first["num"], json!(1));
+        assert_eq!(second["num"], json!(2));
+
+        assert!(store.delete("r1").unwrap());
+        assert!(store.delete("r2").unwrap());
+        assert_eq!(store.live_count().unwrap(), 0);
+
+        let third = store
+            .insert_with_numbers("r3", "h3", 3, &answers(&[]), &q)
+            .unwrap();
+        assert_eq!(third["num"], json!(3));
+        assert!(store.delete("r3").unwrap());
+
+        let fourth = store
+            .insert_with_numbers("r4", "h4", 4, &answers(&[]), &q)
+            .unwrap();
+        assert_eq!(fourth["num"], json!(4));
+    }
+
+    #[test]
+    fn clear_keeps_counting() {
+        let (_dir, mut store) = number_store();
+        let q = vec!["num".to_string()];
+        store
+            .insert_with_numbers("r1", "h1", 1, &answers(&[]), &q)
+            .unwrap();
+        store
+            .insert_with_numbers("r2", "h2", 2, &answers(&[]), &q)
+            .unwrap();
+        store.clear().unwrap();
+        assert_eq!(store.live_count().unwrap(), 0);
+
+        let after = store
+            .insert_with_numbers("r3", "h3", 3, &answers(&[]), &q)
+            .unwrap();
+        assert_eq!(after["num"], json!(3));
+        assert_eq!(store.live_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn two_questions_count_independently() {
+        let (_dir, mut store) = number_store();
+        let both = vec!["a".to_string(), "b".to_string()];
+        let only_a = vec!["a".to_string()];
+        let only_b = vec!["b".to_string()];
+
+        let r1 = store
+            .insert_with_numbers("r1", "h1", 1, &answers(&[]), &both)
+            .unwrap();
+        assert_eq!(r1["a"], json!(1));
+        assert_eq!(r1["b"], json!(1));
+
+        let r2 = store
+            .insert_with_numbers("r2", "h2", 2, &answers(&[]), &only_a)
+            .unwrap();
+        assert_eq!(r2["a"], json!(2));
+        assert!(!r2.contains_key("b"));
+
+        let r3 = store
+            .insert_with_numbers("r3", "h3", 3, &answers(&[]), &only_b)
+            .unwrap();
+        assert_eq!(r3["b"], json!(2));
+        assert!(!r3.contains_key("a"));
     }
 }

@@ -7,7 +7,11 @@
  * their own `v` fields.
  */
 
-export const FORM_DOC_VERSION = 1;
+/**
+ * The envelope version this build writes. Readers accept any version up to
+ * and including this one and refuse anything newer.
+ */
+export const FORM_DOC_VERSION = 2;
 export const FORM_FILE_SUFFIX = ".lunaform";
 export const RESPONSES_SUFFIX = ".lunaform.responses.sqlite";
 
@@ -23,7 +27,7 @@ export function responsesSiblingPath(formPath) {
   return `${dir}.${stem}${RESPONSES_SUFFIX}`;
 }
 
-/** A fresh, valid v1 form document. */
+/** A fresh, valid form document at `FORM_DOC_VERSION`. */
 export function blankFormDocument(title = "Untitled form") {
   return {
     version: FORM_DOC_VERSION,
@@ -101,10 +105,21 @@ export function canonicalSettings(raw) {
 }
 
 /**
+ * A question's `logic` written before section routing: a bare `questionId`
+ * on the logic object with no `conditions` list. Old forms are not migrated,
+ * so these are dropped on parse.
+ * @param {unknown} logic
+ */
+function isLegacyLogic(logic) {
+  return isObject(logic) && typeof logic.questionId === "string" && logic.conditions === undefined;
+}
+
+/**
  * Parse a `.lunaform` file. Empty files count as a brand-new form (the New
  * menu writes real content, but a user can also create an empty file by
- * hand). Unknown versions refuse to open with a plain-language error rather
- * than risk mangling a newer format.
+ * hand). Versions up to `FORM_DOC_VERSION` open; anything newer refuses with
+ * a plain-language error rather than risk mangling a newer format. Questions
+ * carrying the legacy logic shape lose their `logic` key.
  *
  * @param {string} text
  * @returns {{ ok: boolean, doc?: any, error?: string }}
@@ -141,7 +156,12 @@ export function parseFormDocument(text) {
   if (typeof doc.description !== "string") doc.description = "";
   doc.settings = canonicalSettings(raw.settings);
   doc.questions = Array.isArray(raw.questions)
-    ? raw.questions.filter(isObject)
+    ? raw.questions.filter(isObject).map((question) => {
+        if (!isLegacyLogic(question.logic)) return question;
+        const next = { ...question };
+        delete next.logic;
+        return next;
+      })
     : [];
   return { ok: true, doc };
 }
