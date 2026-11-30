@@ -2165,9 +2165,17 @@ fn validate_answers(
     // cost them everything they typed.
     debug_assert!(answers.keys().all(|k| known.contains_key(k.as_str())));
     let today = local_ymd(crate::db::now_unix());
+    // Variables are computed once from every answer, then read by the
+    // conditions in `compute_flow`, the same way the browser does it.
+    let variable_defs = doc
+        .get("variables")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let variables = formula::evaluate_variables(variable_defs, answers, &today);
     // `compute_flow` also hides every block on a page the respondent never
     // reaches, so `visible` below already means "reachable".
-    let states = logic::compute_flow(&owned, answers, &today);
+    let states = logic::compute_flow(&owned, answers, &variables, &today);
     for question in &owned {
         let Some(id) = question.get("id").and_then(|i| i.as_str()) else {
             continue;

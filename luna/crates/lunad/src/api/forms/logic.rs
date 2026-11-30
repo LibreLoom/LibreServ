@@ -361,43 +361,27 @@ fn is_input(item: &Value) -> bool {
             .is_some_and(is_layout_type)
 }
 
-/// Whether a condition tree reads a variable (`v_...`). The server has no
-/// formula engine, so a rule that reads one cannot be decided here.
-fn reads_variable(node: &Value, depth: usize) -> bool {
-    if depth > MAX_GROUP_DEPTH {
-        return false;
-    }
-    let Some(obj) = node.as_object() else {
-        return false;
-    };
-    match obj.get("type").and_then(|v| v.as_str()) {
-        Some("group") => group_children(obj)
-            .iter()
-            .any(|child| reads_variable(child, depth + 1)),
-        Some("condition") => ["questionId", "valueQuestionId"].iter().any(|key| {
-            obj.get(*key)
-                .and_then(|v| v.as_str())
-                .is_some_and(|id| id.starts_with("v_"))
-        }),
-        _ => false,
-    }
-}
-
 /// The state of every item, keyed by id, in display order. Mirrors
 /// `itemStates` in `formLogic.js`: a condition can only read an input item
 /// that comes earlier and is still visible, and a hidden section hides every
 /// item after it up to the next section. Page routing is applied on top by
 /// `compute_flow`. `today` is `YYYY-MM-DD`.
 ///
-/// Variables are not evaluated on the server. An item whose rule reads a
-/// variable keeps its plain state (shown, enabled, not required), so the
-/// server never rejects an answer over something only the browser can work
-/// out.
+/// `variables` holds the evaluated value of each variable (`v_...`), from
+/// `formula::evaluate_variables`. A condition reads a variable from it, and a
+/// variable is never blocked by order, because it is computed from every
+/// answer. A variable with no value reads as an empty answer.
 fn item_states(
     items: &[&Value],
     answers: &Map<String, Value>,
+    variables: &HashMap<String, Value>,
     today: &str,
 ) -> HashMap<String, QuestionState> {
+    // Variable ids (`v_`) and question ids (`q_`) never collide, so one scope holds both.
+    let mut scope = answers.clone();
+    for (id, value) in variables {
+        scope.insert(id.clone(), value.clone());
+    }
     let mut index_by_id: HashMap<&str, usize> = HashMap::new();
     for (index, item) in items.iter().enumerate() {
         if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
@@ -414,23 +398,19 @@ fn item_states(
             enabled: true,
         };
         let rule = item.get("logic").and_then(|l| l.as_object());
-        let undecidable = rule
-            .and_then(|l| l.get("conditions"))
-            .is_some_and(|c| reads_variable(c, 0));
-        if undecidable {
-            state.required = false;
-        } else if let Some(actions) = rule
+        if let Some(actions) = rule
             .and_then(|l| l.get("actions"))
             .and_then(|a| a.as_array())
         {
             let can_read = |id: &str| {
-                index_by_id.get(id).is_some_and(|&earlier| {
-                    earlier < index && visible[earlier] && is_input(items[earlier])
-                })
+                variables.contains_key(id)
+                    || index_by_id.get(id).is_some_and(|&earlier| {
+                        earlier < index && visible[earlier] && is_input(items[earlier])
+                    })
             };
             let matched = rule
                 .and_then(|l| l.get("conditions"))
-                .is_some_and(|c| evaluate_node(c, answers, today, 0, Some(&can_read as CanRead<'_>)));
+                .is_some_and(|c| evaluate_node(c, &scope, today, 0, Some(&can_read as CanRead<'_>)));
             apply_actions(
                 &mut state.visible,
                 &mut state.required,
@@ -636,13 +616,14 @@ pub(super) fn reachable_item_ids(
 /// The state of every block for these answers. Mirrors `computeFlow` in
 /// `formFlow.js`: `item_states` first, then page routing. A block on a page
 /// the respondent never reaches is hidden, not required and disabled, and a
-/// layout block is never required.
+/// layout block is never required. `variables` holds the evaluated value of each variable.
 pub fn compute_flow(
     questions: &[&Value],
     answers: &Map<String, Value>,
+    variables: &HashMap<String, Value>,
     today: &str,
 ) -> HashMap<String, QuestionState> {
-    let mut states = item_states(questions, answers, today);
+    let mut states = item_states(questions, answers, variables, today);
     let reachable = reachable_item_ids(questions, answers, &states);
     for block in questions {
         let id = id_of(block).to_string();
@@ -763,10 +744,10 @@ mod tests {
     fn routing_walks_jumps_and_stops_at_submit() {
         let form = flow_form();
         let list: Vec<&Value> = form.iter().collect();
-        let go = compute_flow(&list, &answers(json!({ "q1": "Go" })), TODAY);
+        let go = compute_flow(&list, &answers(json!({ "q1": "Go" })), &HashMap::new(), TODAY);
         assert!(go["q2"].visible && go["q3"].visible);
         assert!(!go["q4"].visible && !go["q4"].required);
-        let skip = compute_flow(&list, &answers(json!({ "q1": "Skip" })), TODAY);
+        let skip = compute_flow(&list, &answers(json!({ "q1": "Skip" })), &HashMap::new(), TODAY);
         assert!(!skip["q2"].visible && !skip["q2"].required);
         assert!(skip["q3"].visible);
     }
@@ -779,7 +760,7 @@ mod tests {
             "logic": { "conditions": group("and", vec![eq("q1", "Never")]), "actions": ["show"] }
         });
         let list: Vec<&Value> = form.iter().collect();
-        let flow = compute_flow(&list, &answers(json!({ "q1": "Go" })), TODAY);
+        let flow = compute_flow(&list, &answers(json!({ "q1": "Go" })), &HashMap::new(), TODAY);
         assert!(!flow["q2"].visible);
         assert!(flow["q3"].visible);
     }
@@ -793,7 +774,7 @@ mod tests {
             json!({ "id": "b", "type": "short_text" }),
         ];
         let list: Vec<&Value> = form.iter().collect();
-        let flow = compute_flow(&list, &Map::new(), TODAY);
+        let flow = compute_flow(&list, &Map::new(), &HashMap::new(), TODAY);
         assert!(flow["a"].visible && flow["b"].visible);
     }
 
@@ -811,7 +792,7 @@ mod tests {
             }),
         ];
         let list: Vec<&Value> = form.iter().collect();
-        let flow = compute_flow(&list, &answers(json!({ "q1": "no", "q2": "skip-me" })), TODAY);
+        let flow = compute_flow(&list, &answers(json!({ "q1": "no", "q2": "skip-me" })), &HashMap::new(), TODAY);
         assert!(!flow["q2"].visible);
         assert!(flow["q3"].visible);
     }
@@ -826,7 +807,7 @@ mod tests {
 
     fn states(form: &[Value], given: Value) -> HashMap<String, QuestionState> {
         let list: Vec<&Value> = form.iter().collect();
-        item_states(&list, &answers(given), TODAY)
+        item_states(&list, &answers(given), &HashMap::new(), TODAY)
     }
 
     #[test]
@@ -974,7 +955,7 @@ mod tests {
     fn layout_blocks_are_never_required() {
         let form = vec![json!({ "id": "h", "type": "heading", "required": true })];
         let list: Vec<&Value> = form.iter().collect();
-        assert!(!compute_flow(&list, &Map::new(), TODAY)["h"].required);
+        assert!(!compute_flow(&list, &Map::new(), &HashMap::new(), TODAY)["h"].required);
     }
 
     #[test]
@@ -986,7 +967,14 @@ mod tests {
         for case in vectors {
             let questions = case["questions"].as_array().unwrap();
             let list: Vec<&Value> = questions.iter().collect();
-            let flow = compute_flow(&list, case["answers"].as_object().unwrap(), TODAY);
+            let given = case["answers"].as_object().unwrap();
+            let defs: Vec<Value> = case
+                .get("variables")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let variables = super::super::formula::evaluate_variables(&defs, given, TODAY);
+            let flow = compute_flow(&list, given, &variables, TODAY);
             for (id, want) in case["expect"].as_object().unwrap() {
                 let want: Vec<bool> = want
                     .as_array()
@@ -1007,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_that_reads_a_variable_is_left_alone() {
+    fn a_variable_with_no_value_reads_as_an_empty_answer() {
         let form = vec![
             json!({ "id": "q1", "type": "short_text" }),
             json!({
@@ -1020,8 +1008,33 @@ mod tests {
             }),
         ];
         let got = states(&form, json!({ "q1": "x" }));
-        assert!(got["q2"].visible && !got["q2"].required);
-        assert!(got["q3"].visible);
+        assert!(got["q2"].visible && got["q2"].required);
+        assert!(!got["q3"].visible);
+    }
+
+    #[test]
+    fn a_rule_driven_by_a_variable() {
+        let form = vec![
+            json!({ "id": "q1", "type": "short_text" }),
+            json!({
+                "id": "q2", "type": "short_text",
+                "logic": rule(
+                    items_group("and", vec![json!({
+                        "type": "condition", "questionId": "v_total",
+                        "op": "greater_than", "value": 3
+                    })]),
+                    json!(["show", "require"])
+                )
+            }),
+        ];
+        let list: Vec<&Value> = form.iter().collect();
+        let mut variables = HashMap::new();
+        variables.insert("v_total".to_string(), json!(5));
+        let big = item_states(&list, &Map::new(), &variables, TODAY);
+        assert!(big["q2"].visible && big["q2"].required);
+        variables.insert("v_total".to_string(), json!(1));
+        let small = item_states(&list, &Map::new(), &variables, TODAY);
+        assert!(!small["q2"].visible && !small["q2"].required);
     }
 
     fn route_text(id: &str) -> Value {
@@ -1052,7 +1065,7 @@ mod tests {
     fn reachable_ids(form: &[Value], given: Value) -> Vec<String> {
         let list: Vec<&Value> = form.iter().collect();
         let given = answers(given);
-        let states = item_states(&list, &given, TODAY);
+        let states = item_states(&list, &given, &HashMap::new(), TODAY);
         let mut ids: Vec<String> = reachable_item_ids(&list, &given, &states)
             .into_iter()
             .collect();
@@ -1269,7 +1282,7 @@ mod tests {
             json!({ "id": "q1", "type": "short_text", "required": true }),
         ];
         let list: Vec<&Value> = form.iter().collect();
-        let flow = compute_flow(&list, &answers(json!({ "c1": "No" })), TODAY);
+        let flow = compute_flow(&list, &answers(json!({ "c1": "No" })), &HashMap::new(), TODAY);
         assert!(!flow["s1"].visible && !flow["s1"].required && !flow["s1"].enabled);
         assert!(!flow["q1"].visible && !flow["q1"].required && !flow["q1"].enabled);
         assert!(flow["c1"].visible);

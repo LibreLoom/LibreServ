@@ -167,5 +167,63 @@
     "questions": [{ "id": "h", "type": "heading", "required": true }],
     "answers": {},
     "expect": { "h": [true, false, true] }
+  },
+  {
+    "name": "a variable shows, hides and requires a question",
+    "variables": [{ "id": "v_double", "name": "Double", "expression": "{q_a} * 2" }],
+    "questions": [
+      { "id": "q_a", "type": "number" },
+      {
+        "id": "q_show",
+        "type": "short_text",
+        "logic": {
+          "conditions": {
+            "type": "group",
+            "operator": "and",
+            "items": [{ "type": "condition", "questionId": "v_double", "op": "greater_than", "value": 5 }]
+          },
+          "actions": ["show"]
+        }
+      },
+      {
+        "id": "q_req",
+        "type": "short_text",
+        "logic": {
+          "conditions": {
+            "type": "group",
+            "operator": "and",
+            "items": [{ "type": "condition", "questionId": "v_double", "op": "greater_than", "value": 5 }]
+          },
+          "actions": ["require"]
+        }
+      }
+    ],
+    "answers": { "q_a": 9 },
+    "expect": {
+      "q_a": [true, false, true],
+      "q_show": [true, false, true],
+      "q_req": [true, true, true]
+    }
+  },
+  {
+    "name": "a variable that does not match leaves the rule off",
+    "variables": [{ "id": "v_double", "name": "Double", "expression": "{q_a} * 2" }],
+    "questions": [
+      { "id": "q_a", "type": "number" },
+      {
+        "id": "q_show",
+        "type": "short_text",
+        "logic": {
+          "conditions": {
+            "type": "group",
+            "operator": "and",
+            "items": [{ "type": "condition", "questionId": "v_double", "op": "greater_than", "value": 5 }]
+          },
+          "actions": ["show"]
+        }
+      }
+    ],
+    "answers": { "q_a": 1 },
+    "expect": { "q_show": [false, false, true] }
   }
 ]

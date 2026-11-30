@@ -1962,3 +1962,122 @@ describe("FormResponder unfinished answers", () => {
     expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
   });
 });
+
+/**
+ * A form with the given questions and variables, otherwise the shared FORM settings.
+ * @param {any[]} questions
+ * @param {any[]} [variables]
+ * @returns {any}
+ */
+function formulaForm(questions, variables = []) {
+  return { ...FORM, questions, variables };
+}
+
+describe("FormResponder formulas", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("shows a total in a text block that updates live as the answers change", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(
+      formulaForm(
+        [
+          { id: "q_amt", type: "number", label: "Amount" },
+          { id: "t_total", type: "text", label: "Total so far: {{total}}" },
+        ],
+        [{ id: "v_total", name: "total", expression: "{q_amt} * 2" }],
+      ),
+    );
+    expect(await screen.findByText("Total so far: 0")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "5" } });
+    expect(await screen.findByText("Total so far: 10")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "7.5" } });
+    expect(await screen.findByText("Total so far: 15")).toBeInTheDocument();
+  });
+
+  it("fills {{name}} in section titles, section descriptions, headings and help text", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(
+      formulaForm(
+        [
+          { id: "s_1", type: "section", label: "Part {{who}}", help: "About {{who}}" },
+          { id: "h_1", type: "heading", label: "Hello {{who}}" },
+          { id: "q_name", type: "short_text", label: "Your name", help: "Name is {{who}}" },
+        ],
+        [{ id: "v_who", name: "who", expression: "concat({q_name})" }],
+      ),
+    );
+    fireEvent.change(await screen.findByRole("textbox", { name: "Your name" }), { target: { value: "Sam" } });
+    expect(await screen.findByText("Part Sam")).toBeInTheDocument();
+    expect(screen.getByText("About Sam")).toBeInTheDocument();
+    expect(screen.getByText("Hello Sam")).toBeInTheDocument();
+    expect(screen.getByText("Name is Sam")).toBeInTheDocument();
+  });
+
+  it("never sends a variable as an answer, only the questions the person answered", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(
+      formulaForm(
+        [
+          { id: "q_amt", type: "number", label: "Amount" },
+          { id: "t_total", type: "text", label: "Total so far: {{total}}" },
+        ],
+        [{ id: "v_total", name: "total", expression: "{q_amt} * 2" }],
+      ),
+    );
+    fireEvent.change(await screen.findByLabelText("Amount"), { target: { value: "5" } });
+    expect(await screen.findByText("Total so far: 10")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_amt: 5 });
+  });
+
+  it("starts a question from a formula prefill, using the variables, and sends that value", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(
+      formulaForm(
+        [{ id: "q_n", type: "number", label: "Guests", prefill: "={v_base} + 5" }],
+        [{ id: "v_base", name: "base", expression: "10" }],
+      ),
+    );
+    expect(await screen.findByLabelText("Guests")).toHaveValue(15);
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_n: 15 });
+  });
+
+  it("starts a question empty when its formula prefill does not parse", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formulaForm([{ id: "q_2", type: "short_text", label: "Your name", prefill: "=2 +" }]));
+    expect(await screen.findByRole("textbox", { name: "Your name" })).toHaveValue("");
+  });
+
+  it("turns a number formula result into text on a text question", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formulaForm([{ id: "q_t", type: "short_text", label: "Code", prefill: "=2 + 3" }]));
+    expect(await screen.findByRole("textbox", { name: "Code" })).toHaveValue("5");
+  });
+
+  it("ignores a formula result that is not one of a choice question's options", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(
+      formulaForm([{ id: "q_c", type: "choice", label: "Pick", options: ["A", "B"], prefill: "=7" }]),
+    );
+    expect(await screen.findByText("Pick")).toBeInTheDocument();
+    expect(screen.getAllByRole("radio").every((r) => !(/** @type {HTMLInputElement} */ (r).checked))).toBe(true);
+  });
+
+  it("does not break when a variable entry is null or has no id", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(
+      formulaForm(
+        [{ id: "q_amt", type: "number", label: "Amount" }],
+        [null, { name: "no id", expression: "1" }, { id: "v_ok", name: "ok", expression: "2" }],
+      ),
+    );
+    expect(await screen.findByLabelText("Amount")).toBeInTheDocument();
+  });
+});

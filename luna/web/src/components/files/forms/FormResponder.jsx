@@ -14,6 +14,7 @@ import { cleanRedirectUrl, newEditToken } from "../../../lib/formDocument.js";
 import { clearDraft, draftKey, formFingerprint, loadDraft, saveDraft } from "../../../lib/formDraft.js";
 import { computeFlow, isLayoutType } from "../../../lib/formFlow.js";
 import { prefillFromSearch } from "../../../lib/formPrefill.js";
+import { evaluateFormula, evaluateVariables, interpolate, parseFormula } from "../../../lib/formFormula.js";
 import { buildPages, nextPageIndex, reachablePages } from "../../../lib/formRouting.js";
 import { checkAnswer } from "../../../lib/formAnswerShape.js";
 import { LayoutBlock, PageNav, PageProgress, SectionHeader } from "./ResponderBlocks.jsx";
@@ -58,21 +59,44 @@ function localToday(now = new Date()) {
 }
 
 /**
+ * A prefill written as a formula (it starts with =) is run once, against no
+ * answers, when a fresh response starts. A broken formula or a blank result
+ * starts the question empty.
+ * @param {string} src the formula after the leading =
+ * @param {Record<string, number | string | boolean>} variableValues
+ * @returns {unknown}
+ */
+function formulaPrefill(src, variableValues) {
+  const parsed = parseFormula(src);
+  if (!parsed.ok) return undefined;
+  const value = evaluateFormula(parsed.ast, { answers: {}, variables: variableValues, today: localToday() });
+  return value === "" ? undefined : value;
+}
+
+/**
  * The answer a question starts with, from its own prefill setting, or
  * `undefined` when it sets none. A choice prefill must name one of the
  * question's options, or it is ignored. Layout blocks, uuid and auto number
  * questions never start with an answer.
  * @param {FormQuestion} question
+ * @param {Record<string, number | string | boolean>} [variableValues] the variables as a fresh response sees them
  * @returns {unknown}
  */
-function questionPrefill(question) {
+function questionPrefill(question, variableValues = {}) {
   if (!question || typeof question !== "object") return undefined;
   if (isGeneratedType(question.type) || isLayoutType(question.type)) return undefined;
   const config = question.config || {};
-  const text = typeof question.prefill === "string" ? question.prefill.trim() : "";
+  let text = typeof question.prefill === "string" ? question.prefill.trim() : "";
   const type = question.type ?? "";
+  // A formula result is turned into text and then held to the same rules as a typed prefill,
+  // so a number on a text question, or a value that is not one of the options, never leaks through.
+  const fromFormula = text.startsWith("=");
+  if (fromFormula) {
+    const value = formulaPrefill(text.slice(1), variableValues);
+    text = value === undefined || value === null ? "" : String(value).trim();
+  }
   if (type === "date") {
-    if (config.prefillToday === true) {
+    if (!fromFormula && config.prefillToday === true) {
       if (config.includeTime === true) {
         const now = new Date();
         const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
@@ -101,13 +125,14 @@ function questionPrefill(question) {
 /**
  * Every starting answer the questions' own prefill settings give, keyed by question id.
  * @param {FormQuestion[]} list
+ * @param {Record<string, number | string | boolean>} [variableValues]
  * @returns {Record<string, unknown>}
  */
-function questionPrefills(list) {
+function questionPrefills(list, variableValues = {}) {
   /** @type {Record<string, unknown>} */
   const answers = {};
   for (const question of list) {
-    const value = questionPrefill(question);
+    const value = questionPrefill(question, variableValues);
     if (value !== undefined && question.id) answers[question.id] = value;
   }
   return answers;
@@ -352,6 +377,14 @@ function Responder({
     () => (Array.isArray(form?.questions) ? form.questions.filter((q) => !isGeneratedType(q?.type)) : []),
     [form],
   );
+  // Entries that are not objects with a string id (a hand-edited or old file) are dropped, as lunad does.
+  const variables = useMemo(
+    () =>
+      Array.isArray(form?.variables)
+        ? form.variables.filter((v) => v && typeof v === "object" && typeof v.id === "string")
+        : [],
+    [form],
+  );
   // The option order each shuffled question shows, drawn once when the page mounts and kept for the whole visit.
   const displayRef = useRef(/** @type {Map<string, FormQuestion> | null} */ (null));
   if (displayRef.current === null) displayRef.current = shuffledQuestions(questions);
@@ -383,7 +416,7 @@ function Responder({
   );
   /** The answers a fresh response starts with: each question's own prefill, then link prefill on top when the form allows it. */
   function freshAnswers() {
-    const first = questionPrefills(questions);
+    const first = questionPrefills(questions, evaluateVariables(variables, {}, localToday()));
     if (prefillFromUrl) {
       const fromLink = prefillFromSearch(searchParams.toString(), questions);
       for (const [id, value] of Object.entries(fromLink)) {
@@ -439,7 +472,22 @@ function Responder({
   /** Where the done screen sends the person next. Set only by a fresh send, never by an edit. */
   const [redirectTarget, setRedirectTarget] = useState("");
 
-  const variables = useMemo(() => (Array.isArray(form?.variables) ? form.variables : []), [form]);
+  // Variables are formulas over the answers. Their values fill {{name}} in text, and they are never sent as answers.
+  const variableValues = useMemo(() => evaluateVariables(variables, answers, localToday()), [variables, answers]);
+  const textValues = useMemo(() => ({ ...answers, ...variableValues }), [answers, variableValues]);
+  const nameToId = useMemo(() => {
+    /** @type {Record<string, string>} */
+    const map = {};
+    for (const v of variables) {
+      const name = typeof v?.name === "string" ? v.name.trim() : "";
+      if (name && typeof v.id === "string") map[name] = v.id;
+    }
+    return map;
+  }, [variables]);
+  /** Fills each {{name}} in a piece of text with the answers and variables as they stand now. */
+  const fill = (/** @type {unknown} */ text) => interpolate(typeof text === "string" ? text : "", textValues, nameToId);
+  /** A layout block with its label and help text filled in. */
+  const blockFor = (/** @type {FormQuestion} */ question) => ({ ...question, label: fill(question.label), help: fill(question.help) });
   // Every item's state for these answers: its own logic plus section routing. An item that is hidden, or on a page the answers route past, is left out of `shown`.
   const states = useMemo(() => computeFlow(questions, answers, undefined, variables), [questions, answers, variables]);
   const shown = useMemo(() => questions.filter((q) => stateOf(states, q).visible), [questions, states]);
@@ -888,7 +936,7 @@ function Responder({
                 <>
                   {pageSection && (pageSection.label || pageSection.help) ? (
                     <div className="rounded-large-element surface-secondary p-5">
-                      <SectionHeader title={pageSection.label || ""} description={pageSection.help || ""} />
+                      <SectionHeader title={fill(pageSection.label)} description={fill(pageSection.help)} />
                     </div>
                   ) : null}
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -899,7 +947,7 @@ function Responder({
                         return isLayoutType(question.type) ? (
                           <LayoutItem
                             key={question.id}
-                            question={question}
+                            question={blockFor(question)}
                             token={token}
                             layoutRevision={layoutRevision}
                             className={span}
@@ -909,6 +957,7 @@ function Responder({
                             key={question.id}
                             className={span}
                             question={displayFor(question)}
+                            helpText={fill(question.help)}
                             index={(numbering.positions.get(question.id) ?? 1) - 1}
                             count={numbering.count}
                             layoutRevision={layoutRevision}
@@ -1042,6 +1091,7 @@ LayoutItem.propTypes = {
 const ResponseQuestion = memo(/**
  * @param {{
  *   question: FormQuestion,
+ *   helpText: string,
  *   index: number,
  *   count: number,
  *   layoutRevision: string,
@@ -1057,10 +1107,11 @@ const ResponseQuestion = memo(/**
  *   className?: string,
  * }} props
  */ function ResponseQuestion({
-  question, index, count, layoutRevision, session, value, error, required, disabled, token, sharePassword, onAnswer, onUploadBusy, className,
+  question, helpText, index, count, layoutRevision, session, value, error, required, disabled, token, sharePassword, onAnswer, onUploadBusy, className,
 }) {
   const helpAbove = question.helpPosition === "above";
-  const help = question.help ? <p className="text-sm text-primary">{question.help}</p> : null;
+  // The help text has {{name}} filled in with the latest answers and variables.
+  const help = helpText ? <p className="text-sm text-primary">{helpText}</p> : null;
   return (
     <Motion.section
       layout="position"

@@ -118,9 +118,9 @@ describe("computeFlow", () => {
 });
 
 describe("computeFlow shared vectors", () => {
-  for (const { name, questions, answers, expect: want } of /** @type {any[]} */ (vectors)) {
+  for (const { name, questions, answers, variables, expect: want } of /** @type {any[]} */ (vectors)) {
     it(name, () => {
-      const flow = computeFlow(questions, answers);
+      const flow = computeFlow(questions, answers, undefined, variables ?? []);
       for (const [id, [visible, required, enabled]] of Object.entries(want)) {
         expect(flow.get(id), id).toEqual({ visible, required, enabled });
       }
