@@ -60,6 +60,7 @@ pub mod files;
 pub mod hibp;
 pub mod jobs;
 pub mod net;
+pub mod notices;
 pub mod office;
 pub mod packs;
 pub mod password;

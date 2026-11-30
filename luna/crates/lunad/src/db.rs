@@ -264,6 +264,7 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
     )?;
     // Thin upgrade path for boxes that already had an older CREATE.
     ensure_column(&conn, "drives", "mount_point", "TEXT NOT NULL DEFAULT ''")?;
+    crate::notices::migrate(&conn)?;
     // Trim the tables that otherwise grow without bound. Cheap, and it runs
     // before anything can read them.
     let _ = trim_housekeeping(&conn);
@@ -424,6 +425,17 @@ fn trim_housekeeping(conn: &Connection) -> rusqlite::Result<()> {
     // Rate-limit buckets only mean anything while their window or lock is
     // live. Expired ones are dead weight keyed per client.
     trim_rate_limit_buckets(conn)?;
+    // One-time notices are history: past their life nobody needs them, and a
+    // dismissal without a notice is a row pointing at nothing.
+    conn.execute(
+        "DELETE FROM notices WHERE expires_at IS NOT NULL AND expires_at <= ?1",
+        params![now],
+    )?;
+    conn.execute(
+        "DELETE FROM notice_dismissals
+         WHERE notice_id NOT IN (SELECT id FROM notices)",
+        [],
+    )?;
     Ok(())
 }
 
@@ -592,6 +604,9 @@ pub fn delete_drive_cascade(conn: &Connection, id: &str) -> anyhow::Result<()> {
     let statements = [
         "DELETE FROM access_members WHERE drive_id = ?1",
         "DELETE FROM access_links WHERE drive_id = ?1",
+        "DELETE FROM notice_dismissals
+         WHERE notice_id IN (SELECT id FROM notices WHERE drive_id = ?1)",
+        "DELETE FROM notices WHERE drive_id = ?1",
         "DELETE FROM jobs WHERE from_drive = ?1 OR to_drive = ?1",
     ];
     for sql in statements {
@@ -634,6 +649,8 @@ pub fn factory_reset(conn: &Connection) -> anyhow::Result<()> {
         "drives",
         "device_token_usage",
         "rate_limit_buckets",
+        "notices",
+        "notice_dismissals",
         "cloud_identity",
         "user_keys",
         "backup_keys",
@@ -849,6 +866,10 @@ pub fn count_users(conn: &Connection) -> anyhow::Result<i64> {
 pub fn delete_user(conn: &Connection, id: &str) -> anyhow::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM access_members WHERE user_id = ?1", params![id])?;
+    tx.execute(
+        "DELETE FROM notice_dismissals WHERE user_id = ?1",
+        params![id],
+    )?;
     // Remembered so private folders this person owned stay walled off
     // instead of reading as another Luna's — and so the Admin cleanup list
     // can still say whose they were.

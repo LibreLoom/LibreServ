@@ -1707,6 +1707,19 @@ pub fn has_drive_access(user: &CurrentUser, conn: &Connection, drive_id: &str) -
         .any(|r| r.subject_kind == crate::access::KIND_PATH && r.drive_id == drive_id)
 }
 
+/// True if any grant points at this drive, album-only included. Used for
+/// notices about the drive itself: everyone with files there hears about them,
+/// not only those who can browse the drive's root.
+pub fn has_any_access_to_drive(user: &CurrentUser, conn: &Connection, drive_id: &str) -> bool {
+    if has_drive_access(user, conn, drive_id) {
+        return true;
+    }
+    let Ok(rows) = db::list_access_members_for_user(conn, &user.id) else {
+        return false;
+    };
+    rows.iter().any(|r| r.drive_id == drive_id)
+}
+
 /// Real paths of the private items this person owns on a drive. Owning one
 /// is a way into the drive even with no folder shared with them.
 pub(crate) fn owned_private_paths(conn: &Connection, user_id: &str, drive_id: &str) -> Vec<String> {

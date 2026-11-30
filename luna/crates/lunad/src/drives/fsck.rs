@@ -28,8 +28,6 @@ use std::time::{Duration, Instant};
 /// A check of a big, damaged drive can take a while. Past this the drive is
 /// treated as not repairable rather than holding every other drive up.
 const FSCK_TIMEOUT: Duration = Duration::from_secs(20 * 60);
-/// How long a "repaired" notice stays up.
-const NOTICE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Bit 1 of the boot sector's `VolumeFlags` (offset 106): the volume has
 /// changes the driver hasn't finished writing.
@@ -239,10 +237,6 @@ pub fn wait_idle(device: &str) {
 #[derive(Debug, Clone)]
 struct Note {
     outcome: Outcome,
-    at: Instant,
-    /// An Admin dismissed the notice. The outcome still stands (an unrepaired
-    /// drive stays read-only); only the message is hidden, until a new check.
-    dismissed: bool,
 }
 
 static NOTES: std::sync::LazyLock<Mutex<HashMap<PathBuf, Note>>> =
@@ -256,27 +250,8 @@ pub fn record(target: &Path, outcome: Outcome) {
             g.remove(target);
         }
         _ => {
-            g.insert(
-                target.to_path_buf(),
-                Note {
-                    outcome,
-                    at: Instant::now(),
-                    dismissed: false,
-                },
-            );
+            g.insert(target.to_path_buf(), Note { outcome });
         }
-    }
-}
-
-/// Hide the notice for the drive mounted at `target`. A later check that finds
-/// the drive dirty again records a fresh notice.
-pub fn dismiss(target: &Path) {
-    if let Some(note) = NOTES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_mut(target)
-    {
-        note.dismissed = true;
     }
 }
 
@@ -289,38 +264,16 @@ pub fn is_unrepaired(target: &Path) -> bool {
         .is_some_and(|n| n.outcome == Outcome::Unrepaired)
 }
 
-/// A notice for the drive mounted at `target`: a short line and one line more.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Notice {
-    pub repaired: bool,
-    pub message: String,
-    pub more: String,
-}
-
-pub fn notice_for(target: &Path, label: &str) -> Option<Notice> {
-    let g = NOTES.lock().unwrap_or_else(|e| e.into_inner());
-    let note = g.get(target)?;
-    if note.dismissed {
-        return None;
-    }
-    match note.outcome {
-        Outcome::Checked if note.at.elapsed() < NOTICE_TTL => Some(Notice {
-            repaired: true,
-            message: format!("{label} wasn't shut down properly, so Luna checked it and found no problems."),
-            more: "This happens after a power cut or when a drive is unplugged without ejecting it. Files saved just before that may be missing, so check your latest uploads.".into(),
-        }),
-        Outcome::Repaired if note.at.elapsed() < NOTICE_TTL => Some(Notice {
-            repaired: true,
-            message: format!("{label} wasn't shut down properly, so Luna checked it and fixed what it found."),
-            more: "This happens after a power cut or when a drive is unplugged without ejecting it. Files saved just before that may be missing, so check your latest uploads.".into(),
-        }),
-        Outcome::Unrepaired => Some(Notice {
-            repaired: false,
-            message: format!("Luna found problems on {label} that it couldn't fix, so it opened the drive read-only."),
-            more: "You can still copy your files from it. Check the drive on a Windows or Mac computer, or erase it and set it up again after you save your files.".into(),
-        }),
-        _ => None,
-    }
+/// What the last check of the drive mounted at `target` found, when it was not
+/// clean. The web UI turns this into a one-time notice
+/// ([`crate::notices`]); nothing here is shown by itself.
+pub fn outcome_at(target: &Path) -> Option<Outcome> {
+    NOTES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(target)
+        .filter(|n| n.outcome != Outcome::Clean)
+        .map(|n| n.outcome)
 }
 
 /// Everything the mounter does before a read-write mount of `device` at
@@ -447,8 +400,7 @@ mod tests {
             "/dev/sdz5",
             Path::new("/m/e")
         ));
-        let n = notice_for(Path::new("/m/e"), "Photos").unwrap();
-        assert!(n.message.contains("found no problems"));
+        assert_eq!(outcome_at(Path::new("/m/e")), Some(Outcome::Checked));
     }
 
     #[test]
@@ -461,10 +413,8 @@ mod tests {
         assert!(!before_rw_mount(&at_mount, "/dev/sdz6", Path::new("/m/f")));
         assert!(at_mount.calls.lock().unwrap().is_empty());
         assert!(
-            notice_for(Path::new("/m/f"), "Photos")
-                .unwrap()
-                .message
-                .contains("fixed")
+            outcome_at(Path::new("/m/f")) == Some(Outcome::Repaired),
+            "the check made ahead of the mount must be the one recorded"
         );
         // Used once only.
         assert!(take_precheck("/dev/sdz6").is_none());
@@ -487,33 +437,29 @@ mod tests {
     }
 
     #[test]
-    fn notices_say_what_happened_in_plain_words() {
+    fn a_mount_records_what_the_check_found() {
         let t = mock(Some(2), vec![FsckExit::Fixed]);
         assert!(!before_rw_mount(&t, "/dev/sdz2", Path::new("/m/b")));
-        let n = notice_for(Path::new("/m/b"), "Photos").unwrap();
-        assert!(n.repaired);
-        assert!(n.message.contains("Photos"));
+        assert_eq!(outcome_at(Path::new("/m/b")), Some(Outcome::Repaired));
         assert!(!is_unrepaired(Path::new("/m/b")));
         // A later clean mount clears it.
         record(Path::new("/m/b"), Outcome::Clean);
-        assert!(notice_for(Path::new("/m/b"), "Photos").is_none());
+        assert!(outcome_at(Path::new("/m/b")).is_none());
         let t = mock(Some(2), vec![FsckExit::Failed]);
         before_rw_mount(&t, "/dev/sdz3", Path::new("/m/c"));
-        let n = notice_for(Path::new("/m/c"), "Photos").unwrap();
-        assert!(!n.repaired);
-        assert!(n.message.contains("read-only"));
+        assert_eq!(outcome_at(Path::new("/m/c")), Some(Outcome::Unrepaired));
     }
 
     #[test]
-    fn a_dismissed_notice_stays_hidden_but_the_drive_stays_read_only() {
+    fn a_later_check_replaces_what_was_recorded_before() {
         let t = mock(Some(2), vec![FsckExit::Failed]);
         before_rw_mount(&t, "/dev/sdz4", Path::new("/m/d"));
-        dismiss(Path::new("/m/d"));
-        assert!(notice_for(Path::new("/m/d"), "Photos").is_none());
+        assert_eq!(outcome_at(Path::new("/m/d")), Some(Outcome::Unrepaired));
         assert!(is_unrepaired(Path::new("/m/d")));
-        // A new check that finds trouble again tells the person again.
-        let t = mock(Some(2), vec![FsckExit::Failed]);
-        before_rw_mount(&t, "/dev/sdz4", Path::new("/m/d"));
-        assert!(notice_for(Path::new("/m/d"), "Photos").is_some());
+        // A new check that finds the drive fixed tells the person the new outcome.
+        let t = mock(Some(2), vec![FsckExit::Fixed]);
+        assert!(!before_rw_mount(&t, "/dev/sdz4", Path::new("/m/d")));
+        assert_eq!(outcome_at(Path::new("/m/d")), Some(Outcome::Repaired));
+        assert!(!is_unrepaired(Path::new("/m/d")));
     }
 }

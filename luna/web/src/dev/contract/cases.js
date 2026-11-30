@@ -67,6 +67,15 @@ export const CASES = {
   "GET /api/v1/network/status": plain("/api/v1/network/status"),
   "GET /api/v1/connect/status": plain("/api/v1/connect/status"),
   "GET /api/v1/me/recents": plain("/api/v1/me/recents"),
+  "GET /api/v1/me/notices": plain("/api/v1/me/notices"),
+  "POST /api/v1/me/notices/:id/dismiss": {
+    // Needs a notice in the world; a scenario seeds one.
+    url: (w) => {
+      const id = (w.notices || [])[0]?.id;
+      return id ? `/api/v1/me/notices/${q(id)}/dismiss` : null;
+    },
+    body: () => ({}),
+  },
 
   // Files
   "GET /api/v1/drives/:id/files": onDrive((w, d) => `/api/v1/drives/${q(d)}/files?path=`),

@@ -452,13 +452,6 @@ post("/api/v1/drives/:id/remove", ({ world, user, params }) => {
   delete world.summaries[params.id];
   return { ok: true };
 });
-post("/api/v1/drives/:id/repair-notice/dismiss", ({ world, user, params }) => {
-  driveGate(user);
-  const drive = world.drives.find((d) => d.id === params.id);
-  if (!drive) return fail(404, "Luna doesn't know this drive.");
-  delete drive.repair_notice;
-  return { ok: true };
-});
 get("/api/v1/drives/:id/health", ({ world, user, params }) => {
   driveGate(user);
   if (!world.drives.some((d) => d.id === params.id)) return fail(404, "Luna doesn't know this drive.");

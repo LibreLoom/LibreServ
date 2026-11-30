@@ -35,6 +35,7 @@ use crate::AppState;
 pub mod collab;
 pub mod files;
 pub mod jobs;
+pub mod notices;
 pub mod office;
 pub mod office_ws;
 pub mod photos;
@@ -65,6 +66,7 @@ pub fn router() -> Router<AppState> {
         .merge(photos::router())
         .merge(uploads::router())
         .merge(jobs::router())
+        .merge(notices::router())
         .merge(updates::router())
         .merge(office::router())
 }

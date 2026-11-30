@@ -154,6 +154,19 @@ export function hasDriveAccess(world, user, driveId) {
   return grantRows(world, user).some((r) => r.drive_id === driveId);
 }
 
+/** May the person see anything on this drive, album grants included? A notice
+ *  about the drive itself reaches everyone with files there, not just those who
+ *  can browse its root. */
+export function hasAnyAccessToDrive(world, user, driveId) {
+  if (hasDriveAccess(world, user, driveId)) return true;
+  return (world.sharing?.subjects || []).some(
+    (s) =>
+      s.kind === "album" &&
+      s.drive_id === driveId &&
+      (s.members || []).some((m) => m.user_id === user?.id),
+  );
+}
+
 /** May the person change anything on this drive (upload or edit, whole drive or a folder)? */
 export function hasWriteOnDrive(world, user, driveId) {
   if (!user) return false;

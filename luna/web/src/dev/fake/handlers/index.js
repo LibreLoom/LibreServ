@@ -4,6 +4,7 @@
 import "./files.js";
 import "./backups.js";
 import "./core.js";
+import "./notices.js";
 import "./format.js";
 import "./crypt.js";
 import "./settings.js";
