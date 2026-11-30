@@ -1417,6 +1417,217 @@ fn row_needs_look(
         || crate::backup::cloud::ops::last_check_problem(conn, &row.id).is_some()
 }
 
+/// The mail inside this Luna's email backups, as the two search rows see it:
+/// how many backups the mounted drives hold, whether their own
+/// "Search this backup from anywhere" and "Read text in attachments" switches
+/// let their mail in, and whether the file can be read at all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct MailIndexing {
+    backups: usize,
+    searchable: usize,
+    kept_out: usize,
+    attachments_off: usize,
+    unreadable: usize,
+}
+
+impl MailIndexing {
+    /// Read every mounted drive's backup registry. The switches live in each
+    /// backup file; `photos::backup_indexing` reads and caches them by the
+    /// file's length and mtime, so a settings change is seen at once.
+    fn read(drives: &[crate::db::DriveRow]) -> Self {
+        let mut mail = Self::default();
+        for drive in drives {
+            if drive.mount_point.is_empty() || drive.state == "missing" || drive.state == "ejected"
+            {
+                continue;
+            }
+            let root = Path::new(&drive.mount_point);
+            let Ok(conn) = crate::drives::drive_db::open(root) else {
+                continue;
+            };
+            for entry in crate::mailbak::registry::list(&conn).unwrap_or_default() {
+                let rel = &entry.rel_path;
+                let path = root.join(crate::private::disk_rel(root, rel));
+                // A zero-byte file is one the create kind just made, before
+                // the wizard wrote a schema: it holds no mail yet.
+                if !path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+                    continue;
+                }
+                mail.backups += 1;
+                match crate::photos::backup_indexing(root, rel) {
+                    Some(switches) if switches.search => {
+                        mail.searchable += 1;
+                        if !switches.ocr {
+                            mail.attachments_off += 1;
+                        }
+                    }
+                    Some(_) => mail.kept_out += 1,
+                    None => mail.unreadable += 1,
+                }
+            }
+        }
+        mail
+    }
+
+    /// "your email backup" or "your 3 email backups".
+    fn of_yours(&self, n: usize) -> String {
+        if n == 1 {
+            "your email backup".to_string()
+        } else {
+            format!("your {n} email backups")
+        }
+    }
+
+    fn plural(&self, n: usize, one: &str, many: &str) -> String {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    }
+
+    fn its(&self, n: usize) -> &'static str {
+        if n == 1 { "its" } else { "their" }
+    }
+
+    /// The level under `search_inside`. The passing row has no explanation of
+    /// its own, so the mail state goes there; a warning keeps its own text.
+    fn search_note(&self) -> Option<String> {
+        if self.backups == 0 {
+            return None;
+        }
+        let mut note = if self.searchable == 0 && self.kept_out == 0 {
+            format!(
+                "Luna can't read {}, so {} mail isn't searchable.",
+                self.of_yours(self.backups),
+                self.its(self.backups)
+            )
+        } else if self.searchable == 0 {
+            format!(
+                "Mail in {} is kept out of search.",
+                self.of_yours(self.backups)
+            )
+        } else if self.kept_out == 0 && self.unreadable == 0 {
+            if self.attachments_off == 0 {
+                format!(
+                    "Mail and attachments in {} are searchable too.",
+                    self.of_yours(self.backups)
+                )
+            } else {
+                format!("Mail in {} is searchable too.", self.of_yours(self.backups))
+            }
+        } else {
+            format!(
+                "Mail in {} of {} is searchable.",
+                self.searchable,
+                self.of_yours(self.backups)
+            )
+        };
+        if self.kept_out > 0 {
+            note.push(' ');
+            note.push_str(&format!(
+                "Turn on Search this backup from anywhere in {} Settings to include {}.",
+                if self.kept_out == 1 { "its" } else { "their" },
+                if self.searchable == 0 {
+                    if self.kept_out == 1 { "it" } else { "them" }
+                } else {
+                    "the rest"
+                }
+            ));
+        } else if self.searchable > 0 && self.unreadable > 0 {
+            note.push(' ');
+            note.push_str(&format!(
+                "Luna can't read {}, so {} mail isn't searchable.",
+                self.plural(self.unreadable, "email backup", "email backups"),
+                self.its(self.unreadable)
+            ));
+        } else if self.attachments_off > 0 {
+            note.push(' ');
+            note.push_str(&format!(
+                "{} {} text in attachments.",
+                self.plural(self.attachments_off, "backup", "backups"),
+                if self.attachments_off == 1 {
+                    "doesn't read"
+                } else {
+                    "don't read"
+                }
+            ));
+        }
+        Some(note)
+    }
+
+    /// The level under a passing `meaning_search` row.
+    fn meaning_note(&self) -> Option<String> {
+        if self.backups == 0 {
+            return None;
+        }
+        let note = if self.searchable == 0 && self.kept_out == 0 {
+            format!(
+                "Luna can't read {}, so search can't find {} mail by what it's about.",
+                self.of_yours(self.backups),
+                self.its(self.backups)
+            )
+        } else if self.searchable == 0 {
+            format!(
+                "Mail in {} is kept out of search, so search can't find it by what it's about.",
+                self.of_yours(self.backups)
+            )
+        } else if self.kept_out == 0 && self.unreadable == 0 {
+            format!("Mail in {} is included too.", self.of_yours(self.backups))
+        } else {
+            format!(
+                "Mail in {} of {} is included.",
+                self.searchable,
+                self.of_yours(self.backups)
+            )
+        };
+        Some(note)
+    }
+}
+
+/// Add the mail counts to both search rows, and the mail state to their next
+/// level in when the row passes (a warning's own text already fills it).
+fn add_mail_indexing(checks: &mut Checks, drives: &[crate::db::DriveRow]) {
+    let mail = MailIndexing::read(drives);
+    if mail.backups == 0 {
+        return;
+    }
+    let details = json!({
+        "backups": mail.backups,
+        "searchable": mail.searchable,
+        "kept_out": mail.kept_out,
+        "attachments_off": mail.attachments_off,
+        "unreadable": mail.unreadable,
+    });
+    for name in ["search_inside", "meaning_search"] {
+        let Some(row) = checks.0.get_mut(name) else {
+            continue;
+        };
+        row.details = Some(match row.details.take() {
+            Some(Value::Object(mut map)) => {
+                map.insert("mail".into(), details.clone());
+                Value::Object(map)
+            }
+            Some(other) => json!({ "mail": details.clone(), "check": other }),
+            None => json!({ "mail": details.clone() }),
+        });
+    }
+    if let Some(row) = checks.0.get_mut("search_inside")
+        && row.status == PASSED
+        && row.more.is_none()
+        && let Some(note) = mail.search_note()
+    {
+        row.more = Some(note);
+    }
+    if let Some(row) = checks.0.get_mut("meaning_search")
+        && row.status == PASSED
+        && row.more.is_none()
+        && let Some(note) = mail.meaning_note()
+    {
+        row.more = Some(note);
+    }
+}
+
 /// Setup checks plus per-drive read/write probes and SMART reads — callers
 /// must not hold the DB lock.
 pub fn finish_comprehensive(
@@ -1424,6 +1635,7 @@ pub fn finish_comprehensive(
     drives: Vec<crate::db::DriveRow>,
 ) -> ComprehensiveHealthResponse {
     let mut checks = Checks(preflight.checks);
+    add_mail_indexing(&mut checks, &drives);
 
     for drive in drives {
         if drive.state == "missing" || drive.state == "ejected" {
@@ -1905,6 +2117,120 @@ mod tests {
         assert_eq!(photos.status, PASSED);
         assert!(photos.more.as_deref().unwrap().contains("1.5 GB"));
         assert_eq!(resp.checks["meaning_search"].status, PASSED);
+    }
+
+    /// A mounted drive with one email backup per `(name, search, ocr)` switch.
+    fn add_mail_drive(dir: &Path, conn: &Connection, backups: &[(&str, bool, bool)]) {
+        let root = dir.join("mail");
+        std::fs::create_dir_all(&root).unwrap();
+        let prefix = luna_core::marker::pick_prefix(&root).unwrap();
+        drop(
+            crate::drives::drive_db::create(
+                &root,
+                &luna_core::marker::Marker::new("mail1", "Mail"),
+                &prefix,
+            )
+            .unwrap(),
+        );
+        insert_drive(
+            conn,
+            "mail1",
+            "Mail",
+            "ready",
+            "ext4",
+            "nonexistent_dev",
+            root.to_str().unwrap(),
+        );
+        let drive = crate::drives::drive_db::open(&root).unwrap();
+        for (name, search, ocr) in backups {
+            let rel = format!("{name}.lunamailbak");
+            {
+                let mut store = crate::mailbak::store::Store::open(&root.join(&rel)).unwrap();
+                store
+                    .set_setting("index_search", if *search { "1" } else { "0" })
+                    .unwrap();
+                store
+                    .set_setting("index_ocr", if *ocr { "1" } else { "0" })
+                    .unwrap();
+            }
+            crate::mailbak::registry::register(&drive, &format!("id-{name}"), &rel, "u1").unwrap();
+        }
+    }
+
+    #[test]
+    fn search_rows_report_mail_kept_out_of_search() {
+        let (dir, conn) = setup();
+        add_mail_drive(
+            dir.path(),
+            &conn,
+            &[("Fastmail", true, true), ("Gmail", false, true)],
+        );
+        let resp = comprehensive(dir.path(), &conn);
+        let inside = &resp.checks["search_inside"];
+        assert_eq!(inside.status, PASSED);
+        assert_eq!(
+            inside.more.as_deref(),
+            Some(
+                "Mail in 1 of your 2 email backups is searchable. Turn on Search this backup from anywhere in its Settings to include the rest."
+            )
+        );
+        assert_eq!(inside.details.as_ref().unwrap()["mail"]["backups"], 2);
+        assert_eq!(inside.details.as_ref().unwrap()["mail"]["kept_out"], 1);
+        assert_eq!(
+            resp.checks["meaning_search"].more.as_deref(),
+            Some("Mail in 1 of your 2 email backups is included.")
+        );
+    }
+
+    #[test]
+    fn search_rows_say_mail_is_included() {
+        let (dir, conn) = setup();
+        add_mail_drive(
+            dir.path(),
+            &conn,
+            &[("Fastmail", true, false), ("Gmail", true, true)],
+        );
+        let resp = comprehensive(dir.path(), &conn);
+        assert_eq!(
+            resp.checks["search_inside"].more.as_deref(),
+            Some(
+                "Mail in your 2 email backups is searchable too. 1 backup doesn't read text in attachments."
+            )
+        );
+        assert_eq!(
+            resp.checks["meaning_search"].more.as_deref(),
+            Some("Mail in your 2 email backups is included too.")
+        );
+    }
+
+    #[test]
+    fn search_rows_say_when_a_backup_cannot_be_read() {
+        let (dir, conn) = setup();
+        add_mail_drive(dir.path(), &conn, &[]);
+        let root = dir.path().join("mail");
+        std::fs::write(root.join("Broken.lunamailbak"), b"not a database").unwrap();
+        let drive = crate::drives::drive_db::open(&root).unwrap();
+        crate::mailbak::registry::register(&drive, "broken", "Broken.lunamailbak", "u1").unwrap();
+        let resp = comprehensive(dir.path(), &conn);
+        assert_eq!(
+            resp.checks["search_inside"].more.as_deref(),
+            Some("Luna can't read your email backup, so its mail isn't searchable.")
+        );
+        assert_eq!(
+            resp.checks["meaning_search"].more.as_deref(),
+            Some(
+                "Luna can't read your email backup, so search can't find its mail by what it's about."
+            )
+        );
+    }
+
+    #[test]
+    fn search_rows_stay_plain_without_email_backups() {
+        let (dir, conn) = setup();
+        let resp = comprehensive(dir.path(), &conn);
+        assert!(resp.checks["search_inside"].more.is_none());
+        assert!(resp.checks["meaning_search"].more.is_none());
+        assert!(resp.checks["search_inside"].details.is_none());
     }
 
     #[test]
