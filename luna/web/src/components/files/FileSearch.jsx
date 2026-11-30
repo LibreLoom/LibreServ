@@ -575,7 +575,7 @@ export default function FileSearch({ initialRequest }) {
 
             <div
               data-slot="file-search-toolbar"
-              className="relative flex flex-wrap items-center justify-between gap-2 px-4 py-2 shrink-0 border-b border-primary/20"
+              className="relative @container flex flex-wrap items-center justify-between gap-2 px-4 py-2 shrink-0 border-b border-primary/20"
             >
               {/* The old list stays up while a new answer loads; this says so. */}
               <LinearProgress

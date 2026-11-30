@@ -29,6 +29,7 @@ const STATUS_OK = { scanning: false, pending: 0, busy: false };
  *   photosItems?: unknown[] | null,
  *   role?: string,
  *   drives?: unknown[] | null,
+ *   status?: Record<string, unknown>,
  * }} [options]
  */
 function stubPhotosFetch({
@@ -42,6 +43,7 @@ function stubPhotosFetch({
     { id: "a", label: "Family" },
     { id: "b", label: "Travel" },
   ],
+  status = STATUS_OK,
 } = {}) {
   vi.stubGlobal(
     "fetch",
@@ -71,7 +73,7 @@ function stubPhotosFetch({
         });
       }
       if (u.includes("/photos/status")) {
-        return new Response(JSON.stringify(STATUS_OK), {
+        return new Response(JSON.stringify(status), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
@@ -612,6 +614,23 @@ describe("PhotosPage", () => {
     expect(screen.queryByText(/Previews stay on your drive/i)).not.toBeInTheDocument();
     const card = screen.getByText(/Looking through your drives/i).closest("[data-slot=card-clip]");
     expect(card?.className).not.toMatch(/pop-in/);
+  });
+
+  it("moves the photo search reading status into the search bar", async () => {
+    stubPhotosFetch({
+      status: {
+        ...STATUS_OK,
+        search_reading: true,
+        photos_unread: 36,
+        files_unread: 0,
+      },
+    });
+    renderPhotos();
+    const chip = await screen.findByRole("button", { name: /Reading photos for search/i });
+    expect(chip).toHaveTextContent("Reading photos");
+    expect(chip).toHaveTextContent("36 left");
+    // The old standalone warning under the bar is gone.
+    expect(document.querySelector("[data-slot=photo-search-reading]")).toBeNull();
   });
 
   it("shows Places empty state entering like the other segments when there are no geotagged photos", async () => {
