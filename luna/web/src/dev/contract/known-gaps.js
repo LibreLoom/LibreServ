@@ -42,6 +42,11 @@ export const KNOWN_GAPS = [
     path: "$.connect_error",
     reason: "The generated fixture predates device auth; lunad now reports connection and pairing errors as connect_error. Remove this once a full ./ci run -p luna records the new response shape.",
   },
+  {
+    key: "GET /api/v1/search",
+    path: "*",
+    reason: "Mail hits now carry container, message_id and subject so a message result can open in its backup. The fixture is rewritten by a full ./ci run -p luna.",
+  },
   ...MAILBAK_ROUTES.map((key) => ({
     key,
     path: "*",
