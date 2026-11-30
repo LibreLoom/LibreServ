@@ -24,7 +24,7 @@ const FIELD =
  * @param {{ from?: string, to?: string }} [props.dateRange]
  * @param {(range: { from: string, to: string }) => void} props.onDateRange
  * @param {number} props.total
- * @param {number} props.filteredTotal
+ * @param {number | null} props.filteredTotal  null while a search is still loading
  * @param {number} props.selectedCount
  * @param {() => void} props.onClearSelection
  * @param {() => void} props.onDeleteSelected
@@ -144,7 +144,7 @@ export default function ResponsesToolbar({
         </div>
 
         <Pill variant="muted" className="surface-secondary">
-          {`Showing ${filteredTotal} of ${total}`}
+          {filteredTotal == null ? "Searching…" : `Showing ${filteredTotal} of ${total}`}
         </Pill>
 
         {active ? (
@@ -240,7 +240,7 @@ ResponsesToolbar.propTypes = {
   dateRange: PropTypes.shape({ from: PropTypes.string, to: PropTypes.string }),
   onDateRange: PropTypes.func.isRequired,
   total: PropTypes.number.isRequired,
-  filteredTotal: PropTypes.number.isRequired,
+  filteredTotal: PropTypes.number,
   selectedCount: PropTypes.number.isRequired,
   onClearSelection: PropTypes.func.isRequired,
   onDeleteSelected: PropTypes.func.isRequired,

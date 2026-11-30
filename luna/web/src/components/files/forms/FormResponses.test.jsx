@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import FormResponses from "./FormResponses.jsx";
 import { FileSourceProvider, driveSource, shareSource } from "../../../lib/fileSource.jsx";
@@ -324,5 +324,141 @@ describe("FormResponses", () => {
     // Honest about only having one page in the browser.
     expect(screen.getByRole("button", { name: /Download this page \(CSV\)/ })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Download CSV/ })).toBeNull();
+  });
+});
+
+describe("FormResponses search and filters", () => {
+  const EMPTY_PAGE = { responses: [], total: 0, next_offset: null, notice: "", revision: null };
+
+  function renderWithSource(formAnswers, props = {}) {
+    const source = { ...driveSource, formAnswers };
+    return render(
+      <ToastProvider>
+        <FileSourceProvider source={source}>
+          <FormResponses
+            driveId="d1"
+            formPath="forms/rsvp.lunaform"
+            questions={QUESTIONS}
+            responses={RESPONSES}
+            total={1}
+            offset={0}
+            pageSize={100}
+            nextOffset={null}
+            summary={SUMMARY}
+            {...props}
+          />
+        </FileSourceProvider>
+      </ToastProvider>,
+    );
+  }
+
+  it("sends a typed search to the server once typing pauses", async () => {
+    const formAnswers = vi.fn().mockResolvedValue(EMPTY_PAGE);
+    renderWithSource(formAnswers);
+
+    fireEvent.change(screen.getByLabelText("Search answers"), { target: { value: "Ada" } });
+    // The search waits out the typing pause before it asks the server.
+    expect(formAnswers).not.toHaveBeenCalled();
+
+    await waitFor(() =>
+      expect(formAnswers).toHaveBeenCalledWith(
+        "d1",
+        "forms/rsvp.lunaform",
+        expect.objectContaining({ q: "Ada", offset: 0 }),
+      ),
+    );
+    expect(await screen.findByText("No answers match.")).toBeInTheDocument();
+  });
+
+  it("clears the filters from the empty state and shows the table again", async () => {
+    const formAnswers = vi.fn().mockResolvedValue(EMPTY_PAGE);
+    renderWithSource(formAnswers);
+
+    fireEvent.change(screen.getByLabelText("Search answers"), { target: { value: "Nobody" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Clear filters" }));
+
+    expect(screen.queryByText("No answers match.")).toBeNull();
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    expect(screen.getByLabelText("Search answers")).toHaveValue("");
+  });
+
+  it("shows the filtered total beside the unfiltered total", async () => {
+    const formAnswers = vi.fn().mockResolvedValue({
+      responses: RESPONSES,
+      total: 2,
+      next_offset: null,
+      notice: "",
+      revision: null,
+    });
+    renderWithSource(formAnswers, { total: 5 });
+
+    fireEvent.change(screen.getByLabelText("Search answers"), { target: { value: "Ada" } });
+    expect(await screen.findByText("Showing 2 of 5")).toBeInTheDocument();
+  });
+
+  it("sends a question filter with its operator and answer text", async () => {
+    const formAnswers = vi.fn().mockResolvedValue(EMPTY_PAGE);
+    renderWithSource(formAnswers);
+
+    fireEvent.click(screen.getByRole("button", { name: /Add filter/ }));
+    fireEvent.change(screen.getByLabelText("Question to filter"), { target: { value: "q_c" } });
+    fireEvent.change(screen.getByLabelText("Answer to match"), { target: { value: "Yes" } });
+
+    await waitFor(() =>
+      expect(formAnswers).toHaveBeenCalledWith(
+        "d1",
+        "forms/rsvp.lunaform",
+        expect.objectContaining({
+          filters: [{ questionId: "q_c", op: "contains", text: "Yes" }],
+          offset: 0,
+        }),
+      ),
+    );
+  });
+  it("shows a busy state, not stale rows, while a new search loads", async () => {
+    /** @type {(page: object) => void} */
+    let release = () => {};
+    const formAnswers = vi.fn(
+      () => new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    renderWithSource(formAnswers, { total: 5 });
+
+    fireEvent.change(screen.getByLabelText("Search answers"), { target: { value: "Ada" } });
+    expect(await screen.findByRole("status", { name: "Searching answers" })).toBeInTheDocument();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText("No answers match.")).toBeNull();
+
+    release({ responses: RESPONSES, total: 1, next_offset: null, notice: "", revision: null });
+    expect(await screen.findByRole("table")).toBeInTheDocument();
+  });
+
+  it("downloads only the applied search", async () => {
+    const formAnswers = vi.fn().mockResolvedValue({
+      responses: RESPONSES,
+      total: 1,
+      next_offset: null,
+      notice: "",
+      revision: null,
+    });
+    renderWithSource(formAnswers, { total: 5 });
+
+    fireEvent.change(screen.getByLabelText("Search answers"), { target: { value: "Ada" } });
+    const link = await screen.findByRole("link", { name: /Download matching answers/ });
+    expect(link.getAttribute("href")).toContain("q=Ada");
+  });
+
+  it("deletes the ticked responses in one request", async () => {
+    const deleteMany = vi.fn().mockResolvedValue({});
+    renderResponses({ canDelete: true, onDeleteResponses: deleteMany });
+
+    fireEvent.click(screen.getByLabelText(/Select response sent/));
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(deleteMany).toHaveBeenCalledWith(["r1"]));
   });
 });

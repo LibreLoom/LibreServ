@@ -1479,21 +1479,24 @@ fn delete_response(
     })))
 }
 
-/// Most responses one bulk delete may name.
-const MAX_BULK_DELETE: usize = 1000;
+/// Most responses one bulk delete may name. Matches `store::MAX_DELETE_MANY`.
+const MAX_BULK_DELETE: usize = 500;
 
 /// Remove the named responses and their attachments under one lock. Ids that
 /// are already gone are skipped, so deleting a stale selection still works;
-/// `deleted` says how many were really removed.
+/// `deleted` says how many were really removed. Each answer's attachments are
+/// read before its row goes, and only the files of answers that were really
+/// removed are deleted.
 fn delete_responses(
     state: &AppState,
     form: &FormLoc,
     ids: &[String],
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let ids: Vec<&str> = ids
+    let ids: Vec<String> = ids
         .iter()
         .map(|id| id.trim())
         .filter(|id| !id.is_empty())
+        .map(str::to_string)
         .collect();
     if ids.is_empty() {
         return Err(json_error(
@@ -1504,7 +1507,7 @@ fn delete_responses(
     if ids.len() > MAX_BULK_DELETE {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
-            format!("Delete up to {MAX_BULK_DELETE} responses at a time."),
+            format!("Pick up to {MAX_BULK_DELETE} answers at a time."),
         ));
     }
     let lock = form_write_lock(&form.path);
@@ -1515,23 +1518,30 @@ fn delete_responses(
     let Some(mut store) = open_store(&form.db)? else {
         return Ok(Json(json!({ "ok": true, "deleted": 0, "revision": 0 })));
     };
+    // Read the document and each answer's files before any row is deleted:
+    // without the question list Luna cannot tell an answer attachment from a
+    // question picture.
     let doc = read_form_document(&form.path)?;
-    let mut deleted = 0u64;
-    for id in ids {
-        let Some(record) = store.get(id).map_err(|_| answers_io_err())? else {
-            continue;
-        };
-        if !store.delete(id).map_err(|_| answers_io_err())? {
-            continue;
+    let mut attachments = Vec::with_capacity(ids.len());
+    for id in &ids {
+        if let Some(record) = store.get(id).map_err(|_| answers_io_err())? {
+            attachments.push((id.as_str(), record_attachments(&doc, &response_json(&record))));
         }
-        deleted += 1;
-        let names = record_attachments(&doc, &response_json(&record));
-        remove_attachments(&doc, &form.files, names.iter());
+    }
+    let removed: std::collections::HashSet<String> = store
+        .delete_many(&ids)
+        .map_err(|_| answers_io_err())?
+        .into_iter()
+        .collect();
+    for (id, names) in &attachments {
+        if removed.contains(*id) {
+            remove_attachments(&doc, &form.files, names.iter());
+        }
     }
     state.touch_io_activity();
     Ok(Json(json!({
         "ok": true,
-        "deleted": deleted,
+        "deleted": removed.len(),
         "revision": store.revision().unwrap_or(0),
     })))
 }

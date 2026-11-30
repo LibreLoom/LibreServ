@@ -1901,6 +1901,146 @@ async fn answers_can_be_filtered_exported_and_deleted_in_bulk() {
     assert_eq!(body_json(res).await, serde_json::json!({ "count": 1 }));
 }
 
+/// A member POST with the session cookie and CSRF header, carrying JSON.
+fn member_post(uri: &str, cookie: &str, csrf: &str, body: &str) -> HttpReq<Body> {
+    let mut http = HttpReq::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("cookie", cookie)
+        .header("x-csrf-token", csrf)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    http.extensions_mut().insert(ConnectInfo(CLIENT));
+    http
+}
+
+/// `POST /api/v1/forms/responses/delete` needs CAP_EDIT, removes the chosen
+/// answers with their files, keeps every other answer's file, and refuses
+/// more than 500 ids before touching anything.
+#[tokio::test]
+async fn bulk_delete_needs_edit_and_removes_only_the_chosen_attachments() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("receipts.lunaform"), FILE_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let respond = insert_link(&state, "receipts.lunaform", crate::access::CAP_RESPOND);
+    let files = files_dir(&state, "receipts.lunaform");
+
+    // Four answers, each with its own file. The last one is not deleted.
+    let mut ids = Vec::new();
+    let mut names = Vec::new();
+    for _ in 0..4 {
+        let name = upload_pdf(&app, &respond).await;
+        let res = call(
+            &app,
+            req(
+                Method::POST,
+                &format!("/s/{respond}/respond"),
+                &format!(r#"{{"answers":{{"q_file":"{name}"}}}}"#),
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        ids.push(body_json(res).await["id"].as_str().unwrap().to_string());
+        names.push(name);
+    }
+    for name in &names {
+        assert!(files.join(name).is_file(), "{name}");
+    }
+
+    // Two members: Ann can edit the folder, Bob can only read it.
+    register_and_login(&app, "max", "hunter22hunter1").await;
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::insert_user(&conn, "u-ann", "ann", "Ann", "unused", "member").unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "m-ann".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: String::new(),
+                album_id: String::new(),
+                user_id: "u-ann".into(),
+                caps: crate::access::CAP_ALL,
+                created_by: "u".into(),
+            },
+        )
+        .unwrap();
+        crate::db::insert_user(&conn, "u-bob", "bob", "Bob", "unused", "member").unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "m-bob".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: String::new(),
+                album_id: String::new(),
+                user_id: "u-bob".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "u".into(),
+            },
+        )
+        .unwrap();
+        for (id, pw) in [("u-ann", "ann-password"), ("u-bob", "bob-password")] {
+            let hash = crate::auth::hash_password_unchecked(pw).unwrap();
+            conn.execute(
+                "UPDATE users SET password_hash=?1 WHERE id=?2",
+                rusqlite::params![hash, id],
+            )
+            .unwrap();
+        }
+    }
+    let (ann_cookie, ann_csrf) = login(&app, "ann", "ann-password").await;
+    let (bob_cookie, bob_csrf) = login(&app, "bob", "bob-password").await;
+
+    let chosen = serde_json::json!({
+        "drive_id": "photos",
+        "path": "receipts.lunaform",
+        "ids": [ids[0], ids[1], ids[2]],
+    })
+    .to_string();
+    let uri = "/api/v1/forms/responses/delete";
+
+    // Read-only access is refused, and nothing is removed.
+    let res = call(&app, member_post(uri, &bob_cookie, &bob_csrf, &chosen)).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    for name in &names {
+        assert!(files.join(name).is_file(), "{name}");
+    }
+
+    // Edit access deletes the three answers and their files only.
+    let res = call(&app, member_post(uri, &ann_cookie, &ann_csrf, &chosen)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await["deleted"], 3);
+    for name in &names[..3] {
+        assert!(!files.join(name).exists(), "{name}");
+    }
+    assert!(files.join(&names[3]).is_file());
+    let res = call(
+        &app,
+        authed_req(
+            Method::GET,
+            "/api/v1/forms/responses?drive_id=photos&path=receipts.lunaform&count=1",
+            &ann_cookie,
+        ),
+    )
+    .await;
+    assert_eq!(body_json(res).await, serde_json::json!({ "count": 1 }));
+
+    // Over the cap is refused before any answer is looked at.
+    let too_many: Vec<String> = (0..501).map(|n| format!("r_{n}")).collect();
+    let body = serde_json::json!({
+        "drive_id": "photos",
+        "path": "receipts.lunaform",
+        "ids": too_many,
+    })
+    .to_string();
+    let res = call(&app, member_post(uri, &ann_cookie, &ann_csrf, &body)).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(res).await["error"], "Pick up to 500 answers at a time.");
+}
+
 #[tokio::test]
 async fn export_columns_leave_out_layout_items() {
     // A heading and a section break take no answer, so only the short text

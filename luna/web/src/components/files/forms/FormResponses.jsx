@@ -1,7 +1,7 @@
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { motion as Motion } from "motion/react";
-import { ChevronLeft, ChevronRight, Database, Download, Eye, Inbox, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Database, Download, Eye, Inbox, RefreshCw, Search, Trash2 } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
@@ -9,6 +9,7 @@ import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import Table from "@libreloom/ui/components/common/Table.jsx";
+import AnimatedCheckbox from "@libreloom/ui/components/ui/AnimatedCheckbox.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import {
   answerOptions,
@@ -21,6 +22,7 @@ import {
   typeInfo,
 } from "./questionTypes.js";
 import { SummaryBody } from "./ResponseSummaries.jsx";
+import ResponsesToolbar from "./ResponsesToolbar.jsx";
 import { apiErrorMessage } from "../../../lib/api.js";
 import { responseSentAt, responsesToCsv } from "../../../lib/formDocument.js";
 import { useFileSource } from "../../../lib/fileSource.jsx";
@@ -32,6 +34,7 @@ import { cn } from "@libreloom/ui/lib/utils.js";
 /** @typedef {import("../../../lib/formDocument.js").FormResponse} FormResponse */
 /** @typedef {import("../../../lib/fileSource.jsx").FormSummary} FormSummary */
 /** @typedef {import("../../../lib/fileSource.jsx").FormSummaryQuestion} FormSummaryQuestion */
+/** @typedef {import("../../../lib/fileSource.jsx").FormAnswersPage} FormAnswersPage */
 
 /**
  * A table column: a current question, or a removed one that still has answers.
@@ -43,9 +46,35 @@ import { cn } from "@libreloom/ui/lib/utils.js";
  * }} ResponseColumn
  */
 
+/**
+ * One filter row in the toolbar. A row without a question is not sent.
+ * @typedef {{ id: string, questionId: string, op: "contains" | "is", text: string }} SearchFilter
+ */
+
+/**
+ * The search the server last answered: the trimmed query, the filters that
+ * have a question, and the date range.
+ * @typedef {{
+ *   q: string,
+ *   filters: Array<{ questionId: string, op: string, text: string }>,
+ *   from: string,
+ *   to: string,
+ * }} SearchCriteria
+ */
+
+const SEARCH_DEBOUNCE_MS = 300;
+const NO_SEARCH = /** @type {SearchCriteria} */ ({ q: "", filters: [], from: "", to: "" });
+const NO_ROWS = /** @type {FormResponse[]} */ ([]);
+
 const ResponsesTable = memo(/**
- * @param {{ columns: ResponseColumn[], responses: FormResponse[], onOpen: (record: FormResponse) => void }} props
- */ function ResponsesTable({ columns, responses, onOpen }) {
+ * @param {{
+ *   columns: ResponseColumn[],
+ *   responses: FormResponse[],
+ *   onOpen: (record: FormResponse) => void,
+ *   selected?: Set<string> | null,
+ *   onToggle?: (id: string, on: boolean) => void,
+ * }} props
+ */ function ResponsesTable({ columns, responses, onOpen, selected = null, onToggle }) {
   const sent = useMemo(() => new Map(responses.map((rec) => [rec, formatSent(rec)])), [responses]);
   return (
     <div className="overflow-x-auto">
@@ -55,6 +84,26 @@ const ResponsesTable = memo(/**
         data={responses}
         onRowClick={onOpen}
         columns={[
+          ...(selected && onToggle
+            ? [
+                {
+                  key: "select",
+                  label: "Select",
+                  srOnly: true,
+                  render: (/** @type {FormResponse} */ rec) => (
+                    // The click stops here so ticking a box doesn't open the row.
+                    <span onClick={(event) => event.stopPropagation()}>
+                      <AnimatedCheckbox
+                        surface="secondary"
+                        checked={selected.has(rec.id)}
+                        aria-label={`Select response sent ${sent.get(rec)}`}
+                        onChange={(on) => onToggle(rec.id, on)}
+                      />
+                    </span>
+                  ),
+                },
+              ]
+            : []),
           {
             key: "sent",
             label: "Sent",
@@ -100,6 +149,9 @@ const ResponsesTable = memo(/**
  * download built by the server. Only one page is in the browser at a time,
  * so a form with tens of thousands of answers opens as fast as a small one.
  *
+ * A search, filter or date range asks Luna for the matching answers. The
+ * table then shows that filtered list, while the summaries keep every answer.
+ *
  * Deleted questions keep their column — answers key on question id, so a
  * label rename never orphans data.
  *
@@ -126,6 +178,7 @@ const ResponsesTable = memo(/**
  *   onPageChange?: (offset: number) => void,
  *   onRefresh?: () => void,
  *   onDeleteResponse?: (id: string) => Promise<unknown>,
+ *   onDeleteResponses?: ((ids: string[]) => Promise<unknown>) | null,
  *   onClearResponses?: (() => Promise<unknown>) | null,
  * }} props
  */
@@ -152,6 +205,7 @@ export default function FormResponses({
   onPageChange,
   onRefresh,
   onDeleteResponse,
+  onDeleteResponses = null,
   onClearResponses,
 }) {
   const source = useFileSource();
@@ -163,6 +217,147 @@ export default function FormResponses({
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState("");
+  // Ticked rows on the page on screen, and the confirm prompt for deleting them.
+  const [selected, setSelected] = useState(/** @type {Set<string>} */ (new Set()));
+  const [confirmBulk, setConfirmBulk] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkError, setBulkError] = useState("");
+
+  // What the person has typed or picked in the toolbar.
+  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState(/** @type {SearchFilter[]} */ ([]));
+  const [dateRange, setDateRange] = useState({ from: "", to: "" });
+  // The search that is applied to the server, after the typing pause.
+  const [applied, setApplied] = useState(NO_SEARCH);
+  const [searchOffset, setSearchOffset] = useState(0);
+  // Each answer is tagged with the request it came from, so "still loading"
+  // and "failed" are read from the tags instead of set inside an effect.
+  const [searchPage, setSearchPage] = useState(
+    /** @type {{ key: string, page: FormAnswersPage } | null} */ (null),
+  );
+  const [searchFailure, setSearchFailure] = useState(
+    /** @type {{ key: string, message: string } | null} */ (null),
+  );
+  // Bumped after a delete or clear so a filtered list is fetched again.
+  const [searchRound, setSearchRound] = useState(0);
+  const filterSeq = useRef(0);
+  const requestSeq = useRef(0);
+
+  const criteria = useMemo(
+    () => ({
+      q: query.trim(),
+      filters: filters
+        .filter((f) => f.questionId && f.op)
+        .map((f) => ({ questionId: f.questionId, op: f.op, text: f.text ?? "" })),
+      from: dateRange.from || "",
+      to: dateRange.to || "",
+    }),
+    [query, filters, dateRange],
+  );
+  const criteriaKey = JSON.stringify(criteria);
+
+  // Typing and date edits wait for a short pause before the search goes out.
+  // Any change to the search starts again from the first page.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setApplied((prev) => (JSON.stringify(prev) === criteriaKey ? prev : JSON.parse(criteriaKey)));
+      setSearchOffset(0);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [criteriaKey]);
+
+  const searchActive =
+    Boolean(applied.q) || applied.filters.length > 0 || Boolean(applied.from || applied.to);
+
+  // Identifies the search this render is showing. Answers and failures carry
+  // the key of the request that produced them.
+  const requestKey = searchActive
+    ? JSON.stringify({ ...applied, offset: searchOffset, round: searchRound })
+    : "";
+
+  // Fetch the filtered page whenever the applied search, the page or a
+  // delete changes. Stale answers are dropped by the request counter.
+  useEffect(() => {
+    if (!searchActive) return;
+    const seq = ++requestSeq.current;
+    source
+      .formAnswers(driveId, formPath, { ...applied, offset: searchOffset, limit: pageSize })
+      .then((page) => {
+        if (seq !== requestSeq.current) return;
+        setSearchPage({ key: requestKey, page });
+      })
+      .catch((err) => {
+        if (seq !== requestSeq.current) return;
+        setSearchFailure({
+          key: requestKey,
+          message: apiErrorMessage(err, "Luna couldn't search the answers. Try again."),
+        });
+      });
+  }, [searchActive, applied, searchOffset, searchRound, requestKey, source, driveId, formPath, pageSize]);
+
+  // The filtered page for exactly this search, page and round. A page from
+  // an earlier search is never shown for a newer one.
+  const searchData = searchActive && searchPage?.key === requestKey ? searchPage.page : null;
+  const searching =
+    searchActive && searchPage?.key !== requestKey && searchFailure?.key !== requestKey;
+  const searchError = searchActive && searchFailure?.key === requestKey ? searchFailure.message : "";
+
+  // The rows and totals on screen: the filtered page while a search is
+  // applied, otherwise the page the parent loaded.
+  const shownResponses = useMemo(
+    () => (searchActive ? (searchData?.responses ?? NO_ROWS) : responses),
+    [searchActive, searchData, responses],
+  );
+  const shownTotal = searchActive ? (searchData?.total ?? 0) : total;
+  const shownOffset = searchActive ? searchOffset : offset;
+  const shownNextOffset = searchActive ? (searchData?.next_offset ?? null) : nextOffset;
+  const pagerBusy = paging || searching;
+  const noMatches = searchData !== null && searchData.total === 0;
+  const canBulkDelete = canDelete && typeof onDeleteResponses === "function";
+
+  // A selection belongs to the page it was made on.
+  const rowsKey = `${searchActive ? requestKey : ""}|${offset}`;
+  const [selectionKey, setSelectionKey] = useState(rowsKey);
+  if (selectionKey !== rowsKey) {
+    setSelectionKey(rowsKey);
+    setSelected(new Set());
+  }
+
+  function toggleSelected(id, on) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  function changePage(next) {
+    if (searchActive) setSearchOffset(next);
+    else onPageChange?.(next);
+  }
+
+  function resetSearch() {
+    setQuery("");
+    setFilters([]);
+    setDateRange({ from: "", to: "" });
+    setApplied(NO_SEARCH);
+    setSearchOffset(0);
+  }
+
+  function addFilter() {
+    filterSeq.current += 1;
+    const id = `filter-${filterSeq.current}`;
+    setFilters((list) => [...list, { id, questionId: "", op: "contains", text: "" }]);
+  }
+
+  function changeFilter(id, patch) {
+    setFilters((list) => list.map((f) => (f.id === id ? { ...f, ...patch } : f)));
+  }
+
+  function removeFilter(id) {
+    setFilters((list) => list.filter((f) => f.id !== id));
+  }
 
   function fileHref(name) {
     if (!driveId || typeof name !== "string" || !isAllowedUploadName(name)) return "";
@@ -188,7 +383,7 @@ export default function FormResponses({
     for (const { id } of summary?.questions || []) {
       if (!knownIds.has(id)) orphanIds.add(id);
     }
-    for (const rec of responses) {
+    for (const rec of shownResponses) {
       const answers = rec && typeof rec.answers === "object" ? rec.answers : null;
       for (const id of Object.keys(answers || {})) {
         if (!knownIds.has(id)) orphanIds.add(id);
@@ -211,33 +406,39 @@ export default function FormResponses({
       })),
     ];
     return next;
-  }, [questions, responses, summary?.questions]);
+  }, [questions, shownResponses, summary?.questions]);
   const summaryById = useMemo(
     () => new Map((summary?.questions || []).map((entry) => [entry.id, entry])),
     [summary?.questions],
   );
-  const openResponse = openId ? responses.find((r) => r.id === openId) || null : null;
+  const openResponse = openId ? shownResponses.find((r) => r.id === openId) || null : null;
   const openRow = useCallback((rec) => {
     setDeleteError("");
     setOpenId(rec.id);
   }, []);
 
   // Deleting the last row on a page leaves an offset past the end. Step back
-  // once the new total arrives instead of showing an empty table.
+  // once the new total arrives instead of showing an empty table. A filtered
+  // list pages on its own, so this only applies to the unfiltered list.
   useEffect(() => {
-    if (loading || paging || total <= 0 || offset <= 0 || responses.length > 0) return;
+    if (searchActive || loading || paging || total <= 0 || offset <= 0 || responses.length > 0) return;
     onPageChange?.(Math.max(0, offset - pageSize));
-  }, [loading, paging, total, offset, pageSize, responses.length, onPageChange]);
+  }, [searchActive, loading, paging, total, offset, pageSize, responses.length, onPageChange]);
 
   const stem = (pathBasename(formPath) || "form").replace(/\.lunaform$/i, "");
+  // The download follows the table: an applied search, filter or date range
+  // narrows the CSV the same way.
   const exportHref =
-    typeof source.formExportUrl === "function" ? source.formExportUrl(driveId, formPath) : "";
+    typeof source.formExportUrl === "function"
+      ? source.formExportUrl(driveId, formPath, searchActive ? applied : undefined)
+      : "";
   // A source without a server export route still needs a way out: download
   // the rows already loaded, and say so when that isn't everything.
-  const partialExport = !exportHref && responses.length < total;
+  const partialExport = !exportHref && shownResponses.length < shownTotal;
+  const exportLabel = searchActive ? "Download matching answers (CSV)" : "Download CSV";
 
   function exportCsv() {
-    const csv = responsesToCsv(columns, responses, (col, value) =>
+    const csv = responsesToCsv(columns, shownResponses, (col, value) =>
       // A download is the owner's own data, so passwords stay readable (the
       // server CSV does the same); the screen masks them.
       formatAnswer(/** @type {ResponseColumn} */ (col).question, value, "\n", { reveal: true }),
@@ -268,12 +469,31 @@ export default function FormResponses({
       await onDeleteResponse(openResponse.id);
       setConfirmDelete(false);
       setOpenId("");
+      if (searchActive) setSearchRound((n) => n + 1);
       addToast({ type: "success", message: "Response deleted" });
     } catch (err) {
       setConfirmDelete(false);
       setDeleteError(apiErrorMessage(err, "Luna couldn't delete that response. Reload the page and try again."));
     } finally {
       setDeleting(false);
+    }
+  }
+
+  async function deleteSelected() {
+    if (!onDeleteResponses || selected.size === 0) return;
+    setBulkDeleting(true);
+    setBulkError("");
+    try {
+      const count = selected.size;
+      await onDeleteResponses(Array.from(selected));
+      setConfirmBulk(false);
+      setSelected(new Set());
+      if (searchActive) setSearchRound((n) => n + 1);
+      addToast({ type: "success", message: count === 1 ? "Response deleted" : `${count} responses deleted` });
+    } catch (err) {
+      setBulkError(apiErrorMessage(err, "Luna couldn't delete those responses. Try again."));
+    } finally {
+      setBulkDeleting(false);
     }
   }
 
@@ -284,6 +504,7 @@ export default function FormResponses({
     try {
       await onClearResponses();
       setConfirmClear(false);
+      if (searchActive) setSearchRound((n) => n + 1);
       addToast({ type: "success", message: "All answers deleted" });
     } catch (err) {
       setClearError(
@@ -305,11 +526,11 @@ export default function FormResponses({
     );
   }
 
-  const firstShown = total > 0 ? Math.min(offset + 1, total) : 0;
-  const lastShown = Math.min(offset + responses.length, total);
-  const fallbackNext = lastShown < total ? lastShown : null;
-  const nextPage = typeof nextOffset === "number" ? nextOffset : fallbackNext;
-  const hasNext = typeof nextPage === "number" && nextPage > offset;
+  const firstShown = shownTotal > 0 ? Math.min(shownOffset + 1, shownTotal) : 0;
+  const lastShown = Math.min(shownOffset + shownResponses.length, shownTotal);
+  const fallbackNext = lastShown < shownTotal ? lastShown : null;
+  const nextPage = typeof shownNextOffset === "number" ? shownNextOffset : fallbackNext;
+  const hasNext = typeof nextPage === "number" && nextPage > shownOffset;
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-4 p-4 sm:p-6">
@@ -351,22 +572,22 @@ export default function FormResponses({
             {openingDatabase ? "Opening…" : "Open database"}
           </Button>
         ) : null}
-        {total === 0 ? (
+        {total === 0 || (searchActive && (noMatches || searching)) ? (
           <Button variant="outline" surface="primary" size="sm" disabled>
             <Download size={ICON_SIZE.sm} aria-hidden="true" />
-            Download CSV
+            {exportLabel}
           </Button>
         ) : exportHref ? (
           <Button asChild variant="outline" surface="primary" size="sm">
             <a href={exportHref} download={`${stem}-responses.csv`}>
               <Download size={ICON_SIZE.sm} aria-hidden="true" />
-              Download CSV
+              {exportLabel}
             </a>
           </Button>
         ) : (
           <Button variant="outline" surface="primary" size="sm" onClick={exportCsv}>
             <Download size={ICON_SIZE.sm} aria-hidden="true" />
-            {partialExport ? "Download this page (CSV)" : "Download CSV"}
+            {partialExport ? "Download this page (CSV)" : exportLabel}
           </Button>
         )}
       </div>
@@ -386,7 +607,7 @@ export default function FormResponses({
       ) : (
         <>
           {/* Per-question summaries — totals from the whole answers file,
-              never from just the page on screen. */}
+              never from just the page on screen or the current search. */}
           <div className="space-y-3">
             {questions.filter((question) => isInputType(question.type)).map((question) => {
               // The summary only lists questions that have answers; show the
@@ -430,75 +651,130 @@ export default function FormResponses({
             })}
           </div>
 
-          {/* Individual responses — a row opens every answer in full. The
-              pager sits above the rows so a phone doesn't scroll a whole page
-              of cards before it can move on. */}
-          <nav
-            aria-label="Response pages"
-            className="flex flex-wrap items-center justify-between gap-2"
-          >
-            <p className="text-sm text-secondary">
-              {total > 0
-                ? `Showing ${formatCount(firstShown)}–${formatCount(lastShown)} of ${formatCount(total)}`
-                : ""}
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="outline"
-                surface="primary"
-                size="sm"
-                disabled={offset === 0 || paging}
-                onClick={() => onPageChange?.(Math.max(0, offset - pageSize))}
-              >
-                <ChevronLeft size={ICON_SIZE.sm} aria-hidden="true" />
-                Previous page
-              </Button>
-              <Button
-                variant="outline"
-                surface="primary"
-                size="sm"
-                disabled={!hasNext || paging}
-                onClick={() => {
-                  if (typeof nextPage === "number") onPageChange?.(nextPage);
-                }}
-              >
-                Next page
-                <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
-              </Button>
+          <ResponsesToolbar
+            query={query}
+            onQuery={setQuery}
+            filters={filters}
+            columns={columns}
+            onAddFilter={addFilter}
+            onChangeFilter={changeFilter}
+            onRemoveFilter={removeFilter}
+            onClearAll={resetSearch}
+            dateRange={dateRange}
+            onDateRange={setDateRange}
+            total={total}
+            filteredTotal={searching ? null : searchActive ? shownTotal : total}
+            selectedCount={selected.size}
+            onClearSelection={() => setSelected(new Set())}
+            onDeleteSelected={() => {
+              setBulkError("");
+              setConfirmBulk(true);
+            }}
+            canDelete={canBulkDelete}
+          />
+          {searchError ? <PageNotice variant="error">{searchError}</PageNotice> : null}
+
+          {noMatches ? (
+            <div className="space-y-3">
+              <EmptyState
+                icon={Search}
+                title="No answers match."
+                description="Try another search, or clear the filters to see every answer."
+              />
+              <div className="flex justify-center">
+                <Button variant="outline" surface="primary" size="sm" onClick={resetSearch}>
+                  Clear filters
+                </Button>
+              </div>
             </div>
-          </nav>
-
-          <ResponsesTable columns={columns} responses={responses} onOpen={openRow} />
-
-          {/* The top pager is far away once a phone has scrolled a page of
-              cards. A second one sits after the rows for the same reason. */}
-          <nav
-            aria-label="Response pages"
-            className="flex items-center justify-end gap-2"
-          >
-            <Button
-              variant="outline"
-              surface="primary"
-              size="sm"
-              disabled={offset === 0 || paging}
-              onClick={() => onPageChange?.(Math.max(0, offset - pageSize))}
+          ) : searching ? (
+            <div
+              className="flex min-h-32 items-center justify-center gap-3 text-secondary"
+              role="status"
+              aria-label="Searching answers"
             >
-              <ChevronLeft size={ICON_SIZE.sm} aria-hidden="true" />
-              Previous page
-            </Button>
-            <Button
-              variant="outline"
-              surface="primary"
-              size="sm"
-              disabled={!hasNext || paging}
-              onClick={() => {
-                if (typeof nextPage === "number") onPageChange?.(nextPage);
-              }}
-            >
-              Next page
-              <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
-            </Button>
-          </nav>
+              <p className="font-mono text-sm">Searching…</p>
+              <Spinner size="md" decorative />
+            </div>
+          ) : (
+            <>
+              {/* Individual responses — a row opens every answer in full. The
+                  pager sits above the rows so a phone doesn't scroll a whole page
+                  of cards before it can move on. */}
+              <nav
+                aria-label="Response pages"
+                className="flex flex-wrap items-center justify-between gap-2"
+              >
+                <p className="text-sm text-secondary">
+                  {shownTotal > 0
+                    ? `Showing ${formatCount(firstShown)}–${formatCount(lastShown)} of ${formatCount(shownTotal)}`
+                    : ""}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="outline"
+                    surface="primary"
+                    size="sm"
+                    disabled={shownOffset === 0 || pagerBusy}
+                    onClick={() => changePage(Math.max(0, shownOffset - pageSize))}
+                  >
+                    <ChevronLeft size={ICON_SIZE.sm} aria-hidden="true" />
+                    Previous page
+                  </Button>
+                  <Button
+                    variant="outline"
+                    surface="primary"
+                    size="sm"
+                    disabled={!hasNext || pagerBusy}
+                    onClick={() => {
+                      if (typeof nextPage === "number") changePage(nextPage);
+                    }}
+                  >
+                    Next page
+                    <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
+                  </Button>
+                </div>
+              </nav>
+
+              <ResponsesTable
+                columns={columns}
+                responses={shownResponses}
+                onOpen={openRow}
+                selected={canBulkDelete ? selected : null}
+                onToggle={toggleSelected}
+              />
+
+              {/* The top pager is far away once a phone has scrolled a page of
+                  cards. A second one sits after the rows for the same reason. */}
+              <nav
+                aria-label="Response pages"
+                className="flex items-center justify-end gap-2"
+              >
+                <Button
+                  variant="outline"
+                  surface="primary"
+                  size="sm"
+                  disabled={shownOffset === 0 || pagerBusy}
+                  onClick={() => changePage(Math.max(0, shownOffset - pageSize))}
+                >
+                  <ChevronLeft size={ICON_SIZE.sm} aria-hidden="true" />
+                  Previous page
+                </Button>
+                <Button
+                  variant="outline"
+                  surface="primary"
+                  size="sm"
+                  disabled={!hasNext || pagerBusy}
+                  onClick={() => {
+                    if (typeof nextPage === "number") changePage(nextPage);
+                  }}
+                >
+                  Next page
+                  <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
+                </Button>
+              </nav>
+            </>
+          )}
         </>
       )}
 
@@ -573,6 +849,18 @@ export default function FormResponses({
         onConfirm={deleteOpen}
       />
 
+      <ConfirmModal
+        open={confirmBulk}
+        variant="danger"
+        title={selected.size === 1 ? "Delete this response?" : `Delete ${selected.size} responses?`}
+        message="Luna removes them from the results and the CSV, and deletes their attached files. You can't undo this."
+        confirmLabel="Delete"
+        loading={bulkDeleting}
+        error={bulkError || null}
+        onClose={() => !bulkDeleting && setConfirmBulk(false)}
+        onConfirm={deleteSelected}
+      />
+
       {canDelete && onClearResponses && total > 0 ? (
         <div className="flex justify-end border-t border-secondary/15 pt-4">
           <Button
@@ -630,6 +918,7 @@ FormResponses.propTypes = {
   onOpenDatabase: PropTypes.func,
   onRefresh: PropTypes.func,
   onDeleteResponse: PropTypes.func,
+  onDeleteResponses: PropTypes.func,
   onClearResponses: PropTypes.func,
 };
 
