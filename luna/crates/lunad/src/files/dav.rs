@@ -54,8 +54,9 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     };
     // A COPY of a folder arrives as plain creates; naming its source and
     // destination lets private folders inside it copy as private.
+    let method = req.method().clone();
     let copy = copy_endpoints(&id, &req);
-    let handler = match dav_handler_for(&state, &id, user, copy) {
+    let handler = match dav_handler_for(&state, &id, user, copy, &method) {
         Ok(handler) => handler,
         Err(err) => return err.into_response(),
     };
@@ -67,7 +68,6 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     // reads the request body off the socket (and answers `Expect:
     // 100-continue`); if it blocks itself here, any upload bigger than the
     // first read waits forever for bytes nobody is reading.
-    let method = req.method().clone();
     let leaf = uri_leaf(req.uri().path());
     let rt = tokio::runtime::Handle::current();
     let joined = tokio::spawn(async move {
@@ -272,6 +272,7 @@ fn dav_handler_for(
     id: &str,
     user: CurrentUser,
     copy: Option<(String, String)>,
+    method: &Method,
 ) -> Result<crate::DavHandler, (StatusCode, axum::Json<serde_json::Value>)> {
     let conn = state.db.lock().map_err(|_| {
         json_error(
@@ -331,7 +332,8 @@ fn dav_handler_for(
         .filesystem(Box::new(
             GrantFs::new(&mount_point, user, drive_id.clone(), state.db.clone())
                 .with_cache(state.ram_cache.clone())
-                .with_copy(copy),
+                .with_copy(copy)
+                .with_method(method.as_str()),
         ))
         .locksystem(FakeLs::new())
         .strip_prefix(format!("/dav/{drive_id}"))
@@ -1090,6 +1092,49 @@ mod tests {
         // The whole subtree moved with the top-level entry.
         assert!(trash.join(&entries[0]).join("sub/b.txt").exists());
         assert!(trash.join(&entries[0]).join("a.txt").exists());
+    }
+
+    /// A MOVE onto one of its own ancestors is refused before the destination
+    /// walk commits. Otherwise the walk trashes the destination tree - which
+    /// contains the source - and the rename then fails with a missing source.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dav_move_onto_an_ancestor_keeps_the_whole_tree() {
+        let mount = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(mount.path().join("family/sub")).unwrap();
+        std::fs::write(mount.path().join("family/sub/keep.txt"), b"keep").unwrap();
+        let (_dir, app, _state) = test_app(mount.path());
+        let token = setup_admin_and_token(&app).await;
+
+        let mut http = HttpReq::builder()
+            .method(Method::from_bytes(b"MOVE").unwrap())
+            .uri("/dav/photos/family/sub/keep.txt")
+            .header("authorization", basic("max", &token))
+            .header("destination", "/dav/photos/family")
+            .body(Body::empty())
+            .unwrap();
+        http.extensions_mut().insert(ConnectInfo(CLIENT));
+        let res = call(&app, http).await;
+        assert!(
+            !res.status().is_success(),
+            "an overlapping MOVE must fail: {}",
+            res.status()
+        );
+        let _ = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+
+        assert_eq!(
+            std::fs::read(mount.path().join("family/sub/keep.txt")).unwrap(),
+            b"keep"
+        );
+        let prefix = crate::drives::drive_db::prefix_for(mount.path()).unwrap();
+        let trash = mount.path().join(format!("{prefix}-trash"));
+        let entries: Vec<String> = match std::fs::read_dir(&trash) {
+            Ok(read) => read
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        assert!(entries.is_empty(), "nothing may be trashed: {entries:?}");
     }
 
     #[test]

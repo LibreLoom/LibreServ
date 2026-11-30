@@ -166,6 +166,18 @@ function keepSessionError(err, uploadId) {
 }
 
 /**
+ * The session was deleted after a failed completion. Tell the caller so it
+ * cannot retry a completion against a session Luna no longer has.
+ * @param {unknown} err
+ */
+function sessionDiscarded(err) {
+  if (err && typeof err === "object") {
+    return Object.assign(err, { sessionDiscarded: true });
+  }
+  return err;
+}
+
+/**
  * The answers payload both form routes return: one page of records plus the
  * total, the next page's offset, and a plain sentence when the server had to
  * skip an older answers segment.
@@ -339,7 +351,7 @@ export const driveSource = {
     } catch (err) {
       if (completing && (isNameClash(err) || isStagingConflict(err))) throw keepSessionError(err, session.upload_id);
       void deleteJson(`/api/v1/uploads/${session.upload_id}`).catch(() => {});
-      throw err;
+      throw sessionDiscarded(err);
     }
   },
   // Finish an upload whose bytes are all on Luna after a name clash was answered.
@@ -350,7 +362,7 @@ export const driveSource = {
     } catch (err) {
       if (isNameClash(err) || isStagingConflict(err)) throw keepSessionError(err, uploadId);
       void deleteJson(`/api/v1/uploads/${uploadId}`).catch(() => {});
-      throw err;
+      throw sessionDiscarded(err);
     }
   },
   cancelUploadUrl: (uploadId) => ({ url: `/api/v1/uploads/${uploadId}`, headers: {} }),
@@ -518,7 +530,7 @@ export function shareSource({ token, password = "", kind = "folder", fileName = 
     } catch (err) {
       if (completing && (isNameClash(err) || isStagingConflict(err))) throw keepSessionError(err, uploadId);
       void deleteJson(`/s/${token}/upload/${uploadId}`, { headers: reqHeaders() }).catch(() => {});
-      throw err;
+      throw sessionDiscarded(err);
     }
   }
 
@@ -539,7 +551,7 @@ export function shareSource({ token, password = "", kind = "folder", fileName = 
     } catch (err) {
       if (isNameClash(err) || isStagingConflict(err)) throw keepSessionError(err, uploadId);
       void deleteJson(`/s/${token}/upload/${uploadId}`, { headers: headers() }).catch(() => {});
-      throw err;
+      throw sessionDiscarded(err);
     }
   }
 

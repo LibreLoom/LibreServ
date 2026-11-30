@@ -10425,6 +10425,125 @@ async fn a_refused_cross_drive_move_removes_copied_form_companions() {
     );
 }
 
+/// A cleanup target that survives rollback must be reported: a sidecar here
+/// is a directory, so `remove_file` cannot take it out and the terminal text
+/// must not claim "Nothing was moved."
+#[tokio::test]
+async fn a_surviving_form_sidecar_keeps_a_cross_drive_move_from_claiming_success() {
+    let Some((dir_a, dir_b, app, state)) = cross_fs_test_app() else {
+        eprintln!("skip: no distinct /dev/shm filesystem for EXDEV test");
+        return;
+    };
+    let root_a = dir_a.path().join("a");
+    let root_b = dir_b.path().join("b");
+    let form = root_a.join("rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_db_for(&root_a, &form).unwrap();
+    {
+        let mut store = crate::api::forms::store::FormStore::open(&answers).unwrap();
+        store
+            .insert("r1", "", crate::db::now_unix(), &serde_json::Map::new())
+            .unwrap();
+    }
+    let uploads = crate::api::forms::files_dir_for(&root_a, &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let commit_guard = state.db.drive_lock("a").lock_owned().await;
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "a",
+                "from_path": "rsvp.lunaform",
+                "to_drive": "b",
+                "to_path": "",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dest = root_b.join("rsvp.lunaform");
+    let dest_answers = crate::api::forms::responses_db_for(&root_b, &dest).unwrap();
+    let dest_uploads = crate::api::forms::files_dir_for(&root_b, &dest).unwrap();
+    for _ in 0..200 {
+        if dest_answers.is_file() && dest_uploads.join("upload.txt").is_file() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        dest_answers.is_file() && dest_uploads.join("upload.txt").is_file(),
+        "the form and its companions were copied before the source commit"
+    );
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-staged-cross-sidecar",
+            "a",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    }
+    // Appears after the copy: rollback's remove_file cannot remove a
+    // directory, so this companion survives even as root.
+    let mut backup = dest_answers.as_os_str().to_os_string();
+    backup.push(".bak");
+    std::fs::create_dir(std::path::PathBuf::from(backup)).unwrap();
+    drop(commit_guard);
+
+    let mut final_error = String::new();
+    let mut final_state = String::new();
+    for _ in 0..200 {
+        let res = call(
+            &app,
+            json_req(
+                Method::GET,
+                &format!("/api/v1/jobs/{id}"),
+                "",
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        final_state = v["state"].as_str().unwrap_or("").to_string();
+        if final_state != "running" {
+            final_error = v["error"].as_str().unwrap_or("").to_string();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(final_state, "error", "the move never settled");
+    assert!(
+        final_error.contains("still on the other drive"),
+        "a surviving sidecar must be reported: {final_error}"
+    );
+    assert!(form.exists(), "the staged source stayed put");
+}
+
 /// A cancel that arrives while a queued move waits for the drive lock must
 /// stop it before the rename commits.
 #[tokio::test]

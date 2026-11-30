@@ -391,6 +391,14 @@ export function createUploadRunner(env) {
       return;
     }
     const e = /** @type {any} */ (err);
+    if (e?.sessionDiscarded) {
+      // Luna deleted that session after the failure. Keep the item's file so
+      // the next retry uploads from the start instead of completing a
+      // session that no longer exists.
+      item.completeOnly = false;
+      item.uploadId = null;
+      env.patchItem(op, item, { completeOnly: false, uploadId: null, received: 0 });
+    }
     const c = classifyError(err, op.kind);
     if (c.sessionRetry && item.uploadId) {
       // The chunks are still on Luna. Retry only the completion with the same

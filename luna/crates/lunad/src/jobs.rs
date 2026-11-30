@@ -1016,7 +1016,7 @@ fn run_job(
     if (state == "cancelled" || state == "error") && st.owned_dest {
         let _ = std::fs::remove_file(&prepared.dest);
         let _ = std::fs::remove_dir_all(&prepared.dest);
-        if std::fs::symlink_metadata(&prepared.dest).is_ok() {
+        if !is_gone(&prepared.dest) {
             rollback_failed = true;
         }
         // A copied form's companions are siblings of the document, so removing
@@ -1027,7 +1027,7 @@ fn run_job(
             match companion {
                 FormCompanion::Db(db) => {
                     crate::api::forms::store::remove_db_files(db);
-                    if db.exists() {
+                    if !form_db_gone(db) {
                         rollback_failed = true;
                     }
                 }
@@ -1482,6 +1482,29 @@ fn index_busy() -> JobError {
     JobError::Db(anyhow::anyhow!("Luna's index is busy"))
 }
 
+/// A cleanup target counts as removed only when the OS confirms it is
+/// missing. An unreadable destination or a directory left where a file was
+/// must not be reported as "Nothing was moved."
+fn is_gone(path: &Path) -> bool {
+    matches!(
+        std::fs::symlink_metadata(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+/// The database and every sidecar `remove_db_files` tries to remove. A
+/// surviving `-wal`, `-shm`, `-journal` or `.bak` would be inherited by the
+/// next form at that path, so each is checked separately.
+fn form_db_gone(path: &Path) -> bool {
+    let mut targets = vec![path.to_path_buf()];
+    for suffix in [".bak", "-journal", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        targets.push(PathBuf::from(name));
+    }
+    targets.iter().all(|target| is_gone(target))
+}
+
 /// What a failed copy or move really did to its destination after rollback.
 fn rollback_suffix(is_move: bool, rollback_failed: bool) -> &'static str {
     if rollback_failed {
@@ -1564,6 +1587,41 @@ mod rollback_tests {
     fn a_failed_rollback_never_claims_the_copy_is_gone() {
         assert_eq!(rollback_suffix(true, true), COPY_STILL_THERE);
         assert_eq!(rollback_suffix(false, true), COPY_STILL_THERE);
+    }
+
+    #[test]
+    fn only_a_not_found_error_proves_a_cleanup_target_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("dest");
+        std::fs::create_dir(&dest).unwrap();
+        assert!(!is_gone(&dest));
+        std::fs::remove_dir_all(&dest).unwrap();
+        assert!(is_gone(&dest));
+
+        // A parent that is a file makes the stat fail with something other
+        // than NotFound; that is no proof the target was removed.
+        let parent = dir.path().join("parent");
+        std::fs::write(&parent, b"x").unwrap();
+        assert!(!is_gone(&parent.join("child")));
+    }
+
+    #[test]
+    fn a_surviving_sqlite_sidecar_keeps_rollback_marked_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("answers.sqlite");
+        std::fs::write(&db, b"db").unwrap();
+        assert!(!form_db_gone(&db));
+        crate::api::forms::store::remove_db_files(&db);
+        assert!(form_db_gone(&db), "every companion was removed");
+
+        // A directory at a sidecar path cannot be removed by `remove_file`,
+        // even as root: its survival must be reported, not hidden by only
+        // checking the main database file.
+        let mut wal = db.as_os_str().to_os_string();
+        wal.push("-wal");
+        std::fs::create_dir(PathBuf::from(wal)).unwrap();
+        crate::api::forms::store::remove_db_files(&db);
+        assert!(!form_db_gone(&db), "the surviving sidecar still counts");
     }
 }
 

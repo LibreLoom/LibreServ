@@ -184,6 +184,10 @@ pub struct GrantFs {
     /// until the operation that might refuse them has finished. Without a
     /// supplied method the metadata pattern below stands in for it.
     method: Option<String>,
+    /// First path this MOVE looked at with a metadata call: dav-server checks
+    /// the source before walking the destination, so an overlapping delete
+    /// can be refused before it trashes a tree that holds the source.
+    move_source: Arc<Mutex<Option<String>>>,
     /// Per-request caps context — filled on first use. A PROPFIND over a
     /// large folder evaluates caps for every child; fetching the member
     /// rows and the drive mount once keeps that to one lock + a few reads
@@ -223,6 +227,7 @@ impl GrantFs {
             other_mutation: Arc::new(Mutex::new(false)),
             inspected: Arc::new(Mutex::new(BTreeSet::new())),
             method: None,
+            move_source: Arc::new(Mutex::new(None)),
             caps_ctx: Arc::new(Mutex::new(None)),
         }
     }
@@ -236,7 +241,6 @@ impl GrantFs {
     /// Tell the filesystem which HTTP method this request serves, so a
     /// DELETE walk can be told apart from a MOVE/COPY destination walk
     /// without inferring it from the calls dav-server makes.
-    #[allow(dead_code)] // the request handler can supply the method; tests do too
     pub fn with_method(mut self, method: &str) -> Self {
         self.method = Some(method.to_ascii_uppercase());
         self
@@ -249,22 +253,9 @@ impl GrantFs {
         self
     }
 
-    /// Forget every cached view a landed write may have invalidated: the
-    /// parent's RAM listing, any cached subtree at the path itself, and the
-    /// indexed snapshot. On coarse-mtime filesystems (FAT32/exFAT tick in
-    /// ~2s chunks) the index's dir-mtime guard cannot see a write that lands
-    /// inside the same tick — the row must be forgotten outright, not left
-    /// to look fresh.
+    /// Forget the views a landed write invalidated (see [`note_landed`]).
     fn note_landed(&self, rel: &str) {
-        let subject = rel.to_string();
-        if let Some(cache) = &self.cache {
-            let parent = subject.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-            cache.invalidate_listing(&self.drive_id, parent);
-            cache.invalidate_listing_tree(&self.drive_id, &subject);
-        }
-        if let Ok(conn) = self.db.lock() {
-            crate::files::note_write(&conn, &self.drive_id, &subject);
-        }
+        note_landed(self.cache.as_ref(), &self.db, &self.drive_id, rel);
     }
 
     /// The shared caps context for this request — built under one lock on
@@ -450,7 +441,18 @@ impl GrantFs {
         {
             return Err(FsError::Forbidden);
         }
-        self.require_cap(rel, CAP_EDIT)?;
+        // A MOVE that walks its source again as a destination (or removes a
+        // path containing the source) can never be completed: clearing the
+        // destination would remove the source. Refuse before anything is
+        // trashed, including at teardown.
+        if self.is_move_source_overlap(rel) {
+            self.abort_removes();
+            return Err(FsError::Forbidden);
+        }
+        if let Err(e) = self.require_cap(rel, CAP_EDIT) {
+            self.abort_removes();
+            return Err(e);
+        }
         {
             let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
             if !crate::files::private_held(&conn, &self.drive_id, rel).is_empty() {
@@ -500,10 +502,27 @@ impl GrantFs {
                 .map(|guard| *guard)
                 .unwrap_or(true)
             && self.is_standalone_delete(rel)
+            && let Err(e) = self.flush_pending_under(rel)
         {
-            self.flush_pending_under(rel)?;
+            // A failed commit left some siblings untrashed; teardown must not
+            // retry them and report a delete that never finished.
+            self.abort_removes();
+            return Err(e);
         }
         Ok(())
+    }
+
+    /// Is this MOVE about to remove a tree that holds its own source? The
+    /// handler supplies the method; without one the first metadata path is
+    /// still the source dav-server checked before walking the destination.
+    fn is_move_source_overlap(&self, rel: &str) -> bool {
+        if self.method.as_deref() != Some("MOVE") {
+            return false;
+        }
+        self.move_source
+            .lock()
+            .map(|guard| guard.as_deref().is_some_and(|src| paths_overlap(src, rel)))
+            .unwrap_or(false)
     }
 
     /// Mark this request as more than a DELETE walk, so a listing it made for
@@ -525,10 +544,11 @@ impl GrantFs {
         if let Some(method) = &self.method {
             return method == "DELETE";
         }
+        // Without a method only paths inside the tree being deleted count.
+        // A path containing `rel` is the MOVE source checked before a
+        // destination walk, not a child of the delete.
         match self.inspected.lock() {
-            Ok(paths) => paths.iter().all(|p| {
-                crate::access::path_contains(rel, p) || crate::access::path_contains(p, rel)
-            }),
+            Ok(paths) => paths.iter().all(|p| crate::access::path_contains(rel, p)),
             Err(_) => false,
         }
     }
@@ -546,7 +566,14 @@ impl GrantFs {
             .map(|guard| guard.is_none())
             .unwrap_or(false);
         if no_walk && self.is_standalone_delete(rel) {
-            self.flush_pending_under(rel)?;
+            if self.is_move_source_overlap(rel) {
+                self.abort_removes();
+                return Err(FsError::Forbidden);
+            }
+            if let Err(e) = self.flush_pending_under(rel) {
+                self.abort_removes();
+                return Err(e);
+            }
         }
         Ok(())
     }
@@ -662,6 +689,125 @@ impl GrantFs {
             .map(|_| ())
             .map_err(|_| FsError::GeneralFailure)
     }
+
+    /// The MOVE itself. Called through [`Self::move_guarded`] so every refusal
+    /// discards the destination walk's buffered removes.
+    async fn move_checked(&self, from: &DavPath, to: &DavPath) -> FsResult<()> {
+        let from_rel = Self::rel(from)?;
+        let to_rel = Self::rel(to)?;
+        // A source inside its destination (or the reverse) cannot be moved:
+        // clearing the destination first would remove the source. Refuse
+        // before any buffered remove is committed.
+        if paths_overlap(&from_rel, &to_rel) {
+            return Err(FsError::Forbidden);
+        }
+        self.note_mutation();
+        self.require_cap(&from_rel, CAP_EDIT)?;
+        self.require_cap(&to_rel, CAP_UPLOAD)?;
+        // A staged form under the source owns answers at its Trash
+        // candidate. Moving the form (or a folder holding it) here would
+        // strand them. Check against the real path staging rows record
+        // BEFORE committing the destination's buffered delete: a refusal
+        // must leave both the source and the destination where they were,
+        // so discard the buffered removal instead of letting teardown
+        // trash it. One DB handle spans the check, the destination commit
+        // and the disk rename, so no delete can stage a form in between.
+        // On exFAT a capitals-only rename "overwrites" itself: dav-server
+        // deletes the destination first, which is the very file being
+        // renamed. Drop those pending deletes and rename in place.
+        let case_only = crate::files::fsrules::rules_at(&self.inner.root).case_insensitive
+            && from_rel != to_rel
+            && from_rel.to_lowercase() == to_rel.to_lowercase();
+        let real_from = crate::files::real_rel(&self.inner.root, &from_rel).into_owned();
+        {
+            let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
+            if crate::files::form_delete_staging_pending(&conn, &self.drive_id, &real_from, None)
+                .map_err(files_to_fs)?
+            {
+                return Err(FsError::Forbidden);
+            }
+            if case_only {
+                if let Ok(mut pending) = self.pending_removes.lock() {
+                    pending.retain(|r| !crate::access::path_contains(&to_rel, r));
+                }
+            } else {
+                // Now that the source is known to be movable, flush the
+                // destination's buffer and check that nothing occupies it.
+                // A move carries any unreachable private folders whole:
+                // their boundary and owner travel with the rename.
+                self.flush_pending_under_with_conn(&conn, &to_rel)?;
+                self.require_dest_free(&to_rel)?;
+            }
+            self.inner.rename_rel(&from_rel, &to_rel)?;
+        }
+        self.repath(&from_rel, &to_rel)?;
+        self.note_landed(&from_rel);
+        self.note_landed(&to_rel);
+        Ok(())
+    }
+
+    /// Any failed MOVE leaves its destination walk uncommitted. Teardown
+    /// cannot report an error, so it must not turn those removals into a
+    /// partial DELETE after the client was told the MOVE failed.
+    async fn move_guarded(&self, from: &DavPath, to: &DavPath) -> FsResult<()> {
+        let result = self.move_checked(from, to).await;
+        if result.is_err() {
+            self.abort_removes();
+        }
+        result
+    }
+
+    /// The COPY itself, guarded the same way as a MOVE.
+    async fn copy_checked(&self, from: &DavPath, to: &DavPath) -> FsResult<()> {
+        let from_rel = Self::rel(from)?;
+        let to_rel = Self::rel(to)?;
+        self.note_mutation();
+        self.require_cap(&from_rel, CAP_VIEW)?;
+        self.require_cap(&to_rel, CAP_UPLOAD)?;
+        self.flush_pending_under(&to_rel)?;
+        self.require_dest_free(&to_rel)?;
+        self.inner.copy(from, to).await?;
+        self.note_landed(&to_rel);
+        Ok(())
+    }
+
+    async fn copy_guarded(&self, from: &DavPath, to: &DavPath) -> FsResult<()> {
+        let result = self.copy_checked(from, to).await;
+        if result.is_err() {
+            self.abort_removes();
+        }
+        result
+    }
+}
+
+/// Forget every cached view a landed write may have invalidated: the
+/// parent's RAM listing, any cached subtree at the path itself, and the
+/// indexed snapshot. On coarse-mtime filesystems (FAT32/exFAT tick in
+/// ~2s chunks) the index's dir-mtime guard cannot see a write that lands
+/// inside the same tick - the row must be forgotten outright, not left
+/// to look fresh.
+fn note_landed(
+    cache: Option<&crate::drives::ram_cache::RamCache>,
+    db: &crate::Db,
+    drive_id: &str,
+    rel: &str,
+) {
+    let subject = rel.to_string();
+    if let Some(cache) = cache {
+        let parent = subject.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        cache.invalidate_listing(drive_id, parent);
+        cache.invalidate_listing_tree(drive_id, &subject);
+    }
+    if let Ok(conn) = db.lock() {
+        crate::files::note_write(&conn, drive_id, &subject);
+    }
+}
+
+/// A MOVE whose source sits inside its destination (or the other way round)
+/// would have to trash the source to clear the destination. Refuse it before
+/// any buffered remove is committed.
+fn paths_overlap(a: &str, b: &str) -> bool {
+    crate::access::path_contains(a, b) || crate::access::path_contains(b, a)
 }
 
 impl Drop for GrantFs {
@@ -678,6 +824,12 @@ impl Drop for GrantFs {
             .map(|guard| *guard)
             .unwrap_or(false)
         {
+            return;
+        }
+        // Buffered removes during a MOVE/COPY are a destination walk, not a
+        // DELETE. They are committed by `rename`/`copy` once the operation is
+        // known to succeed; if it never gets there, teardown discards them.
+        if matches!(self.method.as_deref(), Some("MOVE") | Some("COPY")) {
             return;
         }
         let mut rels: Vec<String> = {
@@ -868,20 +1020,31 @@ impl DavFile for File {
     }
 }
 
-/// A PUT that replaces an existing document. The body lands in a temp sibling
-/// and only `flush` installs it, under the DB lock that checks staging. A
-/// delete can start staging a form's answers after the open; writing straight
-/// into the live inode would rewrite the file recovery uses to decide whether
-/// those answers belong to it. The temp file keeps the original intact until
-/// the point where the install can be refused.
+/// Any write to an existing document - a full PUT, a ranged PUT or a PATCH.
+/// The body lands in a temp sibling seeded with the original bytes when the
+/// caller did not ask to truncate, and only `flush` installs it, under the DB
+/// lock that checks staging. A delete can start staging a form's answers
+/// after the open; writing straight into the live inode would rewrite the
+/// file recovery uses to decide whether those answers belong to it. The temp
+/// file keeps the original intact until the install is known to be safe.
 struct StreamingFile {
     file: std::fs::File,
     temp: PathBuf,
     dest: PathBuf,
+    /// DAV-visible spelling of the path, for cache/index invalidation.
+    rel: String,
+    /// On-disk spelling, for the staging journal's records.
     real: String,
     drive_id: String,
     db: Arc<crate::Db>,
+    cache: Option<crate::drives::ram_cache::RamCache>,
     durable: bool,
+    /// An append PATCH writes at the end however dav-server seeks the handle.
+    append: bool,
+    /// Declared body length from `OpenOptions::size`, when dav-server gave one.
+    expected: Option<u64>,
+    /// Body bytes handed to `write_buf` / `write_bytes` (seeks do not count).
+    written: u64,
     installed: bool,
 }
 
@@ -908,6 +1071,7 @@ impl DavFile for StreamingFile {
             while buf.has_remaining() {
                 let n = self.file.write(buf.chunk()).map_err(io_to_fs)?;
                 buf.advance(n);
+                self.written += n as u64;
             }
             Ok(())
         })
@@ -916,6 +1080,7 @@ impl DavFile for StreamingFile {
     fn write_bytes(&'_ mut self, buf: Bytes) -> FsFuture<'_, ()> {
         Box::pin(async move {
             self.file.write_all(&buf).map_err(io_to_fs)?;
+            self.written += buf.len() as u64;
             Ok(())
         })
     }
@@ -930,17 +1095,36 @@ impl DavFile for StreamingFile {
     }
 
     fn seek(&'_ mut self, pos: SeekFrom) -> FsFuture<'_, u64> {
-        Box::pin(async move { self.file.seek(pos).map_err(io_to_fs) })
+        Box::pin(async move {
+            if self.append {
+                // SabreDAV's append PATCH still seeks to 0 after opening;
+                // an append handle ignores that seek. Keep the same behavior
+                // on the temp file we will install.
+                return self.file.seek(SeekFrom::End(0)).map_err(io_to_fs);
+            }
+            self.file.seek(pos).map_err(io_to_fs)
+        })
     }
 
     fn flush(&'_ mut self) -> FsFuture<'_, ()> {
         Box::pin(async move {
+            if self.installed {
+                return Ok(());
+            }
+            // dav-server flushes before it checks Content-Length. Installing
+            // here first would replace the document with a truncated body
+            // and only then answer 400. Keep the original until the declared
+            // length really arrived.
+            if self
+                .expected
+                .is_some_and(|declared| declared != self.written)
+            {
+                let _ = std::fs::remove_file(&self.temp);
+                return Err(FsError::GeneralFailure);
+            }
             self.file.flush().map_err(io_to_fs)?;
             if self.durable {
                 self.file.sync_all().map_err(io_to_fs)?;
-            }
-            if self.installed {
-                return Ok(());
             }
             let result = {
                 let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
@@ -958,6 +1142,9 @@ impl DavFile for StreamingFile {
             }
             result.map_err(files_to_fs)?;
             self.installed = true;
+            // A listing taken while the body streamed could cache the old
+            // size and mtime. Forget it only now that the bytes landed.
+            note_landed(self.cache.as_ref(), &self.db, &self.drive_id, &self.rel);
             Ok(())
         })
     }
@@ -1253,17 +1440,16 @@ impl DavFileSystem for GrantFs {
             if writing {
                 self.note_mutation();
             }
+            let mut streamed = false;
             let file = if writing {
-                // A full PUT streams into a temp sibling: dav-server holds the
-                // file open while it reads the body, and a form delete can
-                // stage its answers in that window. Installing under the DB
-                // lock at flush refuses a form that became staged meanwhile
-                // and leaves the original document intact.
-                let streaming = options.write
-                    && options.truncate
-                    && !options.append
-                    && !options.create_new
-                    && self.inner.existing_path(&rel).is_ok();
+                // Any write to an existing document streams into a temp
+                // sibling: dav-server holds the file open while it reads the
+                // body, and a form delete can stage its answers in that
+                // window. Ranged PUT and PATCH clear `truncate`, so they would
+                // otherwise rewrite the live inode without a staging check.
+                let dest = (!options.create_new)
+                    .then(|| self.inner.existing_path(&rel).ok())
+                    .flatten();
                 let real = crate::files::real_rel(&self.inner.root, &rel).into_owned();
                 let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
                 if crate::files::form_delete_staging_pending(&conn, &self.drive_id, &real, None)
@@ -1271,8 +1457,11 @@ impl DavFileSystem for GrantFs {
                 {
                     return Err(FsError::Forbidden);
                 }
-                if streaming {
-                    let dest = self.inner.existing_path(&rel)?;
+                // Seeding the temp file can take a while on a big document.
+                // The install-time check is the one that must be atomic with
+                // the commit, so do not hold the index lock while copying.
+                drop(conn);
+                if let Some(dest) = dest {
                     let parent = dest.parent().ok_or(FsError::GeneralFailure)?;
                     let temp = crate::files::temp_path_at(&self.inner.root, parent)
                         .map_err(files_to_fs)?;
@@ -1280,30 +1469,51 @@ impl DavFileSystem for GrantFs {
                     opts.write(true)
                         .create_new(true)
                         .custom_flags(libc::O_NOFOLLOW);
-                    let handle = opts.open(&temp).map_err(io_to_fs)?;
-                    drop(conn);
+                    let mut handle = opts.open(&temp).map_err(io_to_fs)?;
+                    if !options.truncate {
+                        // A ranged write replaces only the bytes it sends.
+                        // Carry the rest of the document into the temp file
+                        // and leave the cursor where dav-server expects it.
+                        let mut src = std::fs::OpenOptions::new()
+                            .read(true)
+                            .custom_flags(libc::O_NOFOLLOW)
+                            .open(&dest)
+                            .map_err(io_to_fs)?;
+                        std::io::copy(&mut src, &mut handle).map_err(io_to_fs)?;
+                        let at = if options.append {
+                            SeekFrom::End(0)
+                        } else {
+                            SeekFrom::Start(0)
+                        };
+                        handle.seek(at).map_err(io_to_fs)?;
+                    }
+                    streamed = true;
                     Box::new(StreamingFile {
                         file: handle,
                         temp,
                         dest,
+                        rel: rel.clone(),
                         real,
                         drive_id: self.drive_id.clone(),
                         db: self.db.clone(),
+                        cache: self.cache.clone(),
                         durable: open_write_requested(&options)
                             && crate::files::fsrules::rules_at(&self.inner.root).is_restricted(),
+                        append: options.append,
+                        expected: options.size,
+                        written: 0,
                         installed: false,
                     }) as Box<dyn DavFile>
                 } else {
-                    let file = self.inner.open_rel(&rel, options)?;
-                    drop(conn);
-                    file
+                    self.inner.open_rel(&rel, options)?
                 }
             } else {
                 self.inner.open(path, options).await?
             };
-            if writing {
-                // Create/truncate/append all land through this open — the
-                // name is on disk now, so its listing snapshot is stale.
+            if writing && !streamed {
+                // A new file landed through this open, so its listing
+                // snapshot is stale. A streamed replacement only lands at
+                // `flush`, which invalidates then.
                 self.note_landed(&rel);
             }
             Ok(file)
@@ -1363,6 +1573,12 @@ impl DavFileSystem for GrantFs {
             if let Ok(mut paths) = self.inspected.lock() {
                 paths.insert(rel.clone());
             }
+            if self.method.as_deref() == Some("MOVE")
+                && let Ok(mut source) = self.move_source.lock()
+                && source.is_none()
+            {
+                *source = Some(rel.clone());
+            }
             let caps = self.browse_caps(&rel)?;
             let meta = self.inner.symlink_metadata(path).await?;
             if caps & CAP_VIEW == CAP_VIEW {
@@ -1405,75 +1621,11 @@ impl DavFileSystem for GrantFs {
     }
 
     fn rename<'a>(&'a self, from: &'a DavPath, to: &'a DavPath) -> FsFuture<'a, ()> {
-        Box::pin(async move {
-            let from_rel = Self::rel(from)?;
-            let to_rel = Self::rel(to)?;
-            self.note_mutation();
-            self.require_cap(&from_rel, CAP_EDIT)?;
-            self.require_cap(&to_rel, CAP_UPLOAD)?;
-            // A staged form under the source owns answers at its Trash
-            // candidate. Moving the form (or a folder holding it) here would
-            // strand them. Check against the real path staging rows record
-            // BEFORE committing the destination's buffered delete: a refusal
-            // must leave both the source and the destination where they were,
-            // so discard the buffered removal instead of letting teardown
-            // trash it. One DB handle spans the check, the destination commit
-            // and the disk rename, so no delete can stage a form in between.
-            // On exFAT a capitals-only rename "overwrites" itself: dav-server
-            // deletes the destination first, which is the very file being
-            // renamed. Drop those pending deletes and rename in place.
-            let case_only = crate::files::fsrules::rules_at(&self.inner.root).case_insensitive
-                && from_rel != to_rel
-                && from_rel.to_lowercase() == to_rel.to_lowercase();
-            let real_from = crate::files::real_rel(&self.inner.root, &from_rel).into_owned();
-            {
-                let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
-                if crate::files::form_delete_staging_pending(
-                    &conn,
-                    &self.drive_id,
-                    &real_from,
-                    None,
-                )
-                .map_err(files_to_fs)?
-                {
-                    drop(conn);
-                    self.abort_removes();
-                    return Err(FsError::Forbidden);
-                }
-                if case_only {
-                    if let Ok(mut pending) = self.pending_removes.lock() {
-                        pending.retain(|r| !crate::access::path_contains(&to_rel, r));
-                    }
-                } else {
-                    // Now that the source is known to be movable, flush the
-                    // destination's buffer and check that nothing occupies it.
-                    // A move carries any unreachable private folders whole:
-                    // their boundary and owner travel with the rename.
-                    self.flush_pending_under_with_conn(&conn, &to_rel)?;
-                    self.require_dest_free(&to_rel)?;
-                }
-                self.inner.rename_rel(&from_rel, &to_rel)?;
-            }
-            self.repath(&from_rel, &to_rel)?;
-            self.note_landed(&from_rel);
-            self.note_landed(&to_rel);
-            Ok(())
-        })
+        Box::pin(async move { self.move_guarded(from, to).await })
     }
 
     fn copy<'a>(&'a self, from: &'a DavPath, to: &'a DavPath) -> FsFuture<'a, ()> {
-        Box::pin(async move {
-            let from_rel = Self::rel(from)?;
-            let to_rel = Self::rel(to)?;
-            self.note_mutation();
-            self.require_cap(&from_rel, CAP_VIEW)?;
-            self.require_cap(&to_rel, CAP_UPLOAD)?;
-            self.flush_pending_under(&to_rel)?;
-            self.require_dest_free(&to_rel)?;
-            self.inner.copy(from, to).await?;
-            self.note_landed(&to_rel);
-            Ok(())
-        })
+        Box::pin(async move { self.copy_guarded(from, to).await })
     }
 }
 
@@ -1504,9 +1656,13 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
+        fixture_named("drive-1")
+    }
+
+    fn fixture_named(drive_id: &str) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
-        let drive_id = "drive-1".to_string();
+        let drive_id = drive_id.to_string();
         let root = dir.path().join("drive");
         std::fs::create_dir_all(&root).unwrap();
         let marker = luna_core::marker::Marker::new(&drive_id, "Test");
@@ -2425,6 +2581,243 @@ mod tests {
         assert!(trash_entries(&fx.root).is_empty());
     }
 
+    /// A MOVE whose source is inside the destination must refuse the
+    /// destination walk before it trashes a tree that contains the source.
+    #[tokio::test]
+    async fn grantfs_move_onto_an_ancestor_discards_the_destination_walk() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("docs/sub")).unwrap();
+        std::fs::write(fx.root.join("docs/sub/a.txt"), b"a").unwrap();
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("MOVE");
+
+        // dav-server checks the source, then walks the destination.
+        fs.symlink_metadata(&davpath("docs/sub/a.txt"))
+            .await
+            .unwrap();
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("docs"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        assert_eq!(
+            fs.remove_file(&davpath("docs/sub/a.txt"))
+                .await
+                .unwrap_err(),
+            FsError::Forbidden,
+            "the source must not be removed as part of the destination"
+        );
+        assert_eq!(
+            fs.remove_dir(&davpath("docs/sub")).await.unwrap_err(),
+            FsError::Forbidden
+        );
+        assert_eq!(
+            fs.rename(&davpath("docs/sub/a.txt"), &davpath("docs"))
+                .await
+                .unwrap_err(),
+            FsError::Forbidden
+        );
+        drop(fs);
+
+        assert!(fx.root.join("docs/sub/a.txt").exists());
+        assert!(fx.root.join("docs/sub").is_dir());
+        assert!(trash_entries(&fx.root).is_empty());
+    }
+
+    /// A MOVE refused for a missing source cap still has to discard the
+    /// destination walk: teardown cannot tell the client about a partial trash.
+    #[tokio::test]
+    async fn grantfs_move_without_source_edit_cap_keeps_the_destination() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("docs")).unwrap();
+        std::fs::create_dir_all(fx.root.join("drop/existing")).unwrap();
+        std::fs::write(fx.root.join("docs/a.txt"), b"a").unwrap();
+        std::fs::write(fx.root.join("drop/existing/child.txt"), b"child").unwrap();
+        grant(&fx, "sam", "docs", CAP_VIEW);
+        grant(&fx, "sam", "drop", crate::access::CAP_ALL);
+        let fs = GrantFs::new(&fx.root, member("sam"), fx.drive_id.clone(), fx.db.clone())
+            .with_method("MOVE");
+
+        fs.symlink_metadata(&davpath("docs/a.txt")).await.unwrap();
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("drop/existing"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("drop/existing/child.txt"))
+            .await
+            .unwrap();
+        fs.remove_dir(&davpath("drop/existing")).await.unwrap();
+        assert_eq!(
+            fs.rename(&davpath("docs/a.txt"), &davpath("drop/existing"))
+                .await
+                .unwrap_err(),
+            FsError::Forbidden,
+            "the source needs CAP_EDIT"
+        );
+        drop(fs);
+
+        assert!(fx.root.join("drop/existing/child.txt").exists());
+        assert!(fx.root.join("drop/existing").is_dir());
+        assert!(trash_entries(&fx.root).is_empty());
+    }
+
+    /// dav-server clears `truncate` for ranged PUT and PATCH. The untouched
+    /// bytes must survive the temp-file install, and a form staged after the
+    /// open must still stop that install.
+    #[tokio::test]
+    async fn grantfs_ranged_write_keeps_the_untouched_bytes() {
+        let fx = fixture();
+        std::fs::write(fx.root.join("note.txt"), b"abcdef").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+
+        let mut file = fs
+            .open(
+                &davpath("note.txt"),
+                OpenOptions {
+                    write: true,
+                    create: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        file.seek(SeekFrom::Start(2)).await.unwrap();
+        file.write_bytes(Bytes::from_static(b"XY")).await.unwrap();
+        file.flush().await.unwrap();
+        assert_eq!(std::fs::read(fx.root.join("note.txt")).unwrap(), b"abXYef");
+    }
+
+    /// SabreDAV's append PATCH opens in append mode but still seeks to 0;
+    /// the bytes must land after the original, not over it.
+    #[tokio::test]
+    async fn grantfs_append_patch_keeps_the_original_prefix() {
+        let fx = fixture();
+        std::fs::write(fx.root.join("note.txt"), b"ab").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+
+        let mut file = fs
+            .open(
+                &davpath("note.txt"),
+                OpenOptions {
+                    write: true,
+                    create: true,
+                    append: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        file.seek(SeekFrom::Start(0)).await.unwrap();
+        file.write_bytes(Bytes::from_static(b"cd")).await.unwrap();
+        file.flush().await.unwrap();
+        assert_eq!(std::fs::read(fx.root.join("note.txt")).unwrap(), b"abcd");
+    }
+
+    #[tokio::test]
+    async fn grantfs_ranged_write_staged_after_open_is_refused_at_install() {
+        let fx = fixture();
+        std::fs::write(fx.root.join("rsvp.lunaform"), b"original").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+
+        let mut file = fs
+            .open(
+                &davpath("rsvp.lunaform"),
+                OpenOptions {
+                    write: true,
+                    create: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        file.seek(SeekFrom::Start(1)).await.unwrap();
+        file.write_bytes(Bytes::from_static(b"X")).await.unwrap();
+        stage_form(&fx, "op-dav-range", "rsvp.lunaform");
+
+        assert_eq!(file.flush().await.unwrap_err(), FsError::Forbidden);
+        drop(file);
+        assert_eq!(
+            std::fs::read(fx.root.join("rsvp.lunaform")).unwrap(),
+            b"original"
+        );
+    }
+
+    /// A premature EOF is reported only after dav-server flushed the file.
+    /// The declared length must be checked before the temp file replaces the
+    /// document, or the client gets a 400 over a truncated file.
+    #[tokio::test]
+    async fn grantfs_put_with_wrong_body_length_keeps_the_original() {
+        let fx = fixture();
+        std::fs::write(fx.root.join("note.txt"), b"original").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+        let put = || OpenOptions {
+            write: true,
+            create: true,
+            truncate: true,
+            size: Some(5),
+            ..Default::default()
+        };
+
+        let mut short = fs.open(&davpath("note.txt"), put()).await.unwrap();
+        short.write_bytes(Bytes::from_static(b"ab")).await.unwrap();
+        assert!(short.flush().await.is_err());
+        drop(short);
+        assert_eq!(
+            std::fs::read(fx.root.join("note.txt")).unwrap(),
+            b"original"
+        );
+
+        let mut long = fs.open(&davpath("note.txt"), put()).await.unwrap();
+        long.write_bytes(Bytes::from_static(b"abcdef"))
+            .await
+            .unwrap();
+        assert!(long.flush().await.is_err());
+        drop(long);
+        assert_eq!(
+            std::fs::read(fx.root.join("note.txt")).unwrap(),
+            b"original"
+        );
+    }
+
+    /// Opening the temp file must not invalidate a listing taken while the
+    /// body is still streaming; the successful install must invalidate it.
+    #[tokio::test]
+    async fn grantfs_streamed_put_invalidates_listings_at_install() {
+        let fx = fixture_named("dav-stream-cache");
+        std::fs::write(fx.root.join("note.txt"), b"old").unwrap();
+        let before = crate::drives::ram_cache::drive_write_gen(&fx.drive_id);
+        let cache = crate::drives::ram_cache::RamCache::new();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_cache(cache.clone());
+
+        let mut file = fs
+            .open(
+                &davpath("note.txt"),
+                OpenOptions {
+                    write: true,
+                    create: true,
+                    truncate: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::drives::ram_cache::drive_write_gen(&fx.drive_id),
+            before,
+            "opening a temp file is not a landed write"
+        );
+        file.write_bytes(Bytes::from_static(b"new")).await.unwrap();
+        file.flush().await.unwrap();
+        assert!(
+            crate::drives::ram_cache::drive_write_gen(&fx.drive_id) > before,
+            "the install must forget cached listings"
+        );
+    }
+
     /// A DELETE of a single file has no listing to commit at. Its trash move
     /// must happen inside the request so a failure is reported, not swallowed
     /// at teardown. A file where the trash directory should be makes the
@@ -2440,7 +2833,12 @@ mod tests {
 
         let err = fs.remove_file(&davpath("gone.txt")).await.unwrap_err();
         assert_eq!(err, FsError::Exists);
+        drop(fs);
         assert!(fx.root.join("gone.txt").exists());
+        assert!(
+            trash_entries(&fx.root).is_empty(),
+            "teardown must not retry a commit that already failed"
+        );
     }
 
     /// On a case-insensitive drive the staging journal must find a form even
