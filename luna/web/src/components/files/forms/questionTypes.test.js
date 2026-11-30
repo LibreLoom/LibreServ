@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ADDABLE_GROUPS,
   INPUT_TYPE_IDS,
+  answerOptions,
   QUESTION_TYPES,
   SCALE_DEFAULTS,
   buildItemStates,
@@ -178,7 +179,7 @@ describe("item kinds", () => {
       expect(isInputType(id)).toBe(true);
     }
     expect(QUESTION_TYPES.rich_text.kind).toBe("layout");
-    expect(ADDABLE_GROUPS[1].types).toContain("rich_text");
+    expect(layoutGroup().types).toContain("rich_text");
     expect(isGeneratedType("auto_id")).toBe(true);
     expect(isGeneratedType("uuid")).toBe(true);
     expect(isGeneratedType("short_text")).toBe(false);
@@ -186,7 +187,7 @@ describe("item kinds", () => {
     // A ranking has options the owner writes, but a rule cannot pick one of them.
     expect(hasEditableOptions("ranking")).toBe(true);
     expect(canTriggerSkip("ranking")).toBe(false);
-    expect(defaultConfig("ranking")).toEqual({ options: ["Option 1"] });
+    expect(defaultConfig("ranking")).toEqual({ options: ["Option 1", "Option 2"] });
     expect(defaultConfig("matrix")).toEqual({ rows: ["Row 1"], columns: ["Column 1", "Column 2"] });
   });
 
@@ -262,7 +263,7 @@ describe("item kinds", () => {
     for (const id of ["phone", "url", "password", "agree", "toggle", "rating", "scale", "slider", "time"]) {
       expect(QUESTION_TYPES[id].icon).toBeTruthy();
       expect(QUESTION_TYPES[id].hint.length).toBeGreaterThan(0);
-      expect(QUESTION_TYPES[id].hint).not.toMatch(/[←-⇿]/);
+      expect(QUESTION_TYPES[id].hint).not.toMatch(/[\u2190-\u21FF]/);
       expect(isInputType(id)).toBe(true);
       expect(canTriggerSkip(id)).toBe(false);
     }
@@ -298,13 +299,171 @@ describe("item kinds", () => {
     expect(isAnswered({ id: "r1", type: "rating" }, undefined)).toBe(false);
   });
 
-  it("groups the add menu into Questions and Layout, with section under Layout", () => {
-    expect(ADDABLE_GROUPS.map((group) => group.title)).toEqual(["Questions", "Layout"]);
-    expect(ADDABLE_GROUPS[0].types).toEqual(INPUT_TYPE_IDS);
-    expect(ADDABLE_GROUPS[1].types).toContain("section");
-    expect(ADDABLE_GROUPS[1].types).toEqual(expect.arrayContaining(["text", "heading", "divider", "image", "video"]));
+  it("groups the add menu into Text, Choice, Scale, Date and time, Files, Other and Layout", () => {
+    expect(ADDABLE_GROUPS.map((group) => group.title)).toEqual([
+      "Text",
+      "Choice",
+      "Scale",
+      "Date and time",
+      "Files",
+      "Other",
+      "Layout",
+    ]);
+    expect(ADDABLE_GROUPS[0].types).toEqual(["short_text", "long_text", "email", "phone", "url", "password"]);
+    expect(ADDABLE_GROUPS[1].types).toEqual(["choice", "multi_choice", "dropdown", "yes_no", "agree", "toggle", "matrix", "ranking"]);
+    expect(ADDABLE_GROUPS[2].types).toEqual(["number", "rating", "scale", "slider"]);
+    expect(ADDABLE_GROUPS[3].types).toEqual(["date", "time", "date_range"]);
+    expect(ADDABLE_GROUPS[4].types).toEqual(["file", "multi_file", "signature"]);
+    expect(ADDABLE_GROUPS[5].types).toEqual(["barcode", "auto_id", "uuid"]);
+  });
+
+  it("puts every input type in exactly one add menu group", () => {
+    const grouped = ADDABLE_GROUPS.filter((group) => group.title !== "Layout").flatMap((group) => group.types);
+    expect(new Set(grouped).size).toBe(grouped.length);
+    expect([...grouped].sort()).toEqual([...INPUT_TYPE_IDS].sort());
+  });
+
+  it("puts section and every layout block under Layout, and nothing else there", () => {
+    const layoutIds = Object.keys(QUESTION_TYPES).filter((id) => isLayoutType(id));
+    expect([...layoutGroup().types].sort()).toEqual([...layoutIds, "section"].sort());
   });
 });
+
+describe("registry entries for the grid, ranking, range, file, signature, scan and generated types", () => {
+  it("registers the grid as a matrix input with a matrix summary", () => {
+    expect(QUESTION_TYPES.matrix).toMatchObject({ kind: "input", label: "Grid", summary: "matrix" });
+    expect(QUESTION_TYPES.matrix.options).toBeUndefined();
+    expect(QUESTION_TYPES.matrix.generated).toBeUndefined();
+    expect(hasEditableOptions("matrix")).toBe(false);
+    expect(canTriggerSkip("matrix")).toBe(false);
+  });
+
+  it("registers ranking as an options input with a ranking summary", () => {
+    expect(QUESTION_TYPES.ranking).toMatchObject({ kind: "input", label: "Ranking", options: true, noOther: true, summary: "ranking" });
+  });
+
+  it("registers date range as an input with a list summary", () => {
+    expect(QUESTION_TYPES.date_range).toMatchObject({ kind: "input", label: "Date range", summary: "list" });
+  });
+
+  it("registers several files as an input with a list summary", () => {
+    expect(QUESTION_TYPES.multi_file).toMatchObject({ kind: "input", label: "Several files", summary: "list" });
+  });
+
+  it("registers signature as an input with a list summary", () => {
+    expect(QUESTION_TYPES.signature).toMatchObject({ kind: "input", label: "Signature", summary: "list" });
+  });
+
+  it("registers barcode scan as an input with a list summary", () => {
+    expect(QUESTION_TYPES.barcode).toMatchObject({ kind: "input", label: "Barcode scan", summary: "list" });
+  });
+
+  it("registers auto number and unique ID as generated inputs with a list summary", () => {
+    expect(QUESTION_TYPES.auto_id).toMatchObject({ kind: "input", label: "Auto number", generated: true, summary: "list" });
+    expect(QUESTION_TYPES.uuid).toMatchObject({ kind: "input", label: "Unique ID", generated: true, summary: "list" });
+  });
+
+  it("registers formatted text as a layout block with no answer", () => {
+    expect(QUESTION_TYPES.rich_text).toMatchObject({ kind: "layout", label: "Formatted text", summary: "list" });
+    expect(isInputType("rich_text")).toBe(false);
+    expect(isAnswered({ id: "rt", type: "rich_text" }, undefined)).toBe(true);
+    expect(summarizeAnswers({ id: "rt", type: "rich_text" }, [{ answers: {} }])).toEqual({ kind: "none" });
+  });
+
+  it("gives only the auto number and unique ID the generated flag", () => {
+    for (const id of Object.keys(QUESTION_TYPES)) {
+      if (id === "auto_id" || id === "uuid") continue;
+      expect(isGeneratedType(id)).toBe(false);
+    }
+    expect(isGeneratedType("auto_id")).toBe(true);
+    expect(isGeneratedType("uuid")).toBe(true);
+  });
+
+  it("returns false for generated checks on unknown types", () => {
+    expect(isGeneratedType("some_future_type")).toBe(false);
+    expect(isGeneratedType(undefined)).toBe(false);
+  });
+
+  it("gives the ranking two default options and the multi-file type five files", () => {
+    expect(defaultConfig("ranking")).toEqual({ options: ["Option 1", "Option 2"] });
+    expect(defaultConfig("multi_file")).toEqual({ maxFiles: 5 });
+  });
+
+  it("returns fresh default config objects for the new types", () => {
+    const first = defaultConfig("multi_file");
+    first.maxFiles = 99;
+    expect(defaultConfig("multi_file")).toEqual({ maxFiles: 5 });
+    const ranking = defaultConfig("ranking");
+    ranking.options.push("Option 3");
+    expect(defaultConfig("ranking")).toEqual({ options: ["Option 1", "Option 2"] });
+  });
+
+  it("summarizes a grid per cell and a ranking by average position", () => {
+    const grid = { id: "g", type: "matrix", config: { rows: ["R1"], columns: ["X", "Y"] } };
+    const gs = summarizeAnswers(grid, [{ answers: { g: { R1: "X" } } }, { answers: { g: { R1: "X" } } }, { answers: { g: { R1: "Y" } } }]);
+    expect(gs.kind).toBe("matrix");
+    expect(gs.grid[0].cells).toEqual([{ column: "X", count: 2 }, { column: "Y", count: 1 }]);
+    const rk = { id: "k", type: "ranking", config: { options: ["A", "B"] } };
+    const rs = summarizeAnswers(rk, [{ answers: { k: ["B", "A"] } }, { answers: { k: ["B", "A"] } }, { answers: { k: ["A", "B"] } }]);
+    expect(rs.kind).toBe("ranking");
+    expect(rs.rows.map((r) => r.label)).toEqual(["B", "A"]);
+    expect(/** @type {any} */ (rs.rows[0]).average).toBeCloseTo(4 / 3);
+  });
+
+  it("answers a ranking only once every option has an order", () => {
+    const ranking = { id: "rk", type: "ranking", config: { options: ["A", "B"] } };
+    expect(isAnswered(ranking, [])).toBe(false);
+    expect(isAnswered(ranking, ["B"])).toBe(false);
+    expect(isAnswered(ranking, ["B", "A"])).toBe(true);
+    expect(incompleteAnswerMessage(ranking, ["B"])).toBe("Put every option in order, once each.");
+    expect(incompleteAnswerMessage(ranking, [])).toBe("");
+    expect(incompleteAnswerMessage(ranking, ["B", "A"])).toBe("");
+    expect(formatAnswer(ranking, ["B", "A"])).toBe("B, A");
+    expect(answerOptions(ranking)).toEqual(["A", "B"]);
+    expect(answerOptions({ type: "ranking", config: { options: ["B", "A", "B", " "] } })).toEqual(["B", "A"]);
+  });
+
+  it("answers a multi-file question with a list of server file names", () => {
+    const files = { id: "mf", type: "multi_file", config: { maxFiles: 5 } };
+    expect(isAnswered(files, [])).toBe(false);
+    expect(isAnswered(files, ["a.jpg", "b.pdf"])).toBe(true);
+    expect(formatAnswer(files, ["a.jpg", "b.pdf"])).toBe("a.jpg, b.pdf");
+  });
+
+  it("answers a signature and a barcode scan with one string", () => {
+    expect(isAnswered({ id: "sg", type: "signature" }, "signature-1.png")).toBe(true);
+    expect(isAnswered({ id: "sg", type: "signature" }, "")).toBe(false);
+    expect(isAnswered({ id: "bc", type: "barcode" }, "0123456789")).toBe(true);
+    expect(isAnswered({ id: "bc", type: "barcode" }, undefined)).toBe(false);
+  });
+
+  it("answers a unique ID and an auto number, counting zero as answered", () => {
+    expect(isAnswered({ id: "u", type: "uuid" }, "3f2a9c")).toBe(true);
+    expect(isAnswered({ id: "n", type: "auto_id" }, 0)).toBe(true);
+    expect(isAnswered({ id: "n", type: "auto_id" }, undefined)).toBe(false);
+  });
+
+  it("keeps generated types out of logic triggers and skip triggers", () => {
+    expect(canTriggerLogic("auto_id")).toBe(false);
+    expect(canTriggerSkip("auto_id")).toBe(false);
+    expect(canTriggerLogic("multi_file")).toBe(true);
+    expect(canTriggerLogic("signature")).toBe(true);
+  });
+
+  it("reports a half-filled grid or date range in plain words", () => {
+    const grid = { id: "m", type: "matrix", config: { rows: ["Ada", "Ben"], columns: ["Yes", "No"] } };
+    expect(incompleteAnswerMessage(grid, { Ada: "Yes" })).toBe("Pick one choice in every row.");
+    expect(incompleteAnswerMessage(grid, { Ada: "Yes", Ben: "No" })).toBe("");
+    expect(formatAnswer(grid, { Ada: "Yes", Ben: "No" }, "\n")).toBe("Ada: Yes\nBen: No");
+  });
+});
+
+/** The add menu group with the Layout title. */
+function layoutGroup() {
+  const group = ADDABLE_GROUPS.find((g) => g.title === "Layout");
+  if (!group) throw new Error("no Layout group in ADDABLE_GROUPS");
+  return group;
+}
 
 describe("answers for non-input items", () => {
   it("never counts a layout block or section as unanswered", () => {

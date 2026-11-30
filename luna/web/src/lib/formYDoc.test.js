@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import { CollabDocSync } from "../components/files/collabDocSync.js";
 import {
   blankFormDocument,
+  canonicalSettings,
   serializeFormDocument,
 } from "./formDocument.js";
 import {
@@ -27,6 +28,7 @@ import {
   setFormField,
   setFormOptionLabel,
   setFormRoute,
+  setFormSetting,
   setFormTitle,
 } from "./formYDoc.js";
 
@@ -918,5 +920,153 @@ describe("formYDoc", () => {
     expect(serializeForm(two)).toBe(serializeForm(one));
     one.destroy();
     two.destroy();
+  });
+
+  describe("form behavior settings", () => {
+    const custom = {
+      submitText: "Send it",
+      redirectUrl: "https://example.org/thanks",
+      allowRefill: true,
+      refillText: "Send another",
+      prefillFromUrl: true,
+      autoDeleteDays: 30,
+      closedMessage: "Closed for now",
+      fullMessage: "All spots are taken",
+      autoSave: false,
+    };
+
+    it("round-trips every new setting from a file through the shared map", () => {
+      const base = blankFormDocument("Hi");
+      const raw = serializeFormDocument({ ...base, settings: { ...base.settings, ...custom } });
+      const doc = new Y.Doc();
+      seedForm(doc, raw);
+      const read = readForm(doc).settings;
+      for (const [key, value] of Object.entries(custom)) {
+        expect(read[key], key).toEqual(value);
+      }
+      expect(read).toEqual(canonicalSettings({ ...base.settings, ...custom }));
+      doc.destroy();
+    });
+
+    it("stores the new settings as plain primitives, not Y.Text", () => {
+      const base = blankFormDocument("Hi");
+      const doc = new Y.Doc();
+      seedForm(doc, serializeFormDocument({ ...base, settings: { ...base.settings, ...custom } }));
+      const settings = formMap(doc).get("settings");
+      expect(settings.get("submitText")).toBe("Send it");
+      expect(settings.get("redirectUrl")).toBe("https://example.org/thanks");
+      expect(settings.get("allowRefill")).toBe(true);
+      expect(settings.get("prefillFromUrl")).toBe(true);
+      expect(settings.get("autoDeleteDays")).toBe(30);
+      expect(settings.get("autoSave")).toBe(false);
+      doc.destroy();
+    });
+
+    it("reads a blank form back with the same defaults the envelope writes", () => {
+      const doc = new Y.Doc();
+      seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));
+      expect(readForm(doc).settings).toEqual(blankFormDocument("Hi").settings);
+      doc.destroy();
+    });
+
+    it("keeps autoDeleteDays 0 as 0 on write and on read", () => {
+      const base = blankFormDocument("Hi");
+      const doc = new Y.Doc();
+      seedForm(doc, serializeFormDocument({ ...base, settings: { ...base.settings, autoDeleteDays: 0 } }));
+      expect(formMap(doc).get("settings").get("autoDeleteDays")).toBe(0);
+      expect(readForm(doc).settings.autoDeleteDays).toBe(0);
+      doc.destroy();
+    });
+
+    it("cleans a bad redirect and day count on write", () => {
+      const base = blankFormDocument("Hi");
+      const doc = new Y.Doc();
+      seedForm(doc, serializeFormDocument({
+        ...base,
+        settings: { ...base.settings, redirectUrl: "javascript:alert(1)", autoDeleteDays: 7.9 },
+      }));
+      const read = readForm(doc).settings;
+      expect(read.redirectUrl).toBe("");
+      expect(read.autoDeleteDays).toBe(7);
+      doc.destroy();
+    });
+
+    it("sets each new setting through setFormSetting", () => {
+      const doc = new Y.Doc();
+      seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));
+      for (const [key, value] of Object.entries(custom)) {
+        setFormSetting(doc, key, value);
+        expect(readForm(doc).settings[key], key).toEqual(value);
+      }
+      doc.destroy();
+    });
+
+    it("clears a text setting through setFormSetting with null, back to its default", () => {
+      const doc = new Y.Doc();
+      seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));
+      setFormSetting(doc, "submitText", "Send it");
+      setFormSetting(doc, "submitText", null);
+      expect(readForm(doc).settings.submitText).toBe("");
+      doc.destroy();
+    });
+
+    it("keeps autoDeleteDays 0 through setFormSetting and caps it at ten years", () => {
+      const doc = new Y.Doc();
+      seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));
+      setFormSetting(doc, "autoDeleteDays", 0);
+      expect(formMap(doc).get("settings").get("autoDeleteDays")).toBe(0);
+      expect(readForm(doc).settings.autoDeleteDays).toBe(0);
+      setFormSetting(doc, "autoDeleteDays", 99999);
+      expect(readForm(doc).settings.autoDeleteDays).toBe(3650);
+      doc.destroy();
+    });
+
+    it("cleans bad values written through setFormSetting", () => {
+      const doc = new Y.Doc();
+      seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));
+      setFormSetting(doc, "autoDeleteDays", "soon");
+      expect(formMap(doc).get("settings").get("autoDeleteDays")).toBe(0);
+      setFormSetting(doc, "autoDeleteDays", 7.9);
+      expect(formMap(doc).get("settings").get("autoDeleteDays")).toBe(7);
+      setFormSetting(doc, "redirectUrl", "javascript:alert(1)");
+      expect(formMap(doc).get("settings").get("redirectUrl")).toBe("");
+      setFormSetting(doc, "redirectUrl", "  https://example.org/a  ");
+      expect(formMap(doc).get("settings").get("redirectUrl")).toBe("https://example.org/a");
+      setFormSetting(doc, "allowRefill", "yes");
+      expect(formMap(doc).get("settings").get("allowRefill")).toBe(false);
+      doc.destroy();
+    });
+
+    it("still writes maxResponses as a whole number, with 0 for no limit", () => {
+      const doc = new Y.Doc();
+      seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));
+      setFormSetting(doc, "maxResponses", 5.7);
+      expect(readForm(doc).settings.maxResponses).toBe(5);
+      setFormSetting(doc, "maxResponses", 0);
+      expect(formMap(doc).get("settings").get("maxResponses")).toBe(0);
+      expect(readForm(doc).settings.maxResponses).toBe(null);
+      doc.destroy();
+    });
+
+    it("converges when two people set different new settings at once", () => {
+      const one = new Y.Doc();
+      const two = new Y.Doc();
+      seedForm(one, serializeFormDocument(blankFormDocument("Hi")));
+      Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+      setFormSetting(one, "submitText", "Send");
+      setFormSetting(one, "autoDeleteDays", 30);
+      setFormSetting(two, "closedMessage", "Closed");
+      setFormSetting(two, "autoSave", false);
+      Y.applyUpdate(one, Y.encodeStateAsUpdate(two));
+      Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+      const read = readForm(one).settings;
+      expect(read.submitText).toBe("Send");
+      expect(read.autoDeleteDays).toBe(30);
+      expect(read.closedMessage).toBe("Closed");
+      expect(read.autoSave).toBe(false);
+      expect(readForm(two)).toEqual(readForm(one));
+      one.destroy();
+      two.destroy();
+    });
   });
 });

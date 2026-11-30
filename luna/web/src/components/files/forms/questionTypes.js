@@ -63,7 +63,7 @@ import { computeFlow } from "../../../lib/formFlow.js";
  *   fixedOptions?: string[],
  *   noOther?: boolean,
  *   generated?: boolean,
- *   summary: "bars" | "list" | "number" | "rating",
+ *   summary: "bars" | "list" | "number" | "rating" | "matrix" | "ranking",
  * }} QuestionType
  */
 
@@ -89,6 +89,16 @@ import { computeFlow } from "../../../lib/formFlow.js";
  *   mask?: boolean,
  *   routes?: Record<string, string>,
  *   url?: string,
+ *   rows?: string[],
+ *   columns?: string[],
+ *   maxFiles?: number,
+ *   allowedFiles?: "images" | "pdf" | "both",
+ *   maxFileMb?: number,
+ *   includeTime?: boolean,
+ *   noPast?: boolean,
+ *   noFuture?: boolean,
+ *   prefillToday?: boolean,
+ *   shuffle?: boolean,
  *   [key: string]: any,
  * }} QuestionConfig
  */
@@ -123,6 +133,9 @@ import { computeFlow } from "../../../lib/formFlow.js";
  *   afterSection?: string,
  *   routes?: Record<string, string>,
  *   width?: "full" | "half",
+ *   hideLabel?: boolean,
+ *   helpPosition?: string,
+ *   prefill?: string,
  *   [key: string]: any,
  * }} FormQuestion
  */
@@ -279,7 +292,7 @@ export const QUESTION_TYPES = {
     label: "Grid",
     icon: Grid3x3,
     hint: "Rows to answer, with the same choices in each row.",
-    summary: "list",
+    summary: "matrix",
   },
   ranking: {
     kind: "input",
@@ -288,7 +301,7 @@ export const QUESTION_TYPES = {
     hint: "People put the options in order.",
     options: true,
     noOther: true,
-    summary: "list",
+    summary: "ranking",
   },
   date_range: {
     kind: "input",
@@ -425,7 +438,12 @@ export const INPUT_TYPE_IDS = QUESTION_TYPE_IDS.filter((id) => QUESTION_TYPES[id
  * @type {{ title: string, types: string[] }[]}
  */
 export const ADDABLE_GROUPS = [
-  { title: "Questions", types: INPUT_TYPE_IDS },
+  { title: "Text", types: ["short_text", "long_text", "email", "phone", "url", "password"] },
+  { title: "Choice", types: ["choice", "multi_choice", "dropdown", "yes_no", "agree", "toggle", "matrix", "ranking"] },
+  { title: "Scale", types: ["number", "rating", "scale", "slider"] },
+  { title: "Date and time", types: ["date", "time", "date_range"] },
+  { title: "Files", types: ["file", "multi_file", "signature"] },
+  { title: "Other", types: ["barcode", "auto_id", "uuid"] },
   { title: "Layout", types: ["section", "text", "rich_text", "heading", "divider", "image", "video"] },
 ];
 
@@ -495,6 +513,8 @@ export const SCALE_DEFAULTS = {
 /** Fresh per-type config bag for a new item. */
 export function defaultConfig(type) {
   if (type === "matrix") return { rows: ["Row 1"], columns: ["Column 1", "Column 2"] };
+  if (type === "ranking") return { options: ["Option 1", "Option 2"] };
+  if (type === "multi_file") return { maxFiles: 5 };
   if (typeInfo(type).options) return { options: ["Option 1"] };
   switch (type) {
     case "rating":
@@ -565,6 +585,10 @@ export function isAnswered(question, value) {
   if (question && !isInputType(question.type)) return true;
   // A single checkbox is answered only once it is ticked: "required" means it must be checked.
   if (question?.type === "agree") return value === true;
+  // A ranking counts only once every option has a place, like lunad's ranking check.
+  if (question?.type === "ranking") {
+    return Array.isArray(value) && value.length > 0 && value.length === answerOptions(question).length;
+  }
   if (Array.isArray(value)) return value.length > 0;
   if (question?.type === "date_range") {
     return Boolean(value && typeof value === "object" && value.start && value.end);
@@ -576,7 +600,7 @@ export function isAnswered(question, value) {
 /**
  * The sentence to show when a grid or date range is only half filled in, or
  * "" when the answer is fine. lunad refuses these shapes, so say so first.
- * @param {{ type?: string, config?: { rows?: unknown } }} question
+ * @param {{ type?: string, config?: { rows?: unknown, options?: unknown } }} question
  * @param {unknown} value
  */
 export function incompleteAnswerMessage(question, value) {
@@ -587,6 +611,11 @@ export function incompleteAnswerMessage(question, value) {
     const picks = value && typeof value === "object" && !Array.isArray(value) ? value : {};
     const missing = rows.some((row) => !picks[row]);
     return missing && Object.keys(picks).length > 0 ? "Pick one choice in every row." : "";
+  }
+  if (question?.type === "ranking") {
+    const total = answerOptions(question).length;
+    const picked = Array.isArray(value) ? value.length : 0;
+    return picked > 0 && picked < total ? "Put every option in order, once each." : "";
   }
   if (question?.type === "date_range") {
     /** @type {{ start?: string, end?: string }} */
@@ -672,6 +701,38 @@ export function summarizeAnswers(question, responses) {
       .sort((a, b) => a[0] - b[0])
       .map(([n, count]) => ({ label: String(n), count }));
     return { kind: "rating", rows, average: numeric ? total / numeric : null, answered: answered.length };
+  }
+
+  if (info.summary === "matrix") {
+    const rows = Array.isArray(question.config?.rows) ? question.config.rows : [];
+    const columns = Array.isArray(question.config?.columns) ? question.config.columns : [];
+    const grid = rows.map((row) => ({
+      row,
+      cells: columns.map((column) => ({
+        column,
+        count: answered.filter((v) => v && typeof v === "object" && v[row] === column).length,
+      })),
+    }));
+    return { kind: "matrix", columns, grid, answered: answered.length };
+  }
+
+  if (info.summary === "ranking") {
+    const options = answerOptions(question);
+    const sums = new Map(options.map((o) => [o, { total: 0, count: 0 }]));
+    for (const value of answered) {
+      if (!Array.isArray(value)) continue;
+      value.forEach((pick, index) => {
+        const entry = sums.get(String(pick));
+        if (entry) {
+          entry.total += index + 1;
+          entry.count += 1;
+        }
+      });
+    }
+    const rows = [...sums.entries()]
+      .map(([label, { total, count }]) => ({ label, average: count ? total / count : null, count }))
+      .sort((a, b) => (a.average ?? Infinity) - (b.average ?? Infinity));
+    return { kind: "ranking", rows, answered: answered.length };
   }
 
   if (info.summary === "bars") {

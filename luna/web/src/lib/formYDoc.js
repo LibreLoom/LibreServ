@@ -970,7 +970,14 @@ export function setFormSetting(ydoc, key, value) {
     map.set("maxResponses", n);
     return;
   }
-  if (value == null) map.delete(key);
+  if (value == null) {
+    map.delete(key);
+    return;
+  }
+  // Known settings are stored in their canonical form, so a bad value (a
+  // javascript: redirect, a fractional or text day count) never reaches the
+  // shared map. Unknown keys are stored as given, the way extras are kept.
+  if (SETTING_KEYS.includes(key)) map.set(key, canonicalSettings({ [key]: value })[key]);
   else map.set(key, value);
 }
 
