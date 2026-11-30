@@ -2608,8 +2608,9 @@ fn keep_saved_payment(
 /// The one message for every way a payment can fail to check out. The reason
 /// is logged, never shown, so Stripe's details stay on the server.
 fn could_not_confirm() -> (StatusCode, Json<Value>) {
+    // 402, so the page knows the payment is what to start again, not the answers.
     json_error(
-        StatusCode::BAD_REQUEST,
+        StatusCode::PAYMENT_REQUIRED,
         "Luna could not confirm this payment. If you were charged, try sending again.",
     )
 }
@@ -4339,6 +4340,10 @@ struct PaymentIntentBody {
     /// keeps only the form's own questions before it does.
     #[serde(default)]
     answers: Value,
+    /// A payment this browser already started for this form. When it is still
+    /// open at the same price, it is handed back instead of starting a second.
+    #[serde(default)]
+    intent_id: Option<String>,
 }
 
 /// `POST /s/{token}/payment-intent` — start a Stripe payment for this respond
@@ -4357,7 +4362,7 @@ async fn respond_payment_intent(
         Ok((link, proof)) => {
             let ip = respondent_ip(&addr, &headers);
             let secure = payment_link_is_secure(&headers);
-            let res = payment_intent_inner(&state, &ip, &link, secure, body.answers)
+            let res = payment_intent_inner(&state, &ip, &link, secure, body.answers, body.intent_id)
                 .await
                 .map(IntoResponse::into_response);
             (link.id.clone(), proof, res)
@@ -4372,6 +4377,7 @@ async fn payment_intent_inner(
     link: &db::AccessLinkRow,
     secure: bool,
     answers: Value,
+    intent_id: Option<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if !state.form_respond_limiter.allow(&respond_key("payment", ip)) {
         return Err(too_many_tries());
@@ -4441,6 +4447,41 @@ async fn payment_intent_inner(
         .map_err(|message| json_error(StatusCode::BAD_REQUEST, message))?;
     let response_currency = currency.clone();
     let tag = payment_form_tag(&key_id);
+    // A payment this browser already started comes back as it is, so a reload
+    // or a second try never charges twice. Anything that no longer fits this
+    // form and price is left alone and a new payment starts below.
+    if let Some(earlier) = intent_id.as_deref().filter(|id| is_payment_id(id)) {
+        let fetch_key = key.clone();
+        let fetch_id = earlier.to_string();
+        let found = tokio::task::spawn_blocking(move || {
+            stripe::fetch_intent(fetch_key.as_str(), &fetch_id)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok);
+        if let Some(found) = found {
+            let fits = found.amount == amount
+                && found.currency.eq_ignore_ascii_case(&currency)
+                && found.form.as_deref() == Some(tag.as_str());
+            if fits {
+                let paid = found.status == "succeeded";
+                let open = matches!(
+                    found.status.as_str(),
+                    "requires_payment_method" | "requires_confirmation" | "requires_action"
+                );
+                if paid || open {
+                    return Ok(Json(json!({
+                        "id": found.id,
+                        "paid": paid,
+                        "client_secret": found.client_secret,
+                        "amount": amount,
+                        "currency": response_currency,
+                        "publishable_key": publishable,
+                    })));
+                }
+            }
+        }
+    }
     let idempotency = new_uuid();
     let intent = tokio::task::spawn_blocking(move || {
         stripe::create_intent(key.as_str(), amount, &currency, &tag, &idempotency)
@@ -4454,6 +4495,8 @@ async fn payment_intent_inner(
     })?
     .map_err(stripe_error)?;
     Ok(Json(json!({
+        "id": intent.id,
+        "paid": false,
         "client_secret": intent.client_secret,
         "amount": amount,
         "currency": response_currency,

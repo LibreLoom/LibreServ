@@ -54,7 +54,7 @@ function isSecureContext() {
  *   value?: string,
  *   intentId?: string,
  *   amountLabel?: string,
- *   createIntent: (opts: { intentId: string }) => Promise<{ id?: string, client_secret: string, publishable_key: string, amount_label?: string }>,
+ *   createIntent: (opts: { intentId: string }) => Promise<{ id?: string, paid?: boolean, client_secret: string, publishable_key: string, amount_label?: string }>,
  *   onIntent?: (intentId: string) => void,
  *   onPaid: (intentId: string) => void,
  *   disabled?: boolean,
@@ -115,6 +115,14 @@ export default function PaymentInput({
       }
       // Hand the id up before anything else can fail, so it is never lost.
       if (intent?.id) onIntent?.(intent.id);
+      // The saved payment already went through: nothing to enter, nothing to charge.
+      if (intent?.paid && intent.id) {
+        if (aliveRef.current) {
+          setPhase("idle");
+          onPaid(intent.id);
+        }
+        return;
+      }
       if (intent?.amount_label) setServerLabel(intent.amount_label);
       let Stripe;
       try {
@@ -139,7 +147,7 @@ export default function PaymentInput({
     } finally {
       busyRef.current = false;
     }
-  }, [createIntent, intentId, onIntent]);
+  }, [createIntent, intentId, onIntent, onPaid]);
 
   // Mount once the container div exists (phase "ready" renders it).
   useEffect(() => {

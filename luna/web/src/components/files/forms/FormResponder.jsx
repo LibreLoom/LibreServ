@@ -17,7 +17,9 @@ import { prefillFromSearch } from "../../../lib/formPrefill.js";
 import { evaluateFormula, evaluateVariables, interpolate, parseFormula } from "../../../lib/formFormula.js";
 import { buildPages, nextPageIndex, reachablePages } from "../../../lib/formRouting.js";
 import { checkAnswer } from "../../../lib/formAnswerShape.js";
+import { isValidAmountMinor } from "../../../lib/formCurrency.js";
 import { LayoutBlock, PageNav, PageProgress, SectionHeader } from "./ResponderBlocks.jsx";
+import PaymentInput from "./inputs/PaymentInput.jsx";
 import {
   FILE_ACCEPT,
   MAX_UPLOAD_BYTES,
@@ -206,6 +208,43 @@ function storageName(token) {
   return `lunaform_responses_${token}`;
 }
 
+/** Where this browser remembers the payment it started for a form, so a reload never asks for a second charge. */
+function paymentStorageName(token) {
+  return `lunaform_payments_${token}`;
+}
+
+/**
+ * The payments this browser started on one form, by question id.
+ * `paid` is true once Stripe said it went through; `amount` is the price shown at that moment.
+ * @param {string} token
+ * @returns {Record<string, { intentId: string, paid: boolean, amount: string }>}
+ */
+function readPayments(token) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(paymentStorageName(token)) || "null");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    /** @type {Record<string, { intentId: string, paid: boolean, amount: string }>} */
+    const out = {};
+    for (const [id, v] of Object.entries(parsed)) {
+      if (v && typeof v === "object" && typeof v.intentId === "string" && v.intentId) {
+        out[id] = { intentId: v.intentId, paid: v.paid === true, amount: typeof v.amount === "string" ? v.amount : "" };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writePayments(token, payments) {
+  try {
+    if (Object.keys(payments).length === 0) localStorage.removeItem(paymentStorageName(token));
+    else localStorage.setItem(paymentStorageName(token), JSON.stringify(payments));
+  } catch {
+    // private browsing etc: a reload then asks for the payment again, and lunad hands the same one back
+  }
+}
+
 /** Kept responses per form — the list also feeds the edit picker, not a log. */
 const MAX_STORED_RESPONSES = 50;
 
@@ -253,6 +292,66 @@ function saveStoredResponse(token, entry) {
   } catch {
     // private browsing etc — the copyable edit link still works without it
     return null;
+  }
+}
+
+/**
+ * Starts a Stripe payment for this respond link. The answers go along so lunad
+ * can work out a formula amount itself; the amount on screen is only an estimate.
+ * @param {string} token
+ * @param {Record<string, unknown>} answers
+ * @param {string} [sharePassword]
+ * @param {string} [intentId] a payment this browser already started; lunad hands it back when it still fits
+ * @returns {Promise<{ id?: string, paid?: boolean, client_secret: string, publishable_key: string, amount_label?: string }>}
+ */
+async function createPaymentIntent(token, answers, sharePassword = "", intentId = "") {
+  const headers = withCsrfHeaders("POST", {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  });
+  if (sharePassword) headers["X-Share-Password"] = sharePassword;
+  const res = await fetch(`/s/${encodeURIComponent(token)}/payment-intent`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(intentId ? { answers, intent_id: intentId } : { answers }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.client_secret) {
+    throw new Error((data && data.error) || "Luna could not start the payment. Try again.");
+  }
+  return data;
+}
+
+/**
+ * The amount a payment question shows before Stripe is opened, formatted in the
+ * question's currency. A formula is worked out here from the answers as they
+ * stand; "" when no amount can be shown.
+ * @param {FormQuestion} question
+ * @param {Record<string, unknown>} answers
+ * @param {Record<string, number | string | boolean>} variableValues
+ * @returns {string}
+ */
+function paymentAmountLabel(question, answers, variableValues) {
+  const config = question.config || {};
+  const code = typeof config.currency === "string" ? config.currency.trim() : "";
+  if (!code) return "";
+  /** @type {unknown} */
+  let minor = null;
+  if (config.amountMode === "formula") {
+    const src = typeof config.amountFormula === "string" ? config.amountFormula.trim().replace(/^=/, "") : "";
+    const parsed = src ? parseFormula(src) : null;
+    if (!parsed?.ok) return "";
+    minor = evaluateFormula(parsed.ast, { answers, variables: variableValues, today: localToday() });
+  } else {
+    minor = config.amountMinor;
+  }
+  if (typeof minor !== "number" || !isValidAmountMinor(minor)) return "";
+  try {
+    const format = new Intl.NumberFormat(undefined, { style: "currency", currency: code });
+    const digits = format.resolvedOptions().maximumFractionDigits ?? 2;
+    return format.format(minor / 10 ** digits);
+  } catch {
+    return "";
   }
 }
 
@@ -509,6 +608,14 @@ function Responder({
     () => (pages[page]?.items ?? []).filter((q) => stateOf(states, q).visible),
     [pages, page, states],
   );
+  // Send waits on the last page until every payment shown on it has been paid.
+  // PageNav only reads its `submitting` prop to disable Submit, so passing payDue there holds Submit too.
+  // Only a payment the person can make and has to make holds it: enabled and required, as validate() counts. An edit never pays again.
+  const payDue = !isEdit && isLast && pageItems.some((q) => {
+    if (q.type !== "payment" || answers[q.id]) return false;
+    const st = stateOf(states, q);
+    return st.enabled && st.required;
+  });
   const formRef = useRef(/** @type {HTMLFormElement | null} */ (null));
   // A new page starts at its top, not wherever the last page was scrolled to.
   useEffect(() => {
@@ -519,6 +626,61 @@ function Responder({
     return { positions: new Map(inputs.map((q, i) => [q.id, i + 1])), count: inputs.length };
   }, [shown]);
 
+  /** The ids of the payment questions, whose answers are never kept in a draft. */
+  const paymentIds = useMemo(
+    () => new Set(questions.filter((q) => q.type === "payment").map((q) => q.id)),
+    [questions],
+  );
+
+  /** The payments this browser started, kept in storage so a reload or a second try asks for the same one. */
+  const [payments, setPayments] = useState(() => (editLinkToken ? {} : readPayments(token)));
+  const updatePayments = useCallback((change) => {
+    setPayments((prev) => {
+      const next = change(prev);
+      writePayments(token, next);
+      return next;
+    });
+  }, [token]);
+  /** What each payment question shows as its price right now. */
+  const paymentLabels = useMemo(
+    () => Object.fromEntries(
+      questions.filter((q) => q.type === "payment").map((q) => [q.id, paymentAmountLabel(q, answers, variableValues)]),
+    ),
+    [questions, answers, variableValues],
+  );
+  /** Forgets that a payment was made here, keeping its id so paying again asks lunad for the same one. */
+  const unsettlePayments = useCallback((ids) => {
+    setAnswers((prev) => {
+      if (!ids.some((id) => prev[id])) return prev;
+      const next = { ...prev };
+      for (const id of ids) delete next[id];
+      return next;
+    });
+    updatePayments((prev) => {
+      const next = { ...prev };
+      for (const id of ids) if (next[id]) next[id] = { ...next[id], paid: false };
+      return next;
+    });
+  }, [updatePayments]);
+  // A payment made on an earlier visit counts again, until the price it was made at changes.
+  useEffect(() => {
+    if (isEdit || checkingEdit) return;
+    const stale = [];
+    const fill = {};
+    for (const id of paymentIds) {
+      const saved = payments[id];
+      if (!saved?.paid) continue;
+      const label = paymentLabels[id] || "";
+      if (saved.amount && label && saved.amount !== label) stale.push(id);
+      else if (answers[id] !== saved.intentId) fill[id] = saved.intentId;
+    }
+    // The saved payment lives in browser storage, an outside system, so this effect brings the answers in line with it.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (stale.length) unsettlePayments(stale);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    else if (Object.keys(fill).length) setAnswers((prev) => ({ ...prev, ...fill }));
+  }, [isEdit, checkingEdit, paymentIds, payments, paymentLabels, answers, unsettlePayments]);
+
   // Autosave a draft in this browser while someone fills the form in. Not for
   // edits of a sent response, and nothing is written until the person changes
   // an answer and at least one real answer is in.
@@ -526,12 +688,16 @@ function Responder({
     if (!autoSave || stage !== "form" || isEdit || checkingEdit) return undefined;
     if (draftEdits === 0 || !hasEnteredAnswer(answers)) return undefined;
     const timer = setTimeout(() => {
-      if (saveDraft(draftStorageKey, { answers, pageIndex: page, questions })) {
+      // A payment answer is a paid intent id, never something to keep in this browser's draft.
+      const draftAnswers = Object.fromEntries(
+        Object.entries(answers).filter(([id]) => !paymentIds.has(id)),
+      );
+      if (saveDraft(draftStorageKey, { answers: draftAnswers, pageIndex: page, questions })) {
         setDraftSaved((n) => n + 1);
       }
     }, DRAFT_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [autoSave, stage, isEdit, checkingEdit, answers, page, questions, draftStorageKey, draftEdits]);
+  }, [autoSave, stage, isEdit, checkingEdit, answers, page, questions, draftStorageKey, draftEdits, paymentIds]);
 
   // The "Draft saved on this device" pill goes away two seconds after the last save.
   useEffect(() => {
@@ -747,7 +913,7 @@ function Responder({
   }
 
   async function submit() {
-    if (submitting) return;
+    if (submitting || payDue) return;
     if (uploadsInFlight > 0) {
       setSubmitError("Wait for the file to finish attaching, then send.");
       return;
@@ -779,6 +945,11 @@ function Responder({
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
+        if (res.status === 402) {
+          // The payment did not check out: ask for it again. lunad hands back the same one if it did go through.
+          unsettlePayments([...paymentIds]);
+          throw new Error("Luna could not confirm your payment. Press Pay again; you will not be charged twice if it already went through.");
+        }
         throw new Error(
           (data && data.error) || "Luna couldn't save your answers. Send them again.",
         );
@@ -786,6 +957,8 @@ function Responder({
       const id = typeof data?.id === "string" ? data.id : responseId;
       const issued = allowEdits && data && typeof data.edit_token === "string" ? data.edit_token : "";
       writeCookie(cookieName("done", token), "1");
+      // The payment now belongs to the saved response, so the next response starts clean.
+      updatePayments(() => ({}));
       // The answers are sent, so the draft has done its job.
       clearDraft(draftStorageKey);
       if (id) {
@@ -965,11 +1138,23 @@ function Responder({
                             value={answerFor(question, answers)}
                             error={errors[question.id] || ""}
                             required={stateOf(states, question).required}
-                            disabled={!stateOf(states, question).enabled}
+                            disabled={!stateOf(states, question).enabled || (isEdit && question.type === "payment")}
                             token={token}
                             sharePassword={sharePassword}
                             onAnswer={setAnswer}
                             onUploadBusy={onUploadBusy}
+                            payment={question.type === "payment" ? {
+                              createIntent: ({ intentId } = { intentId: "" }) => createPaymentIntent(token, answersToSend(), sharePassword, intentId),
+                              amountLabel: paymentLabels[question.id] || "",
+                              intentId: payments[question.id]?.intentId || "",
+                              onIntent: (intentId) => updatePayments((prev) => (
+                                prev[question.id]?.intentId === intentId ? prev : { ...prev, [question.id]: { intentId, paid: false, amount: "" } }
+                              )),
+                              onPaid: (intentId) => updatePayments((prev) => ({
+                                ...prev,
+                                [question.id]: { intentId, paid: true, amount: paymentLabels[question.id] || "" },
+                              })),
+                            } : undefined}
                           />
                         );
                       })}
@@ -985,7 +1170,7 @@ function Responder({
                   canBack={history.length > 0}
                   isLast={isLast}
                   submitText={uploadsInFlight > 0 ? "Attaching…" : submitting ? "Sending…" : sendLabel}
-                  submitting={submitting || uploadsInFlight > 0}
+                  submitting={submitting || uploadsInFlight > 0 || payDue}
                   onBack={goBack}
                   onNext={goNext}
                   onSubmit={submit}
@@ -998,7 +1183,7 @@ function Responder({
                     variant="secondary"
                     surface="primary"
                     type="submit"
-                    disabled={submitting || uploadsInFlight > 0}
+                    disabled={submitting || uploadsInFlight > 0 || payDue}
                   >
                     {uploadsInFlight > 0
                       ? "Attaching…"
@@ -1008,6 +1193,12 @@ function Responder({
                     <Send size={ICON_SIZE.sm} aria-hidden="true" />
                   </Button>
                 </Motion.div>
+              )}
+
+              {payDue && (
+                <p className="text-sm text-secondary" role="status">
+                  Pay above to send.
+                </p>
               )}
 
               {autoSave && !isEdit && shown.length > 0 && (
@@ -1105,9 +1296,10 @@ const ResponseQuestion = memo(/**
  *   onAnswer: (id: string, value: unknown) => void,
  *   onUploadBusy: (busy: boolean) => void,
  *   className?: string,
+ *   payment?: { createIntent: (opts: { intentId: string }) => Promise<any>, amountLabel: string, intentId: string, onIntent: (id: string) => void, onPaid: (id: string) => void },
  * }} props
  */ function ResponseQuestion({
-  question, helpText, index, count, layoutRevision, session, value, error, required, disabled, token, sharePassword, onAnswer, onUploadBusy, className,
+  question, helpText, index, count, layoutRevision, session, value, error, required, disabled, token, sharePassword, onAnswer, onUploadBusy, className, payment,
 }) {
   const helpAbove = question.helpPosition === "above";
   // The help text has {{name}} filled in with the latest answers and variables.
@@ -1161,6 +1353,7 @@ const ResponseQuestion = memo(/**
           onAnswer={(next) => onAnswer(question.id, next)}
           onUploadBusy={onUploadBusy}
           disabled={disabled}
+          payment={payment}
         />
         {!helpAbove && help}
       </div>
@@ -1448,6 +1641,7 @@ ChoicePill.propTypes = {
  *   onAnswer: (value: unknown) => void,
  *   onUploadBusy?: (busy: boolean) => void,
  *   disabled?: boolean,
+ *   payment?: { createIntent: (opts: { intentId: string }) => Promise<any>, amountLabel: string, intentId: string, onIntent: (id: string) => void, onPaid: (id: string) => void },
  * }} props
  */
 function QuestionField({
@@ -1459,6 +1653,7 @@ function QuestionField({
   onAnswer,
   onUploadBusy,
   disabled,
+  payment,
 }) {
   const options = answerOptions(question);
   const allowOther = question?.config?.allowOther === true;
@@ -1723,6 +1918,19 @@ function QuestionField({
           onChange={onAnswer}
           disabled={disabled}
         />
+      ) : question.type === "payment" ? (
+        <PaymentInput
+          value={typeof value === "string" ? value : ""}
+          amountLabel={payment?.amountLabel ?? ""}
+          intentId={payment?.intentId ?? ""}
+          createIntent={payment.createIntent}
+          onIntent={payment?.onIntent}
+          onPaid={(intentId) => {
+            onAnswer(intentId);
+            payment?.onPaid?.(intentId);
+          }}
+          disabled={disabled}
+        />
       ) : question.type === "file" ? (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -1852,4 +2060,5 @@ QuestionField.propTypes = {
   onAnswer: PropTypes.func.isRequired,
   onUploadBusy: PropTypes.func,
   disabled: PropTypes.bool,
+  payment: PropTypes.object,
 };

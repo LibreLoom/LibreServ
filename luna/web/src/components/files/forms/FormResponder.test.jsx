@@ -1048,6 +1048,208 @@ describe("FormResponder pages", () => {
   });
 });
 
+describe("FormResponder payments", () => {
+  const PAY = {
+    id: "q_pay",
+    type: "payment",
+    label: "Ticket",
+    required: true,
+    config: { amountMode: "fixed", amountMinor: 1250, currency: "usd", publishableKey: "pk_test_x" },
+  };
+  const PAY_FORM = { ...FORM, questions: [PAY] };
+
+  afterEach(() => {
+    delete (/** @type {any} */ (window)).Stripe;
+  });
+
+  /** A stand-in for Stripe.js: `window.Stripe` builds a payment element and confirms payments. */
+  function mockStripe() {
+    const confirmPayment = vi.fn(async () => ({ paymentIntent: { status: "succeeded", id: "pi_123" } }));
+    const create = vi.fn(() => ({ mount: vi.fn(), destroy: vi.fn() }));
+    const elements = vi.fn(() => ({ create }));
+    /** @type {any} */ (window).Stripe = vi.fn(() => ({ elements, confirmPayment }));
+    return { confirmPayment };
+  }
+
+  /** Answers the payment-intent route, and refuses the first send when asked to. */
+  function payFetch({ refuseFirstSubmit = false } = {}) {
+    let refused = false;
+    return vi.fn(async (url, options = {}) => {
+      const path = String(url);
+      if (path.endsWith("/payment-intent")) {
+        const asked = JSON.parse(options.body || "{}");
+        return okJson({
+          id: "pi_123",
+          paid: Boolean(asked.intent_id),
+          client_secret: "pi_123_secret",
+          publishable_key: "pk_test_x",
+          amount_label: "$12.50",
+        });
+      }
+      if (path.endsWith("/respond") && options.method === "POST") {
+        if (refuseFirstSubmit && !refused) {
+          refused = true;
+          return new Response(
+            JSON.stringify({ error: "Luna could not confirm your payment. Press Submit again." }),
+            { status: 402, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return okJson({ ok: true, id: "r_1", edit_token: "tok-one" });
+      }
+      return okJson({});
+    });
+  }
+
+  function intentCalls(fetchMock) {
+    return fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/payment-intent"));
+  }
+
+  async function payNow() {
+    fireEvent.click(await screen.findByRole("button", { name: "Pay $12.50" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pay now" }));
+    await screen.findByText("Paid");
+  }
+
+  it("pays with the payment widget, then sends the intent id as the answer", async () => {
+    const { confirmPayment } = mockStripe();
+    const fetchMock = payFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(PAY_FORM);
+
+    await payNow();
+    expect(confirmPayment).toHaveBeenCalledTimes(1);
+    // The intent is asked for with the answers so far, before any card is entered.
+    expect(JSON.parse(intentCalls(fetchMock)[0][1].body)).toEqual({ answers: {} });
+
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(respondPost(fetchMock).answers).toEqual({ q_pay: "pi_123" });
+  });
+
+  it("holds Submit on the last page with a plain line until the payment is made", async () => {
+    mockStripe();
+    vi.stubGlobal("fetch", payFetch());
+    renderResponder(PAY_FORM);
+
+    expect(await screen.findByText("Pay above to send.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Submit/i })).toBeDisabled();
+
+    await payNow();
+    expect(screen.queryByText("Pay above to send.")).toBeNull();
+    expect(screen.getByRole("button", { name: /Submit/i })).toBeEnabled();
+  });
+
+  it("shows the amount from the question's fixed price in its own currency", async () => {
+    mockStripe();
+    vi.stubGlobal("fetch", payFetch());
+    renderResponder(PAY_FORM);
+    // The estimate is shown before Stripe is opened, formatted as money.
+    expect(await screen.findByRole("button", { name: "Pay $12.50" })).toBeInTheDocument();
+  });
+
+  it("shows plain Pay when no amount can be worked out", async () => {
+    mockStripe();
+    vi.stubGlobal("fetch", payFetch());
+    renderResponder({
+      ...FORM,
+      questions: [{ id: "q_pay", type: "payment", label: "Ticket", required: true, config: { amountMode: "fixed", currency: "usd" } }],
+    });
+    expect(await screen.findByRole("button", { name: /^Pay$/ })).toBeInTheDocument();
+  });
+
+  it("keeps the payment answer out of the saved draft", async () => {
+    mockStripe();
+    vi.stubGlobal("fetch", payFetch());
+    const form = {
+      ...FORM,
+      settings: { ...FORM.settings, autoSave: true },
+      questions: [PAY, { id: "q_2", type: "short_text", label: "Your name" }],
+    };
+    const key = draftKey("tok", formFingerprint(form.questions));
+    renderResponder(form);
+
+    await payNow();
+    fireEvent.change(screen.getByLabelText("Your name"), { target: { value: "Sam" } });
+    await waitFor(() => expect(loadDraft(key)?.answers).toEqual({ q_2: "Sam" }));
+  });
+
+  it("asks for the payment again when the server refuses it, and lunad hands back the same one", async () => {
+    mockStripe();
+    const fetchMock = payFetch({ refuseFirstSubmit: true });
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(PAY_FORM);
+
+    await payNow();
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
+    expect(await screen.findByText(/could not confirm your payment/i)).toBeInTheDocument();
+    // The stale payment is cleared; the id is kept so paying again does not charge twice.
+    expect(screen.queryByText("Paid")).toBeNull();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Pay/ }));
+    await screen.findByText("Paid");
+    expect(JSON.parse(intentCalls(fetchMock)[1][1].body).intent_id).toBe("pi_123");
+
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(respondPost(fetchMock).answers).toEqual({ q_pay: "pi_123" });
+  });
+
+  it("remembers a payment across a reload and does not ask to pay again", async () => {
+    mockStripe();
+    const fetchMock = payFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const first = renderResponder(PAY_FORM);
+    await payNow();
+    first.unmount();
+
+    renderResponder(PAY_FORM);
+    expect(await screen.findByText("Paid")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Submit/i })).toBeEnabled();
+    expect(intentCalls(fetchMock)).toHaveLength(1);
+  });
+
+  it("clears the payment when the price changes after paying", async () => {
+    mockStripe();
+    vi.stubGlobal("fetch", payFetch());
+    const form = {
+      ...FORM,
+      questions: [
+        { id: "q_n", type: "number", label: "Tickets" },
+        { ...PAY, config: { ...PAY.config, amountMode: "formula", amountFormula: "=q_n * 1000" } },
+      ],
+    };
+    renderResponder(form);
+    fireEvent.change(screen.getByLabelText("Tickets"), { target: { value: "2" } });
+    fireEvent.click(await screen.findByRole("button", { name: /^Pay/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pay now" }));
+    await screen.findByText("Paid");
+
+    fireEvent.change(screen.getByLabelText("Tickets"), { target: { value: "3" } });
+    await waitFor(() => expect(screen.queryByText("Paid")).toBeNull());
+  });
+
+  it("does not hold Submit for an optional payment", async () => {
+    mockStripe();
+    vi.stubGlobal("fetch", payFetch());
+    renderResponder({ ...FORM, questions: [{ ...PAY, required: false }] });
+    expect(await screen.findByRole("button", { name: /Submit/i })).toBeEnabled();
+    expect(screen.queryByText("Pay above to send.")).toBeNull();
+  });
+
+  it("does not ask to pay again when editing a sent response", async () => {
+    mockStripe();
+    const fetchMock = payFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    seedResponses([{ id: "r_1", edit_token: "tok-one", at: 1, answers: { q_pay: "pi_123" } }]);
+    renderResponder({ ...PAY_FORM, settings: { ...PAY_FORM.settings, allowEdits: true } });
+    fireEvent.click(await screen.findByRole("button", { name: /Change my answers/i }));
+    expect(await screen.findByText("Paid")).toBeInTheDocument();
+    expect(screen.queryByText("Pay above to send.")).toBeNull();
+    expect(screen.getByRole("button", { name: /Submit|Save/i })).toBeEnabled();
+    expect(intentCalls(fetchMock)).toHaveLength(0);
+  });
+});
+
 /** A condition group that is true once the question has an answer. */
 function answered(questionId) {
   return {

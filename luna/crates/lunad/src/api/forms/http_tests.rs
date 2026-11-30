@@ -3431,7 +3431,7 @@ async fn a_payment_that_does_not_check_out_saves_nothing() {
         let url = stripe_stand_in(200, body);
         let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, None);
         let res = submit_paid(&app, &token, "Ada").await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{label}");
+        assert_eq!(res.status(), StatusCode::PAYMENT_REQUIRED, "{label}");
         assert_eq!(
             body_json(res).await["error"],
             "Luna could not confirm this payment. If you were charged, try sending again.",
@@ -3450,14 +3450,14 @@ async fn a_paid_submit_saves_nothing_when_stripe_cannot_be_reached() {
     };
     let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&closed, None);
     let res = submit_paid(&app, &token, "Ada").await;
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(res.status(), StatusCode::PAYMENT_REQUIRED);
     assert_eq!(live_responses(&form), 0);
 
     // A Stripe server error is treated the same way.
     let url = stripe_stand_in(500, "{}".to_string());
     let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, None);
     let res = submit_paid(&app, &token, "Ada").await;
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(res.status(), StatusCode::PAYMENT_REQUIRED);
     assert_eq!(live_responses(&form), 0);
 }
 
@@ -3531,4 +3531,56 @@ async fn a_verified_payment_is_saved_even_if_the_form_filled_up_meanwhile() {
     let res = submit_paid(&app, &token, "Ada").await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(live_responses(&form), 2);
+}
+
+async fn intent_request(
+    app: &axum::Router,
+    token: &str,
+    body: &str,
+) -> axum::response::Response {
+    call(
+        app,
+        req_on_host(
+            Method::POST,
+            &format!("/s/{token}/payment-intent"),
+            body,
+            "localhost",
+        ),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn payment_intent_hands_back_a_payment_already_made_at_the_same_price() {
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, _form) = paid_form_with_stripe(&url, None);
+
+    let res = intent_request(
+        &app,
+        &token,
+        &format!(r#"{{"answers":{{"q_1":"Ada"}},"intent_id":"{STUB_PAYMENT}"}}"#),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res).await;
+    assert_eq!(v["id"], STUB_PAYMENT);
+    assert_eq!(v["paid"], true);
+}
+
+#[tokio::test]
+async fn payment_intent_hands_back_an_open_payment_instead_of_starting_another() {
+    let url = stripe_stand_in(200, intent_body("requires_payment_method", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, _form) = paid_form_with_stripe(&url, None);
+
+    let res = intent_request(
+        &app,
+        &token,
+        &format!(r#"{{"answers":{{"q_1":"Ada"}},"intent_id":"{STUB_PAYMENT}"}}"#),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res).await;
+    assert_eq!(v["id"], STUB_PAYMENT);
+    assert_eq!(v["paid"], false);
+    assert_eq!(v["client_secret"], "pi_stub_1_secret_x");
 }
