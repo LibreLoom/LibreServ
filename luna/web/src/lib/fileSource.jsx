@@ -154,6 +154,12 @@ function isNameClash(err) {
   return e?.status === 409 && (!e.code || e.code === "exists");
 }
 
+/** A staged form move is temporary: keep the uploaded chunks for completion. */
+function isStagingConflict(err) {
+  const e = /** @type {any} */ (err);
+  return e?.status === 409 && e?.code === "form_staging_busy";
+}
+
 /** @param {unknown} err @param {string} uploadId */
 function keepSessionError(err, uploadId) {
   return Object.assign(/** @type {object} */ (err), { uploadId, completeOnly: true });
@@ -331,7 +337,7 @@ export const driveSource = {
         { signal },
       );
     } catch (err) {
-      if (completing && isNameClash(err)) throw keepSessionError(err, session.upload_id);
+      if (completing && (isNameClash(err) || isStagingConflict(err))) throw keepSessionError(err, session.upload_id);
       void deleteJson(`/api/v1/uploads/${session.upload_id}`).catch(() => {});
       throw err;
     }
@@ -342,7 +348,7 @@ export const driveSource = {
     try {
       return await postJson(`/api/v1/uploads/${uploadId}/complete${conflict ? `?${conflict}` : ""}`, {});
     } catch (err) {
-      if (isNameClash(err)) throw keepSessionError(err, uploadId);
+      if (isNameClash(err) || isStagingConflict(err)) throw keepSessionError(err, uploadId);
       void deleteJson(`/api/v1/uploads/${uploadId}`).catch(() => {});
       throw err;
     }
@@ -510,7 +516,7 @@ export function shareSource({ token, password = "", kind = "folder", fileName = 
         { headers: reqHeaders(), signal },
       );
     } catch (err) {
-      if (completing && isNameClash(err)) throw keepSessionError(err, uploadId);
+      if (completing && (isNameClash(err) || isStagingConflict(err))) throw keepSessionError(err, uploadId);
       void deleteJson(`/s/${token}/upload/${uploadId}`, { headers: reqHeaders() }).catch(() => {});
       throw err;
     }
@@ -531,7 +537,7 @@ export function shareSource({ token, password = "", kind = "folder", fileName = 
         { headers: headers() },
       );
     } catch (err) {
-      if (isNameClash(err)) throw keepSessionError(err, uploadId);
+      if (isNameClash(err) || isStagingConflict(err)) throw keepSessionError(err, uploadId);
       void deleteJson(`/s/${token}/upload/${uploadId}`, { headers: headers() }).catch(() => {});
       throw err;
     }

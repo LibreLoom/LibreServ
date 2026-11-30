@@ -3346,6 +3346,41 @@ pub fn is_form_staging_busy(err: &FilesError) -> bool {
     matches!(err, FilesError::Io(e) if e.kind() == std::io::ErrorKind::ResourceBusy)
 }
 
+/// Did the form still at `path` keep the bytes the staged move recorded?
+///
+/// Device and inode alone are not enough: an in-place PUT rewrites the same
+/// entry, so recovery would hand the old answers to a document that is no
+/// longer the one whose delete was staged. A form document is small, so its
+/// hash is read here even though recovery holds the database lock; keeping
+/// the journal is worse than a brief wait. Folders and entries captured
+/// without a content proof have nothing stronger than their identity.
+fn staged_form_source_unchanged(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    snapshot: &db::DeleteSnapshot,
+) -> Result<bool, FilesError> {
+    if !meta.is_file() {
+        return Ok(false);
+    }
+    let Some((hash, size)) = snapshot.source_content() else {
+        return Ok(true);
+    };
+    if meta.len() != size {
+        return Ok(false);
+    }
+    let mut file = std::fs::File::open(path).map_err(FilesError::Io)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = std::io::Read::read(&mut file, &mut buf).map_err(FilesError::Io)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().to_hex().to_string() == hash)
+}
+
 /// Check the staging journal and install a temp file under one DB lock.
 ///
 /// An overwrite of a form whose delete is still staged would replace the
@@ -3547,19 +3582,26 @@ pub fn reconcile_expired_form_staging(
     let form = root.join(crate::private::disk_rel(&root, &canonical));
     let lock = crate::api::forms::form_write_lock(&form);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-    let source_ok = match std::fs::symlink_metadata(&form) {
-        Ok(meta) => {
-            meta.is_file()
-                && snapshot
-                    .source_identity()
-                    .is_none_or(|expected| entry_identity(&meta) == expected)
-        }
+    let live_meta = match std::fs::symlink_metadata(&form) {
+        Ok(meta) => Some(meta),
         // Only a missing document says the move never landed. An I/O or
         // permission error must not release the journal for its companions.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(FilesError::Io(e)),
     };
-    if source_ok && crate::api::forms::is_form_file(&form) {
+    if let Some(meta) = &live_meta {
+        let identity_ok = snapshot
+            .source_identity()
+            .is_none_or(|expected| entry_identity(meta) == expected);
+        // An in-place PUT keeps the identity but changes the bytes. Adopting
+        // the staged companions then hands old answers to the new document.
+        // Keep the journal instead: it is the only note of where they are.
+        if !identity_ok || !staged_form_source_unchanged(&form, meta, &snapshot)? {
+            tracing::warn!(op_id, "a staged form's path holds a different document");
+            return Ok(false);
+        }
+    }
+    if live_meta.is_some() && crate::api::forms::is_form_file(&form) {
         if let Some(sidecars) = trash_form_staging_sidecar_paths(conn, op_id)? {
             // Keep locating companions from the opaque disk path: a private
             // form's answers and uploads are named after that path, not after

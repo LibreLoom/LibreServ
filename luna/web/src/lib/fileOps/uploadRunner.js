@@ -392,6 +392,22 @@ export function createUploadRunner(env) {
     }
     const e = /** @type {any} */ (err);
     const c = classifyError(err, op.kind);
+    if (c.sessionRetry && item.uploadId) {
+      // The chunks are still on Luna. Retry only the completion with the same
+      // session instead of uploading the file again.
+      item.completeOnly = true;
+      env.patchItem(op, item, {
+        state: "failed",
+        abort: null,
+        retrying: false,
+        error: c.message,
+        retryable: true,
+        offline: false,
+        uploadId: item.uploadId,
+      });
+      env.notify(op, "error");
+      return;
+    }
     if (c.decision?.type === "exists" && !op.source.isFile) {
       env.patchItem(op, item, { abort: null, retrying: false });
       clash(op, item, c.decision.existingKind, {
@@ -427,14 +443,15 @@ export function createUploadRunner(env) {
           void makeFolders(op, item, item.relPath);
           continue;
         }
-        if (!item.file) continue;
-        item.uploadId = null;
-        item.completeOnly = false;
+        if (!item.file && !item.completeOnly) continue;
+        if (!item.completeOnly) {
+          item.uploadId = null;
+          env.patchItem(op, item, { received: 0 });
+        }
         env.patchItem(op, item, {
           state: "queued",
           error: null,
           offline: false,
-          received: 0,
         });
         enqueue(op, item);
       }

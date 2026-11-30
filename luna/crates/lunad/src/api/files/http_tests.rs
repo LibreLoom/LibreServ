@@ -9466,6 +9466,81 @@ async fn an_expired_private_form_delete_restores_its_sidecars() {
     assert!(!staged_uploads.exists(), "the staged uploads moved back");
 }
 
+/// A PUT can rewrite a staged form in place, keeping its device and inode.
+/// Recovery must not hand the answers staged for the old document to the new
+/// one, and must keep the journal that names where those answers are.
+#[test]
+fn a_rewritten_form_does_not_inherit_staged_answers() {
+    let mount = tempfile::tempdir().unwrap();
+    let form = mount.path().join("rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let op = "op-rewritten-form";
+    let user = "u1";
+    let entry = "1-rsvp.lunaform";
+    let planned = format!("{}/{}", files::TRASH_API_ALIAS, entry);
+    let snapshot = {
+        let conn = state.db.lock().unwrap();
+        let proof = files::source_content_at(&form).unwrap().unwrap();
+        files::trash_move_snapshot_with_content(&conn, "photos", "rsvp.lunaform", Some(&proof))
+            .unwrap()
+    };
+    let live_answers = crate::api::forms::responses_file_for(mount.path(), &form).unwrap();
+    std::fs::write(&live_answers, b"original answers").unwrap();
+    let trash = crate::drives::layout::Layout::detect(mount.path())
+        .unwrap()
+        .trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    let landed = trash.join(entry);
+    let staged_answers = crate::api::forms::responses_file_for(mount.path(), &landed).unwrap();
+    std::fs::create_dir_all(staged_answers.parent().unwrap()).unwrap();
+    std::fs::rename(&live_answers, &staged_answers).unwrap();
+    // Same length, same inode, different bytes: only the recorded content
+    // fingerprint can tell this is not the document whose delete was staged.
+    std::fs::write(&form, b"[]").unwrap();
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::begin_delete_receipt_with_snapshot(
+            &conn,
+            op,
+            user,
+            "photos",
+            "rsvp.lunaform",
+            None,
+            &planned,
+            &snapshot,
+        )
+        .unwrap();
+        files::note_pending_photo_cleanup(&conn, op, user, "photos", "rsvp.lunaform").unwrap();
+        files::note_pending_photo_cleanup_entry(&conn, op, &planned).unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            op,
+            "photos",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            entry,
+            Some(&landed),
+            Some(&landed),
+            &[landed.clone()],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE delete_receipts SET created_at = ?1 WHERE op_id = ?2",
+            rusqlite::params![crate::db::now_unix() - 25 * 3600, op],
+        )
+        .unwrap();
+        assert!(!files::reconcile_expired_form_staging(&conn, op, user).unwrap());
+        assert!(files::trash_form_staging(&conn, op).unwrap().is_some());
+    }
+    assert!(
+        staged_answers.exists(),
+        "the old answers stay at their Trash entry"
+    );
+    assert!(!live_answers.exists());
+    assert_eq!(std::fs::read(&form).unwrap(), b"[]");
+}
+
 /// A crash can move the uploads and only part of the SQLite family. A file
 /// still at the live path is not a reason to abandon the other companions;
 /// each file is reconciled on its own and the journal survives until all of

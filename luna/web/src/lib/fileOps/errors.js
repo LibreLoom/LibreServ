@@ -19,6 +19,7 @@ import { failedText, text } from "./copy.js";
  *   offline: boolean,
  *   aborted?: boolean,
  *   queueFull?: boolean,
+ *   sessionRetry?: boolean,
  *   decision?: Decision,
  * }} Classified
  */
@@ -77,6 +78,12 @@ export function classifyError(err, kind, ctx = {}) {
       offline: false,
       decision: { type: "broadens", message, options: ["confirm", "skip"] },
     };
+  }
+
+  // The form will finish moving in a moment and the session still holds every
+  // chunk. Retry the completion with that session, not the whole upload.
+  if (status === 409 && code === "form_staging_busy") {
+    return { message, retryable: true, offline: false, sessionRetry: true };
   }
 
   const isExists = status === 409 && code === "exists";

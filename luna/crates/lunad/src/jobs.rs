@@ -97,6 +97,9 @@ pub enum OnConflict {
 const REMOVED_PARTIAL_COPY: &str = "Luna removed the partial copy.";
 /// Appended to a failed move that had only copied so far.
 const NOTHING_MOVED: &str = "Nothing was moved.";
+/// Appended when the rollback itself failed: a copy is still on the other
+/// drive, so claiming the move never happened would be untrue.
+const COPY_STILL_THERE: &str = "Luna couldn't remove the copy. It is still on the other drive.";
 
 impl From<FilesError> for JobError {
     fn from(e: FilesError) -> Self {
@@ -1005,28 +1008,35 @@ fn run_job(
         }
         Err(e) => ("error".to_string(), plain_job_error(&e)),
     };
-    // A failure that removes its partial destination says what that means
-    // for the person's files.
-    if state == "error" && st.owned_dest {
-        let suffix = if is_move {
-            NOTHING_MOVED
-        } else {
-            REMOVED_PARTIAL_COPY
-        };
-        error = format!("{error} {suffix}");
-    }
+    // Roll back the destination copy. Every removal is checked: a read-only
+    // drive can refuse them, and the terminal message must not then claim the
+    // copy is gone. The two removals cover files and folders; only whether the
+    // path survived matters, not which one reported the expected error.
+    let mut rollback_failed = false;
     if (state == "cancelled" || state == "error") && st.owned_dest {
         let _ = std::fs::remove_file(&prepared.dest);
         let _ = std::fs::remove_dir_all(&prepared.dest);
+        if std::fs::symlink_metadata(&prepared.dest).is_ok() {
+            rollback_failed = true;
+        }
         // A copied form's companions are siblings of the document, so removing
         // the destination leaf leaves its answers and uploads behind for a
         // later form at the same path to inherit. Remove exactly what this job
         // wrote; a companion put there by someone else stays theirs.
         for companion in &st.form_companions {
             match companion {
-                FormCompanion::Db(db) => crate::api::forms::store::remove_db_files(db),
+                FormCompanion::Db(db) => {
+                    crate::api::forms::store::remove_db_files(db);
+                    if db.exists() {
+                        rollback_failed = true;
+                    }
+                }
                 FormCompanion::Uploads(dir) => {
-                    let _ = std::fs::remove_dir_all(dir);
+                    if let Err(e) = std::fs::remove_dir_all(dir)
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        rollback_failed = true;
+                    }
                 }
             }
         }
@@ -1035,8 +1045,16 @@ fn run_job(
         && (st.owned_dest || created_private_root)
         && let Ok(conn) = db.lock()
         && let Ok(drive) = files::drive_root(&conn, &prepared.row.to_drive)
+        && crate::private::remove_under(Path::new(&drive.mount_point), &prepared.dest_rel).is_err()
     {
-        let _ = crate::private::remove_under(Path::new(&drive.mount_point), &prepared.dest_rel);
+        rollback_failed = true;
+    }
+    // Only now that rollback is known can the outcome say what happened to
+    // the copy. "Nothing was moved" is true only when it really was removed.
+    if state == "error" && st.owned_dest {
+        error = format!("{error} {}", rollback_suffix(is_move, rollback_failed));
+    } else if state == "cancelled" && rollback_failed {
+        error = COPY_STILL_THERE.to_string();
     }
     // Publish the terminal state only after the rollback is finished. A
     // client polling the job must never read "error" while the copied
@@ -1464,6 +1482,17 @@ fn index_busy() -> JobError {
     JobError::Db(anyhow::anyhow!("Luna's index is busy"))
 }
 
+/// What a failed copy or move really did to its destination after rollback.
+fn rollback_suffix(is_move: bool, rollback_failed: bool) -> &'static str {
+    if rollback_failed {
+        COPY_STILL_THERE
+    } else if is_move {
+        NOTHING_MOVED
+    } else {
+        REMOVED_PARTIAL_COPY
+    }
+}
+
 fn plain_job_error(err: &JobError) -> String {
     match err {
         JobError::Conflict => "A file or folder with this name is already there.".into(),
@@ -1519,6 +1548,23 @@ fn is_no_space(err: &JobError) -> bool {
         std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
     ) || io.to_string().contains("No space")
         || io.to_string().contains("no space")
+}
+
+#[cfg(test)]
+mod rollback_tests {
+    use super::*;
+
+    #[test]
+    fn a_clean_rollback_keeps_the_existing_outcome_text() {
+        assert_eq!(rollback_suffix(true, false), NOTHING_MOVED);
+        assert_eq!(rollback_suffix(false, false), REMOVED_PARTIAL_COPY);
+    }
+
+    #[test]
+    fn a_failed_rollback_never_claims_the_copy_is_gone() {
+        assert_eq!(rollback_suffix(true, true), COPY_STILL_THERE);
+        assert_eq!(rollback_suffix(false, true), COPY_STILL_THERE);
+    }
 }
 
 #[cfg(test)]

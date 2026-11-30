@@ -421,13 +421,15 @@ fn map_upload_err(err: UploadError) -> (StatusCode, Json<Value>) {
                 "This drive can't use that name. Try a shorter name without special characters.",
             )
         }
-        // Same retryable conflict the multipart upload path reports when a
-        // form's answers are still staged at a Trash candidate.
+        // A form's answers are still staged at a Trash candidate. The code
+        // tells the queue this is a temporary conflict it can retry with the
+        // same upload session, rather than a name clash needing a decision.
         UploadError::Io(e) | UploadError::Files(crate::files::FilesError::Io(e))
             if e.kind() == std::io::ErrorKind::ResourceBusy =>
         {
-            json_error(
+            json_error_code(
                 StatusCode::CONFLICT,
+                "form_staging_busy",
                 "This form is still being moved to the trash. Try again in a moment.",
             )
         }
@@ -847,6 +849,7 @@ mod http_tests {
                 .unwrap()
                 .contains("still being moved to the trash")
         );
+        assert_eq!(v["code"].as_str(), Some("form_staging_busy"));
         assert_eq!(
             std::fs::read(mount.path().join("drop/rsvp.lunaform")).unwrap(),
             b"original"
