@@ -271,7 +271,24 @@ function settingText(settings, key) {
 const REDIRECT_DELAY_MS = 1500;
 
 /** How long typing pauses before a draft is written to this browser. */
-const DRAFT_DELAY_MS = 500;
+const DRAFT_DELAY_MS = 600;
+
+/** How long the "Draft saved on this device" pill stays after each save. */
+const DRAFT_SAVED_NOTICE_MS = 2000;
+
+/**
+ * True when the person has entered at least one real answer: a prefilled or
+ * restored answer counts too, but an empty text box, an empty list or a blank
+ * date range does not.
+ * @param {Record<string, unknown>} answers
+ */
+function hasEnteredAnswer(answers) {
+  return Object.values(answers).some((value) => {
+    if (value === "" || value == null) return false;
+    if (Array.isArray(value)) return value.length > 0;
+    return true;
+  });
+}
 
 /**
  * "Coming?: Yes" — the first answered question, so entries are tellable apart.
@@ -364,26 +381,41 @@ function Responder({
   const [remembered] = useState(
     () => readCookie(cookieName("done", token)) === "1" || storedResponses.length > 0,
   );
-  // Where a fresh visit starts: each question's own prefill, then link prefill
-  // (only when the form allows it) on top, then this browser's own saved draft
-  // (only when autosave is on). A restored draft keeps its answers but starts on
-  // the first page: Back has no trail of earlier pages to follow after a reload.
-  const [startAnswers] = useState(() => {
-    if (editLinkToken) return /** @type {Record<string, unknown>} */ ({});
-    let first = questionPrefills(questions);
+  /** The answers a fresh response starts with: each question's own prefill, then link prefill on top when the form allows it. */
+  function freshAnswers() {
+    const first = questionPrefills(questions);
     if (prefillFromUrl) {
       const fromLink = prefillFromSearch(searchParams.toString(), questions);
       for (const [id, value] of Object.entries(fromLink)) {
         if (value !== "" && value != null) first[id] = value;
       }
     }
+    return first;
+  }
+  // Where a fresh visit starts: the fresh answers above, then this browser's own
+  // saved draft on top (only when autosave is on). The draft wins because it is
+  // the person's own typing. A restored draft keeps its answers but starts on
+  // the first page: Back has no trail of earlier pages to follow after a reload.
+  const [startState] = useState(() => {
+    if (editLinkToken) return { answers: /** @type {Record<string, unknown>} */ ({}), restored: false };
+    let first = freshAnswers();
+    let restored = false;
     if (autoSave) {
       const draft = loadDraft(draftStorageKey);
-      if (draft) first = { ...first, ...draft.answers };
+      if (draft) {
+        first = { ...first, ...draft.answers };
+        restored = Object.keys(draft.answers).length > 0;
+      }
     }
-    return first;
+    return { answers: first, restored };
   });
-  const [answers, setAnswers] = useState(startAnswers);
+  const [answers, setAnswers] = useState(startState.answers);
+  /** True when this visit began from a restored draft, so Start over is offered. */
+  const [draftRestored, setDraftRestored] = useState(startState.restored);
+  /** Counts the person's own answer changes this visit; a draft is written only after one. */
+  const [draftEdits, setDraftEdits] = useState(0);
+  /** Counts each draft save; 0 hides the "Draft saved on this device" pill. */
+  const [draftSaved, setDraftSaved] = useState(0);
   /** The page the person is on, and the pages they came from, so Back returns to the page they actually saw. */
   const [pageIndex, setPageIndex] = useState(0);
   const [history, setHistory] = useState(/** @type {number[]} */ ([]));
@@ -440,15 +472,25 @@ function Responder({
   }, [shown]);
 
   // Autosave a draft in this browser while someone fills the form in. Not for
-  // edits of a sent response, and nothing is written until something is typed.
+  // edits of a sent response, and nothing is written until the person changes
+  // an answer and at least one real answer is in.
   useEffect(() => {
     if (!autoSave || stage !== "form" || isEdit || checkingEdit) return undefined;
-    if (Object.keys(answers).length === 0) return undefined;
+    if (draftEdits === 0 || !hasEnteredAnswer(answers)) return undefined;
     const timer = setTimeout(() => {
-      saveDraft(draftStorageKey, { answers, pageIndex: page, questions });
+      if (saveDraft(draftStorageKey, { answers, pageIndex: page, questions })) {
+        setDraftSaved((n) => n + 1);
+      }
     }, DRAFT_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [autoSave, stage, isEdit, checkingEdit, answers, page, questions, draftStorageKey]);
+  }, [autoSave, stage, isEdit, checkingEdit, answers, page, questions, draftStorageKey, draftEdits]);
+
+  // The "Draft saved on this device" pill goes away two seconds after the last save.
+  useEffect(() => {
+    if (draftSaved === 0) return undefined;
+    const timer = setTimeout(() => setDraftSaved(0), DRAFT_SAVED_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [draftSaved]);
 
   // After a fresh send, show the thank-you for a moment, then go where the form says.
   useEffect(() => {
@@ -521,6 +563,7 @@ function Responder({
     : "";
 
   const setAnswer = useCallback((questionId, value) => {
+    setDraftEdits((n) => n + 1);
     setAnswers((prev) => Object.hasOwn(prev, questionId) && Object.is(prev[questionId], value)
       ? prev : { ...prev, [questionId]: value });
     setErrors((prev) => {
@@ -548,8 +591,24 @@ function Responder({
     setStage("form");
   }
 
+  /** Clear this browser's draft and go back to the answers a fresh response starts with. */
+  function startOver() {
+    clearDraft(draftStorageKey);
+    setAnswers(freshAnswers());
+    setDraftRestored(false);
+    setDraftEdits(0);
+    setDraftSaved(0);
+    setPageIndex(0);
+    setHistory([]);
+    setErrors({});
+    setSubmitError("");
+    setSession((n) => n + 1);
+  }
+
   function respondAgain() {
-    setAnswers(questionPrefills(questions));
+    setAnswers(freshAnswers());
+    setDraftRestored(false);
+    setDraftEdits(0);
     setPageIndex(0);
     setHistory([]);
     setEditToken("");
@@ -900,6 +959,28 @@ function Responder({
                     <Send size={ICON_SIZE.sm} aria-hidden="true" />
                   </Button>
                 </Motion.div>
+              )}
+
+              {autoSave && !isEdit && shown.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span role="status" aria-live="polite">
+                    {draftSaved > 0 && (
+                      <Motion.span
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        transition={{ duration: 0.15 }}
+                        className="inline-flex rounded-pill surface-secondary px-3 py-1 text-xs text-primary"
+                      >
+                        Draft saved on this device
+                      </Motion.span>
+                    )}
+                  </span>
+                  {draftRestored && (
+                    <Button type="button" variant="ghost" surface="primary" onClick={startOver}>
+                      Start over
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
           </form>

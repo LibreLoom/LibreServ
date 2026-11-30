@@ -45,6 +45,7 @@ mod logic;
 mod query;
 mod shape;
 pub(crate) mod store;
+mod formula;
 mod xlsx;
 use store::{FormStore, response_json};
 

@@ -1821,3 +1821,144 @@ describe("FormResponder field options", () => {
     expect(lastPost(fetchMock).answers).toEqual({ q_2: "Mia" });
   });
 });
+
+/**
+ * A fake localStorage the page reads through window.localStorage. `data` is the
+ * backing map; `restore` puts the test setup's own storage back.
+ */
+function installFakeStorage() {
+  const data = new Map();
+  const fake = {
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => {
+      data.set(key, String(value));
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
+    clear: () => data.clear(),
+    key: (index) => [...data.keys()][index] ?? null,
+    get length() {
+      return data.size;
+    },
+  };
+  const original = Object.getOwnPropertyDescriptor(window, "localStorage");
+  Object.defineProperty(window, "localStorage", { configurable: true, get: () => fake });
+  return {
+    data,
+    restore() {
+      if (original) Object.defineProperty(window, "localStorage", original);
+    },
+  };
+}
+
+const PREFILLED_NAME = [{ id: "q_2", type: "short_text", label: "Your name", prefill: "Ben" }];
+
+/** The form with one name question carrying a prefill, and the given settings. */
+function prefilledForm(settings) {
+  return { ...FORM, questions: PREFILLED_NAME, settings: { ...FORM.settings, ...settings } };
+}
+
+describe("FormResponder unfinished answers", () => {
+  let storage;
+
+  beforeEach(() => {
+    storage = installFakeStorage();
+    vi.stubGlobal("fetch", sendOk());
+  });
+
+  afterEach(() => {
+    storage.restore();
+    vi.unstubAllGlobals();
+  });
+
+  it("starts from the question's prefill, then the link, then the saved draft", async () => {
+    const key = draftKey("tok", formFingerprint(PREFILLED_NAME));
+
+    const first = renderResponder(prefilledForm({ prefillFromUrl: false, autoSave: false }), "/s/tok?q_2=Mia");
+    expect(await screen.findByRole("textbox")).toHaveValue("Ben");
+    first.unmount();
+
+    const second = renderResponder(prefilledForm({ prefillFromUrl: true, autoSave: false }), "/s/tok?q_2=Mia");
+    expect(await screen.findByRole("textbox")).toHaveValue("Mia");
+    second.unmount();
+
+    saveDraft(key, { answers: { q_2: "Ada" }, pageIndex: 0, questions: PREFILLED_NAME });
+    renderResponder(prefilledForm({ prefillFromUrl: true, autoSave: true }), "/s/tok?q_2=Mia");
+    expect(await screen.findByRole("textbox")).toHaveValue("Ada");
+  });
+
+  it("ignores a saved draft when autosave is off, and keeps the link prefill", async () => {
+    const key = draftKey("tok", formFingerprint(PREFILLED_NAME));
+    saveDraft(key, { answers: { q_2: "Ada" }, pageIndex: 0, questions: PREFILLED_NAME });
+    renderResponder(prefilledForm({ prefillFromUrl: true, autoSave: false }), "/s/tok?q_2=Mia");
+    expect(await screen.findByRole("textbox")).toHaveValue("Mia");
+    expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
+  });
+
+  it("shows Start over for a restored draft, and Start over clears the draft and resets the answers", async () => {
+    const key = draftKey("tok", formFingerprint(PREFILLED_NAME));
+    saveDraft(key, { answers: { q_2: "Ada" }, pageIndex: 0, questions: PREFILLED_NAME });
+    renderResponder(prefilledForm({ prefillFromUrl: false, autoSave: true }));
+    expect(await screen.findByRole("textbox")).toHaveValue("Ada");
+
+    fireEvent.click(screen.getByRole("button", { name: "Start over" }));
+
+    expect(screen.getByRole("textbox")).toHaveValue("Ben");
+    expect(loadDraft(key)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
+  });
+
+  it("offers no Start over on a fresh visit with no draft", async () => {
+    renderResponder(prefilledForm({ prefillFromUrl: false, autoSave: true }));
+    expect(await screen.findByRole("textbox")).toHaveValue("Ben");
+    expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
+  });
+
+  it("writes no draft and shows no saved pill until the person changes an answer", async () => {
+    const key = draftKey("tok", formFingerprint(PREFILLED_NAME));
+    renderResponder(prefilledForm({ prefillFromUrl: false, autoSave: true }));
+    expect(await screen.findByRole("textbox")).toHaveValue("Ben");
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(loadDraft(key)).toBeNull();
+    expect(screen.queryByText("Draft saved on this device")).toBeNull();
+  });
+
+  it("shows the saved pill in a polite live region after a save, then hides it", async () => {
+    const key = draftKey("tok", formFingerprint(NAME_ONLY.questions));
+    renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, autoSave: true } });
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Sam" } });
+
+    const pill = await screen.findByText("Draft saved on this device");
+    expect(pill.closest('[aria-live="polite"]')).not.toBeNull();
+    expect(loadDraft(key)?.answers).toEqual({ q_2: "Sam" });
+
+    await waitFor(() => expect(screen.queryByText("Draft saved on this device")).toBeNull());
+  });
+
+  it("clears the restored draft once the response is sent", async () => {
+    const key = draftKey("tok", formFingerprint(NAME_ONLY.questions));
+    saveDraft(key, { answers: { q_2: "Ada" }, pageIndex: 0, questions: NAME_ONLY.questions });
+    renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, autoSave: true } });
+    expect(await screen.findByRole("textbox")).toHaveValue("Ada");
+    fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(loadDraft(key)).toBeNull();
+  });
+
+  it("keeps the form working, with no saved pill, when browser storage throws", async () => {
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() {
+        throw new Error("storage blocked");
+      },
+    });
+    renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, autoSave: true } });
+    const box = await screen.findByRole("textbox");
+    fireEvent.change(box, { target: { value: "Sam" } });
+    expect(box).toHaveValue("Sam");
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(screen.queryByText("Draft saved on this device")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
+  });
+});
