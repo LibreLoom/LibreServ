@@ -267,6 +267,19 @@ describe("FormResponses", () => {
     expect(link).toHaveAttribute("download", "rsvp-responses.csv");
   });
 
+  it("offers an Excel download beside CSV under a plain Download label", () => {
+    renderResponses({ total: 3 });
+
+    const group = screen.getByRole("group", { name: "Download" });
+    expect(within(group).getByText("Download")).toBeInTheDocument();
+    const excel = within(group).getByRole("link", { name: "Excel (.xlsx)" });
+    expect(excel).toHaveAttribute(
+      "href",
+      "/api/v1/forms/export?drive_id=d1&path=forms%2Frsvp.lunaform&format=xlsx",
+    );
+    expect(excel).toHaveAttribute("download", "rsvp-responses.xlsx");
+  });
+
   it("keeps the download disabled when there are no responses", () => {
     renderResponses({ responses: [], total: 0, summary: { total: 0, questions: [] } });
 
@@ -298,6 +311,10 @@ describe("FormResponses", () => {
       "href",
       "/s/tok/export?path=rsvp.lunaform&format=csv",
     );
+    expect(screen.getByRole("link", { name: "Excel (.xlsx)" })).toHaveAttribute(
+      "href",
+      "/s/tok/export?path=rsvp.lunaform&format=xlsx",
+    );
   });
 
   it("falls back to the loaded page when a source has no export route", () => {
@@ -323,6 +340,7 @@ describe("FormResponses", () => {
     // Honest about only having one page in the browser.
     expect(screen.getByRole("button", { name: /Download this page \(CSV\)/ })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Download CSV/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Excel (.xlsx)" })).toBeNull();
   });
 });
 
@@ -446,6 +464,56 @@ describe("FormResponses search and filters", () => {
     fireEvent.change(screen.getByLabelText("Search answers"), { target: { value: "Ada" } });
     const link = await screen.findByRole("link", { name: /Download matching answers/ });
     expect(link.getAttribute("href")).toContain("q=Ada");
+  });
+
+  it("clicks the Excel item during a search and requests the xlsx export with the same search", async () => {
+    const formAnswers = vi.fn().mockResolvedValue({
+      responses: RESPONSES,
+      total: 1,
+      next_offset: null,
+      notice: "",
+      revision: null,
+    });
+    const formExportUrl = vi.fn(driveSource.formExportUrl);
+    const source = { ...driveSource, formAnswers, formExportUrl };
+    // jsdom cannot follow a download link; stop the navigation so the test can read the request.
+    const stopNavigation = (event) => event.preventDefault();
+    document.addEventListener("click", stopNavigation);
+    try {
+      render(
+        <ToastProvider>
+          <FileSourceProvider source={source}>
+            <FormResponses
+              driveId="d1"
+              formPath="forms/rsvp.lunaform"
+              questions={QUESTIONS}
+              responses={RESPONSES}
+              total={5}
+              offset={0}
+              pageSize={100}
+              nextOffset={null}
+              summary={SUMMARY}
+            />
+          </FileSourceProvider>
+        </ToastProvider>,
+      );
+
+      fireEvent.change(screen.getByLabelText("Search answers"), { target: { value: "Ada" } });
+      expect(await screen.findByText("Download what you see")).toBeInTheDocument();
+      const excel = await screen.findByRole("link", { name: "Excel (.xlsx)" });
+      fireEvent.click(excel);
+
+      expect(formExportUrl).toHaveBeenLastCalledWith(
+        "d1",
+        "forms/rsvp.lunaform",
+        expect.objectContaining({ q: "Ada", format: "xlsx" }),
+      );
+      expect(excel).toHaveAttribute("href", expect.stringContaining("format=xlsx"));
+      expect(excel).toHaveAttribute("href", expect.stringContaining("q=Ada"));
+      expect(excel).toHaveAttribute("download", "rsvp-responses.xlsx");
+    } finally {
+      document.removeEventListener("click", stopNavigation);
+    }
   });
 
   it("deletes the ticked responses in one request", async () => {

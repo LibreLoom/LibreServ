@@ -445,15 +445,20 @@ export default function FormResponses({
 
   const stem = (pathBasename(formPath) || "form").replace(/\.lunaform$/i, "");
   // The download follows the table: an applied search, filter or date range
-  // narrows the CSV the same way.
+  // narrows the CSV and the Excel file the same way.
+  const exportSearch = searchActive ? applied : undefined;
   const exportHref =
     typeof source.formExportUrl === "function"
-      ? source.formExportUrl(driveId, formPath, searchActive ? applied : undefined)
+      ? source.formExportUrl(driveId, formPath, exportSearch)
       : "";
+  const xlsxHref = exportHref
+    ? source.formExportUrl(driveId, formPath, { ...(exportSearch ?? {}), format: "xlsx" })
+    : "";
   // A source without a server export route still needs a way out: download
   // the rows already loaded, and say so when that isn't everything.
   const partialExport = !exportHref && shownResponses.length < shownTotal;
   const exportLabel = searchActive ? "Download matching answers (CSV)" : "Download CSV";
+  const exportSection = searchActive ? "Download what you see" : "Download";
 
   function exportCsv() {
     const csv = responsesToCsv(columns, shownResponses, (col, value) =>
@@ -598,12 +603,21 @@ export default function FormResponses({
             {exportLabel}
           </Button>
         ) : exportHref ? (
-          <Button asChild variant="outline" surface="primary" size="sm">
-            <a href={exportHref} download={`${stem}-responses.csv`}>
-              <Download size={ICON_SIZE.sm} aria-hidden="true" />
-              {exportLabel}
-            </a>
-          </Button>
+          <div role="group" aria-label={exportSection} className="flex flex-wrap items-center gap-2">
+            <span className="text-sm text-secondary">{exportSection}</span>
+            <Button asChild variant="outline" surface="primary" size="sm">
+              <a href={exportHref} download={`${stem}-responses.csv`}>
+                <Download size={ICON_SIZE.sm} aria-hidden="true" />
+                {exportLabel}
+              </a>
+            </Button>
+            <Button asChild variant="outline" surface="primary" size="sm">
+              <a href={xlsxHref} download={`${stem}-responses.xlsx`}>
+                <Download size={ICON_SIZE.sm} aria-hidden="true" />
+                Excel (.xlsx)
+              </a>
+            </Button>
+          </div>
         ) : (
           <Button variant="outline" surface="primary" size="sm" onClick={exportCsv}>
             <Download size={ICON_SIZE.sm} aria-hidden="true" />

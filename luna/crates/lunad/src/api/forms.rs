@@ -47,6 +47,9 @@ mod shape;
 pub(crate) mod store;
 mod formula;
 mod xlsx;
+// Nothing calls the Stripe key store until the payment question is wired up.
+#[allow(dead_code)]
+mod stripe_key;
 use store::{FormStore, response_json};
 
 /// Share permission for answer links: the public page renders the form and
