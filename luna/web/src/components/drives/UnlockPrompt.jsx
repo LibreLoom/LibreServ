@@ -78,7 +78,7 @@ export default function UnlockPrompt({ driveId, deviceName, onUnlocked, beforeSe
         className="mb-0"
       />
       <div>
-        <Button type="submit" size="sm" variant={surface === "primary" ? "secondary" : "primary"} surface={surface} loading={unlock.isPending} disabled={!password}>{buttonLabel}</Button>
+        <Button type="submit" variant={surface === "primary" ? "secondary" : "primary"} surface={surface} loading={unlock.isPending} disabled={!password}>{buttonLabel}</Button>
       </div>
     </form>
   );
