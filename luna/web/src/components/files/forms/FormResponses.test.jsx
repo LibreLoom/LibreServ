@@ -90,7 +90,13 @@ describe("FormResponses", () => {
 
     expect(screen.getByText("3 · 75%")).toBeInTheDocument();
     expect(screen.getByText("1 · 25%")).toBeInTheDocument();
-    expect(screen.getByText("Total 50 · average 12.5")).toBeInTheDocument();
+    // Number answers draw the shared stats rows: total, average, lowest, highest, middle.
+    const total = screen.getByText("Total").closest("div");
+    expect(within(total).getByText("50")).toBeInTheDocument();
+    const average = screen.getByText("Average").closest("div");
+    expect(within(average).getByText("12.5")).toBeInTheDocument();
+    const middle = screen.getByText("Middle value").closest("div");
+    expect(within(middle).getByText("12.5")).toBeInTheDocument();
     expect(screen.getAllByText("4 answered")).toHaveLength(3);
     expect(screen.getByText(/Answers are in the table below/)).toBeInTheDocument();
     // Thousands of text answers would be a wall; the card keeps the count.
@@ -123,6 +129,65 @@ describe("FormResponses", () => {
     expect(items[0]).toHaveTextContent("b");
     expect(items[0]).toHaveTextContent("average position 1.3");
     expect(items[1]).toHaveTextContent("average position 1.7");
+  });
+
+  it("draws a rating summary with its average and a bar per point", () => {
+    const questions = [{ id: "q_s", type: "rating", label: "Overall" }];
+    const summary = {
+      total: 3,
+      questions: [
+        {
+          id: "q_s",
+          answered: 3,
+          // Four and four and five: an average of 4.33 over three answers.
+          values: [{ value: 4, count: 2 }, { value: 5, count: 1 }],
+        },
+      ],
+    };
+    renderResponses({ questions, summary, responses: [], total: 3 });
+
+    expect(screen.getByTestId("rating-average")).toHaveTextContent("4.33");
+    expect(screen.getByText("average from 3 answers")).toBeInTheDocument();
+    // Every point on the default 1 to 5 scale keeps its row, even the empty ones.
+    expect(screen.getAllByText("0 · 0%")).toHaveLength(3);
+    expect(screen.getByText("2 · 67%")).toBeInTheDocument();
+    expect(screen.getByText("1 · 33%")).toBeInTheDocument();
+  });
+
+  it("draws a matrix as a table with one cell per row and column", () => {
+    const questions = [{ id: "q_m", type: "matrix", label: "Meals", config: { rows: ["Pasta"], columns: ["Good", "Bad"] } }];
+    const summary = {
+      total: 4,
+      questions: [
+        {
+          id: "q_m",
+          answered: 4,
+          values: [],
+          matrix: { rows: ["Pasta"], columns: ["Good", "Bad"], counts: [[3, 1]] },
+        },
+      ],
+    };
+    renderResponses({ questions, summary, responses: [], total: 4 });
+
+    expect(screen.getByRole("rowheader", { name: "Pasta" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "3" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "1" })).toBeInTheDocument();
+  });
+
+  it("opens every attachment of a multi-file answer through the file route", () => {
+    const questions = [{ id: "q_f", type: "multi_file", label: "Photos" }];
+    renderResponses({
+      questions,
+      responses: [{ id: "r1", at: 1727000000, answers: { q_f: ["a.png", "b.png"] } }],
+      summary: { total: 1, questions: [] },
+      total: 1,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /View response sent/ }));
+    const links = screen.getAllByRole("link", { name: /Open attached file/ });
+    expect(links).toHaveLength(2);
+    expect(links[0]).toHaveAttribute("href", expect.stringContaining("a.png"));
+    expect(links[1]).toHaveAttribute("href", expect.stringContaining("b.png"));
   });
 
   it("leaves headings and sections out of the columns and summaries", () => {

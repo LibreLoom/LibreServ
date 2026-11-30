@@ -576,6 +576,39 @@ fn closed_message_uses_the_owner_text_when_set() {
 }
 
 #[test]
+fn custom_messages_are_capped_at_500_characters() {
+    // Multi-byte text: the cap counts characters, not bytes.
+    let long = "é".repeat(600);
+    let doc = doc_with(json!({ "collecting": false, "closedMessage": long.clone() }));
+    let closed = hard_closed_message(&doc).expect("closed");
+    assert_eq!(closed.chars().count(), MAX_SETTING_TEXT_CHARS);
+    assert!(closed.chars().all(|c| c == 'é'));
+
+    let doc = doc_with(json!({ "fullMessage": long }));
+    assert_eq!(full_text(&doc).chars().count(), MAX_SETTING_TEXT_CHARS);
+
+    // Trimming happens before the cap, so padding does not eat the allowance.
+    let padded = format!("   {}   ", "a".repeat(10));
+    let doc = doc_with(json!({ "fullMessage": padded }));
+    assert_eq!(full_text(&doc), "a".repeat(10));
+}
+
+#[test]
+fn form_str_setting_trims_and_rejects_blank_or_non_text() {
+    let doc = doc_with(json!({
+        "padded": "  Hello  ",
+        "blank": "   ",
+        "number": 5,
+        "nothing": null,
+    }));
+    assert_eq!(form_str_setting(&doc, "padded"), Some("Hello"));
+    assert_eq!(form_str_setting(&doc, "blank"), None);
+    assert_eq!(form_str_setting(&doc, "number"), None);
+    assert_eq!(form_str_setting(&doc, "nothing"), None);
+    assert_eq!(form_str_setting(&doc, "missing"), None);
+}
+
+#[test]
 fn full_message_uses_the_owner_text_when_set() {
     assert_eq!(
         full_text(&doc_with(json!({ "fullMessage": "Sold out." }))),
@@ -603,6 +636,7 @@ fn auto_delete_days_reads_like_the_browser() {
     assert_eq!(days(json!("soon")), None);
     assert_eq!(days(json!(null)), None);
     assert_eq!(days(json!(99999)), Some(AUTO_DELETE_MAX_DAYS));
+    assert_eq!(days(json!(1e300)), Some(AUTO_DELETE_MAX_DAYS));
     assert_eq!(form_auto_delete_days(&doc_with(json!({}))), None);
     assert_eq!(auto_delete_cutoff(1_000_000, 2), 1_000_000 - 172_800);
 }

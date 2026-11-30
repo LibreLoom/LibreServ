@@ -1442,3 +1442,276 @@ describe("FormResponder number answers (rating, scale, slider)", () => {
     expect(lastPost(fetchMock)).toBeNull();
   });
 });
+
+describe("FormResponder field options", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const FRUITS = ["Apples", "Bananas", "Cherries"];
+  // With Math.random at 0, Fisher-Yates turns FRUITS into this order.
+  const FRUITS_SHUFFLED = ["Bananas", "Cherries", "Apples"];
+
+  function formWith(questions) {
+    return { ...FORM, questions };
+  }
+
+  it("hides a label from sight but keeps it as the field name for screen readers", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formWith([{ id: "q_h", type: "short_text", label: "Your name", hideLabel: true }]));
+    expect(await screen.findByText("Your name")).toHaveClass("sr-only");
+    expect(screen.getByRole("textbox", { name: "Your name" })).toBeInTheDocument();
+  });
+
+  it("shows a label on screen when hideLabel is off", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formWith([{ id: "q_h", type: "short_text", label: "Your name" }]));
+    expect(await screen.findByText("Your name")).not.toHaveClass("sr-only");
+  });
+
+  it("puts help text below the answer by default", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formWith([{ id: "q_2", type: "short_text", label: "Your name", help: "First and last name" }]));
+    const help = await screen.findByText("First and last name");
+    const field = document.querySelector("#q-q_2 fieldset");
+    const label = screen.getByText("Your name");
+    expect(field.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(label.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("puts help text between the label and the answer when helpPosition is above", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formWith([
+      { id: "q_2", type: "short_text", label: "Your name", help: "First and last name", helpPosition: "above" },
+    ]));
+    const help = await screen.findByText("First and last name");
+    const field = document.querySelector("#q-q_2 fieldset");
+    const label = screen.getByText("Your name");
+    expect(label.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(help.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("starts a text answer with its prefill", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formWith([{ id: "q_2", type: "short_text", label: "Your name", prefill: "Ben" }]));
+    expect(await screen.findByRole("textbox", { name: "Your name" })).toHaveValue("Ben");
+  });
+
+  it("sends a prefilled answer as it stands when the person does not change it", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(formWith([{ id: "q_2", type: "short_text", label: "Your name", prefill: "Ben" }]));
+    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_2: "Ben" });
+  });
+
+  it("lets a link prefill replace the question's own prefill", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(
+      {
+        ...formWith([{ id: "q_2", type: "short_text", label: "Your name", prefill: "Ben" }]),
+        settings: { ...FORM.settings, prefillFromUrl: true },
+      },
+      "/s/tok?q_2=Mia",
+    );
+    expect(await screen.findByRole("textbox", { name: "Your name" })).toHaveValue("Mia");
+  });
+
+  it("starts a number answer with its prefill as a number", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(formWith([{ id: "q_n", type: "number", label: "Guests", prefill: "4" }]));
+    expect(await screen.findByRole("spinbutton", { name: "Guests" })).toHaveValue(4);
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_n: 4 });
+  });
+
+  it("starts a date with its prefill", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formWith([{ id: "q_d", type: "date", label: "Visit day", prefill: "2030-01-02" }]));
+    await screen.findByText("Visit day");
+    expect(document.getElementById("q-q_d-field")).toHaveValue("2030-01-02");
+  });
+
+  it("starts a date with today's local date when prefillToday is on", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formWith([{ id: "q_d", type: "date", label: "Start day", config: { prefillToday: true } }]));
+    await screen.findByText("Start day");
+    expect(document.getElementById("q-q_d-field")).toHaveValue(localDay());
+  });
+
+  it("starts a time with its prefill", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formWith([{ id: "q_t", type: "time", label: "Pick-up time", prefill: "09:30" }]));
+    await screen.findByText("Pick-up time");
+    expect(document.getElementById("q-q_t-field")).toHaveValue("09:30");
+  });
+
+  it("picks the choice option that matches its prefill and sends it", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(formWith([
+      { id: "q_c", type: "choice", label: "Coming?", prefill: "No", config: { options: ["Yes", "No"] } },
+    ]));
+    expect(await screen.findByRole("radio", { name: "No" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Yes" })).not.toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_c: "No" });
+  });
+
+  it("ignores a choice prefill that matches no option", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formWith([
+      { id: "q_c", type: "choice", label: "Coming?", prefill: "Maybe", config: { options: ["Yes", "No"] } },
+    ]));
+    expect(await screen.findByRole("radio", { name: "Yes" })).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: "No" })).not.toBeChecked();
+  });
+
+  it("starts a multi choice answer with its matching option checked", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(formWith([
+      { id: "q_m", type: "multi_choice", label: "Bringing", prefill: "Bananas", config: { options: FRUITS } },
+    ]));
+    expect(await screen.findByRole("checkbox", { name: "Bananas" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_m: ["Bananas"] });
+  });
+
+  it("starts a yes or no answer from a prefill of Yes and sends it as yes", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(formWith([{ id: "q_y", type: "yes_no", label: "Bringing a plus one", prefill: "Yes" }]));
+    expect(await screen.findByRole("radio", { name: "Yes" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_y: "yes" });
+  });
+
+  it("starts a dropdown with its matching option picked", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formWith([
+      { id: "q_d", type: "dropdown", label: "Favorite fruit", prefill: "Cherries", config: { options: FRUITS } },
+    ]));
+    expect(await screen.findByRole("button", { name: "Favorite fruit" })).toHaveTextContent("Cherries");
+  });
+
+  it("starts a respond-again answer from the question's prefill, not blank", async () => {
+    seedResponses([{ id: "r_1", edit_token: "tok-one", at: 1727000000000, answers: { q_2: "Mia" } }]);
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formWith([{ id: "q_2", type: "short_text", label: "Your name", prefill: "Ben" }]));
+    fireEvent.click(await screen.findByRole("button", { name: /Send another response/i }));
+    expect(await screen.findByRole("textbox", { name: "Your name" })).toHaveValue("Ben");
+  });
+
+  it("shows choice options in a random order drawn once, and sends the option text", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(formWith([
+      { id: "q_f", type: "choice", label: "Favorite fruit", config: { options: FRUITS, shuffle: true } },
+    ]));
+    const pills = await screen.findAllByRole("radio");
+    expect(pills.map((pill) => pill.textContent)).toEqual(FRUITS_SHUFFLED);
+    fireEvent.click(screen.getByRole("radio", { name: "Cherries" }));
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_f: "Cherries" });
+  });
+
+  it("shuffles multi choice options and sends the picked option texts", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(formWith([
+      { id: "q_m", type: "multi_choice", label: "Bringing", config: { options: FRUITS, shuffle: true } },
+    ]));
+    const boxes = await screen.findAllByRole("checkbox");
+    expect(boxes.map((box) => box.textContent)).toEqual(FRUITS_SHUFFLED);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Cherries" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Apples" }));
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_m: ["Cherries", "Apples"] });
+  });
+
+  it("shuffles dropdown options and sends the picked option text", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(formWith([
+      { id: "q_d", type: "dropdown", label: "Favorite fruit", config: { options: FRUITS, shuffle: true } },
+    ]));
+    fireEvent.click(await screen.findByRole("button", { name: "Favorite fruit" }));
+    const options = await screen.findAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual(FRUITS_SHUFFLED);
+    fireEvent.click(screen.getByRole("option", { name: "Cherries" }));
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_d: "Cherries" });
+  });
+
+  it("shuffles ranking options in the starting order", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formWith([
+      { id: "q_rk", type: "ranking", label: "Rank the fruit", config: { options: FRUITS, shuffle: true } },
+    ]));
+    const items = await screen.findAllByRole("listitem");
+    expect(items[0]).toHaveTextContent("Bananas");
+    expect(items[1]).toHaveTextContent("Cherries");
+    expect(items[2]).toHaveTextContent("Apples");
+  });
+
+  it("keeps one shuffled order while the page is open, and draws again on a new visit", async () => {
+    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0);
+    const form = formWith([
+      { id: "q_f", type: "choice", label: "Favorite fruit", config: { options: FRUITS, shuffle: true } },
+    ]);
+    const wrap = (current) => (
+      <MemoryRouter initialEntries={["/s/tok"]}>
+        <FormResponder token="tok" form={current} />
+      </MemoryRouter>
+    );
+    const view = render(wrap(form));
+    expect((await screen.findAllByRole("radio")).map((pill) => pill.textContent)).toEqual(FRUITS_SHUFFLED);
+    randomSpy.mockReturnValue(0.9);
+    view.rerender(wrap({ ...form }));
+    expect(screen.getAllByRole("radio").map((pill) => pill.textContent)).toEqual(FRUITS_SHUFFLED);
+    view.unmount();
+    // A fresh visit draws again. With Math.random at 0.9, Fisher-Yates leaves FRUITS as declared.
+    render(wrap(form));
+    expect((await screen.findAllByRole("radio")).map((pill) => pill.textContent)).toEqual(FRUITS);
+  });
+
+  it("keeps the declared option order when shuffle is off", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder(formWith([{ id: "q_f", type: "choice", label: "Favorite fruit", config: { options: FRUITS } }]));
+    const pills = await screen.findAllByRole("radio");
+    expect(pills.map((pill) => pill.textContent)).toEqual(FRUITS);
+  });
+
+  it("never shows a uuid or auto number question or sends an answer for it", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(formWith([
+      { id: "q_u", type: "uuid", label: "Reference code", prefill: "ABC" },
+      { id: "q_a", type: "auto_id", label: "Ticket number", prefill: "7" },
+      { id: "q_2", type: "short_text", label: "Your name" },
+    ]));
+    const name = await screen.findByRole("textbox", { name: "Your name" });
+    expect(screen.queryByText("Reference code")).toBeNull();
+    expect(screen.queryByText("Ticket number")).toBeNull();
+    fireEvent.change(name, { target: { value: "Mia" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_2: "Mia" });
+  });
+});

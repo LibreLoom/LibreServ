@@ -41,6 +41,113 @@ import { shakeElement } from "@libreloom/ui/utils/shake.js";
 
 const COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // a year
 
+/** Types whose option list can be shown in a random order. */
+const SHUFFLED_TYPES = new Set(["choice", "multi_choice", "dropdown", "ranking"]);
+/** Types answered in a one-line text box, which take a prefilled text as is. */
+const PREFILL_TEXT_TYPES = new Set(["short_text", "long_text", "email", "phone", "url", "password"]);
+/** Types answered with a number, which take a prefilled number. */
+const PREFILL_NUMBER_TYPES = new Set(["number", "rating", "scale", "slider"]);
+
+/**
+ * Today's date in the browser's own time zone, as a date input stores it.
+ * @param {Date} [now]
+ */
+function localToday(now = new Date()) {
+  const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+/**
+ * The answer a question starts with, from its own prefill setting, or
+ * `undefined` when it sets none. A choice prefill must name one of the
+ * question's options, or it is ignored. Layout blocks, uuid and auto number
+ * questions never start with an answer.
+ * @param {FormQuestion} question
+ * @returns {unknown}
+ */
+function questionPrefill(question) {
+  if (!question || typeof question !== "object") return undefined;
+  if (isGeneratedType(question.type) || isLayoutType(question.type)) return undefined;
+  const config = question.config || {};
+  const text = typeof question.prefill === "string" ? question.prefill.trim() : "";
+  const type = question.type ?? "";
+  if (type === "date") {
+    if (config.prefillToday === true) {
+      if (config.includeTime === true) {
+        const now = new Date();
+        const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+        return `${localToday(now)}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      }
+      return localToday();
+    }
+    return /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/.test(text) ? text : undefined;
+  }
+  if (type === "time") return /^\d{2}:\d{2}$/.test(text) ? text : undefined;
+  if (PREFILL_TEXT_TYPES.has(type)) return text === "" ? undefined : text;
+  if (PREFILL_NUMBER_TYPES.has(type)) {
+    if (text === "") return undefined;
+    const number = Number(text);
+    return Number.isFinite(number) ? number : undefined;
+  }
+  if (type === "choice" || type === "dropdown" || type === "multi_choice" || type === "yes_no") {
+    const option = answerOptions(question).find((o) => o === text);
+    if (option === undefined) return undefined;
+    if (type === "yes_no") return option === "Yes" ? "yes" : "no";
+    return type === "multi_choice" ? [option] : option;
+  }
+  return undefined;
+}
+
+/**
+ * Every starting answer the questions' own prefill settings give, keyed by question id.
+ * @param {FormQuestion[]} list
+ * @returns {Record<string, unknown>}
+ */
+function questionPrefills(list) {
+  /** @type {Record<string, unknown>} */
+  const answers = {};
+  for (const question of list) {
+    const value = questionPrefill(question);
+    if (value !== undefined && question.id) answers[question.id] = value;
+  }
+  return answers;
+}
+
+/**
+ * A new array holding the items in random order (Fisher-Yates).
+ * @template T
+ * @param {T[]} items
+ * @returns {T[]}
+ */
+function shuffledCopy(items) {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+/**
+ * Copies of the shuffled questions with their options in a random order, keyed
+ * by question id. Only the order changes: an answer still stores the option text.
+ * @param {FormQuestion[]} list
+ * @returns {Map<string, FormQuestion>}
+ */
+function shuffledQuestions(list) {
+  /** @type {Map<string, FormQuestion>} */
+  const map = new Map();
+  for (const question of list) {
+    if (!question || !SHUFFLED_TYPES.has(question.type ?? "") || question.config?.shuffle !== true) continue;
+    if (!question.id) continue;
+    map.set(question.id, {
+      ...question,
+      config: { ...question.config, options: shuffledCopy(answerOptions(question)) },
+    });
+  }
+  return map;
+}
+
 /** @typedef {import("./questionTypes.js").FormQuestion} FormQuestion */
 
 /**
@@ -228,6 +335,10 @@ function Responder({
     () => (Array.isArray(form?.questions) ? form.questions.filter((q) => !isGeneratedType(q?.type)) : []),
     [form],
   );
+  // The option order each shuffled question shows, drawn once when the page mounts and kept for the whole visit.
+  const displayRef = useRef(/** @type {Map<string, FormQuestion> | null} */ (null));
+  if (displayRef.current === null) displayRef.current = shuffledQuestions(questions);
+  const displayFor = (/** @type {FormQuestion} */ question) => displayRef.current?.get(question.id) ?? question;
   const settings = form?.settings || {};
   const allowEdits = settings.allowEdits !== false;
   const limitOne = settings.responseLimit === "one";
@@ -253,14 +364,19 @@ function Responder({
   const [remembered] = useState(
     () => readCookie(cookieName("done", token)) === "1" || storedResponses.length > 0,
   );
-  // Where a fresh visit starts: link prefill first (only when the form allows
-  // it), then this browser's own saved draft on top (only when autosave is on).
-  // A restored draft keeps its answers but starts on the first page: Back has no
-  // trail of earlier pages to follow after a reload.
+  // Where a fresh visit starts: each question's own prefill, then link prefill
+  // (only when the form allows it) on top, then this browser's own saved draft
+  // (only when autosave is on). A restored draft keeps its answers but starts on
+  // the first page: Back has no trail of earlier pages to follow after a reload.
   const [startAnswers] = useState(() => {
     if (editLinkToken) return /** @type {Record<string, unknown>} */ ({});
-    let first = /** @type {Record<string, unknown>} */ ({});
-    if (prefillFromUrl) first = prefillFromSearch(searchParams.toString(), questions);
+    let first = questionPrefills(questions);
+    if (prefillFromUrl) {
+      const fromLink = prefillFromSearch(searchParams.toString(), questions);
+      for (const [id, value] of Object.entries(fromLink)) {
+        if (value !== "" && value != null) first[id] = value;
+      }
+    }
     if (autoSave) {
       const draft = loadDraft(draftStorageKey);
       if (draft) first = { ...first, ...draft.answers };
@@ -430,7 +546,7 @@ function Responder({
   }
 
   function respondAgain() {
-    setAnswers({});
+    setAnswers(questionPrefills(questions));
     setPageIndex(0);
     setHistory([]);
     setEditToken("");
@@ -727,7 +843,7 @@ function Responder({
                           <ResponseQuestion
                             key={question.id}
                             className={span}
-                            question={question}
+                            question={displayFor(question)}
                             index={(numbering.positions.get(question.id) ?? 1) - 1}
                             count={numbering.count}
                             layoutRevision={layoutRevision}
@@ -856,6 +972,8 @@ const ResponseQuestion = memo(/**
  */ function ResponseQuestion({
   question, index, count, layoutRevision, session, value, error, required, disabled, token, sharePassword, onAnswer, onUploadBusy, className,
 }) {
+  const helpAbove = question.helpPosition === "above";
+  const help = question.help ? <p className="text-sm text-primary">{question.help}</p> : null;
   return (
     <Motion.section
       layout="position"
@@ -872,12 +990,15 @@ const ResponseQuestion = memo(/**
           {index + 1} of {count}
           {required && !disabled ? " · required" : ""}
         </p>
-        <h2 className="text-base text-primary" id={`q-${question.id}-label`}>
+        {/* A hidden label stays in the page for screen readers, which still name the field from it. */}
+        <h2
+          className={cn("text-base text-primary", question.hideLabel === true && "sr-only")}
+          id={`q-${question.id}-label`}
+        >
           {question.label || "Untitled question"}
         </h2>
-        {question.help ? (
-          <p className="text-sm text-primary">{question.help}</p>
-        ) : null}
+        {/* Help sits below the answer unless the question asks for it between the label and the answer. */}
+        {helpAbove && help}
         {question.image ? (
           <img
             loading={index === 0 ? "eager" : "lazy"}
@@ -903,6 +1024,7 @@ const ResponseQuestion = memo(/**
           onUploadBusy={onUploadBusy}
           disabled={disabled}
         />
+        {!helpAbove && help}
       </div>
     </Motion.section>
   );

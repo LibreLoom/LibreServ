@@ -169,6 +169,16 @@ export default function FormResponses({
     return source.formFileHref(driveId, formPath, name);
   }
 
+  // File, signature and multi-file answers hold attachment names. Each name
+  // opens through the same file route; names the route refuses are left out.
+  function attachmentHrefs(question, value) {
+    if (!question) return [];
+    let names = [];
+    if (question.type === "multi_file") names = Array.isArray(value) ? value : [];
+    else if (question.type === "file" || question.type === "signature") names = [value];
+    return names.map((name) => fileHref(name)).filter(Boolean);
+  }
+
   // Deleted questions keep a column even when their last answer sits on a
   // page that isn't loaded — the summary knows every answered id.
   const columns = useMemo(() => {
@@ -404,14 +414,10 @@ export default function FormResponses({
                           : ""}
                     </span>
                   </div>
-                  {info.summary === "number" ? (
-                    <NumberSummary entry={entry} />
-                  ) : info.summary === "bars" ? (
+                  {info.summary === "bars" ? (
                     <BarSummary question={question} entry={entry} />
-                  ) : info.summary === "rating" ? (
-                    <RatingSummary question={question} entry={entry} />
-                  ) : info.summary === "matrix" || info.summary === "ranking" ? (
-                    <CountedSummary question={question} entry={entry} />
+                  ) : STRUCTURED_SUMMARIES.has(info.summary) ? (
+                    <StructuredSummary question={question} entry={entry} />
                   ) : (
                     <p className="text-sm">
                       {entry && entry.answered === 0
@@ -514,17 +520,21 @@ export default function FormResponses({
               {columns.map((col) => {
                 const value = openResponse.answers?.[col.id];
                 const text = formatAnswer(col.question, value);
-                const href = col.question?.type === "file" ? fileHref(value) : "";
+                const hrefs = attachmentHrefs(col.question, value);
                 return (
                   <div key={col.id} className="rounded-large-element surface-primary p-3">
                     <dt className="font-mono text-xs font-normal text-secondary">
                       {col.label}
                     </dt>
                     <dd className={cn("mt-1 whitespace-pre-wrap break-words text-sm", "text-secondary")}>
-                      {href ? (
-                        <a href={href} className="text-secondary underline" target="_blank" rel="noreferrer">
-                          Open the attached file
-                        </a>
+                      {hrefs.length > 0 ? (
+                        <span className="flex flex-col items-start gap-1">
+                          {hrefs.map((href, i) => (
+                            <a key={href} href={href} className="text-secondary underline" target="_blank" rel="noreferrer">
+                              {hrefs.length === 1 ? "Open the attached file" : `Open attached file ${i + 1}`}
+                            </a>
+                          ))}
+                        </span>
                       ) : text || "No answer"}
                     </dd>
                   </div>
@@ -623,30 +633,133 @@ FormResponses.propTypes = {
   onClearResponses: PropTypes.func,
 };
 
+/** Summary kinds drawn by the shared bodies in ResponseSummaries.jsx. */
+const STRUCTURED_SUMMARIES = new Set(["number", "rating", "matrix", "ranking"]);
+
 /**
- * Total and average for a number question, from the summary's value counts.
- * @param {{ entry: FormSummaryQuestion | null }} props
+ * A number from a stored answer, or null when it isn't one.
+ * @param {unknown} value
+ * @returns {number | null}
  */
-function NumberSummary({ entry }) {
-  if (!entry) return null;
+function numericValue(value) {
+  if (value == null || (typeof value === "string" && value.trim() === "")) return null;
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Rating totals for the shared summary body: the average, then how many
+ * people picked each point on the scale (the scale's range, or the shared
+ * defaults for anything left empty).
+ *
+ * @param {FormQuestion} question
+ * @param {FormSummaryQuestion} entry
+ */
+function ratingTotals(question, entry) {
+  const { min, max } = scaleRange(question);
+  const counts = new Map();
+  if (max - min <= 20) for (let n = min; n <= max; n += 1) counts.set(n, 0);
   let total = 0;
   let answers = 0;
   for (const item of entry.values) {
-    if (item.value == null || (typeof item.value === "string" && item.value.trim() === "")) continue;
-    const value = typeof item.value === "number" ? item.value : Number(item.value);
-    if (!Number.isFinite(value)) continue;
-    total += value * item.count;
+    const n = numericValue(item.value);
+    if (n == null) continue;
+    counts.set(n, (counts.get(n) || 0) + item.count);
+    total += n * item.count;
     answers += item.count;
   }
-  return (
-    <p className="text-sm text-primary">
-      Total {formatNumber(total)}
-      {answers > 0 ? ` · average ${formatNumber(total / answers)}` : ""}
-    </p>
-  );
+  const distribution = [...counts.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([value, count]) => ({ value, count }));
+  return {
+    kind: "rating",
+    average: answers > 0 ? total / answers : null,
+    answered: entry.answered,
+    distribution,
+  };
 }
 
-NumberSummary.propTypes = { entry: PropTypes.object };
+/**
+ * Number totals for the shared summary body: count, total, average, the
+ * lowest and highest value, and the middle value (the median).
+ *
+ * @param {FormSummaryQuestion} entry
+ */
+function numberTotals(entry) {
+  /** @type {Array<[number, number]>} */
+  const points = [];
+  let total = 0;
+  let count = 0;
+  for (const item of entry.values) {
+    const n = numericValue(item.value);
+    if (n == null || !(item.count > 0)) continue;
+    points.push([n, item.count]);
+    total += n * item.count;
+    count += item.count;
+  }
+  points.sort((a, b) => a[0] - b[0]);
+  // The value at a 0-based position in the sorted answers.
+  const valueAt = (index) => {
+    let seen = 0;
+    for (const [n, c] of points) {
+      seen += c;
+      if (index < seen) return n;
+    }
+    return null;
+  };
+  let median = null;
+  if (count > 0) {
+    const low = valueAt(Math.floor((count - 1) / 2));
+    const high = valueAt(Math.floor(count / 2));
+    if (low != null && high != null) median = (low + high) / 2;
+  }
+  return {
+    kind: "number",
+    answered: entry.answered,
+    count,
+    total,
+    average: count > 0 ? total / count : null,
+    min: points.length ? points[0][0] : null,
+    max: points.length ? points[points.length - 1][0] : null,
+    median,
+  };
+}
+
+/**
+ * The summary body for one question, or null when its kind has no structured
+ * summary (bars and the text list are drawn in this file).
+ *
+ * @param {FormQuestion} question
+ * @param {FormSummaryQuestion} entry
+ * @returns {any}
+ */
+function structuredSummary(question, entry) {
+  const kind = typeInfo(question.type).summary;
+  if (kind === "rating") return ratingTotals(question, entry);
+  if (kind === "number") return numberTotals(entry);
+  // lunad folds every answer into totals (a count per row and column, a
+  // position total per option), so nothing here grows with the responses.
+  if (kind === "matrix" && entry.matrix) {
+    return { kind: "matrix", ...entry.matrix, answered: entry.answered };
+  }
+  if (kind === "ranking" && entry.ranking) {
+    return { kind: "ranking", rows: rankedRows(entry.ranking.rows), answered: entry.answered };
+  }
+  return null;
+}
+
+/**
+ * Number, rating, matrix and ranking answers, drawn by `SummaryBody`.
+ * @param {{ question: FormQuestion, entry: FormSummaryQuestion | null }} props
+ */
+function StructuredSummary({ question, entry }) {
+  const summary = useMemo(() => (entry ? structuredSummary(question, entry) : null), [question, entry]);
+  if (!entry) return null;
+  if (!summary || !summary.answered) return <p className="text-sm">No answers yet.</p>;
+  return <SummaryBody summary={summary} />;
+}
+
+StructuredSummary.propTypes = { question: PropTypes.object.isRequired, entry: PropTypes.object };
 
 /**
  * Bars for choice-ish questions. Every option the question offers keeps its
@@ -680,65 +793,6 @@ function BarSummary({ question, entry }) {
 }
 
 BarSummary.propTypes = { question: PropTypes.object.isRequired, entry: PropTypes.object };
-
-/**
- * Stars or numbers: the average, then how many people picked each number.
- * The range comes from the question's own settings, with the shared
- * defaults for anything left empty (see `scaleRange`).
- *
- * @param {{ question: FormQuestion, entry: FormSummaryQuestion | null }} props
- */
-function RatingSummary({ question, entry }) {
-  if (!entry) return null;
-  const { min, max } = scaleRange(question);
-  const counts = new Map();
-  if (max - min <= 20) for (let n = min; n <= max; n += 1) counts.set(n, 0);
-  let total = 0;
-  let answers = 0;
-  for (const item of entry.values) {
-    const n = typeof item.value === "number" ? item.value : Number(item.value);
-    if (item.value == null || item.value === "" || !Number.isFinite(n)) continue;
-    counts.set(n, (counts.get(n) || 0) + item.count);
-    total += n * item.count;
-    answers += item.count;
-  }
-  /** @type {Array<[string, number]>} */
-  const rows = [...counts.entries()].sort((a, b) => a[0] - b[0]).map(([n, count]) => [String(n), count]);
-  return (
-    <div className="space-y-1.5">
-      {answers > 0 ? (
-        <p className="text-sm text-primary">Average {formatNumber(total / answers)}</p>
-      ) : null}
-      <BarRows rows={rows} answered={entry.answered} />
-    </div>
-  );
-}
-
-RatingSummary.propTypes = { question: PropTypes.object.isRequired, entry: PropTypes.object };
-
-/**
- * Matrix and ranking summaries. lunad folds every answer into totals (a count
- * per row and column, a position total per option), so nothing here grows with
- * the number of responses.
- *
- * @param {{ question: FormQuestion, entry: FormSummaryQuestion | null }} props
- */
-function CountedSummary({ question, entry }) {
-  const summary = useMemo(() => {
-    if (!entry) return null;
-    if (question.type === "matrix" && entry.matrix) {
-      return { kind: "matrix", ...entry.matrix, answered: entry.answered };
-    }
-    if (question.type === "ranking" && entry.ranking) {
-      return { kind: "ranking", rows: rankedRows(entry.ranking.rows), answered: entry.answered };
-    }
-    return null;
-  }, [question, entry]);
-  if (!summary || !summary.answered) return <p className="text-sm">No answers yet.</p>;
-  return <SummaryBody summary={summary} />;
-}
-
-CountedSummary.propTypes = { question: PropTypes.object.isRequired, entry: PropTypes.object };
 
 /**
  * One bar per row: a label, a bar sized by share, and the count with its percentage.
@@ -791,11 +845,6 @@ function formatTime(unix) {
 
 function formatSent(rec) {
   return formatTime(responseSentAt(rec)) || "earlier";
-}
-
-function formatNumber(n) {
-  if (!Number.isFinite(n)) return "0";
-  return Number.isInteger(n) ? n.toLocaleString() : n.toFixed(1);
 }
 
 function formatCount(n) {

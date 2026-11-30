@@ -529,38 +529,50 @@ fn local_ymd(unix: i64) -> String {
     )
 }
 
-/// A text setting the owner typed (a message), trimmed. Empty or missing
-/// means "use Luna's own wording".
-fn form_message(doc: &Map<String, Value>, key: &str) -> Option<String> {
+/// Longest owner-typed message Luna will show, in characters. Longer text is
+/// cut here so a pasted essay cannot fill the respondent's screen.
+const MAX_SETTING_TEXT_CHARS: usize = 500;
+
+/// A text setting the owner typed (a message), trimmed and capped at 500
+/// characters. Empty, missing, or not text means "use Luna's own wording".
+fn form_str_setting<'a>(doc: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     let text = form_setting(doc, key)?.as_str()?.trim();
-    if text.is_empty() {
+    let end = text
+        .char_indices()
+        .nth(MAX_SETTING_TEXT_CHARS)
+        .map_or(text.len(), |(index, _)| index);
+    let capped = text[..end].trim_end();
+    if capped.is_empty() {
         None
     } else {
-        Some(text.to_string())
+        Some(capped)
     }
 }
 
 /// What a respondent reads when the form is not collecting. The owner's
 /// `closedMessage` wins over Luna's wording for both ways of being closed.
 fn closed_text(doc: &Map<String, Value>, fallback: String) -> String {
-    form_message(doc, "closedMessage").unwrap_or(fallback)
+    form_str_setting(doc, "closedMessage")
+        .map(str::to_string)
+        .unwrap_or(fallback)
 }
 
 /// What a respondent reads when the form has taken all the answers it can.
 /// The owner's `fullMessage` wins over Luna's wording.
 fn full_text(doc: &Map<String, Value>) -> String {
-    form_message(doc, "fullMessage")
+    form_str_setting(doc, "fullMessage")
+        .map(str::to_string)
         .unwrap_or_else(|| "This form has all the answers it can take.".to_string())
 }
 
 /// Auto-delete never reaches past ten years. Mirrors `AUTO_DELETE_MAX_DAYS`
 /// in `web/src/lib/formDocument.js`.
-const AUTO_DELETE_MAX_DAYS: u64 = 3650;
+const AUTO_DELETE_MAX_DAYS: u32 = 3650;
 
 /// Whole days after which an answer is removed. Missing, zero, negative or
 /// junk means never. Numbers and numeric strings count, like the browser's
 /// `canonicalSettings`.
-fn form_auto_delete_days(doc: &Map<String, Value>) -> Option<u64> {
+fn form_auto_delete_days(doc: &Map<String, Value>) -> Option<u32> {
     let raw = form_setting(doc, "autoDeleteDays")?;
     let days = match raw {
         Value::Number(n) => n.as_f64()?,
@@ -570,12 +582,13 @@ fn form_auto_delete_days(doc: &Map<String, Value>) -> Option<u64> {
     if !days.is_finite() || days <= 0.0 {
         return None;
     }
-    Some((days.floor() as u64).min(AUTO_DELETE_MAX_DAYS)).filter(|d| *d > 0)
+    let whole = days.floor().min(f64::from(AUTO_DELETE_MAX_DAYS)) as u32;
+    (whole > 0).then_some(whole)
 }
 
 /// Answers sent before this unix time are past their keep-for window.
-fn auto_delete_cutoff(now_unix: i64, days: u64) -> i64 {
-    now_unix.saturating_sub((days as i64).saturating_mul(86_400))
+fn auto_delete_cutoff(now_unix: i64, days: u32) -> i64 {
+    now_unix.saturating_sub(i64::from(days).saturating_mul(86_400))
 }
 
 /// Collecting switched off, or the close date has passed.
