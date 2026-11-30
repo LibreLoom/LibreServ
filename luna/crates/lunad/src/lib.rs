@@ -93,11 +93,29 @@ pub struct Db(
     Mutex<Connection>,
     Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     Arc<Mutex<std::collections::HashSet<String>>>,
+    // The daemon's data folder, for background work (copy and move jobs)
+    // that has only the database in hand. Unset in some tests.
+    std::sync::OnceLock<std::path::PathBuf>,
 );
 
 impl Db {
     pub fn new(conn: Connection) -> Self {
-        Self(Mutex::new(conn), Mutex::default(), Arc::default())
+        Self(
+            Mutex::new(conn),
+            Mutex::default(),
+            Arc::default(),
+            std::sync::OnceLock::new(),
+        )
+    }
+
+    /// Remember the data folder once, at startup.
+    pub fn set_data_dir(&self, dir: &std::path::Path) {
+        let _ = self.3.set(dir.to_path_buf());
+    }
+
+    /// The data folder, if startup recorded it.
+    pub fn data_dir(&self) -> Option<&std::path::Path> {
+        self.3.get().map(|p| p.as_path())
     }
 
     /// The drive's mutation lock. Whoever changes files or trash on a drive
@@ -192,6 +210,7 @@ impl AppState {
             tracing::warn!(error = %e, "could not settle encrypted drives at startup");
         }
         let db = Arc::new(crate::Db::new(conn));
+        db.set_data_dir(data_dir);
         let secret =
             crate::secrets::ensure_jwt_secret(data_dir, &db.lock().unwrap()).expect("jwt secret");
         let auth = Arc::new(crate::auth::AuthService::new(

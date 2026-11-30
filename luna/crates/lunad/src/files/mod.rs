@@ -2342,14 +2342,21 @@ pub fn purge_trash(
     conn: &rusqlite::Connection,
     drive_id: &str,
     trash_rel: &str,
-) -> Result<(), FilesError> {
+) -> Result<Vec<String>, FilesError> {
     purge_trash_at(&drive_root(conn, drive_id)?, drive_id, trash_rel)
 }
 
 /// [`purge_trash`] for a drive row already in hand, so the (possibly long)
 /// delete runs without the database lock. Callers hold the drive's mutation
 /// lock instead.
-pub fn purge_trash_at(drive: &DriveRow, drive_id: &str, trash_rel: &str) -> Result<(), FilesError> {
+///
+/// Returns the ids of Stripe keys that belonged to forms removed with it; the
+/// caller deletes them with `api::forms::forget_form_keys`.
+pub fn purge_trash_at(
+    drive: &DriveRow,
+    drive_id: &str,
+    trash_rel: &str,
+) -> Result<Vec<String>, FilesError> {
     let root = PathBuf::from(&drive.mount_point);
     let trash_api = canonical_rel(trash_rel)?;
     if !is_trash_api(&trash_api) {
@@ -2380,12 +2387,15 @@ pub fn purge_trash_at(drive: &DriveRow, drive_id: &str, trash_rel: &str) -> Resu
         Some(rest) => format!("{}/{rest}", meta.original_path),
         None => meta.original_path,
     });
+    let mut key_ids = Vec::new();
     if meta.is_dir() {
+        // Forms inside the folder lose their saved Stripe keys with it.
+        key_ids = crate::api::forms::form_key_ids_under(&root, &path);
         std::fs::remove_dir_all(&path).map_err(FilesError::Io)?;
     } else {
         std::fs::remove_file(&path).map_err(FilesError::Io)?;
         // A form's files folder and answers database go with it.
-        crate::api::forms::remove_form_files(&root, &path);
+        key_ids.extend(crate::api::forms::remove_form_files(&root, &path));
     }
     crate::private::remove_under(&root, &trash_rel).map_err(FilesError::Db)?;
     // Only a whole top-level entry owns a trash_meta row — purging a child
@@ -2402,7 +2412,7 @@ pub fn purge_trash_at(drive: &DriveRow, drive_id: &str, trash_rel: &str) -> Resu
             crate::photos::remove_previews(&root, drive_id, &origin);
         }
     }
-    Ok(())
+    Ok(key_ids)
 }
 
 /// Create a directory at `rel`. The parent must already exist. Never overwrites.

@@ -47,8 +47,6 @@ mod shape;
 pub(crate) mod store;
 mod formula;
 mod xlsx;
-// Nothing calls the Stripe key store until the payment question is wired up.
-#[allow(dead_code)]
 mod stripe_key;
 use store::{FormStore, response_json};
 
@@ -168,6 +166,20 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/forms/responses/delete",
             post(member_delete_responses).layer(DefaultBodyLimit::max(RESPOND_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/forms/payment-key",
+            get(member_payment_key)
+                .put(member_save_payment_key)
+                .delete(member_delete_payment_key)
+                .layer(DefaultBodyLimit::max(PAYMENT_KEY_BODY_BYTES)),
+        )
+        .route(
+            "/s/{token}/payment-key",
+            get(guest_payment_key)
+                .put(guest_save_payment_key)
+                .delete(guest_delete_payment_key)
+                .layer(DefaultBodyLimit::max(PAYMENT_KEY_BODY_BYTES)),
         )
         .route("/api/v1/forms/summary", get(member_form_summary))
         .route("/api/v1/forms/export", get(member_form_export))
@@ -392,17 +404,60 @@ pub fn repath_form_files_named(
 /// A form file is being deleted for good: remove its files folder, answers
 /// file, and every numbered answers segment so they don't keep using drive
 /// space. No-op for non-forms.
-pub fn remove_form_files(root: &FsPath, form_path: &FsPath) {
+///
+/// Returns the id of the form's saved Stripe key, if it had one, read before
+/// the folder went. The caller deletes that secret with [`forget_form_keys`]
+/// (this function has no data folder to look in).
+#[must_use]
+pub fn remove_form_files(root: &FsPath, form_path: &FsPath) -> Option<String> {
     if !leaf_name(form_path).is_some_and(|n| is_form_path(&n)) {
-        return;
+        return None;
     }
     let lock = form_write_lock(form_path);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let mut key_id = None;
     if let Some(dir) = files_dir_for(root, form_path) {
+        key_id = read_key_id_file(&dir.join(PAYMENT_KEY_ID_FILE));
         let _ = std::fs::remove_dir_all(dir);
     }
     if let Some(file) = responses_db_for(root, form_path) {
         store::remove_db_files(&file);
+    }
+    key_id
+}
+
+/// Key ids of every form file at or under `dir`, for a folder about to be
+/// deleted for good. Symlinks are not followed.
+pub fn form_key_ids_under(root: &FsPath, dir: &FsPath) -> Vec<String> {
+    let mut ids = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return ids;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            ids.extend(form_key_ids_under(root, &path));
+        } else if meta.is_file()
+            && leaf_name(&path).is_some_and(|n| is_form_path(&n))
+            && let Some(files) = files_dir_for(root, &path)
+            && let Some(id) = read_key_id_file(&files.join(PAYMENT_KEY_ID_FILE))
+        {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// Delete the saved Stripe keys named by `ids` (from [`remove_form_files`] or
+/// [`form_key_ids_under`]). Best effort: the forms are already gone.
+pub fn forget_form_keys(data_dir: &FsPath, ids: &[String]) {
+    for id in ids {
+        if let Err(e) = stripe_key::delete_key(data_dir, id) {
+            tracing::warn!("could not remove a deleted form's Stripe key: {e}");
+        }
     }
 }
 
@@ -3629,6 +3684,250 @@ async fn guest_form_file(
             }
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
             serve_form_file(&form, &name)
+        },
+    )
+    .await
+}
+
+/// A Stripe key is under 200 bytes; the body only needs room for the JSON around it.
+const PAYMENT_KEY_BODY_BYTES: usize = 4 * 1024;
+/// Longest key `stripe_key` stores (its own limit, checked here for a plain message).
+const PAYMENT_KEY_MAX_LEN: usize = 200;
+/// Names the form's key in the secret store. It sits in the form's files
+/// folder, which travels with the form on a move or rename, and it is not
+/// an upload name, so clearing answers never removes it. A copy job skips
+/// it, so a copied form asks for its own key. Deleting the form for good
+/// deletes the secret too. The key itself is
+/// never written next to the form.
+pub(crate) const PAYMENT_KEY_ID_FILE: &str = ".stripe-key-id";
+
+#[derive(Deserialize)]
+struct PaymentKeyBody {
+    #[serde(default)]
+    key: String,
+}
+
+#[derive(Deserialize)]
+struct PaymentKeyQuery {
+    #[serde(default)]
+    path: String,
+}
+
+fn payment_key_unreadable() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Luna couldn't read the Stripe key setup for this form. Try again.",
+    )
+}
+
+/// The key id stored in `file`, if it is a regular file holding a plain id.
+fn read_key_id_file(file: &FsPath) -> Option<String> {
+    if !regular_file(file) {
+        return None;
+    }
+    let text = std::fs::read_to_string(file).ok()?;
+    let id = text.trim();
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .then(|| id.to_string())
+}
+
+/// The id that names this form's key, read from the files folder. With
+/// `create`, a missing id is made first. `Ok(None)` means no key was ever saved.
+fn payment_key_id(
+    form: &FormLoc,
+    create: bool,
+) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    let file = form.files.join(PAYMENT_KEY_ID_FILE);
+    if regular_file(&file) {
+        if std::fs::read_to_string(&file).is_err() {
+            return Err(payment_key_unreadable());
+        }
+        if let Some(id) = read_key_id_file(&file) {
+            return Ok(Some(id));
+        }
+    }
+    if !create {
+        return Ok(None);
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    std::fs::create_dir_all(&form.files).map_err(|_| payment_key_unreadable())?;
+    std::fs::write(&file, &id).map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't save the Stripe key. Try again.",
+        )
+    })?;
+    Ok(Some(id))
+}
+
+/// `{ saved, mode }` for the form's key. The key itself never leaves the store.
+fn payment_key_status(
+    state: &AppState,
+    form: &FormLoc,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let none = || Json(json!({ "saved": false, "mode": null }));
+    let Some(id) = payment_key_id(form, false)? else {
+        return Ok(none());
+    };
+    let key = stripe_key::load_key(&state.data_dir, &id).map_err(|_| payment_key_unreadable())?;
+    Ok(match key.as_deref().map(|k| stripe_key::key_mode(k.as_str())) {
+        Some(stripe_key::KeyMode::Test) => Json(json!({ "saved": true, "mode": "test" })),
+        Some(stripe_key::KeyMode::Live) => Json(json!({ "saved": true, "mode": "live" })),
+        _ => none(),
+    })
+}
+
+fn save_payment_key(
+    state: &AppState,
+    form: &FormLoc,
+    key: &str,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if key.is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Paste your Stripe key before saving.",
+        ));
+    }
+    let plausible = key.len() <= PAYMENT_KEY_MAX_LEN
+        && key.starts_with("rk_")
+        && matches!(
+            stripe_key::key_mode(key),
+            stripe_key::KeyMode::Test | stripe_key::KeyMode::Live
+        );
+    if !plausible {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "That does not look like a Stripe key. It should start with rk_live_ or rk_test_.",
+        ));
+    }
+    {
+        let lock = form_write_lock(&form.path);
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        if !form.path.is_file() {
+            return Err(form_gone());
+        }
+        let id = payment_key_id(form, true)?.ok_or_else(payment_key_unreadable)?;
+        // The store's own errors are fixed sentences and never contain the key.
+        stripe_key::save_key(&state.data_dir, &id, key).map_err(|e| {
+            tracing::warn!("could not save a form's Stripe key: {e}");
+            json_error(
+                StatusCode::BAD_REQUEST,
+                "That Stripe key could not be saved. Copy it again from Stripe and try again.",
+            )
+        })?;
+    }
+    payment_key_status(state, form)
+}
+
+fn delete_payment_key(
+    state: &AppState,
+    form: &FormLoc,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let lock = form_write_lock(&form.path);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(id) = payment_key_id(form, false)? {
+        stripe_key::delete_key(&state.data_dir, &id).map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna couldn't remove the Stripe key. Try again.",
+            )
+        })?;
+    }
+    Ok(Json(json!({ "saved": false, "mode": null })))
+}
+
+/// `GET /api/v1/forms/payment-key?drive_id=&path=` — whether a Stripe key is
+/// saved and for which mode. Payment setup is an owner matter, so this needs
+/// Write access even to look.
+async fn member_payment_key(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(q): Query<MemberResponsesQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let form = member_managed_form(&state, &user, &q.drive_id, &q.path)?;
+    payment_key_status(&state, &form)
+}
+
+/// `PUT /api/v1/forms/payment-key?drive_id=&path=` with `{ key }`.
+async fn member_save_payment_key(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(q): Query<MemberResponsesQuery>,
+    Json(body): Json<PaymentKeyBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let form = member_managed_form(&state, &user, &q.drive_id, &q.path)?;
+    save_payment_key(&state, &form, &body.key)
+}
+
+/// `DELETE /api/v1/forms/payment-key?drive_id=&path=`.
+async fn member_delete_payment_key(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(q): Query<MemberResponsesQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let form = member_managed_form(&state, &user, &q.drive_id, &q.path)?;
+    delete_payment_key(&state, &form)
+}
+
+/// `GET /s/{token}/payment-key?path=` — the guest side, for a link with Write.
+async fn guest_payment_key(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<PaymentKeyQuery>,
+) -> Response {
+    crate::api::access::run_public(
+        &state,
+        &addr,
+        &token,
+        &headers,
+        move |state, link| async move {
+            let (_, form) = guest_managed_form(&state, &link, &q.path)?;
+            payment_key_status(&state, &form).map(IntoResponse::into_response)
+        },
+    )
+    .await
+}
+
+/// `PUT /s/{token}/payment-key?path=` with `{ key }`.
+async fn guest_save_payment_key(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<PaymentKeyQuery>,
+    Json(body): Json<PaymentKeyBody>,
+) -> Response {
+    crate::api::access::run_public(
+        &state,
+        &addr,
+        &token,
+        &headers,
+        move |state, link| async move {
+            let (_, form) = guest_managed_form(&state, &link, &q.path)?;
+            save_payment_key(&state, &form, &body.key).map(IntoResponse::into_response)
+        },
+    )
+    .await
+}
+
+/// `DELETE /s/{token}/payment-key?path=`.
+async fn guest_delete_payment_key(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<PaymentKeyQuery>,
+) -> Response {
+    crate::api::access::run_public(
+        &state,
+        &addr,
+        &token,
+        &headers,
+        move |state, link| async move {
+            let (_, form) = guest_managed_form(&state, &link, &q.path)?;
+            delete_payment_key(&state, &form).map(IntoResponse::into_response)
         },
     )
     .await

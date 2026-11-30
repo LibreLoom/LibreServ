@@ -811,6 +811,187 @@ fn authed_bytes(
     http
 }
 
+fn member_json(method: Method, uri: &str, cookie: &str, csrf: &str, body: &str) -> HttpReq<Body> {
+    let mut http = HttpReq::builder()
+        .method(method)
+        .uri(uri)
+        .header("cookie", cookie)
+        .header("x-csrf-token", csrf)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    http.extensions_mut().insert(ConnectInfo(CLIENT));
+    http
+}
+
+/// The Stripe key routes need Write (payment setup is an owner matter, so
+/// even looking is refused to Read), save and report only `{ saved, mode }`,
+/// and the key never appears in a response or in the form file.
+#[tokio::test]
+async fn payment_key_needs_write_and_is_never_echoed() {
+    const KEY: &str = "rk_test_51HsecretKeyValue0123456789";
+    const LIVE: &str = "rk_live_51HsecretLiveValue0123456789";
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("rsvp.lunaform"), FORM_DOC).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let (_admin_cookie, _csrf) = register_and_login(&app, "max", "hunter22hunter1").await;
+    {
+        let conn = state.db.lock().unwrap();
+        for (uid, name, member, path, caps) in [
+            ("u-ann", "ann", "m-ann", "rsvp.lunaform", crate::access::CAP_ALL),
+            ("u-bob", "bob", "m-bob", "", crate::access::CAP_VIEW),
+        ] {
+            crate::db::insert_user(&conn, uid, name, name, "unused", "member").unwrap();
+            crate::db::insert_access_member(
+                &conn,
+                &crate::db::AccessMemberRow {
+                    id: member.into(),
+                    subject_kind: crate::access::KIND_PATH.into(),
+                    drive_id: "photos".into(),
+                    path: path.into(),
+                    album_id: String::new(),
+                    user_id: uid.into(),
+                    caps,
+                    created_by: "u".into(),
+                },
+            )
+            .unwrap();
+            let hash = crate::auth::hash_password_unchecked(&format!("{name}-password")).unwrap();
+            conn.execute(
+                "UPDATE users SET password_hash=?1 WHERE id=?2",
+                rusqlite::params![hash, uid],
+            )
+            .unwrap();
+        }
+    }
+    let (ann_cookie, ann_csrf) = login(&app, "ann", "ann-password").await;
+    let (bob_cookie, bob_csrf) = login(&app, "bob", "bob-password").await;
+    let uri = "/api/v1/forms/payment-key?drive_id=photos&path=rsvp.lunaform";
+    let put = |key: &str| format!(r#"{{"key":"{key}"}}"#);
+
+    // Read member: refused for every verb.
+    let res = call(&app, authed_req(Method::GET, uri, &bob_cookie)).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = call(
+        &app,
+        member_json(Method::PUT, uri, &bob_cookie, &bob_csrf, &put(KEY)),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = call(
+        &app,
+        member_json(Method::DELETE, uri, &bob_cookie, &bob_csrf, ""),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Nothing saved yet.
+    let res = call(&app, authed_req(Method::GET, uri, &ann_cookie)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(res).await,
+        serde_json::json!({ "saved": false, "mode": null })
+    );
+
+    // A bad key is refused in plain words and is not echoed.
+    let res = call(
+        &app,
+        member_json(
+            Method::PUT,
+            uri,
+            &ann_cookie,
+            &ann_csrf,
+            &put("pk_test_notmine"),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let text = body_json(res).await.to_string();
+    assert!(text.contains(
+        "That does not look like a Stripe key. It should start with rk_live_ or rk_test_."
+    ));
+    assert!(!text.contains("notmine"));
+
+    // Save, then read back the status.
+    let res = call(
+        &app,
+        member_json(Method::PUT, uri, &ann_cookie, &ann_csrf, &put(KEY)),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let text = body_json(res).await.to_string();
+    assert!(!text.contains(KEY) && !text.contains("secretKeyValue"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        serde_json::json!({ "saved": true, "mode": "test" })
+    );
+    let res = call(&app, authed_req(Method::GET, uri, &ann_cookie)).await;
+    let text = body_json(res).await.to_string();
+    assert!(!text.contains(KEY));
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        serde_json::json!({ "saved": true, "mode": "test" })
+    );
+
+    // Replacing with a live key flips the mode.
+    let res = call(
+        &app,
+        member_json(Method::PUT, uri, &ann_cookie, &ann_csrf, &put(LIVE)),
+    )
+    .await;
+    assert_eq!(body_json(res).await["mode"], "live");
+
+    // The key is not in the form file, only in the secret store.
+    let form_text = std::fs::read_to_string(mount.path().join("rsvp.lunaform")).unwrap();
+    assert!(!form_text.contains("rk_"));
+    assert!(!form_text.contains("secretLiveValue"));
+
+    // A Read member still cannot see it, and Write can remove it.
+    let res = call(&app, authed_req(Method::GET, uri, &bob_cookie)).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = call(
+        &app,
+        member_json(Method::DELETE, uri, &ann_cookie, &ann_csrf, ""),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(res).await,
+        serde_json::json!({ "saved": false, "mode": null })
+    );
+    let res = call(&app, authed_req(Method::GET, uri, &ann_cookie)).await;
+    assert_eq!(body_json(res).await["saved"], false);
+
+    // The guest side follows the same rule: a view link is refused, a full
+    // link saves and reports status without echoing the key.
+    let view = insert_link(&state, "rsvp.lunaform", crate::access::CAP_VIEW);
+    let res = call(
+        &app,
+        req(Method::GET, &format!("/s/{view}/payment-key"), ""),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let full = insert_link(&state, "rsvp.lunaform", crate::access::CAP_ALL);
+    let res = call(
+        &app,
+        req(Method::PUT, &format!("/s/{full}/payment-key"), &put(KEY)),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!body_json(res).await.to_string().contains(KEY));
+    let res = call(
+        &app,
+        req(Method::GET, &format!("/s/{full}/payment-key"), ""),
+    )
+    .await;
+    let text = body_json(res).await.to_string();
+    assert!(!text.contains(KEY));
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        serde_json::json!({ "saved": true, "mode": "test" })
+    );
+}
+
 /// Collected answers are manager data: only a full (edit-capable) link
 /// on the form opens them — minus the stored edit hashes — with
 /// no-store/no-referrer headers. View links are refused.
@@ -2673,4 +2854,50 @@ async fn uploads_without_a_question_are_refused_and_claims_recheck_the_question(
     )
     .await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+/// Deleting a form for good deletes its saved Stripe key too, alone or
+/// inside a folder, so no secret is left with nothing pointing at it.
+#[test]
+fn permanent_delete_removes_the_saved_stripe_key() {
+    use super::{PAYMENT_KEY_ID_FILE, files_dir_for, forget_form_keys, remove_form_files};
+    const KEY: &str = "rk_live_51HsecretLiveValue0123456789";
+    let mount = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let setup = |dir: &std::path::Path, name: &str, id: &str| {
+        std::fs::create_dir_all(dir).unwrap();
+        let form = dir.join(name);
+        std::fs::write(&form, FORM_DOC).unwrap();
+        let files = files_dir_for(mount.path(), &form).unwrap();
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(files.join(PAYMENT_KEY_ID_FILE), id).unwrap();
+        super::stripe_key::save_key(data.path(), id, KEY).unwrap();
+        form
+    };
+
+    let lone = setup(mount.path(), "lone.lunaform", "idlone");
+    let id = remove_form_files(mount.path(), &lone);
+    assert_eq!(id.as_deref(), Some("idlone"));
+    forget_form_keys(data.path(), &id.into_iter().collect::<Vec<_>>());
+    assert!(
+        super::stripe_key::load_key(data.path(), "idlone")
+            .unwrap()
+            .is_none()
+    );
+
+    let folder = mount.path().join("folder");
+    setup(&folder, "inner.lunaform", "idinner");
+    let ids = super::form_key_ids_under(mount.path(), &folder);
+    assert_eq!(ids, vec!["idinner".to_string()]);
+    forget_form_keys(data.path(), &ids);
+    assert!(
+        super::stripe_key::load_key(data.path(), "idinner")
+            .unwrap()
+            .is_none()
+    );
+
+    // A form that never had a key has nothing to forget.
+    let bare = mount.path().join("bare.lunaform");
+    std::fs::write(&bare, FORM_DOC).unwrap();
+    assert!(remove_form_files(mount.path(), &bare).is_none());
 }

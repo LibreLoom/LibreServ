@@ -861,6 +861,44 @@ async fn copy_lone_form_carries_answers_without_an_attachments_folder() {
     assert_eq!(copied.get("r_1").unwrap().unwrap().answers["q_1"], "Yes");
 }
 
+#[tokio::test]
+async fn copied_form_does_not_share_the_originals_stripe_key() {
+    let (dir, db, _a) = setup();
+    let (root_a, root_b) = (dir.path().join("a"), dir.path().join("b"));
+    let form = root_a.join("pay.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let files = crate::api::forms::files_dir_for(&root_a, &form).unwrap();
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(
+        files.join(crate::api::forms::PAYMENT_KEY_ID_FILE),
+        "abc123",
+    )
+    .unwrap();
+    std::fs::write(files.join("0000000000000001.png"), b"png").unwrap();
+
+    let manager = JobManager::new(
+        db.clone(),
+        crate::photos::photos_indexer::PhotosIndexer::start(),
+    );
+    let job = manager
+        .enqueue("copy", "a", "pay.lunaform", "b", "", "user-1")
+        .await
+        .unwrap();
+    wait_done(&manager, &job.id);
+    let done = manager.get(&job.id).unwrap().unwrap();
+    assert_eq!(done.state, "done", "{}", done.error);
+    let copy = root_b.join("pay.lunaform");
+    let copied_files = crate::api::forms::files_dir_for(&root_b, &copy).unwrap();
+    assert!(copied_files.join("0000000000000001.png").is_file());
+    assert!(
+        !copied_files
+            .join(crate::api::forms::PAYMENT_KEY_ID_FILE)
+            .exists(),
+        "a copied form must ask for its own Stripe key"
+    );
+    assert!(files.join(crate::api::forms::PAYMENT_KEY_ID_FILE).is_file());
+}
+
 #[test]
 fn recheck_follows_each_nodes_own_path() {
     // The traversal calls the recheck with the NODE's rel, not the job
