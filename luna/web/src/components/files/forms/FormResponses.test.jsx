@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import FormResponses from "./FormResponses.jsx";
 import { FileSourceProvider, driveSource, shareSource } from "../../../lib/fileSource.jsx";
@@ -95,6 +95,35 @@ describe("FormResponses", () => {
     expect(screen.getByText(/Answers are in the table below/)).toBeInTheDocument();
     // Thousands of text answers would be a wall; the card keeps the count.
     expect(screen.queryByText("A long answer nobody should see here")).toBeNull();
+  });
+
+  it("leaves headings and sections out of the columns and summaries", () => {
+    const questions = [
+      { id: "q_h", type: "heading", label: "Welcome heading" },
+      { id: "q_s", type: "section", label: "About you section" },
+      { id: "q_t", type: "short_text", label: "Name" },
+    ];
+    const summary = {
+      total: 1,
+      questions: [{ id: "q_t", answered: 1, values: [{ value: "Ada", count: 1 }] }],
+    };
+
+    renderResponses({
+      questions,
+      summary,
+      responses: [{ id: "r1", at: 1727000000, answers: { q_t: "Ada" } }],
+      total: 1,
+    });
+
+    expect(screen.queryByText("Welcome heading")).toBeNull();
+    expect(screen.queryByText("About you section")).toBeNull();
+    // One answer column (Name) plus the Sent and Open columns.
+    const table = screen.getByRole("table");
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(3);
+    expect(within(table).getByRole("columnheader", { name: "Name" })).toBeInTheDocument();
+    expect(within(table).getByText("Ada")).toBeInTheDocument();
+    // The summary cards show only the text question.
+    expect(screen.getAllByText("1 answered")).toHaveLength(1);
   });
 
   it("downloads CSV through the server route as a link", () => {

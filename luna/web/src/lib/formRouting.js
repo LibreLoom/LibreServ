@@ -91,7 +91,7 @@ function isActive(page, states) {
 function findRoute(page, answers, states) {
   for (const item of page.items) {
     if (!ROUTABLE.has(item.type)) continue;
-    const routes = item.routes;
+    const routes = item.config?.routes;
     if (!routes || typeof routes !== "object") continue;
     if (!isVisible(states, item)) continue;
     const answer = answers?.[item.id];

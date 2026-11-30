@@ -15,8 +15,8 @@ import {
 
 describe("formDocument", () => {
   it("writes blank forms at envelope version 3", () => {
-    expect(FORM_DOC_VERSION).toBe(3);
-    expect(blankFormDocument().version).toBe(3);
+    expect(FORM_DOC_VERSION).toBe(4);
+    expect(blankFormDocument().version).toBe(4);
     expect(blankFormDocument("Party").version).toBe(FORM_DOC_VERSION);
   });
 

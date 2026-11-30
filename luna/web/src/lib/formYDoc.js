@@ -21,7 +21,11 @@
  *     variables    Y.Array of Y.Map { id, name: Y.Text, expression: Y.Text },
  *                  so two people editing different variables never clobber
  *                  each other and two people typing in one formula merge
- *     any other key (afterSection, routes, width, config.rows ...)
+ *       width        "half" only; a full-width question has no key
+ *       afterSection string only; "continue" (the default) has no key
+ *       config.routes  Y.Map<string, string>: option label -> section id or "submit"
+ *       config.url     string: the video link of a video question
+ *     any other key (config.rows ...)
  *       is its own entry on the map that owns it. Objects become Y.Map and
  *       lists become Y.Array, so two people changing different keys, or
  *       different entries of one list, never overwrite each other.
@@ -80,6 +84,10 @@ import {
  * option list when a type change stops taking choices; `logic: null` clears
  * skip logic. Every field is optional — only what is present gets written.
  *
+ * `width` is "full" or "half"; `afterSection` is "continue", "submit" or a
+ * section id. `config.routes` replaces the whole option-to-section map, and
+ * null clears it.
+ *
  * @typedef {{
  *   label?: string,
  *   help?: string,
@@ -87,7 +95,9 @@ import {
  *   type?: string,
  *   required?: boolean,
  *   image?: string,
- *   config?: QuestionConfig | null,
+ *   width?: "full" | "half" | null,
+ *   afterSection?: string | null,
+ *   config?: (QuestionConfig & { routes?: Record<string, string> | null, url?: string | null }) | null,
  *   logic?: QuestionLogic | null,
  *   [key: string]: unknown,
  * }} QuestionPatch
@@ -96,9 +106,15 @@ import {
 /** The config fields `patchFormQuestion` copies straight onto the map. */
 const CONFIG_PATCH_KEYS = /** @type {const} */ (["allowOther", "min", "max"]);
 
-const QUESTION_KEYS = ["v", "id", "type", "label", "help", "required", "image", "imageAlt", "config", "logic"];
+const QUESTION_KEYS = [
+  "v", "id", "type", "label", "help", "required", "image", "imageAlt", "width", "afterSection", "config", "logic",
+];
 // `optionIds` only exists on a read for the builder; it is never stored.
-const CONFIG_KEYS = ["options", "optionIds", "allowOther", "min", "max"];
+const CONFIG_KEYS = ["options", "optionIds", "allowOther", "min", "max", "routes", "url"];
+/** The only section-routing target that is not a section id. */
+const SUBMIT = "submit";
+/** The default `afterSection`; stored as no key at all. */
+const CONTINUE = "continue";
 const SETTING_KEYS = [
   "responseLimit",
   "allowEdits",
@@ -323,6 +339,43 @@ function optionEntries(raw) {
     .filter(Boolean);
 }
 
+/**
+ * Option label -> target as a Y.Map, or null when there is no route to keep.
+ * Blank labels and targets are dropped.
+ * @param {unknown} raw
+ */
+function buildRoutes(raw) {
+  if (!isObject(raw)) return null;
+  const entries = Object.entries(raw).filter(
+    ([option, target]) => option && typeof target === "string" && target,
+  );
+  if (!entries.length) return null;
+  const map = new Y.Map();
+  for (const [option, target] of entries) map.set(option, target);
+  return map;
+}
+
+/** @param {Y.Map<unknown>} routes */
+function readRoutes(routes) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  routes.forEach((target, option) => {
+    if (typeof target === "string") out[option] = target;
+  });
+  return out;
+}
+
+/**
+ * The labels of a question's options, read from its config map.
+ * @param {Y.Map<unknown>} config
+ * @returns {string[]}
+ */
+function optionLabels(config) {
+  const list = config.get("options");
+  if (!(list instanceof Y.Array)) return [];
+  return list.toArray().filter((o) => o instanceof Y.Map).map((o) => textOf(o.get("label")));
+}
+
 /** A fresh config map — writes only, safe before integration. */
 function buildConfig(src) {
   const raw = isObject(src) ? src : {};
@@ -337,6 +390,9 @@ function buildConfig(src) {
   if (raw.allowOther === true) config.set("allowOther", true);
   if (typeof raw.min === "number" && Number.isFinite(raw.min)) config.set("min", raw.min);
   if (typeof raw.max === "number" && Number.isFinite(raw.max)) config.set("max", raw.max);
+  if (typeof raw.url === "string" && raw.url) config.set("url", raw.url);
+  const routes = buildRoutes(raw.routes);
+  if (routes) config.set("routes", routes);
   return config;
 }
 
@@ -356,6 +412,10 @@ export function buildQuestion(question) {
   map.set("help", new Y.Text(typeof src.help === "string" ? src.help : ""));
   if (src.required === true) map.set("required", true);
   if (typeof src.image === "string" && src.image) map.set("image", src.image);
+  if (src.width === "half") map.set("width", "half");
+  if (typeof src.afterSection === "string" && src.afterSection && src.afterSection !== CONTINUE) {
+    map.set("afterSection", src.afterSection);
+  }
   if (typeof src.imageAlt === "string" && src.imageAlt) {
     map.set("imageAlt", new Y.Text(src.imageAlt));
   }
@@ -383,6 +443,13 @@ function readConfig(config, withIds) {
   const max = config.get("max");
   if (typeof min === "number") out.min = min;
   if (typeof max === "number") out.max = max;
+  const url = config.get("url");
+  if (typeof url === "string" && url) out.url = url;
+  const routes = config.get("routes");
+  if (routes instanceof Y.Map) {
+    const plain = readRoutes(routes);
+    if (Object.keys(plain).length) out.routes = plain;
+  }
   return out;
 }
 
@@ -404,6 +471,9 @@ function readQuestion(map, withIds) {
   if (help) out.help = help;
   const image = map.get("image");
   if (typeof image === "string" && image) out.image = image;
+  if (map.get("width") === "half") out.width = "half";
+  const afterSection = map.get("afterSection");
+  if (typeof afterSection === "string" && afterSection) out.afterSection = afterSection;
   const imageAlt = textOf(map.get("imageAlt"));
   if (imageAlt) out.imageAlt = imageAlt;
   const config = map.get("config");
@@ -654,20 +724,53 @@ function questionMap(ydoc, id) {
 }
 
 /**
- * Drop rules that can no longer fire: conditions on a question that is gone
- * or no longer comes before the rule's owner (`sanitizeLogic`), and section
- * routes (a section's `afterSection`, a question's `routes`) that point at a
- * section that is gone. A logic rule is rewritten only when the cleaned value
- * differs from the stored one, and is removed when nothing is left of it.
+ * Is `target` a place a section can send people: "submit", or the id of a
+ * section that is still in the form? Backward jumps are fine.
+ * @param {ReadonlySet<unknown>} sections
+ * @param {unknown} target
+ */
+function isSectionTarget(sections, target) {
+  return target === SUBMIT || (typeof target === "string" && sections.has(target));
+}
+
+/**
+ * Drop section routing that can no longer be followed. A question's
+ * `afterSection` resets to "continue" when its section is gone, and an option
+ * route is deleted when its section is gone or when its option label is no
+ * longer in `config.options`. Items on a removed section stay where they are.
  * @param {Y.Doc} ydoc
  */
-function pruneLogic(ydoc) {
+function pruneSectionReferences(ydoc) {
   const list = questionsArray(ydoc).toArray();
-  const position = new Map(list.map((item, i) => [item.get("id"), i]));
+  const sections = new Set(list.filter((item) => item.get("type") === "section").map((item) => item.get("id")));
+  for (const item of list) {
+    if (item.has("afterSection") && !isSectionTarget(sections, item.get("afterSection"))) {
+      item.delete("afterSection");
+    }
+    const config = item.get("config");
+    if (!(config instanceof Y.Map)) continue;
+    const routes = config.get("routes");
+    if (!(routes instanceof Y.Map)) continue;
+    const labels = new Set(optionLabels(config));
+    for (const [option, target] of [...routes.entries()]) {
+      if (!labels.has(option) || !isSectionTarget(sections, target)) routes.delete(option);
+    }
+    if (routes.size === 0) config.delete("routes");
+  }
+}
+
+/**
+ * Drop rules that can no longer fire: conditions on a question that is gone
+ * or no longer comes before the rule's owner (`sanitizeLogic`), then the
+ * section routing that points at a section that is gone (see
+ * `pruneSectionReferences`). A logic rule is rewritten only when the cleaned
+ * value differs from the stored one, and is removed when nothing is left of it.
+ * @param {Y.Doc} ydoc
+ */
+function pruneReferences(ydoc) {
+  const list = questionsArray(ydoc).toArray();
   const items = list.map((item) => ({ id: item.get("id"), type: item.get("type") }));
   const variables = readVariables(formMap(ydoc).get("variables"));
-  const aimsNowhere = (/** @type {unknown} */ target) =>
-    typeof target !== "string" || (target !== "continue" && target !== "submit" && !position.has(target));
   list.forEach((item, i) => {
     const logic = item.get("logic");
     if (logic instanceof Y.Map) {
@@ -676,15 +779,8 @@ function pruneLogic(ydoc) {
       if (!next) item.delete("logic");
       else if (JSON.stringify(next) !== JSON.stringify(current)) item.set("logic", buildLogic(next));
     }
-    if (item.has("afterSection") && aimsNowhere(item.get("afterSection"))) item.delete("afterSection");
-    const routes = item.get("routes");
-    if (routes instanceof Y.Map) {
-      for (const [option, target] of [...routes.entries()]) {
-        if (aimsNowhere(target)) routes.delete(option);
-      }
-      if (routes.size === 0) item.delete("routes");
-    }
   });
+  pruneSectionReferences(ydoc);
 }
 
 /** @param {Y.Doc} ydoc @param {string} title */
@@ -798,7 +894,7 @@ export function addFormQuestion(ydoc, question, index) {
   const at = typeof index === "number" ? Math.max(0, Math.min(index, questions.length)) : questions.length;
   ydoc.transact(() => {
     questions.insert(at, [buildQuestion(question)]);
-    pruneLogic(ydoc);
+    pruneReferences(ydoc);
   });
 }
 
@@ -816,7 +912,7 @@ export function removeFormQuestion(ydoc, id) {
   const removed = readQuestion(questions.get(idx), true);
   ydoc.transact(() => {
     questions.delete(idx, 1);
-    pruneLogic(ydoc);
+    pruneReferences(ydoc);
   });
   return { question: withOptionEntries(removed), index: idx };
 }
@@ -851,13 +947,14 @@ export function moveFormQuestion(ydoc, from, to) {
   ydoc.transact(() => {
     questions.delete(from, 1);
     questions.insert(to, [buildQuestion(copy)]);
-    pruneLogic(ydoc);
+    pruneReferences(ydoc);
   });
 }
 
 /**
  * Merge a plain patch onto one question. `logic: null` clears skip logic.
- * `config` sets allowOther/min/max; options have their own functions.
+ * `config` sets allowOther/min/max/url, and `config.routes` replaces the
+ * whole route map (null clears it). Options have their own functions.
  * @param {Y.Doc} ydoc
  * @param {string} id
  * @param {QuestionPatch} patch
@@ -879,6 +976,15 @@ export function patchFormQuestion(ydoc, id, patch) {
       if (image) map.set("image", image);
       else map.delete("image");
     }
+    if ("width" in patch) {
+      if (patch.width === "half") map.set("width", "half");
+      else map.delete("width");
+    }
+    if ("afterSection" in patch) {
+      const after = patch.afterSection;
+      if (typeof after === "string" && after && after !== CONTINUE) map.set("afterSection", after);
+      else map.delete("afterSection");
+    }
     if ("config" in patch && isObject(patch.config)) {
       const config = configMap(map);
       // `options: null` drops the list (a type change away from choices).
@@ -892,7 +998,17 @@ export function patchFormQuestion(ydoc, id, patch) {
           config.delete(key);
         }
       }
-      // Every other option (rows, columns, step, mask, url ...) is its own
+      if ("url" in patch.config) {
+        const url = patch.config.url;
+        if (typeof url === "string" && url) config.set("url", url);
+        else config.delete("url");
+      }
+      if ("routes" in patch.config) {
+        const routes = buildRoutes(patch.config.routes);
+        if (routes) config.set("routes", routes);
+        else config.delete("routes");
+      }
+      // Every other option (rows, columns, step, mask ...) is its own
       // entry; null or undefined removes it.
       for (const [key, value] of Object.entries(patch.config)) {
         if (CONFIG_KEYS.includes(key)) continue;
@@ -905,13 +1021,45 @@ export function patchFormQuestion(ydoc, id, patch) {
       if (logic) map.set("logic", logic);
       else map.delete("logic");
     }
-    // Question-level keys with no special handling (afterSection, routes,
-    // width ...). null or undefined removes the key.
+    // Keys with no special handling of their own. null or undefined removes
+    // the key.
     for (const [key, value] of Object.entries(patch)) {
       if (QUESTION_KEYS.includes(key)) continue;
       if (value === null || value === undefined) map.delete(key);
       else map.set(key, toY(value));
     }
+    pruneSectionReferences(ydoc);
+  });
+}
+
+/**
+ * Point one option of a choice question at a section, or at "submit", or
+ * clear the route with null. A route to a section that is gone, or for an
+ * option that is not there, is dropped straight away.
+ * @param {Y.Doc} ydoc
+ * @param {string} questionId
+ * @param {string} optionLabel
+ * @param {string | null} target
+ */
+export function setFormRoute(ydoc, questionId, optionLabel, target) {
+  const map = questionMap(ydoc, questionId);
+  if (!map || !optionLabel) return;
+  ydoc.transact(() => {
+    const config = configMap(map);
+    let routes = config.get("routes");
+    if (!target) {
+      if (routes instanceof Y.Map) {
+        routes.delete(optionLabel);
+        if (routes.size === 0) config.delete("routes");
+      }
+      return;
+    }
+    if (!(routes instanceof Y.Map)) {
+      routes = new Y.Map();
+      config.set("routes", routes);
+    }
+    /** @type {Y.Map<unknown>} */ (routes).set(optionLabel, target);
+    pruneSectionReferences(ydoc);
   });
 }
 
@@ -953,7 +1101,11 @@ export function addFormOption(ydoc, questionId, label) {
   return id;
 }
 
-/** @param {Y.Doc} ydoc @param {string} questionId @param {string} optionId @param {string} label */
+/**
+ * Rename an option. Its section route moves to the new label, so a renamed
+ * option keeps where it sends people.
+ * @param {Y.Doc} ydoc @param {string} questionId @param {string} optionId @param {string} label
+ */
 export function setFormOptionLabel(ydoc, questionId, optionId, label) {
   const map = questionMap(ydoc, questionId);
   if (!map) return;
@@ -961,7 +1113,19 @@ export function setFormOptionLabel(ydoc, questionId, optionId, label) {
   const idx = optionIndex(list, optionId);
   if (idx < 0) return;
   const option = list.get(idx);
-  ydoc.transact(() => setTextField(option, "label", label));
+  ydoc.transact(() => {
+    const previous = textOf(option.get("label"));
+    setTextField(option, "label", label);
+    const routes = configMap(map).get("routes");
+    // Only move onto a label that has no route yet, so typing through a
+    // sibling's label never overwrites that sibling's route.
+    if (previous !== label && routes instanceof Y.Map && routes.has(previous)) {
+      const target = routes.get(previous);
+      routes.delete(previous);
+      if (label && !routes.has(label)) routes.set(label, target);
+    }
+    pruneSectionReferences(ydoc);
+  });
 }
 
 /** @param {Y.Doc} ydoc @param {string} questionId @param {string} optionId */
@@ -970,7 +1134,11 @@ export function removeFormOption(ydoc, questionId, optionId) {
   if (!map) return;
   const list = optionsArray(map);
   const idx = optionIndex(list, optionId);
-  if (idx >= 0) list.delete(idx, 1);
+  if (idx < 0) return;
+  ydoc.transact(() => {
+    list.delete(idx, 1);
+    pruneSectionReferences(ydoc);
+  });
 }
 
 /**
@@ -985,6 +1153,7 @@ export function setFormOptions(ydoc, questionId, labels) {
     const list = optionsArray(map);
     if (list.length) list.delete(0, list.length);
     if (labels.length) list.push(labels.map((label) => buildOption({ label })));
+    pruneSectionReferences(ydoc);
   });
 }
 

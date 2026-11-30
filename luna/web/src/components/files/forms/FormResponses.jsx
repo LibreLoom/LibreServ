@@ -10,7 +10,7 @@ import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import Table from "@libreloom/ui/components/common/Table.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
-import { answerOptions, formatAnswer, isAllowedUploadName, typeInfo } from "./questionTypes.js";
+import { answerOptions, formatAnswer, isAllowedUploadName, isInputType, typeInfo } from "./questionTypes.js";
 import { apiErrorMessage } from "../../../lib/api.js";
 import { responseSentAt, responsesToCsv } from "../../../lib/formDocument.js";
 import { useFileSource } from "../../../lib/fileSource.jsx";
@@ -176,7 +176,8 @@ export default function FormResponses({
     }
     /** @type {ResponseColumn[]} */
     const next = [
-      ...questions.map((q) => ({
+      // Headings, sections and other layout items take no answer, so they get no column.
+      ...questions.filter((q) => isInputType(q.type)).map((q) => ({
         id: q.id,
         label: q.label || "Untitled question",
         type: q.type,
@@ -365,7 +366,7 @@ export default function FormResponses({
           {/* Per-question summaries — totals from the whole answers file,
               never from just the page on screen. */}
           <div className="space-y-3">
-            {questions.map((question) => {
+            {questions.filter((question) => isInputType(question.type)).map((question) => {
               // The summary only lists questions that have answers; show the
               // rest as zero once it has loaded.
               const entry =

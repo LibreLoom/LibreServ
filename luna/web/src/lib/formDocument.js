@@ -19,7 +19,7 @@
  * The envelope version this build writes. Readers accept any version up to
  * and including this one and refuse anything newer.
  */
-export const FORM_DOC_VERSION = 3;
+export const FORM_DOC_VERSION = 4;
 export const FORM_FILE_SUFFIX = ".lunaform";
 export const RESPONSES_SUFFIX = ".lunaform.responses.sqlite";
 

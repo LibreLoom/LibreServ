@@ -653,6 +653,27 @@ describe("FormResponder pages", () => {
     expect(lastPost(fetchMock).answers).toEqual({ q_a: "One", q_b: "Two" });
   });
 
+  it("hides a section and every question under it until the next section", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder({
+      ...FORM,
+      questions: [
+        CHOICE,
+        { id: "s_2", type: "section", label: "Guests", logic: { conditions: answered("q_1"), actions: ["hide"] } },
+        { id: "q_2", type: "short_text", label: "Guest name" },
+        { id: "s_3", type: "section", label: "Last page" },
+        { id: "q_3", type: "short_text", label: "Last thing" },
+      ],
+    });
+    expect(await screen.findByText("Page 1 of 3")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Yes" }));
+    expect(await screen.findByText("Page 1 of 2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("Last page")).toBeInTheDocument();
+    expect(screen.queryByText("Guests")).toBeNull();
+    expect(screen.queryByLabelText("Guest name")).toBeNull();
+  });
+
   it("follows a section's route and skips the pages it jumps over", async () => {
     vi.stubGlobal("fetch", sendOk());
     renderResponder({
@@ -671,5 +692,160 @@ describe("FormResponder pages", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(await screen.findByText("Landing page")).toBeInTheDocument();
     expect(screen.queryByText("Hidden thing")).toBeNull();
+  });
+
+  it("routes by answer and leaves answers on skipped pages out of the send", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        { id: "q_1", type: "choice", label: "Coming?", config: { options: ["Yes", "No"], routes: { No: "s_3" } } },
+        { id: "s_2", type: "section", label: "Guests" },
+        { id: "q_2", type: "number", label: "How many guests" },
+        { id: "s_3", type: "section", label: "Last page" },
+        { id: "q_3", type: "short_text", label: "Last thing" },
+      ],
+    });
+    fireEvent.click(await screen.findByRole("radio", { name: "Yes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.change(await screen.findByLabelText("How many guests"), { target: { value: "-x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "No" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("Last page")).toBeInTheDocument();
+    expect(screen.queryByLabelText("How many guests")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Last thing"), { target: { value: "Hi" } });
+    fireEvent.click(screen.getByRole("button", { name: /send|submit/i }));
+    await waitFor(() => expect(lastPost(fetchMock).answers).toEqual({ q_1: "No", q_3: "Hi" }));
+  });
+});
+
+/** A condition group that is true once the question has an answer. */
+function answered(questionId) {
+  return {
+    type: "group",
+    operator: "and",
+    items: [{ type: "condition", questionId, op: "is_not_empty" }],
+  };
+}
+
+const CHOICE = { id: "q_1", type: "choice", label: "Coming?", config: { options: ["Yes", "No"] } };
+
+describe("FormResponder logic states", () => {
+  it("shows a question only once its rule is met", async () => {
+    vi.stubGlobal("fetch", sendOk());
+    renderResponder({
+      ...FORM,
+      questions: [
+        CHOICE,
+        { id: "q_2", type: "short_text", label: "Your name", logic: { conditions: answered("q_1"), actions: ["show"] } },
+      ],
+    });
+    expect(await screen.findByRole("radio", { name: "Yes" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Your name")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Yes" }));
+    expect(await screen.findByLabelText("Your name")).toBeInTheDocument();
+  });
+
+  it("does not ask for a required question while its rule keeps it hidden", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        CHOICE,
+        {
+          id: "q_2",
+          type: "short_text",
+          label: "Your name",
+          required: true,
+          logic: { conditions: answered("q_1"), actions: ["show"] },
+        },
+      ],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({});
+  });
+
+  it("hides a question, leaves its answer out of the send, and brings the answer back", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        { id: "q_t", type: "short_text", label: "Trigger" },
+        { id: "q_2", type: "short_text", label: "Guest name", logic: { conditions: answered("q_t"), actions: ["hide"] } },
+      ],
+    });
+    fireEvent.change(await screen.findByLabelText("Guest name"), { target: { value: "Sam" } });
+    fireEvent.change(screen.getByLabelText("Trigger"), { target: { value: "x" } });
+    await waitFor(() => expect(screen.queryByLabelText("Guest name")).toBeNull());
+
+    // Clearing the trigger shows the question again with its earlier answer.
+    fireEvent.change(screen.getByLabelText("Trigger"), { target: { value: "" } });
+    expect(await screen.findByLabelText("Guest name")).toHaveValue("Sam");
+
+    fireEvent.change(screen.getByLabelText("Trigger"), { target: { value: "x" } });
+    await waitFor(() => expect(screen.queryByLabelText("Guest name")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_t: "x" });
+  });
+
+  it("requires a question only once its rule is met", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        CHOICE,
+        { id: "q_2", type: "short_text", label: "Your name", logic: { conditions: answered("q_1"), actions: ["require"] } },
+      ],
+    });
+    expect(await screen.findByLabelText("Your name")).toBeInTheDocument();
+    expect(screen.queryByText(/· required/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Yes" }));
+    expect(await screen.findByText(/· required/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
+    expect(lastPost(fetchMock)).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Your name"), { target: { value: "Sam" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_1: "Yes", q_2: "Sam" });
+  });
+
+  it("makes a question read-only and skips its required check while its rule disables it", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        CHOICE,
+        {
+          id: "q_2",
+          type: "short_text",
+          label: "Your name",
+          required: true,
+          logic: { conditions: answered("q_1"), actions: ["disable"] },
+        },
+      ],
+    });
+    const input = await screen.findByLabelText("Your name");
+    expect(input).toBeEnabled();
+    expect(input).not.toHaveAttribute("aria-disabled");
+
+    fireEvent.click(screen.getByRole("radio", { name: "Yes" }));
+    await waitFor(() => expect(screen.getByLabelText("Your name")).toBeDisabled());
+    expect(screen.getByLabelText("Your name")).toHaveAttribute("aria-disabled", "true");
+    expect(screen.queryByText(/· required/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_1: "Yes" });
   });
 });

@@ -63,7 +63,7 @@ describe("resolveLogic", () => {
 
 describe("computeFlow", () => {
   const questions = [
-    { id: "q1", type: "choice", routes: { Skip: "s3" } },
+    { id: "q1", type: "choice", config: { routes: { Skip: "s3" } } },
     { id: "s2", type: "section" },
     { id: "q2", type: "short_text", required: true },
     { id: "s3", type: "section", afterSection: "submit" },

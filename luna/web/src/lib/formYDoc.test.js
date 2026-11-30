@@ -19,12 +19,14 @@ import {
   readForm,
   removeFormQuestion,
   formIsEmpty,
+  removeFormOption,
   repairQuestionIds,
   seedForm,
   seedFormSnapshot,
   serializeForm,
   setFormField,
   setFormOptionLabel,
+  setFormRoute,
   setFormTitle,
 } from "./formYDoc.js";
 
@@ -302,8 +304,10 @@ describe("formYDoc", () => {
           id: "m",
           type: "matrix",
           label: "M",
-          config: { rows: ["R1"], columns: ["C1", "C2"], step: 5, maxLength: 20, mask: "99-99", url: "https://example.com" },
-          routes: { Yes: "s" },
+          config: {
+            rows: ["R1"], columns: ["C1", "C2"], step: 5, maxLength: 20, mask: "99-99",
+            url: "https://example.com", routes: { Yes: "s" },
+          },
           logic: { conditions: orGroup, actions: ["require", "enable"] },
         },
       ],
@@ -313,25 +317,30 @@ describe("formYDoc", () => {
     expect(read.questions[1].afterSection).toBe("submit");
     expect(read.questions[1].width).toBe("half");
     expect(read.questions[2].config).toMatchObject({ rows: ["R1"], columns: ["C1", "C2"], step: 5, maxLength: 20, mask: "99-99" });
-    expect(read.questions[2].routes).toEqual({ Yes: "s" });
+    expect(read.questions[2].config.url).toBe("https://example.com");
+    expect(read.questions[2].config.routes).toEqual({ Yes: "s" });
+    expect(read.questions[2]).not.toHaveProperty("routes");
     expect(read.questions[2].logic).toEqual({ conditions: orGroup, actions: ["require", "enable"] });
     doc.destroy();
   });
 
   it("merges two people changing different keys of one question", () => {
     const first = new Y.Doc();
-    seedForm(first, JSON.stringify({ version: 2, title: "T", questions: [{ id: "m", type: "matrix", label: "M", config: { rows: ["R"], columns: ["C"] } }] }));
+    seedForm(first, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "s", type: "section", label: "Page" },
+      { id: "m", type: "choice", label: "M", config: { options: ["Yes", "No"], rows: ["R"], columns: ["C"] } },
+    ] }));
     const second = new Y.Doc();
     Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
     patchFormQuestion(first, "m", { config: { rows: ["R", "R2"] }, width: "half" });
-    patchFormQuestion(second, "m", { config: { columns: ["C", "C2"] }, routes: { Yes: "s" } });
+    patchFormQuestion(second, "m", { config: { columns: ["C", "C2"], routes: { Yes: "s" } } });
     Y.applyUpdate(first, Y.encodeStateAsUpdate(second));
     Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
-    const read = readForm(first).questions[0];
+    const read = readForm(first).questions[1];
     expect(read.config.rows).toEqual(["R", "R2"]);
     expect(read.config.columns).toEqual(["C", "C2"]);
     expect(read.width).toBe("half");
-    expect(read.routes).toEqual({ Yes: "s" });
+    expect(read.config.routes).toEqual({ Yes: "s" });
     expect(readForm(second)).toEqual(readForm(first));
     first.destroy();
     second.destroy();
@@ -494,15 +503,184 @@ describe("formYDoc", () => {
       version: 2,
       title: "T",
       questions: [
-        { id: "q", type: "choice", label: "Q", config: { options: ["Yes", "No"] }, routes: { Yes: "s2", No: "submit" } },
+        { id: "q", type: "choice", label: "Q", config: { options: ["Yes", "No"], routes: { Yes: "s2", No: "submit" } } },
         { id: "s1", type: "section", label: "One", afterSection: "s2" },
         { id: "s2", type: "section", label: "Two" },
       ],
     }));
     removeFormQuestion(doc, "s2");
     const read = readForm(doc);
-    expect(read.questions[0].routes).toEqual({ No: "submit" });
+    expect(read.questions[0].config.routes).toEqual({ No: "submit" });
     expect(read.questions[1]).not.toHaveProperty("afterSection");
+    doc.destroy();
+  });
+
+  it("round-trips width and afterSection, and stores neither at its default", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [] }));
+    addFormQuestion(doc, { v: 1, id: "s1", type: "section", label: "One", width: "half", afterSection: "submit", config: {} });
+    addFormQuestion(doc, { v: 1, id: "a", type: "short_text", label: "A", width: "full", afterSection: "continue", config: {} });
+    const stored = formMap(doc).get("questions");
+    expect(stored.get(0).get("width")).toBe("half");
+    expect(stored.get(0).get("afterSection")).toBe("submit");
+    expect(stored.get(1).has("width")).toBe(false);
+    expect(stored.get(1).has("afterSection")).toBe(false);
+    const read = readForm(doc);
+    expect(read.questions[0]).toMatchObject({ width: "half", afterSection: "submit" });
+    expect(read.questions[1]).not.toHaveProperty("width");
+    expect(read.questions[1]).not.toHaveProperty("afterSection");
+    patchFormQuestion(doc, "a", { width: "half", afterSection: "s1" });
+    expect(readForm(doc).questions[1]).toMatchObject({ width: "half", afterSection: "s1" });
+    patchFormQuestion(doc, "a", { width: "full", afterSection: "continue" });
+    expect(readForm(doc).questions[1]).not.toHaveProperty("width");
+    expect(readForm(doc).questions[1]).not.toHaveProperty("afterSection");
+    doc.destroy();
+  });
+
+  it("round-trips a video url and clears it with null", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "v", type: "video", label: "Watch", config: { url: "https://example.com/a.mp4" } },
+    ] }));
+    expect(readForm(doc).questions[0].config.url).toBe("https://example.com/a.mp4");
+    patchFormQuestion(doc, "v", { config: { url: "https://example.com/b.mp4" } });
+    expect(readForm(doc).questions[0].config.url).toBe("https://example.com/b.mp4");
+    patchFormQuestion(doc, "v", { config: { url: null } });
+    expect(readForm(doc).questions[0].config).not.toHaveProperty("url");
+    doc.destroy();
+  });
+
+  it("stores routes as a Y.Map from option label to target and round-trips them", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "s1", type: "section", label: "One" },
+      { id: "s2", type: "section", label: "Two" },
+      { id: "q", type: "choice", label: "Q", config: { options: ["Yes", "No", "Maybe"] } },
+    ] }));
+    setFormRoute(doc, "q", "Yes", "s2");
+    setFormRoute(doc, "q", "No", "submit");
+    const routes = formMap(doc).get("questions").get(2).get("config").get("routes");
+    expect(routes).toBeInstanceOf(Y.Map);
+    expect(routes.get("Yes")).toBe("s2");
+    expect(readForm(doc).questions[2].config.routes).toEqual({ Yes: "s2", No: "submit" });
+    setFormRoute(doc, "q", "Yes", null);
+    expect(readForm(doc).questions[2].config.routes).toEqual({ No: "submit" });
+    setFormRoute(doc, "q", "No", null);
+    expect(readForm(doc).questions[2].config).not.toHaveProperty("routes");
+    expect(formMap(doc).get("questions").get(2).get("config").has("routes")).toBe(false);
+    doc.destroy();
+  });
+
+  it("ignores setFormRoute targets that are not a section or submit, and labels that are not options", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "s1", type: "section", label: "One" },
+      { id: "q", type: "choice", label: "Q", config: { options: ["Yes"] } },
+    ] }));
+    setFormRoute(doc, "q", "Yes", "missing");
+    setFormRoute(doc, "q", "Yes", "continue");
+    setFormRoute(doc, "q", "Yes", "q");
+    setFormRoute(doc, "q", "Nope", "s1");
+    expect(readForm(doc).questions[1].config).not.toHaveProperty("routes");
+    setFormRoute(doc, "q", "Yes", "s1");
+    expect(readForm(doc).questions[1].config.routes).toEqual({ Yes: "s1" });
+    doc.destroy();
+  });
+
+  it("sets and replaces the whole route map through patchFormQuestion, and clears it with null", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "s1", type: "section", label: "One" },
+      { id: "s2", type: "section", label: "Two" },
+      { id: "q", type: "choice", label: "Q", config: { options: ["Yes", "No"], routes: { Yes: "s1" } } },
+    ] }));
+    patchFormQuestion(doc, "q", { config: { routes: { No: "s2" } } });
+    expect(readForm(doc).questions[2].config.routes).toEqual({ No: "s2" });
+    patchFormQuestion(doc, "q", { config: { routes: null } });
+    expect(readForm(doc).questions[2].config).not.toHaveProperty("routes");
+    doc.destroy();
+  });
+
+  it("keeps items on a removed section and merges them into the page before it", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "a", type: "short_text", label: "A" },
+      { id: "s1", type: "section", label: "One" },
+      { id: "b", type: "short_text", label: "B" },
+      { id: "s2", type: "section", label: "Two", afterSection: "submit" },
+    ] }));
+    removeFormQuestion(doc, "s1");
+    const read = readForm(doc);
+    expect(read.questions.map((q) => q.id)).toEqual(["a", "b", "s2"]);
+    doc.destroy();
+  });
+
+  it("prunes routes and afterSection when their section is removed, and keeps the rest", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "s1", type: "section", label: "One" },
+      { id: "s2", type: "section", label: "Two" },
+      { id: "q", type: "choice", label: "Q", config: { options: ["Yes", "No"], routes: { Yes: "s1", No: "s2" } } },
+      { id: "t", type: "section", label: "Three", afterSection: "s2" },
+      { id: "u", type: "section", label: "Four", afterSection: "s1" },
+    ] }));
+    removeFormQuestion(doc, "s1");
+    const read = readForm(doc);
+    expect(read.questions.find((q) => q.id === "q").config.routes).toEqual({ No: "s2" });
+    expect(read.questions.find((q) => q.id === "u")).not.toHaveProperty("afterSection");
+    expect(read.questions.find((q) => q.id === "t").afterSection).toBe("s2");
+    doc.destroy();
+  });
+
+  it("allows a backward jump and keeps it across unrelated edits", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "s1", type: "section", label: "One" },
+      { id: "s2", type: "section", label: "Two", afterSection: "s1" },
+    ] }));
+    addFormQuestion(doc, { v: 1, id: "x", type: "short_text", label: "X", config: {} });
+    moveFormQuestion(doc, 2, 0);
+    expect(readForm(doc).questions.find((q) => q.id === "s2").afterSection).toBe("s1");
+    doc.destroy();
+  });
+
+  it("prunes a route whose option is removed, and keeps the rest", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "s1", type: "section", label: "One" },
+      { id: "q", type: "choice", label: "Q", config: { options: ["Yes", "No"], routes: { Yes: "s1", No: "submit" } } },
+    ] }));
+    const yes = readForm(doc, { withIds: true }).questions[1].config.optionIds[0];
+    removeFormOption(doc, "q", yes);
+    expect(readForm(doc).questions[1].config.routes).toEqual({ No: "submit" });
+    doc.destroy();
+  });
+
+  it("moves a route to the new label when an option is renamed", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "s1", type: "section", label: "One" },
+      { id: "q", type: "choice", label: "Q", config: { options: ["Yes", "No"], routes: { Yes: "s1" } } },
+    ] }));
+    const yes = readForm(doc, { withIds: true }).questions[1].config.optionIds[0];
+    setFormOptionLabel(doc, "q", yes, "Yes, please");
+    expect(readForm(doc).questions[1].config.options).toEqual(["Yes, please", "No"]);
+    expect(readForm(doc).questions[1].config.routes).toEqual({ "Yes, please": "s1" });
+    doc.destroy();
+  });
+
+  it("keeps a route through an undo of its question's removal", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 2, title: "T", questions: [
+      { id: "s1", type: "section", label: "One" },
+      { id: "q", type: "choice", label: "Q", width: "half", config: { options: ["Yes"], routes: { Yes: "s1" }, url: "https://example.com" } },
+    ] }));
+    const removed = removeFormQuestion(doc, "q");
+    addFormQuestion(doc, removed.question, removed.index);
+    expect(readForm(doc).questions[1]).toMatchObject({
+      width: "half",
+      config: { options: ["Yes"], routes: { Yes: "s1" }, url: "https://example.com" },
+    });
     doc.destroy();
   });
 });

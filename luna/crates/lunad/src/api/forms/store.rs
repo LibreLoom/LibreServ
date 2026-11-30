@@ -42,6 +42,9 @@ const SCHEMA_VERSION: i64 = 2;
 /// larger form page by page; this limit only protects the whole-file editor.
 pub const MAX_EDITOR_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Most response ids one `delete_many` call accepts.
+pub const MAX_DELETE_MANY: usize = 500;
+
 /// True when the name is Luna's own private-item disk name.
 fn is_private_disk_name(name: &str) -> bool {
     Layout::is_luna_name(name)
@@ -846,6 +849,40 @@ impl FormStore {
         Ok(removed > 0)
     }
 
+    /// Remove many responses and their answers in one transaction with a
+    /// single revision bump. Ids that are not in the store are skipped, and
+    /// repeated ids are removed once. Returns the ids actually removed, in
+    /// the order they were given. More than `MAX_DELETE_MANY` ids is an
+    /// error, and nothing is removed.
+    pub fn delete_many(&mut self, ids: &[String]) -> Result<Vec<String>> {
+        if ids.len() > MAX_DELETE_MANY {
+            return Err(anyhow!(
+                "delete at most {MAX_DELETE_MANY} responses at a time"
+            ));
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut seen = std::collections::HashSet::new();
+        let mut removed = Vec::with_capacity(ids.len());
+        for id in ids {
+            if !seen.insert(id.as_str()) {
+                continue;
+            }
+            tx.execute("DELETE FROM answers WHERE response_id = ?1", params![id])
+                .context("delete form answers")?;
+            let gone = tx
+                .execute("DELETE FROM responses WHERE id = ?1", params![id])
+                .context("delete form response")?;
+            if gone > 0 {
+                removed.push(id.clone());
+            }
+        }
+        if !removed.is_empty() {
+            bump(&tx)?;
+        }
+        tx.commit().context("commit form response delete")?;
+        Ok(removed)
+    }
+
     /// Remove every response sent before `cutoff_unix` and its answers,
     /// soft-deleted rows included, in one transaction with a single revision
     /// bump. Returns the removed records so the caller can delete their
@@ -1452,6 +1489,58 @@ mod tests {
         assert_eq!(purged.len(), 3);
         assert_eq!(store.revision().unwrap(), before + 1);
         assert_eq!(store.live_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn delete_many_skips_unknown_ids_and_bumps_revision_once() {
+        let (_dir, mut store) = number_store();
+        let q = vec!["num".to_string()];
+        for id in ["r1", "r2", "r3"] {
+            store
+                .insert_with_numbers(id, "h", 1, &answers(&[("a", json!(1))]), &q)
+                .unwrap();
+        }
+        let before = store.revision().unwrap();
+
+        let ids: Vec<String> = ["r1", "nope", "r3", "r1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let removed = store.delete_many(&ids).unwrap();
+        assert_eq!(removed, vec!["r1".to_string(), "r3".to_string()]);
+        assert_eq!(store.revision().unwrap(), before + 1, "one bump for the set");
+        assert!(store.get("r1").unwrap().is_none());
+        assert!(store.get("r3").unwrap().is_none());
+        assert!(store.get("r2").unwrap().is_some());
+        assert_eq!(answer_rows(&store, "r1"), 0, "answers go with the response");
+        assert_eq!(answer_rows(&store, "r3"), 0);
+        assert_eq!(answer_rows(&store, "r2"), 2);
+        assert_eq!(store.live_count().unwrap(), 1);
+
+        // Nothing left to remove: no removal, no revision move.
+        let after = store.revision().unwrap();
+        assert!(store.delete_many(&ids).unwrap().is_empty());
+        assert!(store.delete_many(&[]).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), after);
+    }
+
+    #[test]
+    fn delete_many_refuses_more_than_the_cap_and_removes_nothing() {
+        let (_dir, mut store) = number_store();
+        store
+            .insert_with_numbers("r1", "h", 1, &answers(&[]), &[])
+            .unwrap();
+        let before = store.revision().unwrap();
+        let too_many: Vec<String> = (0..=MAX_DELETE_MANY)
+            .map(|i| format!("id{i}"))
+            .chain(std::iter::once("r1".to_string()))
+            .collect();
+        assert!(store.delete_many(&too_many).is_err());
+        assert!(store.get("r1").unwrap().is_some());
+        assert_eq!(store.revision().unwrap(), before);
+
+        let at_cap: Vec<String> = (0..MAX_DELETE_MANY).map(|i| format!("id{i}")).collect();
+        assert!(store.delete_many(&at_cap).unwrap().is_empty());
     }
 
     #[test]

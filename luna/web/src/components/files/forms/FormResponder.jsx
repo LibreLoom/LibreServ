@@ -12,7 +12,7 @@ import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { apiErrorMessage, withCsrfHeaders } from "../../../lib/api.js";
 import { cleanRedirectUrl, newEditToken } from "../../../lib/formDocument.js";
 import { clearDraft, draftKey, formFingerprint, loadDraft, saveDraft } from "../../../lib/formDraft.js";
-import { isLayoutType } from "../../../lib/formFlow.js";
+import { computeFlow, isLayoutType } from "../../../lib/formFlow.js";
 import { prefillFromSearch } from "../../../lib/formPrefill.js";
 import { LayoutBlock, PageNav, PageProgress, SectionHeader } from "./ResponderBlocks.jsx";
 import {
@@ -23,7 +23,6 @@ import {
   isAllowedUploadName,
   isAnswered,
   isEmailAddress,
-  buildQuestionVisibility,
   DEFAULT_THANK_YOU,
 } from "./questionTypes.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -140,6 +139,16 @@ function splitIntoPages(shown) {
     pages[pages.length - 1].items.push(question);
   }
   return pages;
+}
+
+/**
+ * The logic state of one item for this render. An item the logic did not
+ * reach keeps its own required flag and stays visible and enabled.
+ * @param {Map<string, { visible: boolean, required: boolean, enabled: boolean }>} states
+ * @param {FormQuestion} item
+ */
+function stateOf(states, item) {
+  return states.get(item.id) ?? { visible: true, required: item.required === true, enabled: true };
 }
 
 /** A trimmed text setting, or "" when it is missing or not text. */
@@ -277,8 +286,9 @@ function Responder({
   const [justSent, setJustSent] = useState(false);
 
   const variables = useMemo(() => (Array.isArray(form?.variables) ? form.variables : []), [form]);
-  const getVisibleQuestions = useMemo(() => buildQuestionVisibility(questions, variables), [questions, variables]);
-  const shown = useMemo(() => getVisibleQuestions(answers), [getVisibleQuestions, answers]);
+  // Every item's state for these answers: its own logic plus section routing. An item that is hidden, or on a page the answers route past, is left out of `shown`.
+  const states = useMemo(() => computeFlow(questions, answers, undefined, variables), [questions, answers, variables]);
+  const shown = useMemo(() => questions.filter((q) => stateOf(states, q).visible), [questions, states]);
   const order = useMemo(() => JSON.stringify(shown.map((question) => question.id)), [shown]);
   const errorOrder = useMemo(() => JSON.stringify(Object.keys(errors)), [errors]);
   const layoutRevision = `${order}:${errorOrder}`;
@@ -414,11 +424,12 @@ function Responder({
     else setStage("picking");
   }
 
+  /** Only the answers of items on a page the person reaches, visible and enabled, as the server counts them. A skipped answer stays in `answers` for later. */
   function answersToSend() {
     /** @type {Record<string, unknown>} */
     const body = {};
     for (const q of shown) {
-      if (q.id in answers) body[q.id] = answers[q.id];
+      if (!isLayoutType(q.type) && stateOf(states, q).enabled && q.id in answers) body[q.id] = answers[q.id];
     }
     return body;
   }
@@ -427,8 +438,12 @@ function Responder({
     /** @type {Record<string, string>} */
     const next = {};
     for (const q of items) {
+      // Layout blocks take no answer. A disabled item is read-only, so the person cannot fix it and nothing is checked.
+      if (isLayoutType(q.type)) continue;
+      const state = stateOf(states, q);
+      if (!state.enabled) continue;
       const value = answers[q.id];
-      if (q.required && !isAnswered(q, value)) {
+      if (state.required && !isAnswered(q, value)) {
         next[q.id] = "This one needs an answer.";
         continue;
       }
@@ -663,6 +678,8 @@ function Responder({
                       session={session}
                       value={answers[question.id]}
                       error={errors[question.id] || ""}
+                      required={stateOf(states, question).required}
+                      disabled={!stateOf(states, question).enabled}
                       token={token}
                       sharePassword={sharePassword}
                       onAnswer={setAnswer}
@@ -769,13 +786,15 @@ const ResponseQuestion = memo(/**
  *   session: number,
  *   value: unknown,
  *   error: string,
+ *   required: boolean,
+ *   disabled: boolean,
  *   token: string,
  *   sharePassword: string,
  *   onAnswer: (id: string, value: unknown) => void,
  *   onUploadBusy: (busy: boolean) => void,
  * }} props
  */ function ResponseQuestion({
-  question, index, count, layoutRevision, session, value, error, token, sharePassword, onAnswer, onUploadBusy,
+  question, index, count, layoutRevision, session, value, error, required, disabled, token, sharePassword, onAnswer, onUploadBusy,
 }) {
   return (
     <Motion.section
@@ -791,7 +810,7 @@ const ResponseQuestion = memo(/**
       <div className="rounded-large-element surface-secondary p-5 space-y-3">
         <p className="font-mono text-xs font-normal">
           {index + 1} of {count}
-          {question.required ? " · required" : ""}
+          {required && !disabled ? " · required" : ""}
         </p>
         <h2 className="text-base text-primary" id={`q-${question.id}-label`}>
           {question.label || "Untitled question"}
@@ -822,6 +841,7 @@ const ResponseQuestion = memo(/**
           sharePassword={sharePassword}
           onAnswer={(next) => onAnswer(question.id, next)}
           onUploadBusy={onUploadBusy}
+          disabled={disabled}
         />
       </div>
     </Motion.section>
@@ -968,6 +988,7 @@ StageCard.propTypes = {
  * }} props
  */
 function ResponsePicker({ responses, questions, onPick, onBack }) {
+  const inputs = questions.filter((q) => !isLayoutType(q.type));
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
@@ -990,7 +1011,7 @@ function ResponsePicker({ responses, questions, onPick, onBack }) {
               >
                 <span className="font-mono text-xs font-normal">Sent {formatSentAt(entry.at)}</span>
                 <span className="truncate text-sm text-primary">
-                  {responsePreview(entry, questions)}
+                  {responsePreview(entry, inputs)}
                 </span>
               </Motion.button>
             ))}
@@ -1106,6 +1127,7 @@ ChoicePill.propTypes = {
  *   sharePassword?: string,
  *   onAnswer: (value: unknown) => void,
  *   onUploadBusy?: (busy: boolean) => void,
+ *   disabled?: boolean,
  * }} props
  */
 function QuestionField({
@@ -1116,6 +1138,7 @@ function QuestionField({
   sharePassword,
   onAnswer,
   onUploadBusy,
+  disabled,
 }) {
   const options = answerOptions(question);
   const allowOther = question?.config?.allowOther === true;
@@ -1203,8 +1226,9 @@ function QuestionField({
   const single = question.type === "choice" || question.type === "yes_no";
   const multi = question.type === "multi_choice";
 
+  // A disabled fieldset makes every control inside it read-only: pills, the dropdown, buttons and inputs.
   return (
-    <div className="space-y-3">
+    <fieldset disabled={Boolean(disabled)} className="min-w-0 space-y-3">
       {single || multi ? (
         <div
           className="flex flex-col gap-2"
@@ -1254,6 +1278,8 @@ function QuestionField({
                       onChange={(e) => typeOther(e.target.value, multi)}
                       placeholder="Type your answer"
                       aria-label="Other answer"
+                      disabled={disabled}
+                      aria-disabled={disabled || undefined}
                     />
                   </Motion.div>
                 ) : null}
@@ -1301,6 +1327,8 @@ function QuestionField({
                   onChange={(e) => typeOther(e.target.value, false)}
                   placeholder="Type your answer"
                   aria-label="Other answer"
+                  disabled={disabled}
+                  aria-disabled={disabled || undefined}
                 />
               </Motion.div>
             ) : null}
@@ -1310,6 +1338,8 @@ function QuestionField({
         <input
           type="date"
           className={inputClass}
+          disabled={disabled}
+          aria-disabled={disabled || undefined}
           value={typeof value === "string" ? value : ""}
           onFocus={focusField}
           onChange={(e) => onAnswer(e.target.value)}
@@ -1320,6 +1350,8 @@ function QuestionField({
           type="number"
           inputMode="decimal"
           className={inputClass}
+          disabled={disabled}
+          aria-disabled={disabled || undefined}
           value={value == null ? "" : String(value)}
           min={typeof question.config?.min === "number" ? question.config.min : undefined}
           max={typeof question.config?.max === "number" ? question.config.max : undefined}
@@ -1332,6 +1364,8 @@ function QuestionField({
         <input
           type="email"
           className={inputClass}
+          disabled={disabled}
+          aria-disabled={disabled || undefined}
           value={typeof value === "string" ? value : ""}
           onFocus={focusField}
           onChange={(e) => onAnswer(e.target.value)}
@@ -1390,6 +1424,8 @@ function QuestionField({
         </div>
       ) : question.type === "long_text" ? (
         <textarea
+          disabled={disabled}
+          aria-disabled={disabled || undefined}
           className={cn(inputClass, "rounded-large-element min-h-32 resize-y")}
           value={typeof value === "string" ? value : ""}
           onFocus={focusField}
@@ -1401,6 +1437,8 @@ function QuestionField({
         <input
           type="text"
           className={inputClass}
+          disabled={disabled}
+          aria-disabled={disabled || undefined}
           value={typeof value === "string" ? value : ""}
           onFocus={focusField}
           onChange={(e) => onAnswer(e.target.value)}
@@ -1420,7 +1458,7 @@ function QuestionField({
           </Motion.div>
         ) : null}
       </AnimatePresence>
-    </div>
+    </fieldset>
   );
 }
 
@@ -1435,4 +1473,5 @@ QuestionField.propTypes = {
   sharePassword: PropTypes.string,
   onAnswer: PropTypes.func.isRequired,
   onUploadBusy: PropTypes.func,
+  disabled: PropTypes.bool,
 };

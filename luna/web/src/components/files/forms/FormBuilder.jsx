@@ -30,15 +30,17 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import ShareSheet from "../../share/ShareSheet.jsx";
 import EditorLoadingScreen from "../EditorLoadingScreen.jsx";
 import FormResponses from "./FormResponses.jsx";
+import LayoutBlockCard, { WidthToggle } from "./LayoutBlockCard.jsx";
+import LogicEditor from "./LogicEditor.jsx";
+import RoutesEditor from "./RoutesEditor.jsx";
 import SlidePages from "../../common/SlidePages.jsx";
 import FormInput from "../../common/forms/FormInput.jsx";
 import FileBrowser from "../FileBrowser.jsx";
 import {
-  answerOptions,
-  canTriggerSkip,
   defaultConfig,
   hasEditableOptions,
   isImageFileName,
+  isInputType,
   QUESTION_TYPES,
   QUESTION_TYPE_IDS,
   typeInfo,
@@ -602,6 +604,11 @@ function BuilderSession({
   const questions = Array.isArray(doc?.questions) ? doc.questions : EMPTY_LIST;
   const settings = doc?.settings || {};
   const byId = useMemo(() => new Map(questions.map((question, index) => [question.id, { question, index }])), [questions]);
+  /** Every section in the form, for the pickers that name one. */
+  const sectionList = useMemo(
+    () => questions.filter((q) => q.type === "section").map((q) => ({ id: q.id, label: q.label?.trim() || "Untitled section" })),
+    [questions],
+  );
   const orderedIds = useMemo(
     () => dragOrder ? dragOrder.filter((id) => byId.has(id)) : Array.from(byId.keys()),
     [dragOrder, byId],
@@ -819,7 +826,8 @@ function BuilderSession({
                             responses={responses}
                             answerSummary={summaryById.get(id) || null}
                             hasAnswers={answeredIds.has(id)}
-                            earlier={questions.slice(0, index)}
+                            sections={sectionList}
+                            earlier={questions.slice(0, index).filter((q) => isInputType(q.type))}
                             watchers={watchersById.get(id) || EMPTY_LIST}
                             imageHref={question.image
                               ? source.formFileHref(driveId, path, question.image)
@@ -1268,6 +1276,7 @@ function QuestionCard({
   hasAnswers,
   dragControls,
   earlier = [],
+  sections = EMPTY_LIST,
   watchers = [],
   imageHref,
   onFocus,
@@ -1329,6 +1338,19 @@ function QuestionCard({
     if (!Number.isFinite(n)) return;
     onPatch({ config: { [key]: n } });
   }
+
+  const kind = info.kind;
+  const isInput = kind === "input";
+  const canRoute = (question.type === "choice" || question.type === "dropdown") && sections.length > 0;
+  const afterChoices = useMemo(
+    () => [
+      { value: "continue", label: "Continue to the next section" },
+      { value: "submit", label: "Submit the form" },
+      ...sections.filter((s) => s.id !== question.id).map((s) => ({ value: s.id, label: `Go to ${s.label}` })),
+    ],
+    [sections, question.id],
+  );
+  const afterValue = afterChoices.some((c) => c.value === question.afterSection) ? question.afterSection : "continue";
 
   const showOther = question.config?.allowOther === true;
   const watching = watcherLine(watchers);
@@ -1398,6 +1420,9 @@ function QuestionCard({
         <span className="font-mono text-xs font-normal">
           {index + 1} of {count}
         </span>
+        {Array.isArray(question.logic?.actions) && question.logic.actions.length > 0 ? (
+          <Pill variant="muted">Has logic</Pill>
+        ) : null}
         <div className="min-w-0 flex-1" />
         {watching ? (
           <span
@@ -1439,12 +1464,31 @@ function QuestionCard({
         )}
       </div>
 
+      {kind === "layout" ? (
+        <LayoutBlockCard
+          block={question}
+          canWrite={canWrite}
+          onPatch={onPatch}
+          onPickImage={onPickImage}
+          onRemove={undefined}
+          renderImage={() => (
+            <img
+              src={imageHref}
+              loading="lazy"
+              decoding="async"
+              alt={question.imageAlt || ""}
+              className="max-h-48 w-full rounded-large-element surface-primary object-contain"
+            />
+          )}
+        />
+      ) : (
+      <>
       <input
         ref={labelRef}
         className="w-full bg-transparent text-base text-primary outline-none no-focus-outline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         value={question.label || ""}
         onChange={(e) => onPatch({ label: e.target.value })}
-        placeholder="Type the question"
+        placeholder={kind === "section" ? "Section title" : "Type the question"}
         aria-label={`Question ${index + 1}`}
         disabled={!canWrite}
       />
@@ -1490,23 +1534,62 @@ function QuestionCard({
         />
       ) : null}
 
-      <QuestionFace
-        question={question}
-        options={options}
-        canWrite={canWrite}
-        showOther={showOther}
-        pickedCounts={pickedCounts}
-        onAddOption={onAddOption}
-        onSetOptionLabel={onSetOptionLabel}
-        onRemoveOption={onRemoveOption}
-      />
+      {kind === "section" ? null : (
+        <QuestionFace
+          question={question}
+          options={options}
+          canWrite={canWrite}
+          showOther={showOther}
+          pickedCounts={pickedCounts}
+          onAddOption={onAddOption}
+          onSetOptionLabel={onSetOptionLabel}
+          onRemoveOption={onRemoveOption}
+        />
+      )}
       {/* What this kind of question collects — a caption on the answer
           preview, above the divider, so it isn't read as describing the
           editing buttons below. */}
       {info.hint ? <p className="-mt-1 text-xs">{info.hint}</p> : null}
+      </>
+      )}
 
       <div className="space-y-3 border-t border-primary/20 pt-3">
-        {canWrite && (
+        {kind === "section" && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm text-primary">After this section</span>
+            {canWrite ? (
+              <Dropdown
+                options={afterChoices}
+                value={afterValue}
+                onChange={(v) => onPatch({ afterSection: v })}
+                bg="primary"
+                aria-label="After this section"
+              />
+            ) : (
+              <span className="rounded-pill surface-primary px-3 py-1 text-sm">
+                {afterChoices.find((c) => c.value === afterValue)?.label}
+              </span>
+            )}
+          </div>
+        )}
+        {kind !== "section" && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm text-primary">Width</span>
+            <WidthToggle width={question.width} disabled={!canWrite} onChange={(width) => onPatch({ width })} />
+          </div>
+        )}
+        {canRoute && labels.length > 0 && (
+          <div className="rounded-large-element surface-primary p-2">
+            <RoutesEditor
+              options={labels}
+              routes={question.config?.routes}
+              sections={sections}
+              canWrite={canWrite}
+              onChange={(routes) => onPatch({ config: { routes } })}
+            />
+          </div>
+        )}
+        {canWrite && isInput && (
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" surface="secondary" size="sm" onClick={onPickImage}>
               <ImagePlus size={ICON_SIZE.sm} aria-hidden="true" />
@@ -1556,21 +1639,26 @@ function QuestionCard({
             />
           </div>
         )}
-        {earlier.length > 0 && (
-          <SkipRow question={question} earlier={earlier} canWrite={canWrite} onPatch={onPatch} />
-        )}
+        <LogicEditor
+          item={question}
+          earlier={earlier}
+          canWrite={canWrite}
+          onChange={(logic) => onPatch({ logic })}
+        />
         <div className="flex items-center justify-between gap-2">
           {hasAnswers && (
             <span className="text-xs">People have answered this</span>
           )}
           <div className="min-w-0 flex-1" />
-          <Toggle
-            surface="secondary"
-            label="Required"
-            checked={Boolean(question.required)}
-            disabled={!canWrite}
-            onChange={(next) => onPatch({ required: next })}
-          />
+          {isInput && (
+            <Toggle
+              surface="secondary"
+              label="Required"
+              checked={Boolean(question.required)}
+              disabled={!canWrite}
+              onChange={(next) => onPatch({ required: next })}
+            />
+          )}
         </div>
       </div>
     </div>
@@ -1589,6 +1677,7 @@ QuestionCard.propTypes = {
   hasAnswers: PropTypes.bool,
   dragControls: PropTypes.object.isRequired,
   earlier: PropTypes.array,
+  sections: PropTypes.array,
   watchers: PropTypes.array,
   imageHref: PropTypes.string,
   onFocus: PropTypes.func,
@@ -1928,101 +2017,6 @@ OptionRow.propTypes = {
   pickedCounts: PropTypes.instanceOf(Map).isRequired,
   onChange: PropTypes.func.isRequired,
   onRemove: PropTypes.func.isRequired,
-};
-
-/**
- * Skip when an earlier answer matches. Only questions with a fixed set of
- * answers can be the trigger; yes/no stores yes/no, not the label.
- */
-function SkipRow({ question, earlier, canWrite, onPatch }) {
-  const logic = question.logic && typeof question.logic.questionId === "string"
-    ? question.logic
-    : null;
-  const questionOptions = [{ value: "", label: "Don't skip" }];
-  const triggers = new Map();
-  let linked = null;
-  for (const [index, candidate] of earlier.entries()) {
-    if (logic?.questionId === candidate.id) linked = candidate;
-    if (!canTriggerSkip(candidate.type)) continue;
-    triggers.set(candidate.id, candidate);
-    questionOptions.push({
-      value: candidate.id,
-      label: candidate.label || `Question ${index + 1}`,
-    });
-  }
-  const trigger = linked && canTriggerSkip(linked.type) ? linked : null;
-
-  function setLogic(questionId, equals) {
-    if (!questionId) onPatch({ logic: null });
-    else onPatch({ logic: { questionId, equals: equals == null ? "" : String(equals) } });
-  }
-
-  function defaultEquals(next) {
-    if (!next) return "";
-    if (next.type === "yes_no") return "yes";
-    return answerOptions(next)[0] || "";
-  }
-
-  if (triggers.size === 0 && !logic) return null;
-  const equalsOptions = trigger?.type === "yes_no"
-    ? [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }]
-    : answerOptions(trigger).map((option) => ({ value: option, label: option }));
-  const equalsValue = trigger?.type === "yes_no"
-    ? (logic?.equals === "no" ? "no" : "yes")
-    : (logic?.equals || "");
-  // The picked answer was renamed or removed on the other question.
-  const staleAnswer = trigger && trigger.type !== "yes_no" && !equalsOptions.some((o) => o.value === equalsValue);
-  // The other question changed to a type that can't trigger a skip.
-  const staleTrigger = logic && linked && !trigger;
-
-  return (
-    <div className="space-y-1">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm text-primary">Skip this question when</span>
-        <Dropdown
-          options={questionOptions}
-          value={trigger ? trigger.id : ""}
-          disabled={!canWrite}
-          bg="primary"
-          aria-label="Skip when this earlier question"
-          onChange={(id) => {
-            const next = triggers.get(id) || null;
-            setLogic(id, defaultEquals(next));
-          }}
-        />
-        {trigger && (
-          <>
-            <span className="text-sm text-primary">is</span>
-            <Dropdown
-              options={equalsOptions}
-              value={equalsValue}
-              placeholder="Pick an answer"
-              disabled={!canWrite}
-              bg="primary"
-              aria-label="Skip when the answer is"
-              onChange={(value) => setLogic(trigger.id, value)}
-            />
-          </>
-        )}
-      </div>
-      {staleAnswer ? (
-        <p className="text-xs">
-          The answer this skip used is no longer on that question, so it never skips. Pick another answer.
-        </p>
-      ) : staleTrigger ? (
-        <p className="text-xs">
-          The type of that question changed, so this skip may not work. Pick another question or choose Don&apos;t skip.
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
-SkipRow.propTypes = {
-  question: PropTypes.object.isRequired,
-  earlier: PropTypes.array.isRequired,
-  canWrite: PropTypes.bool,
-  onPatch: PropTypes.func.isRequired,
 };
 
 /**

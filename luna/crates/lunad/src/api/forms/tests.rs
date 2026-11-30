@@ -315,8 +315,7 @@ fn a_section_the_respondent_never_reaches_is_not_required() {
     let doc: Map<String, Value> = serde_json::from_value(json!({
         "version": 2,
         "questions": [
-            { "id": "q_1", "type": "choice", "label": "Route", "config": { "options": ["A", "B"] },
-              "routes": { "B": "s_3" } },
+            { "id": "q_1", "type": "choice", "label": "Route", "config": { "options": ["A", "B"], "routes": { "B": "s_3" } } },
             { "id": "s_2", "type": "section", "label": "Only A" },
             { "id": "q_2", "type": "short_text", "label": "A details", "required": true },
             { "id": "s_3", "type": "section", "label": "Only B" },

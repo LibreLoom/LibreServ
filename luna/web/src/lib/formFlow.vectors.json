@@ -2,7 +2,7 @@
   {
     "name": "walks pages in order and stops at submit",
     "questions": [
-      { "id": "q1", "type": "choice", "routes": { "Skip": "s3" } },
+      { "id": "q1", "type": "choice", "config": { "routes": { "Skip": "s3" } } },
       { "id": "s2", "type": "section" },
       { "id": "q2", "type": "short_text", "required": true },
       { "id": "s3", "type": "section", "afterSection": "submit" },
@@ -24,7 +24,7 @@
   {
     "name": "a route jumps over the pages between",
     "questions": [
-      { "id": "q1", "type": "choice", "routes": { "Skip": "s3" } },
+      { "id": "q1", "type": "choice", "config": { "routes": { "Skip": "s3" } } },
       { "id": "s2", "type": "section" },
       { "id": "q2", "type": "short_text", "required": true },
       { "id": "s3", "type": "section", "afterSection": "submit" },
@@ -145,8 +145,8 @@
   {
     "name": "the first routed question on a page decides",
     "questions": [
-      { "id": "q1", "type": "choice", "routes": { "A": "s3" } },
-      { "id": "q2", "type": "dropdown", "routes": { "A": "s2" } },
+      { "id": "q1", "type": "choice", "config": { "routes": { "A": "s3" } } },
+      { "id": "q2", "type": "dropdown", "config": { "routes": { "A": "s2" } } },
       { "id": "s2", "type": "section", "afterSection": "submit" },
       { "id": "qa", "type": "short_text" },
       { "id": "s3", "type": "section" },

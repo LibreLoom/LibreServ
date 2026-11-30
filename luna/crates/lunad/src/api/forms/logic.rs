@@ -535,7 +535,9 @@ fn resolve_page(
             continue;
         }
         let (Some(routes), Some(answer)) = (
-            item.get("routes").and_then(|r| r.as_object()),
+            item.get("config")
+                .and_then(|c| c.get("routes"))
+                .and_then(|r| r.as_object()),
             answers.get(id_of(item)).and_then(|a| a.as_str()),
         ) else {
             continue;
@@ -610,6 +612,27 @@ fn reachable_pages(
     reachable
 }
 
+/// The ids of every block (section or item) on a page the respondent could
+/// have visited for these answers. Pages with a hidden section or no visible
+/// item are skipped, and the walk follows the same rules as `reachablePages`
+/// in `formRouting.js`. Blocks on other pages are left out, so the server
+/// never requires an answer the respondent could not be asked for.
+pub(super) fn reachable_item_ids(
+    items: &[&Value],
+    answers: &Map<String, Value>,
+    states: &HashMap<String, QuestionState>,
+) -> HashSet<String> {
+    let pages = split_pages(items);
+    let reachable = reachable_pages(&pages, answers, states);
+    pages
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| reachable.contains(index))
+        .flat_map(|(_, page)| page.section.into_iter().chain(page.items.iter().copied()))
+        .map(|block| id_of(block).to_string())
+        .collect()
+}
+
 /// The state of every block for these answers. Mirrors `computeFlow` in
 /// `formFlow.js`: `item_states` first, then page routing. A block on a page
 /// the respondent never reaches is hidden, not required and disabled, and a
@@ -620,21 +643,18 @@ pub fn compute_flow(
     today: &str,
 ) -> HashMap<String, QuestionState> {
     let mut states = item_states(questions, answers, today);
-    let pages = split_pages(questions);
-    let reachable = reachable_pages(&pages, answers, &states);
-    for (index, page) in pages.iter().enumerate() {
-        for block in page.section.iter().chain(page.items.iter()) {
-            let id = id_of(block).to_string();
-            if !reachable.contains(&index) {
-                states.insert(id, UNREACHED);
-            } else if block
-                .get("type")
-                .and_then(|t| t.as_str())
-                .is_some_and(is_layout_type)
-                && let Some(state) = states.get_mut(&id)
-            {
-                state.required = false;
-            }
+    let reachable = reachable_item_ids(questions, answers, &states);
+    for block in questions {
+        let id = id_of(block).to_string();
+        if !reachable.contains(&id) {
+            states.insert(id, UNREACHED);
+        } else if block
+            .get("type")
+            .and_then(|t| t.as_str())
+            .is_some_and(is_layout_type)
+            && let Some(state) = states.get_mut(&id)
+        {
+            state.required = false;
         }
     }
     states
@@ -729,7 +749,7 @@ mod tests {
 
     fn flow_form() -> Vec<Value> {
         vec![
-            json!({ "id": "q1", "type": "choice", "routes": { "Skip": "s3" } }),
+            json!({ "id": "q1", "type": "choice", "config": { "routes": { "Skip": "s3" } } }),
             json!({ "id": "s2", "type": "section" }),
             json!({ "id": "q2", "type": "short_text", "required": true }),
             json!({ "id": "s3", "type": "section", "afterSection": "submit" }),
@@ -1002,5 +1022,256 @@ mod tests {
         let got = states(&form, json!({ "q1": "x" }));
         assert!(got["q2"].visible && !got["q2"].required);
         assert!(got["q3"].visible);
+    }
+
+    fn route_text(id: &str) -> Value {
+        json!({ "id": id, "type": "short_text" })
+    }
+
+    fn route_section(id: &str, after: Option<&str>) -> Value {
+        match after {
+            Some(target) => json!({ "id": id, "type": "section", "afterSection": target }),
+            None => json!({ "id": id, "type": "section" }),
+        }
+    }
+
+    fn route_choice(id: &str, routes: Value) -> Value {
+        json!({ "id": id, "type": "choice", "config": { "routes": routes } })
+    }
+
+    /// Show an item only when `question` equals `value`.
+    fn shown_when(mut item: Value, question: &str, value: &str) -> Value {
+        item["logic"] = json!({
+            "conditions": group("and", vec![eq(question, value)]),
+            "actions": ["show"]
+        });
+        item
+    }
+
+    /// The reachable block ids for a form and answers, sorted.
+    fn reachable_ids(form: &[Value], given: Value) -> Vec<String> {
+        let list: Vec<&Value> = form.iter().collect();
+        let given = answers(given);
+        let states = item_states(&list, &given, TODAY);
+        let mut ids: Vec<String> = reachable_item_ids(&list, &given, &states)
+            .into_iter()
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    fn sorted(ids: &[&str]) -> Vec<String> {
+        let mut out: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn reachable_with_no_sections_is_every_item() {
+        let form = vec![route_text("a"), route_text("b")];
+        assert_eq!(reachable_ids(&form, json!({})), sorted(&["a", "b"]));
+    }
+
+    #[test]
+    fn reachable_includes_page_zero_and_each_section_block() {
+        let form = vec![route_text("a"), route_section("s1", None), route_text("b")];
+        assert_eq!(reachable_ids(&form, json!({})), sorted(&["a", "s1", "b"]));
+    }
+
+    #[test]
+    fn reachable_stops_at_submit() {
+        let form = vec![
+            route_text("q1"),
+            route_section("s1", Some("submit")),
+            route_text("q2"),
+            route_section("s2", None),
+            route_text("q3"),
+        ];
+        assert_eq!(reachable_ids(&form, json!({})), sorted(&["q1", "s1", "q2"]));
+    }
+
+    #[test]
+    fn reachable_follows_a_forward_jump() {
+        let form = vec![
+            route_text("q1"),
+            route_section("s1", Some("s3")),
+            route_text("q2"),
+            route_section("s2", None),
+            route_text("q3"),
+            route_section("s3", None),
+            route_text("q4"),
+        ];
+        assert_eq!(
+            reachable_ids(&form, json!({})),
+            sorted(&["q1", "s1", "s3", "q4"])
+        );
+    }
+
+    #[test]
+    fn reachable_follows_a_backward_jump_and_stops_at_the_loop() {
+        let form = vec![
+            route_text("q1"),
+            route_section("s1", None),
+            route_text("q2"),
+            route_section("s2", Some("s1")),
+            route_text("q3"),
+        ];
+        assert_eq!(
+            reachable_ids(&form, json!({})),
+            sorted(&["q1", "s1", "q2", "s2", "q3"])
+        );
+    }
+
+    #[test]
+    fn reachable_treats_a_missing_section_target_as_continue() {
+        let form = vec![
+            route_text("q1"),
+            route_section("s1", Some("gone")),
+            route_text("q2"),
+            route_section("s2", None),
+            route_text("q3"),
+        ];
+        assert_eq!(
+            reachable_ids(&form, json!({})),
+            sorted(&["q1", "s1", "q2", "s2", "q3"])
+        );
+        let short = vec![
+            route_text("q1"),
+            route_section("s1", Some("gone")),
+            route_text("q2"),
+        ];
+        assert_eq!(reachable_ids(&short, json!({})), sorted(&["q1", "s1", "q2"]));
+    }
+
+    #[test]
+    fn reachable_follows_an_answer_route() {
+        let form = vec![
+            route_choice("c1", json!({ "Yes": "s3", "No": "submit" })),
+            route_section("s1", None),
+            route_text("q2"),
+            route_section("s2", None),
+            route_text("q3"),
+            route_section("s3", None),
+            route_text("q4"),
+        ];
+        assert_eq!(
+            reachable_ids(&form, json!({ "c1": "Yes" })),
+            sorted(&["c1", "s3", "q4"])
+        );
+        assert_eq!(
+            reachable_ids(&form, json!({ "c1": "No" })),
+            sorted(&["c1"])
+        );
+    }
+
+    #[test]
+    fn reachable_ignores_a_route_on_a_hidden_question() {
+        let form = vec![
+            shown_when(route_choice("c1", json!({ "Yes": "submit" })), "q0", "never"),
+            route_section("s1", None),
+            route_text("q2"),
+        ];
+        // Page 0 holds only the hidden question, so it is skipped and the
+        // person continues to s1 as if the route were not there.
+        assert_eq!(
+            reachable_ids(&form, json!({ "c1": "Yes" })),
+            sorted(&["s1", "q2"])
+        );
+    }
+
+    #[test]
+    fn reachable_treats_a_route_to_a_missing_section_as_continue() {
+        let form = vec![
+            route_choice("c1", json!({ "Yes": "gone" })),
+            route_section("s1", None),
+            route_text("q2"),
+            route_section("s2", None),
+            route_text("q3"),
+        ];
+        assert_eq!(
+            reachable_ids(&form, json!({ "c1": "Yes" })),
+            sorted(&["c1", "s1", "q2", "s2", "q3"])
+        );
+    }
+
+    #[test]
+    fn reachable_passes_over_a_hidden_section() {
+        let form = vec![
+            route_text("q0"),
+            shown_when(route_section("s1", None), "q0", "yes"),
+            route_text("qa"),
+            route_section("s2", None),
+            route_text("qb"),
+        ];
+        assert_eq!(
+            reachable_ids(&form, json!({})),
+            sorted(&["q0", "s2", "qb"])
+        );
+        assert_eq!(
+            reachable_ids(&form, json!({ "q0": "yes" })),
+            sorted(&["q0", "s1", "qa", "s2", "qb"])
+        );
+    }
+
+    #[test]
+    fn reachable_skips_an_empty_section_page() {
+        let form = vec![
+            route_text("q0"),
+            route_section("s1", None),
+            route_section("s2", None),
+            route_text("qb"),
+        ];
+        assert_eq!(reachable_ids(&form, json!({})), sorted(&["q0", "s2", "qb"]));
+    }
+
+    #[test]
+    fn reachable_does_not_count_a_page_whose_items_are_all_hidden() {
+        let form = vec![
+            route_text("q0"),
+            route_section("s1", None),
+            shown_when(route_text("qa"), "q0", "yes"),
+            route_section("s2", None),
+            route_text("qb"),
+        ];
+        assert_eq!(reachable_ids(&form, json!({})), sorted(&["q0", "s2", "qb"]));
+    }
+
+    #[test]
+    fn reachable_ends_when_empty_pages_cycle() {
+        let form = vec![
+            route_text("q0"),
+            route_section("s1", Some("s2")),
+            route_section("s2", Some("s1")),
+        ];
+        assert_eq!(reachable_ids(&form, json!({})), sorted(&["q0"]));
+    }
+
+    #[test]
+    fn reachable_ends_when_a_route_points_back_to_the_same_page() {
+        let form = vec![
+            route_text("q0"),
+            route_section("s1", None),
+            route_choice("c1", json!({ "Yes": "s1" })),
+            route_section("s2", None),
+            route_text("q2"),
+        ];
+        assert_eq!(
+            reachable_ids(&form, json!({ "c1": "Yes" })),
+            sorted(&["q0", "s1", "c1"])
+        );
+    }
+
+    #[test]
+    fn compute_flow_hides_and_unrequires_blocks_on_unreached_pages() {
+        let form = vec![
+            route_choice("c1", json!({ "No": "submit" })),
+            route_section("s1", None),
+            json!({ "id": "q1", "type": "short_text", "required": true }),
+        ];
+        let list: Vec<&Value> = form.iter().collect();
+        let flow = compute_flow(&list, &answers(json!({ "c1": "No" })), TODAY);
+        assert!(!flow["s1"].visible && !flow["s1"].required && !flow["s1"].enabled);
+        assert!(!flow["q1"].visible && !flow["q1"].required && !flow["q1"].enabled);
+        assert!(flow["c1"].visible);
     }
 }

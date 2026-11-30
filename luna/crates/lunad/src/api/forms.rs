@@ -70,7 +70,7 @@ pub const FORM_FILE_SUFFIX: &str = ".lunaform";
 /// Highest `.lunaform` envelope version this build understands. The browser
 /// (`FORM_DOC_VERSION` in `web/src/lib/formDocument.js`) writes the same number;
 /// the two move together.
-const FORM_DOC_VERSION: i64 = 3;
+const FORM_DOC_VERSION: i64 = 4;
 
 /// A form is a hand-editable JSON file — refuse absurdly large ones.
 const MAX_FORM_BYTES: u64 = 1024 * 1024;

@@ -33,6 +33,7 @@ import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
 import FormBuilder from "./FormBuilder.jsx";
 import { driveSource, FileSourceProvider, shareSource } from "../../../lib/fileSource.jsx";
+import { patchFormQuestion } from "../../../lib/formYDoc.js";
 
 vi.mock("../../share/ShareSheet.jsx", () => ({
   default: ({ startWithNewLink }) => (
@@ -46,6 +47,13 @@ vi.mock("../../../lib/api.js", async (importOriginal) => ({
   ...(await importOriginal()),
   putBinaryProgress: vi.fn(async () => ({ received: 4 })),
 }));
+
+// Wrap the real Y.Doc writers so the logic test can see what the builder asks
+// for; everything else still writes the actual document.
+vi.mock("../../../lib/formYDoc.js", async (importOriginal) => {
+  const actual = /** @type {typeof import("../../../lib/formYDoc.js")} */ (await importOriginal());
+  return { ...actual, patchFormQuestion: vi.fn(actual.patchFormQuestion) };
+});
 
 const FORM_DOC = JSON.stringify({
   version: 1,
@@ -469,6 +477,64 @@ describe("FormBuilder editing", () => {
     fireEvent.click(await screen.findByRole("option", { name: /Checkboxes/ }));
     await waitFor(() => expect(screen.getByDisplayValue("Salad")).toBeInTheDocument());
     expect(screen.getByDisplayValue("Soup")).toBeInTheDocument();
+  });
+
+  it("adding a rule writes the new logic shape to the question and shows Has logic", async () => {
+    stubForm();
+    mountBuilder();
+    await screen.findByDisplayValue("Anything else?");
+    // The first question has nothing above it, so only the second offers a rule.
+    fireEvent.click(screen.getByRole("button", { name: "Add logic" }));
+    await waitFor(() =>
+      expect(patchFormQuestion).toHaveBeenCalledWith(expect.anything(), "q_b", {
+        logic: {
+          conditions: { type: "group", operator: "and", items: [] },
+          actions: ["show"],
+        },
+      }),
+    );
+    expect(await screen.findByText("Has logic")).toBeInTheDocument();
+  });
+
+  it("sets a question's width and where a section goes next", async () => {
+    stubFetch((u) => {
+      if (u.includes("/files/content")) {
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            title: "Potluck",
+            settings: {},
+            questions: [
+              { v: 1, id: "q_a", type: "choice", label: "Dish?", config: { options: ["Salad", "Soup"] } },
+              { v: 1, id: "s_2", type: "section", label: "Extras" },
+              { v: 1, id: "q_b", type: "short_text", label: "Drink?", config: {} },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("/api/v1/forms/summary")) return json({ total: 0, questions: [] });
+      if (u.includes("/api/v1/forms/responses")) return json({ responses: [], total: 0, next_offset: null });
+      return json({}, 404);
+    });
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+    fireEvent.click(screen.getAllByRole("radio", { name: "Half width" })[0]);
+    await waitFor(() =>
+      expect(patchFormQuestion).toHaveBeenCalledWith(expect.anything(), "q_a", { width: "half" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "After this section" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Submit the form" }));
+    await waitFor(() =>
+      expect(patchFormQuestion).toHaveBeenCalledWith(expect.anything(), "s_2", { afterSection: "submit" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Where Soup goes/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "Extras" }));
+    await waitFor(() =>
+      expect(patchFormQuestion).toHaveBeenCalledWith(expect.anything(), "q_a", {
+        config: { routes: { Soup: "s_2" } },
+      }),
+    );
   });
 });
 

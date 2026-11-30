@@ -13,8 +13,7 @@ const section = (id, extra = {}) => ({ id, type: "section", label: id, ...extra 
 const choice = (id, routes, extra = {}) => ({
   id,
   type: "choice",
-  config: { options: ["Yes", "No", "Maybe"] },
-  routes,
+  config: { options: ["Yes", "No", "Maybe"], routes },
   ...extra,
 });
 
@@ -239,7 +238,7 @@ describe("nextPageIndex with answer routes", () => {
 
   it("reads dropdown routes the same way", () => {
     const pages = buildPages([
-      { id: "d1", type: "dropdown", config: { options: ["A"] }, routes: { A: "s2" } },
+      { id: "d1", type: "dropdown", config: { options: ["A"], routes: { A: "s2" } } },
       section("s1"),
       text("q2"),
       section("s2"),
