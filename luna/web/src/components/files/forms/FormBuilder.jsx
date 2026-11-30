@@ -31,6 +31,7 @@ import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import ShareSheet from "../../share/ShareSheet.jsx";
 import EditorLoadingScreen from "../EditorLoadingScreen.jsx";
+import FormBehaviorSettings from "./FormBehaviorSettings.jsx";
 import FormResponses from "./FormResponses.jsx";
 import LayoutBlockCard, { WidthToggle } from "./LayoutBlockCard.jsx";
 import LogicEditor from "./LogicEditor.jsx";
@@ -86,6 +87,8 @@ import {
 } from "../../../lib/formYDoc.js";
 import { fileSourceScope, requireOk, useFileSource } from "../../../lib/fileSource.jsx";
 import { parentPath } from "../../../lib/paths.js";
+import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
+import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
@@ -912,6 +915,7 @@ function BuilderSession({
                             inputTotal={numbering.inputTotal}
                             pageNumber={numbering.pages.get(id) ?? 0}
                             canWrite={canWrite}
+                            showQuestionIds={settings.prefillFromUrl === true}
                             autoFocus={focusNewId === id}
                             onFocused={() => setFocusNewId("")}
                             responses={responses}
@@ -1113,6 +1117,12 @@ function BuilderSession({
                         />
                       </div>
                     </SettingsGroup>
+
+                    <FormBehaviorSettings
+                      settings={settings}
+                      canWrite={canWrite}
+                      onSetting={setSetting}
+                    />
                   </Motion.section>
                 </div>
               )}
@@ -1379,6 +1389,7 @@ function QuestionCard({
   sections = EMPTY_LIST,
   variables = EMPTY_LIST,
   watchers = [],
+  showQuestionIds = false,
   imageHref,
   onFocus,
   onBlur,
@@ -1445,6 +1456,8 @@ function QuestionCard({
 
   const kind = info.kind;
   const isInput = kind === "input";
+  /** The id hint shows only while the form fills answers from the link. */
+  const idHintShown = showQuestionIds && isInput;
   const canRoute = (question.type === "choice" || question.type === "dropdown") && sections.length > 0;
   /** A picture on a question or a layout block, as the respondent sees it. */
   const renderPicture = () => (
@@ -1563,6 +1576,16 @@ function QuestionCard({
           <span className="font-mono text-xs font-normal">
             {number} of {inputTotal}
           </span>
+        ) : null}
+        {idHintShown ? (
+          <InfoHint
+            label={`Link id for question ${number}`}
+            content={
+              <>
+                Add <InlinePill>?{question.id}=answer</InlinePill> to the link to fill this answer.
+              </>
+            }
+          />
         ) : null}
         {Array.isArray(question.logic?.actions) && question.logic.actions.length > 0 ? (
           <Pill variant="muted">Has logic</Pill>

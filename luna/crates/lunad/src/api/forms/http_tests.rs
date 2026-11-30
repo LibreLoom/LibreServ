@@ -1594,6 +1594,23 @@ const NUMBERED_DOC: &str = r#"{
     ]
 }"#;
 
+/// Asserts `text` is a version 4, RFC 4122 UUID in lowercase 8-4-4-4-12 hex.
+fn assert_v4_uuid(text: &str) {
+    let parts: Vec<&str> = text.split('-').collect();
+    let lengths: Vec<usize> = parts.iter().map(|p| p.len()).collect();
+    assert_eq!(lengths, vec![8, 4, 4, 4, 12], "shape of {text}");
+    assert!(
+        text.chars()
+            .all(|c| c == '-' || c.is_ascii_digit() || ('a'..='f').contains(&c)),
+        "lowercase hex in {text}"
+    );
+    assert_eq!(&parts[2][0..1], "4", "version nibble in {text}");
+    assert!(
+        matches!(&parts[3][0..1], "8" | "9" | "a" | "b"),
+        "variant bits in {text}"
+    );
+}
+
 #[tokio::test]
 async fn numbered_and_id_questions_are_filled_by_luna_and_survive_edits() {
     let mount = tempfile::tempdir().unwrap();
@@ -1615,7 +1632,7 @@ async fn numbered_and_id_questions_are_filled_by_luna_and_survive_edits() {
     let first = body_json(res).await;
     assert_eq!(first["generated"]["q_2"], 1);
     assert_ne!(first["generated"]["q_3"], "mine");
-    assert_eq!(first["generated"]["q_3"].as_str().unwrap().len(), 36);
+    assert_v4_uuid(first["generated"]["q_3"].as_str().unwrap());
 
     let res = call(
         &app,
@@ -1628,6 +1645,9 @@ async fn numbered_and_id_questions_are_filled_by_luna_and_survive_edits() {
     .await;
     let second = body_json(res).await;
     assert_eq!(second["generated"]["q_2"], 2);
+    assert_v4_uuid(second["generated"]["q_3"].as_str().unwrap());
+    // Each new response gets its own ID, never the one before it.
+    assert_ne!(first["generated"]["q_3"], second["generated"]["q_3"]);
 
     // An edit keeps the number and the ID it was given.
     let edit_token = first["edit_token"].as_str().unwrap();

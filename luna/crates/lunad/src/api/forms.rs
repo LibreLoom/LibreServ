@@ -1558,6 +1558,8 @@ fn summary_response(
                                 | "rating"
                                 | "scale"
                                 | "slider"
+                                | "matrix"
+                                | "ranking"
                         )
                     )
                 })
@@ -2418,9 +2420,23 @@ async fn respond_submit_inner(
     })))
 }
 
-/// A fresh random ID for a `uuid` question.
+/// A fresh random ID for a `uuid` question: a version 4 UUID in the usual
+/// 8-4-4-4-12 hex form, drawn from the OS random source.
 fn new_uuid() -> String {
-    uuid::Uuid::new_v4().to_string()
+    let mut bytes = [0u8; 16];
+    argon2::password_hash::rand_core::OsRng.fill_bytes(&mut bytes);
+    // Version 4 (random) and the RFC 4122 variant bits.
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 /// The values Luna wrote for the numbered and ID questions, read from a

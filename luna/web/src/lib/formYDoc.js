@@ -114,12 +114,14 @@ import {
  * One row per scalar config option. `text` is a Y.Text, so typed words merge.
  * `bool` is stored only when true. `number` is stored when finite, and above
  * zero when `positive`. `enum` is stored only when it is one of `values` and
- * not `fallback`, the default that has no key. A patch with null, "" or false
- * removes the key. A new scalar option is a new row here.
+ * not `fallback`, the default that has no key. `string` is a plain string
+ * (a code or a key, not typed prose, so it is not a Y.Text). A patch with null,
+ * "" or false removes the key. A new scalar option is a new row here.
  * @typedef {{
  *   key: string,
- *   kind: "text" | "bool" | "number" | "enum",
+ *   kind: "text" | "string" | "bool" | "number" | "enum",
  *   positive?: boolean,
+ *   integer?: boolean,
  *   values?: string[],
  *   fallback?: string,
  * }} ScalarRow
@@ -144,6 +146,13 @@ const CONFIG_SCALARS = [
   { key: "maxFiles", kind: "number", positive: true },
   { key: "maxFileMb", kind: "number", positive: true },
   { key: "allowedFiles", kind: "enum", values: ["images", "pdf", "both"], fallback: "both" },
+  // Payment question. amountMinor is whole smallest units (1250 is 12.50 dollars, 500 is 500 yen),
+  // never a float, and above zero. The builder and lunad both read this one field.
+  { key: "amountMode", kind: "enum", values: ["fixed", "formula"], fallback: "fixed" },
+  { key: "amountMinor", kind: "number", positive: true, integer: true },
+  { key: "amountFormula", kind: "text" },
+  { key: "currency", kind: "string" },
+  { key: "publishableKey", kind: "string" },
 ];
 
 const QUESTION_KEYS = [
@@ -432,10 +441,10 @@ function optionLabels(config) {
  * @param {unknown} value
  */
 function scalarStored(row, value) {
-  if (row.kind === "text") return typeof value === "string" && value !== "";
+  if (row.kind === "text" || row.kind === "string") return typeof value === "string" && value !== "";
   if (row.kind === "bool") return value === true;
   if (row.kind === "number") {
-    return typeof value === "number" && Number.isFinite(value) && (!row.positive || value > 0);
+    return typeof value === "number" && Number.isFinite(value) && (!row.positive || value > 0) && (!row.integer || Number.isInteger(value));
   }
   return typeof value === "string" && (row.values ?? []).includes(value) && value !== row.fallback;
 }

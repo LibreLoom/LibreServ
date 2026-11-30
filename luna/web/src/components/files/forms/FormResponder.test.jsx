@@ -1064,3 +1064,104 @@ describe("FormResponder answer types", () => {
     });
   });
 });
+
+describe("FormResponder number answers (rating, scale, slider)", () => {
+  it("picks a star rating, sends it as a number, and blocks sending while it is empty", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [{ id: "q_r", type: "rating", label: "How was it", required: true, config: { max: 5 } }],
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Send answers/i }));
+    expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
+    expect(lastPost(fetchMock)).toBeNull();
+
+    fireEvent.click(screen.getByRole("radio", { name: "3 of 5 stars" }));
+    expect(screen.getByRole("radio", { name: "3 of 5 stars" })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_r: 3 });
+  });
+
+  it("treats a rating pressed a second time as cleared, which blocks sending", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [{ id: "q_r", type: "rating", label: "How was it", required: true, config: { max: 5 } }],
+    });
+
+    fireEvent.click(await screen.findByRole("radio", { name: "2 of 5 stars" }));
+    fireEvent.click(screen.getByRole("radio", { name: "2 of 5 stars" }));
+    expect(screen.getByRole("radio", { name: "2 of 5 stars" })).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
+    expect(lastPost(fetchMock)).toBeNull();
+  });
+
+  it("picks a number on a scale with end labels and sends it as a number", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        {
+          id: "q_s",
+          type: "scale",
+          label: "How likely to recommend",
+          required: true,
+          config: { min: 0, max: 10, minLabel: "Not likely", maxLabel: "Very likely" },
+        },
+      ],
+    });
+
+    expect(await screen.findByText("Not likely")).toBeInTheDocument();
+    expect(screen.getByText("Very likely")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "0" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "10" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "7" }));
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_s: 7 });
+  });
+
+  it("starts a slider unset, sends the chosen value as a number, and blocks sending while unset", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [
+        { id: "q_l", type: "slider", label: "Volume", required: true, config: { min: 0, max: 100, step: 5 } },
+      ],
+    });
+
+    expect(await screen.findByTestId("slider-value")).toHaveTextContent("Not set");
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
+    expect(lastPost(fetchMock)).toBeNull();
+
+    fireEvent.change(screen.getByRole("slider"), { target: { value: "40" } });
+    expect(screen.getByTestId("slider-value")).toHaveTextContent("40");
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    await screen.findByText(/Response submitted/i);
+    expect(lastPost(fetchMock).answers).toEqual({ q_l: 40 });
+  });
+
+  it("clears a slider answer with Clear and blocks sending again", async () => {
+    const fetchMock = sendOk();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [{ id: "q_l", type: "slider", label: "Volume", required: true, config: { min: 0, max: 100 } }],
+    });
+
+    fireEvent.change(await screen.findByRole("slider"), { target: { value: "25" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByTestId("slider-value")).toHaveTextContent("Not set");
+    fireEvent.click(screen.getByRole("button", { name: /Send answers/i }));
+    expect(await screen.findByText("This one needs an answer.")).toBeInTheDocument();
+    expect(lastPost(fetchMock)).toBeNull();
+  });
+});

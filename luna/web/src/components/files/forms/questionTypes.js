@@ -24,6 +24,7 @@ import {
   TextQuote,
   CircleDot,
   Clock,
+  CreditCard,
   FileCheck,
   FileText,
   Gauge,
@@ -99,6 +100,11 @@ import { computeFlow } from "../../../lib/formFlow.js";
  *   noFuture?: boolean,
  *   prefillToday?: boolean,
  *   shuffle?: boolean,
+ *   amountMode?: string,
+ *   amountMinor?: number,
+ *   amountFormula?: string,
+ *   currency?: string,
+ *   publishableKey?: string,
  *   [key: string]: any,
  * }} QuestionConfig
  */
@@ -347,6 +353,13 @@ export const QUESTION_TYPES = {
     generated: true,
     summary: "list",
   },
+  payment: {
+    kind: "input",
+    label: "Payment",
+    icon: CreditCard,
+    hint: "Takes a card payment with Stripe before the answer is saved.",
+    summary: "list",
+  },
   section: {
     kind: "section",
     label: "Section",
@@ -437,6 +450,8 @@ export const INPUT_TYPE_IDS = QUESTION_TYPE_IDS.filter((id) => QUESTION_TYPES[id
  * under it.
  * @type {{ title: string, types: string[] }[]}
  */
+// `payment` is left out until the responder payment input and lunad's Stripe
+// verification exist; a form with a required payment question could not be sent.
 export const ADDABLE_GROUPS = [
   { title: "Text", types: ["short_text", "long_text", "email", "phone", "url", "password"] },
   { title: "Choice", types: ["choice", "multi_choice", "dropdown", "yes_no", "agree", "toggle", "matrix", "ranking"] },
@@ -523,6 +538,8 @@ export function defaultConfig(type) {
       return { min: SCALE_DEFAULTS.scale.min, max: SCALE_DEFAULTS.scale.max };
     case "slider":
       return { ...SCALE_DEFAULTS.slider };
+    case "payment":
+      return { amountMode: "fixed", amountMinor: 1000, currency: "usd" };
     default:
       return {};
   }
@@ -595,6 +612,8 @@ export function isAnswered(question, value) {
   // A single checkbox is answered only once it is ticked: "required" means it must be checked.
   if (question?.type === "agree") return value === true;
   if (question?.type === "toggle") return typeof value === "boolean";
+  // A payment is answered once Stripe has returned its PaymentIntent id ("pi_...").
+  if (question?.type === "payment") return typeof value === "string" && value.trim() !== "";
   // A ranking counts only once every option has a place, like lunad's ranking check.
   if (question?.type === "ranking") {
     return Array.isArray(value) && value.length > 0 && value.length === answerOptions(question).length;
@@ -671,6 +690,8 @@ export function formatAnswer(question, value, separator = ", ", options = {}) {
     if (text === "") return "";
     return options.reveal ? text : PASSWORD_MASK;
   }
+  // A payment answer is the Stripe PaymentIntent id, shown as it is.
+  if (type === "payment") return String(value);
   if (type === "ranking" && Array.isArray(value)) {
     return value.map((item, i) => `${i + 1}. ${item}`).join(separator);
   }

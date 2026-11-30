@@ -33,7 +33,7 @@ import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
 import FormBuilder from "./FormBuilder.jsx";
 import { driveSource, FileSourceProvider, shareSource } from "../../../lib/fileSource.jsx";
-import { patchFormQuestion } from "../../../lib/formYDoc.js";
+import { patchFormQuestion, setFormSetting } from "../../../lib/formYDoc.js";
 
 vi.mock("../../share/ShareSheet.jsx", () => ({
   default: ({ startWithNewLink }) => (
@@ -52,7 +52,11 @@ vi.mock("../../../lib/api.js", async (importOriginal) => ({
 // for; everything else still writes the actual document.
 vi.mock("../../../lib/formYDoc.js", async (importOriginal) => {
   const actual = /** @type {typeof import("../../../lib/formYDoc.js")} */ (await importOriginal());
-  return { ...actual, patchFormQuestion: vi.fn(actual.patchFormQuestion) };
+  return {
+    ...actual,
+    patchFormQuestion: vi.fn(actual.patchFormQuestion),
+    setFormSetting: vi.fn(actual.setFormSetting),
+  };
 });
 
 const FORM_DOC = JSON.stringify({
@@ -438,6 +442,18 @@ describe("FormBuilder editing", () => {
     });
     expect(screen.getByDisplayValue("Salad")).toBeInTheDocument();
     expect(screen.getByDisplayValue("Soup")).toBeInTheDocument();
+  });
+
+  it("writes the submit button text from the form behavior card", async () => {
+    stubForm();
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+    fireEvent.change(screen.getByRole("textbox", { name: "Submit button text" }), {
+      target: { value: "Send it" },
+    });
+    await waitFor(() =>
+      expect(setFormSetting).toHaveBeenCalledWith(expect.anything(), "submitText", "Send it"),
+    );
   });
 
   it("adds a question from the shared menu, and has no notify setting", async () => {

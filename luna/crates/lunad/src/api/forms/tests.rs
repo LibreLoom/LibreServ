@@ -839,7 +839,7 @@ fn signature_submits_a_png_this_respondent_drew() {
 
 #[test]
 fn payment_is_never_accepted_without_server_verification() {
-    let payment = one("payment", json!({ "config": { "amount": 500, "currency": "usd" } }));
+    let payment = one("payment", json!({ "config": { "amountMinor": 500, "currency": "usd" } }));
     assert!(!accepted(payment.clone(), json!("pi_made_up")));
     assert!(!accepted(payment, json!("pi_3Example")));
 }

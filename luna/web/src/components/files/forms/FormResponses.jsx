@@ -17,8 +17,10 @@ import {
   isAllowedUploadName,
   isInputType,
   scaleRange,
+  summarizeAnswers,
   typeInfo,
 } from "./questionTypes.js";
+import { SummaryBody } from "./ResponseSummaries.jsx";
 import { apiErrorMessage } from "../../../lib/api.js";
 import { responseSentAt, responsesToCsv } from "../../../lib/formDocument.js";
 import { useFileSource } from "../../../lib/fileSource.jsx";
@@ -408,6 +410,8 @@ export default function FormResponses({
                     <BarSummary question={question} entry={entry} />
                   ) : info.summary === "rating" ? (
                     <RatingSummary question={question} entry={entry} />
+                  ) : info.summary === "matrix" || info.summary === "ranking" ? (
+                    <CountedSummary question={question} entry={entry} />
                   ) : (
                     <p className="text-sm">
                       {entry && entry.answered === 0
@@ -711,6 +715,29 @@ function RatingSummary({ question, entry }) {
 }
 
 RatingSummary.propTypes = { question: PropTypes.object.isRequired, entry: PropTypes.object };
+
+/**
+ * Matrix and ranking summaries. The server sends each distinct answer with
+ * its count over the whole answers file, so the records are rebuilt from those
+ * counts and the shared summary code does the rest.
+ *
+ * @param {{ question: FormQuestion, entry: FormSummaryQuestion | null }} props
+ */
+function CountedSummary({ question, entry }) {
+  const summary = useMemo(() => {
+    if (!entry) return null;
+    const records = [];
+    for (const item of entry.values) {
+      for (let i = 0; i < item.count; i += 1) records.push({ answers: { [question.id]: item.value } });
+    }
+    return summarizeAnswers(question, records);
+  }, [question, entry]);
+  if (!summary) return null;
+  if (!summary.answered) return <p className="text-sm">No answers yet.</p>;
+  return <SummaryBody summary={summary} />;
+}
+
+CountedSummary.propTypes = { question: PropTypes.object.isRequired, entry: PropTypes.object };
 
 /**
  * One bar per row: a label, a bar sized by share, and the count with its percentage.

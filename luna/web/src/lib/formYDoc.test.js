@@ -1026,6 +1026,103 @@ describe("formYDoc", () => {
     two.destroy();
   });
 
+  it("round-trips a payment question's config, with the formula as text and the amount as whole smallest units", () => {
+    const config = {
+      amountMode: "formula",
+      amountMinor: 1250,
+      amountFormula: "{q_1} * 2 + {v_fee}",
+      currency: "eur",
+      publishableKey: "pk_test_51Example",
+    };
+    const raw = JSON.stringify({ version: 4, title: "T", questions: [
+      { id: "q_1", type: "number", label: "Seats", config: {} },
+      { id: "p", type: "payment", label: "Pay", config },
+    ] });
+    const doc = new Y.Doc();
+    seedForm(doc, raw);
+    const stored = formMap(doc).get("questions").get(1).get("config");
+    expect(stored.get("amountMode")).toBe("formula");
+    expect(stored.get("amountMinor")).toBe(1250);
+    expect(stored.get("amountFormula")).toBeInstanceOf(Y.Text);
+    expect(stored.get("currency")).toBe("eur");
+    expect(stored.get("publishableKey")).toBe("pk_test_51Example");
+    const read = readForm(doc).questions[1];
+    expect(read.type).toBe("payment");
+    expect(read.config).toEqual(config);
+    expect(JSON.parse(serializeForm(doc)).questions[1].config).toEqual(config);
+    doc.destroy();
+  });
+
+  it("stores a fixed amount mode as no key, and drops an amount that is not above zero", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 4, title: "T", questions: [
+      { id: "p", type: "payment", label: "Pay", config: { amountMode: "fixed", amountMinor: 0, currency: "usd" } },
+    ] }));
+    const config = formMap(doc).get("questions").get(0).get("config");
+    expect(config.has("amountMode")).toBe(false);
+    expect(config.has("amountMinor")).toBe(false);
+    expect(readForm(doc).questions[0].config).toEqual({ currency: "usd" });
+    doc.destroy();
+  });
+
+  it("drops a fractional amountMinor and keeps a zero-decimal amount whole", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 4, title: "T", questions: [
+      { id: "a", type: "payment", label: "Pay", config: { amountMinor: 12.5, currency: "usd" } },
+      { id: "b", type: "payment", label: "Pay", config: { amountMinor: 500, currency: "jpy" } },
+    ] }));
+    const questions = formMap(doc).get("questions");
+    expect(questions.get(0).get("config").has("amountMinor")).toBe(false);
+    expect(questions.get(1).get("config").get("amountMinor")).toBe(500);
+    expect(readForm(doc).questions[1].config).toEqual({ amountMinor: 500, currency: "jpy" });
+    doc.destroy();
+  });
+
+  it("patches each payment config key, and clears it with null, empty or an invalid value", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, JSON.stringify({ version: 4, title: "T", questions: [
+      { id: "p", type: "payment", label: "Pay", config: {} },
+    ] }));
+    patchFormQuestion(doc, "p", {
+      config: /** @type {any} */ ({
+        amountMode: "formula", amountMinor: 2500, amountFormula: "{q_1} * 5", currency: "gbp", publishableKey: "pk_test_abc",
+      }),
+    });
+    let config = readForm(doc).questions[0].config;
+    expect(config).toEqual({
+      amountMode: "formula", amountMinor: 2500, amountFormula: "{q_1} * 5", currency: "gbp", publishableKey: "pk_test_abc",
+    });
+    patchFormQuestion(doc, "p", {
+      config: /** @type {any} */ ({
+        amountMode: "fixed", amountMinor: -3, amountFormula: "", currency: "", publishableKey: null,
+      }),
+    });
+    expect(readForm(doc).questions[0].config).toEqual({});
+    patchFormQuestion(doc, "p", {
+      config: /** @type {any} */ ({ amountMode: "sometimes", amountMinor: 999 }),
+    });
+    config = readForm(doc).questions[0].config;
+    expect(config).toEqual({ amountMinor: 999 });
+    doc.destroy();
+  });
+
+  it("merges two people typing into one payment formula", () => {
+    const one = new Y.Doc();
+    const two = new Y.Doc();
+    seedForm(one, JSON.stringify({ version: 4, title: "T", questions: [
+      { id: "p", type: "payment", label: "Pay", config: { amountMode: "formula", amountFormula: "{q_1} * 2" } },
+    ] }));
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    patchFormQuestion(one, "p", { config: { amountFormula: "{q_1} * 2 + 1" } });
+    patchFormQuestion(two, "p", { config: { amountFormula: "{q_2} * 2" } });
+    Y.applyUpdate(one, Y.encodeStateAsUpdate(two));
+    Y.applyUpdate(two, Y.encodeStateAsUpdate(one));
+    expect(readForm(one).questions[0].config.amountFormula).toBe("{q_2} * 2 + 1");
+    expect(readForm(two)).toEqual(readForm(one));
+    one.destroy();
+    two.destroy();
+  });
+
   describe("form behavior settings", () => {
     const custom = {
       submitText: "Send it",
