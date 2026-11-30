@@ -629,11 +629,7 @@ fn nameservers() -> Vec<SocketAddr> {
 fn parse_resolv_conf(text: &str) -> Vec<SocketAddr> {
     let mut servers = Vec::new();
     for line in text.lines() {
-        let line = line
-            .split(['#', ';'])
-            .next()
-            .unwrap_or_default()
-            .trim();
+        let line = line.split(['#', ';']).next().unwrap_or_default().trim();
         let mut fields = line.split_whitespace();
         if fields.next() != Some("nameserver") {
             continue;
