@@ -61,7 +61,7 @@ object LunaApi {
         /** The name to show in a list: the label, plus why it can't be used. */
         val displayName: String get() = if (unavailable == null) label else "$label ($unavailable)"
     }
-    data class FileEntry(val name: String, val kind: String) {
+    data class FileEntry(val name: String, val kind: String, val isPrivate: Boolean = false) {
         val isDir: Boolean get() = kind == "dir"
     }
 
@@ -187,9 +187,16 @@ object LunaApi {
         return parseFiles(String(result.body, Charsets.UTF_8))
     }
 
-    fun mkdir(baseUrl: String, token: String, driveId: String, path: String) {
+    /**
+     * Create a folder. With [isPrivate], only the person who makes it and the
+     * people it is shared with can see it.
+     */
+    fun mkdir(baseUrl: String, token: String, driveId: String, path: String, isPrivate: Boolean = false) {
         val encId = java.net.URLEncoder.encode(driveId, Charsets.UTF_8.name()).replace("+", "%20")
-        val body = JSONObject().apply { put("path", path) }
+        val body = JSONObject().apply {
+            put("path", path)
+            if (isPrivate) put("private", true)
+        }
         try {
             post(baseUrl, "/api/v1/drives/$encId/files/mkdir", body.toString(), token)
         } catch (e: ApiException) {
@@ -315,7 +322,7 @@ object LunaApi {
             val name = JsonFields.string(obj, "name").orEmpty()
             if (name.isEmpty()) continue
             val kind = JsonFields.string(obj, "kind").orEmpty().ifEmpty { "file" }
-            out.add(FileEntry(name, kind))
+            out.add(FileEntry(name, kind, JsonFields.bool(obj, "private") == true))
         }
         return out
     }

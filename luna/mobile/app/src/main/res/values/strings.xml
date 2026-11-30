@@ -76,6 +76,9 @@
     <string name="use_this_folder">Use this folder</string>
     <string name="new_folder">New folder</string>
     <string name="new_folder_help">Type only the folder name. You cannot type a path.</string>
+    <string name="new_private_folder">New private folder</string>
+    <string name="new_private_folder_help">Type only the folder name. Only you and the people you share it with can see it.</string>
+    <string name="private_folder_mark">Private</string>
     <string name="folder_name_hint">Folder name</string>
     <string name="folder_name_empty">Enter a folder name, then tap Create.</string>
     <string name="folder_name_invalid">A folder name cannot contain / or \\, and cannot be only a dot (.) or two dots (..).</string>
@@ -85,6 +88,7 @@
     <string name="folder_path_fmt">%1$s · %2$s</string>
     <string name="loading_folders">Loading folders…</string>
     <string name="creating_folder">Creating folder…</string>
+    <string name="creating_private_folder">Creating private folder…</string>
     <string name="open_folder_mark">›</string>
     <string name="tap_a_folder">Tap a folder to open it, or tap Use this folder to choose the folder you are in.</string>
     <string name="folder_empty">No folders here. You can still use this folder, or create a new one.</string>

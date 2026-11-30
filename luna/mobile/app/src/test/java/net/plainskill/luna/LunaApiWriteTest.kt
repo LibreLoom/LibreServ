@@ -107,6 +107,20 @@ class LunaApiWriteTest {
     }
 
     @Test
+    fun mkdirCanMakeTheFolderPrivate() {
+        replies["POST /api/v1/drives/d1/files/mkdir"] = 200 to "{}"
+        LunaApi.mkdir(base, "tok", "d1", "Letters", isPrivate = true)
+        assertTrue(String(seen.single().body).contains("\"private\":true"))
+    }
+
+    @Test
+    fun mkdirLeavesAnOrdinaryFolderUnmarked() {
+        replies["POST /api/v1/drives/d1/files/mkdir"] = 200 to "{}"
+        LunaApi.mkdir(base, "tok", "d1", "Letters")
+        assertTrue(!String(seen.single().body).contains("private"))
+    }
+
+    @Test
     fun mkdirEncodesTheDriveId() {
         replies["POST /api/v1/drives/my%20drive/files/mkdir"] = 200 to "{}"
         LunaApi.mkdir(base, "tok", "my drive", "x")
