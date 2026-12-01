@@ -27,6 +27,13 @@ function answer(status) {
   })));
 }
 
+function fail() {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "boom" }), {
+    status: 500,
+    headers: { "Content-Type": "application/json" },
+  })));
+}
+
 describe("RemoteCategory", () => {
   afterEach(() => {
     mockRole = "admin";
@@ -39,12 +46,45 @@ describe("RemoteCategory", () => {
 
     expect(await screen.findByText("Not paired")).toBeInTheDocument();
     expect(screen.getByText(/Pair this Luna in Luna Connect with its device token/)).toBeInTheDocument();
+    expect(screen.getByText(/disconnect it there first/)).toBeInTheDocument();
     expect(screen.getByText("No public address yet")).toBeInTheDocument();
     expect(screen.queryByDisplayValue(/^https:/)).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open Luna Connect/i })).toHaveAttribute(
       "href",
       "https://connect.luna.libreloom.org",
     );
+  });
+
+  it("sends an Admin to the device token when none is saved", async () => {
+    answer({ state: "unbound", paired: false, connect_active: false, device_token_set: false });
+    renderPage();
+
+    expect(await screen.findByText(/Set the device token in/)).toBeInTheDocument();
+    expect(screen.getByText("Advanced")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open Device token/i })).toHaveAttribute(
+      "href",
+      "/settings#about",
+    );
+    expect(screen.queryByRole("link", { name: /Open Luna Connect/i })).not.toBeInTheDocument();
+  });
+
+  it("waits while Luna Connect finishes pairing", async () => {
+    answer({ state: "pairing", paired: false, connect_active: false, device_token_set: true });
+    renderPage();
+
+    expect(await screen.findByText("Luna Connect is waiting for Luna to finish pairing.")).toBeInTheDocument();
+    expect(screen.getByText("Pairing")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open Luna Connect/i })).toBeInTheDocument();
+  });
+
+  it("offers a retry when the pairing state can't load", async () => {
+    fail();
+    renderPage();
+
+    expect(await screen.findByText("Luna couldn't load the pairing state.")).toBeInTheDocument();
+    expect(screen.getByText("Couldn't check")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.queryByText("No public address yet")).toBeNull();
   });
 
   it("shows a copyable address and Manage CTA for a bound Luna", async () => {
