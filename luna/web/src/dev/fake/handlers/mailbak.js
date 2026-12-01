@@ -146,12 +146,12 @@ function statusJson(world, user, driveId, path) {
     problem: mb.problem || null,
     pending_deletes: setup ? 0 : staged.count,
     can_edit: hasCap(world, user, driveId, path, CAP_EDIT),
-    // Saved by the wizard, so Settings can show and edit the server. A fresh
-    // file has none yet, like lunad's status_json.
-    ...(mb.host ? { host: mb.host } : {}),
-    ...(mb.port ? { port: intOf(mb.port, 0) } : {}),
-    ...(mb.username ? { username: mb.username } : {}),
-    ...(mb.security ? { security: mb.security } : {}),
+    // Saved by the wizard, so Settings can show and edit the server. A file
+    // still in setup has none yet, like lunad's status_json.
+    ...(!setup && mb.host ? { host: mb.host } : {}),
+    ...(!setup && mb.port ? { port: intOf(mb.port, 0) } : {}),
+    ...(!setup && mb.username ? { username: mb.username } : {}),
+    ...(!setup && mb.security ? { security: mb.security } : {}),
   };
 }
 
