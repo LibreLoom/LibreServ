@@ -75,7 +75,10 @@ export default function useFileNavigation({ defaultFile = null, singleFile = fal
       }
       params.delete("select");
       params.delete("open");
-      setSearchParams(params);
+      // This only changes the query string on the same page. A push would
+      // make browser Back close the viewer first, needing a second press to
+      // leave the folder, so opening a file replaces the current entry.
+      setSearchParams(params, { replace: true });
     } else {
       params.delete("file");
       params.delete("open");

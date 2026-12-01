@@ -5,8 +5,11 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import useFileNavigation from "./useFileNavigation.js";
 
 function harness(entry, opts) {
+  const initialEntries = Array.isArray(entry) ? entry : [entry];
   const wrapper = ({ children }) => (
-    <MemoryRouter initialEntries={[entry]}>{children}</MemoryRouter>
+    <MemoryRouter initialEntries={initialEntries} initialIndex={initialEntries.length - 1}>
+      {children}
+    </MemoryRouter>
   );
   return renderHook(
     () => ({ nav: useFileNavigation(opts), go: useNavigate(), loc: useLocation() }),
@@ -93,6 +96,32 @@ describe("useFileNavigation", () => {
     expect(result.current.nav.path).toBe("docs");
     expect(result.current.nav.viewerPath).toBe("other/y.txt");
     expect(result.current.loc.search).toContain("file=other%2Fy.txt");
+  });
+
+  it("one Back leaves the folder after opening a file", () => {
+    const { result } = harness(["/dashboard", "/files/d1?path=docs"]);
+    act(() => result.current.nav.onViewerPathChange("docs/report.pdf"));
+    expect(result.current.nav.viewerPath).toBe("docs/report.pdf");
+    act(() => result.current.go(-1));
+    expect(result.current.loc.pathname).toBe("/dashboard");
+  });
+
+  it("one Back leaves the folder after closing the viewer", () => {
+    const { result } = harness(["/dashboard", "/files/d1?path=docs"]);
+    act(() => result.current.nav.onViewerPathChange("docs/report.pdf"));
+    act(() => result.current.nav.onViewerPathChange(null));
+    expect(result.current.nav.viewerPath).toBeNull();
+    act(() => result.current.go(-1));
+    expect(result.current.loc.pathname).toBe("/dashboard");
+  });
+
+  it("opening another file from the viewer does not add history entries", () => {
+    const { result } = harness(["/dashboard", "/files/d1?path=docs"]);
+    act(() => result.current.nav.onViewerPathChange("docs/report.pdf"));
+    act(() => result.current.nav.onViewerPathChange("docs/next.pdf"));
+    expect(result.current.nav.viewerPath).toBe("docs/next.pdf");
+    act(() => result.current.go(-1));
+    expect(result.current.loc.pathname).toBe("/dashboard");
   });
 
   it("closing a hash-opened viewer clears the hash through the router", () => {
