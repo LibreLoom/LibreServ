@@ -98,7 +98,7 @@ describe("PhotosToolbar", () => {
     const status = /** @type {HTMLElement} */ (
       document.querySelector("[data-slot=photos-index-status]")
     );
-    expect(status).toHaveTextContent("Reading photos");
+    expect(status).toHaveTextContent("Indexing photos");
     expect(status).toHaveTextContent("36 left");
     // It belongs to the bar, not to a separate line below it.
     expect(status.closest('[data-slot="photos-toolbar"] > div')).toBeTruthy();

@@ -8,7 +8,7 @@ const SHOW_AFTER_MS = 700;
 /** How long "Finished" stays up before the pill goes away. */
 const DONE_FOR_MS = 2600;
 
-export const INDEXING_HINT = "Indexing means Luna reads the text inside your files so you can search for it.";
+export const INDEXING_HINT = "Indexing means Luna goes through the text inside your files so you can search it.";
 
 /**
  * The compact pill's words for the current pass.
@@ -27,26 +27,26 @@ function statusParts(scan, etaText, etaShort) {
   const folders = scan?.dirs_indexed ? `${scan.dirs_indexed.toLocaleString()} folders` : null;
 
   const summary = [];
-  if (scanning) summary.push(`Reading your drives${drives ? `, ${drives}` : ""}`);
+  if (scanning) summary.push(`Indexing your drives${drives ? `, ${drives}` : ""}`);
   if (reading) {
     summary.push(
-      `Reading your files${hasLeft ? `, ${left.toLocaleString()} left` : ""}${etaText ? `, ${etaText}` : ""}`,
+      `Indexing your files${hasLeft ? `, ${left.toLocaleString()} left` : ""}${etaText ? `, ${etaText}` : ""}`,
     );
   }
 
   return {
     scanning,
     reading,
-    label: reading ? "Reading your files" : "Reading your drives",
+    label: reading ? "Indexing your files" : "Indexing your drives",
     detail: hasLeft
       ? `${left.toLocaleString()} left${etaShort ? ` · ${etaShort}` : ""}`
       : drives || folders,
-    summary: summary.join(". ") || "Reading your drives",
+    summary: summary.join(". ") || "Indexing your drives",
   };
 }
 
 /**
- * A small pill that says Luna is still reading drives, so a missing file
+ * A small pill that says Luna is still indexing drives, so a missing file
  * might just not have been found yet. It waits a moment before appearing
  * (quick scans stay silent), says when it's finished, and keeps the count
  * and ETA in the chip.
@@ -54,7 +54,7 @@ function statusParts(scan, etaText, etaShort) {
  * @param {{ scan: import("../../lib/fileSearch.js").ScanStatus | null, className?: string }} props
  */
 export default function FileSearchStatus({ scan, className }) {
-  // Reading names first, then the words inside files: both mean a file
+  // Indexing names first, then the words inside files: both mean a file
   // might not turn up yet.
   const scanning = Boolean(scan?.scanning || scan?.contents_reading);
   const [shown, setShown] = useState(false);
@@ -106,7 +106,7 @@ export default function FileSearchStatus({ scan, className }) {
         )}
       >
         <span aria-hidden="true" className="size-2 shrink-0 rounded-pill border-2 border-accent surface-secondary" />
-        <span>Finished reading your drives</span>
+        <span>Finished indexing your drives</span>
       </p>
     );
   }

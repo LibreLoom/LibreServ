@@ -626,8 +626,8 @@ describe("PhotosPage", () => {
       },
     });
     renderPhotos();
-    const chip = await screen.findByRole("status", { name: /Reading photos for search/i });
-    expect(chip).toHaveTextContent("Reading photos");
+    const chip = await screen.findByRole("status", { name: /Indexing photos for search/i });
+    expect(chip).toHaveTextContent("Indexing photos");
     expect(chip).toHaveTextContent("36 left");
     // The old standalone warning under the bar is gone.
     expect(document.querySelector("[data-slot=photo-search-reading]")).toBeNull();

@@ -28,7 +28,7 @@ export default function PhotoIndexStatus({ status, className }) {
 
   if (!status || (!status.finding && !reading)) return null;
 
-  const label = reading ? "Reading photos" : "Finding photos";
+  const label = reading ? "Indexing photos" : "Finding photos";
   const detail = reading
     ? left
       ? `${left.toLocaleString()} left${etaShort ? ` · ${etaShort}` : ""}`
@@ -47,7 +47,7 @@ export default function PhotoIndexStatus({ status, className }) {
   }
   if (reading) {
     summary.push(
-      `Reading photos for search${left ? `, ${left.toLocaleString()} left` : ""}${etaText ? `, ${etaText}` : ""}`,
+      `Indexing photos for search${left ? `, ${left.toLocaleString()} left` : ""}${etaText ? `, ${etaText}` : ""}`,
     );
   }
 

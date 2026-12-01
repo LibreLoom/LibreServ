@@ -2055,7 +2055,7 @@ export default function PhotosPage() {
         <EmptyState
           icon={ImageIcon}
           title="No matches"
-          description={`Nothing matched “${search}”${albumView ? " in this album" : ""}. ${searchReading ? "Luna is still reading your photos, so try again in a bit." : "Try another word or clear the search."}`}
+          description={`Nothing matched “${search}”${albumView ? " in this album" : ""}. ${searchReading ? "Luna is still indexing your photos, so try again in a bit." : "Try another word or clear the search."}`}
         />
       )}
 

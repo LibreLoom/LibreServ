@@ -21,8 +21,8 @@ describe("PhotoIndexStatus", () => {
       driveLabel: null,
       left: 36,
     });
-    const chip = screen.getByRole("status", { name: /Reading photos for search/i });
-    expect(chip).toHaveTextContent("Reading photos");
+    const chip = screen.getByRole("status", { name: /Indexing photos for search/i });
+    expect(chip).toHaveTextContent("Indexing photos");
     expect(chip).toHaveTextContent("36 left");
   });
 
@@ -48,9 +48,9 @@ describe("PhotoIndexStatus", () => {
       left: 36,
     });
     const chip = screen.getByRole("status", {
-      name: /Finding photos.*Reading photos for search/i,
+      name: /Finding photos.*Indexing photos for search/i,
     });
-    expect(chip).toHaveTextContent("Reading photos");
+    expect(chip).toHaveTextContent("Indexing photos");
   });
 
   it("renders nothing when the background work is finished", () => {

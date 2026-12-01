@@ -641,7 +641,7 @@ export default function FileSearch({ initialRequest }) {
                     surface="primary"
                     title="Nothing yet"
                     description={search.scan?.scanning
-                      ? "Luna is still reading your drives. Matches appear here as they're found."
+                      ? "Luna is still indexing your drives. Matches appear here as they're found."
                       : (
                         <>
                           Luna is still <TermHint surface="primary" content={INDEXING_HINT}>indexing</TermHint> your files. Matches appear here as they're found.
