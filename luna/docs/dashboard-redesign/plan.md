@@ -88,7 +88,7 @@ Recents                        │ Your folders
 Greeting and `TipPill`. The drive picker modal and the Dashboard's `InspectModal` flow are gone: adding a drive happens on the Files page.
 
 ## 8. Tests and checks
-- `DashboardPage.test.jsx`: delete the uptime, network-status, remote-access and fit-or-stack tests. Rewrite the drive-card test (no counts) and the recents test (row is the link, cap of 6).
+- `DashboardPage.test.jsx`: delete the uptime, network-status, remote-access and fit-or-stack tests. Rewrite the drive-card test (no counts) and the recents test (row is the link, cap of 15).
 - New render tests: each Needs you item; zone absent when nothing applies; Admin vs Member (Member sees only own backup failures, no pills); Member drive card with shortcuts + See all shared items; storage omitted when not returned; warnings-only `SystemHealthPill`.
 - Move the problem/reminder tests from `BackupsCard.test.jsx` to the new zone.
 - Copy follows the plain-language rules in the root `AGENTS.md`. Shared primitives already fire haptics.
