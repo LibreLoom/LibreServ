@@ -11,7 +11,7 @@ const DONE_FOR_MS = 2600;
 export const INDEXING_HINT = "Indexing means Luna reads the text inside your files so you can search for it.";
 
 /**
- * The compact pill's words and the tooltip's rows for the current pass.
+ * The compact pill's words for the current pass.
  * @param {import("../../lib/fileSearch.js").ScanStatus | null} scan
  * @param {string | null} etaText
  * @param {string | null} etaShort
@@ -25,32 +25,19 @@ function statusParts(scan, etaText, etaShort) {
     ? `${scan.drives_done} of ${scan.drives_total} done`
     : null;
   const folders = scan?.dirs_indexed ? `${scan.dirs_indexed.toLocaleString()} folders` : null;
-  const driveValue = [drives, folders].filter(Boolean).join(" · ") || "Looking through your drives";
-
-  const rows = [];
-  if (scanning) rows.push({ label: "Reading drives", value: driveValue });
-  if (reading) {
-    rows.push({
-      label: "Indexing your files",
-      value: hasLeft
-        ? `${left.toLocaleString()} left${etaText ? ` · ${etaText}` : ""}`
-        : "Reading the text inside your files",
-    });
-  }
 
   const summary = [];
   if (scanning) summary.push(`Reading your drives${drives ? `, ${drives}` : ""}`);
   if (reading) {
     summary.push(
-      `Indexing your files${hasLeft ? `, ${left.toLocaleString()} left` : ""}${etaText ? `, ${etaText}` : ""}`,
+      `Reading your files${hasLeft ? `, ${left.toLocaleString()} left` : ""}${etaText ? `, ${etaText}` : ""}`,
     );
   }
 
   return {
-    rows,
     scanning,
     reading,
-    label: reading ? "Indexing your files" : "Reading your drives",
+    label: reading ? "Reading your files" : "Reading your drives",
     detail: hasLeft
       ? `${left.toLocaleString()} left${etaShort ? ` · ${etaShort}` : ""}`
       : drives || folders,
@@ -61,8 +48,8 @@ function statusParts(scan, etaText, etaShort) {
 /**
  * A small pill that says Luna is still reading drives, so a missing file
  * might just not have been found yet. It waits a moment before appearing
- * (quick scans stay silent), says when it's finished, and keeps the counts
- * and ETA one hover away.
+ * (quick scans stay silent), says when it's finished, and keeps the count
+ * and ETA in the chip.
  *
  * @param {{ scan: import("../../lib/fileSearch.js").ScanStatus | null, className?: string }} props
  */
@@ -129,8 +116,6 @@ export default function FileSearchStatus({ scan, className }) {
     <ProgressStatusChip
       label={parts.label}
       detail={parts.detail}
-      rows={parts.rows}
-      note={parts.reading ? INDEXING_HINT : null}
       ariaLabel={parts.summary}
       surface="primary"
       className={cn("file-search-row-enter", className)}

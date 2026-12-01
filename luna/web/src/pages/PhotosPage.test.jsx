@@ -626,7 +626,7 @@ describe("PhotosPage", () => {
       },
     });
     renderPhotos();
-    const chip = await screen.findByRole("button", { name: /Reading photos for search/i });
+    const chip = await screen.findByRole("status", { name: /Reading photos for search/i });
     expect(chip).toHaveTextContent("Reading photos");
     expect(chip).toHaveTextContent("36 left");
     // The old standalone warning under the bar is gone.

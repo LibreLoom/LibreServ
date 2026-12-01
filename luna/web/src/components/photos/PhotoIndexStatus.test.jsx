@@ -1,5 +1,4 @@
 import { render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import PhotoIndexStatus from "./PhotoIndexStatus.jsx";
 
@@ -14,8 +13,7 @@ function renderStatus(status) {
 }
 
 describe("PhotoIndexStatus", () => {
-  it("carries the reading count and ETA in the tooltip", async () => {
-    const user = userEvent.setup();
+  it("carries the reading count and ETA in the chip", () => {
     renderStatus({
       finding: false,
       reading: true,
@@ -23,19 +21,12 @@ describe("PhotoIndexStatus", () => {
       driveLabel: null,
       left: 36,
     });
-    const chip = screen.getByRole("button", { name: /Reading photos for search/i });
+    const chip = screen.getByRole("status", { name: /Reading photos for search/i });
     expect(chip).toHaveTextContent("Reading photos");
     expect(chip).toHaveTextContent("36 left");
-
-    await user.hover(chip);
-    const tooltip = await screen.findByRole("tooltip");
-    expect(tooltip).toHaveTextContent("Reading for search");
-    expect(tooltip).toHaveTextContent("36 left");
-    expect(tooltip).toHaveTextContent("Matches can miss photos until this finishes.");
   });
 
-  it("names the drive photos were found on", async () => {
-    const user = userEvent.setup();
+  it("names the drive photos were found on", () => {
     renderStatus({
       finding: true,
       reading: false,
@@ -43,17 +34,12 @@ describe("PhotoIndexStatus", () => {
       driveLabel: "Family",
       left: null,
     });
-    const chip = screen.getByRole("button", { name: /Finding photos/i });
+    const chip = screen.getByRole("status", { name: /Finding photos.*1,204 found on Family/i });
     expect(chip).toHaveTextContent("Finding photos");
     expect(chip).toHaveTextContent("1,204 found");
-
-    await user.hover(chip);
-    const tooltip = await screen.findByRole("tooltip");
-    expect(tooltip).toHaveTextContent("1,204 found on Family");
   });
 
-  it("shows both passes while the search catches up", async () => {
-    const user = userEvent.setup();
+  it("shows both passes while the search catches up", () => {
     renderStatus({
       finding: true,
       reading: true,
@@ -61,13 +47,10 @@ describe("PhotoIndexStatus", () => {
       driveLabel: "Family",
       left: 36,
     });
-    const chip = screen.getByRole("button", { name: /Reading photos for search/i });
+    const chip = screen.getByRole("status", {
+      name: /Finding photos.*Reading photos for search/i,
+    });
     expect(chip).toHaveTextContent("Reading photos");
-
-    await user.hover(chip);
-    const tooltip = await screen.findByRole("tooltip");
-    expect(tooltip).toHaveTextContent("Finding photos");
-    expect(tooltip).toHaveTextContent("Reading for search");
   });
 
   it("renders nothing when the background work is finished", () => {

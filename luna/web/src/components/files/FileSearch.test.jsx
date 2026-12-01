@@ -715,8 +715,7 @@ describe("FileSearch", () => {
     expect(searchCalls(fetchMock).length).toBe(settled);
   }, 15000);
 
-  it("puts file reading progress in the status tooltip", async () => {
-    const user = userEvent.setup();
+  it("puts file reading progress in the status chip", async () => {
     renderSearch([], {
       scan: {
         scanning: false,
@@ -729,14 +728,9 @@ describe("FileSearch", () => {
     });
     await openSearchOverlay();
     fireEvent.change(screen.getByRole("textbox", { name: "Search for a file" }), { target: { value: "zz" } });
-    const chip = await screen.findByRole("button", { name: /Indexing your files/i });
+    const chip = await screen.findByRole("status", { name: /Reading your files/i });
     expect(chip).toHaveTextContent("36 left");
-
-    await user.hover(chip);
-    const tooltip = await screen.findByRole("tooltip");
-    expect(tooltip).toHaveTextContent("Indexing your files");
-    expect(tooltip).toHaveTextContent("36 left");
-    expect(tooltip).toHaveTextContent(/Indexing means Luna reads the text inside your files/);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });
 
   it("explains an empty search while drives are still being read", async () => {
