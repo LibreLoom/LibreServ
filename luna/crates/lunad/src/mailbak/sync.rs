@@ -59,6 +59,13 @@ const DEFAULT_IMAP_PORT: u16 = 993;
 /// no search line can reach the wire's line cap.
 const SEARCH_CHUNK: u32 = 1000;
 
+/// How many UIDs one run searches in one folder. `UIDNEXT` can sit far above
+/// the number of messages a folder holds (years of deletions, or a server that
+/// reports a nonsense value), and searching every number up to it one chunk at
+/// a time would keep a check busy for days. An incremental check keeps what it
+/// covered and continues from there on the next run.
+const SEARCH_PER_RUN: u32 = 200_000;
+
 /// The flags the schema stores, so a server's extra keywords are dropped.
 const STORED_FLAGS: u32 = 0b111;
 
@@ -366,7 +373,17 @@ fn sync_folder<T: Transport>(
     let mailbox = client.examine(name)?;
     store.upsert_folder(name, role, i64::from(mailbox.exists))?;
     let changed = store.set_folder_uidvalidity(folder_id, mailbox.uidvalidity)?;
-    let new_uids = search_new_uids(client, previous.last_uid, mailbox.uidnext, changed)?;
+    let scan = search_new_uids(client, previous.last_uid, mailbox.uidnext, changed)?;
+    // A re-match walks the messages the search found and parks every held row
+    // it did not match. That is only safe once the whole folder was searched:
+    // a partial scan would park live messages and mark them left. The next run
+    // picks up where this one stopped, because `last_uid` is still reset.
+    if !scan.complete && (changed || previous.last_uid == 0) && previous.held > 0 {
+        return Err(MailbakError::Internal(format!(
+            "{name} reports more mail than one check can index; the next check continues"
+        )));
+    }
+    let new_uids = scan.uids;
     debug!(
         folder = %name,
         new = new_uids.len(),
@@ -402,10 +419,13 @@ fn sync_folder<T: Transport>(
     result.left += left.marked as i64;
 
     // Never move `last_uid` backwards: a server that lost its newest messages
-    // must not make the next run download the whole folder again. The highest
-    // UID that was present is used, not just the ones fetched: after a
-    // re-match every message may have been skipped here.
-    let next_uid = highest_found.max(if changed { 0 } else { previous.last_uid });
+    // must not make the next run download the whole folder again. The pass's
+    // own end is kept as well, so a search cut short by [`SEARCH_PER_RUN`]
+    // resumes above what it did examine instead of searching it again. The
+    // highest UID that was present is used too, not just the ones fetched:
+    // after a re-match every message may have been skipped here.
+    let floor = if changed { 0 } else { previous.last_uid };
+    let next_uid = highest_found.max(scan.scanned_to).max(floor);
     if next_uid > 0 {
         store.set_last_uid(folder_id, next_uid)?;
     }
@@ -420,15 +440,31 @@ fn held_uids(store: &Store, name: &str) -> Result<Vec<u32>, MailbakError> {
     store.folder_uids(name)
 }
 
+/// One search pass over a folder.
+struct NewUids {
+    uids: Vec<u32>,
+    /// The highest UID the pass asked about. Every number up to here was
+    /// searched, so `last_uid` may move here even when nothing was found.
+    scanned_to: u32,
+    /// Whether the pass reached the end of the folder's UID space.
+    complete: bool,
+}
+
 /// Search the UIDs above `last_uid`, or every UID after a `UIDVALIDITY`
 /// change, in ranges small enough that a dense folder's answer stays well
 /// under [`crate::mailbak::imap::wire::MAX_LINE`].
+///
+/// At most [`SEARCH_PER_RUN`] numbers are covered. That is only a limit for a
+/// folder whose `UIDNEXT` is far above its message count; a folder renumbered
+/// by a `UIDVALIDITY` change is dense, so its whole range is normally one
+/// run's work. The caller refuses a partial pass when it would have to
+/// re-match, and otherwise resumes above [`NewUids::scanned_to`].
 fn search_new_uids<T: Transport>(
     client: &mut Client<T>,
     last_uid: u32,
     uidnext: u32,
     changed: bool,
-) -> Result<Vec<u32>, MailbakError> {
+) -> Result<NewUids, MailbakError> {
     let from = if changed {
         1
     } else {
@@ -436,19 +472,25 @@ fn search_new_uids<T: Transport>(
     };
     if uidnext == 0 {
         // A server that sends no UIDNEXT: ask for everything above the mark
-        // in one go. Every real server sends UIDNEXT with EXAMINE.
+        // in one go. Every real server sends UIDNEXT with EXAMINE, and with
+        // no end to bound there is nothing to cut this pass at.
         let mut uids = client.uid_search(&format!("UID {from}:*"))?;
         uids.retain(|uid| *uid >= from);
         uids.sort_unstable();
         uids.dedup();
-        return Ok(uids);
+        let scanned_to = uids.last().copied().unwrap_or(0);
+        return Ok(NewUids {
+            uids,
+            scanned_to,
+            complete: true,
+        });
     }
+    let highest = uidnext.saturating_sub(1);
+    let limit = from.saturating_add(SEARCH_PER_RUN - 1).min(highest);
     let mut uids = Vec::new();
     let mut start = from;
-    while start < uidnext {
-        let end = start
-            .saturating_add(SEARCH_CHUNK - 1)
-            .min(uidnext.saturating_sub(1));
+    while start <= limit {
+        let end = start.saturating_add(SEARCH_CHUNK - 1).min(limit);
         pause_between_batches();
         uids.extend(
             client
@@ -463,7 +505,11 @@ fn search_new_uids<T: Transport>(
     }
     uids.sort_unstable();
     uids.dedup();
-    Ok(uids)
+    Ok(NewUids {
+        uids,
+        scanned_to: limit,
+        complete: limit >= highest,
+    })
 }
 
 /// After `UIDVALIDITY` changed, point the messages already held at their new
@@ -989,6 +1035,34 @@ mod tests {
 
     fn open_scripted(server: &FakeServer) -> Result<Client<TcpStream>, MailbakError> {
         Ok(server.client())
+    }
+
+    #[test]
+    fn a_nonsense_uidnext_is_searched_one_bounded_pass() {
+        let chunks = SEARCH_PER_RUN / SEARCH_CHUNK;
+        let server = FakeServer::start(move |socket| {
+            reply(socket, "* OK ready\r\n");
+            for number in 1..=chunks {
+                let start = (number - 1) * SEARCH_CHUNK + 1;
+                let end = start + SEARCH_CHUNK - 1;
+                assert_eq!(
+                    read_command(socket),
+                    format!("a{number} UID SEARCH UID {start}:{end}")
+                );
+                reply(
+                    socket,
+                    &format!("* SEARCH\r\na{number} OK SEARCH completed\r\n"),
+                );
+            }
+        });
+
+        let mut client = server.client();
+        // A billion-number UID space: the pass covers SEARCH_PER_RUN of it and
+        // says so, instead of planning a search per thousand numbers.
+        let scan = search_new_uids(&mut client, 0, 1_000_000_000, true).unwrap();
+        assert!(scan.uids.is_empty());
+        assert_eq!(scan.scanned_to, SEARCH_PER_RUN);
+        assert!(!scan.complete, "the rest is left for the next check");
     }
 
     fn seeded_message(

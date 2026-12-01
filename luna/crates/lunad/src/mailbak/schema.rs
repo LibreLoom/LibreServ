@@ -14,7 +14,7 @@
 //! - `auto_vacuum=INCREMENTAL`, so "Free up space" returns freed pages to the
 //!   disk without rewriting the whole file.
 //!
-//! The schema version is `PRAGMA user_version`; version 2 is the only one this
+//! The schema version is `PRAGMA user_version`; version 3 is the only one this
 //! Luna knows. [`open`] creates the schema in a missing or zero-byte file (a
 //! freshly created email backup is an empty file) and refuses any other
 //! version, so an old Luna never writes into a newer file.
@@ -27,7 +27,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::mailbak::errors::MailbakError;
 
 /// The format version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// How long a connection waits for the other side's short transaction. A sync
 /// commits in batches of at most 200 messages, so this is generous.
@@ -108,7 +108,11 @@ CREATE TABLE events (                   -- from .ics attachments
 );
 CREATE INDEX events_start ON events(starts);
 
-CREATE TABLE tombstones (folder_id INTEGER NOT NULL, uid INTEGER NOT NULL, message_id TEXT NOT NULL DEFAULT '',
+-- uidvalidity is the epoch the UID belonged to. A folder that renumbers its
+-- messages makes old UIDs mean new mail, so a UID only matches a tombstone
+-- from its own epoch; a Message-ID matches in any epoch.
+CREATE TABLE tombstones (folder_id INTEGER NOT NULL, uid INTEGER NOT NULL,
+  uidvalidity INTEGER NOT NULL DEFAULT 0, message_id TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (folder_id, uid)) WITHOUT ROWID;
 CREATE TABLE pending_deletes (message_id INTEGER PRIMARY KEY, staged_at INTEGER NOT NULL);
 -- Messages above the IMAP literal cap. Sync moves past them, so this list is

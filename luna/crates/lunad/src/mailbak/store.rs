@@ -1974,6 +1974,9 @@ impl Store {
     }
 
     /// Write the tombstone that stops a deleted message from syncing again.
+    ///
+    /// The folder's current `UIDVALIDITY` is recorded with the UID: after the
+    /// server renumbers a folder, that number may belong to different mail.
     pub fn tombstone(
         &mut self,
         folder_id: i64,
@@ -1981,8 +1984,8 @@ impl Store {
         message_id: &str,
     ) -> Result<(), MailbakError> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO tombstones (folder_id, uid, message_id)
-             VALUES (?1, ?2, ?3)",
+            "INSERT OR REPLACE INTO tombstones (folder_id, uid, uidvalidity, message_id)
+             SELECT ?1, ?2, COALESCE((SELECT uidvalidity FROM folders WHERE id = ?1), 0), ?3",
             params![folder_id, uid, message_id],
         )?;
         Ok(())
@@ -2284,9 +2287,10 @@ fn is_tombstoned_conn(
 ) -> Result<bool, MailbakError> {
     Ok(conn.query_row(
         "SELECT EXISTS (
-             SELECT 1 FROM tombstones
-              WHERE (folder_id = ?1 AND uid = ?2)
-                 OR (?3 <> '' AND message_id = ?3))",
+             SELECT 1 FROM tombstones t
+              JOIN folders f ON f.id = t.folder_id
+              WHERE (t.folder_id = ?1 AND t.uid = ?2 AND t.uidvalidity = f.uidvalidity)
+                 OR (?3 <> '' AND t.message_id = ?3))",
         params![folder_id, uid, message_id],
         |row| row.get(0),
     )?)
@@ -2627,6 +2631,30 @@ mod tests {
         deleted.message_id = "<deleted@example>".to_string();
         assert!(store.insert_message(&deleted).unwrap().is_none());
         assert_eq!(store.counts().unwrap().messages, 1);
+    }
+
+    #[test]
+    fn a_renumbered_folder_can_reuse_a_tombstoned_uid() {
+        let mut store = seeded_store();
+        let inbox = add_folder(&mut store, "Inbox", "inbox", 1);
+        store.set_folder_uidvalidity(inbox, 4).unwrap();
+        store.tombstone(inbox, 7, "<gone@example>").unwrap();
+
+        // The server renumbered the folder: UID 7 is now different mail.
+        store.set_folder_uidvalidity(inbox, 5).unwrap();
+        let fresh = message(inbox, 7, "t9", "New", "Cara", "cara@example", day(2026, 3));
+        assert!(
+            store.insert_message(&fresh).unwrap().is_some(),
+            "a new epoch's UID must not be read as the deleted message"
+        );
+
+        // The deleted message itself stays out whichever UID it now has.
+        let mut again = message(inbox, 8, "t8", "Old", "Bob", "bob@example", day(2026, 4));
+        again.message_id = "<gone@example>".to_string();
+        assert!(
+            store.insert_message(&again).unwrap().is_none(),
+            "the Message-ID still names a deleted message"
+        );
     }
 
     #[test]

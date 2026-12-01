@@ -29,11 +29,13 @@ point; `luna/AGENTS.md` has the short operational summary and
 
 ## The file
 
-The schema is `mailbak/schema.rs`, `PRAGMA user_version` 2. There is no
+The schema is `mailbak/schema.rs`, `PRAGMA user_version` 3. There is no
 migration path: a file with another version is refused rather than opened with
 guesses, because an older Luna must never write into a newer file. Version 2
-added `skipped_large`, so a file made by an earlier build is refused and must
-be recreated. The tables are:
+added `skipped_large`; version 3 records the UIDVALIDITY beside each tombstone,
+so a folder the server renumbers cannot make new mail disappear behind an old
+UID. A file made by an earlier build is refused and must be recreated. The
+tables are:
 
 - `meta`, a key/value table holding the account and the settings.
 - `folders`, one row per folder the server listed, with its role, UIDVALIDITY,
