@@ -1,6 +1,6 @@
 # Spec: lunad response contract tests (plan item 1.8, finding 8)
 
-Status: shipped. The recorder landed as `70528ac0` (`api/contract.rs`), the web test as `2cf62a89` (`src/dev/contract/`), and `fb8ca0a7`/`934c1b62`/`86b5161a` fixed the fake, so `KNOWN_GAPS` is empty and the drift items below (the `inspect` method, the `versions` shape) are fixed — the briefs and "What I found" stay as history. The fixture format and comparison rules here still describe the shipped code.
+Status: shipped. The recorder landed as `70528ac0` (`api/contract.rs`), the web test as `2cf62a89` (`src/dev/contract/`), and `fb8ca0a7`/`934c1b62`/`86b5161a` fixed the fake; the drift items below (the `inspect` method, the `versions` shape) are fixed, and the remaining allow-list entries each carry their reason. The briefs and "What I found" stay as history. The fixture format and comparison rules here still describe the shipped code.
 
 ## What I found
 
