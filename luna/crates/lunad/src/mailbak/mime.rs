@@ -247,6 +247,7 @@ fn part_bytes(part: MessagePart<'_>) -> Cow<'_, [u8]> {
 /// message's own parts.
 pub fn sanitize_html(html: &str) -> String {
     let bytes = html.as_bytes();
+    let mut budget = ScanBudget::new(bytes.len());
     let mut out = String::with_capacity(html.len());
     let mut i = 0usize;
     while i < bytes.len() {
@@ -269,7 +270,7 @@ pub fn sanitize_html(html: &str) -> String {
 
         // Doctype and processing instructions carry nothing to render.
         if matches!(bytes.get(i + 1), Some(&b'!') | Some(&b'?')) {
-            i = match tag_end(bytes, i + 1) {
+            i = match tag_end(bytes, i + 1, &mut budget) {
                 Some(end) => end + 1,
                 None => bytes.len(),
             };
@@ -282,7 +283,7 @@ pub fn sanitize_html(html: &str) -> String {
             i += 1;
             continue;
         };
-        let Some(end) = tag_end(bytes, i + 1) else {
+        let Some(end) = tag_end(bytes, i + 1, &mut budget) else {
             out.push_str("&lt;");
             i += 1;
             continue;
@@ -296,14 +297,14 @@ pub fn sanitize_html(html: &str) -> String {
                 i = if closing {
                     next
                 } else {
-                    element_bounds(html, next, "script").1
+                    element_bounds(html, next, "script", &mut budget).1
                 };
             }
             "style" => {
                 if closing {
                     i = next;
                 } else {
-                    let (content_end, after) = element_bounds(html, next, "style");
+                    let (content_end, after) = element_bounds(html, next, "style", &mut budget);
                     out.push_str("<style>");
                     out.push_str(&scrub_css(&html[next..content_end]));
                     out.push_str("</style>");
@@ -862,10 +863,43 @@ fn is_http_url(url: &str) -> bool {
 }
 
 /// The end of a tag that starts at `from`, honouring quotes in attributes.
-fn tag_end(bytes: &[u8], from: usize) -> Option<usize> {
+/// How many bytes the tag scanners may look at, as a multiple of the input.
+///
+/// Legitimate markup is examined about once; this leaves room for a few stray
+/// `<` that scan ahead. Without it a message made of unterminated quoted tags
+/// (`<a title="` repeated) makes every `<` scan to the end: quadratic work on
+/// data the sender controls.
+const TAG_SCAN_FACTOR: usize = 4;
+
+/// The scanning allowance for one sanitize pass.
+struct ScanBudget {
+    left: usize,
+}
+
+impl ScanBudget {
+    fn new(input_len: usize) -> Self {
+        Self {
+            left: input_len.saturating_mul(TAG_SCAN_FACTOR).max(16 * 1024),
+        }
+    }
+
+    /// Charge one examined byte; false when the allowance is gone.
+    fn spend(&mut self) -> bool {
+        if self.left == 0 {
+            return false;
+        }
+        self.left -= 1;
+        true
+    }
+}
+
+fn tag_end(bytes: &[u8], from: usize, budget: &mut ScanBudget) -> Option<usize> {
     let mut quote = None;
     let mut i = from;
     while i < bytes.len() {
+        if !budget.spend() {
+            return None;
+        }
         let byte = bytes[i];
         match quote {
             Some(open) if byte == open => quote = None,
@@ -908,12 +942,17 @@ fn find_ignore_ascii_case(haystack: &str, needle: &str, from: usize) -> Option<u
 
 /// The content end (start of the closing tag) and the index just past the
 /// closing tag. A missing closing tag runs to the end of the input.
-fn element_bounds(html: &str, content_start: usize, name: &str) -> (usize, usize) {
+fn element_bounds(
+    html: &str,
+    content_start: usize,
+    name: &str,
+    budget: &mut ScanBudget,
+) -> (usize, usize) {
     let needle = format!("</{name}");
     match find_ignore_ascii_case(html, &needle, content_start) {
         Some(start) => (
             start,
-            tag_end(html.as_bytes(), start + 1).map_or(html.len(), |end| end + 1),
+            tag_end(html.as_bytes(), start + 1, budget).map_or(html.len(), |end| end + 1),
         ),
         None => (html.len(), html.len()),
     }
@@ -1472,6 +1511,27 @@ mod tests {
         assert!(!clean.contains("example/b.png"), "{clean}");
         assert!(clean.contains("<style>"), "{clean}");
         assert!(clean.contains("<p style=\"color:red\">"), "{clean}");
+    }
+
+    #[test]
+    fn unterminated_tags_cannot_make_the_sanitizer_scan_forever() {
+        // Every `<a title="` asks for the next `>` that never comes. Without a
+        // budget each one scanned the whole rest of the message.
+        let html = "<a title=\"".repeat(50_000);
+        let clean = sanitize_html(&html);
+        assert!(
+            !clean.contains('<'),
+            "every unterminated tag is escaped text"
+        );
+        assert!(clean.contains("&lt;a title="));
+    }
+
+    #[test]
+    fn an_exhausted_scan_budget_refuses_to_look() {
+        let mut budget = ScanBudget { left: 1 };
+        assert!(budget.spend());
+        assert!(!budget.spend());
+        assert_eq!(tag_end(b"<p>", 0, &mut budget), None);
     }
 
     #[test]
