@@ -21,6 +21,9 @@ import SignInFailure from "./SignInFailure.jsx";
  */
 function testBody(draft, trustFingerprint) {
   const { check: _check, test: _test, ...body } = draft || {};
+  // The field is text, the server takes a number.
+  if (body.port === "" || body.port == null) delete body.port;
+  else body.port = Number(body.port);
   if (trustFingerprint) body.trust_fingerprint = trustFingerprint;
   return body;
 }

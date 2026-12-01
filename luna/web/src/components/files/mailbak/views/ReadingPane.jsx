@@ -10,6 +10,7 @@ import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { apiErrorMessage } from "../../../../lib/api.js";
+import { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import FolderPickerModal from "../../FolderPickerModal.jsx";
 import { attachmentUrl, rawUrl, saveAttachment } from "../api.js";
 import { formatBytes, formatWhen } from "../format.js";
@@ -279,6 +280,7 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
         initialDriveId={file.driveId}
         confirmLabel="Save to Files"
         busy={saving}
+        overlayClassName={NESTED_OVERLAY_CLASS}
         onClose={() => setPickerOpen(false)}
         onConfirm={(dest, close) => {
           void saveAll(dest, close);

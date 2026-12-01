@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ChevronLeft, Menu } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
-import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
+import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useFolders } from "../queries.js";
 import { useIsMdUp } from "../useIsMdUp.js";
@@ -118,7 +118,12 @@ export default function MailView({ file, canWrite = false, search = "", params =
             onFilters={mergeFilters}
           />
         </div>
-        <ModalCard open={drawerOpen} title="Folders" onClose={() => setDrawerOpen(false)}>
+        <ModalCard
+          open={drawerOpen}
+          title="Folders"
+          onClose={() => setDrawerOpen(false)}
+          overlayClassName={NESTED_OVERLAY_CLASS}
+        >
           <Card surface="primary" padding={false}>
             <div className="p-2">
               <FolderPane

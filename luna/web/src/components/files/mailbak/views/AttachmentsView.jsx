@@ -16,6 +16,7 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { apiErrorMessage, getDrives } from "../../../../lib/api.js";
+import { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import FolderPickerModal from "../../FolderPickerModal.jsx";
 import { attachmentUrl, saveAttachment, thumbUrl } from "../api.js";
 import FilterChips from "../FilterChips.jsx";
@@ -333,6 +334,7 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
           initialPath=""
           busy={saving}
           error={saveError}
+          overlayClassName={NESTED_OVERLAY_CLASS}
           onConfirm={saveToFiles}
           onClose={() => {
             setPickerOpen(false);

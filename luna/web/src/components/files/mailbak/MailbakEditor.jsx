@@ -79,10 +79,11 @@ export default function MailbakEditor({
     return true;
   }, [file, queryClient, onSaveStateChange, onSaved]);
 
-  // A save is offered only for a finished setup; before that the wizard owns
-  // the file, and after a lost sign-in there is nothing new to commit.
+  // A save is offered once setup is finished; before that the wizard owns the
+  // file, and after a lost sign-in there is nothing new to commit. A paused
+  // backup still stages and commits deletes, so it keeps Save.
   useEffect(() => {
-    if (!canWrite || state !== "ready") {
+    if (!canWrite || (state !== "ready" && state !== "paused")) {
       onRegisterSave(null);
       return undefined;
     }

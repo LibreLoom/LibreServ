@@ -1,5 +1,6 @@
 import { Trash2 } from "lucide-react";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
+import { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 
 /**
  * The one confirmation for a staged bulk delete. `danger-undoable` is right
@@ -31,6 +32,7 @@ export default function DeleteConfirm({
       onConfirm={onConfirm}
       loading={loading}
       variant="danger-undoable"
+      overlayClassName={NESTED_OVERLAY_CLASS}
       title={title}
       confirmLabel="Delete from backup"
       confirmIcon={Trash2}

@@ -16,6 +16,11 @@ describe("MoreSheet", () => {
     expect(within(sheet).getByText("214")).toBeInTheDocument();
   });
 
+  it("opens above the fullscreen editor frame", () => {
+    render(<MoreSheet open onClose={vi.fn()} onPick={vi.fn()} />);
+    expect(document.querySelector("[data-slot='dialog-overlay']")).toHaveClass("z-[90]");
+  });
+
   it("picks a view and closes the sheet", async () => {
     const onPick = vi.fn();
     const onClose = vi.fn();

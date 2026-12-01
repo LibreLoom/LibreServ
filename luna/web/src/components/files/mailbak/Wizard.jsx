@@ -87,6 +87,8 @@ function finishBody(draft) {
   for (const key of ["password", "host", "port", "security", "username", "trust_fingerprint"]) {
     if (body[key] === "" || body[key] == null) delete body[key];
   }
+  // The field is text, the server takes a number.
+  if (body.port != null) body.port = Number(body.port);
   return body;
 }
 

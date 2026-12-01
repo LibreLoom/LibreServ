@@ -7,7 +7,7 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
-import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
+import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
@@ -321,6 +321,7 @@ function MessageDialog({ file, id, canWrite, onClose }) {
         size="xl"
         title={message?.subject || "Message"}
         onClose={close}
+        overlayClassName={NESTED_OVERLAY_CLASS}
       >
         {query.isPending ? (
           <div className="flex min-h-[30vh] items-center justify-center">
@@ -417,6 +418,7 @@ function MessageDialog({ file, id, canWrite, onClose }) {
         initialDriveId={file.driveId}
         confirmLabel="Save to Files"
         busy={saving}
+        overlayClassName={NESTED_OVERLAY_CLASS}
         onClose={() => setPickerOpen(false)}
         onConfirm={(dest, closePicker) => {
           void saveAll(dest, closePicker);

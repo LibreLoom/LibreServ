@@ -6,7 +6,7 @@ import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
-import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
+import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
@@ -346,6 +346,7 @@ function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson 
       <ModalCard
         open={mergeOpen}
         title="Merge with another person"
+        overlayClassName={NESTED_OVERLAY_CLASS}
         onClose={() => {
           setMergeOpen(false);
           setCandidate(null);

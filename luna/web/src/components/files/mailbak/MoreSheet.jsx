@@ -2,7 +2,7 @@
 import PropTypes from "prop-types";
 import { CalendarDays, Ghost, HardDrive, Newspaper } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
-import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
+import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import ListRow from "./ListRow.jsx";
@@ -30,6 +30,7 @@ export default function MoreSheet({ open, onClose, onPick, leftCount = 0 }) {
       title="More"
       mobileFullscreen={false}
       openHaptic={false}
+      overlayClassName={NESTED_OVERLAY_CLASS}
     >
       {({ close }) => (
         <Card surface="primary" padding={false}>

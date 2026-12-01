@@ -8,7 +8,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
-import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
+import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
@@ -73,7 +73,7 @@ function credentialsBody(draft) {
     return {
       password: draft.password,
       host: draft.host,
-      port: draft.port === "" ? undefined : draft.port,
+      port: draft.port === "" || draft.port == null ? undefined : Number(draft.port),
       security: draft.security,
       username: draft.username,
     };
@@ -485,6 +485,7 @@ function SettingsBody({
         open={connectionOpen}
         onClose={closeConnection}
         title="Sign in"
+        overlayClassName={NESTED_OVERLAY_CLASS}
         footer={
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={closeConnection} disabled={savingConnection}>
@@ -525,6 +526,7 @@ function SettingsBody({
         onConfirm={stopNow}
         loading={stopping}
         variant="danger"
+        overlayClassName={NESTED_OVERLAY_CLASS}
         title="Stop syncing?"
         confirmLabel="Stop syncing"
         error={stopError}

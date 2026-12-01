@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight, Mail } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
-import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
+import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
@@ -296,6 +296,7 @@ export default function CalendarView({ file, canWrite: _canWrite, goTo }) {
           open={phoneEvent != null}
           title={phoneEvent ? phoneEvent.title : undefined}
           onClose={() => setPhoneEvent(null)}
+          overlayClassName={NESTED_OVERLAY_CLASS}
         >
           {phoneEvent ? (
             <EventDetail event={phoneEvent} goTo={goTo} showTitle={false} />
