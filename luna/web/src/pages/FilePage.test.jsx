@@ -8,6 +8,15 @@ import FileOpsDock from "../components/files/fileOps/FileOpsDock.jsx";
 import { FileOpsProvider } from "../context/FileOpsContext.jsx";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 
+// Opening a .md file warms the Mermaid engine; these page tests only need the
+// editor to mount, so keep the real renderer out.
+vi.mock("mermaid", () => ({
+  default: {
+    initialize: vi.fn(),
+    render: vi.fn().mockResolvedValue({ svg: "<svg></svg>" }),
+  },
+}));
+
 function filesPath(url) {
   try {
     return new URL(String(url), "http://luna.test").searchParams.get("path") || "";

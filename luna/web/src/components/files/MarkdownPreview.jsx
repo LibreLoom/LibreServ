@@ -1,8 +1,28 @@
+import { useEffect } from "react";
 import PropTypes from "prop-types";
 import ReactMarkdown from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { cn } from "@libreloom/ui/lib/utils.js";
+import MermaidDiagram from "./MermaidDiagram.jsx";
+import { loadMermaid } from "./mermaidSvg.js";
+
+/**
+ * The chart text when a `pre` wraps a ```mermaid fence, else null. React
+ * Markdown keeps the fence's info word as the code element's className.
+ *
+ * @param {import("react").ReactNode} children
+ * @returns {string|null}
+ */
+function mermaidChart(children) {
+  const code = Array.isArray(children) ? children[0] : children;
+  const className = String(code?.props?.className || "");
+  if (!className.split(/\s+/).includes("language-mermaid")) return null;
+  const text = code.props.children;
+  if (typeof text === "string") return text;
+  if (Array.isArray(text)) return text.join("");
+  return null;
+}
 
 /**
  * Markdown element -> themed element. Mono headings (Simplex Mono identity),
@@ -30,13 +50,19 @@ const markdownComponents = {
     <code className="rounded bg-secondary/10 px-1.5 py-0.5 font-mono text-[0.85em]" {...props} />
   ),
   // Fenced/indented code gets a layered inverted block; neutralize the
-  // inline-code pill on the nested <code>.
-  pre: (props) => (
-    <pre
-      className="mb-3 overflow-x-auto rounded-large-element surface-secondary p-4 last:mb-0 [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-inherit"
-      {...props}
-    />
-  ),
+  // inline-code pill on the nested <code>. A ```mermaid fence is a diagram.
+  pre: ({ node: _node, children, ...props }) => {
+    const chart = mermaidChart(children);
+    if (chart !== null) return <MermaidDiagram chart={chart} />;
+    return (
+      <pre
+        className="mb-3 overflow-x-auto rounded-large-element surface-secondary p-4 last:mb-0 [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-inherit"
+        {...props}
+      >
+        {children}
+      </pre>
+    );
+  },
   img: (props) => <img className="max-w-full rounded-large-element" {...props} />,
   table: (props) => (
     <div className="mb-3 overflow-x-auto last:mb-0">
@@ -62,6 +88,12 @@ const markdownComponents = {
  * }} props
  */
 export default function MarkdownPreview({ text, name, className, emptyHint }) {
+  // Warm the diagram engine with the document, so the first diagram does not
+  // pay for the download when it scrolls into view.
+  useEffect(() => {
+    loadMermaid().catch(() => {});
+  }, []);
+
   return (
     <div
       className={cn("overflow-y-auto surface-primary p-4", className)}
