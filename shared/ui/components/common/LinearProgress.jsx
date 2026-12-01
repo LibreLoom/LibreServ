@@ -9,7 +9,7 @@ const EXIT_MS = 260;
 const TRACK = { primary: "bg-secondary/10", secondary: "bg-primary/10" };
 // A determinate bar fills with the surface's text colour, the same token the
 // track is a tint of.
-const FILL = { primary: "bg-secondary", secondary: "bg-primary" };
+const FILL = { primary: "surface-secondary", secondary: "surface-primary" };
 
 /**
  * Material 3 linear progress: indeterminate by default (a 4px pill track with
@@ -73,6 +73,7 @@ export default function LinearProgress({
         )}
       >
         <div
+          data-slot="linear-progress-fill"
           className={cn("h-full rounded-pill", FILL[surface] || FILL.primary)}
           style={{ width: `${percent}%` }}
         />

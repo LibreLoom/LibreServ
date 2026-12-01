@@ -38,6 +38,30 @@ describe("LinearProgress", () => {
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
   });
 
+  it("fills to its value when determinate", () => {
+    const { container } = render(<LinearProgress value={40} label="Backing up mail" />);
+    const bar = screen.getByRole("progressbar", { name: "Backing up mail" });
+    expect(bar).toHaveAttribute("aria-valuenow", "40");
+    expect(bar).not.toHaveClass("md-linear-exit");
+    expect(container.querySelector("[data-slot='linear-progress-fill']")).toHaveStyle({
+      width: "40%",
+    });
+  });
+
+  it("clamps a determinate value to 0-100", () => {
+    const { rerender } = render(<LinearProgress value={-10} />);
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "0");
+    rerender(<LinearProgress value={250} />);
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
+  });
+
+  it("stays indeterminate when the value is not a finite number", () => {
+    const { container } = render(<LinearProgress value={Number.NaN} />);
+    act(() => vi.advanceTimersByTime(0));
+    expect(container.querySelector(".animate-md-bar-1")).not.toBeNull();
+    expect(container.querySelector("[data-slot='linear-progress-fill']")).toBeNull();
+  });
+
   it("eases out before it leaves the page", () => {
     const { rerender } = render(<LinearProgress active />);
     act(() => vi.advanceTimersByTime(0));
