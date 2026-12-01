@@ -47,7 +47,7 @@ function Row({ label, htmlFor, hint, children }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex items-center gap-1">
-        <label htmlFor={htmlFor} className="text-sm text-primary">
+        <label htmlFor={htmlFor} className="text-sm">
           {label}
         </label>
         {hint}
@@ -68,7 +68,7 @@ function WarningNotice({ children }) {
   return (
     <div
       role="status"
-      className="flex items-center gap-2 rounded-large-element border border-warning/30 bg-warning/20 px-3 py-2 text-sm text-primary"
+      className="flex items-center gap-2 rounded-large-element border border-warning/30 bg-warning/20 px-3 py-2 text-sm"
     >
       <TriangleAlert className="size-4 shrink-0 text-warning" aria-hidden="true" />
       <span>{children}</span>

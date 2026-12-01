@@ -11,9 +11,9 @@ const originalFake = fakeWindow.__lunaFake;
 
 const FORM = { drive_id: "d1", path: "Documents/form.lform" };
 const ANSWERS = [
-  { id: "r1", at: 1727000000, answers: { q_a: "red", q_b: "small" } },
-  { id: "r2", at: 1727000100, answers: { q_a: "red", q_b: "large" } },
-  { id: "r3", at: 1727000200, answers: { q_a: "blue", q_b: "large" } },
+  { id: "r1", at: 1727000000, answers: { q_a: "cat", q_b: "small" } },
+  { id: "r2", at: 1727000100, answers: { q_a: "cat", q_b: "large" } },
+  { id: "r3", at: 1727000200, answers: { q_a: "bird", q_b: "large" } },
 ];
 
 function startFake() {
@@ -35,7 +35,7 @@ describe("fake forms routes", () => {
   it("applies every repeated filter key, not just the last one", async () => {
     startFake();
     const params = new URLSearchParams(FORM);
-    params.append("filter", "q_a:equals:red");
+    params.append("filter", "q_a:equals:cat");
     params.append("filter", "q_b:equals:large");
     const res = await window.fetch(`/api/v1/forms/responses?${params}`);
     const page = await res.json();
@@ -45,7 +45,7 @@ describe("fake forms routes", () => {
   it("passes the same repeated filters to the export", async () => {
     startFake();
     const params = new URLSearchParams(FORM);
-    params.append("filter", "q_a:equals:red");
+    params.append("filter", "q_a:equals:cat");
     params.append("filter", "q_b:equals:large");
     const csv = await (await window.fetch(`/api/v1/forms/export?${params}`)).text();
     expect(csv).toContain("r2");

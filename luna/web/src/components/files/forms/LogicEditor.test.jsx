@@ -7,7 +7,7 @@ import LogicEditor from "./LogicEditor.jsx";
 
 const earlier = [
   { id: "q_1", label: "Your name", type: "short_text" },
-  { id: "q_2", label: "Favorite color", type: "choice", config: { options: ["Red", "Blue"] } },
+  { id: "q_2", label: "Favorite color", type: "choice", config: { options: ["Cat", "Bird"] } },
   { id: "q_3", label: "Age", type: "number" },
 ];
 
@@ -92,7 +92,7 @@ describe("LogicEditor", () => {
   it("shows the options of a choice question as a dropdown", () => {
     setup({
       ...oneCondition,
-      conditions: { ...oneCondition.conditions, items: [{ ...condition, questionId: "q_2", value: "Red" }] },
+      conditions: { ...oneCondition.conditions, items: [{ ...condition, questionId: "q_2", value: "Cat" }] },
     });
     expect(screen.getByRole("button", { name: /Answer to compare/ })).toBeInTheDocument();
     expect(screen.queryByLabelText("Value to compare")).toBeNull();

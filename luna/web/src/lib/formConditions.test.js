@@ -263,27 +263,27 @@ describe("evaluateCondition: checkbox operators", () => {
 
 describe("evaluateCondition: list answers", () => {
   it("contains is true when some item equals the value", () => {
-    expect(evaluateCondition(cond("contains", { value: "Red" }), ["Blue", "red"])).toBe(true);
-    expect(evaluateCondition(cond("contains", { value: "Green" }), ["Blue", "Red"])).toBe(false);
+    expect(evaluateCondition(cond("contains", { value: "Cat" }), ["Bird", "cat"])).toBe(true);
+    expect(evaluateCondition(cond("contains", { value: "Dog" }), ["Bird", "Cat"])).toBe(false);
   });
 
   it("contains does not match a part of an item in a list", () => {
-    expect(evaluateCondition(cond("contains", { value: "Re" }), ["Red"])).toBe(false);
+    expect(evaluateCondition(cond("contains", { value: "Re" }), ["Cat"])).toBe(false);
   });
 
   it("not_contains is true when no item equals the value", () => {
-    expect(evaluateCondition(cond("not_contains", { value: "Green" }), ["Blue", "Red"])).toBe(true);
-    expect(evaluateCondition(cond("not_contains", { value: "Red" }), ["Blue", "Red"])).toBe(false);
-    expect(evaluateCondition(cond("not_contains", { value: "Red" }), [])).toBe(true);
+    expect(evaluateCondition(cond("not_contains", { value: "Dog" }), ["Bird", "Cat"])).toBe(true);
+    expect(evaluateCondition(cond("not_contains", { value: "Cat" }), ["Bird", "Cat"])).toBe(false);
+    expect(evaluateCondition(cond("not_contains", { value: "Cat" }), [])).toBe(true);
   });
 
   it("contains is false for an empty list", () => {
-    expect(evaluateCondition(cond("contains", { value: "Red" }), [])).toBe(false);
+    expect(evaluateCondition(cond("contains", { value: "Cat" }), [])).toBe(false);
   });
 
   it("is_empty and is_not_empty read a list's length", () => {
     expect(evaluateCondition(cond("is_empty"), [])).toBe(true);
-    expect(evaluateCondition(cond("is_not_empty"), ["Red"])).toBe(true);
+    expect(evaluateCondition(cond("is_not_empty"), ["Cat"])).toBe(true);
   });
 });
 

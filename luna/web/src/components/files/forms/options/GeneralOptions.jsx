@@ -20,7 +20,7 @@ const POSITIONS = [
 function Row({ label, htmlFor, children }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <label htmlFor={htmlFor} className="text-sm text-primary">
+      <label htmlFor={htmlFor} className="text-sm">
         {label}
       </label>
       {children}

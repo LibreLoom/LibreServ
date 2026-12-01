@@ -36,10 +36,10 @@ describe("GeneralOptions", () => {
   });
 
   it("picks a starting answer from a choice question's options", () => {
-    const onPatch = setup({ type: "choice", config: { options: ["Red", "Blue"] } });
+    const onPatch = setup({ type: "choice", config: { options: ["Cat", "Bird"] } });
     fireEvent.click(screen.getByRole("button", { name: /Starting answer/ }));
-    fireEvent.click(screen.getByText("Blue"));
-    expect(onPatch).toHaveBeenCalledWith({ prefill: "Blue" });
+    fireEvent.click(screen.getByText("Bird"));
+    expect(onPatch).toHaveBeenCalledWith({ prefill: "Bird" });
   });
 
   it("hides the starting answer for types that cannot have one", () => {

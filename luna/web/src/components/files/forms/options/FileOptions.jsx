@@ -17,12 +17,12 @@ function Row({ label, htmlFor, hint, children }) {
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label htmlFor={htmlFor} className="text-sm text-primary">
+        <label htmlFor={htmlFor} className="text-sm">
           {label}
         </label>
         {children}
       </div>
-      {hint ? <p className="text-sm text-primary">{hint}</p> : null}
+      {hint ? <p className="text-sm">{hint}</p> : null}
     </div>
   );
 }

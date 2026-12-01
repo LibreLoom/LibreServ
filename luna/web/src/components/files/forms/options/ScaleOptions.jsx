@@ -9,7 +9,7 @@ const RANGE_ERROR = "The lowest value has to be smaller than the highest.";
 function Row({ label, htmlFor, children }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <label htmlFor={htmlFor} className="text-sm text-primary">
+      <label htmlFor={htmlFor} className="text-sm">
         {label}
       </label>
       {children}
@@ -24,7 +24,7 @@ Row.propTypes = {
 
 function ErrorLine() {
   return (
-    <p role="alert" className="text-sm text-primary">
+    <p role="alert" className="text-sm">
       {RANGE_ERROR}
     </p>
   );

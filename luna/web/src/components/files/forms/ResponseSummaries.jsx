@@ -78,8 +78,8 @@ export function StatsSummary({ summary }) {
     <dl className="space-y-1 text-sm">
       {items.map(([label, value]) => (
         <div key={label} className="flex items-baseline justify-between gap-4">
-          <dt className="text-primary">{label}</dt>
-          <dd className="font-mono text-primary">{value}</dd>
+          <dt>{label}</dt>
+          <dd>{value}</dd>
         </div>
       ))}
     </dl>

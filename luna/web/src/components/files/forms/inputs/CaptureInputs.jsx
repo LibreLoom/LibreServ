@@ -72,6 +72,7 @@ export function SignatureInput({ question, value, onChange, disabled = false, id
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext?.("2d");
     if (!canvas || !ctx) return;
+    // color-scan: ignore-next-line -- the signature is drawn and exported as a black-on-white image
     ctx.fillStyle = "white";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }, []);
@@ -96,6 +97,7 @@ export function SignatureInput({ question, value, onChange, disabled = false, id
     const ctx = canvasRef.current?.getContext?.("2d");
     if (ctx) {
       // A tap leaves a dot.
+      // color-scan: ignore-next-line -- the signature is drawn and exported as a black-on-white image
       ctx.fillStyle = "black";
       ctx.beginPath();
       ctx.arc(last.current.x, last.current.y, 1.5, 0, Math.PI * 2);
@@ -109,6 +111,7 @@ export function SignatureInput({ question, value, onChange, disabled = false, id
     const ctx = canvasRef.current?.getContext?.("2d");
     const next = point(e);
     if (ctx) {
+      // color-scan: ignore-next-line -- the signature is drawn and exported as a black-on-white image
       ctx.strokeStyle = "black";
       ctx.lineWidth = 3;
       ctx.lineCap = "round";

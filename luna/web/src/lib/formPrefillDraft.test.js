@@ -17,7 +17,7 @@ const questions = [
   { id: "q_site", type: "url", label: "Site" },
   { id: "q_age", type: "number", label: "Age" },
   { id: "q_rate", type: "rating", label: "Rating", config: { max: 5 } },
-  { id: "q_pick", type: "choice", label: "Pick", config: { options: ["Red", "Blue"] } },
+  { id: "q_pick", type: "choice", label: "Pick", config: { options: ["Cat", "Bird"] } },
   { id: "q_drop", type: "dropdown", label: "Drop", config: { options: ["Small", "Large"] } },
   { id: "q_many", type: "multi_choice", label: "Many", config: { options: ["A", "B", "C"] } },
   { id: "q_yn", type: "yes_no", label: "Yes or no" },
@@ -152,10 +152,10 @@ describe("prefillFromSearch: number coercion", () => {
 
 describe("prefillFromSearch: option coercion", () => {
   it("keeps a choice only when it equals an option exactly", () => {
-    const qs = [{ id: "q_pick", type: "choice", config: { options: ["Red", "Blue"] } }];
-    expect(prefillFromSearch("?q_pick=Blue", qs)).toEqual({ q_pick: "Blue" });
-    expect(prefillFromSearch("?q_pick=blue", qs)).toEqual({});
-    expect(prefillFromSearch("?q_pick=Green", qs)).toEqual({});
+    const qs = [{ id: "q_pick", type: "choice", config: { options: ["Cat", "Bird"] } }];
+    expect(prefillFromSearch("?q_pick=Bird", qs)).toEqual({ q_pick: "Bird" });
+    expect(prefillFromSearch("?q_pick=bird", qs)).toEqual({});
+    expect(prefillFromSearch("?q_pick=Dog", qs)).toEqual({});
   });
 
   it("keeps a dropdown only when it equals an option", () => {
@@ -216,11 +216,11 @@ describe("prefillFromSearch: boolean and date coercion", () => {
 describe("prefillFromSearch: mixed form", () => {
   it("fills every valid question and drops only the bad ones", () => {
     const search =
-      "?q_name=Mia&q_age=abc&q_pick=Blue&q_many=A,Z,C&q_agree=yes&q_day=2026-03-14&q_pass=secret";
+      "?q_name=Mia&q_age=abc&q_pick=Bird&q_many=A,Z,C&q_agree=yes&q_day=2026-03-14&q_pass=secret";
     const out = prefillFromSearch(search, questions);
     expect(out).toEqual({
       q_name: "Mia",
-      q_pick: "Blue",
+      q_pick: "Bird",
       q_many: ["A", "C"],
       q_agree: true,
       q_day: "2026-03-14",

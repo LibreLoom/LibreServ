@@ -23,7 +23,7 @@ function MatrixList({ list, items, canWrite, onAdd, onRename, onRemove }) {
 
   return (
     <div className="rounded-large-element surface-secondary p-5 space-y-3">
-      <h4 className="font-mono text-base text-primary">{title}</h4>
+      <h4 className="font-mono text-base">{title}</h4>
       <div className="flex flex-col">
         {items.map((item, index) => {
           const duplicate = (counts.get(item.label.trim()) || 0) > 1;

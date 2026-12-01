@@ -8,7 +8,7 @@ function page(node) {
   return render(<div className="surface-primary p-4">{node}</div>);
 }
 
-const ranking = { id: "q1", type: "ranking", label: "Rank", config: { options: ["Red", "Green", "Blue"] } };
+const ranking = { id: "q1", type: "ranking", label: "Rank", config: { options: ["Cat", "Dog", "Bird"] } };
 const matrix = {
   id: "q2",
   type: "matrix",
@@ -41,24 +41,24 @@ describe("RankingInput", () => {
     page(<RankingInput question={ranking} value={undefined} onChange={onChange} id="r" />);
     expect(screen.getByText("Order these from first to last.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Keep this order" }));
-    expect(onChange).toHaveBeenCalledWith(["Red", "Green", "Blue"]);
+    expect(onChange).toHaveBeenCalledWith(["Cat", "Dog", "Bird"]);
   });
 
   it("moves an option down and sends the full array", () => {
     const onChange = vi.fn();
-    page(<RankingInput question={ranking} value={["Red", "Green", "Blue"]} onChange={onChange} id="r" />);
+    page(<RankingInput question={ranking} value={["Cat", "Dog", "Bird"]} onChange={onChange} id="r" />);
     expect(screen.queryByText("Keep this order")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Move Red down" }));
-    expect(onChange).toHaveBeenCalledWith(["Green", "Red", "Blue"]);
+    fireEvent.click(screen.getByRole("button", { name: "Move Cat down" }));
+    expect(onChange).toHaveBeenCalledWith(["Dog", "Cat", "Bird"]);
   });
 
   it("moves an option up and disables the ends", () => {
     const onChange = vi.fn();
-    page(<RankingInput question={ranking} value={["Red", "Green", "Blue"]} onChange={onChange} id="r" />);
-    expect(screen.getByRole("button", { name: "Move Red up" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Move Blue down" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Move Blue up" }));
-    expect(onChange).toHaveBeenCalledWith(["Red", "Blue", "Green"]);
+    page(<RankingInput question={ranking} value={["Cat", "Dog", "Bird"]} onChange={onChange} id="r" />);
+    expect(screen.getByRole("button", { name: "Move Cat up" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move Bird down" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Move Bird up" }));
+    expect(onChange).toHaveBeenCalledWith(["Cat", "Bird", "Dog"]);
   });
 });
 
