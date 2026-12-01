@@ -913,7 +913,7 @@ describe("DashboardPage", () => {
   });
 
   describe("Recents", () => {
-    it("lists recent files, folders and drives as one link each, with no kind labels", async () => {
+    it("lists recent files and folders, ignoring and purging drives", async () => {
       const now = Date.now();
       window.localStorage.setItem(
         "luna.recentItems.max",
@@ -934,16 +934,18 @@ describe("DashboardPage", () => {
       expect(within(card).getByText("Office")).toBeInTheDocument();
       expect(within(card).getByText("5 min ago")).toBeInTheDocument();
       expect(within(card).getByText("3 h ago")).toBeInTheDocument();
-      expect(within(card).getByText("2 days ago")).toBeInTheDocument();
+      expect(within(card).queryByText("2 days ago")).not.toBeInTheDocument();
 
       const links = within(card).getAllByRole("link");
       expect(links.map((a) => a.getAttribute("href"))).toEqual([
         "/files/d1?path=Documents&file=note.md",
         "/files/d1?path=Office",
-        "/files/d1",
       ]);
       expect(within(card).queryByRole("link", { name: /^Open$/i })).not.toBeInTheDocument();
-      expect(within(card).queryByText(/^(File|Folder)$/)).not.toBeInTheDocument();
+      expect(within(card).queryByText(/^(File|Folder|Drive)$/)).not.toBeInTheDocument();
+      expect(
+        JSON.parse(window.localStorage.getItem("luna.recentItems.max")).map((i) => i.kind),
+      ).toEqual(["file", "folder"]);
     });
 
     it("shows at most 15 recent items", async () => {

@@ -4,7 +4,7 @@
 // Copy/move jobs are in ../jobs.js; backups in backups.js.
 import { del, fail, get, post, put, raw } from "../engine.js";
 import {
-  CAP_EDIT, CAP_UPLOAD, CAP_VIEW, TRASH, canInspectPath, capsOnPath, capsToStr, checkAccess, checkInspect, hasCap, hasDriveAccess,
+  CAP_EDIT, CAP_UPLOAD, CAP_VIEW, TRASH, canInspectPath, capsOnPath, capsToStr, checkAccess, checkInspect, hasCap,
   hasWriteOnDrive, holdsPrivateFailure, holdsUnreachablePrivate, isAdmin, isTrashPath, privateBoundary, privateHeld,
 } from "../policy.js";
 import {
@@ -257,8 +257,9 @@ get("/api/v1/me/recents", ({ world, user }) => {
     if (!driveRow(world, r.driveId)) { drop.push(r); continue; }
     // A drive that is only temporarily not ready keeps its rows.
     if (!driveReady(world, r.driveId)) continue;
-    if (!r.path) {
-      if (hasDriveAccess(world, user, r.driveId) && items.length < RECENTS_LIMIT) items.push({ kind: "drive", driveId: r.driveId, path: "", at: r.at });
+    // Whole drives are never recents; prune any row an older world still has.
+    if (!r.path || r.kind === "drive") {
+      drop.push(r);
       continue;
     }
     if (pathExists(world, r.driveId, r.path)) {
@@ -282,14 +283,13 @@ get("/api/v1/me/recents", ({ world, user }) => {
 post("/api/v1/me/recents", ({ world, user, body }) => {
   const driveId = body.driveId ?? body.drive_id;
   const path = requestPath(body.path);
-  if (!path) {
-    if (!driveRow(world, driveId)) throw fail(404, "Luna can't find that drive.");
-    if (!hasDriveAccess(world, user, driveId)) throw fail(403, "You don't have permission to open this.");
-  } else if (!canInspectPath(world, user, driveId, path)) {
+  // Opening a drive root records nothing — drives are not recent items.
+  if (!path) return { ok: true };
+  if (!canInspectPath(world, user, driveId, path)) {
     throw fail(403, "You don't have permission to open this.");
   }
   if (isTrashPath(path) || !driveId) return { ok: true };
-  const kind = ["file", "folder", "drive"].includes(body.kind) ? body.kind : path ? "file" : "drive";
+  const kind = ["file", "folder"].includes(body.kind) ? body.kind : "file";
   // Upsert on (user, drive, path).
   const row = world.recents.find((r) => r.user_id === user.id && r.driveId === driveId && r.path === path);
   if (row) Object.assign(row, { kind, at: Date.now() });

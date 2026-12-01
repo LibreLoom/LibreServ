@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { FileText, Folder, HardDrive, History } from "lucide-react";
+import { FileText, Folder, History } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -17,11 +17,10 @@ const MAX_RECENTS = 15;
 const KIND_ICONS = {
   file: FileText,
   folder: Folder,
-  drive: HardDrive,
 };
 
 /**
- * Recents: the files, folders and drives the person opened last. Each row is
+ * Recents: the files and folders the person opened last. Each row is
  * one link that re-opens the item: a kind icon, its name, the location as a
  * pill (drive and containing folder are real names, not prose) and the time as
  * a quiet counter. Items come from the server-backed list the dashboard loads.
@@ -37,12 +36,17 @@ const KIND_ICONS = {
  * }} props
  */
 export default function RecentsCard({ items, drives = [] }) {
-  if (!Array.isArray(items) || items.length === 0) return null;
+  if (!Array.isArray(items)) return null;
+  // Drives are not recents; ignore any row an older server still sends.
+  const visible = items.filter(
+    (item) => item?.path && (item.kind === "file" || item.kind === "folder"),
+  );
+  if (visible.length === 0) return null;
 
   return (
     <Card icon={History} title="Recents">
       <ul className="space-y-3">
-        {items.slice(0, MAX_RECENTS).map((item) => {
+        {visible.slice(0, MAX_RECENTS).map((item) => {
           const KindIcon = KIND_ICONS[item.kind] || Folder;
           const liveLabel = drives.find((d) => d.id === item.driveId)?.label;
           const name = recentItemName(item, liveLabel);

@@ -646,16 +646,9 @@ fn get_recents_sync(
         if !ready_drives.contains(&drive_id) {
             continue;
         }
-
-        if path.is_empty() {
-            if crate::auth::has_drive_access(&user, &conn, &drive_id) && items.len() < limit {
-                items.push(files::recents::RecentItem {
-                    kind: "drive".into(),
-                    drive_id,
-                    path,
-                    at,
-                });
-            }
+        // Whole drives are never recents. Prune any row an older version left.
+        if path.is_empty() || kind == "drive" {
+            to_delete.push((drive_id, path));
             continue;
         }
 
@@ -744,28 +737,16 @@ async fn record_recent(
     })?;
     let path = request_path(&body.path.unwrap_or_default())?;
     if path.is_empty() {
-        if !matches!(crate::db::get_drive(&conn, &body.drive_id), Ok(Some(_))) {
-            return Err(json_error(
-                StatusCode::NOT_FOUND,
-                "Luna can't find that drive.",
-            ));
-        }
-        if !crate::auth::has_drive_access(&user, &conn, &body.drive_id) {
-            return Err(json_error(
-                StatusCode::FORBIDDEN,
-                "You don't have permission to open this.",
-            ));
-        }
-    } else if !crate::auth::can_inspect_path(&user, &conn, &body.drive_id, &path) {
+        // Opening a drive root is not a recent item — there is nothing to save.
+        return Ok(Json(json!({ "ok": true })));
+    }
+    if !crate::auth::can_inspect_path(&user, &conn, &body.drive_id, &path) {
         return Err(json_error(
             StatusCode::FORBIDDEN,
             "You don't have permission to open this.",
         ));
     }
-    let kind = body
-        .kind
-        .as_deref()
-        .unwrap_or(if path.is_empty() { "drive" } else { "file" });
+    let kind = body.kind.as_deref().unwrap_or("file");
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
