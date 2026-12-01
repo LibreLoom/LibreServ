@@ -307,10 +307,22 @@ fn rebuild_inner(root: &Path, data_dir: &Path, created_by: &str) -> anyhow::Resu
         let Some(rel_path) = clean_rel(&entry.rel_path) else {
             continue;
         };
-        if std::fs::symlink_metadata(root.join(&rel_path)).is_err()
-            && let Err(err) = delete(&conn, data_dir, &entry.file_id)
-        {
-            tracing::warn!(error = %err, "could not drop a missing email backup from the registry");
+        match std::fs::symlink_metadata(root.join(&rel_path)) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if let Err(err) = delete(&conn, data_dir, &entry.file_id) {
+                    tracing::warn!(error = %err, "could not drop a missing email backup from the registry");
+                }
+            }
+            // A permission error or an unmounted parent is not proof that the
+            // file is gone; keeping the row and the credential is recoverable.
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    path = %rel_path,
+                    "kept an email backup row whose file could not be checked"
+                );
+            }
         }
     }
     Ok(found)

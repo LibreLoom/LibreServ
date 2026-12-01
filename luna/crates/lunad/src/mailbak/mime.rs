@@ -188,10 +188,27 @@ pub fn compress(raw: &[u8]) -> Vec<u8> {
 /// Decompress a stored message back to its original `.eml` bytes.
 ///
 /// A blob that is not zstd (a blob written when compression failed) is
-/// returned unchanged, which is already the original message.
+/// returned unchanged, which is already the original message. The output is
+/// capped at the same 64 MiB the IMAP literal reader accepts, so a crafted
+/// file cannot make Luna expand a small frame into an unbounded allocation;
+/// a frame that would pass the cap yields no message bytes instead.
 pub fn export_eml(raw_zstd: &[u8]) -> Vec<u8> {
-    zstd::stream::decode_all(raw_zstd).unwrap_or_else(|_| raw_zstd.to_vec())
+    match zstd::stream::Decoder::new(raw_zstd) {
+        Ok(decoder) => decode_capped(decoder, MAX_EML_BYTES).unwrap_or_default(),
+        Err(_) => raw_zstd.to_vec(),
+    }
 }
+
+/// Read a compressed stream, refusing to keep more than `cap` bytes.
+fn decode_capped(mut reader: impl std::io::Read, cap: u64) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut limited = std::io::Read::take(&mut reader, cap + 1);
+    std::io::Read::read_to_end(&mut limited, &mut out).ok()?;
+    (out.len() as u64 <= cap).then_some(out)
+}
+
+/// The most a stored message may expand to: one IMAP literal.
+const MAX_EML_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The decoded bytes of one attachment, found by the
 /// [`AttachmentMeta::part_path`] stored in the index.
@@ -1193,6 +1210,20 @@ fn decode_entities(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_eml_refuses_a_frame_above_the_cap() {
+        let raw = b"From: Ann <ann@example.com>\r\n\r\nhello";
+        let packed = compress(raw);
+        assert_eq!(export_eml(&packed), raw.to_vec());
+        assert!(decode_capped(std::io::Cursor::new(&packed), 8).is_none());
+        assert_eq!(
+            decode_capped(std::io::Cursor::new(&packed), 4096).unwrap(),
+            raw.to_vec()
+        );
+        // A blob that is not zstd is assumed to already be the message.
+        assert_eq!(export_eml(raw), raw.to_vec());
+    }
 
     #[test]
     fn multipart_alternative_parses_headers_text_and_html() {

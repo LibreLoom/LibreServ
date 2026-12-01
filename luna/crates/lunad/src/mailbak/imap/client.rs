@@ -35,6 +35,15 @@ pub use super::tls::READ_TIMEOUT;
 /// decides; this is the default the client documents.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How many untagged lines one reply may hold. A large account's `LIST` is
+/// big, but nowhere near this; a server that keeps talking is cut off.
+const MAX_REPLY_LINES: usize = 10_000;
+
+/// How many literal bytes one reply may buffer. A FETCH batch is allowed to be
+/// large, so this is generous, but past it the answer is refused instead of
+/// growing until the box swaps.
+const MAX_REPLY_BYTES: usize = 256 * 1024 * 1024;
+
 /// The byte stream an IMAP client talks over.
 ///
 /// Production passes a [`TlsStream`]. The unit tests pass a plain
@@ -391,6 +400,10 @@ impl<T: Transport> Client<T> {
         mut lines: Vec<ReplyLine>,
         mut continuation: Option<Vec<u8>>,
     ) -> Result<Reply, MailbakError> {
+        let mut bytes: usize = lines
+            .iter()
+            .map(|line| line.line.len() + line.literal.as_ref().map_or(0, Vec::len))
+            .sum();
         loop {
             match self.next_event()? {
                 WireEvent::Line(line) => match wire::parse_line(&line) {
@@ -412,9 +425,23 @@ impl<T: Transport> Client<T> {
                         }
                         None => self.send(b"\r\n")?,
                     },
-                    _ => lines.push(ReplyLine::new(line)),
+                    _ => {
+                        bytes = bytes.saturating_add(line.len());
+                        lines.push(ReplyLine::new(line));
+                        if lines.len() > MAX_REPLY_LINES || bytes > MAX_REPLY_BYTES {
+                            return Err(reply_too_large());
+                        }
+                    }
                 },
-                WireEvent::Literal(data) => attach_literal(&mut lines, data),
+                WireEvent::Literal(data) => {
+                    bytes = bytes.saturating_add(data.len());
+                    if bytes > MAX_REPLY_BYTES {
+                        return Err(reply_too_large());
+                    }
+                    attach_literal(&mut lines, data);
+                }
+                // A literal this large was never buffered, so it does not
+                // count against the reply; the sync records it as skipped.
                 WireEvent::LiteralSkipped { len } => mark_skipped(&mut lines, len),
             }
         }
@@ -517,6 +544,11 @@ struct Reply {
     lines: Vec<ReplyLine>,
     status: Status,
     text: String,
+}
+
+/// The refusal for a server that answers with more than one reply may hold.
+fn reply_too_large() -> MailbakError {
+    MailbakError::Internal("the mail server sent an answer larger than Luna accepts".into())
 }
 
 fn attach_literal(lines: &mut [ReplyLine], data: Vec<u8>) {
