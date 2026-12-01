@@ -14,7 +14,7 @@
 //! - `auto_vacuum=INCREMENTAL`, so "Free up space" returns freed pages to the
 //!   disk without rewriting the whole file.
 //!
-//! The schema version is `PRAGMA user_version`; version 1 is the only one this
+//! The schema version is `PRAGMA user_version`; version 2 is the only one this
 //! Luna knows. [`open`] creates the schema in a missing or zero-byte file (a
 //! freshly created email backup is an empty file) and refuses any other
 //! version, so an old Luna never writes into a newer file.
@@ -27,7 +27,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::mailbak::errors::MailbakError;
 
 /// The format version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// How long a connection waits for the other side's short transaction. A sync
 /// commits in batches of at most 200 messages, so this is generous.
@@ -359,7 +359,7 @@ mod tests {
         let path = d.path().join("Newer.lunamailbak");
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(
-            "CREATE TABLE meta (key TEXT PRIMARY KEY) WITHOUT ROWID; PRAGMA user_version = 2;",
+            "CREATE TABLE meta (key TEXT PRIMARY KEY) WITHOUT ROWID; PRAGMA user_version = 3;",
         )
         .unwrap();
         drop(conn);

@@ -29,10 +29,11 @@ point; `luna/AGENTS.md` has the short operational summary and
 
 ## The file
 
-The schema is `mailbak/schema.rs`, `PRAGMA user_version` 1. There is no
+The schema is `mailbak/schema.rs`, `PRAGMA user_version` 2. There is no
 migration path: a file with another version is refused rather than opened with
-guesses, because an older Luna must never write into a newer file. The tables
-are:
+guesses, because an older Luna must never write into a newer file. Version 2
+added `skipped_large`, so a file made by an earlier build is refused and must
+be recreated. The tables are:
 
 - `meta`, a key/value table holding the account and the settings.
 - `folders`, one row per folder the server listed, with its role, UIDVALIDITY,
@@ -43,6 +44,8 @@ are:
 - `events`, calendar entries found in `.ics` attachments.
 - `tombstones`, the messages a Save removed, so sync can never fetch them back.
 - `pending_deletes`, the staged set the editor frame's Save commits.
+- `skipped_large`, the `(folder, uid)` pairs above the literal cap that sync
+  could not fetch, with their size and when they were noticed.
 
 The pragmas are chosen for a user-visible file that is itself copied to backup
 drives:
@@ -155,8 +158,9 @@ pinned SHA-256 certificate fingerprint that the person confirmed in the
 wizard. A failed chain still reports the fingerprint it saw, so the wizard can
 offer to trust that one certificate. Connect times out after 15 seconds, every
 read after 60. A response line is capped at 64 KiB and a literal at 64 MiB; a
-larger message is skipped, logged and counted in the run's skipped total, and
-the folder's last UID moves past it.
+larger message is skipped, recorded in `skipped_large` (and counted in the
+run's skipped total, which Settings shows as Too large to back up), and the
+folder's last UID moves past it.
 
 For each selected folder:
 
@@ -287,7 +291,9 @@ matches subject, snippet and the people on the message, and the first page
 also reads the drive's content index for message paths under this backup, so a
 body that says the same thing in other words still appears. `/message` returns
 the sanitized HTML, plain text, attachment index, thread ids, `left_folder` and
-`pending_delete`; the client renders HTML only in a fully sandboxed iframe.
+`pending_delete`; the client renders HTML only in a fully sandboxed iframe
+whose own `default-src 'none'` content policy is the second wall behind the
+sanitizer.
 `/message/raw` is the original `.eml`; `/attachment` and `/attachment/thumb`
 serve bytes; `/attachment/save` copies an attachment into another drive,
 requiring upload permission there and adding " (2)" on a name clash.
@@ -420,14 +426,15 @@ None blocks the app-password providers; the first two are the ones that show.
 - Storage rows grouped by year or folder have no bulk-delete body in the
   contract, so only sender, message-id and left-your-folders rows stage
   deletes in bulk. One large message stages on its own.
-- A message larger than the 64 MiB literal cap is skipped for good: the folder's
-  last UID moves past it, so only a server renumbering brings it back into
-  range.
+- A message larger than the 64 MiB literal cap is never fetched. The run records
+  it in `skipped_large`, Settings shows it under Too large to back up, and the
+  folder's last UID moves past it, so only a server renumbering brings it back
+  into range.
 - A backup deleted through WebDAV or a background job keeps its registry row
   and credential until the next restart's rebuild prunes the row. Deleting
   through the Files API forgets it immediately.
 - There are no performance measurements for a first sync, the content reader
-  or the meaning index on a small box such as the Wyse 3040.
+  or the meaning index yet; the development machine is the only one planned.
 
 Tests are written beside the code but were not run during the build, per the
 repo rule; `./ci check -r` covers formatting, vet, lint, typecheck and the
