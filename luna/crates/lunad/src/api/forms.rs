@@ -2089,12 +2089,12 @@ fn xlsx_cell(text: &str, numeric: bool) -> xlsx::XlsxCell {
     if text.is_empty() {
         return xlsx::XlsxCell::Empty;
     }
-    if numeric {
-        if let Ok(n) = text.parse::<f64>() {
-            if n.is_finite() && n.to_string() == text {
-                return xlsx::XlsxCell::Number(n);
-            }
-        }
+    if numeric
+        && let Ok(n) = text.parse::<f64>()
+        && n.is_finite()
+        && n.to_string() == text
+    {
+        return xlsx::XlsxCell::Number(n);
     }
     xlsx::XlsxCell::Text(text.to_string())
 }
@@ -2160,10 +2160,10 @@ fn csv_value(question: &Value, value: Option<&Value>) -> String {
             let mut keys: Vec<&String> = Vec::new();
             if let Some(rows) = question.pointer("/config/rows").and_then(Value::as_array) {
                 for row in rows.iter().filter_map(Value::as_str) {
-                    if let Some(key) = map.keys().find(|key| key.as_str() == row) {
-                        if !keys.contains(&key) {
-                            keys.push(key);
-                        }
+                    if let Some(key) = map.keys().find(|key| key.as_str() == row)
+                        && !keys.contains(&key)
+                    {
+                        keys.push(key);
                     }
                 }
             }
@@ -2450,6 +2450,7 @@ fn answers_payload_len(answers: &Map<String, Value>) -> usize {
 /// `can_attach` decides whether this respondent may name a file in a file
 /// answer (their own pending upload, or one already on the answer they're
 /// editing). `None` skips that check — shape only.
+#[cfg(test)]
 fn validate_answers(
     doc: &Map<String, Value>,
     answers: &Map<String, Value>,
@@ -2589,7 +2590,7 @@ fn check_answers(
                     "yes_no" => matches!(value.as_str(), Some("yes") | Some("no")),
                     "email" => value.as_str().is_some_and(email_ok),
                     "number" => value.as_f64().is_some_and(|n| number_in_range(question, n)),
-                    "file" => value.as_str().is_some_and(&name_ok),
+                    "file" => value.as_str().is_some_and(name_ok),
                     // A type from a newer Luna — store whatever flat value came in.
                     _ => answer_value_ok(value),
                 }
@@ -3619,7 +3620,6 @@ async fn respond_upload_inner(
 /// A checked file: its minted extension and its bytes.
 type PickedFile = (&'static str, Vec<u8>);
 
-const ATTACH_KIND_MESSAGE: &str = "Attach a photo (JPG, PNG, GIF, or WebP) or a PDF.";
 const PICTURE_KIND_MESSAGE: &str = "Choose a photo: JPG, PNG, GIF, or WebP.";
 
 fn picture_ext(filename: &str) -> Option<&'static str> {

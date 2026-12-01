@@ -455,7 +455,7 @@ const FILE_FORM: &str = r#"{
 
 /// Upload one small PDF through a respond link; returns the minted name.
 async fn upload_pdf(app: &axum::Router, token: &str) -> String {
-    let res = send_upload(app, &token, Some("q_file"), "r.pdf", b"%PDF-1.1\n").await;
+    let res = send_upload(app, token, Some("q_file"), "r.pdf", b"%PDF-1.1\n").await;
     assert_eq!(res.status(), StatusCode::OK);
     body_json(res).await["name"].as_str().unwrap().to_string()
 }

@@ -15,7 +15,7 @@ const inputClass =
 const REDIRECT_ERROR = "Use a web address that starts with https:// or http://.";
 const PREFILL_HINT = "Add ?question-id=answer to the link. Each question shows its id behind its info icon.";
 const AUTO_DELETE_HINT =
-  "Answers older than this are removed by Luna within about half an hour of your last edit to this form. Pictures and files go with them.";
+  "Answers older than this are removed by Luna within about half an hour of your last edit to this form. Pictures and files go with them, but answers with a payment are kept.";
 const AUTO_SAVE_HINT = "Stays in the respondent's browser. Nothing is sent to Luna.";
 
 /** A label with an info icon beside it. */
@@ -200,7 +200,7 @@ export default function FormBehaviorSettings({ settings, canWrite, onSetting }) 
         onClose={cancelDays}
         onConfirm={confirmDays}
         title="Delete old answers automatically?"
-        message={`Answers older than ${pendingDays} days are deleted for good, with their pictures and files. This includes answers that are already older than that.`}
+        message={`Answers older than ${pendingDays} days are deleted for good, with their pictures and files. Answers with a payment are kept.`}
         variant="danger"
         confirmLabel="Turn on"
       />

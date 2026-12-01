@@ -213,9 +213,11 @@ mod tests {
         assert!(workbook.contains("name=\"Responses\""));
 
         let xml = sheet_of(&bytes);
-        assert!(xml.contains(
-            "<c r=\"A1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">id</t></is></c>"
-        ));
+        assert!(
+            xml.contains(
+                "<c r=\"A1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">id</t></is></c>"
+            )
+        );
         assert!(xml.contains(
             "<c r=\"B1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">Answer</t></is></c>"
         ));

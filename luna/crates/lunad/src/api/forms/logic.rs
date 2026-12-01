@@ -14,7 +14,13 @@ const MAX_GROUP_DEPTH: usize = 8;
 
 /// Blocks that show something but never take an answer.
 const LAYOUT_TYPES: [&str; 7] = [
-    "section", "text", "heading", "divider", "image", "video", "rich_text",
+    "section",
+    "text",
+    "heading",
+    "divider",
+    "image",
+    "video",
+    "rich_text",
 ];
 
 /// Whether a question type is display-only (never answered, never required).
@@ -299,11 +305,7 @@ fn evaluate_node(
 /// Whether a question shows, is required and can be filled in, given its own
 /// logic. Actions apply in list order, so a later one wins.
 #[cfg(test)]
-pub fn resolve_logic(
-    question: &Value,
-    answers: &Map<String, Value>,
-    today: &str,
-) -> QuestionState {
+pub fn resolve_logic(question: &Value, answers: &Map<String, Value>, today: &str) -> QuestionState {
     let mut state = QuestionState {
         visible: true,
         required: question
@@ -408,9 +410,9 @@ fn item_states(
                         earlier < index && visible[earlier] && is_input(items[earlier])
                     })
             };
-            let matched = rule
-                .and_then(|l| l.get("conditions"))
-                .is_some_and(|c| evaluate_node(c, &scope, today, 0, Some(&can_read as CanRead<'_>)));
+            let matched = rule.and_then(|l| l.get("conditions")).is_some_and(|c| {
+                evaluate_node(c, &scope, today, 0, Some(&can_read as CanRead<'_>))
+            });
             apply_actions(
                 &mut state.visible,
                 &mut state.required,
@@ -531,10 +533,7 @@ fn resolve_page(
     }
     match page.section {
         None => Target::Continue,
-        Some(section) => to_target(
-            pages,
-            section.get("afterSection").and_then(|a| a.as_str()),
-        ),
+        Some(section) => to_target(pages, section.get("afterSection").and_then(|a| a.as_str())),
     }
 }
 
@@ -705,9 +704,7 @@ mod tests {
 
     #[test]
     fn actions_show_hide_require_and_disable() {
-        let rule = |actions: Value| {
-            json!({ "logic": { "conditions": group("and", vec![eq("a", "yes")]), "actions": actions } })
-        };
+        let rule = |actions: Value| json!({ "logic": { "conditions": group("and", vec![eq("a", "yes")]), "actions": actions } });
         let yes = answers(json!({ "a": "yes" }));
         let no = answers(json!({ "a": "no" }));
         assert!(resolve_logic(&rule(json!(["show"])), &yes, TODAY).visible);
@@ -744,10 +741,20 @@ mod tests {
     fn routing_walks_jumps_and_stops_at_submit() {
         let form = flow_form();
         let list: Vec<&Value> = form.iter().collect();
-        let go = compute_flow(&list, &answers(json!({ "q1": "Go" })), &HashMap::new(), TODAY);
+        let go = compute_flow(
+            &list,
+            &answers(json!({ "q1": "Go" })),
+            &HashMap::new(),
+            TODAY,
+        );
         assert!(go["q2"].visible && go["q3"].visible);
         assert!(!go["q4"].visible && !go["q4"].required);
-        let skip = compute_flow(&list, &answers(json!({ "q1": "Skip" })), &HashMap::new(), TODAY);
+        let skip = compute_flow(
+            &list,
+            &answers(json!({ "q1": "Skip" })),
+            &HashMap::new(),
+            TODAY,
+        );
         assert!(!skip["q2"].visible && !skip["q2"].required);
         assert!(skip["q3"].visible);
     }
@@ -760,14 +767,19 @@ mod tests {
             "logic": { "conditions": group("and", vec![eq("q1", "Never")]), "actions": ["show"] }
         });
         let list: Vec<&Value> = form.iter().collect();
-        let flow = compute_flow(&list, &answers(json!({ "q1": "Go" })), &HashMap::new(), TODAY);
+        let flow = compute_flow(
+            &list,
+            &answers(json!({ "q1": "Go" })),
+            &HashMap::new(),
+            TODAY,
+        );
         assert!(!flow["q2"].visible);
         assert!(flow["q3"].visible);
     }
 
     #[test]
     fn routing_that_loops_ends() {
-        let form = vec![
+        let form = [
             json!({ "id": "s1", "type": "section", "afterSection": "s2" }),
             json!({ "id": "a", "type": "short_text" }),
             json!({ "id": "s2", "type": "section", "afterSection": "s1" }),
@@ -780,7 +792,7 @@ mod tests {
 
     #[test]
     fn a_hidden_answer_does_not_trigger_later_rules() {
-        let form = vec![
+        let form = [
             json!({ "id": "q1", "type": "yes_no" }),
             json!({
                 "id": "q2", "type": "short_text",
@@ -792,7 +804,12 @@ mod tests {
             }),
         ];
         let list: Vec<&Value> = form.iter().collect();
-        let flow = compute_flow(&list, &answers(json!({ "q1": "no", "q2": "skip-me" })), &HashMap::new(), TODAY);
+        let flow = compute_flow(
+            &list,
+            &answers(json!({ "q1": "no", "q2": "skip-me" })),
+            &HashMap::new(),
+            TODAY,
+        );
         assert!(!flow["q2"].visible);
         assert!(flow["q3"].visible);
     }
@@ -842,8 +859,16 @@ mod tests {
         assert!(check("greater_equal", json!(5), json!(5)));
         assert!(check("less_equal", json!("5"), json!(5)));
         assert!(check("after", json!("2026-03-01"), json!("2026-02-01")));
-        assert!(check("on_or_before", json!("2026-02-01"), json!("2026-02-01")));
-        assert!(check("on_or_after", json!("2026-02-01"), json!("2026-02-01")));
+        assert!(check(
+            "on_or_before",
+            json!("2026-02-01"),
+            json!("2026-02-01")
+        ));
+        assert!(check(
+            "on_or_after",
+            json!("2026-02-01"),
+            json!("2026-02-01")
+        ));
         assert!(!check("before", json!(""), json!("2026-02-01")));
         assert!(!check("is_checked", json!(["yes"]), json!(null)));
         assert!(check("is_checked", json!("Yes"), json!(null)));
@@ -953,7 +978,7 @@ mod tests {
 
     #[test]
     fn layout_blocks_are_never_required() {
-        let form = vec![json!({ "id": "h", "type": "heading", "required": true })];
+        let form = [json!({ "id": "h", "type": "heading", "required": true })];
         let list: Vec<&Value> = form.iter().collect();
         assert!(!compute_flow(&list, &Map::new(), &HashMap::new(), TODAY)["h"].required);
     }
@@ -1014,7 +1039,7 @@ mod tests {
 
     #[test]
     fn a_rule_driven_by_a_variable() {
-        let form = vec![
+        let form = [
             json!({ "id": "q1", "type": "short_text" }),
             json!({
                 "id": "q2", "type": "short_text",
@@ -1153,7 +1178,10 @@ mod tests {
             route_section("s1", Some("gone")),
             route_text("q2"),
         ];
-        assert_eq!(reachable_ids(&short, json!({})), sorted(&["q1", "s1", "q2"]));
+        assert_eq!(
+            reachable_ids(&short, json!({})),
+            sorted(&["q1", "s1", "q2"])
+        );
     }
 
     #[test]
@@ -1171,16 +1199,17 @@ mod tests {
             reachable_ids(&form, json!({ "c1": "Yes" })),
             sorted(&["c1", "s3", "q4"])
         );
-        assert_eq!(
-            reachable_ids(&form, json!({ "c1": "No" })),
-            sorted(&["c1"])
-        );
+        assert_eq!(reachable_ids(&form, json!({ "c1": "No" })), sorted(&["c1"]));
     }
 
     #[test]
     fn reachable_ignores_a_route_on_a_hidden_question() {
         let form = vec![
-            shown_when(route_choice("c1", json!({ "Yes": "submit" })), "q0", "never"),
+            shown_when(
+                route_choice("c1", json!({ "Yes": "submit" })),
+                "q0",
+                "never",
+            ),
             route_section("s1", None),
             route_text("q2"),
         ];
@@ -1216,10 +1245,7 @@ mod tests {
             route_section("s2", None),
             route_text("qb"),
         ];
-        assert_eq!(
-            reachable_ids(&form, json!({})),
-            sorted(&["q0", "s2", "qb"])
-        );
+        assert_eq!(reachable_ids(&form, json!({})), sorted(&["q0", "s2", "qb"]));
         assert_eq!(
             reachable_ids(&form, json!({ "q0": "yes" })),
             sorted(&["q0", "s1", "qa", "s2", "qb"])
@@ -1276,13 +1302,18 @@ mod tests {
 
     #[test]
     fn compute_flow_hides_and_unrequires_blocks_on_unreached_pages() {
-        let form = vec![
+        let form = [
             route_choice("c1", json!({ "No": "submit" })),
             route_section("s1", None),
             json!({ "id": "q1", "type": "short_text", "required": true }),
         ];
         let list: Vec<&Value> = form.iter().collect();
-        let flow = compute_flow(&list, &answers(json!({ "c1": "No" })), &HashMap::new(), TODAY);
+        let flow = compute_flow(
+            &list,
+            &answers(json!({ "c1": "No" })),
+            &HashMap::new(),
+            TODAY,
+        );
         assert!(!flow["s1"].visible && !flow["s1"].required && !flow["s1"].enabled);
         assert!(!flow["q1"].visible && !flow["q1"].required && !flow["q1"].enabled);
         assert!(flow["c1"].visible);

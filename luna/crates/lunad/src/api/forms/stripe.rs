@@ -427,7 +427,8 @@ mod tests {
     #[test]
     fn a_body_missing_a_required_field_is_unexpected() {
         let no_secret = r#"{"id":"pi_1","status":"succeeded","amount":2500,"currency":"usd"}"#;
-        let no_amount = r#"{"id":"pi_1","client_secret":"s","status":"succeeded","currency":"usd"}"#;
+        let no_amount =
+            r#"{"id":"pi_1","client_secret":"s","status":"succeeded","currency":"usd"}"#;
         let text_amount = r#"{"id":"pi_1","client_secret":"s","status":"succeeded","amount":"2500","currency":"usd"}"#;
         for body in [no_secret, no_amount, text_amount, "not json", ""] {
             assert_eq!(
@@ -454,18 +455,8 @@ mod tests {
             assert!(valid_intent_id(id), "{id}");
         }
         for id in [
-            "",
-            "pi_",
-            "PI_3Abc",
-            "ch_3Abc",
-            "pi3Abc",
-            "pi_a/b",
-            "pi_../x",
-            "pi_a b",
-            "pi_a?x=1",
-            "pi_a.b",
-            "pi_a%2F",
-            "pi_a\n",
+            "", "pi_", "PI_3Abc", "ch_3Abc", "pi3Abc", "pi_a/b", "pi_../x", "pi_a b", "pi_a?x=1",
+            "pi_a.b", "pi_a%2F", "pi_a\n",
         ] {
             assert!(!valid_intent_id(id), "{id:?}");
         }
@@ -487,7 +478,10 @@ mod tests {
         assert_eq!(check_amount(49, "usd"), Err(StripeError::BadAmount));
         assert_eq!(check_amount(0, "usd"), Err(StripeError::BadAmount));
         assert_eq!(check_amount(-1, "usd"), Err(StripeError::BadAmount));
-        assert_eq!(check_amount(100_000_000, "usd"), Err(StripeError::BadAmount));
+        assert_eq!(
+            check_amount(100_000_000, "usd"),
+            Err(StripeError::BadAmount)
+        );
         assert_eq!(check_amount(50, "usd"), Ok(()));
         assert_eq!(check_amount(2500, "usd"), Ok(()));
         assert_eq!(check_amount(99_999_999, "usd"), Ok(()));

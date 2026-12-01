@@ -781,6 +781,7 @@ impl FormStore {
 
     /// Append a brand-new response. The caller holds the per-form lock and
     /// has already checked the form's response cap.
+    #[cfg(test)]
     pub fn insert(
         &mut self,
         id: &str,
@@ -955,8 +956,8 @@ impl FormStore {
     /// soft-deleted rows included, in one transaction with a single revision
     /// bump. Returns the removed records so the caller can delete their
     /// attachments. Auto-number counters are kept, so later responses never
-    /// reuse a number. Paid responses are purged like any other, answers and
-    /// all; their payments stay in `spent_payments`, so none can be replayed.
+    /// reuse a number. Paid responses (those with a payment id) are never
+    /// purged: the owner keeps the proof that each respondent paid.
     /// Does nothing and leaves the revision alone when no response is old
     /// enough.
     pub fn purge_older_than(&mut self, cutoff_unix: i64) -> Result<Vec<StoredResponse>> {
@@ -965,7 +966,7 @@ impl FormStore {
             let mut stmt = tx
                 .prepare(
                     "SELECT id, edit_hash, sent_at, changed_at, payment_id FROM responses
-                     WHERE sent_at < ?1
+                     WHERE sent_at < ?1 AND payment_id IS NULL
                      ORDER BY sent_at, id",
                 )
                 .context("prepare form purge")?;
@@ -1686,7 +1687,7 @@ mod tests {
     }
 
     #[test]
-    fn purge_removes_paid_answers_but_the_payment_stays_spent() {
+    fn purge_keeps_paid_responses() {
         let (_dir, mut store) = number_store();
         store
             .insert_paid(
@@ -1703,13 +1704,9 @@ mod tests {
             .unwrap();
         assert_eq!(
             purged_ids(store.purge_older_than(100).unwrap()),
-            vec!["r1".to_string(), "r2".to_string()]
+            vec!["r2".to_string()]
         );
-        assert!(store.get("r1").unwrap().is_none());
-        let again = store
-            .insert_paid("r3", "h3", 200, &answers(&[]), &[], "pi_1")
-            .unwrap();
-        assert_eq!(again, InsertPaid::AlreadySaved("r1".to_string()));
+        assert!(store.get("r1").unwrap().is_some());
     }
 
     #[test]

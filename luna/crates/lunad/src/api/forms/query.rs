@@ -13,7 +13,7 @@
 //! - `from=YYYY-MM-DD` and `to=YYYY-MM-DD`: keep answers sent on or between
 //!   those days, on the server's clock.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::logic::{day_number, evaluate_condition};
 use super::store::StoredResponse;
@@ -110,10 +110,7 @@ impl AnswerQuery {
 
     /// True when the request narrows nothing.
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
-            && self.filters.is_empty()
-            && self.from.is_none()
-            && self.to.is_none()
+        self.text.is_empty() && self.filters.is_empty() && self.from.is_none() && self.to.is_none()
     }
 
     /// Does this response pass every part of the query? `today` is the
@@ -121,7 +118,10 @@ impl AnswerQuery {
     pub fn matches(&self, rec: &StoredResponse, today: &str) -> bool {
         if self.from.is_some() || self.to.is_some() {
             let sent = super::local_ymd(rec.sent_at);
-            if self.from.as_deref().is_some_and(|from| sent.as_str() < from)
+            if self
+                .from
+                .as_deref()
+                .is_some_and(|from| sent.as_str() < from)
                 || self.to.as_deref().is_some_and(|to| sent.as_str() > to)
             {
                 return false;
@@ -129,7 +129,12 @@ impl AnswerQuery {
         }
         for filter in &self.filters {
             let condition = json!({ "type": "condition", "op": filter.op, "value": filter.text });
-            if !evaluate_condition(&condition, rec.answers.get(&filter.question_id), None, today) {
+            if !evaluate_condition(
+                &condition,
+                rec.answers.get(&filter.question_id),
+                None,
+                today,
+            ) {
                 return false;
             }
         }
@@ -138,10 +143,11 @@ impl AnswerQuery {
         }
         let needle = self.text.to_lowercase();
         rec.id.to_lowercase().contains(&needle)
-            || rec
-                .answers
-                .values()
-                .any(|v| super::csv_value(Some(v)).to_lowercase().contains(&needle))
+            || rec.answers.values().any(|v| {
+                super::csv_value(&Value::Null, Some(v))
+                    .to_lowercase()
+                    .contains(&needle)
+            })
     }
 }
 
@@ -216,8 +222,16 @@ mod tests {
     #[test]
     fn filters_search_and_dates_narrow_the_rows() {
         let rows = vec![
-            record("r_a", 1_700_000_000, json!({ "q_1": "Yes", "q_2": "Ada Lovelace" })),
-            record("r_b", 1_700_000_000, json!({ "q_1": "No", "q_2": "Grace Hopper" })),
+            record(
+                "r_a",
+                1_700_000_000,
+                json!({ "q_1": "Yes", "q_2": "Ada Lovelace" }),
+            ),
+            record(
+                "r_b",
+                1_700_000_000,
+                json!({ "q_1": "No", "q_2": "Grace Hopper" }),
+            ),
         ];
         let by_answer = AnswerQuery::from_pairs(&pairs(&[("filter", "q_1:equals:yes")]));
         let kept = retain_matching(rows.clone(), &by_answer, "2026-11-29");
