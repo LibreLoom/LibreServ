@@ -225,5 +225,30 @@
     ],
     "answers": { "q_a": 1 },
     "expect": { "q_show": [false, false, true] }
+  },
+  {
+    "name": "a section hidden by a variable hides and unrequires its questions",
+    "variables": [{ "id": "v_double", "name": "Double", "expression": "{q_a} * 2" }],
+    "questions": [
+      { "id": "q_a", "type": "number" },
+      {
+        "id": "s_big",
+        "type": "section",
+        "logic": {
+          "conditions": {
+            "type": "group",
+            "operator": "and",
+            "items": [{ "type": "condition", "questionId": "v_double", "op": "greater_than", "value": 5 }]
+          },
+          "actions": ["show"]
+        }
+      },
+      { "id": "q_in", "type": "short_text", "required": true }
+    ],
+    "answers": { "q_a": 1 },
+    "expect": {
+      "s_big": [false, false, false],
+      "q_in": [false, false, false]
+    }
   }
 ]

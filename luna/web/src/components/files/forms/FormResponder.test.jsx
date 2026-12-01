@@ -1248,6 +1248,19 @@ describe("FormResponder payments", () => {
     expect(screen.getByRole("button", { name: /Submit|Save/i })).toBeEnabled();
     expect(intentCalls(fetchMock)).toHaveLength(0);
   });
+
+  it("keeps the saved payment when an edit save is refused", async () => {
+    mockStripe();
+    const fetchMock = payFetch({ refuseFirstSubmit: true });
+    vi.stubGlobal("fetch", fetchMock);
+    seedResponses([{ id: "r_1", edit_token: "tok-one", at: 1, answers: { q_pay: "pi_123" } }]);
+    renderResponder({ ...PAY_FORM, settings: { ...PAY_FORM.settings, allowEdits: true } });
+    fireEvent.click(await screen.findByRole("button", { name: /Change my answers/i }));
+    expect(await screen.findByText("Paid")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Submit|Save/i }));
+    expect(await screen.findByText(/could not confirm your payment/i)).toBeInTheDocument();
+    expect(screen.getByText("Paid")).toBeInTheDocument();
+  });
 });
 
 /** A condition group that is true once the question has an answer. */
@@ -2281,5 +2294,61 @@ describe("FormResponder formulas", () => {
       ),
     );
     expect(await screen.findByLabelText("Amount")).toBeInTheDocument();
+  });
+});
+
+describe("FormResponder layout and file rules", () => {
+  it("puts half-width questions on a shared row and full-width ones on their own", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => okJson({})));
+    renderResponder({
+      ...FORM,
+      questions: [
+        { id: "q_a", type: "short_text", label: "First name", width: "half" },
+        { id: "q_b", type: "short_text", label: "Last name", width: "half" },
+        { id: "q_c", type: "short_text", label: "Street" },
+      ],
+    });
+    const cell = async (label) => (await screen.findByText(label)).closest(".col-span-1, .col-span-full");
+    expect((await cell("First name"))?.className).toContain("col-span-1");
+    expect((await cell("Last name"))?.className).toContain("col-span-1");
+    expect((await cell("Street"))?.className).toContain("col-span-full");
+  });
+
+  it("limits a single file question to the type and size set in the builder", async () => {
+    const fetchMock = vi.fn(async (url) =>
+      String(url).endsWith("/respond-file") ? okJson({ ok: true, name: "0123456789abcdef.png" }) : okJson({}));
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder({
+      ...FORM,
+      questions: [{ id: "q_f", type: "file", label: "Receipt", config: { allowedFiles: "images", maxFileMb: 1 } }],
+    });
+    await screen.findByText("Receipt");
+    const input = document.querySelector('input[type="file"]');
+    expect(input?.getAttribute("accept")).toContain("image/png");
+    expect(input?.getAttribute("accept")).not.toContain("pdf");
+
+    fireEvent.change(input, { target: { files: [new File(["%PDF-1.1"], "scan.pdf", { type: "application/pdf" })] } });
+    expect(await screen.findByText(/Attach a photo/)).toBeInTheDocument();
+
+    const big = new File(["x"], "big.png", { type: "image/png" });
+    Object.defineProperty(big, "size", { value: 2 * 1024 * 1024 });
+    fireEvent.change(input, { target: { files: [big] } });
+    expect(await screen.findByText(/over 1 MB/)).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/respond-file"))).toBe(false);
+
+    fireEvent.change(input, { target: { files: [new File(["png"], "ok.png", { type: "image/png" })] } });
+    await screen.findByText(/Attached:/);
+  });
+
+  it("accepts photos and PDFs for a multi file question left on both", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => okJson({})));
+    renderResponder({
+      ...FORM,
+      questions: [{ id: "q_m", type: "multi_file", label: "Scans", config: { allowedFiles: "both" } }],
+    });
+    await screen.findByText("Scans");
+    const accept = screen.getByTestId("multi-file-input").getAttribute("accept");
+    expect(accept).toContain("application/pdf");
+    expect(accept).toContain("image/png");
   });
 });

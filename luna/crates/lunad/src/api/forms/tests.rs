@@ -304,7 +304,10 @@ fn require_and_hide_rules_decide_what_is_required() {
     // Kids: ages become required, and the hidden nickname no longer is.
     let yes: Map<String, Value> = serde_json::from_value(json!({ "q_1": "yes" })).unwrap();
     let err = validate_answers(&doc, &yes, None).unwrap_err();
-    assert!(err.1.0["error"].as_str().unwrap().contains("Ages"), "{err:?}");
+    assert!(
+        err.1.0["error"].as_str().unwrap().contains("Ages"),
+        "{err:?}"
+    );
     let yes: Map<String, Value> =
         serde_json::from_value(json!({ "q_1": "yes", "q_2": "4 and 7" })).unwrap();
     assert!(validate_answers(&doc, &yes, None).is_ok());
@@ -379,7 +382,10 @@ fn respondents_cannot_write_generated_or_layout_answers() {
     assert!(!answers.contains_key("q_3"));
     assert!(!answers.contains_key("q_4"));
     assert_eq!(answers.len(), 1);
-    assert_eq!(question_ids_of_type(&doc, "auto_id"), vec!["q_2".to_string()]);
+    assert_eq!(
+        question_ids_of_type(&doc, "auto_id"),
+        vec!["q_2".to_string()]
+    );
     assert_eq!(question_ids_of_type(&doc, "uuid"), vec!["q_3".to_string()]);
 }
 
@@ -406,7 +412,10 @@ fn show_when_reveals_a_required_question_only_when_matched() {
     // Shown, so the answer is required.
     let yes: Map<String, Value> = serde_json::from_value(json!({ "q_1": "yes" })).unwrap();
     let err = validate_answers(&doc, &yes, None).unwrap_err();
-    assert!(err.1.0["error"].as_str().unwrap().contains("Ages"), "{err:?}");
+    assert!(
+        err.1.0["error"].as_str().unwrap().contains("Ages"),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -424,7 +433,10 @@ fn hide_when_stops_a_required_question_from_being_enforced() {
     assert!(validate_answers(&doc, &yes, None).is_ok());
     let no: Map<String, Value> = serde_json::from_value(json!({ "q_1": "no" })).unwrap();
     let err = validate_answers(&doc, &no, None).unwrap_err();
-    assert!(err.1.0["error"].as_str().unwrap().contains("Ages"), "{err:?}");
+    assert!(
+        err.1.0["error"].as_str().unwrap().contains("Ages"),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -442,7 +454,10 @@ fn require_when_makes_an_optional_question_required() {
     assert!(validate_answers(&doc, &no, None).is_ok());
     let yes: Map<String, Value> = serde_json::from_value(json!({ "q_1": "yes" })).unwrap();
     let err = validate_answers(&doc, &yes, None).unwrap_err();
-    assert!(err.1.0["error"].as_str().unwrap().contains("Ages"), "{err:?}");
+    assert!(
+        err.1.0["error"].as_str().unwrap().contains("Ages"),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -460,7 +475,10 @@ fn optional_when_relaxes_a_required_question() {
     assert!(validate_answers(&doc, &yes, None).is_ok());
     let no: Map<String, Value> = serde_json::from_value(json!({ "q_1": "no" })).unwrap();
     let err = validate_answers(&doc, &no, None).unwrap_err();
-    assert!(err.1.0["error"].as_str().unwrap().contains("Ages"), "{err:?}");
+    assert!(
+        err.1.0["error"].as_str().unwrap().contains("Ages"),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -527,7 +545,10 @@ fn required_item_inside_a_hidden_section_is_not_enforced() {
     // The section shows, so the item after it is required.
     let yes: Map<String, Value> = serde_json::from_value(json!({ "q_1": "yes" })).unwrap();
     let err = validate_answers(&doc, &yes, None).unwrap_err();
-    assert!(err.1.0["error"].as_str().unwrap().contains("Ages"), "{err:?}");
+    assert!(
+        err.1.0["error"].as_str().unwrap().contains("Ages"),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -544,7 +565,10 @@ fn required_item_on_a_reachable_page_is_enforced() {
     // The second page is always reached here, so its required item counts.
     let first_only: Map<String, Value> = serde_json::from_value(json!({ "q_1": "Ada" })).unwrap();
     let err = validate_answers(&doc, &first_only, None).unwrap_err();
-    assert!(err.1.0["error"].as_str().unwrap().contains("Email"), "{err:?}");
+    assert!(
+        err.1.0["error"].as_str().unwrap().contains("Email"),
+        "{err:?}"
+    );
     let both: Map<String, Value> =
         serde_json::from_value(json!({ "q_1": "Ada", "q_2": "ada@example.com" })).unwrap();
     assert!(validate_answers(&doc, &both, None).is_ok());
@@ -721,6 +745,92 @@ fn checkboxes_submit_only_booleans() {
     assert!(accepted(toggle.clone(), json!(true)));
     assert!(accepted(toggle.clone(), json!(false)));
     assert!(!accepted(toggle, json!("on")));
+    // A required switch, like a required checkbox, must be on.
+    let required_toggle = one("toggle", json!({ "required": true }));
+    assert!(accepted(required_toggle.clone(), json!(true)));
+    assert!(!accepted(required_toggle.clone(), json!(false)));
+    assert!(refusal(required_toggle, json!(false)).contains("still needs an answer"));
+}
+
+#[test]
+fn is_answered_mirrors_the_browser_rules() {
+    let q = |kind: &str, config: Value| json!({ "type": kind, "config": config });
+    // Same cases as `isAnswered` in questionTypes.test.js.
+    assert!(!is_answered(&q("agree", json!({})), Some(&json!(false))));
+    assert!(is_answered(&q("agree", json!({})), Some(&json!(true))));
+    assert!(!is_answered(&q("toggle", json!({})), Some(&json!(false))));
+    assert!(is_answered(&q("toggle", json!({})), Some(&json!(true))));
+    assert!(!is_answered(&q("short_text", json!({})), Some(&json!({}))));
+    let range = q("date_range", json!({}));
+    assert!(!is_answered(&range, Some(&json!({}))));
+    assert!(!is_answered(
+        &range,
+        Some(&json!({ "start": "2026-01-01" }))
+    ));
+    assert!(!is_answered(
+        &range,
+        Some(&json!({ "start": "2026-01-01", "end": " " }))
+    ));
+    assert!(is_answered(
+        &range,
+        Some(&json!({ "start": "2026-01-01", "end": "2026-01-02" }))
+    ));
+    let grid = q(
+        "matrix",
+        json!({ "rows": ["A", " ", "B", "A"], "columns": ["x"] }),
+    );
+    assert!(!is_answered(&grid, Some(&json!({}))));
+    assert!(!is_answered(&grid, Some(&json!({ "A": "x" }))));
+    assert!(is_answered(&grid, Some(&json!({ "A": "x", "B": "x" }))));
+    let ranking = q("ranking", json!({ "options": ["a", "b", "b", ""] }));
+    assert!(!is_answered(&ranking, Some(&json!(["a"]))));
+    assert!(is_answered(&ranking, Some(&json!(["b", "a"]))));
+}
+
+#[test]
+fn a_half_filled_range_or_empty_grid_is_not_an_answer() {
+    let range = one("date_range", json!({ "required": true }));
+    let message = refusal(range.clone(), json!({ "start": "2026-01-01" }));
+    assert!(message.contains("still needs an answer"), "{message}");
+    let grid = one(
+        "matrix",
+        json!({ "required": true, "config": { "rows": ["A"], "columns": ["x"] } }),
+    );
+    assert!(refusal(grid, json!({})).contains("still needs an answer"));
+}
+
+#[test]
+fn blank_and_repeated_labels_are_ignored_like_the_browser() {
+    let grid = one(
+        "matrix",
+        json!({ "config": { "rows": ["A", "", "  ", "A", "B"], "columns": ["x", " ", "y"] } }),
+    );
+    assert!(accepted(grid.clone(), json!({ "A": "x", "B": "y" })));
+    assert!(!accepted(grid, json!({ "A": "x", "B": " " })));
+    let ranking = one(
+        "ranking",
+        json!({ "config": { "options": ["a", "a", " ", "b"] } }),
+    );
+    assert!(accepted(ranking.clone(), json!(["b", "a"])));
+    assert!(!accepted(ranking.clone(), json!(["a", "a"])));
+    assert!(!accepted(ranking, json!(["a", "a", "b"])));
+}
+
+#[test]
+fn urls_ignore_case_and_surrounding_spaces() {
+    let url = one("url", json!({}));
+    for good in ["HTTP://Example.com", " https://x.com ", "Https://x.com/a"] {
+        assert!(accepted(url.clone(), json!(good)), "{good}");
+    }
+    for bad in [
+        "http:example.com",
+        "https://",
+        "ftp://x.com",
+        "https://a b.com",
+        "x.com",
+    ] {
+        assert!(!accepted(url.clone(), json!(bad)), "{bad}");
+    }
 }
 
 #[test]
@@ -732,7 +842,10 @@ fn rating_scale_and_slider_submit_numbers_in_range() {
     let scale = one("scale", json!({ "config": { "min": 0, "max": 10 } }));
     assert!(accepted(scale.clone(), json!(0)));
     assert!(!accepted(scale, json!(11)));
-    let slider = one("slider", json!({ "config": { "min": 0, "max": 100, "step": 5 } }));
+    let slider = one(
+        "slider",
+        json!({ "config": { "min": 0, "max": 100, "step": 5 } }),
+    );
     assert!(accepted(slider.clone(), json!(15)));
     assert!(!accepted(slider, json!(16)));
 }
@@ -764,12 +877,24 @@ fn date_submits_a_real_day_inside_its_window() {
 #[test]
 fn date_range_submits_both_ends_in_order_and_inside_its_window() {
     let range = one("date_range", json!({}));
-    assert!(accepted(range.clone(), json!({ "start": "2026-01-01", "end": "2026-01-02" })));
-    assert!(!accepted(range.clone(), json!({ "start": "2026-01-03", "end": "2026-01-02" })));
+    assert!(accepted(
+        range.clone(),
+        json!({ "start": "2026-01-01", "end": "2026-01-02" })
+    ));
+    assert!(!accepted(
+        range.clone(),
+        json!({ "start": "2026-01-03", "end": "2026-01-02" })
+    ));
     assert!(!accepted(range, json!({ "start": "2026-01-03" })));
     let no_future = one("date_range", json!({ "config": { "noFuture": true } }));
-    assert!(accepted(no_future.clone(), json!({ "start": "1999-01-01", "end": "1999-01-02" })));
-    assert!(!accepted(no_future, json!({ "start": "1999-01-01", "end": "2999-01-02" })));
+    assert!(accepted(
+        no_future.clone(),
+        json!({ "start": "1999-01-01", "end": "1999-01-02" })
+    ));
+    assert!(!accepted(
+        no_future,
+        json!({ "start": "1999-01-01", "end": "2999-01-02" })
+    ));
 }
 
 #[test]
@@ -782,7 +907,10 @@ fn date_with_time_takes_a_day_and_a_clock_time() {
     // Without includeTime a stamp is not a date.
     assert!(!accepted(one("date", json!({})), json!("2026-03-14T09:30")));
     // The window looks at the day only.
-    let no_past = one("date", json!({ "config": { "includeTime": true, "noPast": true } }));
+    let no_past = one(
+        "date",
+        json!({ "config": { "includeTime": true, "noPast": true } }),
+    );
     assert!(accepted(no_past.clone(), json!("2999-01-01T08:00")));
     assert!(!accepted(no_past, json!("1999-01-01T08:00")));
 }
@@ -805,8 +933,8 @@ fn a_refusal_says_what_to_change() {
         json!({ "start": "2026-01-01", "end": "" }),
     );
     assert!(range.contains("start date and an end date"), "{range}");
-    let payment = refusal(one("payment", json!({})), json!("pi_made_up"));
-    assert!(payment.contains("Payments can't be taken"), "{payment}");
+    let payment = refusal(one("payment", json!({})), json!("not a payment"));
+    assert!(payment.contains("Pay again"), "{payment}");
     let window = refusal(
         one("date", json!({ "config": { "noPast": true } })),
         json!("1999-01-01"),
@@ -816,13 +944,19 @@ fn a_refusal_says_what_to_change() {
 
 #[test]
 fn matrix_submits_one_listed_column_per_row() {
-    let matrix = one("matrix", json!({ "config": { "rows": ["A", "B"], "columns": ["x", "y"] } }));
+    let matrix = one(
+        "matrix",
+        json!({ "config": { "rows": ["A", "B"], "columns": ["x", "y"] } }),
+    );
     assert!(accepted(matrix.clone(), json!({ "A": "x", "B": "y" })));
     assert!(!accepted(matrix.clone(), json!({ "A": "x" })));
     assert!(!accepted(matrix.clone(), json!({ "A": "x", "B": "z" })));
     assert!(!accepted(matrix, json!("x")));
     // An empty grid is no answer: an optional one is skipped, a required one is refused.
-    let optional = one("matrix", json!({ "config": { "rows": ["A"], "columns": ["x"] } }));
+    let optional = one(
+        "matrix",
+        json!({ "config": { "rows": ["A"], "columns": ["x"] } }),
+    );
     assert!(accepted(optional, json!({})));
     let required = one(
         "matrix",
@@ -845,10 +979,18 @@ fn ranking_submits_every_option_once() {
 fn multi_file_submits_named_uploads_within_its_limit() {
     let files = one("multi_file", json!({ "config": { "maxFiles": 2 } }));
     let two_names = json!(["0123456789abcdef.png", "fedcba9876543210.pdf"]);
-    assert!(accepted_with(files.clone(), two_names.clone(), Some(&|_: &str| true)));
+    assert!(accepted_with(
+        files.clone(),
+        two_names.clone(),
+        Some(&|_: &str| true)
+    ));
     assert!(!accepted_with(
         files.clone(),
-        json!(["0123456789abcdef.png", "fedcba9876543210.pdf", "aaaaaaaaaaaaaaaa.png"]),
+        json!([
+            "0123456789abcdef.png",
+            "fedcba9876543210.pdf",
+            "aaaaaaaaaaaaaaaa.png"
+        ]),
         Some(&|_: &str| true)
     ));
     assert!(!accepted_with(
@@ -865,22 +1007,39 @@ fn multi_file_submits_named_uploads_within_its_limit() {
 fn signature_submits_a_png_this_respondent_drew() {
     let signature = one("signature", json!({}));
     let drawn = json!("0123456789abcdef.png");
-    assert!(accepted_with(signature.clone(), drawn.clone(), Some(&|_: &str| true)));
-    assert!(!accepted_with(signature.clone(), drawn, Some(&|_: &str| false)));
+    assert!(accepted_with(
+        signature.clone(),
+        drawn.clone(),
+        Some(&|_: &str| true)
+    ));
+    assert!(!accepted_with(
+        signature.clone(),
+        drawn,
+        Some(&|_: &str| false)
+    ));
     assert!(!accepted(signature.clone(), json!("0123456789abcdef.jpg")));
     assert!(!accepted(signature, json!("../etc/passwd.png")));
 }
 
 #[test]
-fn payment_is_never_accepted_without_server_verification() {
-    let payment = one("payment", json!({ "config": { "amountMinor": 500, "currency": "usd" } }));
-    assert!(!accepted(payment.clone(), json!("pi_made_up")));
-    assert!(!accepted(payment, json!("pi_3Example")));
+fn payment_answers_are_only_checked_for_shape_here() {
+    // Whether a payment id was really paid is Stripe's answer, fetched by the
+    // submit; this layer only refuses what could not be a payment id.
+    let payment = one(
+        "payment",
+        json!({ "config": { "amountMinor": 500, "currency": "usd" } }),
+    );
+    assert!(accepted(payment.clone(), json!("pi_3Example")));
+    assert!(!accepted(payment.clone(), json!("cs_3Example")));
+    assert!(!accepted(payment, json!("pi_")));
 }
 
 #[test]
 fn refusals_name_the_answer_and_files_ask_for_the_file_again() {
-    let masked = one("short_text", json!({ "label": "Name", "config": { "mask": "99-9" } }));
+    let masked = one(
+        "short_text",
+        json!({ "label": "Name", "config": { "mask": "99-9" } }),
+    );
     assert_eq!(
         refusal(masked, json!("1a-3")),
         "Check the answer for \"Name\" and try again."
@@ -890,9 +1049,15 @@ fn refusals_name_the_answer_and_files_ask_for_the_file_again() {
         refusal(signature, json!("0123456789abcdef.jpg")),
         "Attach the file for \"Sign here\" again."
     );
-    let photos = one("multi_file", json!({ "label": "Photos", "config": { "maxFiles": 1 } }));
+    let photos = one(
+        "multi_file",
+        json!({ "label": "Photos", "config": { "maxFiles": 1 } }),
+    );
     assert_eq!(
-        refusal(photos, json!(["0123456789abcdef.png", "fedcba9876543210.png"])),
+        refusal(
+            photos,
+            json!(["0123456789abcdef.png", "fedcba9876543210.png"])
+        ),
         "Attach the file for \"Photos\" again."
     );
 }

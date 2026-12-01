@@ -220,6 +220,9 @@ export default function FormResponses({
   // Ticked rows on the page on screen, and the confirm prompt for deleting them.
   const [selected, setSelected] = useState(/** @type {Set<string>} */ (new Set()));
   const [confirmBulk, setConfirmBulk] = useState(false);
+  // The ids the open bulk prompt will delete, fixed when it opens, so a
+  // refetch that clears the ticks can't leave a prompt that deletes nothing.
+  const [bulkIds, setBulkIds] = useState(/** @type {string[]} */ ([]));
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [bulkError, setBulkError] = useState("");
   // Answers deleted on this screen. The server no longer returns them, but a
@@ -328,6 +331,18 @@ export default function FormResponses({
   if (selectionKey !== rowsKey) {
     setSelectionKey(rowsKey);
     setSelected(new Set());
+  }
+
+  // Deleting the last row of a filtered page leaves an offset past the end.
+  // Once the refetch says so, move to the last page that has rows.
+  if (
+    searchData &&
+    searchData.responses.length === 0 &&
+    searchData.total > 0 &&
+    searchOffset > 0
+  ) {
+    const lastPageStart = Math.floor((searchData.total - 1) / pageSize) * pageSize;
+    setSearchOffset(Math.min(lastPageStart, Math.max(0, searchOffset - pageSize)));
   }
 
   function toggleSelected(id, on) {
@@ -505,13 +520,14 @@ export default function FormResponses({
   }
 
   async function deleteSelected() {
-    if (!onDeleteResponses || selected.size === 0) return;
+    if (!onDeleteResponses || bulkIds.length === 0) return;
     setBulkDeleting(true);
     setBulkError("");
-    const ids = Array.from(selected);
+    const ids = bulkIds;
     try {
       await onDeleteResponses(ids);
       setConfirmBulk(false);
+      setBulkIds([]);
       markRemoved(ids);
       if (searchActive) setSearchRound((n) => n + 1);
       addToast({ type: "success", message: ids.length === 1 ? "Response deleted" : `${ids.length} responses deleted` });
@@ -702,6 +718,7 @@ export default function FormResponses({
             onClearSelection={() => setSelected(new Set())}
             onDeleteSelected={() => {
               setBulkError("");
+              setBulkIds(Array.from(selected));
               setConfirmBulk(true);
             }}
             canDelete={canBulkDelete}
@@ -827,11 +844,17 @@ export default function FormResponses({
       <ResponseDetail
         response={openResponse}
         columns={columns}
-        renderFile={(name) => {
+        renderFile={(name, question, index = 0) => {
           const href = fileHref(name);
+          const linkText =
+            question?.type === "signature"
+              ? "Open the signature"
+              : question?.type === "multi_file"
+                ? `Open file ${index + 1}`
+                : "Open the attached file";
           return href ? (
             <a href={href} className="text-secondary underline" target="_blank" rel="noreferrer">
-              Open the attached file
+              {linkText}
             </a>
           ) : (
             name
@@ -870,8 +893,8 @@ export default function FormResponses({
       <ConfirmModal
         open={confirmBulk}
         variant="danger"
-        title={selected.size === 1 ? "Delete this answer?" : `Delete ${selected.size} answers?`}
-        message="This also removes files people attached."
+        title={bulkIds.length === 1 ? "Delete this response?" : `Delete ${bulkIds.length} responses?`}
+        message="Luna removes them from the results and the CSV, and deletes their attached files. You can't undo this."
         confirmLabel="Delete"
         loading={bulkDeleting}
         error={bulkError || null}

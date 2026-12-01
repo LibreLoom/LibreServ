@@ -3,6 +3,7 @@ import {
   ADDABLE_GROUPS,
   INPUT_TYPE_IDS,
   answerOptions,
+  booleanLabels,
   QUESTION_TYPES,
   SCALE_DEFAULTS,
   buildItemStates,
@@ -368,8 +369,13 @@ describe("item kinds", () => {
     expect(isAnswered({ id: "a1", type: "agree" }, undefined)).toBe(false);
   });
 
-  it("counts a switch or scale answer of zero or false as answered", () => {
-    expect(isAnswered({ id: "t1", type: "toggle" }, false)).toBe(true);
+  it("only counts a switch as answered once it is on", () => {
+    expect(isAnswered({ id: "t1", type: "toggle" }, true)).toBe(true);
+    expect(isAnswered({ id: "t1", type: "toggle" }, false)).toBe(false);
+    expect(isAnswered({ id: "t1", type: "toggle" }, undefined)).toBe(false);
+  });
+
+  it("counts a scale answer of zero as answered", () => {
     expect(isAnswered({ id: "r1", type: "rating" }, 0)).toBe(true);
     expect(isAnswered({ id: "r1", type: "rating" }, undefined)).toBe(false);
   });
@@ -389,7 +395,7 @@ describe("item kinds", () => {
     expect(ADDABLE_GROUPS[2].types).toEqual(["number", "rating", "scale", "slider"]);
     expect(ADDABLE_GROUPS[3].types).toEqual(["date", "time", "date_range"]);
     expect(ADDABLE_GROUPS[4].types).toEqual(["file", "multi_file", "signature"]);
-    expect(ADDABLE_GROUPS[5].types).toEqual(["barcode", "auto_id", "uuid"]);
+    expect(ADDABLE_GROUPS[5].types).toEqual(["barcode", "auto_id", "uuid", "payment"]);
   });
 
   it("puts every input type in exactly one add menu group", () => {
@@ -517,6 +523,17 @@ describe("registry entries for the grid, ranking, range, file, signature, scan a
     expect(summarizeAnswers(rk, [{ answers: { k: "A" } }, { answers: { k: [null, {}, "A"] } }]).rows).toEqual([
       { label: "A", averagePosition: 3, count: 1 },
     ]);
+  });
+
+  it("ignores blank and repeated rows and options when asking for answers", () => {
+    const grid = { id: "m", type: "matrix", config: { rows: ["A", "", " ", "A", "B"], columns: ["x"] } };
+    expect(isAnswered(grid, { A: "x" })).toBe(false);
+    expect(isAnswered(grid, { A: "x", B: "x" })).toBe(true);
+    const ranking = { id: "rk", type: "ranking", config: { options: ["A", "A", " ", "B"] } };
+    expect(isAnswered(ranking, ["B"])).toBe(false);
+    expect(isAnswered(ranking, ["B", "A"])).toBe(true);
+    expect(isAnswered({ id: "o", type: "short_text" }, {})).toBe(false);
+    expect(isAnswered({ id: "d", type: "date_range" }, {})).toBe(false);
   });
 
   it("answers a ranking only once every option has an order", () => {
@@ -781,5 +798,16 @@ describe("summaries", () => {
       items: ["2026-01-01 to 2026-01-05"],
       answered: 1,
     });
+  });
+});
+
+describe("booleanLabels", () => {
+  it("uses one Yes and No vocabulary for checkboxes and switches, and nothing for other types", () => {
+    expect(booleanLabels("agree")).toEqual({ yes: "Yes", no: "No" });
+    expect(booleanLabels("toggle")).toEqual({ yes: "Yes", no: "No" });
+    expect(booleanLabels("choice")).toBeNull();
+    // The table and the detail view say the same words the summary rows do.
+    expect(formatAnswer({ type: "agree" }, true)).toBe(booleanLabels("agree").yes);
+    expect(formatAnswer({ type: "toggle" }, false)).toBe(booleanLabels("toggle").no);
   });
 });

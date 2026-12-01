@@ -573,78 +573,98 @@ const AUTO_DELETE_FORM: &str = r#"{
     ]
 }"#;
 
-/// Answers older than `autoDeleteDays` vanish with their attachments when a
-/// new answer is submitted. A second submit within ten minutes skips the
-/// sweep, so a backdated answer written after the first sweep survives it.
+/// Seed a form with two answers from 40 days ago, one holding an attachment.
+fn seed_old_answers(form: &super::FormLoc) -> &'static str {
+    let old_at = crate::db::now_unix() - 40 * 86_400;
+    let old_file = "00000000000000bb.pdf";
+    std::fs::create_dir_all(&form.files).unwrap();
+    std::fs::write(form.files.join(old_file), b"%PDF-1.1\n").unwrap();
+    let mut store = super::store::FormStore::open(&form.db).unwrap();
+    let mut answers = serde_json::Map::new();
+    answers.insert("q_name".into(), Value::String("Old".into()));
+    answers.insert("q_file".into(), Value::String(old_file.into()));
+    store
+        .insert("old_1", "HASH_OLD_1", old_at, &answers)
+        .unwrap();
+    let mut answers = serde_json::Map::new();
+    answers.insert("q_name".into(), Value::String("Older".into()));
+    store
+        .insert("old_2", "HASH_OLD_2", old_at, &answers)
+        .unwrap();
+    old_file
+}
+
+/// Reading a form, listing its answers and answering it never remove
+/// anything, even for a guest link that can manage the form: auto-delete is
+/// destructive, so only the background sweep may do it.
 #[tokio::test]
-async fn auto_delete_removes_old_answers_and_attachments_on_submit() {
+async fn auto_delete_never_runs_from_reads_or_guest_submits() {
     let mount = tempfile::tempdir().unwrap();
     std::fs::write(mount.path().join("receipts.lunaform"), AUTO_DELETE_FORM).unwrap();
     let (_dir, app, state) = test_app(mount.path());
-    let token = insert_link(&state, "receipts.lunaform", crate::access::CAP_RESPOND);
+    let respond = insert_link(&state, "receipts.lunaform", crate::access::CAP_RESPOND);
+    let manage = insert_link(&state, "receipts.lunaform", crate::access::CAP_ALL);
     let form = {
         let conn = state.db.lock().unwrap();
         super::resolve_form(&conn, "photos", "receipts.lunaform").unwrap()
     };
-    let files = form.files.clone();
-    let old_at = crate::db::now_unix() - 40 * 86_400;
+    let old_file = seed_old_answers(&form);
 
-    // Two answers from 40 days ago, one holding an attachment, written
-    // straight to the form's answer store.
-    let old_file = "00000000000000bb.pdf";
-    std::fs::create_dir_all(&files).unwrap();
-    std::fs::write(files.join(old_file), b"%PDF-1.1\n").unwrap();
-    {
-        let mut store = super::store::FormStore::open(&form.db).unwrap();
-        let mut answers = serde_json::Map::new();
-        answers.insert("q_name".into(), Value::String("Old".into()));
-        answers.insert("q_file".into(), Value::String(old_file.into()));
-        store.insert("old_1", "HASH_OLD_1", old_at, &answers).unwrap();
-        let mut answers = serde_json::Map::new();
-        answers.insert("q_name".into(), Value::String("Older".into()));
-        store.insert("old_2", "HASH_OLD_2", old_at, &answers).unwrap();
+    // Open the respond page, list, export and summarise as a guest manager,
+    // then submit a new answer.
+    for uri in [
+        format!("/s/{respond}"),
+        format!("/s/{manage}/responses?path=receipts.lunaform"),
+        format!("/s/{manage}/summary?path=receipts.lunaform"),
+        format!("/s/{manage}/export?path=receipts.lunaform"),
+    ] {
+        let _ = call(&app, req(Method::GET, &uri, "")).await;
     }
-
-    // The submit sweeps before it inserts, so the new answer is the only one left.
     let res = call(
         &app,
         req(
             Method::POST,
-            &format!("/s/{token}/respond"),
+            &format!("/s/{respond}/respond"),
             r#"{"answers":{"q_name":"New"}}"#,
         ),
     )
     .await;
     assert_eq!(res.status(), StatusCode::OK);
-    let new_id = body_json(res).await["id"].as_str().unwrap().to_string();
-    {
-        let store = super::store::FormStore::open_read(&form.db).unwrap();
-        assert!(store.get("old_1").unwrap().is_none());
-        assert!(store.get("old_2").unwrap().is_none());
-        assert!(store.get(&new_id).unwrap().is_some());
-    }
-    assert!(!files.join(old_file).exists());
 
-    // A second backdated answer written now is inside the ten-minute window,
-    // so the next submit does not sweep it.
-    {
-        let mut store = super::store::FormStore::open(&form.db).unwrap();
-        let mut answers = serde_json::Map::new();
-        answers.insert("q_name".into(), Value::String("Late".into()));
-        store.insert("old_3", "HASH_OLD_3", old_at, &answers).unwrap();
-    }
-    let res = call(
-        &app,
-        req(
-            Method::POST,
-            &format!("/s/{token}/respond"),
-            r#"{"answers":{"q_name":"Newer"}}"#,
-        ),
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::OK);
     let store = super::store::FormStore::open_read(&form.db).unwrap();
-    assert!(store.get("old_3").unwrap().is_some());
+    assert!(store.get("old_1").unwrap().is_some());
+    assert!(store.get("old_2").unwrap().is_some());
+    assert!(form.files.join(old_file).is_file());
+}
+
+/// The background sweep removes old answers and their files, but only once
+/// the form file has gone unedited for the settle time, so a half-typed
+/// number never acts and nothing depends on a manager deleting something.
+#[tokio::test]
+async fn auto_delete_sweep_waits_for_the_form_to_settle_then_removes_answers_and_files() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("receipts.lunaform"), AUTO_DELETE_FORM).unwrap();
+    let (_dir, _app, state) = test_app(mount.path());
+    let form = {
+        let conn = state.db.lock().unwrap();
+        super::resolve_form(&conn, "photos", "receipts.lunaform").unwrap()
+    };
+    let old_file = seed_old_answers(&form);
+    let now = std::time::SystemTime::now();
+    let later = now + super::AUTO_DELETE_SETTLE + std::time::Duration::from_secs(60);
+
+    // Just edited: the sweep leaves everything alone.
+    assert_eq!(super::sweep_auto_delete(&state, now), 0);
+    let store = super::store::FormStore::open_read(&form.db).unwrap();
+    assert!(store.get("old_1").unwrap().is_some());
+    drop(store);
+
+    // Unedited for the settle time: the sweep removes both answers and the file.
+    assert_eq!(super::sweep_auto_delete(&state, later), 2);
+    let store = super::store::FormStore::open_read(&form.db).unwrap();
+    assert!(store.get("old_1").unwrap().is_none());
+    assert!(store.get("old_2").unwrap().is_none());
+    assert!(!form.files.join(old_file).exists());
 }
 
 #[tokio::test]
@@ -838,7 +858,13 @@ async fn payment_key_needs_write_and_is_never_echoed() {
     {
         let conn = state.db.lock().unwrap();
         for (uid, name, member, path, caps) in [
-            ("u-ann", "ann", "m-ann", "rsvp.lunaform", crate::access::CAP_ALL),
+            (
+                "u-ann",
+                "ann",
+                "m-ann",
+                "rsvp.lunaform",
+                crate::access::CAP_ALL,
+            ),
             ("u-bob", "bob", "m-bob", "", crate::access::CAP_VIEW),
         ] {
             crate::db::insert_user(&conn, uid, name, name, "unused", "member").unwrap();
@@ -1800,7 +1826,9 @@ async fn share_page_carries_the_stripe_and_video_policy() {
     let res = call(&app, page).await;
     assert_eq!(res.status(), StatusCode::OK);
     let csp = res.headers()["content-security-policy"].to_str().unwrap();
-    assert!(csp.contains("script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://js.stripe.com"));
+    assert!(
+        csp.contains("script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://js.stripe.com")
+    );
     assert!(csp.contains("https://hooks.stripe.com"));
     assert!(csp.contains("https://www.youtube-nocookie.com"));
     assert!(csp.contains("https://player.vimeo.com"));
@@ -1895,7 +1923,11 @@ async fn numbered_and_id_questions_are_filled_by_luna_and_survive_edits() {
     let manage = insert_link(&state, "tickets.lunaform", crate::access::CAP_ALL);
     let res = call(
         &app,
-        req(Method::DELETE, &format!("/s/{manage}/responses?id={id}"), ""),
+        req(
+            Method::DELETE,
+            &format!("/s/{manage}/responses?id={id}"),
+            "",
+        ),
     )
     .await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -1979,7 +2011,11 @@ async fn answers_can_be_filtered_exported_and_deleted_in_bulk() {
     // Unix-second bounds narrow by sent time.
     let res = call(
         &app,
-        req(Method::GET, &format!("/s/{manage}/responses?from=99999999999"), ""),
+        req(
+            Method::GET,
+            &format!("/s/{manage}/responses?from=99999999999"),
+            "",
+        ),
     )
     .await;
     let v = body_json(res).await;
@@ -1987,7 +2023,11 @@ async fn answers_can_be_filtered_exported_and_deleted_in_bulk() {
     assert_eq!(v["unfiltered_total"], 3);
     let res = call(
         &app,
-        req(Method::GET, &format!("/s/{manage}/responses?from=0&to=99999999999"), ""),
+        req(
+            Method::GET,
+            &format!("/s/{manage}/responses?from=0&to=99999999999"),
+            "",
+        ),
     )
     .await;
     assert_eq!(body_json(res).await["total"], 3);
@@ -2090,7 +2130,10 @@ async fn answers_can_be_filtered_exported_and_deleted_in_bulk() {
     let empty = axum::body::to_bytes(res.into_body(), 1 << 20)
         .await
         .unwrap();
-    assert!(empty.len() < bytes.len(), "no rows should make a smaller sheet");
+    assert!(
+        empty.len() < bytes.len(),
+        "no rows should make a smaller sheet"
+    );
     let res = call(
         &app,
         req(
@@ -2271,7 +2314,10 @@ async fn bulk_delete_needs_edit_and_removes_only_the_chosen_attachments() {
     .to_string();
     let res = call(&app, member_post(uri, &ann_cookie, &ann_csrf, &body)).await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(body_json(res).await["error"], "Pick up to 500 answers at a time.");
+    assert_eq!(
+        body_json(res).await["error"],
+        "Pick up to 500 answers at a time."
+    );
 }
 
 #[tokio::test]
@@ -2324,7 +2370,7 @@ async fn export_columns_leave_out_layout_items() {
 }
 
 #[tokio::test]
-async fn a_required_single_checkbox_must_be_ticked() {
+async fn a_required_single_checkbox_and_switch_must_be_on() {
     // `false` is a boolean, so it passes the shape check, but "required" on a
     // terms box means ticked. A direct POST must not get around it.
     const AGREE_DOC: &str = r#"{
@@ -2358,14 +2404,23 @@ async fn a_required_single_checkbox_must_be_ticked() {
             .contains("I agree to the terms")
     );
 
-    // A required switch that is off is still an answer; only the checkbox
-    // has to be ticked.
+    // A required switch must be on too.
     let res = call(
         &app,
         req(
             Method::POST,
             &format!("/s/{respond}/respond"),
             r#"{"answers":{"q_1":true,"q_2":false}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{respond}/respond"),
+            r#"{"answers":{"q_1":true,"q_2":true}}"#,
         ),
     )
     .await;
@@ -2443,9 +2498,21 @@ async fn summary_folds_matrix_and_ranking_into_totals() {
     let db = super::store::db_path_for(&mount.path().join("shapes.lunaform")).unwrap();
     let mut store = super::store::FormStore::open(&db).unwrap();
     let rows = [
-        (4, serde_json::json!({ "Cats": "Yes", "Dogs": "No" }), serde_json::json!(["a", "b"])),
-        (4, serde_json::json!({ "Cats": "Yes", "Dogs": "No" }), serde_json::json!(["b", "a"])),
-        (5, serde_json::json!({ "Cats": "No", "Dogs": "No" }), serde_json::json!(["a", "b"])),
+        (
+            4,
+            serde_json::json!({ "Cats": "Yes", "Dogs": "No" }),
+            serde_json::json!(["a", "b"]),
+        ),
+        (
+            4,
+            serde_json::json!({ "Cats": "Yes", "Dogs": "No" }),
+            serde_json::json!(["b", "a"]),
+        ),
+        (
+            5,
+            serde_json::json!({ "Cats": "No", "Dogs": "No" }),
+            serde_json::json!(["a", "b"]),
+        ),
     ];
     for (i, (stars, grid, order)) in rows.into_iter().enumerate() {
         let mut answers = serde_json::Map::new();
@@ -2516,14 +2583,21 @@ const SHAPES_EXPORT_FORM: &str = r#"{
 #[tokio::test]
 async fn csv_export_flattens_object_list_and_boolean_answers() {
     let mount = tempfile::tempdir().unwrap();
-    std::fs::write(mount.path().join("shapes-export.lunaform"), SHAPES_EXPORT_FORM).unwrap();
+    std::fs::write(
+        mount.path().join("shapes-export.lunaform"),
+        SHAPES_EXPORT_FORM,
+    )
+    .unwrap();
     let (_dir, app, state) = test_app(mount.path());
     let manage = insert_link(&state, "shapes-export.lunaform", crate::access::CAP_ALL);
     let db = super::store::db_path_for(&mount.path().join("shapes-export.lunaform")).unwrap();
     let mut store = super::store::FormStore::open(&db).unwrap();
     let mut first = serde_json::Map::new();
     first.insert("q_on".into(), Value::Bool(true));
-    first.insert("q_grid".into(), serde_json::json!({ "Cats": "Yes", "Dogs": "No" }));
+    first.insert(
+        "q_grid".into(),
+        serde_json::json!({ "Cats": "Yes", "Dogs": "No" }),
+    );
     first.insert(
         "q_dates".into(),
         serde_json::json!({ "start": "2026-01-01", "end": "2026-01-03" }),
@@ -2534,7 +2608,10 @@ async fn csv_export_flattens_object_list_and_boolean_answers() {
     store.insert("r_0", "h", 1, &first).unwrap();
     let mut second = serde_json::Map::new();
     second.insert("q_on".into(), Value::Bool(false));
-    second.insert("q_grid".into(), serde_json::json!({ "Cats": "No", "Dogs": "No" }));
+    second.insert(
+        "q_grid".into(),
+        serde_json::json!({ "Cats": "No", "Dogs": "No" }),
+    );
     second.insert(
         "q_dates".into(),
         serde_json::json!({ "start": "2026-02-01", "end": "2026-02-02" }),
@@ -2556,7 +2633,10 @@ async fn csv_export_flattens_object_list_and_boolean_answers() {
         .unwrap();
     let csv = String::from_utf8(bytes.to_vec()).unwrap();
     let header = csv.lines().next().unwrap();
-    assert_eq!(header, "id,sent_at,Subscribed,Pets,Stay,Order,Colors,Secret", "{csv}");
+    assert_eq!(
+        header, "id,sent_at,Subscribed,Pets,Stay,Order,Colors,Secret",
+        "{csv}"
+    );
     // Booleans read Yes or No; the matrix is one "Row: Column" line per row.
     assert!(csv.contains(",Yes,\"Cats: Yes\nDogs: No\","), "{csv}");
     assert!(csv.contains(",No,\"Cats: No\nDogs: No\","), "{csv}");
@@ -2587,15 +2667,24 @@ fn csv_value_matches_the_web_format_answer() {
     assert_eq!(cell(yes_no, serde_json::json!("no")), "No");
     let range = serde_json::json!({ "type": "date_range" });
     assert_eq!(
-        cell(range.clone(), serde_json::json!({ "start": "2026-01-01", "end": "" })),
+        cell(
+            range.clone(),
+            serde_json::json!({ "start": "2026-01-01", "end": "" })
+        ),
         "2026-01-01"
     );
     assert_eq!(
-        cell(range.clone(), serde_json::json!({ "start": "", "end": "2026-01-02" })),
+        cell(
+            range.clone(),
+            serde_json::json!({ "start": "", "end": "2026-01-02" })
+        ),
         "2026-01-02"
     );
     assert_eq!(
-        cell(range, serde_json::json!({ "start": "2026-01-01", "end": "2026-01-02" })),
+        cell(
+            range,
+            serde_json::json!({ "start": "2026-01-01", "end": "2026-01-02" })
+        ),
         "2026-01-01 to 2026-01-02"
     );
     // Rows follow the question's row order, not alphabetical order.
@@ -2699,7 +2788,10 @@ async fn multi_file_and_signature_attachments_are_claimed_and_removed_with_the_r
     // Sending claims all three out of pending into the form's files folder.
     for name in [&first, &second, &sig] {
         assert!(files.join(name).is_file(), "{name}");
-        assert!(!files.join(super::PENDING_DIR).join(name).exists(), "{name}");
+        assert!(
+            !files.join(super::PENDING_DIR).join(name).exists(),
+            "{name}"
+        );
     }
 
     let form = {
@@ -2765,7 +2857,14 @@ async fn attachment_questions_refuse_files_outside_their_allowed_kinds() {
     );
 
     // Signature: a JPG is refused, a PNG is accepted.
-    let res = send_upload(&app, &token, Some("q_sig"), "sign.jpg", b"\xFF\xD8\xFF\xE0jpeg").await;
+    let res = send_upload(
+        &app,
+        &token,
+        Some("q_sig"),
+        "sign.jpg",
+        b"\xFF\xD8\xFF\xE0jpeg",
+    )
+    .await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         body_json(res).await["error"],
@@ -3088,7 +3187,10 @@ async fn paid_submit_refuses_a_missing_payment_and_saves_nothing() {
     )
     .await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(body_json(res).await["error"], "\"Pay\" still needs an answer.");
+    assert_eq!(
+        body_json(res).await["error"],
+        "\"Pay\" still needs an answer."
+    );
     assert_eq!(live_responses(&mount.path().join("trip.lunaform")), 0);
 }
 
@@ -3228,6 +3330,11 @@ async fn an_edit_keeps_the_payment_it_was_made_with_and_guests_never_see_it() {
     assert!(
         v["answers"].get("p_1").is_none(),
         "a guest lookup must not carry the payment id: {v}"
+    );
+    assert!(v.get("payment_id").is_none(), "no payment_id field: {v}");
+    assert!(
+        !v.to_string().contains("pi_saved_1"),
+        "the Stripe id appears nowhere in a guest lookup: {v}"
     );
 }
 
@@ -3533,11 +3640,7 @@ async fn a_verified_payment_is_saved_even_if_the_form_filled_up_meanwhile() {
     assert_eq!(live_responses(&form), 2);
 }
 
-async fn intent_request(
-    app: &axum::Router,
-    token: &str,
-    body: &str,
-) -> axum::response::Response {
+async fn intent_request(app: &axum::Router, token: &str, body: &str) -> axum::response::Response {
     call(
         app,
         req_on_host(
@@ -3569,7 +3672,10 @@ async fn payment_intent_hands_back_a_payment_already_made_at_the_same_price() {
 
 #[tokio::test]
 async fn payment_intent_hands_back_an_open_payment_instead_of_starting_another() {
-    let url = stripe_stand_in(200, intent_body("requires_payment_method", 1250, &stub_tag()));
+    let url = stripe_stand_in(
+        200,
+        intent_body("requires_payment_method", 1250, &stub_tag()),
+    );
     let (_m, _d, app, _state, token, _form) = paid_form_with_stripe(&url, None);
 
     let res = intent_request(
@@ -3583,4 +3689,238 @@ async fn payment_intent_hands_back_an_open_payment_instead_of_starting_another()
     assert_eq!(v["id"], STUB_PAYMENT);
     assert_eq!(v["paid"], false);
     assert_eq!(v["client_secret"], "pi_stub_1_secret_x");
+}
+
+// ---- Payment wiring: key safety, intent edge cases, retries ----------------
+
+/// Like [`paid_form_with_stripe`], for a form document of the test's own.
+fn paid_doc_with_stripe(doc: &str, stripe_url: &str) -> PaidForm {
+    let mount = tempfile::tempdir().unwrap();
+    let form = mount.path().join("trip.lunaform");
+    std::fs::write(&form, doc).unwrap();
+    let (dir, app, state) = test_app(mount.path());
+    let files = super::files_dir_for(mount.path(), &form).unwrap();
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join(super::PAYMENT_KEY_ID_FILE), STUB_KEY_ID).unwrap();
+    let key = format!("sk_test_stub{}", Uuid::new_v4().simple());
+    super::stripe_key::save_key(&state.data_dir, STUB_KEY_ID, &key).unwrap();
+    super::stripe::route_key_to(&key, stripe_url);
+    let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
+    (mount, dir, app, state, token, form)
+}
+
+#[tokio::test]
+async fn a_required_payment_still_gets_its_payment_started() {
+    let required = PAID_FORM.replace(
+        "\"label\": \"Pay\",",
+        "\"label\": \"Pay\", \"required\": true,",
+    );
+    let url = stripe_stand_in(
+        200,
+        intent_body("requires_payment_method", 1250, &stub_tag()),
+    );
+    let (_m, _d, app, _state, token, _form) = paid_doc_with_stripe(&required, &url);
+
+    let res = intent_request(&app, &token, r#"{"answers":{"q_1":"Ada"}}"#).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res).await;
+    assert_eq!(v["id"], STUB_PAYMENT);
+    assert_eq!(v["publishable_key"], "pk_test_example");
+}
+
+#[tokio::test]
+async fn a_secret_key_in_the_publishable_field_is_never_handed_out() {
+    let secret = PAID_FORM.replace("pk_test_example", "sk_live_oops_a_secret");
+    let url = stripe_stand_in(
+        200,
+        intent_body("requires_payment_method", 1250, &stub_tag()),
+    );
+    let (_m, _d, app, _state, token, _form) = paid_doc_with_stripe(&secret, &url);
+
+    // The intent route refuses instead of echoing the value to the browser.
+    let res = intent_request(&app, &token, r#"{"answers":{"q_1":"Ada"}}"#).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let v = body_json(res).await;
+    assert!(!v.to_string().contains("sk_live"), "{v}");
+
+    // The form document the respond page loads carries no such value either.
+    let res = call(&app, req(Method::GET, &format!("/s/{token}"), "")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let doc = body_json(res).await;
+    assert!(!doc.to_string().contains("sk_live"), "{doc}");
+    assert!(
+        doc["form"]["questions"][1]["config"]
+            .get("publishableKey")
+            .is_none()
+    );
+    assert_eq!(doc["form"]["questions"][1]["config"]["currency"], "usd");
+
+    // A real publishable key is left alone.
+    let (_m2, _d2, app2, _s2, token2, _f2) = paid_doc_with_stripe(PAID_FORM, &url);
+    let res = call(&app2, req(Method::GET, &format!("/s/{token2}"), "")).await;
+    let doc = body_json(res).await;
+    assert_eq!(
+        doc["form"]["questions"][1]["config"]["publishableKey"],
+        "pk_test_example"
+    );
+}
+
+#[tokio::test]
+async fn a_payment_the_logic_hides_gets_no_payment_started() {
+    let hidden = PAID_FORM.replace(
+        "\"label\": \"Pay\",",
+        r#""label": "Pay", "logic": { "actions": ["show"], "conditions": {
+            "type": "group", "operator": "and", "children": [
+              { "type": "condition", "questionId": "q_1", "op": "equals", "value": "Never" } ] } },"#,
+    );
+    let url = stripe_stand_in(
+        200,
+        intent_body("requires_payment_method", 1250, &stub_tag()),
+    );
+    let (_m, _d, app, _state, token, _form) = paid_doc_with_stripe(&hidden, &url);
+
+    let res = intent_request(&app, &token, r#"{"answers":{"q_1":"Ada"}}"#).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(res).await["error"],
+        "This form takes no payment for these answers."
+    );
+}
+
+#[tokio::test]
+async fn a_stripe_outage_on_a_reload_does_not_start_a_second_payment() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{}/v1/payment_intents",
+        listener.local_addr().unwrap()
+    );
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut buf = [0u8; 2048];
+            let mut head = Vec::new();
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => head.extend_from_slice(&buf[..n]),
+                }
+            }
+            let line = String::from_utf8_lossy(&head)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            log.lock().unwrap().push(line);
+            let _ = stream
+                .write_all(b"HTTP/1.1 503 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let (_m, _d, app, _state, token, _form) = paid_doc_with_stripe(PAID_FORM, &url);
+
+    let res = intent_request(
+        &app,
+        &token,
+        &format!(r#"{{"answers":{{"q_1":"Ada"}},"intent_id":"{STUB_PAYMENT}"}}"#),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    let lines = seen.lock().unwrap().clone();
+    assert!(!lines.is_empty());
+    assert!(
+        lines.iter().all(|l| l.starts_with("GET ")),
+        "no new payment may be created while Stripe cannot say what the old one is: {lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_unpaid_response_on_a_form_that_later_gained_a_payment_can_still_be_edited() {
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, form) = paid_doc_with_stripe(PAID_FORM, &url);
+
+    let secret = "edit-secret-for-an-unpaid-response";
+    let db = super::store::db_path_for(&form).unwrap();
+    let mut store = super::store::FormStore::open(&db).unwrap();
+    let saved = json!({ "q_1": "Ada" }).as_object().unwrap().clone();
+    let hash = blake3::hash(secret.as_bytes()).to_hex().to_string();
+    store.insert("r_old", &hash, 1, &saved).unwrap();
+    drop(store);
+
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{token}/respond"),
+            &format!(
+                r#"{{"answers":{{"q_1":"Grace"}},"edit_token":"{secret}","response_id":"r_old"}}"#
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let store = super::store::FormStore::open(&db).unwrap();
+    let rec = store.get("r_old").unwrap().unwrap();
+    assert_eq!(rec.answers["q_1"], "Grace");
+    assert_eq!(rec.payment_id, None);
+}
+
+#[tokio::test]
+async fn retrying_a_paid_submit_with_an_attachment_gets_the_saved_response_back() {
+    let doc = PAID_FORM.replace(
+        "{ \"id\": \"q_1\", \"type\": \"text\", \"label\": \"Name\" },",
+        "{ \"id\": \"q_1\", \"type\": \"text\", \"label\": \"Name\" },\n        { \"id\": \"q_file\", \"type\": \"file\", \"label\": \"Receipt\" },",
+    );
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, form) = paid_doc_with_stripe(&doc, &url);
+
+    let res = send_upload(&app, &token, Some("q_file"), "r.pdf", b"%PDF-1.1\n").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let name = body_json(res).await["name"].as_str().unwrap().to_string();
+    let body = format!(r#"{{"answers":{{"q_1":"Ada","q_file":"{name}","p_1":"{STUB_PAYMENT}"}}}}"#);
+    let send = || {
+        call(
+            &app,
+            req(Method::POST, &format!("/s/{token}/respond"), &body),
+        )
+    };
+    let first = send().await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first_id = body_json(first).await["id"].clone();
+
+    // The first send moved the file out of the pending folder. The same
+    // answers sent again are the same response, not an attachment error.
+    let second = send().await;
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(body_json(second).await["id"], first_id);
+    assert_eq!(live_responses(&form), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_key_id_file_that_is_a_link_is_replaced_not_written_through() {
+    let mount = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("victim.txt");
+    std::fs::write(&target, "keep me").unwrap();
+    let files = mount.path().join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::os::unix::fs::symlink(&target, files.join(super::PAYMENT_KEY_ID_FILE)).unwrap();
+    let form = super::FormLoc {
+        path: mount.path().join("trip.lunaform"),
+        db: mount.path().join("trip.db"),
+        files: files.clone(),
+    };
+
+    let id = super::payment_key_id(&form, true).unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me");
+    let written = files.join(super::PAYMENT_KEY_ID_FILE);
+    assert!(
+        !std::fs::symlink_metadata(&written)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), id);
 }

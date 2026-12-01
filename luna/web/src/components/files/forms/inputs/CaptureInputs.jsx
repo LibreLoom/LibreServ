@@ -8,6 +8,7 @@ import { apiErrorMessage } from "../../../../lib/api.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { allowedFileKinds } from "./fileKinds.js";
 
 const inputClass =
   "w-full rounded-pill border-2 border-secondary/30 surface-primary px-4 py-2 text-base outline-none no-focus-outline focus:border-accent focus-visible:border-accent";
@@ -330,16 +331,10 @@ BarcodeInput.propTypes = {
   id: PropTypes.string,
 };
 
-/** @param {unknown} allowed */
-function normalizeAllowed(allowed) {
-  const list = Array.isArray(allowed) ? allowed : typeof allowed === "string" ? allowed.split(/[\s,]+/) : [];
-  return list.map((x) => String(x).trim().toLowerCase().replace(/^\./, "")).filter(Boolean);
-}
-
 /**
  * Several uploaded files. The answer is the list of uploaded names.
  * @param {{
- *   question: { id: string, config?: { maxFiles?: number, allowedFiles?: string[] | string, maxFileMb?: number } },
+ *   question: { id: string, config?: { maxFiles?: number, allowedFiles?: "images" | "pdf" | "both" | string[], maxFileMb?: number } },
  *   value?: string[],
  *   onChange: (value: string[]) => void,
  *   disabled?: boolean,
@@ -351,7 +346,8 @@ export function MultiFileInput({ question, value, onChange, disabled = false, id
   const config = question.config || {};
   const maxFiles = Number(config.maxFiles) > 0 ? Number(config.maxFiles) : Infinity;
   const maxMb = Number(config.maxFileMb) > 0 ? Number(config.maxFileMb) : DEFAULT_MAX_FILE_MB;
-  const allowed = normalizeAllowed(config.allowedFiles);
+  const kinds = allowedFileKinds(config.allowedFiles);
+  const allowed = kinds.exts;
   const names = Array.isArray(value) ? value : [];
   const inputRef = useRef(/** @type {HTMLInputElement | null} */ (null));
   const [labels, setLabels] = useState(/** @type {Record<string, string>} */ ({}));
@@ -430,7 +426,7 @@ export function MultiFileInput({ question, value, onChange, disabled = false, id
           ref={inputRef}
           type="file"
           multiple
-          accept={allowed.length ? allowed.map((x) => `.${x}`).join(",") : undefined}
+          accept={kinds.accept}
           className="sr-only"
           tabIndex={-1}
           aria-hidden="true"

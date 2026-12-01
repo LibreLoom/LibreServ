@@ -544,6 +544,23 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
         }
     }));
 
+    // Forms with "Delete old answers automatically" on: sweep every 15
+    // minutes. Each sweep awaits its own run, so sweeps never overlap, and a
+    // form is only touched once its file has gone unedited for ten minutes.
+    let forms_state = state.clone();
+    bg_tasks.push(tokio::spawn(async move {
+        let mut ticker = lunad::clock::interval(std::time::Duration::from_secs(15 * 60));
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let state = forms_state.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                lunad::api::forms::sweep_auto_delete(&state, std::time::SystemTime::now());
+            })
+            .await;
+        }
+    }));
+
     let updates_bg = state.updates.clone();
     bg_tasks.push(tokio::spawn(async move {
         let mut ticker = lunad::clock::interval(std::time::Duration::from_secs(3600));

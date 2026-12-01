@@ -128,9 +128,9 @@ export default function GeneralOptions({ question, canWrite = false, onPatch }) 
             <Toggle
               surface="primary"
               label="Start with today's date"
-              checked={question?.prefillToday === true}
+              checked={config.prefillToday === true}
               disabled={!canWrite}
-              onChange={(checked) => onPatch({ prefillToday: checked })}
+              onChange={(checked) => onPatch({ config: { prefillToday: checked } })}
             />
           </>
         ) : null}

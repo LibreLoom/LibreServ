@@ -70,7 +70,7 @@ describe("GeneralOptions", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Block future dates" }));
     expect(onPatch).toHaveBeenLastCalledWith({ config: { noFuture: true } });
     fireEvent.click(screen.getByRole("switch", { name: "Start with today's date" }));
-    expect(onPatch).toHaveBeenLastCalledWith({ prefillToday: true });
+    expect(onPatch).toHaveBeenLastCalledWith({ config: { prefillToday: true } });
   });
 
   it("omits include the time for date ranges", () => {

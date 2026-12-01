@@ -99,6 +99,25 @@ describe("PaymentOptions", () => {
     expect(onPatch).toHaveBeenCalledWith({ config: { publishableKey: "pk_test_123" } });
   });
 
+  it("refuses a secret or restricted key in the publishable field", () => {
+    const onPatch = setup({});
+    const input = screen.getByLabelText("Publishable key");
+    for (const secret of ["sk_live_abc", "rk_test_abc", "pk_live_ab cd", "whsec_x"]) {
+      fireEvent.change(input, { target: { value: secret } });
+    }
+    expect(onPatch).not.toHaveBeenCalled();
+    expect(screen.getByText(/Only a publishable key goes here/)).toBeTruthy();
+    // A real key is taken, and the notice goes away.
+    fireEvent.change(input, { target: { value: "pk_test_123" } });
+    expect(onPatch).toHaveBeenCalledWith({ config: { publishableKey: "pk_test_123" } });
+    expect(screen.queryByText(/Only a publishable key goes here/)).toBeNull();
+  });
+
+  it("flags a secret key that is already stored in the form", () => {
+    setup({ publishableKey: "sk_live_abc" });
+    expect(screen.getByText(/Only a publishable key goes here/)).toBeTruthy();
+  });
+
   it("warns when the form is not opened over https", () => {
     setup({}, { isHttps: false });
     expect(screen.getByText("Payments only work when this form is opened over https.")).toBeTruthy();

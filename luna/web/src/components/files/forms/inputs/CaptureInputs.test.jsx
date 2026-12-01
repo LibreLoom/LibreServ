@@ -230,6 +230,20 @@ describe("MultiFileInput", () => {
     expect(upload).not.toHaveBeenCalled();
   });
 
+  it("maps the builder's allowedFiles enum to real extensions", async () => {
+    const upload = vi.fn().mockResolvedValue("0123456789abcdef.png");
+    render(
+      <MultiFileInput question={{ id: "q1", config: { allowedFiles: "images" } }} value={[]} onChange={() => {}} upload={upload} />,
+    );
+    const input = screen.getByTestId("multi-file-input");
+    expect(input.getAttribute("accept")).toContain("image/png");
+    fireEvent.change(input, { target: { files: [file("doc.pdf")] } });
+    expect(screen.getByText(/isn't an allowed file type/)).toBeInTheDocument();
+    expect(upload).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { files: [file("pic.png")] } });
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+  });
+
   it("shows an upload failure", async () => {
     const upload = vi.fn().mockRejectedValue(new Error("Upload broke"));
     render(<MultiFileInput question={q} value={[]} onChange={() => {}} upload={upload} />);

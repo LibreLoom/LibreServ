@@ -39,6 +39,22 @@ pub(super) fn key_mode(key: &str) -> KeyMode {
     }
 }
 
+/// Whether `key` is a publishable Stripe key (`pk_test_` or `pk_live_`, then
+/// letters and digits). Publishable keys are meant for browsers; a secret or
+/// restricted key (`sk_`, `rk_`) is never one, so it must never be sent to a
+/// respondent. Mirrors `looksPublishable` in `PaymentOptions.jsx`.
+pub(super) fn publishable_key_ok(key: &str) -> bool {
+    let Some(rest) = key
+        .strip_prefix("pk_test_")
+        .or_else(|| key.strip_prefix("pk_live_"))
+    else {
+        return false;
+    };
+    key.len() <= MAX_KEY_LEN
+        && !rest.is_empty()
+        && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// Checks a key before it is stored: present, short enough, printable ASCII
 /// with no spaces, and one of the four known prefixes.
 fn validate_key(key: &str) -> Result<()> {
@@ -166,6 +182,27 @@ mod tests {
         assert_eq!(key_mode("pk_test_abc"), KeyMode::Invalid);
         assert_eq!(key_mode(" rk_test_abc"), KeyMode::Invalid);
         assert_eq!(key_mode(""), KeyMode::Invalid);
+    }
+
+    #[test]
+    fn only_pk_keys_are_publishable() {
+        assert!(publishable_key_ok("pk_test_51Hxample"));
+        assert!(publishable_key_ok("pk_live_51Hxample"));
+        for bad in [
+            "",
+            "pk_test_",
+            "sk_test_abc",
+            "sk_live_abc",
+            "rk_test_abc",
+            "rk_live_abc",
+            " pk_test_abc",
+            "pk_test_a b",
+            "PK_TEST_abc",
+            "pk_other_abc",
+        ] {
+            assert!(!publishable_key_ok(bad), "{bad:?}");
+        }
+        assert!(!publishable_key_ok(&format!("pk_test_{}", "a".repeat(200))));
     }
 
     #[test]

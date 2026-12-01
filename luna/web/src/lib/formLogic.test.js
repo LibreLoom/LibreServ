@@ -503,12 +503,18 @@ describe("sanitizeLogic", () => {
     expect(sanitizeLogic(logic, items, 2)).toEqual(logic);
   });
 
-  it("returns null when the conditions group has no items", () => {
-    expect(sanitizeLogic(rule(newGroup(), ["show"]), items, 2)).toBeNull();
+  it("keeps a rule whose conditions group has no items yet", () => {
+    const logic = rule(newGroup(), ["show"]);
+    expect(sanitizeLogic(logic, items, 2)).toEqual(logic);
   });
 
-  it("returns null when no actions remain", () => {
+  it("keeps a rule whose actions were all switched off", () => {
     const logic = rule(group("and", [cond("a", "is_not_empty")]), []);
+    expect(sanitizeLogic(logic, items, 2)).toEqual(logic);
+  });
+
+  it("returns null when every stored action is unknown", () => {
+    const logic = rule(group("and", [cond("a", "is_not_empty")]), ["explode"]);
     expect(sanitizeLogic(logic, items, 2)).toBeNull();
   });
 

@@ -10,6 +10,10 @@
 //! - `responses(id, edit_hash, sent_at, changed_at, deleted, payment_id)` —
 //!   `payment_id` ties a paid response to its Stripe payment and is unique
 //!   when set, so one payment can save only one response.
+//! - `spent_payments(payment_id, response_id)` — every Stripe payment that
+//!   ever saved a response. Deleting, purging or clearing responses never
+//!   touches it, so a succeeded payment cannot be replayed into a new
+//!   response after the owner removes the first one.
 //! - `answers(response_id, question_id, value)` — `value` is the answer as
 //!   JSON text (scalar or array), so the existing form validation and the
 //!   client keep their value shapes.
@@ -30,16 +34,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde_json::{Map, Value};
 
 use crate::drives::layout::Layout;
 
 /// Current schema version; stored in `PRAGMA user_version`. Version 2 added
-/// the `counters` table; version 3 adds `responses.payment_id`. There are no
-/// migrations, so a sidecar written by an older version is not upgraded.
-const SCHEMA_VERSION: i64 = 3;
+/// the `counters` table; version 3 adds `responses.payment_id`; version 4 adds
+/// `spent_payments`. There are no migrations: a sidecar written by an older
+/// version is recreated empty the next time Luna opens it.
+const SCHEMA_VERSION: i64 = 4;
 
 /// Largest database the browser editor will load. The API can still read a
 /// larger form page by page; this limit only protects the whole-file editor.
@@ -293,7 +297,14 @@ pub fn install_upload(dest: &Path, bytes: &[u8], revision: i64) -> Result<()> {
         for (table, required) in [
             (
                 "responses",
-                &["id", "edit_hash", "sent_at", "changed_at", "deleted"][..],
+                &[
+                    "id",
+                    "edit_hash",
+                    "sent_at",
+                    "changed_at",
+                    "deleted",
+                    "payment_id",
+                ][..],
             ),
             ("answers", &["response_id", "question_id", "value"][..]),
         ] {
@@ -325,6 +336,24 @@ pub fn install_upload(dest: &Path, bytes: &[u8], revision: i64) -> Result<()> {
                 }
             }
         }
+        // A payment id is Stripe's `pi_` form. Anything else in an uploaded
+        // file could pre-empt a real payment, so it is refused.
+        {
+            let mut stmt =
+                conn.prepare("SELECT payment_id FROM responses WHERE payment_id IS NOT NULL")?;
+            let ids = stmt
+                .query_map([], |row| row.get::<_, rusqlite::types::Value>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let bad = ids.iter().any(|id| match id {
+                rusqlite::types::Value::Text(text) => !is_stripe_payment_id(text),
+                _ => true,
+            });
+            if bad {
+                return Err(anyhow!(
+                    "uploaded answers database has a payment id that is not a Stripe payment"
+                ));
+            }
+        }
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS form_meta (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -332,8 +361,22 @@ pub fn install_upload(dest: &Path, bytes: &[u8], revision: i64) -> Result<()> {
             );
             INSERT OR IGNORE INTO form_meta (id, revision) VALUES (1, 0);",
         )?;
-        // Creates any table an older upload lacks (such as `counters`).
+        // Creates any table an upload lacks (such as `counters`).
         init_schema(&conn)?;
+        // Payments that already saved a response stay spent: the ones the
+        // upload names, and the ones the database being replaced remembers.
+        conn.execute(
+            "INSERT OR IGNORE INTO spent_payments (payment_id, response_id)
+             SELECT payment_id, id FROM responses WHERE payment_id IS NOT NULL",
+            [],
+        )?;
+        for (payment_id, response_id) in spent_payments_of(dest) {
+            conn.execute(
+                "INSERT OR IGNORE INTO spent_payments (payment_id, response_id)
+                 VALUES (?1, ?2)",
+                params![payment_id, response_id],
+            )?;
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         conn.execute(
             "UPDATE form_meta SET revision = ?1 WHERE id = 1",
@@ -418,36 +461,6 @@ pub struct QuestionSummary {
     pub values: Vec<SummaryValue>,
 }
 
-/// Longest text search the store runs. Longer input is cut to this many
-/// characters so one request cannot build a huge LIKE pattern.
-pub const MAX_SEARCH_CHARS: usize = 200;
-
-/// Most column filters one listing applies. Any beyond this are ignored.
-pub const MAX_COLUMN_FILTERS: usize = 10;
-
-/// How a column filter compares one answer with its text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FilterOp {
-    /// The answer is exactly this text. Case and spacing matter.
-    Equals,
-    /// The answer contains this text, ignoring ASCII case.
-    Contains,
-}
-
-/// Search and filter terms for the Responses list. The default filter
-/// matches every live response.
-#[derive(Debug, Clone, Default)]
-pub struct ResponseFilter {
-    /// Matches when any answer contains this text, ignoring ASCII case.
-    pub text: Option<String>,
-    /// Each entry needs an answer to `question_id` that passes its op.
-    pub column: Vec<(String, FilterOp, String)>,
-    /// Inclusive lower bound on `sent_at` (unix seconds).
-    pub from: Option<i64>,
-    /// Inclusive upper bound on `sent_at` (unix seconds).
-    pub to: Option<i64>,
-}
-
 pub struct FormStore {
     conn: Connection,
 }
@@ -489,8 +502,7 @@ impl FormStore {
             ));
         }
         if version < SCHEMA_VERSION {
-            init_schema(&conn)?;
-            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            bring_current(&conn)?;
         }
         Ok(Self { conn })
     }
@@ -526,6 +538,12 @@ impl FormStore {
             return Err(anyhow!(
                 "form answers database is newer than this Luna (version {version})"
             ));
+        }
+        // A sidecar from an older Luna has no `payment_id` column, so every
+        // read of it would fail. It is recreated empty, like `open` does; on
+        // a read-only drive that cannot be done and the open fails.
+        if version < SCHEMA_VERSION {
+            bring_current(&conn)?;
         }
         let _ = conn.pragma_update(None, "foreign_keys", "ON");
         Ok(Self { conn })
@@ -565,11 +583,11 @@ impl FormStore {
             .context("find edited form answer")
     }
 
-    /// The live or soft-deleted response id that a Stripe payment saved, or
-    /// `None`. A soft-deleted row still holds its payment id, because the
-    /// unique index covers every row.
+    /// The response id that a Stripe payment saved, or `None` when the
+    /// payment never saved one. The answer survives the response being
+    /// deleted, purged or cleared: the id then names a response that is gone.
     pub fn find_by_payment(&self, payment_id: &str) -> Result<Option<String>> {
-        response_for_payment(&self.conn, payment_id)
+        spent_payment(&self.conn, payment_id)
     }
 
     /// One live response by id, or `None` when it was deleted.
@@ -642,65 +660,6 @@ impl FormStore {
             });
         }
         Ok(out)
-    }
-
-    /// A page of live responses that pass `filter`, first sent first. Uses
-    /// the same ordering and offset rules as [`FormStore::page`].
-    pub fn page_filtered(
-        &self,
-        offset: usize,
-        limit: usize,
-        filter: &ResponseFilter,
-    ) -> Result<Vec<StoredResponse>> {
-        let (clause, mut binds) = filter_clause(filter);
-        let limit_at = bind(&mut binds, SqlValue::Integer(limit as i64));
-        let offset_at = bind(&mut binds, SqlValue::Integer(offset as i64));
-        let sql = format!(
-            "SELECT r.id, r.edit_hash, r.sent_at, r.changed_at, r.payment_id FROM responses r
-             WHERE {clause}
-             ORDER BY r.sent_at, r.id
-             LIMIT {limit_at} OFFSET {offset_at}"
-        );
-        let mut stmt = self
-            .conn
-            .prepare(&sql)
-            .context("prepare filtered form answer page")?;
-        let rows = stmt
-            .query_map(params_from_iter(binds.iter()), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ))
-            })
-            .context("read filtered form answer page")?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (id, edit_hash, sent_at, changed_at, payment_id) = row?;
-            out.push(StoredResponse {
-                answers: self.answers_for(&id)?,
-                id,
-                edit_hash,
-                sent_at,
-                changed_at,
-                payment_id,
-            });
-        }
-        Ok(out)
-    }
-
-    /// How many live responses pass `filter`. Pairs with
-    /// [`FormStore::page_filtered`] for the total under a search.
-    pub fn count_filtered(&self, filter: &ResponseFilter) -> Result<u64> {
-        let (clause, binds) = filter_clause(filter);
-        let sql = format!("SELECT COUNT(*) FROM responses r WHERE {clause}");
-        let n: i64 = self
-            .conn
-            .query_row(&sql, params_from_iter(binds.iter()), |row| row.get(0))
-            .context("count filtered form answers")?;
-        Ok(n as u64)
     }
 
     fn answers_for(&self, response_id: &str) -> Result<Map<String, Value>> {
@@ -860,7 +819,8 @@ impl FormStore {
     /// webhook or a reload cannot save a second response. Numbers advance
     /// only when the response is written.
     ///
-    /// The check and the insert share one transaction. The unique index is
+    /// The check and the insert share one transaction, and the payment stays
+    /// in `spent_payments` after its response is deleted. The primary key is
     /// the final guard: if a racing writer gets in first, the rejected insert
     /// rolls back and the winner's id is read back.
     pub fn insert_paid(
@@ -873,20 +833,26 @@ impl FormStore {
         payment_id: &str,
     ) -> Result<InsertPaid> {
         let tx = self.conn.unchecked_transaction()?;
-        if let Some(existing) = response_for_payment(&tx, payment_id)? {
+        if let Some(existing) = spent_payment(&tx, payment_id)? {
             return Ok(InsertPaid::AlreadySaved(existing));
         }
         let stored = numbered_answers(&tx, answers, number_questions)?;
         let written = insert_new_response(&tx, id, edit_hash, at, &stored, Some(payment_id))
+            .and_then(|()| {
+                tx.execute(
+                    "INSERT INTO spent_payments (payment_id, response_id) VALUES (?1, ?2)",
+                    params![payment_id, id],
+                )
+                .map(|_| ())
+                .context("record spent payment")
+            })
             .and_then(|()| tx.commit().context("commit form response"));
         match written {
             Ok(()) => Ok(InsertPaid::Inserted),
-            Err(e) if is_unique_violation(&e) => {
-                match response_for_payment(&self.conn, payment_id)? {
-                    Some(existing) => Ok(InsertPaid::AlreadySaved(existing)),
-                    None => Err(e),
-                }
-            }
+            Err(e) if is_unique_violation(&e) => match spent_payment(&self.conn, payment_id)? {
+                Some(existing) => Ok(InsertPaid::AlreadySaved(existing)),
+                None => Err(e),
+            },
             Err(e) => Err(e),
         }
     }
@@ -916,9 +882,9 @@ impl FormStore {
     /// Remove one response and its answers. Returns false when it was
     /// already gone, so the caller can keep the existing 404.
     ///
-    /// The row is removed, not soft-deleted, so its `payment_id` is free
-    /// again and a later paid submission with that payment would insert a
-    /// second response. Refunds are handled in Stripe, not here.
+    /// The row is removed, not soft-deleted, but the payment that saved it
+    /// stays in `spent_payments`, so it cannot save a second response.
+    /// Refunds are handled in Stripe, not here.
     pub fn delete(&mut self, id: &str) -> Result<bool> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM answers WHERE response_id = ?1", params![id])
@@ -935,10 +901,11 @@ impl FormStore {
 
     /// Remove many responses and their answers in one transaction with a
     /// single revision bump. Ids that are not in the store are skipped, and
-    /// repeated ids are removed once. Returns the ids actually removed, in
-    /// the order they were given. More than `MAX_DELETE_MANY` ids is an
-    /// error, and nothing is removed.
-    pub fn delete_many(&mut self, ids: &[String]) -> Result<Vec<String>> {
+    /// repeated ids are removed once. Returns the responses actually removed,
+    /// answers included and in the order the ids were given, so the caller
+    /// can delete their attachments. Their payments stay spent. More than
+    /// `MAX_DELETE_MANY` ids is an error, and nothing is removed.
+    pub fn delete_many(&mut self, ids: &[String]) -> Result<Vec<StoredResponse>> {
         if ids.len() > MAX_DELETE_MANY {
             return Err(anyhow!(
                 "delete at most {MAX_DELETE_MANY} responses at a time"
@@ -951,14 +918,31 @@ impl FormStore {
             if !seen.insert(id.as_str()) {
                 continue;
             }
+            let head: Option<(String, i64, i64, Option<String>)> = tx
+                .query_row(
+                    "SELECT edit_hash, sent_at, changed_at, payment_id FROM responses
+                     WHERE id = ?1",
+                    params![id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()
+                .context("read form response to delete")?;
+            let Some((edit_hash, sent_at, changed_at, payment_id)) = head else {
+                continue;
+            };
+            let answers = self.answers_for(id)?;
             tx.execute("DELETE FROM answers WHERE response_id = ?1", params![id])
                 .context("delete form answers")?;
-            let gone = tx
-                .execute("DELETE FROM responses WHERE id = ?1", params![id])
+            tx.execute("DELETE FROM responses WHERE id = ?1", params![id])
                 .context("delete form response")?;
-            if gone > 0 {
-                removed.push(id.clone());
-            }
+            removed.push(StoredResponse {
+                id: id.clone(),
+                edit_hash,
+                sent_at,
+                changed_at,
+                payment_id,
+                answers,
+            });
         }
         if !removed.is_empty() {
             bump(&tx)?;
@@ -971,22 +955,29 @@ impl FormStore {
     /// soft-deleted rows included, in one transaction with a single revision
     /// bump. Returns the removed records so the caller can delete their
     /// attachments. Auto-number counters are kept, so later responses never
-    /// reuse a number. Paid responses are never purged: their `payment_id` is
-    /// the only guard against replaying a Stripe payment. Does nothing and leaves the revision alone when no
-    /// response is old enough.
+    /// reuse a number. Paid responses are purged like any other, answers and
+    /// all; their payments stay in `spent_payments`, so none can be replayed.
+    /// Does nothing and leaves the revision alone when no response is old
+    /// enough.
     pub fn purge_older_than(&mut self, cutoff_unix: i64) -> Result<Vec<StoredResponse>> {
         let tx = self.conn.unchecked_transaction()?;
         let heads: Vec<(String, String, i64, i64, Option<String>)> = {
             let mut stmt = tx
                 .prepare(
                     "SELECT id, edit_hash, sent_at, changed_at, payment_id FROM responses
-                     WHERE sent_at < ?1 AND payment_id IS NULL
+                     WHERE sent_at < ?1
                      ORDER BY sent_at, id",
                 )
                 .context("prepare form purge")?;
             let rows = stmt
                 .query_map(params![cutoff_unix], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
                 })
                 .context("read form purge candidates")?;
             rows.collect::<rusqlite::Result<_>>()
@@ -1078,102 +1069,6 @@ impl FormStore {
     }
 }
 
-/// The WHERE condition (without the keyword) for a filter, with the values
-/// it binds. Every user-supplied value goes through a `?N` placeholder.
-fn filter_clause(filter: &ResponseFilter) -> (String, Vec<SqlValue>) {
-    let mut binds: Vec<SqlValue> = Vec::new();
-    let mut clauses = vec!["r.deleted = 0".to_string()];
-
-    let text = filter
-        .text
-        .as_deref()
-        .map(capped_text)
-        .filter(|t| !t.trim().is_empty());
-    if let Some(text) = text {
-        let pattern = bind(
-            &mut binds,
-            SqlValue::Text(like_contains(&json_fragment(&text))),
-        );
-        clauses.push(format!(
-            "EXISTS (SELECT 1 FROM answers a
-                     WHERE a.response_id = r.id AND a.value LIKE {pattern} ESCAPE '\\')"
-        ));
-    }
-
-    for (question_id, op, text) in filter.column.iter().take(MAX_COLUMN_FILTERS) {
-        let question = bind(&mut binds, SqlValue::Text(question_id.clone()));
-        let test = match op {
-            FilterOp::Equals => {
-                let value = bind(&mut binds, SqlValue::Text(json_encoded(text)));
-                format!("a.value = {value}")
-            }
-            FilterOp::Contains => {
-                let pattern = bind(
-                    &mut binds,
-                    SqlValue::Text(like_contains(&json_fragment(text))),
-                );
-                format!("a.value LIKE {pattern} ESCAPE '\\'")
-            }
-        };
-        clauses.push(format!(
-            "EXISTS (SELECT 1 FROM answers a
-                     WHERE a.response_id = r.id AND a.question_id = {question} AND {test})"
-        ));
-    }
-
-    if let Some(from) = filter.from {
-        let at = bind(&mut binds, SqlValue::Integer(from));
-        clauses.push(format!("r.sent_at >= {at}"));
-    }
-    if let Some(to) = filter.to {
-        let at = bind(&mut binds, SqlValue::Integer(to));
-        clauses.push(format!("r.sent_at <= {at}"));
-    }
-    (clauses.join(" AND "), binds)
-}
-
-/// Push a bound value and return its `?N` placeholder.
-fn bind(binds: &mut Vec<SqlValue>, value: SqlValue) -> String {
-    binds.push(value);
-    format!("?{}", binds.len())
-}
-
-/// The search text cut to [`MAX_SEARCH_CHARS`] characters.
-fn capped_text(text: &str) -> String {
-    text.chars().take(MAX_SEARCH_CHARS).collect()
-}
-
-/// The answer's JSON encoding as one string, quotes included. Answers are
-/// stored as JSON text, so this is what an exact match compares against.
-fn json_encoded(text: &str) -> String {
-    serde_json::to_string(&Value::String(text.to_owned())).unwrap_or_default()
-}
-
-/// The JSON encoding without its surrounding quotes, so a substring search
-/// finds text the way it is stored (for example `"` as `\"`).
-fn json_fragment(text: &str) -> String {
-    let encoded = json_encoded(text);
-    encoded
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or_default()
-        .to_owned()
-}
-
-/// A LIKE pattern that matches `fragment` anywhere. `%`, `_` and the escape
-/// character `\` in the fragment are escaped so they match literally.
-fn like_contains(fragment: &str) -> String {
-    let mut out = String::from("%");
-    for ch in fragment.chars() {
-        if matches!(ch, '\\' | '%' | '_') {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out.push('%');
-    out
-}
-
 fn bump(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute(
         "UPDATE form_meta SET revision = revision + 1 WHERE id = 1",
@@ -1231,10 +1126,11 @@ fn numbered_answers(
     Ok(stored)
 }
 
-/// The response id that holds `payment_id`, live or soft-deleted.
-fn response_for_payment(conn: &Connection, payment_id: &str) -> Result<Option<String>> {
+/// The response id that `payment_id` saved, even when that response has
+/// since been removed.
+fn spent_payment(conn: &Connection, payment_id: &str) -> Result<Option<String>> {
     conn.query_row(
-        "SELECT id FROM responses WHERE payment_id = ?1 LIMIT 1",
+        "SELECT response_id FROM spent_payments WHERE payment_id = ?1",
         params![payment_id],
         |row| row.get(0),
     )
@@ -1271,6 +1167,73 @@ fn insert_answers(
     Ok(())
 }
 
+/// A Stripe payment id as Stripe writes it: `pi_` then letters, digits or
+/// underscores. Mirrors `is_payment_id` in `forms.rs`.
+fn is_stripe_payment_id(text: &str) -> bool {
+    text.strip_prefix("pi_").is_some_and(|rest| {
+        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    })
+}
+
+/// The spent payments a database at `path` remembers, or none when it does
+/// not exist or has no such table. Opened read-only; best effort.
+fn spent_payments_of(path: &Path) -> Vec<(String, String)> {
+    if !path.is_file() {
+        return Vec::new();
+    }
+    let Ok(conn) = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return Vec::new();
+    };
+    let _ = conn.busy_timeout(Duration::from_secs(5));
+    let Ok(mut stmt) = conn.prepare("SELECT payment_id, response_id FROM spent_payments") else {
+        return Vec::new();
+    };
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+}
+
+/// Replace a database from an older Luna with an empty current one. There
+/// are no migrations. The version is read again inside the write lock, so two
+/// openers racing on the same stale file cannot wipe each other's new rows.
+fn bring_current(conn: &Connection) -> Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .context("lock form answers for upgrade")?;
+    let result = (|| -> Result<()> {
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap_or(0);
+        if version >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        if version > 0 {
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS answers;
+                 DROP TABLE IF EXISTS responses;
+                 DROP TABLE IF EXISTS counters;
+                 DROP TABLE IF EXISTS spent_payments;
+                 DROP TABLE IF EXISTS form_meta;",
+            )
+            .context("remove old form answers tables")?;
+        }
+        init_schema(conn)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => conn
+            .execute_batch("COMMIT")
+            .context("commit form answers upgrade"),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
 fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS responses (
@@ -1285,6 +1248,10 @@ fn init_schema(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS responses_live ON responses(deleted, sent_at, id);
         CREATE UNIQUE INDEX IF NOT EXISTS responses_payment ON responses(payment_id)
             WHERE payment_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS spent_payments (
+            payment_id TEXT PRIMARY KEY,
+            response_id TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS answers (
             response_id TEXT NOT NULL REFERENCES responses(id) ON DELETE CASCADE,
             question_id TEXT NOT NULL,
@@ -1648,8 +1615,20 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         let removed = store.delete_many(&ids).unwrap();
-        assert_eq!(removed, vec!["r1".to_string(), "r3".to_string()]);
-        assert_eq!(store.revision().unwrap(), before + 1, "one bump for the set");
+        assert_eq!(
+            removed[0].answers["a"],
+            json!(1),
+            "records come back with answers"
+        );
+        assert_eq!(
+            purged_ids(removed),
+            vec!["r1".to_string(), "r3".to_string()]
+        );
+        assert_eq!(
+            store.revision().unwrap(),
+            before + 1,
+            "one bump for the set"
+        );
         assert!(store.get("r1").unwrap().is_none());
         assert!(store.get("r3").unwrap().is_none());
         assert!(store.get("r2").unwrap().is_some());
@@ -1707,16 +1686,26 @@ mod tests {
     }
 
     #[test]
-    fn purge_keeps_paid_responses_so_a_payment_cannot_be_replayed() {
+    fn purge_removes_paid_answers_but_the_payment_stays_spent() {
         let (_dir, mut store) = number_store();
         store
-            .insert_paid("r1", "h1", 1, &answers(&[("name", json!("Ada"))]), &[], "pi_1")
+            .insert_paid(
+                "r1",
+                "h1",
+                1,
+                &answers(&[("name", json!("Ada"))]),
+                &[],
+                "pi_1",
+            )
             .unwrap();
         store
             .insert_with_numbers("r2", "h2", 2, &answers(&[]), &["num".to_string()])
             .unwrap();
-        assert_eq!(purged_ids(store.purge_older_than(100).unwrap()), vec!["r2".to_string()]);
-        assert!(store.get("r1").unwrap().is_some());
+        assert_eq!(
+            purged_ids(store.purge_older_than(100).unwrap()),
+            vec!["r1".to_string(), "r2".to_string()]
+        );
+        assert!(store.get("r1").unwrap().is_none());
         let again = store
             .insert_paid("r3", "h3", 200, &answers(&[]), &[], "pi_1")
             .unwrap();
@@ -1768,280 +1757,30 @@ mod tests {
         assert!(!r3.contains_key("a"));
     }
 
-    fn text_filter(text: &str) -> ResponseFilter {
-        ResponseFilter {
-            text: Some(text.to_string()),
-            ..Default::default()
-        }
-    }
-
-    fn column_filter(question: &str, op: FilterOp, text: &str) -> ResponseFilter {
-        ResponseFilter {
-            column: vec![(question.to_string(), op, text.to_string())],
-            ..Default::default()
-        }
-    }
-
-    fn filtered_ids(rows: Vec<StoredResponse>) -> Vec<String> {
-        rows.into_iter().map(|r| r.id).collect()
-    }
-
-    #[test]
-    fn text_search_matches_any_answer() {
-        let (_dir, mut store) = number_store();
-        store
-            .insert(
-                "r1",
-                "h1",
-                1,
-                &answers(&[("name", json!("Ada Lovelace")), ("note", json!("likes tea"))]),
-            )
-            .unwrap();
-        store
-            .insert(
-                "r2",
-                "h2",
-                2,
-                &answers(&[("name", json!("Bo")), ("note", json!("bring cake"))]),
-            )
-            .unwrap();
-
-        let hit = text_filter("lovelace");
-        assert_eq!(filtered_ids(store.page_filtered(0, 10, &hit).unwrap()), vec!["r1"]);
-        assert_eq!(store.count_filtered(&hit).unwrap(), 1);
-
-        // The second answer of r1 counts too, not only the first.
-        let tea = text_filter("tea");
-        assert_eq!(filtered_ids(store.page_filtered(0, 10, &tea).unwrap()), vec!["r1"]);
-
-        let none = text_filter("zebra");
-        assert!(store.page_filtered(0, 10, &none).unwrap().is_empty());
-        assert_eq!(store.count_filtered(&none).unwrap(), 0);
-
-        // Blank search text is no filter at all.
-        let blank = text_filter("   ");
-        assert_eq!(store.count_filtered(&blank).unwrap(), 2);
-    }
-
-    #[test]
-    fn text_search_ignores_ascii_case() {
-        let (_dir, mut store) = number_store();
-        store
-            .insert("r1", "h1", 1, &answers(&[("name", json!("Ada Lovelace"))]))
-            .unwrap();
-        assert_eq!(store.count_filtered(&text_filter("ADA")).unwrap(), 1);
-        assert_eq!(store.count_filtered(&text_filter("lOvElAcE")).unwrap(), 1);
-        // Equals is an exact match, so only the exact case passes.
-        assert_eq!(
-            store
-                .count_filtered(&column_filter("name", FilterOp::Equals, "ada lovelace"))
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            store
-                .count_filtered(&column_filter("name", FilterOp::Contains, "ADA"))
-                .unwrap(),
-            1
-        );
-    }
-
-    #[test]
-    fn text_search_treats_wildcards_and_escape_as_plain_text() {
-        let (_dir, mut store) = number_store();
-        let rows = [
-            ("r1", "100% sure"),
-            ("r2", "1000 sure"),
-            ("r3", "a_b"),
-            ("r4", "axb"),
-            ("r5", "c:\\dir"),
-        ];
-        for (i, (id, value)) in rows.iter().enumerate() {
-            store
-                .insert(id, "h", i as i64, &answers(&[("q", json!(value))]))
-                .unwrap();
-        }
-
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 10, &text_filter("100%")).unwrap()),
-            vec!["r1"]
-        );
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 10, &text_filter("a_b")).unwrap()),
-            vec!["r3"]
-        );
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 10, &text_filter("\\")).unwrap()),
-            vec!["r5"]
-        );
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 10, &text_filter("%")).unwrap()),
-            vec!["r1"]
-        );
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 10, &text_filter("_")).unwrap()),
-            vec!["r3"]
-        );
-    }
-
-    #[test]
-    fn column_filter_needs_a_matching_answer_to_that_question() {
-        let (_dir, mut store) = number_store();
-        store
-            .insert("r1", "h1", 1, &answers(&[("q1", json!("yes")), ("q2", json!("x"))]))
-            .unwrap();
-        store
-            .insert("r2", "h2", 2, &answers(&[("q1", json!("no")), ("q2", json!("x"))]))
-            .unwrap();
-        store
-            .insert("r3", "h3", 3, &answers(&[("q1", json!("yes"))]))
-            .unwrap();
-        store
-            .insert("r4", "h4", 4, &answers(&[("q2", json!("y"))]))
-            .unwrap();
-
-        let yes = column_filter("q1", FilterOp::Equals, "yes");
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 10, &yes).unwrap()),
-            vec!["r1", "r3"]
-        );
-
-        // Equals is not a substring match, and it is case sensitive.
-        let partial = column_filter("q1", FilterOp::Equals, "ye");
-        assert_eq!(store.count_filtered(&partial).unwrap(), 0);
-        let capital = column_filter("q1", FilterOp::Equals, "Yes");
-        assert_eq!(store.count_filtered(&capital).unwrap(), 0);
-
-        let contains = column_filter("q1", FilterOp::Contains, "Y");
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 10, &contains).unwrap()),
-            vec!["r1", "r3"]
-        );
-
-        // Every column filter must pass, not just one.
-        let both = ResponseFilter {
-            column: vec![
-                ("q1".to_string(), FilterOp::Equals, "yes".to_string()),
-                ("q2".to_string(), FilterOp::Equals, "x".to_string()),
-            ],
-            ..Default::default()
-        };
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 10, &both).unwrap()),
-            vec!["r1"]
-        );
-    }
-
-    #[test]
-    fn date_range_is_inclusive_on_sent_at() {
-        let (_dir, mut store) = number_store();
-        for (id, at) in [("r1", 10), ("r2", 20), ("r3", 30)] {
-            store
-                .insert(id, "h", at, &answers(&[("q", json!("a"))]))
-                .unwrap();
-        }
-        let between = ResponseFilter {
-            from: Some(20),
-            to: Some(30),
-            ..Default::default()
-        };
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 10, &between).unwrap()),
-            vec!["r2", "r3"]
-        );
-        assert_eq!(store.count_filtered(&between).unwrap(), 2);
-
-        let gap = ResponseFilter {
-            from: Some(11),
-            to: Some(19),
-            ..Default::default()
-        };
-        assert_eq!(store.count_filtered(&gap).unwrap(), 0);
-
-        let until = ResponseFilter {
-            to: Some(20),
-            ..Default::default()
-        };
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 10, &until).unwrap()),
-            vec!["r1", "r2"]
-        );
-
-        let since = ResponseFilter {
-            from: Some(25),
-            ..Default::default()
-        };
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 10, &since).unwrap()),
-            vec!["r3"]
-        );
-    }
-
-    #[test]
-    fn paging_follows_the_filter_and_skips_deleted_rows() {
-        let (_dir, mut store) = number_store();
-        for i in 0..7i64 {
-            let value = if i % 2 == 0 { "match" } else { "other" };
-            store
-                .insert(
-                    &format!("r{i}"),
-                    "h",
-                    i,
-                    &answers(&[("q", json!(value))]),
-                )
-                .unwrap();
-        }
-        let filter = column_filter("q", FilterOp::Equals, "match");
-        assert_eq!(store.count_filtered(&filter).unwrap(), 4);
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 3, &filter).unwrap()),
-            vec!["r0", "r2", "r4"]
-        );
-        assert_eq!(
-            filtered_ids(store.page_filtered(3, 3, &filter).unwrap()),
-            vec!["r6"]
-        );
-        assert!(store.page_filtered(4, 3, &filter).unwrap().is_empty());
-
-        // A deleted match leaves both the page and the count.
-        assert!(store.delete("r2").unwrap());
-        assert_eq!(store.count_filtered(&filter).unwrap(), 3);
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 2, &filter).unwrap()),
-            vec!["r0", "r4"]
-        );
-        assert_eq!(
-            filtered_ids(store.page_filtered(2, 2, &filter).unwrap()),
-            vec!["r6"]
-        );
-
-        // A soft-deleted row is hidden from the filtered page and count too.
-        store
-            .conn
-            .execute("UPDATE responses SET deleted = 1 WHERE id = 'r4'", [])
-            .unwrap();
-        assert_eq!(store.count_filtered(&filter).unwrap(), 2);
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 10, &filter).unwrap()),
-            vec!["r0", "r6"]
-        );
-        let everything = ResponseFilter::default();
-        assert_eq!(
-            store.count_filtered(&everything).unwrap(),
-            store.live_count().unwrap()
-        );
-    }
-
     #[test]
     fn paid_insert_twice_with_one_payment_keeps_one_response() {
         let (_dir, mut store) = number_store();
         let first = store
-            .insert_paid("r1", "h1", 1, &answers(&[("name", json!("Ada"))]), &[], "pi_1")
+            .insert_paid(
+                "r1",
+                "h1",
+                1,
+                &answers(&[("name", json!("Ada"))]),
+                &[],
+                "pi_1",
+            )
             .unwrap();
         assert_eq!(first, InsertPaid::Inserted);
 
         let second = store
-            .insert_paid("r2", "h2", 2, &answers(&[("name", json!("Ada again"))]), &[], "pi_1")
+            .insert_paid(
+                "r2",
+                "h2",
+                2,
+                &answers(&[("name", json!("Ada again"))]),
+                &[],
+                "pi_1",
+            )
             .unwrap();
         assert_eq!(second, InsertPaid::AlreadySaved("r1".to_string()));
 
@@ -2064,7 +1803,10 @@ mod tests {
         assert_eq!(a, InsertPaid::Inserted);
         assert_eq!(b, InsertPaid::Inserted);
         assert_eq!(store.live_count().unwrap(), 2);
-        assert_eq!(store.find_by_payment("pi_2").unwrap().as_deref(), Some("r2"));
+        assert_eq!(
+            store.find_by_payment("pi_2").unwrap().as_deref(),
+            Some("r2")
+        );
     }
 
     #[test]
@@ -2075,7 +1817,10 @@ mod tests {
             .unwrap();
         // A free response has no payment and is never found by one.
         store.insert("r2", "h2", 2, &answers(&[])).unwrap();
-        assert_eq!(store.find_by_payment("pi_1").unwrap().as_deref(), Some("r1"));
+        assert_eq!(
+            store.find_by_payment("pi_1").unwrap().as_deref(),
+            Some("r1")
+        );
         assert_eq!(store.find_by_payment("pi_9").unwrap(), None);
         assert_eq!(store.get("r2").unwrap().unwrap().payment_id, None);
     }
@@ -2120,19 +1865,144 @@ mod tests {
     }
 
     #[test]
-    fn deleted_response_frees_its_payment_id() {
-        // Deleting removes the row, so its payment id can be saved again.
-        // Refunds are handled in Stripe; this documents the behavior.
+    fn deleted_response_keeps_its_payment_spent() {
         let (_dir, mut store) = number_store();
         store
             .insert_paid("r1", "h1", 1, &answers(&[]), &[], "pi_1")
             .unwrap();
         assert!(store.delete("r1").unwrap());
-        assert_eq!(store.find_by_payment("pi_1").unwrap(), None);
+        assert_eq!(
+            store.find_by_payment("pi_1").unwrap(),
+            Some("r1".to_string())
+        );
         let again = store
             .insert_paid("r2", "h2", 2, &answers(&[]), &[], "pi_1")
             .unwrap();
-        assert_eq!(again, InsertPaid::Inserted);
+        assert_eq!(again, InsertPaid::AlreadySaved("r1".to_string()));
+        assert!(store.get("r2").unwrap().is_none());
+    }
+
+    #[test]
+    fn bulk_delete_and_clear_keep_payments_spent() {
+        let (_dir, mut store) = number_store();
+        for (id, pay) in [("r1", "pi_1"), ("r2", "pi_2")] {
+            store
+                .insert_paid(id, "h", 1, &answers(&[]), &[], pay)
+                .unwrap();
+        }
+        assert_eq!(store.delete_many(&["r1".to_string()]).unwrap().len(), 1);
+        store.clear().unwrap();
+        for (pay, first) in [("pi_1", "r1"), ("pi_2", "r2")] {
+            let again = store
+                .insert_paid("rx", "h", 9, &answers(&[]), &[], pay)
+                .unwrap();
+            assert_eq!(again, InsertPaid::AlreadySaved(first.to_string()));
+        }
+        assert_eq!(store.live_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn an_older_sidecar_is_recreated_on_open_and_read() {
+        for read in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let form = form_path(dir.path(), "rsvp.lunaform");
+            let db = db_path_for(&form).unwrap();
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE responses (id TEXT PRIMARY KEY, edit_hash TEXT NOT NULL,
+                    sent_at INTEGER NOT NULL, changed_at INTEGER NOT NULL,
+                    deleted INTEGER NOT NULL DEFAULT 0);
+                 INSERT INTO responses VALUES ('old', 'h', 1, 1, 0);
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+            drop(conn);
+            let store = if read {
+                FormStore::open_read(&db).unwrap()
+            } else {
+                FormStore::open(&db).unwrap()
+            };
+            assert_eq!(store.live_count().unwrap(), 0);
+            assert!(store.get("old").unwrap().is_none());
+            drop(store);
+            let mut store = FormStore::open(&db).unwrap();
+            store
+                .insert_paid("r1", "h", 1, &answers(&[]), &[], "pi_1")
+                .unwrap();
+            assert_eq!(store.live_count().unwrap(), 1);
+        }
+    }
+
+    #[test]
+    fn an_upload_without_the_payment_column_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let form = form_path(dir.path(), "rsvp.lunaform");
+        let db = db_path_for(&form).unwrap();
+        drop(FormStore::open(&db).unwrap());
+        let stale = dir.path().join("stale.sqlite");
+        let conn = Connection::open(&stale).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE responses (id TEXT PRIMARY KEY, edit_hash TEXT NOT NULL,
+                sent_at INTEGER NOT NULL, changed_at INTEGER NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE answers (response_id TEXT NOT NULL, question_id TEXT NOT NULL,
+                value TEXT NOT NULL);",
+        )
+        .unwrap();
+        drop(conn);
+        let bytes = std::fs::read(&stale).unwrap();
+        let err = install_upload(&db, &bytes, 5).unwrap_err().to_string();
+        assert!(err.contains("payment_id"), "{err}");
+    }
+
+    #[test]
+    fn an_upload_with_a_made_up_payment_id_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let form = form_path(dir.path(), "rsvp.lunaform");
+        let db = db_path_for(&form).unwrap();
+        drop(FormStore::open(&db).unwrap());
+        let other = dir.path().join("other.sqlite");
+        let mut store = FormStore::open(&other).unwrap();
+        store.insert("r1", "h", 1, &answers(&[])).unwrap();
+        drop(store);
+        let conn = Connection::open(&other).unwrap();
+        conn.execute("UPDATE responses SET payment_id = 'not a payment'", [])
+            .unwrap();
+        drop(conn);
+        let bytes = std::fs::read(&other).unwrap();
+        assert!(install_upload(&db, &bytes, 5).is_err());
+    }
+
+    #[test]
+    fn an_upload_keeps_the_payments_already_spent() {
+        let dir = tempfile::tempdir().unwrap();
+        let form = form_path(dir.path(), "rsvp.lunaform");
+        let db = db_path_for(&form).unwrap();
+        let mut store = FormStore::open(&db).unwrap();
+        store
+            .insert_paid("r1", "h", 1, &answers(&[]), &[], "pi_1")
+            .unwrap();
+        drop(store);
+        let other = dir.path().join("other.sqlite");
+        let mut fresh = FormStore::open(&other).unwrap();
+        fresh
+            .insert_paid("r9", "h", 1, &answers(&[]), &[], "pi_9")
+            .unwrap();
+        drop(fresh);
+        install_upload(&db, &std::fs::read(&other).unwrap(), 7).unwrap();
+        let mut store = FormStore::open(&db).unwrap();
+        assert_eq!(
+            store.find_by_payment("pi_1").unwrap(),
+            Some("r1".to_string())
+        );
+        assert_eq!(
+            store.find_by_payment("pi_9").unwrap(),
+            Some("r9".to_string())
+        );
+        let again = store
+            .insert_paid("r2", "h", 2, &answers(&[]), &[], "pi_1")
+            .unwrap();
+        assert_eq!(again, InsertPaid::AlreadySaved("r1".to_string()));
     }
 
     #[test]
@@ -2147,37 +2017,5 @@ mod tests {
         assert_eq!(paid["payment_id"], json!("pi_1"));
         let free = response_json(&store.get("r2").unwrap().unwrap());
         assert_eq!(free["payment_id"], Value::Null);
-    }
-
-    #[test]
-    fn text_is_capped_and_extra_column_filters_are_ignored() {
-        let (_dir, mut store) = number_store();
-        let long = "a".repeat(MAX_SEARCH_CHARS);
-        store
-            .insert("r1", "h1", 1, &answers(&[("q", json!(long))]))
-            .unwrap();
-        // 201 characters are cut to 200, so the longer search still finds it.
-        let too_long = "a".repeat(MAX_SEARCH_CHARS + 1);
-        assert_eq!(store.count_filtered(&text_filter(&too_long)).unwrap(), 1);
-
-        let mut stored = Map::new();
-        for i in 0..10 {
-            stored.insert(format!("q{i}"), json!("v"));
-        }
-        store.insert("r2", "h2", 2, &stored).unwrap();
-        let mut column: Vec<(String, FilterOp, String)> = (0..10)
-            .map(|i| (format!("q{i}"), FilterOp::Equals, "v".to_string()))
-            .collect();
-        // The eleventh filter asks about a question nobody answered. It is
-        // ignored, so r2 still matches.
-        column.push(("missing".to_string(), FilterOp::Equals, "v".to_string()));
-        let filter = ResponseFilter {
-            column,
-            ..Default::default()
-        };
-        assert_eq!(
-            filtered_ids(store.page_filtered(0, 10, &filter).unwrap()),
-            vec!["r2"]
-        );
     }
 }

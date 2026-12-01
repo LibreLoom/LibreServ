@@ -164,10 +164,9 @@ mod tests {
         assert!(respond.contains(
             "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://js.stripe.com"
         ));
-        assert!(
-            respond
-                .contains("frame-src 'self' blob: https://js.stripe.com https://hooks.stripe.com")
-        );
+        assert!(respond.contains(
+            "frame-src 'self' blob: https://www.youtube-nocookie.com https://player.vimeo.com https://js.stripe.com https://hooks.stripe.com"
+        ));
         assert!(
             respond.contains(
                 "connect-src 'self' ws: wss: https://api.stripe.com https://*.stripe.com"
@@ -192,7 +191,9 @@ mod tests {
             .to_str()
             .unwrap();
         assert!(csp.contains("https://js.stripe.com"));
-        assert!(csp.contains("frame-src 'self' blob: https://www.youtube-nocookie.com https://player.vimeo.com"));
+        assert!(csp.contains(
+            "frame-src 'self' blob: https://www.youtube-nocookie.com https://player.vimeo.com"
+        ));
         let app = super::handle("");
         let app_csp = app
             .headers()

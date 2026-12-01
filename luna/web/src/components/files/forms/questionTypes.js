@@ -47,6 +47,7 @@ import {
   ToggleRight,
   Video,
 } from "lucide-react";
+import { cleanList } from "../../../lib/formAnswerShape.js";
 import { computeFlow } from "../../../lib/formFlow.js";
 
 /**
@@ -450,15 +451,15 @@ export const INPUT_TYPE_IDS = QUESTION_TYPE_IDS.filter((id) => QUESTION_TYPES[id
  * under it.
  * @type {{ title: string, types: string[] }[]}
  */
-// `payment` is left out until the responder payment input and lunad's Stripe
-// verification exist; a form with a required payment question could not be sent.
+// Every input type is here. `payment` is in Other: the responder pays through
+// Stripe and lunad checks the payment before it saves the response.
 export const ADDABLE_GROUPS = [
   { title: "Text", types: ["short_text", "long_text", "email", "phone", "url", "password"] },
   { title: "Choice", types: ["choice", "multi_choice", "dropdown", "yes_no", "agree", "toggle", "matrix", "ranking"] },
   { title: "Scale", types: ["number", "rating", "scale", "slider"] },
   { title: "Date and time", types: ["date", "time", "date_range"] },
   { title: "Files", types: ["file", "multi_file", "signature"] },
-  { title: "Other", types: ["barcode", "auto_id", "uuid"] },
+  { title: "Other", types: ["barcode", "auto_id", "uuid", "payment"] },
   { title: "Layout", types: ["section", "text", "rich_text", "heading", "divider", "image", "video"] },
 ];
 
@@ -564,10 +565,13 @@ export function scaleRange(question) {
   };
 }
 
-/** The words for a true and a false answer on a checkbox or switch question, or null for any other type. */
+/**
+ * The words for a true and a false answer on a checkbox or switch question,
+ * or null for any other type. One vocabulary (Yes and No) for the table, the
+ * detail view and the summary bars, so each answer lands in the row seeded for it.
+ */
 export function booleanLabels(type) {
-  if (type === "agree") return { yes: "Checked", no: "Not checked" };
-  if (type === "toggle") return { yes: "On", no: "Off" };
+  if (type === "agree" || type === "toggle") return { yes: "Yes", no: "No" };
   return null;
 }
 
@@ -584,34 +588,26 @@ export function hasEditableOptions(type) {
 export function answerOptions(question) {
   const info = typeInfo(question?.type);
   if (info.fixedOptions) return info.fixedOptions;
-  const options = question?.config?.options;
-  if (!Array.isArray(options)) return [];
-  const seen = new Set();
-  return options.filter((o) => {
-    if (typeof o !== "string" || !o.trim() || seen.has(o)) return false;
-    seen.add(o);
-    return true;
-  });
+  return cleanList(question?.config?.options);
 }
 
 /** The non-blank row labels a matrix question asks a respondent to answer. */
 function matrixRows(question) {
-  const rows = question?.config?.rows;
-  return Array.isArray(rows) ? rows.filter((r) => typeof r === "string" && r.trim()) : [];
+  return cleanList(question?.config?.rows);
 }
 
 /**
  * Does an answer value count as filled in? Used for required gating. A layout
  * block or section takes no answer, so it never blocks a respondent.
  *
- * A switch (`toggle`) always sits in one position, so both `true` (on) and
- * `false` (off) count as answered. Only a missing value is unanswered.
+ * A checkbox (`agree`) or switch (`toggle`) is answered only once it is on,
+ * so a required one must be ticked. lunad's `is_answered` says the same.
  */
 export function isAnswered(question, value) {
   if (question && !isInputType(question.type)) return true;
   // A single checkbox is answered only once it is ticked: "required" means it must be checked.
   if (question?.type === "agree") return value === true;
-  if (question?.type === "toggle") return typeof value === "boolean";
+  if (question?.type === "toggle") return value === true;
   // A payment is answered once Stripe has returned its PaymentIntent id ("pi_...").
   if (question?.type === "payment") return typeof value === "string" && value.trim() !== "";
   // A ranking counts only once every option has a place, like lunad's ranking check.

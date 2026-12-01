@@ -313,7 +313,9 @@ function pruneGroup(node, isValid) {
  * Clean stored logic for the item at `index`. Drops every condition whose
  * trigger (or `valueQuestionId`) is missing, is a section or layout block, or
  * comes at or after this item. A known variable id is always kept. Drops
- * unknown actions. Returns null when no conditions or no actions remain.
+ * unknown actions. Returns null when every condition or every action was
+ * dropped. A rule with an empty group or an empty action list is half built,
+ * not broken, so it is kept.
  *
  * @param {{ conditions?: any, actions?: any[] } | null | undefined} logic
  * @param {any[]} items
@@ -337,12 +339,14 @@ export function sanitizeLogic(logic, items, index, variables = []) {
   };
 
   const conditions = pruneGroup(logic.conditions, isValid);
-  if (!conditions || conditions.type !== "group" || conditions.items.length === 0) return null;
+  if (!conditions || conditions.type !== "group") return null;
 
-  const actions = (Array.isArray(logic.actions) ? logic.actions : []).filter(
-    (action) => typeof action === "string" && Object.hasOwn(ACTIONS, action),
-  );
-  if (actions.length === 0) return null;
+  // A rule the editor has only started (no conditions yet, or every action
+  // switched off) is kept as it is: an empty group means "always" and no
+  // actions means "does nothing", the same as lunad reads them.
+  const given = Array.isArray(logic.actions) ? logic.actions : [];
+  const actions = given.filter((action) => typeof action === "string" && Object.hasOwn(ACTIONS, action));
+  if (actions.length === 0 && given.length > 0) return null;
 
   return { conditions, actions };
 }

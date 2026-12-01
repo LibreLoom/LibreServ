@@ -20,8 +20,8 @@ import { checkAnswer } from "../../../lib/formAnswerShape.js";
 import { isValidAmountMinor } from "../../../lib/formCurrency.js";
 import { LayoutBlock, PageNav, PageProgress, SectionHeader } from "./ResponderBlocks.jsx";
 import PaymentInput from "./inputs/PaymentInput.jsx";
+import { allowedFileKinds } from "./inputs/fileKinds.js";
 import {
-  FILE_ACCEPT,
   MAX_UPLOAD_BYTES,
   answerOptions,
   formatAnswer,
@@ -947,7 +947,8 @@ function Responder({
       if (!res.ok) {
         if (res.status === 402) {
           // The payment did not check out: ask for it again. lunad hands back the same one if it did go through.
-          unsettlePayments([...paymentIds]);
+          // An edit never takes a new payment: the saved one stays.
+          if (!isEdit) unsettlePayments([...paymentIds]);
           throw new Error("Luna could not confirm your payment. Press Pay again; you will not be charged twice if it already went through.");
         }
         throw new Error(
@@ -1664,6 +1665,10 @@ function QuestionField({
   const [otherText, setOtherText] = useState(initialOther);
   const [otherOn, setOtherOn] = useState(initialOther !== "");
   const [uploading, setUploading] = useState(false);
+  const fileKinds = allowedFileKinds(question?.config?.allowedFiles);
+  const configuredMb = Number(question?.config?.maxFileMb);
+  const fileMaxMb = configuredMb > 0 ? Math.min(configuredMb, MAX_UPLOAD_BYTES / 1048576) : MAX_UPLOAD_BYTES / 1048576;
+  const fileMaxBytes = fileMaxMb * 1048576;
   const [uploadError, setUploadError] = useState("");
   const [fileLabel, setFileLabel] = useState("");
   const fileRef = useRef(/** @type {HTMLInputElement | null} */ (null));
@@ -1692,14 +1697,15 @@ function QuestionField({
 
   async function onFile(file) {
     if (!file) return;
-    if (!isAllowedUploadName(file.name)) {
+    const ext = (file.name.split(".").pop() || "").toLowerCase();
+    if (!isAllowedUploadName(file.name) || !fileKinds.exts.includes(ext)) {
       haptic("error");
-      setUploadError("Attach a photo (JPG, PNG, GIF, or WebP) or a PDF.");
+      setUploadError(`Attach ${fileKinds.label}.`);
       return;
     }
-    if (file.size > MAX_UPLOAD_BYTES) {
+    if (file.size > fileMaxBytes) {
       haptic("error");
-      setUploadError("That file is over 10 MB. Choose a smaller photo or PDF.");
+      setUploadError(`That file is over ${fileMaxMb} MB. Choose a smaller file.`);
       return;
     }
     setUploading(true);
@@ -1963,7 +1969,7 @@ function QuestionField({
           <input
             ref={fileRef}
             type="file"
-            accept={FILE_ACCEPT}
+            accept={fileKinds.accept}
             className="sr-only"
             tabIndex={-1}
             aria-hidden="true"

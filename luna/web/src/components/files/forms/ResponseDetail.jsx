@@ -15,7 +15,9 @@ import { formatAnswer } from "./questionTypes.js";
  * @param {object} props
  * @param {{ id?: string, sent_at?: number, at?: number, answers?: Record<string, any> } | null} props.response
  * @param {{ id: string, label: string, question?: any }[]} props.columns
- * @param {(name: string, question: any) => import("react").ReactNode} [props.renderFile]
+ * @param {(name: string, question: any, index: number) => import("react").ReactNode} [props.renderFile]
+ *   Shows one attached file. Called once per name for a file, a signature
+ *   (one name) and a multiple-file question (a list of names).
  * @param {() => void} [props.onPrev]
  * @param {() => void} [props.onNext]
  * @param {boolean} [props.hasPrev]
@@ -25,6 +27,16 @@ import { formatAnswer } from "./questionTypes.js";
  * @param {() => void} props.onClose
  * @param {string} [props.position] For example "3 of 40".
  */
+/** The attached file names in an answer: one for a file or signature, a list for multi_file, otherwise none. */
+function attachedNames(question, value) {
+  const type = question?.type;
+  if ((type === "file" || type === "signature") && typeof value === "string" && value !== "") return [value];
+  if (type === "multi_file" && Array.isArray(value)) {
+    return value.filter((name) => typeof name === "string" && name !== "");
+  }
+  return [];
+}
+
 export default function ResponseDetail({
   response,
   columns,
@@ -89,13 +101,23 @@ export default function ResponseDetail({
           <dl className="max-h-[60vh] space-y-3 overflow-y-auto">
             {columns.map((col) => {
               const value = response.answers?.[col.id];
-              const isFile = col.question?.type === "file" && typeof value === "string" && value !== "";
+              const files = renderFile ? attachedNames(col.question, value) : [];
               const text = formatAnswer(col.question, value, "\n");
               return (
                 <div key={col.id} className="rounded-large-element surface-primary p-3">
                   <dt className="font-mono text-xs font-normal text-secondary">{col.label}</dt>
                   <dd className="mt-1 whitespace-pre-wrap break-words text-sm text-secondary">
-                    {isFile && renderFile ? renderFile(value, col.question) : text || "No answer"}
+                    {files.length === 1 && col.question?.type !== "multi_file" ? (
+                      renderFile(files[0], col.question, 0)
+                    ) : files.length > 0 ? (
+                      <ul className="space-y-1">
+                        {files.map((name, i) => (
+                          <li key={`${name}-${i}`}>{renderFile(name, col.question, i)}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      text || "No answer"
+                    )}
                   </dd>
                 </div>
               );
@@ -103,7 +125,8 @@ export default function ResponseDetail({
           </dl>
           {canDelete && onDelete ? (
             <div className="flex justify-end">
-              <Button variant="danger" surface="secondary" size="sm" onClick={() => onDelete()}>
+              {/* The confirm prompt that opens next buzzes once, so the button stays quiet. */}
+              <Button variant="danger" surface="secondary" size="sm" haptic={false} onClick={() => onDelete()}>
                 <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
                 Delete this response
               </Button>

@@ -85,6 +85,30 @@ describe("FormResponses", () => {
     expect(onPageChange).toHaveBeenCalledWith(0);
   });
 
+  it("counts checkbox and switch answers in the Yes and No rows, with no stray rows", () => {
+    const questions = [
+      { id: "q_a", type: "agree", label: "Accept terms" },
+      { id: "q_s", type: "toggle", label: "Newsletter" },
+    ];
+    const summary = {
+      total: 3,
+      questions: [
+        { id: "q_a", answered: 3, values: [{ value: true, count: 2 }, { value: false, count: 1 }] },
+        { id: "q_s", answered: 1, values: [{ value: true, count: 1 }] },
+      ],
+    };
+    renderResponses({ questions, summary, responses: [], total: 3 });
+    expect(screen.getByText("2 · 67%")).toBeInTheDocument();
+    expect(screen.getByText("1 · 33%")).toBeInTheDocument();
+    expect(screen.getByText("1 · 100%")).toBeInTheDocument();
+    expect(screen.getAllByText("Yes")).toHaveLength(2);
+    expect(screen.getAllByText("No")).toHaveLength(2);
+    expect(screen.queryByText("Checked")).toBeNull();
+    expect(screen.queryByText("Not checked")).toBeNull();
+    expect(screen.queryByText("On")).toBeNull();
+    expect(screen.queryByText("Off")).toBeNull();
+  });
+
   it("renders choice bars, number totals, and text counts from the summary", () => {
     renderResponses();
 
@@ -561,8 +585,9 @@ describe("FormResponses selection, bulk delete and detail", () => {
     fireEvent.click(screen.getByLabelText(SELECT_ALL));
     fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Delete 2 answers?")).toBeInTheDocument();
-    expect(within(dialog).getByText("This also removes files people attached.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Delete 2 responses?")).toBeInTheDocument();
+    expect(within(dialog).getByText(/You can't undo this/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/results and the CSV/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     await waitFor(() => expect(deleteMany).toHaveBeenCalledWith(["r1", "r2"]));
@@ -619,5 +644,82 @@ describe("FormResponses selection, bulk delete and detail", () => {
     fireEvent.click(within(screen.getByRole("table")).getByText("Ada"));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).queryByRole("button", { name: "Delete this response" })).toBeNull();
+  });
+});
+
+describe("FormResponses bulk delete prompt and filtered paging", () => {
+  const TWO = [
+    { id: "r1", at: 1727000000, answers: { q_c: "Yes", q_n: 10, q_t: "Ada" } },
+    { id: "r2", at: 1727000100, answers: { q_c: "No", q_n: 4, q_t: "Grace" } },
+  ];
+
+  it("keeps the ids in the bulk prompt when the page's ticks are cleared underneath it", async () => {
+    const deleteMany = vi.fn().mockResolvedValue({});
+    const view = renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: deleteMany });
+
+    fireEvent.click(screen.getByLabelText("Select all answers on this page"));
+    fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Delete 2 responses?")).toBeInTheDocument();
+
+    // A new page offset clears the ticks while the prompt is open.
+    view.rerender(
+      <ToastProvider>
+        <FormResponses
+          driveId="d1"
+          formPath="forms/rsvp.lunaform"
+          questions={QUESTIONS}
+          responses={TWO}
+          total={2}
+          offset={100}
+          pageSize={100}
+          nextOffset={null}
+          summary={SUMMARY}
+          canDelete
+          onDeleteResponses={deleteMany}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.queryByText("2 selected")).toBeNull();
+    const still = screen.getByRole("dialog");
+    expect(within(still).getByText("Delete 2 responses?")).toBeInTheDocument();
+    fireEvent.click(within(still).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleteMany).toHaveBeenCalledWith(["r1", "r2"]));
+  });
+
+  it("steps a filtered list back when its page comes back empty but matches remain", async () => {
+    const formAnswers = vi.fn(async (_drive, _path, opts) =>
+      opts.offset >= 1
+        ? { responses: [], total: 1, next_offset: null, notice: "", revision: null }
+        : { responses: TWO.slice(0, 1), total: 2, next_offset: 1, notice: "", revision: null },
+    );
+    const source = { ...driveSource, formAnswers };
+    render(
+      <ToastProvider>
+        <FileSourceProvider source={source}>
+          <FormResponses
+            driveId="d1"
+            formPath="forms/rsvp.lunaform"
+            questions={QUESTIONS}
+            responses={TWO}
+            total={2}
+            offset={0}
+            pageSize={1}
+            nextOffset={null}
+            summary={SUMMARY}
+          />
+        </FileSourceProvider>
+      </ToastProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText("Search answers"), { target: { value: "a" } });
+    await waitFor(() => expect(formAnswers).toHaveBeenCalled());
+    const next = (await screen.findAllByRole("button", { name: /Next page/ }))[0];
+    await waitFor(() => expect(next).not.toBeDisabled());
+    fireEvent.click(next);
+    // Page two is empty (a delete took its last row), so the list asks for page one again.
+    await waitFor(() => expect(formAnswers.mock.calls.some((c) => c[2].offset === 1)).toBe(true));
+    await waitFor(() => expect(formAnswers.mock.calls.at(-1)[2].offset).toBe(0));
+    expect(await screen.findByRole("table")).toBeInTheDocument();
   });
 });

@@ -1039,13 +1039,13 @@ describe("FormBuilder payments", () => {
     expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
   });
 
-  it("keeps Payment out of the Add a question menu until payments work", async () => {
+  it("offers Payment in the Add a question menu", async () => {
     stubPayments([NAME_Q]);
     mountBuilder();
     await screen.findByDisplayValue("Your name?");
     fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
     await screen.findByRole("menu", { name: "Add a question" });
-    expect(screen.queryByRole("menuitem", { name: /Payment/ })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: /Payment/ })).toBeInTheDocument();
   });
 
   it("warns on a second payment that arrived by co-editing", async () => {
@@ -1053,6 +1053,156 @@ describe("FormBuilder payments", () => {
     mountBuilder();
     await screen.findByDisplayValue("Tip");
     expect(screen.getAllByText("A form can only take one payment.")).toHaveLength(1);
+  });
+});
+
+describe("FormBuilder wiring", () => {
+  function stubDoc(doc) {
+    stubFetch((u) => {
+      if (u.includes("/files/content")) {
+        return new Response(JSON.stringify({ version: 1, title: "Potluck", settings: {}, ...doc }), { status: 200 });
+      }
+      if (u.includes("/api/v1/forms/summary")) return json({ total: 0, questions: [] });
+      if (u.includes("/api/v1/forms/responses")) return json({ responses: [], total: 0, next_offset: null });
+      return json({}, 404);
+    });
+  }
+
+  const TWO = {
+    questions: [
+      { v: 1, id: "q_a", type: "short_text", label: "Dish?", config: {} },
+      { v: 1, id: "q_b", type: "short_text", label: "Drink?", config: {} },
+    ],
+  };
+
+  it("writes the form behavior settings: redirect, another response, saving and the messages", async () => {
+    stubDoc(TWO);
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+    fireEvent.change(screen.getByLabelText("Go to a web address after sending"), {
+      target: { value: "https://example.com/thanks" },
+    });
+    await waitFor(() =>
+      expect(setFormSetting).toHaveBeenCalledWith(expect.anything(), "redirectUrl", "https://example.com/thanks"),
+    );
+    fireEvent.click(screen.getByRole("switch", { name: "Allow another response" }));
+    await waitFor(() => expect(setFormSetting).toHaveBeenCalledWith(expect.anything(), "allowRefill", true));
+    fireEvent.click(screen.getByRole("switch", { name: "Save unfinished answers on this device" }));
+    await waitFor(() => expect(setFormSetting).toHaveBeenCalledWith(expect.anything(), "autoSave", false));
+    fireEvent.change(screen.getByLabelText("Closed message"), { target: { value: "Back soon" } });
+    await waitFor(() => expect(setFormSetting).toHaveBeenCalledWith(expect.anything(), "closedMessage", "Back soon"));
+    fireEvent.change(screen.getByLabelText("Full message"), { target: { value: "No more room" } });
+    await waitFor(() => expect(setFormSetting).toHaveBeenCalledWith(expect.anything(), "fullMessage", "No more room"));
+  });
+
+  it("deletes nothing on its own: automatic deletion waits for a yes and ignores half-typed numbers", async () => {
+    stubDoc(TWO);
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+    const days = screen.getByLabelText("Delete answers after");
+    fireEvent.change(days, { target: { value: "7" } });
+    fireEvent.change(days, { target: { value: "73" } });
+    expect(setFormSetting).not.toHaveBeenCalledWith(expect.anything(), "autoDeleteDays", expect.anything());
+    fireEvent.blur(days);
+    fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
+    await waitFor(() => expect(setFormSetting).toHaveBeenCalledWith(expect.anything(), "autoDeleteDays", 73));
+    expect(setFormSetting).not.toHaveBeenCalledWith(expect.anything(), "autoDeleteDays", 7);
+  });
+
+  it("keeps a half-built rule when another block is added", async () => {
+    stubDoc(TWO);
+    mountBuilder();
+    await screen.findByDisplayValue("Drink?");
+    fireEvent.click(screen.getByRole("button", { name: "Add logic" }));
+    expect(await screen.findByText("Has logic")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Add a question/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Heading/ }));
+    await screen.findByText("Can show calculated values");
+    expect(screen.getByText("Has logic")).toBeInTheDocument();
+  });
+
+  it("picks a calculated value as the thing a rule checks", async () => {
+    stubDoc({
+      variables: [{ id: "v_total", name: "Total price", expression: "1" }],
+      questions: [
+        TWO.questions[0],
+        {
+          ...TWO.questions[1],
+          logic: {
+            conditions: {
+              type: "group",
+              operator: "and",
+              items: [{ type: "condition", questionId: "q_a", op: "is_not_empty" }],
+            },
+            actions: ["show"],
+          },
+        },
+      ],
+    });
+    mountBuilder();
+    await screen.findByDisplayValue("Drink?");
+    fireEvent.click(await screen.findByRole("button", { name: /Question to check/ }));
+    fireEvent.click(await screen.findByText("Total price"));
+    await waitFor(() =>
+      expect(patchFormQuestion).toHaveBeenCalledWith(
+        expect.anything(),
+        "q_b",
+        expect.objectContaining({
+          logic: expect.objectContaining({
+            conditions: expect.objectContaining({
+              items: [expect.objectContaining({ questionId: "v_total" })],
+            }),
+          }),
+        }),
+      ),
+    );
+  });
+
+  it("shows the link id only on types a link can fill", async () => {
+    stubDoc({
+      settings: { prefillFromUrl: true },
+      questions: [
+        { v: 1, id: "q_a", type: "short_text", label: "Dish?", config: {} },
+        { v: 1, id: "q_pw", type: "password", label: "Secret?", config: {} },
+        { v: 1, id: "q_f", type: "file", label: "Receipt", config: {} },
+        { v: 1, id: "q_sig", type: "signature", label: "Sign", config: {} },
+      ],
+    });
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+    expect(screen.getAllByLabelText(/Link id for question/)).toHaveLength(1);
+  });
+
+  it("hides the link id on every card while filling from the link is off", async () => {
+    stubDoc(TWO);
+    mountBuilder();
+    await screen.findByDisplayValue("Dish?");
+    expect(screen.queryByLabelText(/Link id for question/)).toBeNull();
+  });
+
+  it("start with today's date reads back from the config after a click", async () => {
+    stubDoc({ questions: [{ v: 1, id: "q_d", type: "date", label: "When?", config: {} }] });
+    mountBuilder();
+    await screen.findByDisplayValue("When?");
+    fireEvent.click(screen.getByRole("button", { name: /More options/ }));
+    const toggle = screen.getByRole("switch", { name: "Start with today's date" });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(screen.getByRole("switch", { name: "Start with today's date" })).toHaveAttribute("aria-checked", "true"),
+    );
+  });
+
+  it("offers the file options only on the file types, which lunad enforces", async () => {
+    stubDoc({
+      questions: [
+        { v: 1, id: "q_f", type: "file", label: "Receipt", config: {} },
+        { v: 1, id: "q_t", type: "short_text", label: "Name", config: {} },
+      ],
+    });
+    mountBuilder();
+    await screen.findByDisplayValue("Receipt");
+    expect(screen.getAllByRole("spinbutton", { name: "Largest file (MB)" })).toHaveLength(1);
   });
 });
 

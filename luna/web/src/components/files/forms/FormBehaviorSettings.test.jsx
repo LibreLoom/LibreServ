@@ -71,6 +71,29 @@ describe("FormBehaviorSettings", () => {
     expect(onSetting).toHaveBeenLastCalledWith("autoDeleteDays", 0);
   });
 
+  it("asks before turning automatic deletion on, and saves only after a yes", () => {
+    const { onSetting } = setup({ autoDeleteDays: 0 });
+    const input = screen.getByLabelText("Delete answers after");
+    fireEvent.change(input, { target: { value: "7" } });
+    fireEvent.blur(input);
+    expect(onSetting).not.toHaveBeenCalled();
+    expect(screen.getByText("Delete old answers automatically?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
+    expect(onSetting).toHaveBeenCalledTimes(1);
+    expect(onSetting).toHaveBeenCalledWith("autoDeleteDays", 7);
+  });
+
+  it("puts the old number back when the person says no to automatic deletion", () => {
+    const { onSetting } = setup({ autoDeleteDays: 30 });
+    const input = screen.getByLabelText("Delete answers after");
+    fireEvent.change(input, { target: { value: "7" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText("Delete old answers automatically?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onSetting).not.toHaveBeenCalled();
+    expect(input).toHaveValue("30");
+  });
+
   it("edits the closed and full messages", () => {
     const { onSetting } = setup();
     fireEvent.change(screen.getByLabelText("Closed message"), { target: { value: "Closed" } });

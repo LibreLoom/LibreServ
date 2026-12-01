@@ -63,6 +63,7 @@ import {
   DEFAULT_THANK_YOU,
 } from "./questionTypes.js";
 import { apiErrorMessage } from "../../../lib/api.js";
+import { NEVER_PREFILL } from "../../../lib/formPrefill.js";
 import lazyWithPreload from "../../../lib/lazyWithPreload.js";
 import { CAP } from "../../../lib/access.js";
 import {
@@ -1606,8 +1607,8 @@ function QuestionCard({
 
   const kind = info.kind;
   const isInput = kind === "input";
-  /** The id hint shows only while the form fills answers from the link. */
-  const idHintShown = showQuestionIds && isInput;
+  /** The id hint shows only while the form fills answers from the link, and never for a type the link ignores. */
+  const idHintShown = showQuestionIds && isInput && !NEVER_PREFILL.has(question.type);
   const canRoute = (question.type === "choice" || question.type === "dropdown") && sections.length > 0;
   /** A picture on a question or a layout block, as the respondent sees it. */
   const renderPicture = () => (
@@ -1633,16 +1634,6 @@ function QuestionCard({
     return list.map((label, i) => ({ id: listIds[i] || `${key}${i}`, label }));
   };
   const currentType = QUESTION_TYPES[question.type] ? question.type : "short_text";
-  // GeneralOptions reports "Start with today's date" at the top level, but the
-  // document keeps that setting under config, so route it there.
-  const patchGeneral = (patch) => {
-    if (!("prefillToday" in patch)) {
-      onPatch(patch);
-      return;
-    }
-    const { prefillToday, ...rest } = patch;
-    onPatch({ ...rest, config: { prefillToday } });
-  };
   /** A grid's rows and columns, read once for its editor and its preview. */
   const gridRows = question.type === "matrix" ? listItems("rows", "rowIds") : EMPTY_LIST;
   const gridColumns = question.type === "matrix" ? listItems("columns", "columnIds") : EMPTY_LIST;
@@ -1924,7 +1915,7 @@ function QuestionCard({
       ) : null}
       {canWrite ? (
         <div className="rounded-large-element surface-primary p-3">
-          <GeneralOptions question={question} canWrite={canWrite} onPatch={patchGeneral} />
+          <GeneralOptions question={question} canWrite={canWrite} onPatch={onPatch} />
         </div>
       ) : null}
       </>

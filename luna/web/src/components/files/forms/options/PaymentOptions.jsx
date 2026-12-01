@@ -25,6 +25,23 @@ const AMOUNT_MODES = [
   { value: "formula", label: "From a calculated value" },
 ];
 
+/**
+ * Whether `text` can be (the start of) a Stripe publishable key. Only `pk_`
+ * keys are allowed: the whole question list goes to every respondent, so a
+ * secret or restricted key (`sk_`, `rk_`) must never be stored here. The server
+ * applies the same rule (`publishable_key_ok` in stripe_key.rs) and drops
+ * anything else before respondents see the form.
+ * @param {string} text
+ */
+function looksPublishable(text) {
+  if (text === "") return true;
+  if ("pk_".startsWith(text)) return true;
+  return /^pk_[A-Za-z0-9_]*$/.test(text);
+}
+
+const PUBLISHABLE_ONLY =
+  "Only a publishable key goes here (it starts with pk_). Never paste a secret key.";
+
 /** @param {{ label: string, htmlFor?: string, hint?: any, children?: any }} props */
 function Row({ label, htmlFor, hint, children }) {
   return (
@@ -85,6 +102,9 @@ export default function PaymentOptions({
   // to the stored amount whenever the stored amount changes from elsewhere.
   const [draft, setDraft] = useState(null);
   const [amountError, setAmountError] = useState("");
+  const [keyRejected, setKeyRejected] = useState(false);
+  const storedKey = typeof config.publishableKey === "string" ? config.publishableKey : "";
+  const keyProblem = keyRejected || !looksPublishable(storedKey);
   const shownAmount = draft ?? storedText;
   const minAmount = minAmountMinor(currency);
   const belowMinimum = storedAmount !== null && minAmount !== null && storedAmount < minAmount;
@@ -203,14 +223,25 @@ export default function PaymentOptions({
           />
         }
       >
-        <FormInput
-          name={`${id}-publishable-key`}
-          surface="primary"
-          value={typeof config.publishableKey === "string" ? config.publishableKey : ""}
-          onChange={(e) => onPatch({ config: { publishableKey: e.target.value } })}
-          disabled={!canWrite}
-          className="mb-0 w-64"
-        />
+        <div className="flex flex-col items-end gap-1">
+          <FormInput
+            name={`${id}-publishable-key`}
+            surface="primary"
+            value={storedKey}
+            onChange={(e) => {
+              const next = e.target.value.trim();
+              if (!looksPublishable(next)) {
+                setKeyRejected(true);
+                return;
+              }
+              setKeyRejected(false);
+              onPatch({ config: { publishableKey: next } });
+            }}
+            disabled={!canWrite}
+            className="mb-0 w-64"
+          />
+          {keyProblem ? <InlineError surface="primary">{PUBLISHABLE_ONLY}</InlineError> : null}
+        </div>
       </Row>
     </div>
   );

@@ -300,7 +300,18 @@ struct Parser {
     tokens: Vec<Token>,
     index: usize,
     refs: Vec<String>,
+    /// How many brackets, calls and prefix operators the parser is inside.
+    depth: usize,
 }
+
+/// Deepest nesting a formula may have. Formulas come from the form file and
+/// run on the server, so a pile of `(((` or `!!!` must be refused before it
+/// can use up the stack.
+const MAX_DEPTH: usize = 64;
+/// Most tokens a formula may have, which also bounds how deep a long chain
+/// like `1+1+1+...` grows.
+const MAX_TOKENS: usize = 2000;
+const TOO_COMPLEX: &str = "This formula is too long or nested too deeply.";
 
 type PResult = Result<Node, String>;
 
@@ -338,7 +349,18 @@ impl Parser {
     }
 
     fn parse_or(&mut self) -> PResult {
-        self.parse_binary(&["||"], Parser::parse_and)
+        self.enter()?;
+        let result = self.parse_binary(&["||"], Parser::parse_and);
+        self.depth -= 1;
+        result
+    }
+
+    fn enter(&mut self) -> Result<(), String> {
+        if self.depth >= MAX_DEPTH {
+            return Err(TOO_COMPLEX.to_string());
+        }
+        self.depth += 1;
+        Ok(())
     }
 
     fn parse_and(&mut self) -> PResult {
@@ -346,10 +368,7 @@ impl Parser {
     }
 
     fn parse_compare(&mut self) -> PResult {
-        self.parse_binary(
-            &["==", "!=", "<", "<=", ">", ">="],
-            Parser::parse_additive,
-        )
+        self.parse_binary(&["==", "!=", "<", "<=", ">", ">="], Parser::parse_additive)
     }
 
     fn parse_additive(&mut self) -> PResult {
@@ -363,7 +382,10 @@ impl Parser {
     fn parse_unary(&mut self) -> PResult {
         if let Some(op) = self.peek_op(&["-", "!"]) {
             self.index += 1;
-            let arg = self.parse_unary()?;
+            self.enter()?;
+            let arg = self.parse_unary();
+            self.depth -= 1;
+            let arg = arg?;
             return Ok(Node::Unary {
                 op,
                 arg: Box::new(arg),
@@ -443,10 +465,14 @@ fn parse(src: &str) -> Parsed {
     if tokens.is_empty() {
         return Err("Write a formula first.".to_string());
     }
+    if tokens.len() > MAX_TOKENS {
+        return Err(TOO_COMPLEX.to_string());
+    }
     let mut parser = Parser {
         tokens,
         index: 0,
         refs: Vec::new(),
+        depth: 0,
     };
     let node = parser.parse_or()?;
     if let Some(rest) = parser.peek().cloned() {
@@ -892,12 +918,7 @@ fn reaches(graph: &HashMap<String, Vec<String>>, from: &str, target: &str) -> bo
 
 /// Evaluates dependencies first and stores each result in `result`. A variable that is already
 /// stored (or is being visited, which only a cycle can cause) is skipped.
-fn visit(
-    id: &str,
-    plan: &Plan,
-    result: &mut HashMap<String, Val>,
-    visiting: &mut HashSet<String>,
-) {
+fn visit(id: &str, plan: &Plan, result: &mut HashMap<String, Val>, visiting: &mut HashSet<String>) {
     if result.contains_key(id) || visiting.contains(id) {
         return;
     }
@@ -1013,7 +1034,10 @@ mod tests {
             let outcome = evaluate_expression(expr, &answers, &vars, today);
             let expect = &case["expect"];
             if expect.get("error").and_then(Value::as_bool) == Some(true) {
-                assert!(outcome.is_err(), "case {i} {expr:?} should fail, got {outcome:?}");
+                assert!(
+                    outcome.is_err(),
+                    "case {i} {expr:?} should fail, got {outcome:?}"
+                );
                 continue;
             }
             let value = outcome.unwrap_or_else(|e| panic!("case {i} {expr:?} failed: {e}"));
@@ -1042,6 +1066,33 @@ mod tests {
         assert_eq!(err("1 +"), "The formula ends too early.");
         assert_eq!(err("1 = 2"), "Check the symbol \"=\" near position 3.");
         assert_eq!(err("foo(1)"), "Unknown function \"foo\" near position 1.");
+    }
+
+    #[test]
+    fn deep_or_long_formulas_are_refused_not_run() {
+        let none = Map::new();
+        let vars = HashMap::new();
+        let err = |src: &str| evaluate_expression(src, &none, &vars, "").unwrap_err();
+        assert_eq!(err(&format!("{}1", "!".repeat(100_000))), TOO_COMPLEX);
+        assert_eq!(
+            err(&format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000))),
+            TOO_COMPLEX
+        );
+        let nested_calls = format!("{}1{}", "abs(".repeat(5_000), ")".repeat(5_000));
+        assert_eq!(err(&nested_calls), TOO_COMPLEX);
+        assert_eq!(err(&vec!["1"; 3_000].join("+")), TOO_COMPLEX);
+        // Short enough to tokenize, still too deep to parse.
+        assert_eq!(err(&format!("{}1", "!".repeat(200))), TOO_COMPLEX);
+        assert_eq!(
+            err(&format!("{}1{}", "(".repeat(200), ")".repeat(200))),
+            TOO_COMPLEX
+        );
+        // An ordinary nested formula still runs.
+        let ok = format!("{}1{}", "(".repeat(20), ")".repeat(20));
+        assert_eq!(
+            evaluate_expression(&ok, &none, &vars, "").unwrap().as_f64(),
+            Some(1.0)
+        );
     }
 
     #[test]

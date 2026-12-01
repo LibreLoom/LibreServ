@@ -149,7 +149,12 @@ export function installFake({ world, scenario, now, restored = {} }) {
       const hit = found.route;
       state.hits.set(hit.pattern, (state.hits.get(hit.pattern) || 0) + 1);
 
-      const query = Object.fromEntries(url.searchParams);
+      // A key sent more than once (the answer filters) arrives as a list, like lunad's repeated query keys.
+      const query = {};
+      for (const key of new Set(url.searchParams.keys())) {
+        const all = url.searchParams.getAll(key);
+        query[key] = all.length > 1 ? all : all[0];
+      }
       const user = state.world.users.find((u) => u.id === state.world.sessionUserId) || null;
       if (!hit.public && !user && path.startsWith("/api/v1/") && !path.startsWith("/api/v1/s/")) {
         return finish(401, JSON.stringify({ error: "Sign in to continue." }));

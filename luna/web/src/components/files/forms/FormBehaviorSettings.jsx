@@ -1,6 +1,7 @@
 import { useState } from "react";
 import PropTypes from "prop-types";
 import { SlidersHorizontal } from "lucide-react";
+import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
@@ -14,7 +15,7 @@ const inputClass =
 const REDIRECT_ERROR = "Use a web address that starts with https:// or http://.";
 const PREFILL_HINT = "Add ?question-id=answer to the link. Each question shows its id behind its info icon.";
 const AUTO_DELETE_HINT =
-  "Answers older than this are removed the next time someone sends or opens the answers. Pictures and files go with them.";
+  "Answers older than this are removed by Luna within about half an hour of your last edit to this form. Pictures and files go with them.";
 const AUTO_SAVE_HINT = "Stays in the respondent's browser. Nothing is sent to Luna.";
 
 /** A label with an info icon beside it. */
@@ -62,6 +63,8 @@ export default function FormBehaviorSettings({ settings, canWrite, onSetting }) 
   const [redirectDraft, setRedirectDraft] = useState(settings.redirectUrl || "");
   const [redirectInvalid, setRedirectInvalid] = useState(false);
   const [daysDraft, setDaysDraft] = useState(String(settings.autoDeleteDays || 0));
+  /** The number of days waiting for a yes in the confirm dialog, or null. */
+  const [pendingDays, setPendingDays] = useState(/** @type {number | null} */ (null));
 
   function changeRedirect(value) {
     setRedirectDraft(value);
@@ -86,11 +89,28 @@ export default function FormBehaviorSettings({ settings, canWrite, onSetting }) 
     setDaysDraft(digits === "" ? "" : String(days));
   }
 
-  /** Save the typed number when the person leaves the field or presses Enter. */
+  /**
+   * Leaving the field or pressing Enter settles the number. Turning deletion
+   * on, or making it stricter, waits for a yes because it cannot be undone.
+   */
   function commitDays() {
+    if (pendingDays !== null) return;
     const days = Math.min(Number(daysDraft || 0), AUTO_DELETE_MAX_DAYS);
     setDaysDraft(String(days));
-    if (days !== (Number(settings.autoDeleteDays) || 0)) onSetting("autoDeleteDays", days);
+    const saved = Number(settings.autoDeleteDays) || 0;
+    if (days === saved) return;
+    if (days > 0 && (saved === 0 || days < saved)) setPendingDays(days);
+    else onSetting("autoDeleteDays", days);
+  }
+
+  function confirmDays() {
+    if (pendingDays !== null) onSetting("autoDeleteDays", pendingDays);
+    setPendingDays(null);
+  }
+
+  function cancelDays() {
+    setPendingDays(null);
+    setDaysDraft(String(settings.autoDeleteDays || 0));
   }
 
   const text = (key, label, placeholder) => (
@@ -175,6 +195,15 @@ export default function FormBehaviorSettings({ settings, canWrite, onSetting }) 
           onChange={(next) => onSetting("autoSave", next)}
         />
       </SettingsRow>
+      <ConfirmModal
+        open={pendingDays !== null}
+        onClose={cancelDays}
+        onConfirm={confirmDays}
+        title="Delete old answers automatically?"
+        message={`Answers older than ${pendingDays} days are deleted for good, with their pictures and files. This includes answers that are already older than that.`}
+        variant="danger"
+        confirmLabel="Turn on"
+      />
     </SettingsCard>
   );
 }

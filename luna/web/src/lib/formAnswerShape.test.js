@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyMask, checkAnswer, maskRegex } from "./formAnswerShape.js";
+import { applyMask, checkAnswer, cleanList, maskRegex, urlOk } from "./formAnswerShape.js";
 
 const q = (type, config = {}) => ({ id: "q1", type, config });
 
@@ -246,6 +246,52 @@ describe("checkAnswer: time and date rules", () => {
     vi.setSystemTime(new Date(2026, 2, 14, 0, 5, 0));
     expect(checkAnswer(q("date", { noPast: true }), TODAY_ISO)).toBeNull();
     expect(checkAnswer(q("date", { noPast: true }), "2026-03-13")).not.toBeNull();
+  });
+});
+
+describe("checkAnswer: date with a time", () => {
+  it.each([
+    ["2026-03-14T09:30", { includeTime: true }, null],
+    ["2026-03-14", { includeTime: true }, null],
+    ["2026-03-14T24:00", { includeTime: true }, "Enter a time in 24-hour form, like 09:30 or 18:05."],
+    ["2026-03-14T", { includeTime: true }, "Enter a time in 24-hour form, like 09:30 or 18:05."],
+    ["2026-02-30T09:30", { includeTime: true }, "Enter a date like 2026-03-14."],
+    ["2026-03-14T09:30", {}, "Enter a date like 2026-03-14."],
+    ["2026-03-13T23:59", { includeTime: true, noPast: true }, "Pick today or a later date."],
+    ["2026-03-14T00:00", { includeTime: true, noPast: true }, null],
+    ["2026-03-15T08:00", { includeTime: true, noFuture: true }, "Pick today or an earlier date."],
+  ])("date %s with %j -> %s", (value, config, expected) => {
+    expect(checkAnswer(q("date", config), value)).toBe(expected);
+  });
+});
+
+describe("checkAnswer: shared vectors with lunad's shape.rs", () => {
+  it.each([
+    ["HTTP://Example.com", true],
+    [" https://x.com ", true],
+    ["Https://x.com:8080/a", true],
+    ["http://u@h/", true],
+    ["http:example.com", false],
+    ["https://", false],
+    ["ftp://x.com", false],
+    ["https://a b.com", false],
+    ["http://:80", false],
+    ["x.com", false],
+  ])("url %j -> %s", (value, ok) => {
+    expect(urlOk(value)).toBe(ok);
+    expect(checkAnswer(q("url"), value) === null).toBe(ok);
+  });
+
+  it("drops blank and repeated labels from rows, columns and options", () => {
+    expect(cleanList(["A", "", " ", "A", "B", 3])).toEqual(["A", "B"]);
+    expect(cleanList(undefined)).toEqual([]);
+    const grid = { rows: ["A", "", "A", "B"], columns: ["x", " "] };
+    expect(checkAnswer(q("matrix", grid), { A: "x", B: "x" })).toBeNull();
+    expect(checkAnswer(q("matrix", grid), { A: "x", B: " " })).not.toBeNull();
+    const ranking = { options: ["a", "a", " ", "b"] };
+    expect(checkAnswer(q("ranking", ranking), ["b", "a"])).toBeNull();
+    expect(checkAnswer(q("ranking", ranking), ["a", "a"])).not.toBeNull();
+    expect(checkAnswer(q("ranking", ranking), ["a", "a", "b"])).not.toBeNull();
   });
 });
 

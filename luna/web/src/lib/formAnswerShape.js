@@ -59,6 +59,41 @@ const MESSAGES = {
   barcodeLength: `Enter a barcode between 1 and ${BARCODE_MAX} characters.`,
 };
 
+/**
+ * A list the builder writes (matrix rows and columns, ranking options) the way
+ * the respondent sees it: blank labels dropped and repeats kept once, in
+ * order. lunad's `config_list` in `forms/shape.rs` does the same.
+ *
+ * @param {unknown} list
+ * @returns {string[]}
+ */
+export function cleanList(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  return list.filter((label) => {
+    if (typeof label !== "string" || label.trim() === "" || seen.has(label)) return false;
+    seen.add(label);
+    return true;
+  });
+}
+
+/**
+ * Is this a web address lunad takes? Surrounding spaces are ignored and the
+ * scheme may be in any case. Mirrors `url_ok` in `forms/shape.rs`.
+ *
+ * @param {string} value
+ */
+export function urlOk(value) {
+  const text = value.trim();
+  const scheme = /^https?:\/\//i.exec(text);
+  if (!scheme || /[\s\p{Cc}]/u.test(text)) return false;
+  const authority = text.slice(scheme[0].length).split(/[/?#]/)[0];
+  let host = authority.slice(authority.lastIndexOf("@") + 1);
+  const colon = host.lastIndexOf(":");
+  if (colon >= 0 && /^[0-9]*$/.test(host.slice(colon + 1))) host = host.slice(0, colon);
+  return host !== "";
+}
+
 /** Counts characters as people do: an emoji or accented letter is one. */
 function charCount(value) {
   return Array.from(String(value)).length;
@@ -196,15 +231,7 @@ const RULES = {
     return null;
   }),
 
-  url: textRule((text) => {
-    try {
-      const url = new URL(text);
-      if ((url.protocol === "http:" || url.protocol === "https:") && url.hostname) return null;
-    } catch {
-      // Fall through to the one plain message below.
-    }
-    return MESSAGES.url;
-  }),
+  url: textRule((text) => (urlOk(text) ? null : MESSAGES.url)),
 
   barcode: textRule((text) => {
     const count = charCount(text);
@@ -252,8 +279,17 @@ const RULES = {
   time: (value) => (typeof value === "string" && TIME_PATTERN.test(value) ? null : MESSAGES.time),
 
   date: (value, config) => {
-    const day = parseDay(value);
+    // A question with a time also takes `YYYY-MM-DDTHH:MM`; the window looks at the day only.
+    let dayText = value;
+    let time = null;
+    if (config.includeTime === true && typeof value === "string" && value.includes("T")) {
+      const at = value.indexOf("T");
+      dayText = value.slice(0, at);
+      time = value.slice(at + 1);
+    }
+    const day = parseDay(dayText);
     if (!day) return MESSAGES.date;
+    if (time !== null && !TIME_PATTERN.test(time)) return MESSAGES.time;
     const today = localToday();
     if (config.noPast === true && day < today) return MESSAGES.noPast;
     if (config.noFuture === true && day > today) return MESSAGES.noFuture;
@@ -271,8 +307,8 @@ const RULES = {
 
   matrix: (value, config) => {
     if (!isPlainObject(value)) return MESSAGES.shape;
-    const rows = new Set(Array.isArray(config.rows) ? config.rows : []);
-    const columns = Array.isArray(config.columns) ? config.columns : [];
+    const rows = new Set(cleanList(config.rows));
+    const columns = cleanList(config.columns);
     const keys = Object.keys(value);
     if (keys.length !== rows.size || keys.some((key) => !rows.has(key))) return MESSAGES.matrixRows;
     for (const key of keys) {
@@ -284,14 +320,12 @@ const RULES = {
 
   ranking: (value, config) => {
     if (!Array.isArray(value)) return MESSAGES.shape;
-    const options = Array.isArray(config.options) ? config.options : [];
+    const options = cleanList(config.options);
     if (value.length !== options.length) return MESSAGES.ranking;
-    const remaining = new Map();
-    for (const option of options) remaining.set(option, (remaining.get(option) || 0) + 1);
+    // `options` has no repeats, so each pick must be a listed option used once.
+    const remaining = new Set(options);
     for (const item of value) {
-      const left = remaining.get(item) || 0;
-      if (left < 1) return MESSAGES.ranking;
-      remaining.set(item, left - 1);
+      if (!remaining.delete(item)) return MESSAGES.ranking;
     }
     return null;
   },

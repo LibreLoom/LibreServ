@@ -239,6 +239,24 @@ describe("formYDoc", () => {
     doc.destroy();
   });
 
+  it("keeps a half-built rule when another question is added, moved or removed", () => {
+    const doc = new Y.Doc();
+    seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));
+    addFormQuestion(doc, { v: 1, id: "a", type: "short_text", label: "A", config: {} });
+    addFormQuestion(doc, { v: 1, id: "b", type: "short_text", label: "B", config: {} });
+    const noConditions = { conditions: group([]), actions: ["show"] };
+    patchFormQuestion(doc, "b", { logic: noConditions });
+    addFormQuestion(doc, { v: 1, id: "c", type: "short_text", label: "C", config: {} });
+    expect(readForm(doc).questions[1].logic).toEqual(noConditions);
+    const noActions = { conditions: group([cond("a")]), actions: [] };
+    patchFormQuestion(doc, "b", { logic: noActions });
+    addFormQuestion(doc, { v: 1, id: "d", type: "short_text", label: "D", config: {} });
+    moveFormQuestion(doc, 3, 2);
+    removeFormQuestion(doc, "c");
+    expect(readForm(doc).questions.find((q) => q.id === "b").logic).toEqual(noActions);
+    doc.destroy();
+  });
+
   it("prunes a rule that points forward when it is added", () => {
     const doc = new Y.Doc();
     seedForm(doc, serializeFormDocument(blankFormDocument("Hi")));

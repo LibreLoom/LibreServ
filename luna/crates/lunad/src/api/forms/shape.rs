@@ -20,15 +20,22 @@ const SHAPE: &str = "Answer this question in the form it asks for.";
 const BOOL: &str = "Answer yes or no.";
 const DATE: &str = "Enter a date like 2026-03-14.";
 
+/// A Stripe payment id as Stripe writes it: `pi_` then letters, digits or
+/// underscores (`^pi_[A-Za-z0-9_]+$`). The browser never checks it: its
+/// payment input only ever holds an id Stripe handed back.
+pub fn payment_id_ok(text: &str) -> bool {
+    text.strip_prefix("pi_").is_some_and(|rest| {
+        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    })
+}
+
 /// Largest payment Stripe takes, in the currency's smallest unit.
-#[allow(dead_code)] // Used by payment verification, which is not built yet.
 pub const MAX_AMOUNT_MINOR: i64 = 99_999_999;
 
 /// Digits after the decimal point for a payment currency, or `None` for one
 /// Luna does not take. Amounts are whole numbers of the smallest unit, never
 /// floats. Mirrors `CURRENCY_EXPONENTS` in `web/src/lib/formCurrency.js`;
 /// both carry a test with the same list, so change them together.
-#[allow(dead_code)] // Used by payment verification, which is not built yet.
 pub fn currency_exponent(code: &str) -> Option<u32> {
     match code.to_ascii_lowercase().as_str() {
         "usd" | "eur" | "gbp" | "cad" | "aud" | "chf" => Some(2),
@@ -39,7 +46,6 @@ pub fn currency_exponent(code: &str) -> Option<u32> {
 
 /// Smallest charge Stripe accepts, in the currency's smallest unit. Mirrors
 /// `MIN_AMOUNT_MINOR` in `web/src/lib/formCurrency.js`; change them together.
-#[allow(dead_code)] // Used by payment verification, which is not built yet.
 pub fn min_amount_minor(code: &str) -> Option<i64> {
     match code.to_ascii_lowercase().as_str() {
         "gbp" => Some(30),
@@ -49,7 +55,6 @@ pub fn min_amount_minor(code: &str) -> Option<i64> {
 }
 
 /// Whether `minor` is an amount a payment can take.
-#[allow(dead_code)] // Used by payment verification, which is not built yet.
 pub fn amount_minor_ok(minor: i64) -> bool {
     (1..=MAX_AMOUNT_MINOR).contains(&minor)
 }
@@ -70,12 +75,21 @@ fn config_flag(question: &Value, key: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn config_list<'a>(question: &'a Value, key: &str) -> Vec<&'a str> {
+/// A list the builder writes (matrix rows and columns, ranking options), the
+/// way the respondent sees it: blank labels dropped and repeats kept once, in
+/// order. Mirrors `cleanList` in `web/src/lib/formAnswerShape.js`.
+pub(super) fn config_list<'a>(question: &'a Value, key: &str) -> Vec<&'a str> {
+    let mut seen = std::collections::HashSet::new();
     question
         .get("config")
         .and_then(|c| c.get(key))
         .and_then(|v| v.as_array())
-        .map(|list| list.iter().filter_map(|v| v.as_str()).collect())
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| v.as_str())
+                .filter(|label| !label.trim().is_empty() && seen.insert(*label))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -143,11 +157,18 @@ fn text_rule(
     extra(text).or_else(|| length_and_mask(question, text))
 }
 
-fn url_ok(text: &str) -> bool {
-    let Some(rest) = text
-        .strip_prefix("https://")
-        .or_else(|| text.strip_prefix("http://"))
-    else {
+/// Mirrors `urlOk` in `formAnswerShape.js`: surrounding spaces are ignored and
+/// the scheme is not case-sensitive (phone keyboards capitalise).
+pub(super) fn url_ok(text: &str) -> bool {
+    let text = text.trim();
+    let rest = [("https://", 8usize), ("http://", 7)]
+        .iter()
+        .find_map(|(scheme, len)| {
+            text.get(..*len)
+                .filter(|head| head.eq_ignore_ascii_case(scheme))
+                .map(|_| &text[*len..])
+        });
+    let Some(rest) = rest else {
         return false;
     };
     if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -172,6 +193,30 @@ fn time_ok(text: &str) -> bool {
         && [0usize, 1, 3, 4].iter().all(|i| b[*i].is_ascii_digit())
         && text[0..2].parse::<u8>().is_ok_and(|h| h < 24)
         && text[3..5].parse::<u8>().is_ok_and(|m| m < 60)
+}
+
+/// The day of a date answer. A question with `includeTime` also takes
+/// `YYYY-MM-DDTHH:MM`; the time part is checked by [`date_problem`]. Mirrors
+/// `splitDateAnswer` in `formAnswerShape.js`.
+fn split_date<'a>(question: &Value, text: &'a str) -> (&'a str, Option<&'a str>) {
+    if config_flag(question, "includeTime")
+        && let Some((day, time)) = text.split_once('T')
+    {
+        return (day, Some(time));
+    }
+    (text, None)
+}
+
+fn date_problem(question: &Value, value: &Value) -> Option<String> {
+    let Some(text) = value.as_str() else {
+        return Some(DATE.into());
+    };
+    let (day, time) = split_date(question, text);
+    if day_number(day).is_none() {
+        return Some(DATE.into());
+    }
+    time.is_some_and(|t| !time_ok(t))
+        .then(|| "Enter a time in 24-hour form, like 09:30 or 18:05.".to_string())
 }
 
 /// Whether `ymd` (a real `YYYY-MM-DD` day) is allowed by the question's
@@ -220,7 +265,9 @@ pub fn shape_ok(
         }),
         "agree" | "toggle" => (!value.is_boolean()).then(|| BOOL.to_string()),
         "rating" => {
-            let max = config_f64(question, "max").filter(|m| *m != 0.0).unwrap_or(5.0);
+            let max = config_f64(question, "max")
+                .filter(|m| *m != 0.0)
+                .unwrap_or(5.0);
             match is_whole(value) {
                 Some(n) if (1.0..=max).contains(&n) => None,
                 _ => Some(format!("Pick a rating from 1 to {max}.")),
@@ -252,10 +299,7 @@ pub fn shape_ok(
         }
         "time" => (!value.as_str().is_some_and(time_ok))
             .then(|| "Enter a time in 24-hour form, like 09:30 or 18:05.".to_string()),
-        "date" => value
-            .as_str()
-            .is_none_or(|d| day_number(d).is_none())
-            .then(|| DATE.to_string()),
+        "date" => date_problem(question, value),
         "date_range" => match value.as_object() {
             None => Some(SHAPE.into()),
             Some(range) => {
@@ -304,11 +348,11 @@ pub fn shape_ok(
             }
             _ => Some("Draw the signature again.".into()),
         },
-        // A payment answer is a Stripe payment id, and only lunad may vouch
-        // that it was paid (it fetches the payment from Stripe itself). That
-        // check does not exist yet, so a made-up id must never be stored as
-        // proof of payment.
-        "payment" => Some("Payments can't be taken on this Luna yet.".into()),
+        // A payment answer is a Stripe payment id. Only its shape is checked
+        // here; lunad fetches the payment from Stripe itself before saving, so
+        // a made-up id is never stored as proof of payment.
+        "payment" => (!value.as_str().is_some_and(payment_id_ok))
+            .then(|| "Pay again before sending.".to_string()),
         _ => return None,
     };
     Some(result)
@@ -330,7 +374,11 @@ pub fn check(
         return Some(result);
     }
     let days: Vec<&str> = match qtype {
-        "date" => value.as_str().into_iter().collect(),
+        "date" => value
+            .as_str()
+            .map(|text| split_date(question, text).0)
+            .into_iter()
+            .collect(),
         "date_range" => ["start", "end"]
             .iter()
             .filter_map(|k| value.get(*k).and_then(|v| v.as_str()))
@@ -369,25 +417,16 @@ fn ranking_problem(question: &Value, value: &Value) -> Option<String> {
         return Some(SHAPE.into());
     };
     let message = || Some("Put every option in order, once each.".to_string());
-    let options: Vec<&str> = config_list(question, "options")
-        .into_iter()
-        .filter(|o| !o.trim().is_empty())
-        .collect();
+    let options = config_list(question, "options");
     if items.len() != options.len() {
         return message();
     }
-    let mut remaining: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for option in options {
-        *remaining.entry(option).or_insert(0) += 1;
-    }
+    // `options` has no repeats, so each pick must be a listed option used once.
+    let mut remaining: std::collections::HashSet<&str> = options.into_iter().collect();
     for item in items {
-        let Some(left) = item.as_str().and_then(|s| remaining.get_mut(s)) else {
-            return message();
-        };
-        if *left == 0 {
+        if !item.as_str().is_some_and(|s| remaining.remove(s)) {
             return message();
         }
-        *left -= 1;
     }
     None
 }
@@ -405,7 +444,11 @@ mod tests {
     #[test]
     fn text_types_check_length_and_mask() {
         let q = json!({ "type": "short_text", "config": { "maxLength": 3, "mask": "99-9" } });
-        assert!(problem(q.clone(), json!("12-3")).unwrap().contains("3 characters"));
+        assert!(
+            problem(q.clone(), json!("12-3"))
+                .unwrap()
+                .contains("3 characters")
+        );
         let q = json!({ "type": "short_text", "config": { "mask": "99-9" } });
         assert_eq!(problem(q.clone(), json!("12-3")), None);
         assert!(problem(q, json!("1a-3")).unwrap().contains("00-0"));
@@ -414,10 +457,16 @@ mod tests {
 
     #[test]
     fn phone_url_time_and_barcode() {
-        assert_eq!(problem(json!({ "type": "phone" }), json!("+1 (555) 010-9999")), None);
+        assert_eq!(
+            problem(json!({ "type": "phone" }), json!("+1 (555) 010-9999")),
+            None
+        );
         assert!(problem(json!({ "type": "phone" }), json!("call me")).is_some());
         assert!(problem(json!({ "type": "phone" }), json!("12")).is_some());
-        assert_eq!(problem(json!({ "type": "url" }), json!("https://example.com/a?b=1")), None);
+        assert_eq!(
+            problem(json!({ "type": "url" }), json!("https://example.com/a?b=1")),
+            None
+        );
         assert!(problem(json!({ "type": "url" }), json!("example.com")).is_some());
         assert!(problem(json!({ "type": "url" }), json!("https://")).is_some());
         assert_eq!(problem(json!({ "type": "time" }), json!("09:30")), None);
@@ -434,8 +483,20 @@ mod tests {
         assert_eq!(problem(json!({ "type": "scale" }), json!(5)), None);
         assert!(problem(json!({ "type": "scale" }), json!(6)).is_some());
         assert!(problem(json!({ "type": "scale" }), json!(0)).is_some());
-        assert_eq!(problem(json!({ "type": "rating", "config": { "max": 0 } }), json!(5)), None);
-        assert!(problem(json!({ "type": "rating", "config": { "max": 0 } }), json!(6)).is_some());
+        assert_eq!(
+            problem(
+                json!({ "type": "rating", "config": { "max": 0 } }),
+                json!(5)
+            ),
+            None
+        );
+        assert!(
+            problem(
+                json!({ "type": "rating", "config": { "max": 0 } }),
+                json!(6)
+            )
+            .is_some()
+        );
         let scale = json!({ "type": "scale", "config": { "min": 0, "max": 10 } });
         assert_eq!(problem(scale.clone(), json!(0)), None);
         assert!(problem(scale, json!(11)).is_some());
@@ -448,21 +509,90 @@ mod tests {
 
     #[test]
     fn dates_and_ranges() {
-        assert_eq!(problem(json!({ "type": "date" }), json!("2026-03-14")), None);
+        assert_eq!(
+            problem(json!({ "type": "date" }), json!("2026-03-14")),
+            None
+        );
         assert!(problem(json!({ "type": "date" }), json!("2026-02-30")).is_some());
         let past = json!({ "type": "date", "config": { "noPast": true } });
         assert!(problem(past, json!("2026-11-28")).is_some());
         let future = json!({ "type": "date", "config": { "noFuture": true } });
         assert!(problem(future, json!("2026-11-30")).is_some());
         let range = json!({ "type": "date_range" });
-        assert_eq!(problem(range.clone(), json!({ "start": "2026-01-01", "end": "2026-01-02" })), None);
-        assert!(problem(range.clone(), json!({ "start": "2026-01-03", "end": "2026-01-02" })).is_some());
+        assert_eq!(
+            problem(
+                range.clone(),
+                json!({ "start": "2026-01-01", "end": "2026-01-02" })
+            ),
+            None
+        );
+        assert!(
+            problem(
+                range.clone(),
+                json!({ "start": "2026-01-03", "end": "2026-01-02" })
+            )
+            .is_some()
+        );
         assert!(problem(range, json!({ "start": "2026-01-03" })).is_some());
     }
 
     #[test]
+    fn urls_are_trimmed_and_case_insensitive() {
+        let url = json!({ "type": "url" });
+        for good in [
+            "HTTP://Example.com",
+            " https://x.com ",
+            "Https://x.com:8080/a",
+            "http://u@h/",
+        ] {
+            assert_eq!(problem(url.clone(), json!(good)), None, "{good}");
+        }
+        for bad in [
+            "http:example.com",
+            "https://",
+            "ftp://x.com",
+            "https://a b.com",
+            "http://:80",
+        ] {
+            assert!(problem(url.clone(), json!(bad)).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn dates_with_time_take_a_stamp_only_when_asked() {
+        let stamped = json!({ "type": "date", "config": { "includeTime": true } });
+        assert_eq!(problem(stamped.clone(), json!("2026-03-14T09:30")), None);
+        assert_eq!(problem(stamped.clone(), json!("2026-03-14")), None);
+        assert!(
+            problem(stamped.clone(), json!("2026-03-14T24:00"))
+                .unwrap()
+                .contains("time")
+        );
+        assert!(
+            problem(stamped, json!("2026-02-30T09:30"))
+                .unwrap()
+                .contains("date")
+        );
+        assert!(problem(json!({ "type": "date" }), json!("2026-03-14T09:30")).is_some());
+        let past = json!({ "type": "date", "config": { "includeTime": true, "noPast": true } });
+        assert!(problem(past.clone(), json!("2026-11-28T23:59")).is_some());
+        assert_eq!(problem(past, json!("2026-11-29T00:00")), None);
+    }
+
+    #[test]
+    fn matrix_and_ranking_ignore_blank_and_repeated_labels() {
+        let matrix = json!({ "type": "matrix", "config": { "rows": ["A", "", "A", "B"], "columns": ["x", " "] } });
+        assert_eq!(problem(matrix.clone(), json!({ "A": "x", "B": "x" })), None);
+        assert!(problem(matrix, json!({ "A": "x", "B": " " })).is_some());
+        let ranking = json!({ "type": "ranking", "config": { "options": ["a", "a", " ", "b"] } });
+        assert_eq!(problem(ranking.clone(), json!(["b", "a"])), None);
+        assert!(problem(ranking, json!(["a", "a"])).is_some());
+    }
+
+    #[test]
     fn matrix_and_ranking() {
-        let matrix = json!({ "type": "matrix", "config": { "rows": ["A", "B"], "columns": ["x", "y"] } });
+        let matrix =
+            json!({ "type": "matrix", "config": { "rows": ["A", "B"], "columns": ["x", "y"] } });
         assert_eq!(problem(matrix.clone(), json!({ "A": "x", "B": "y" })), None);
         assert!(problem(matrix.clone(), json!({ "A": "x" })).is_some());
         assert!(problem(matrix, json!({ "A": "x", "B": "z" })).is_some());
@@ -476,22 +606,48 @@ mod tests {
     fn signature_and_multi_file_need_server_named_uploads() {
         let sig = json!({ "type": "signature" });
         assert_eq!(problem(sig.clone(), json!("0123456789abcdef.png")), None);
-        assert!(problem(sig.clone(), json!("0123456789abcdef.jpg")).unwrap().contains("PNG"));
+        assert!(
+            problem(sig.clone(), json!("0123456789abcdef.jpg"))
+                .unwrap()
+                .contains("PNG")
+        );
         assert!(problem(sig, json!("../etc/passwd.png")).is_some());
         // No limit set (or a nonsense one) means no count limit, like the browser.
         let six: Vec<String> = (0..6).map(|i| format!("{i:016x}.png")).collect();
-        for config in [json!({}), json!({ "maxFiles": null }), json!({ "maxFiles": -1 })] {
+        for config in [
+            json!({}),
+            json!({ "maxFiles": null }),
+            json!({ "maxFiles": -1 }),
+        ] {
             let any = json!({ "type": "multi_file", "config": config });
             assert_eq!(problem(any, json!(six)), None);
         }
         let files = json!({ "type": "multi_file", "config": { "maxFiles": 2 } });
-        assert_eq!(problem(files.clone(), json!(["0123456789abcdef.png", "fedcba9876543210.pdf"])), None);
-        assert!(problem(files.clone(), json!(["0123456789abcdef.png", "0123456789abcdef.png"])).is_some());
-        assert!(problem(
-            files,
-            json!(["0123456789abcdef.png", "fedcba9876543210.pdf", "aaaaaaaaaaaaaaaa.png"])
-        )
-        .is_some());
+        assert_eq!(
+            problem(
+                files.clone(),
+                json!(["0123456789abcdef.png", "fedcba9876543210.pdf"])
+            ),
+            None
+        );
+        assert!(
+            problem(
+                files.clone(),
+                json!(["0123456789abcdef.png", "0123456789abcdef.png"])
+            )
+            .is_some()
+        );
+        assert!(
+            problem(
+                files,
+                json!([
+                    "0123456789abcdef.png",
+                    "fedcba9876543210.pdf",
+                    "aaaaaaaaaaaaaaaa.png"
+                ])
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -515,8 +671,13 @@ mod tests {
     }
 
     #[test]
-    fn a_payment_answer_is_never_accepted_without_server_verification() {
-        assert!(problem(json!({ "type": "payment" }), json!("pi_made_up")).is_some());
+    fn a_payment_answer_is_accepted_only_as_a_payment_id() {
+        // Whether it was paid is checked with Stripe by the submit, not here.
+        assert!(problem(json!({ "type": "payment" }), json!("pi_3Abc_def")).is_none());
+        assert!(problem(json!({ "type": "payment" }), json!("pi_")).is_some());
+        assert!(problem(json!({ "type": "payment" }), json!("cs_123")).is_some());
+        assert!(problem(json!({ "type": "payment" }), json!("pi_a b")).is_some());
+        assert!(problem(json!({ "type": "payment" }), json!(5)).is_some());
     }
 
     #[test]
@@ -531,17 +692,50 @@ mod tests {
         let no = |_: &str| false;
         let q = json!({ "type": "multi_file" });
         let six: Vec<String> = (0..6).map(|i| format!("{i:016x}.png")).collect();
-        assert_eq!(shape_ok("multi_file", &q, &json!(&six[..5]), &yes), Some(None));
-        assert!(shape_ok("multi_file", &q, &json!(&six), &yes).unwrap().is_some());
-        assert!(shape_ok("multi_file", &q, &json!(&six[..1]), &no).unwrap().is_some());
-        assert!(shape_ok("signature", &json!({}), &json!("a.png"), &no).unwrap().is_some());
-        assert_eq!(shape_ok("signature", &json!({}), &json!("a.png"), &yes), Some(None));
-        assert!(shape_ok("signature", &json!({}), &json!("a.jpg"), &yes).unwrap().is_some());
+        assert_eq!(
+            shape_ok("multi_file", &q, &json!(&six[..5]), &yes),
+            Some(None)
+        );
+        assert!(
+            shape_ok("multi_file", &q, &json!(&six), &yes)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            shape_ok("multi_file", &q, &json!(&six[..1]), &no)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            shape_ok("signature", &json!({}), &json!("a.png"), &no)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            shape_ok("signature", &json!({}), &json!("a.png"), &yes),
+            Some(None)
+        );
+        assert!(
+            shape_ok("signature", &json!({}), &json!("a.jpg"), &yes)
+                .unwrap()
+                .is_some()
+        );
         let bc = json!({});
-        assert!(shape_ok("barcode", &bc, &json!("x".repeat(513)), &yes).unwrap().is_some());
-        assert!(shape_ok("barcode", &bc, &json!("x".repeat(512)), &yes).unwrap().is_none());
+        assert!(
+            shape_ok("barcode", &bc, &json!("x".repeat(513)), &yes)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            shape_ok("barcode", &bc, &json!("x".repeat(512)), &yes)
+                .unwrap()
+                .is_none()
+        );
         let rank = json!({ "config": { "options": ["a", " ", "b"] } });
-        assert_eq!(shape_ok("ranking", &rank, &json!(["b", "a"]), &yes), Some(None));
+        assert_eq!(
+            shape_ok("ranking", &rank, &json!(["b", "a"]), &yes),
+            Some(None)
+        );
         let past = json!({ "config": { "noPast": true } });
         let future = json!({ "config": { "noFuture": true } });
         assert!(!date_in_window(&past, "2026-11-28", "2026-11-29"));
