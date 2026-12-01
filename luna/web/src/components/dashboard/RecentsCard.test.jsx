@@ -118,27 +118,20 @@ describe("RecentsCard", () => {
     });
   });
 
-  describe("cap of 6", () => {
-    it("shows only the first six of eight, in the given order", () => {
-      renderCard({ items: files(8) });
+  describe("cap of 15", () => {
+    it("shows only the first 15 of 16, in the given order", () => {
+      renderCard({ items: files(16) });
       const links = screen.getAllByRole("link");
-      expect(links).toHaveLength(6);
+      expect(links).toHaveLength(15);
       links.forEach((link, i) => {
         expect(within(link).getByText(`file-${i + 1}.txt`)).toBeInTheDocument();
       });
-      expect(screen.queryByText("file-7.txt")).toBeNull();
-      expect(screen.queryByText("file-8.txt")).toBeNull();
+      expect(screen.queryByText("file-16.txt")).toBeNull();
     });
 
-    it("shows all six when there are exactly six", () => {
-      renderCard({ items: files(6) });
-      expect(screen.getAllByRole("link")).toHaveLength(6);
-    });
-
-    it("cuts at six when there are seven", () => {
-      renderCard({ items: files(7) });
-      expect(screen.getAllByRole("link")).toHaveLength(6);
-      expect(screen.queryByText("file-7.txt")).toBeNull();
+    it("shows all 15 when there are exactly 15", () => {
+      renderCard({ items: files(15) });
+      expect(screen.getAllByRole("link")).toHaveLength(15);
     });
 
     it("shows a single item", () => {
@@ -147,9 +140,9 @@ describe("RecentsCard", () => {
     });
 
     it("does not change the list it was given", () => {
-      const list = files(8);
+      const list = files(16);
       renderCard({ items: list });
-      expect(list).toHaveLength(8);
+      expect(list).toHaveLength(16);
     });
   });
 
@@ -316,10 +309,10 @@ describe("RecentsCard", () => {
         items: [
           ...threeKinds(),
           { kind: "file", driveId: "d1", path: "Work/2026/report.pdf", at: now - 4 * DAY },
-          ...files(5),
+          ...files(15),
         ],
       });
-      expect(screen.getAllByRole("link")).toHaveLength(6);
+      expect(screen.getAllByRole("link")).toHaveLength(15);
       expect(screen.getByText("Family photos · Work/2026")).toBeInTheDocument();
     });
   });

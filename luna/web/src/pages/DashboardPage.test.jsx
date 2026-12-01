@@ -946,9 +946,9 @@ describe("DashboardPage", () => {
       expect(within(card).queryByText(/^(File|Folder)$/)).not.toBeInTheDocument();
     });
 
-    it("shows at most six recent items", async () => {
+    it("shows at most 15 recent items", async () => {
       const now = Date.now();
-      const recents = Array.from({ length: 8 }, (_, i) => ({
+      const recents = Array.from({ length: 16 }, (_, i) => ({
         kind: "file",
         driveId: "d1",
         path: `Docs/file${i + 1}.txt`,
@@ -958,10 +958,9 @@ describe("DashboardPage", () => {
       renderDashboard();
       expect(await screen.findByText("file1.txt")).toBeInTheDocument();
       const card = recentsCard();
-      expect(within(card).getAllByRole("link")).toHaveLength(6);
-      expect(within(card).getByText("file6.txt")).toBeInTheDocument();
-      expect(within(card).queryByText("file7.txt")).not.toBeInTheDocument();
-      expect(within(card).queryByText("file8.txt")).not.toBeInTheDocument();
+      expect(within(card).getAllByRole("link")).toHaveLength(15);
+      expect(within(card).getByText("file15.txt")).toBeInTheDocument();
+      expect(within(card).queryByText("file16.txt")).not.toBeInTheDocument();
     });
 
     it("hides the Recents card when there is nothing to resume", async () => {
