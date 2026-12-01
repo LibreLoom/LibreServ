@@ -1949,7 +1949,7 @@ function QuestionField({
               onClick={() => fileRef.current?.click()}
             >
               <Upload size={ICON_SIZE.sm} aria-hidden="true" />
-              {uploading ? "Attaching…" : typeof value === "string" && value ? "Attach a different file" : "Attach a photo or PDF"}
+              {uploading ? "Attaching…" : typeof value === "string" && value ? "Attach a different file" : `Attach ${fileKinds.label}`}
             </Button>
             {typeof value === "string" && value && !uploading ? (
               <Button
