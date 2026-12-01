@@ -25,6 +25,11 @@ FROM ${ALPINE_IMAGE} AS kconfig
 RUN apk add --no-cache linux-lts >/dev/null 2>&1 || true
 
 FROM ${DEBIAN_IMAGE} AS kernel
+# kernel-build.sh keeps its source, config and object tree in KERNEL_BUILD_DIR.
+# The image build attaches a host directory there (the image's build-mounts), so
+# a rebuild after a recipe change is incremental; with no mount it is a plain
+# directory inside this build container.
+ENV KERNEL_BUILD_DIR=/build
 # KERNEL_RECIPE only busts the cache: this image is built once per Containerfile
 # hash, so without it an edited kernel-build.sh would keep the old kernel.
 ARG KERNEL_RECIPE=dev

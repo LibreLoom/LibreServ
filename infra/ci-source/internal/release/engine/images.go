@@ -28,6 +28,15 @@ const RunOptsFile = "run-options"
 // a symlink that points outside the context.
 const ContextFile = "context"
 
+// BuildMountsFile, when present in an image dir, lists directories to attach to
+// every `podman build` of that image, one per line, as
+// `<dir under the engine's cache dir>:<path in the build container>`. podman
+// build can attach a host directory, never a named volume, so the left side is
+// relative to the cache dir and stays out of the content hash like any path.
+// Use it for a build step whose work should survive between builds: the Luna OS
+// image compiles a kernel there and only redoes what its recipe changed.
+const BuildMountsFile = "build-mounts"
+
 // HashDir returns a short content hash of every file in dir (relative names,
 // modes' exec bit, and bytes), so an image rebuilds exactly when its
 // Containerfile or anything it copies changes.
@@ -102,6 +111,9 @@ type Image struct {
 	Hash    string
 	// RunOpts are extra `podman run` args (the flatpak image's bwrap options).
 	RunOpts []string
+	// BuildMounts are extra `podman build` volumes, `<cache dir>/<src>:<dst>`
+	// after expansion (see BuildMountsFile).
+	BuildMounts []string
 }
 
 // Ref is the local image reference, libreserv-release/<name>:<hash>.
@@ -151,7 +163,39 @@ func LoadImage(imagesDir, name string) (Image, error) {
 	if b, err := os.ReadFile(filepath.Join(dir, RunOptsFile)); err == nil {
 		img.RunOpts = parseRunOpts(string(b))
 	}
+	if b, err := os.ReadFile(filepath.Join(dir, BuildMountsFile)); err == nil {
+		mounts, err := parseBuildMounts(string(b))
+		if err != nil {
+			return Image{}, fmt.Errorf("image %q: %w", name, err)
+		}
+		img.BuildMounts = mounts
+	}
 	return img, nil
+}
+
+// parseBuildMounts reads `<dir under the cache dir>:<path in the container>`
+// lines. The source must stay relative so it resolves inside the cache dir on
+// any machine, and the target must be absolute because it is a build container
+// path.
+func parseBuildMounts(s string) ([]string, error) {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		src, dst, ok := strings.Cut(line, ":")
+		switch {
+		case !ok || src == "" || dst == "":
+			return nil, fmt.Errorf("%s: %q is not <dir under the cache dir>:<path in the container>", BuildMountsFile, line)
+		case filepath.IsAbs(src) || filepath.Clean(src) == ".." || strings.HasPrefix(filepath.Clean(src), "../"):
+			return nil, fmt.Errorf("%s: %q: the source must be a relative path inside the cache dir", BuildMountsFile, line)
+		case !filepath.IsAbs(dst):
+			return nil, fmt.Errorf("%s: %q: the target must be an absolute path", BuildMountsFile, line)
+		}
+		out = append(out, filepath.ToSlash(filepath.Clean(src))+":"+dst)
+	}
+	return out, nil
 }
 
 func parseRunOpts(s string) []string {

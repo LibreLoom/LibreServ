@@ -136,7 +136,21 @@ func (e *Engine) EnsureImage(ctx context.Context, name string, opts BuildOpts, l
 		log = func(string) {}
 	}
 	log(fmt.Sprintf("building image %s", img.Ref()))
-	args := []string{"build", "--layers", "--tag", img.Ref(), "--label", "libreserv-release.image=" + name}
+	args, err := e.buildArgs(img, opts)
+	if err != nil {
+		return img, err
+	}
+	if err := e.stream(ctx, exec.CommandContext(ctx, e.cfg.Podman, args...), "", log); err != nil {
+		return img, fmt.Errorf("build image %s: %w", name, err)
+	}
+	return img, nil
+}
+
+// buildArgs is the `podman build` argv for one image (a method so tests can
+// see it without podman). Build mounts are host directories under the cache
+// dir; they are created here because podman refuses a missing source.
+func (e *Engine) buildArgs(img Image, opts BuildOpts) ([]string, error) {
+	args := []string{"build", "--layers", "--tag", img.Ref(), "--label", "libreserv-release.image=" + img.Name}
 	if opts.Pull {
 		args = append(args, "--pull=always")
 	}
@@ -146,11 +160,21 @@ func (e *Engine) EnsureImage(ctx context.Context, name string, opts BuildOpts, l
 	if filepath.Clean(img.Context) != filepath.Clean(img.Dir) {
 		args = append(args, "-f", filepath.Join(img.Dir, "Containerfile"))
 	}
-	args = append(args, img.Context)
-	if err := e.stream(ctx, exec.CommandContext(ctx, e.cfg.Podman, args...), "", log); err != nil {
-		return img, fmt.Errorf("build image %s: %w", name, err)
+	for _, m := range img.BuildMounts {
+		src, dst, _ := strings.Cut(m, ":")
+		host := filepath.Join(e.cfg.CacheDir, filepath.FromSlash(src))
+		if err := os.MkdirAll(host, 0o755); err != nil {
+			return nil, err
+		}
+		args = append(args, "--volume", host+":"+dst)
 	}
-	return img, nil
+	if len(img.BuildMounts) > 0 {
+		// The build container runs with the host dirs unconfined, as job
+		// containers do: relabelling a kernel tree on every build is not free.
+		args = append(args, "--security-opt", "label=disable")
+	}
+	args = append(args, img.Context)
+	return args, nil
 }
 
 // Cache is a named podman volume mounted into a job.
