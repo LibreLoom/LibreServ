@@ -26,6 +26,9 @@ type AccountHandler struct {
 const authAttemptMax = 10
 const authAttemptWindow = 15 * 60
 
+// sessionCookieName is the browser's Luna Connect session cookie.
+const sessionCookieName = "luna_connect_session"
+
 // SessionTTL is how long a signed-in Luna Connect browser session lasts.
 // Matches lunad's 7-day session cap so a stolen cookie does not live a month.
 const SessionTTL = 7 * 24 * time.Hour
@@ -139,7 +142,7 @@ VALUES (?, ?, ?, 0, 'none', 0, ?)`, id, email, string(hash), time.Now().Unix())
 	}
 	h.setSession(w, id)
 	// Best-effort verification email — registration still succeeds if mail is down.
-	verificationToken, _ := h.createEmailVerificationToken(r.Context(), id)
+	verificationToken, _ := h.createEmailToken(r.Context(), id, emailPurposeVerify, "")
 	if verificationToken != "" {
 		go h.sendVerificationEmail(email, verificationToken, "")
 	}
@@ -404,11 +407,11 @@ func (h AccountHandler) Usage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h AccountHandler) Logout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie("luna_connect_session"); err == nil {
+	if c, err := r.Cookie(sessionCookieName); err == nil {
 		_, _ = h.DB.Exec(`DELETE FROM sessions WHERE token_hash = ?`, security.HashToken(c.Value))
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: "luna_connect_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
+		Name: sessionCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
 		Secure: config.CookieSecure(), SameSite: http.SameSiteLaxMode,
 	})
 	JSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -570,7 +573,7 @@ func (h AccountHandler) setSession(w http.ResponseWriter, accountID string) {
 	_, _ = h.DB.Exec(`INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (?, ?, ?)`,
 		security.HashToken(tok), accountID, time.Now().Add(SessionTTL).Unix())
 	http.SetCookie(w, &http.Cookie{
-		Name:     "luna_connect_session",
+		Name:     sessionCookieName,
 		Value:    tok,
 		Path:     "/",
 		HttpOnly: true,
@@ -582,19 +585,19 @@ func (h AccountHandler) setSession(w http.ResponseWriter, accountID string) {
 
 func (h AccountHandler) AccountAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := r.Cookie("luna_connect_session")
+		c, err := r.Cookie(sessionCookieName)
 		if err != nil {
 			JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
 			return
 		}
 		var id, email, status, cust, sub, obPath, obStep string
 		var has, emailVerified int
-		var purgeAfter int64
+		var purgeAfter, steppedUpAt int64
 		err = h.DB.QueryRow(`
-SELECT a.id, a.email, a.has_card, a.billing_status, COALESCE(a.stripe_customer_id,''), COALESCE(a.stripe_subscription_id,''), a.email_verified, COALESCE(a.backup_purge_after, 0), COALESCE(a.onboarding_path,''), COALESCE(a.onboarding_step,'')
+SELECT a.id, a.email, a.has_card, a.billing_status, COALESCE(a.stripe_customer_id,''), COALESCE(a.stripe_subscription_id,''), a.email_verified, COALESCE(a.backup_purge_after, 0), COALESCE(a.onboarding_path,''), COALESCE(a.onboarding_step,''), COALESCE(s.stepped_up_at, 0)
 FROM sessions s JOIN accounts a ON a.id = s.account_id
 WHERE s.token_hash = ? AND s.expires_at > ?`, security.HashToken(c.Value), time.Now().Unix()).
-			Scan(&id, &email, &has, &status, &cust, &sub, &emailVerified, &purgeAfter, &obPath, &obStep)
+			Scan(&id, &email, &has, &status, &cust, &sub, &emailVerified, &purgeAfter, &obPath, &obStep, &steppedUpAt)
 		if err != nil {
 			JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
 			return
@@ -602,7 +605,7 @@ WHERE s.token_hash = ? AND s.expires_at > ?`, security.HashToken(c.Value), time.
 		next.ServeHTTP(w, r.WithContext(WithAccount(r.Context(), Account{
 			ID: id, Email: email, HasCard: has == 1, BillingStatus: status,
 			StripeCustomer: cust, StripeSub: sub, BackupPurgeAfter: purgeAfter, EmailVerified: emailVerified == 1,
-			OnboardingPath: obPath, OnboardingStep: obStep,
+			SteppedUpAt: steppedUpAt, OnboardingPath: obPath, OnboardingStep: obStep,
 		})))
 	})
 }

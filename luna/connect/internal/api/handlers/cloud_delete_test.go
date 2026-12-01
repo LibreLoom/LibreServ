@@ -161,8 +161,8 @@ VALUES (?, 'home-luna', ?, 'local', 1, 1)`, owner, store.StoragePackPath(hexPack
 	if _, _, err := d.Store.Put(owner, store.StorageSlot("home-luna"), store.StoragePackPath(hexPack('d')), strings.NewReader("gone soon")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO share_links (id, account_id, luna_id, token_hash, scope_kind, scope_value, created_at, expires_at)
-VALUES ('sl_linked', ?, 'home-luna', 'hash_linked', 'pack', 'p', 1, 2)`, owner); err != nil {
+	if _, err := d.DB.Exec(`INSERT INTO share_links (id, account_id, luna_id, token_hash, created_at, expires_at)
+VALUES ('sl_linked', ?, 'home-luna', 'hash_linked', 1, 2)`, owner); err != nil {
 		t.Fatal(err)
 	}
 
@@ -212,8 +212,8 @@ VALUES (?, 'home-luna', ?, 'local', 1, 1)`, owner, store.StoragePackPath(hexPack
 	if _, _, err := d.Store.Put(owner, store.StorageSlot("home-luna"), store.StoragePackPath(hexPack('c')), strings.NewReader("waiting")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.DB.Exec(`INSERT INTO share_links (id, account_id, luna_id, token_hash, scope_kind, scope_value, created_at, expires_at)
-VALUES ('sl_past', ?, 'home-luna', 'hash_past', 'pack', 'p', 1, 2)`, owner); err != nil {
+	if _, err := d.DB.Exec(`INSERT INTO share_links (id, account_id, luna_id, token_hash, created_at, expires_at)
+VALUES ('sl_past', ?, 'home-luna', 'hash_past', 1, 2)`, owner); err != nil {
 		t.Fatal(err)
 	}
 	cloudPack(t, d, owner, "spare-luna", hexPack('b'), "", []byte("spare pack"))

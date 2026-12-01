@@ -3,7 +3,6 @@ package handlers
 import (
 	"database/sql"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,9 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -25,11 +22,11 @@ import (
 // returns is encrypted or signed by Luna; the browser checks it, Connect never opens it.
 type CloudReadHandler struct{ Deps }
 
-// readScope is what a caller may read on one Luna. Kind "" is the account owner (everything);
-// "user" and "backup" are share-link scopes (task G4).
+// readScope is what a caller may read on one Luna. The account owner and a
+// share link both reach the Luna's whole encrypted store; the recovery phrase
+// decides in the browser what decrypts.
 type readScope struct {
 	AccountID, LunaID string
-	Kind, Value       string
 }
 
 // browserKinds are the record kinds a browser may read.
@@ -38,14 +35,6 @@ var browserKinds = map[string]bool{"snapshots": true, "keys": true, "recipients"
 type storedRecord struct {
 	Name string
 	Data []byte
-}
-
-// snapshotRecordJSON is the part of a signed snapshot record the filters read.
-type snapshotRecordJSON struct {
-	Record struct {
-		ProtectionID string `json:"protection_id"`
-		TreePackID   string `json:"tree_pack_id"`
-	} `json:"record"`
 }
 
 // cloudAccountID returns the signed-in household account. It writes the error when there is none.
@@ -199,32 +188,27 @@ func (h CloudReadHandler) GetPack(w http.ResponseWriter, r *http.Request) {
 	writePack(h.Deps, w, readScope{AccountID: accountID, LunaID: lunaID}, chi.URLParam(r, "id"), "", r.Header.Get(privateTokenHeader))
 }
 
-// recordNames lists the names of one kind of record for the scope's Luna, in name order.
-func recordNames(d Deps, s readScope, kind string) ([]string, error) {
+// loadRecords reads every record of one kind for the scope's Luna, in name order.
+func loadRecords(d Deps, s readScope, kind string) ([]storedRecord, error) {
 	rows, err := d.DB.Query(`SELECT name FROM storage_records WHERE account_id = ? AND luna_id = ? AND kind = ? ORDER BY name`,
 		s.AccountID, s.LunaID, kind)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var names []string
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		names = append(names, name)
 	}
-	return names, rows.Err()
-}
-
-// loadRecords reads every record of one kind for the scope's Luna, in name order. It applies
-// no filter.
-func loadRecords(d Deps, s readScope, kind string) ([]storedRecord, error) {
-	names, err := recordNames(d, s, kind)
-	if err != nil {
+	if err := rows.Err(); err != nil {
+		rows.Close()
 		return nil, err
 	}
+	rows.Close()
 	out := make([]storedRecord, 0, len(names))
 	for _, name := range names {
 		rc, err := d.Store.Get(s.AccountID, store.StorageSlot(s.LunaID), store.StorageRecordPath(kind, name))
@@ -245,171 +229,6 @@ func loadRecords(d Deps, s readScope, kind string) ([]storedRecord, error) {
 		out = append(out, storedRecord{Name: name, Data: data})
 	}
 	return out, nil
-}
-
-// parseKeyName splits a key name "<prot>.<version>.<part>". ok is false for any other shape.
-func parseKeyName(name string) (prot string, version int, part string, ok bool) {
-	parts := strings.SplitN(name, ".", 3)
-	if len(parts) != 3 {
-		return "", 0, "", false
-	}
-	version, err := strconv.Atoi(parts[1])
-	if err != nil {
-		return "", 0, "", false
-	}
-	return parts[0], version, parts[2], true
-}
-
-// filterRecords keeps the records the scope may see. keyNames are all "keys" record names
-// on this Luna (used to decide which backups a user scope reaches).
-func filterRecords(s readScope, kind string, recs []storedRecord, keyNames []string) []storedRecord {
-	allowed := allowedProtections(s, keyNames)
-	if allowed == nil {
-		return recs
-	}
-	out := make([]storedRecord, 0, len(recs))
-	for _, rec := range recs {
-		keep := false
-		switch kind {
-		case "keys":
-			prot, _, _, ok := parseKeyName(rec.Name)
-			keep = ok && allowed[prot]
-		case "recipients":
-			prot, _, _ := strings.Cut(rec.Name, ".")
-			keep = allowed[prot]
-		case "snapshots":
-			var snap snapshotRecordJSON
-			if err := json.Unmarshal(rec.Data, &snap); err == nil {
-				keep = allowed[snap.Record.ProtectionID]
-			}
-		default:
-			// self records are sealed with a key only the person's phrase makes, and the
-			// browser needs its own one even when its user id changed.
-			keep = true
-		}
-		if keep {
-			out = append(out, rec)
-		}
-	}
-	return out
-}
-
-// allowedProtections returns the backup (protection) ids a scope reaches; nil means all.
-func allowedProtections(s readScope, keyNames []string) map[string]bool {
-	switch s.Kind {
-	case "":
-		return nil
-	case "backup":
-		return map[string]bool{s.Value: true}
-	case "user":
-		// A user reaches a backup only with a copy of its latest key version.
-		allowed := map[string]bool{}
-		latest := map[string]int{}
-		for _, name := range keyNames {
-			prot, version, _, ok := parseKeyName(name)
-			if ok && version > latest[prot] {
-				latest[prot] = version
-			}
-		}
-		for _, name := range keyNames {
-			prot, version, part, ok := parseKeyName(name)
-			if ok && version == latest[prot] && part == s.Value {
-				allowed[prot] = true
-			}
-		}
-		return allowed
-	}
-	return map[string]bool{}
-}
-
-// packScopeCacheTTL is how long a share link keeps its allowed pack scopes before they are rebuilt.
-const packScopeCacheTTL = 60 * time.Second
-
-// cachedPackScopes is one share link's allowed pack scopes and when they were built.
-type cachedPackScopes struct {
-	scopes map[string]bool
-	at     time.Time
-}
-
-// packScopeCache holds cachedPackScopes per share link id. resolveShare still refuses a revoked
-// or expired link on every request; the cache only spares rereading the snapshots.
-var packScopeCache sync.Map
-
-// packAllowed reports whether a pack may be served to the scope (always true for Kind "").
-// Data packs carry the same scope tag as their snapshot's tree pack, because both come from
-// the backup's dedup key, so a pack is allowed when its tag matches a tree pack of an allowed snapshot.
-// linkID is the share link's id; "" skips the cache.
-func packAllowed(d Deps, s readScope, linkID, packID string) (bool, error) {
-	if s.Kind == "" {
-		return true, nil
-	}
-	scopes, err := allowedPackScopes(d, s, linkID, time.Now())
-	if err != nil {
-		return false, err
-	}
-	var scope string
-	err = d.DB.QueryRow(`SELECT scope FROM storage_packs WHERE account_id = ? AND luna_id = ? AND id = ?`,
-		s.AccountID, s.LunaID, packID).Scan(&scope)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return scope != "" && scopes[scope], nil
-}
-
-// allowedPackScopes returns the pack scope tags a share scope may read, from a cache that lives
-// packScopeCacheTTL for each link.
-func allowedPackScopes(d Deps, s readScope, linkID string, now time.Time) (map[string]bool, error) {
-	if linkID == "" {
-		return loadPackScopes(d, s)
-	}
-	if v, ok := packScopeCache.Load(linkID); ok {
-		if c := v.(cachedPackScopes); now.Sub(c.at) < packScopeCacheTTL {
-			return c.scopes, nil
-		}
-	}
-	scopes, err := loadPackScopes(d, s)
-	if err != nil {
-		return nil, err
-	}
-	packScopeCache.Store(linkID, cachedPackScopes{scopes: scopes, at: now})
-	return scopes, nil
-}
-
-// loadPackScopes reads the snapshots and key names the scope may see and returns the scope tags
-// of their tree packs.
-func loadPackScopes(d Deps, s readScope) (map[string]bool, error) {
-	snaps, err := loadRecords(d, s, "snapshots")
-	if err != nil {
-		return nil, err
-	}
-	keyNames, err := recordNames(d, s, "keys")
-	if err != nil {
-		return nil, err
-	}
-	snaps = filterRecords(s, "snapshots", snaps, keyNames)
-	scopes := map[string]bool{}
-	for _, snap := range snaps {
-		var parsed snapshotRecordJSON
-		if err := json.Unmarshal(snap.Data, &parsed); err != nil || parsed.Record.TreePackID == "" {
-			continue
-		}
-		var scope string
-		err := d.DB.QueryRow(`SELECT scope FROM storage_packs WHERE account_id = ? AND luna_id = ? AND id = ?`,
-			s.AccountID, s.LunaID, parsed.Record.TreePackID).Scan(&scope)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if scope != "" {
-			scopes[scope] = true
-		}
-	}
-	return scopes, nil
 }
 
 // privateTokenHeader carries the private session token that opens a private scope.
@@ -435,10 +254,6 @@ func writeRecords(d Deps, w http.ResponseWriter, s readScope, kind, linkID, toke
 			return
 		}
 		if scope == "" {
-			if s.Kind != "" && s.Kind != "user" {
-				JSONError(w, http.StatusForbidden, privateLinkMessage)
-				return
-			}
 			JSONError(w, http.StatusForbidden, privateTokenMessage)
 			return
 		}
@@ -459,15 +274,6 @@ func writeRecords(d Deps, w http.ResponseWriter, s readScope, kind, linkID, toke
 	if prefix != "" {
 		recs = keepWithPrefix(recs, prefix)
 	}
-	var keyNames []string
-	if s.Kind != "" {
-		keyNames, err = recordNames(d, s, "keys")
-		if err != nil {
-			JSONError(w, http.StatusInternalServerError, readErr)
-			return
-		}
-	}
-	recs = filterRecords(s, kind, recs, keyNames)
 
 	type recordItem struct {
 		Name string `json:"name"`
@@ -490,13 +296,9 @@ var privateNamespacePattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // filterPrivateScopes keeps the pscopes records of one private namespace, and nothing without one.
 // Connect never lists private records before the browser asks for the namespace it derived from the
-// phrase, so a missing, malformed or unused namespace all give the same empty answer. Links that are
-// not for one user see none.
+// phrase, so a missing, malformed or unused namespace all give the same empty answer.
 func filterPrivateScopes(d Deps, s readScope, recs []storedRecord, namespace string) ([]storedRecord, error) {
 	out := []storedRecord{}
-	if s.Kind != "" && s.Kind != "user" {
-		return out, nil
-	}
 	if !privateNamespacePattern.MatchString(namespace) {
 		return out, nil
 	}
@@ -563,17 +365,11 @@ func writePack(d Deps, w http.ResponseWriter, s readScope, packID, linkID, token
 			return 0
 		}
 		if sess != packScope {
-			if s.Kind == "" {
+			if linkID == "" {
 				JSONError(w, http.StatusForbidden, privateTokenMessage)
 			} else {
 				notFound()
 			}
-			return 0
-		}
-	} else {
-		allowed, err := packAllowed(d, s, linkID, packID)
-		if err != nil || !allowed {
-			notFound()
 			return 0
 		}
 	}

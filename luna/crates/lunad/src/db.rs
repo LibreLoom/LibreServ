@@ -879,18 +879,19 @@ pub fn delete_user(conn: &Connection, id: &str) -> anyhow::Result<()> {
         params![id, now_unix()],
     )?;
     tx.execute("DELETE FROM users WHERE id = ?1", params![id])?;
-    // Their share links on Luna Connect are turned off by the next cloud sweep, or sooner by the
-    // delete route. Recorded in this transaction, so a delete never happens without the record.
+    // Their access to future backups is closed by the next cloud sweep; the Luna's live share
+    // link is turned off at the same time, or sooner by the delete route. Recorded in this
+    // transaction, so a delete never happens without the record.
     queue_share_revoke(&tx, id)?;
     tx.commit()?;
     Ok(())
 }
 
-/// Meta key prefix for a person's share-link revocation that Luna Connect has not confirmed yet.
+/// Meta key prefix for a pending share-link revocation that Luna Connect has not confirmed yet.
 const SHARE_REVOKE_PREFIX: &str = "cloud_share_revoke:";
 
-/// Records that Luna Connect must turn off `user_id`'s share links. Lunad retries it until
-/// Connect confirms, so a Connect outage only delays the revocation.
+/// Records that Luna Connect must turn off the Luna's live share link after `user_id` is removed.
+/// Lunad retries it until Connect confirms, so a Connect outage only delays the revocation.
 pub fn queue_share_revoke(conn: &Connection, user_id: &str) -> anyhow::Result<()> {
     // The value is when the revocation was recorded, so a retry never turns off a link made after it.
     set_meta(
@@ -900,7 +901,7 @@ pub fn queue_share_revoke(conn: &Connection, user_id: &str) -> anyhow::Result<()
     )
 }
 
-/// When `user_id`'s pending revocation was recorded (0 when unknown, which revokes every link).
+/// When `user_id`'s pending revocation was recorded (0 when unknown, which revokes the live link).
 pub fn share_revoke_cutoff(conn: &Connection, user_id: &str) -> anyhow::Result<i64> {
     Ok(get_meta(conn, &format!("{SHARE_REVOKE_PREFIX}{user_id}"))?
         .and_then(|v| v.parse().ok())

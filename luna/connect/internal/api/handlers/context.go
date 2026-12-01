@@ -50,6 +50,7 @@ type Account struct {
 	StripeSub        string
 	BackupPurgeAfter int64
 	EmailVerified    bool
+	SteppedUpAt      int64
 	OnboardingPath   string
 	OnboardingStep   string
 }

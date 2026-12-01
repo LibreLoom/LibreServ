@@ -65,10 +65,22 @@ func (tx *Tx) Exec(query string, args ...any) (sql.Result, error) {
 	return tx.Tx.Exec(rebind(tx.driver, query), args...)
 }
 
+func (tx *Tx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return tx.Tx.ExecContext(ctx, rebind(tx.driver, query), args...)
+}
+
 func (tx *Tx) Query(query string, args ...any) (*sql.Rows, error) {
 	return tx.Tx.Query(rebind(tx.driver, query), args...)
 }
 
+func (tx *Tx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return tx.Tx.QueryContext(ctx, rebind(tx.driver, query), args...)
+}
+
 func (tx *Tx) QueryRow(query string, args ...any) *sql.Row {
 	return tx.Tx.QueryRow(rebind(tx.driver, query), args...)
+}
+
+func (tx *Tx) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return tx.Tx.QueryRowContext(ctx, rebind(tx.driver, query), args...)
 }

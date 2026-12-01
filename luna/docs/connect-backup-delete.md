@@ -43,7 +43,7 @@ Connect has no domain concept of a backup. It holds two flat object tables plus 
 | `storage_pending_deletes` | `account_id, luna_id, path, storage_backend, size, delete_after` | The 7-day byte-removal queue (`storage.go:285-297`). The hourly worker rechecks liveness, then deletes (`accounts/storage_purge.go:532-621`, loop at `653-664`). |
 | `storage_record_versions` | `account_id, luna_id, version` | One generation counter per identity, bumped on every record write and delete so a paged listing cannot straddle a change (`storage.go:649-651`, `798-801`, `1030-1037`). |
 | `luna_ids` | `account_id, luna_id, device_id, signing_public, name, purge_after, created_at, unlinked_at` | One row per identity: the backup group, the pinned signing key, the name kept after unlinking. |
-| `share_links` | `id, account_id, luna_id, token_hash, scope_kind, scope_value, ...` | Share links per identity, scoped to one backup (`backup`/protection id) or one person (`user`/record part). |
+| `share_links` | `id, account_id, luna_id, token_hash, ...` | One live share link per identity. It reaches the Luna's encrypted records; the recovery phrase decides what opens. |
 
 Sizes are computed, not stored per backup: `ListLunas` sums `storage_packs.size`,
 `storage_records.bytes` and `storage_pending_deletes.size` per identity
@@ -183,7 +183,7 @@ reuse a chunk whose pack is gone, producing a snapshot that cannot be restored.
 | `recipients` record | One backup, one key version | Same |
 | `self` record | One person on one identity | Every backup on that identity that person can read |
 | `pscopes` record | One private scope | Every private backup of that owner on that Luna |
-| Share link | One identity, scoped to one backup or one person | The snapshot set that exists at read time |
+| Share link | One identity | The snapshot set that exists at read time |
 
 Consequences:
 
@@ -409,10 +409,8 @@ same password step-up as `DeleteLuna`. In one transaction under the account stor
 
 Refuse a snapshot whose scope is incomplete (409), a snapshot with no manifest, and, if the owner
 decides live deletes are too sharp for v1, a snapshot of a backup whose Luna is still linked (see
-3.5). For a whole-backup delete, revoke `share_links` with `scope_kind = 'backup'` and
-`scope_value = protection_id` in the same transaction; a per-version delete should leave links
-alone, because the link's reads are already filtered by the snapshots that exist
-(`cloud_read.go:382-412`).
+3.5). For a whole-backup delete, leave `share_links` alone: the link is per Luna and reads whatever
+snapshots remain. Deleting the whole identity removes its link with the rest of the Luna's rows.
 
 ### 3.4 Luna: apply tombstones (required)
 

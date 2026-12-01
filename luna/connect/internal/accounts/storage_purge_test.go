@@ -37,8 +37,8 @@ func TestPurgeLunaStorageDeletesOnlyThatLunasShareLinks(t *testing.T) {
 	for _, q := range []string{
 		`INSERT INTO luna_ids (account_id, luna_id, device_id, purge_after, created_at) VALUES ('acct_s', 'luna-a', 'dev_1', 1, 1)`,
 		`INSERT INTO luna_ids (account_id, luna_id, device_id, created_at) VALUES ('acct_s', 'luna-b', 'dev_1', 1)`,
-		`INSERT INTO share_links (id, account_id, luna_id, token_hash, scope_kind, scope_value, created_at, expires_at) VALUES ('sl_a', 'acct_s', 'luna-a', 'hash_a', 'pack', 'p', 1, 2)`,
-		`INSERT INTO share_links (id, account_id, luna_id, token_hash, scope_kind, scope_value, created_at, expires_at) VALUES ('sl_b', 'acct_s', 'luna-b', 'hash_b', 'pack', 'p', 1, 2)`,
+		`INSERT INTO share_links (id, account_id, luna_id, token_hash, created_at, expires_at) VALUES ('sl_a', 'acct_s', 'luna-a', 'hash_a', 1, 2)`,
+		`INSERT INTO share_links (id, account_id, luna_id, token_hash, created_at, expires_at) VALUES ('sl_b', 'acct_s', 'luna-b', 'hash_b', 1, 2)`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -515,7 +515,7 @@ func TestPurgeLunaStorageNowDeletesAnIdentityThatIsNotDue(t *testing.T) {
 		`INSERT INTO storage_packs (account_id, luna_id, id, size, created_at) VALUES ('acct_now', 'luna-b', '` + packB + `', 4, 1)`,
 		`INSERT INTO storage_records (account_id, luna_id, kind, name, bytes, updated_at) VALUES ('acct_now', 'luna-a', 'snapshots', 'snapshot-1', 4, 1)`,
 		`INSERT INTO storage_pending_deletes (account_id, luna_id, path, storage_backend, size, delete_after) VALUES ('acct_now', 'luna-a', 'packs/` + pendingA + `', 'local', 4, 1)`,
-		`INSERT INTO share_links (id, account_id, luna_id, token_hash, scope_kind, scope_value, created_at, expires_at) VALUES ('sl_now', 'acct_now', 'luna-a', 'hash_now', 'pack', 'p', 1, 2)`,
+		`INSERT INTO share_links (id, account_id, luna_id, token_hash, created_at, expires_at) VALUES ('sl_now', 'acct_now', 'luna-a', 'hash_now', 1, 2)`,
 		`INSERT INTO storage_record_versions (account_id, luna_id, version) VALUES ('acct_now', 'luna-a', 4)`,
 	} {
 		if _, err := db.Exec(q); err != nil {

@@ -82,7 +82,7 @@ func privSign(t *testing.T, priv hybridKey, scope, challengeHex string) string {
 }
 
 // privShareLink inserts a share link and returns its id (the linkID that resolveShare reports).
-func privShareLink(t *testing.T, d Deps, acct, kind, value string) string {
+func privShareLink(t *testing.T, d Deps, acct string) string {
 	t.Helper()
 	id, err := randomHex(8)
 	if err != nil {
@@ -93,8 +93,8 @@ func privShareLink(t *testing.T, d Deps, acct, kind, value string) string {
 		t.Fatal(err)
 	}
 	now := time.Now().Unix()
-	if _, err := d.DB.Exec(`INSERT INTO share_links (id, account_id, luna_id, token_hash, scope_kind, scope_value, created_at, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, acct, privTestLuna, id+tok, kind, value, now, now+86400); err != nil {
+	if _, err := d.DB.Exec(`INSERT INTO share_links (id, account_id, luna_id, token_hash, created_at, expires_at)
+VALUES (?, ?, ?, ?, ?, ?)`, id, acct, privTestLuna, id+tok, now, now+86400); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -195,15 +195,15 @@ const (
 	privNsB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
-func TestShareUserLinkOnlyOpensItsUser(t *testing.T) {
+func TestShareLinkOpensPrivateScope(t *testing.T) {
 	d, acct, lunaPriv, authPub, authPriv := privFixture(t)
 	privWriteScope(t, d, acct, "other", "user_b", authPub, lunaPriv)
 	privWriteScope(t, d, acct, "main", "user_a", authPub, lunaPriv)
-	linkID := privShareLink(t, d, acct, "user", scopePart("user_a"))
-	s := readScope{AccountID: acct, LunaID: privTestLuna, Kind: "user", Value: scopePart("user_a")}
+	linkID := privShareLink(t, d, acct)
+	s := readScope{AccountID: acct, LunaID: privTestLuna}
 	now := time.Now()
 
-	// Connect no longer knows which user a scope belongs to; only the owner's phrase signature opens it.
+	// Connect does not know which user a scope belongs to; only the phrase's signature opens it.
 	ch, _ := newPrivateChallenge(d, s, linkID, now)
 	token, _, err := openPrivateSession(d, s, linkID, "main", ch, privSign(t, authPriv, "main", ch), now)
 	if err != nil {
@@ -211,18 +211,6 @@ func TestShareUserLinkOnlyOpensItsUser(t *testing.T) {
 	}
 	if got, _ := privateSessionScope(d, s, linkID, token, now); got != "main" {
 		t.Fatalf("session scope = %q; want main", got)
-	}
-}
-
-func TestShareBackupLinkNeverOpens(t *testing.T) {
-	d, acct, lunaPriv, authPub, authPriv := privFixture(t)
-	privWriteScope(t, d, acct, "main", "user_a", authPub, lunaPriv)
-	linkID := privShareLink(t, d, acct, "backup", "backup-1")
-	s := readScope{AccountID: acct, LunaID: privTestLuna, Kind: "backup", Value: "backup-1"}
-	now := time.Now()
-	ch, _ := newPrivateChallenge(d, s, linkID, now)
-	if _, _, err := openPrivateSession(d, s, linkID, "main", ch, privSign(t, authPriv, "main", ch), now); !errors.Is(err, errPrivateDenied) {
-		t.Fatalf("backup link err = %v; want denied", err)
 	}
 }
 

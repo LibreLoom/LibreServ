@@ -55,7 +55,7 @@ func TestRegisterCreatesVerificationToken(t *testing.T) {
 
 	var n int
 	if err := acct.DB.QueryRow(
-		`SELECT count(*) FROM email_verification_tokens WHERE account_id = (SELECT id FROM accounts WHERE email = ?)`,
+		`SELECT count(*) FROM email_tokens WHERE account_id = (SELECT id FROM accounts WHERE email = ?)`,
 		"new@example.com",
 	).Scan(&n); err != nil {
 		t.Fatal(err)
@@ -72,24 +72,17 @@ func TestVerifyEmailMarksVerified(t *testing.T) {
 	withMockNightmail(t, &acct)
 	_ = registerUnverifiedAccount(t, acct, "v@example.com")
 
-	var accountID, tokenHash string
-	if err := acct.DB.QueryRow(
-		`SELECT a.id, t.token_hash FROM accounts a
-		 JOIN email_verification_tokens t ON t.account_id = a.id
-		 WHERE a.email = ?`, "v@example.com",
-	).Scan(&accountID, &tokenHash); err != nil {
+	var accountID string
+	if err := acct.DB.QueryRow(`SELECT id FROM accounts WHERE email = ?`, "v@example.com").Scan(&accountID); err != nil {
 		t.Fatal(err)
 	}
 
-	// Reconstruct is impossible from hash — mint a known token for verify.
-	raw := "known-verify-token"
-	_, _ = acct.DB.Exec(`DELETE FROM email_verification_tokens WHERE account_id = ?`, accountID)
-	tok, err := acct.createEmailVerificationToken(t.Context(), accountID)
+	// The raw token is only in the email; mint a known one for the verify call.
+	_, _ = acct.DB.Exec(`DELETE FROM email_tokens WHERE account_id = ?`, accountID)
+	tok, err := acct.createEmailToken(t.Context(), accountID, emailPurposeVerify, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = raw
-	_ = tokenHash
 
 	req := httptest.NewRequest(http.MethodPost, "/account/verify-email",
 		bytes.NewBufferString(`{"token":"`+tok+`"}`))
@@ -153,7 +146,7 @@ func TestUpdateEmailChangesAddressAndReissuesToken(t *testing.T) {
 
 	var n int
 	_ = acct.DB.QueryRow(
-		`SELECT count(*) FROM email_verification_tokens WHERE account_id = (SELECT id FROM accounts WHERE email = ?)`,
+		`SELECT count(*) FROM email_tokens WHERE account_id = (SELECT id FROM accounts WHERE email = ?)`,
 		"fixed@example.com",
 	).Scan(&n)
 	if n != 1 {

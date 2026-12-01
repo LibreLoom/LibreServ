@@ -41,12 +41,17 @@ To avoid missing same-size/same-mtime edits, each run hashes selected file conte
 
 ## Readers and ownership
 
+### Connect access
+
+- In the Connect account, viewing cloud backups and making a share link require the account password plus a confirmation link sent to the account email. The confirmation is bound to the browser session and lasts 30 minutes.
+- Pack downloads are not cut off when the window ends; a restore already under way finishes. New account record reads and share-link actions ask for confirmation again.
+
 ### Non-private archives
 
 - The Luna Connect admin controls the archive.
 - Any authorized Luna admin or user whose phrase-derived key has an envelope can unlock it.
 - The Connect admin must still enter a valid recovery phrase to browse contents.
-- Share links are scoped to an archive or user and remain revocable.
+- There is one share link per Luna. It reaches that Luna's encrypted records and packs for 7 days; the recovery phrase decides what decrypts. Making a new link turns the old one off.
 - A share link alone reveals no file names or contents.
 
 ### Private archives
@@ -59,7 +64,7 @@ To avoid missing same-size/same-mtime edits, each run hashes selected file conte
 - If nothing opens, Connect shows the same empty state as for any other phrase.
 - If records open, all private backups belonging to that phrase are shown together.
 - The admin UI always has a stable **Private backups** area; it does not render per-owner rows or reveal whether other people have private backups.
-- A private share link is scoped to one private archive and can be unlocked only with the owner's phrase. It does not give a different person decryption ability unless the owner explicitly shares the owner's phrase, which the product does not encourage.
+- A per-Luna share link can open a private backup only when the browser derives the owner's namespace from the owner's phrase; Connect returns only that namespace's records. A private backup remains owner-only.
 
 Hiding private records from the admin UI is presentation. Encryption is the security boundary. Connect still sees opaque object metadata such as sizes and timestamps.
 
@@ -70,7 +75,7 @@ Hiding private records from the admin UI is presentation. Encryption is the secu
 - There is no Connect recovery escrow.
 - If a phrase is lost, archives wrapped only to that phrase become inaccessible.
 - After Luna and its database are lost, existing snapshots remain available only to readers whose envelopes already exist in Connect. An admin cannot add a new reader to those old snapshots.
-- Removing a reader deletes future envelopes and share links. It does not re-encrypt retained snapshots.
+- Removing a reader deletes future envelopes and turns off the Luna's share link, because a link belongs to the Luna. Retained snapshots are not re-encrypted, and the owner makes a new link after the removal.
 - An exposed phrase is handled the same way: issue fresh envelopes for future access and revoke affected links. Keys already extracted by a reader remain able to decrypt old snapshots until those snapshots are deleted.
 - Background pack re-encryption/rewrap is removed because cryptographic revocation of extracted keys is not a product promise.
 
@@ -108,6 +113,8 @@ These are targeted fixes around the existing core, not a format redesign:
 - Phrase-check validation of all key material.
 - Remote envelope/self-record reconciliation.
 - Reader removal revokes future access without re-encryption.
+- One share link per Luna, replaced when a new one is made.
+- Step-up gates record reads and share-link controls but not pack downloads.
 - Lost phrase cannot be reset by an admin.
 - Private namespace isolation, uniform empty responses, and owner-only unlock.
 - Private backups never inherit parent selection.

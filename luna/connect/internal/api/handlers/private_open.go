@@ -5,7 +5,6 @@ import (
 	"crypto/ed25519"
 	"crypto/mldsa"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
@@ -29,13 +28,10 @@ const maxPrivateChallenges = 20
 const privateSessionTTL = 30 * 60
 const privateOpenDomain = "private-open"
 const privateScopeDomain = "private-scope"
-const privateTokenMessage = "Enter your recovery phrase again to open your private items."
-
 const privateOpenReadErr = "Cloud storage could not open your private items. Try again."
 
-// privateLinkMessage answers a share link for one backup that asks for private items: only a link
-// for one person's backups can open them.
-const privateLinkMessage = "This link cannot open private items."
+// privateTokenMessage answers a request that needs a private session opened with the phrase.
+const privateTokenMessage = "Enter your recovery phrase again to open your private items."
 
 // errPrivateDenied is every refusal that the caller should see as the same 403.
 var errPrivateDenied = errors.New("private open denied")
@@ -78,12 +74,6 @@ func lunaVerify(pub []byte, domain string, msg, sig []byte) bool {
 	}
 	mlOK := mldsa.Verify(mlKey, signed, sig[ed25519.SignatureSize:], nil) == nil
 	return edOK && mlOK
-}
-
-// scopePart is the share-link value for one user: hex(sha256(userID)[:16]).
-func scopePart(userID string) string {
-	sum := sha256.Sum256([]byte(userID))
-	return hex.EncodeToString(sum[:16])
 }
 
 // sealPublicLen is a user's public sealing key: X25519 public key (32) then ML-KEM-768 encapsulation key (1184).
@@ -250,7 +240,8 @@ VALUES (?, ?, ?, ?, ?)`, security.HashToken(challenge), s.AccountID, s.LunaID, l
 }
 
 // openPrivateSession checks challenge (single use, not expired, same account/luna/link) and the
-// auth-key signature against the scope record's auth_public. A backup link (s.Kind == "backup") never opens one.
+// auth-key signature against the scope record's auth_public. A link is per Luna now, so both the
+// owner and a share link may open a private scope; only the phrase's auth key can sign for it.
 // Returns the token (hex 32 bytes) and expiry.
 func openPrivateSession(d Deps, s readScope, linkID, scope, challengeHex, sigHex string, now time.Time) (token string, expiresAt int64, err error) {
 	challengeHex = strings.ToLower(challengeHex)
@@ -260,9 +251,6 @@ func openPrivateSession(d Deps, s readScope, linkID, scope, challengeHex, sigHex
 	}
 	sig, err := hex.DecodeString(sigHex)
 	if err != nil {
-		return "", 0, errPrivateDenied
-	}
-	if linkID == "" && s.Kind != "" || linkID != "" && s.Kind != "user" {
 		return "", 0, errPrivateDenied
 	}
 
@@ -406,29 +394,21 @@ func (h PrivateHandler) Open(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": expiresAt})
 }
 
-// ShareChallenge issues a challenge for a user share link. Other links never get one.
+// ShareChallenge issues a challenge for a share link.
 func (h PrivateHandler) ShareChallenge(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	s, linkID, ok := resolveShare(h.Deps, w, r, now)
 	if !ok {
 		return
 	}
-	if s.Kind != "user" {
-		JSONError(w, http.StatusForbidden, privateLinkMessage)
-		return
-	}
 	writeChallenge(h.Deps, w, s, linkID, now)
 }
 
-// ShareOpen exchanges a signed challenge for a private session token through a user share link.
+// ShareOpen exchanges a signed challenge for a private session token through a share link.
 func (h PrivateHandler) ShareOpen(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	s, linkID, ok := resolveShare(h.Deps, w, r, now)
 	if !ok {
-		return
-	}
-	if s.Kind != "user" {
-		JSONError(w, http.StatusForbidden, privateLinkMessage)
 		return
 	}
 	body, ok := readPrivateOpen(w, r)

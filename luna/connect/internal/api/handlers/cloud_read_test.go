@@ -248,7 +248,7 @@ func TestCloudGetPackIgnoresScopesWithoutAPrivateRecord(t *testing.T) {
 	owner := cloudAccount(t, d, "owner@example.com")
 	cloudLuna(t, d, owner, "home-luna", "Drive")
 	data := []byte("pack bytes")
-	// A normal backup's packs carry a scope tag for share links, but no pscopes record.
+	// A normal backup's pack carries an opaque scope tag, but has no pscopes record.
 	cloudPack(t, d, owner, "home-luna", hexPack('a'), "backup-scope", data)
 	d.Store = noPrivateScopeReads{Store: d.Store, t: t}
 
@@ -257,97 +257,6 @@ func TestCloudGetPackIgnoresScopesWithoutAPrivateRecord(t *testing.T) {
 		map[string]string{"lunaID": "home-luna", "id": hexPack('a')}))
 	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), data) {
 		t.Fatalf("status %d body %q", rec.Code, rec.Body.String())
-	}
-}
-
-func TestAllowedProtectionsUserScope(t *testing.T) {
-	keys := []string{
-		cloudProtA + ".1." + cloudUserA, // user A has only the old version of A
-		cloudProtA + ".2." + cloudUserB,
-		cloudProtB + ".1." + cloudUserA,
-	}
-	got := allowedProtections(readScope{Kind: "user", Value: cloudUserA}, keys)
-	if got == nil || len(got) != 1 || !got[cloudProtB] {
-		t.Fatalf("user A should reach only protection B, got %v", got)
-	}
-	got = allowedProtections(readScope{Kind: "user", Value: cloudUserB}, keys)
-	if got == nil || len(got) != 1 || !got[cloudProtA] {
-		t.Fatalf("user B should reach only protection A, got %v", got)
-	}
-	got = allowedProtections(readScope{Kind: "user", Value: cloudUserC}, keys)
-	if got == nil || len(got) != 0 {
-		t.Fatalf("user with no copy must get a non-nil empty map, got %v", got)
-	}
-	if allowedProtections(readScope{Kind: ""}, keys) != nil {
-		t.Fatal("owner scope must return nil (everything)")
-	}
-}
-
-func TestFilterRecordsBackupAndSelf(t *testing.T) {
-	recs := []storedRecord{
-		{Name: "a.json", Data: snapshotJSON(cloudProtA, hexPack('c'))},
-		{Name: "b.json", Data: snapshotJSON(cloudProtB, hexPack('8'))},
-	}
-	s := readScope{Kind: "backup", Value: cloudProtA}
-	got := filterRecords(s, "snapshots", recs, nil)
-	if len(got) != 1 || got[0].Name != "a.json" {
-		t.Fatalf("backup scope should keep only protection A, got %+v", got)
-	}
-
-	self := []storedRecord{{Name: "self-1", Data: []byte("sealed")}}
-	if got := filterRecords(s, "self", self, nil); len(got) != 1 {
-		t.Fatalf("self records should always pass, got %+v", got)
-	}
-
-	keyRecs := []storedRecord{
-		{Name: cloudProtA + ".1." + cloudUserA},
-		{Name: cloudProtB + ".1." + cloudUserA},
-	}
-	if got := filterRecords(s, "keys", keyRecs, nil); len(got) != 1 || got[0].Name != keyRecs[0].Name {
-		t.Fatalf("backup scope keys filter, got %+v", got)
-	}
-	recipRecs := []storedRecord{{Name: cloudProtA + ".recipient"}, {Name: cloudProtB + ".recipient"}}
-	if got := filterRecords(s, "recipients", recipRecs, nil); len(got) != 1 {
-		t.Fatalf("backup scope recipients filter, got %+v", got)
-	}
-}
-
-func TestPackAllowed(t *testing.T) {
-	d := testDeps(t)
-	owner := cloudAccount(t, d, "owner@example.com")
-	cloudLuna(t, d, owner, "home-luna", "Drive")
-
-	// Protection B has its newest key with user A. Its snapshot points at tree pack T with scope "tree-b".
-	cloudRecord(t, d, owner, "home-luna", "keys", cloudProtB+".1."+cloudUserA, []byte("k"))
-	cloudRecord(t, d, owner, "home-luna", "snapshots", "snap-b.json", snapshotJSON(cloudProtB, hexPack('c')))
-	cloudPack(t, d, owner, "home-luna", hexPack('c'), "tree-b", []byte("tree"))
-	cloudPack(t, d, owner, "home-luna", hexPack('d'), "tree-b", []byte("data in B"))
-	cloudPack(t, d, owner, "home-luna", hexPack('e'), "tree-other", []byte("data elsewhere"))
-	cloudPack(t, d, owner, "home-luna", hexPack('f'), "", []byte("untagged"))
-
-	userA := readScope{AccountID: owner, LunaID: "home-luna", Kind: "user", Value: cloudUserA}
-	cases := map[string]struct {
-		pack string
-		want bool
-	}{
-		"same scope as a visible tree pack": {hexPack('d'), true},
-		"different scope":                   {hexPack('e'), false},
-		"empty scope tag":                   {hexPack('f'), false},
-		"missing pack":                      {hexPack('9'), false},
-	}
-	for name, c := range cases {
-		got, err := packAllowed(d, userA, "", c.pack)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if got != c.want {
-			t.Errorf("%s: got %v, want %v", name, got, c.want)
-		}
-	}
-
-	owned, err := packAllowed(d, readScope{AccountID: owner, LunaID: "home-luna"}, "", hexPack('e'))
-	if err != nil || !owned {
-		t.Fatalf("owner scope should allow every pack, got %v %v", owned, err)
 	}
 }
 
@@ -423,47 +332,6 @@ func TestListLunasReportsPurgeAndIgnoresOtherAccountDevice(t *testing.T) {
 	}
 	if got.Lunas[home].PurgeAfter != 0 {
 		t.Fatalf("home-luna purge_after %d, want 0", got.Lunas[home].PurgeAfter)
-	}
-}
-
-func TestAllowedPackScopesCacheLastsSixtySeconds(t *testing.T) {
-	d := testDeps(t)
-	owner := cloudAccount(t, d, "cache@example.com")
-	cloudLuna(t, d, owner, "home-luna", "Drive")
-	cloudRecord(t, d, owner, "home-luna", "keys", cloudProtA+".1."+cloudUserA, []byte("k"))
-	cloudRecord(t, d, owner, "home-luna", "snapshots", "snap-a.json", snapshotJSON(cloudProtA, hexPack('c')))
-	cloudPack(t, d, owner, "home-luna", hexPack('c'), "tree-a", []byte("tree"))
-	userA := readScope{AccountID: owner, LunaID: "home-luna", Kind: "user", Value: cloudUserA}
-
-	const linkID = "cache-test-link"
-	packScopeCache.Delete(linkID)
-	t0 := time.Now()
-	first, err := allowedPackScopes(d, userA, linkID, t0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !first["tree-a"] {
-		t.Fatalf("first scopes %v, want tree-a", first)
-	}
-
-	// A new protection becomes visible to user A only after the cache is rebuilt.
-	cloudRecord(t, d, owner, "home-luna", "keys", cloudProtB+".1."+cloudUserA, []byte("k"))
-	cloudRecord(t, d, owner, "home-luna", "snapshots", "snap-b.json", snapshotJSON(cloudProtB, hexPack('e')))
-	cloudPack(t, d, owner, "home-luna", hexPack('e'), "tree-b", []byte("tree b"))
-
-	within, err := allowedPackScopes(d, userA, linkID, t0.Add(30*time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if within["tree-b"] {
-		t.Fatal("cache should still serve the old scopes at 30 s")
-	}
-	after, err := allowedPackScopes(d, userA, linkID, t0.Add(61*time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !after["tree-b"] {
-		t.Fatalf("cache should rebuild after 60 s, got %v", after)
 	}
 }
 

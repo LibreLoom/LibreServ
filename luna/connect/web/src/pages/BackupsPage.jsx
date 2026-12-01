@@ -12,14 +12,14 @@ import { InfoHint } from "../components/ui/Tooltip.jsx";
 import { CheckoutButton } from "../components/CheckoutButton.jsx";
 import { UnlockCard } from "../components/cloud/UnlockCard.jsx";
 import { CloudBrowser } from "../components/cloud/CloudBrowser.jsx";
-import { ShareLinkButton } from "../components/cloud/ShareLinkButton.jsx";
 import { ShareLinksCard } from "../components/cloud/ShareLinksCard.jsx";
+import { StepUpCard } from "../components/cloud/StepUpCard.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { api } from "../api.js";
 import { LINK_MANAGE_URL, useCheckoutReturn } from "../billing/checkout.js";
 import { accountSource, deleteLunaBackups, listLunas } from "../lib/cloudSource.js";
 import { unlockBackups } from "../lib/cloudUnlock.js";
-import { userRecordPart } from "@libreloom/ui/lib/cloud/cloudKeys.js";
+import { useStepUp } from "../hooks/useStepUp.js";
 
 function daysUntil(unixSeconds) {
   if (!unixSeconds) return null;
@@ -115,13 +115,9 @@ function CancelPaymentSection({ confirmCancel, setConfirmCancel, busy, onCancel,
   );
 }
 
-function BackupFilesCard({ me, paying, lunas, focusLunaId, reloadLunas, onNotice }) {
-  const [chosenId, setChosenId] = useState("");
+function BackupFilesCard({ me, paying, lunas, focusLunaId, reloadLunas, onNotice, chosenId, onChoose }) {
   // Decrypted backups for one Luna. Only shown while that Luna is still the chosen one.
   const [unlocked, setUnlocked] = useState(null);
-  // Bumped after a link is created so the links list reloads.
-  const [linkRefresh, setLinkRefresh] = useState(0);
-  const bump = () => setLinkRefresh((n) => n + 1);
 
   // The identity named by a "Past Lunas" link opens first.
   const focused = focusLunaId ? lunas?.find((luna) => luna.luna_id === focusLunaId) : null;
@@ -140,7 +136,7 @@ function BackupFilesCard({ me, paying, lunas, focusLunaId, reloadLunas, onNotice
 
   function choose(id) {
     setUnlocked(null);
-    setChosenId(id);
+    onChoose(id);
   }
 
   async function unlock(words) {
@@ -160,7 +156,7 @@ function BackupFilesCard({ me, paying, lunas, focusLunaId, reloadLunas, onNotice
     onNotice("These backups are deleted.");
     // A decrypted list in memory belongs to the identity just deleted.
     setUnlocked((current) => (current?.lunaId === id ? null : current));
-    setChosenId((current) => (current === id ? "" : current));
+    onChoose((current) => (current === id ? "" : current));
     // The account total stays as it is on purpose: it is a month-to-date average,
     // so a later sample begins to lower it.
     await reloadLunas();
@@ -169,8 +165,10 @@ function BackupFilesCard({ me, paying, lunas, focusLunaId, reloadLunas, onNotice
   let body = null;
 
   if (lunas) {
+    const shareCard = lunaId ? <ShareLinksCard key={lunaId} lunaId={lunaId} /> : null;
     const shownFiles = backups ? (
       <div className="space-y-4">
+        {shareCard}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-large-element bg-secondary px-4 py-2">
           <span className="inline-flex items-center gap-2 text-sm">
             <LockOpen className="size-4" aria-hidden="true" />
@@ -181,36 +179,16 @@ function BackupFilesCard({ me, paying, lunas, focusLunaId, reloadLunas, onNotice
             Lock
           </Button>
         </div>
-        <CloudBrowser
-          source={source}
-          backups={backups}
-          showPrivateArea
-          groupActions={(g) =>
-            g.startedBy ? (
-              <ShareLinkButton
-                lunaId={lunaId}
-                scope={{ kind: "user", value: userRecordPart(g.startedBy) }}
-                label={g.name}
-                onCreated={bump}
-              />
-            ) : null
-          }
-          backupActions={(b) => (
-            <ShareLinkButton
-              lunaId={lunaId}
-              scope={{ kind: "backup", value: b.protectionId }}
-              label={b.name}
-              onCreated={bump}
-            />
-          )}
-        />
-        <ShareLinksCard lunaId={lunaId} backups={backups} refreshKey={linkRefresh} />
+        <CloudBrowser source={source} backups={backups} showPrivateArea />
       </div>
     ) : (
-      <UnlockCard
-        description="Luna encrypts your backups, so names and files stay hidden until you type your recovery phrase. One phrase opens every backup you can open on this Luna."
-        onUnlock={unlock}
-      />
+      <div className="space-y-4">
+        {shareCard}
+        <UnlockCard
+          description="Type your recovery phrase. It opens the backups you have access to, and your own private backups."
+          onUnlock={unlock}
+        />
+      </div>
     );
 
     body = (
@@ -265,8 +243,10 @@ function BackupFilesCard({ me, paying, lunas, focusLunaId, reloadLunas, onNotice
   );
 }
 
-export function BackupsTab({ me, lunas, paired, onRefresh, reloadLunas, setError, error, focusLunaId = "" }) {
+export function BackupsTab({ me, lunas, paired, onRefresh, reloadLunas, setError, error, focusLunaId = "", stepUp }) {
+  const gate = stepUp || { ready: false, steppedUp: false, refresh: async () => {} };
   const [busy, setBusy] = useState(false);
+  const [chosenId, setChosenId] = useState("");
   const [confirmCancel, setConfirmCancel] = useState(false);
   // Calm, inline confirmation of a completed delete. The total is left alone on
   // purpose: it is a month-to-date average, and only a later sample starts to lower it.
@@ -330,14 +310,20 @@ export function BackupsTab({ me, lunas, paired, onRefresh, reloadLunas, setError
   );
 
   const filesCard = hasBackups ? (
-    <BackupFilesCard
-      me={me}
-      paying={paying}
-      lunas={lunas}
-      focusLunaId={focusLunaId}
-      reloadLunas={reloadLunas}
-      onNotice={setNotice}
-    />
+    gate.steppedUp ? (
+      <BackupFilesCard
+        me={me}
+        paying={paying}
+        lunas={lunas}
+        focusLunaId={focusLunaId}
+        reloadLunas={reloadLunas}
+        onNotice={setNotice}
+        chosenId={chosenId}
+        onChoose={setChosenId}
+      />
+    ) : gate.ready ? (
+      <StepUpCard stepUp={gate} />
+    ) : null
   ) : null;
 
   let billingCard;
@@ -457,6 +443,7 @@ export function BackupsTab({ me, lunas, paired, onRefresh, reloadLunas, setError
 
 export default function BackupsPage() {
   const { me, refresh } = useAuth();
+  const stepUp = useStepUp();
   const [searchParams] = useSearchParams();
   // "View backups" on the dashboard names the identity to open.
   const focusLunaId = searchParams.get("luna") || "";
@@ -497,7 +484,7 @@ export default function BackupsPage() {
           {checkout.error}
         </p>
       )}
-      <BackupsTab me={me} lunas={lunas} paired={paired} onRefresh={refresh} reloadLunas={reloadLunas} setError={setError} error={error} focusLunaId={focusLunaId} />
+      <BackupsTab me={me} lunas={lunas} paired={paired} onRefresh={refresh} reloadLunas={reloadLunas} setError={setError} error={error} focusLunaId={focusLunaId} stepUp={stepUp} />
     </Layout>
   );
 }

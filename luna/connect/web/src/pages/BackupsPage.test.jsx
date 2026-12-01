@@ -88,6 +88,7 @@ function renderTab(props) {
       reloadLunas={vi.fn()}
       setError={vi.fn()}
       error=""
+      stepUp={{ ready: true, steppedUp: true, refresh: vi.fn() }}
       {...props}
     />,
   );
@@ -412,15 +413,26 @@ describe("BackupsPage", () => {
     expect(screen.getAllByRole("region", { name: "Private backups" })).toHaveLength(1);
   });
 
-  it("offers a Share link button per group and per backup once unlocked", async () => {
-    unlockBackups.mockResolvedValue({ userIds: [], backups: [makeBackup()] });
+  it("shows one Share backups card while locked and after unlock", async () => {
     renderTab({ lunas: [HOME] });
+    expect(screen.getByText("Share backups")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Make a link" })).toBeTruthy();
+    expect(listShareLinks).toHaveBeenCalled();
+
+    unlockBackups.mockResolvedValue({ userIds: [], backups: [makeBackup()] });
     fireEvent.change(screen.getByLabelText("Recovery phrase"), { target: { value: "one two three" } });
     fireEvent.click(screen.getByRole("button", { name: "Unlock backups" }));
     expect(await screen.findByRole("button", { name: "Lock" })).toBeTruthy();
-    // One group (Alex) plus one backup (Photos).
-    expect(screen.getAllByRole("button", { name: "Share link" })).toHaveLength(2);
-    expect(listShareLinks).toHaveBeenCalled();
+    expect(screen.getAllByText("Share backups")).toHaveLength(1);
+  });
+
+  it("shows the step-up card instead of the backup files until confirmed", () => {
+    renderTab({
+      stepUp: { ready: true, steppedUp: false, refresh: vi.fn() },
+    });
+    expect(screen.getByTestId("backups-step-up")).toBeTruthy();
+    expect(screen.queryByTestId("backups-files")).toBeNull();
+    expect(screen.queryByLabelText("Recovery phrase")).toBeNull();
   });
 
   it("shows another identity's files only after Show files, and locks the first", async () => {
@@ -631,7 +643,12 @@ describe("BackupsPage opened from a Past Lunas link", () => {
       billing_status: "active",
       estimated_month: 0,
     };
-    api.mockResolvedValue({ devices: [] });
+    api.mockImplementation((path) => {
+      if (path === "/api/v1/account/step-up") {
+        return Promise.resolve({ stepped_up: true, expires_at: Math.floor(Date.now() / 1000) + 1800 });
+      }
+      return Promise.resolve({ devices: [] });
+    });
     accountSource.mockImplementation(() => ({ getPack: vi.fn() }));
     loadTree.mockResolvedValue([]);
   });

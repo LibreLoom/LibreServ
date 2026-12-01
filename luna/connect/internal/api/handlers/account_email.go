@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -19,17 +20,35 @@ import (
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
 
+// Email tokens have one purpose each. A verification token confirms the address;
+// a step-up token confirms the signed-in browser for sensitive backup actions.
+const (
+	emailPurposeVerify = "verify_email"
+	emailPurposeStepUp = "step_up"
+
+	verifyEmailTTL = 24 * time.Hour
+	stepUpTokenTTL = 10 * time.Minute
+
+	// StepUpTTL is how long one password plus email confirmation opens backup
+	// records and share-link controls in this browser session.
+	StepUpTTL = 30 * time.Minute
+
+	stepUpRequiredMessage = "Confirm it's you to see or share your backups."
+	stepUpWrongBrowser    = "Open this link in the browser where you asked to confirm it. Request a new link from that page."
+	stepUpSessionEnded    = "Your sign-in ended. Sign in again, then request a new confirmation link."
+)
+
 // errMailNotConfigured means this site has no email provider or API key, so a retry cannot help.
 var errMailNotConfigured = lunamail.ErrNotConfigured
 
 // mailNotSetUpMessage answers a send that failed because this site has no email provider.
 const mailNotSetUpMessage = "Email is not set up on this Luna Connect site. Contact support."
 
-// emailRateLimitOK enforces max 3 verification email sends per account per 60s.
-// Stored in guess_attempts so blue/green instances share the budget and a
-// restart does not reset it.
+// emailRateLimitOK enforces max 3 token emails per account per 60s. Both
+// purposes share the budget so neither can be used to flood an inbox. Stored in
+// guess_attempts so blue/green instances share it and a restart does not reset it.
 func emailRateLimitOK(db *database.DB, accountID string) bool {
-	return allowGuess(db, "email-verify:"+accountID, 3, 60)
+	return allowGuess(db, "email-token:"+accountID, 3, 60)
 }
 
 // RequireVerifiedEmail blocks product routes until the account email is confirmed.
@@ -50,38 +69,213 @@ func (h AccountHandler) RequireVerifiedEmail(next http.Handler) http.Handler {
 	})
 }
 
-// VerifyEmail confirms an account's email using a one-time token (public).
+// RequireStepUp blocks backup records and share-link controls until this browser
+// session passed the password plus emailed-link check recently. Pack downloads
+// stay open so a restore already under way is not cut off; pack ids only come
+// from records this gate protects, and packs are encrypted.
+func (h AccountHandler) RequireStepUp(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		acct, ok := AccountFrom(r.Context())
+		if !ok {
+			JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
+			return
+		}
+		if stepUpExpiresAt(acct, time.Now()) == 0 {
+			JSONError(w, http.StatusForbidden, stepUpRequiredMessage)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// stepUpExpiresAt returns when the session's step-up ends, or 0 when it has not
+// happened or has expired.
+func stepUpExpiresAt(acct Account, now time.Time) int64 {
+	if acct.SteppedUpAt <= 0 {
+		return 0
+	}
+	end := acct.SteppedUpAt + int64(StepUpTTL/time.Second)
+	if end <= now.Unix() {
+		return 0
+	}
+	return end
+}
+
+// StepUpStatus reports whether this browser session already passed step-up.
+func (h AccountHandler) StepUpStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	acct, ok := AccountFrom(r.Context())
+	if !ok {
+		JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
+		return
+	}
+	expiresAt := stepUpExpiresAt(acct, time.Now())
+	JSON(w, http.StatusOK, map[string]any{
+		"stepped_up": expiresAt > 0,
+		"expires_at": expiresAt,
+	})
+}
+
+// StepUpStart re-checks the account password, then emails a short-lived link
+// that confirms this browser session. The token is bound to the session cookie
+// and lives in the URL fragment, so it never reaches server logs.
+func (h AccountHandler) StepUpStart(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	acct, ok := AccountFrom(r.Context())
+	if !ok {
+		JSONError(w, http.StatusUnauthorized, "Sign in to continue.")
+		return
+	}
+	if !acct.EmailVerified {
+		JSONError(w, http.StatusForbidden, "Verify your email address first. Open the link in the verification email, or send a new one.")
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" {
+		JSONError(w, http.StatusBadRequest, "Enter your Luna Connect password to confirm it's you.")
+		return
+	}
+	if status, message := verifyAccountPassword(h.DB, r, acct, req.Password,
+		"That password is wrong. No confirmation email was sent."); status != 0 {
+		JSONError(w, status, message)
+		return
+	}
+	if expiresAt := stepUpExpiresAt(acct, time.Now()); expiresAt > 0 {
+		JSON(w, http.StatusOK, map[string]any{
+			"stepped_up": true,
+			"expires_at": expiresAt,
+			"message":    "You're already confirmed in this browser.",
+		})
+		return
+	}
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil || cookie.Value == "" {
+		JSONError(w, http.StatusUnauthorized, "Sign in again to continue.")
+		return
+	}
+	if !emailRateLimitOK(h.DB, acct.ID) {
+		JSONError(w, http.StatusTooManyRequests, "Too many emails sent. Wait a minute and try again.")
+		return
+	}
+	token, err := h.createEmailToken(r.Context(), acct.ID, emailPurposeStepUp, security.HashToken(cookie.Value))
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not send the confirmation email. Try again in a few minutes.")
+		return
+	}
+	if err := h.sendEmailTokenSync(acct.Email, token, emailPurposeStepUp, ""); err != nil {
+		slog.Error("failed to send step-up email", "error", err, "account", acct.ID)
+		if errors.Is(err, errMailNotConfigured) {
+			JSONError(w, http.StatusServiceUnavailable, mailNotSetUpMessage)
+			return
+		}
+		JSONError(w, http.StatusInternalServerError, "Could not send the confirmation email. Try again in a few minutes.")
+		return
+	}
+	JSON(w, http.StatusOK, map[string]any{
+		"sent":    true,
+		"email":   maskEmail(acct.Email),
+		"message": "Confirmation email sent to " + maskEmail(acct.Email) + ". Open it in this browser.",
+	})
+}
+
+// maskEmail keeps the first character of the local part so the page can say
+// which mailbox to check without printing the whole address.
+func maskEmail(email string) string {
+	local, domain, ok := strings.Cut(strings.TrimSpace(email), "@")
+	if !ok || domain == "" {
+		return "your email address"
+	}
+	if len(local) <= 1 {
+		return "*@" + domain
+	}
+	return local[:1] + "***@" + domain
+}
+
+// VerifyEmail consumes a one-time email token. A verification token marks the
+// address confirmed. A step-up token must be opened in the same browser session
+// that asked for it, and then opens backup actions there for StepUpTTL.
 func (h AccountHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Token string `json:"token"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Token) == "" {
-		JSONError(w, http.StatusBadRequest, "Open the verification link from your email, or request a new one.")
+		JSONError(w, http.StatusBadRequest, "Open the link from your email again, or request a new one.")
 		return
 	}
+	token := strings.TrimSpace(req.Token)
 
-	tokenHash := security.HashToken(req.Token)
-	var accountID string
-	err := h.DB.QueryRowContext(r.Context(),
-		`SELECT account_id FROM email_verification_tokens
-		 WHERE token_hash = ? AND expires_at > ?`,
-		tokenHash, time.Now().Unix()).Scan(&accountID)
+	accountID, purpose, sessionHash, ok, err := h.readEmailToken(r.Context(), token)
 	if err != nil {
-		JSONError(w, http.StatusBadRequest, "This verification link is invalid or has expired. Request a new one.")
+		JSONError(w, http.StatusInternalServerError, "Could not use this link. Request a new one and try again.")
+		return
+	}
+	if !ok {
+		JSONError(w, http.StatusBadRequest, "This link is invalid or has expired. Request a new one.")
 		return
 	}
 
-	if _, err := h.DB.ExecContext(r.Context(),
-		`UPDATE accounts SET email_verified = 1 WHERE id = ?`, accountID); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Could not verify your email. Request a new link and try again.")
-		return
+	switch purpose {
+	case emailPurposeVerify:
+		spent, err := h.deleteEmailToken(r.Context(), token)
+		if err != nil {
+			JSONError(w, http.StatusInternalServerError, "Could not use this link. Request a new one and try again.")
+			return
+		}
+		if !spent {
+			JSONError(w, http.StatusBadRequest, "This link is invalid or has expired. Request a new one.")
+			return
+		}
+		if _, err := h.DB.ExecContext(r.Context(),
+			`UPDATE accounts SET email_verified = 1 WHERE id = ?`, accountID); err != nil {
+			JSONError(w, http.StatusInternalServerError, "Could not verify your email. Request a new link and try again.")
+			return
+		}
+		JSON(w, http.StatusOK, map[string]any{
+			"purpose": emailPurposeVerify,
+			"message": "Your email is verified.",
+		})
+	case emailPurposeStepUp:
+		cookie, err := r.Cookie(sessionCookieName)
+		if err != nil || cookie.Value == "" {
+			JSONError(w, http.StatusBadRequest, stepUpWrongBrowser)
+			return
+		}
+		session := security.HashToken(cookie.Value)
+		if sessionHash == "" || session == "" || subtle.ConstantTimeCompare([]byte(session), []byte(sessionHash)) != 1 {
+			// Leave the token live: opening the email in the wrong browser must not
+			// burn the link the requesting browser still needs.
+			JSONError(w, http.StatusBadRequest, stepUpWrongBrowser)
+			return
+		}
+		spent, err := h.deleteEmailToken(r.Context(), token)
+		if err != nil {
+			JSONError(w, http.StatusInternalServerError, "Could not use this link. Request a new one and try again.")
+			return
+		}
+		if !spent {
+			JSONError(w, http.StatusBadRequest, "This link is invalid or has expired. Request a new one.")
+			return
+		}
+		res, err := h.DB.ExecContext(r.Context(),
+			`UPDATE sessions SET stepped_up_at = ? WHERE token_hash = ? AND account_id = ? AND expires_at > ?`,
+			time.Now().Unix(), session, accountID, time.Now().Unix())
+		if err != nil {
+			JSONError(w, http.StatusInternalServerError, "Could not confirm this browser. Try again.")
+			return
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			JSONError(w, http.StatusBadRequest, stepUpSessionEnded)
+			return
+		}
+		JSON(w, http.StatusOK, map[string]any{
+			"purpose": emailPurposeStepUp,
+			"message": "You're confirmed. Go back to the page where you asked to view or share backups.",
+		})
+	default:
+		JSONError(w, http.StatusBadRequest, "This link is not valid any more. Request a new one.")
 	}
-	_, _ = h.DB.ExecContext(r.Context(),
-		`DELETE FROM email_verification_tokens WHERE token_hash = ?`, tokenHash)
-
-	JSON(w, http.StatusOK, map[string]any{
-		"message": "Your email is verified.",
-	})
 }
 
 // ResendVerification sends a new verification email (authed, ungated).
@@ -110,12 +304,12 @@ func (h AccountHandler) ResendVerification(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	token, err := h.createEmailVerificationToken(r.Context(), acct.ID)
+	token, err := h.createEmailToken(r.Context(), acct.ID, emailPurposeVerify, "")
 	if err != nil {
 		JSONError(w, http.StatusInternalServerError, "Could not send the verification email. Try again in a few minutes.")
 		return
 	}
-	if err := h.sendVerificationEmailSync(acct.Email, token, req.Source); err != nil {
+	if err := h.sendEmailTokenSync(acct.Email, token, emailPurposeVerify, req.Source); err != nil {
 		slog.Error("failed to send verification email", "error", err, "account", acct.ID)
 		if errors.Is(err, errMailNotConfigured) {
 			JSONError(w, http.StatusServiceUnavailable, mailNotSetUpMessage)
@@ -209,12 +403,12 @@ func (h AccountHandler) UpdateEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := h.createEmailVerificationToken(r.Context(), acct.ID)
+	token, err := h.createEmailToken(r.Context(), acct.ID, emailPurposeVerify, "")
 	if err != nil {
 		JSONError(w, http.StatusInternalServerError, "Could not send the verification email. Try again in a few minutes.")
 		return
 	}
-	if err := h.sendVerificationEmailSync(req.Email, token, req.Source); err != nil {
+	if err := h.sendEmailTokenSync(req.Email, token, emailPurposeVerify, req.Source); err != nil {
 		slog.Error("failed to send verification email", "error", err, "account", acct.ID)
 		if errors.Is(err, errMailNotConfigured) {
 			JSONError(w, http.StatusServiceUnavailable, "Your new email is saved, but email is not set up on this Luna Connect site. Contact support.")
@@ -229,65 +423,134 @@ func (h AccountHandler) UpdateEmail(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h AccountHandler) createEmailVerificationToken(ctx context.Context, accountID string) (string, error) {
-	_, _ = h.DB.ExecContext(ctx, `DELETE FROM email_verification_tokens WHERE account_id = ?`, accountID)
-
-	token := security.RandomHex(32)
-	tokenHash := security.HashToken(token)
-	tokenID := security.NewID("evt")
-	now := time.Now().Unix()
-	_, err := h.DB.ExecContext(ctx,
-		`INSERT INTO email_verification_tokens (id, account_id, token_hash, expires_at, created_at)
-		 VALUES (?, ?, ?, ?, ?)`,
-		tokenID, accountID, tokenHash, now+24*3600, now)
+// createEmailToken replaces the account's outstanding token of the same purpose
+// and returns the new raw token. Only its hash is stored.
+func (h AccountHandler) createEmailToken(ctx context.Context, accountID, purpose, sessionHash string) (string, error) {
+	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM email_tokens WHERE account_id = ? AND purpose = ?`, accountID, purpose); err != nil {
+		return "", err
+	}
+	token := security.RandomHex(32)
+	now := time.Now()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO email_tokens (id, account_id, token_hash, purpose, session_hash, expires_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		security.NewID("emt"), accountID, security.HashToken(token), purpose, sessionHash,
+		now.Add(emailTokenTTL(purpose)).Unix(), now.Unix()); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
 		return "", err
 	}
 	return token, nil
 }
 
+func emailTokenTTL(purpose string) time.Duration {
+	if purpose == emailPurposeStepUp {
+		return stepUpTokenTTL
+	}
+	return verifyEmailTTL
+}
+
+// sendVerificationEmail sends a verification token in the background and logs a
+// delivery failure instead of failing the account action that triggered it.
 func (h AccountHandler) sendVerificationEmail(email, token, source string) {
-	if err := h.sendVerificationEmailSync(email, token, source); err != nil {
+	if err := h.sendEmailTokenSync(email, token, emailPurposeVerify, source); err != nil {
 		slog.Error("failed to send verification email", "error", err, "email", email)
 	}
 }
 
-func (h AccountHandler) sendVerificationEmailSync(email, token, source string) error {
+// readEmailToken returns a live token's row without spending it. Callers must
+// spend it with deleteEmailToken once they have checked everything they need.
+func (h AccountHandler) readEmailToken(ctx context.Context, token string) (accountID, purpose, sessionHash string, ok bool, err error) {
+	err = h.DB.QueryRowContext(ctx,
+		`SELECT account_id, purpose, session_hash FROM email_tokens
+		 WHERE token_hash = ? AND expires_at > ?`,
+		security.HashToken(token), time.Now().Unix()).Scan(&accountID, &purpose, &sessionHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", "", false, nil
+	}
+	if err != nil {
+		return "", "", "", false, err
+	}
+	return accountID, purpose, sessionHash, true, nil
+}
+
+// deleteEmailToken spends a token. Exactly one caller can win, so a replayed
+// link or two racing tabs still produce one confirmation.
+func (h AccountHandler) deleteEmailToken(ctx context.Context, token string) (bool, error) {
+	res, err := h.DB.ExecContext(ctx, `DELETE FROM email_tokens WHERE token_hash = ?`, security.HashToken(token))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// sendEmailTokenSync sends one token email and reports a provider failure to
+// the caller. Verification and step-up share the provider lookup, sender and
+// delivery call; only the words and the URL differ.
+func (h AccountHandler) sendEmailTokenSync(email, token, purpose, source string) error {
 	baseURL := strings.TrimRight(strings.TrimSpace(config.C.Server.BaseURL), "/")
 	if baseURL == "" {
 		baseURL = "https://connect.luna.libreloom.org"
 	}
-	verifyURL := baseURL + "/verify-email?token=" + url.QueryEscape(token)
-	if source == "onboarding" {
-		verifyURL += "&from=onboarding"
+
+	var (
+		subject string
+		heading string
+		intro   string
+		button  string
+		footer  string
+		linkURL string
+	)
+	switch purpose {
+	case emailPurposeStepUp:
+		subject = "Confirm it's you for Luna Connect"
+		heading = "Confirm it's you"
+		intro = "Open this link in the same browser where you asked to view or share backups."
+		button = "Confirm it's me"
+		footer = "This link expires in 10 minutes. If you did not ask for this, ignore this email."
+		linkURL = baseURL + "/verify-email#token=" + url.QueryEscape(token)
+	default:
+		subject = "Verify your email for Luna Connect"
+		heading = "Verify your email address"
+		intro = "Welcome to Luna Connect. Click the button to verify your email address."
+		button = "Verify my email"
+		footer = "This link expires in 24 hours. If you did not make a Luna Connect account, ignore this email."
+		linkURL = baseURL + "/verify-email?token=" + url.QueryEscape(token)
+		if source == "onboarding" {
+			linkURL += "&from=onboarding"
+		}
 	}
 
 	htmlBody := fmt.Sprintf(`<!DOCTYPE html>
 <html>
 <body style="font-family: sans-serif; max-width: 480px; margin: 0 auto; padding: 20px;">
-  <h2 style="color: #333;">Verify your email address</h2>
-  <p style="color: #555; line-height: 1.6;">
-    Welcome to Luna Connect. Click the button to verify your email address.
-  </p>
+  <h2 style="color: #333;">%s</h2>
+  <p style="color: #555; line-height: 1.6;">%s</p>
   <p style="text-align: center; margin: 30px 0;">
     <a href="%s" style="background: #000; color: #fff; padding: 12px 32px; border-radius: 9999px; text-decoration: none; font-family: monospace;">
-      Verify my email
+      %s
     </a>
   </p>
   <p style="color: #888; font-size: 13px;">
     If the button does not work, copy this link into your browser:<br>
     <a href="%s" style="color: #666;">%s</a>
   </p>
-  <p style="color: #888; font-size: 13px;">
-    This link expires in 24 hours. If you did not make a Luna Connect account, ignore this email.
-  </p>
+  <p style="color: #888; font-size: 13px;">%s</p>
 </body>
-</html>`, verifyURL, verifyURL, verifyURL)
+</html>`, heading, intro, linkURL, button, linkURL, linkURL, footer)
 
 	if h.Mail == nil {
 		return fmt.Errorf("%w: no email provider configured. Add Nightmail in Admin -> Connections", errMailNotConfigured)
 	}
-	if err := h.Mail.SendHTML(email, "Verify your email for Luna Connect", htmlBody, ""); err != nil {
+	if err := h.Mail.SendHTML(email, subject, htmlBody, ""); err != nil {
 		if errors.Is(err, errMailNotConfigured) {
 			return fmt.Errorf("%w: no email provider configured. Add Nightmail in Admin -> Connections", err)
 		}

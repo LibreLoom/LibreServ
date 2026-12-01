@@ -6,7 +6,6 @@ import { getShareInfo, shareSource } from "../lib/cloudSource.js";
 import { unlockBackups } from "../lib/cloudUnlock.js";
 import { formatWhen } from "../lib/cloudTree.js";
 import { tokenFromHash } from "../lib/shareLinks.js";
-import { userRecordPart } from "@libreloom/ui/lib/cloud/cloudKeys.js";
 
 /**
  * Public page for a share link. The link alone opens nothing: the recovery phrase is always required.
@@ -35,19 +34,10 @@ export default function SharePage() {
 
   async function onUnlock(words) {
     const source = shareSource(token, info.luna_id);
+    // requireLatest keeps the saved-access-list promise: a phrase with only an
+    // older copy does not show that shared backup here.
     const res = await unlockBackups(source, words, { requireLatest: true });
-    if (info.scope.kind === "user") {
-      if (!res.userIds.some((id) => userRecordPart(id) === info.scope.value)) {
-        throw new Error(
-          "This recovery phrase belongs to someone else. Use the phrase of the person these backups were shared for.",
-        );
-      }
-      setUnlocked({ source, backups: res.backups });
-      return;
-    }
-    // A folder or backup link shows only that backup, so no other person's private items belong here.
-    const backups = res.backups.filter((b) => !b.private && b.protectionId === info.scope.value);
-    setUnlocked({ source, backups });
+    setUnlocked({ source, backups: res.backups });
   }
 
   let body;
@@ -86,11 +76,7 @@ export default function SharePage() {
         </p>
         <UnlockCard
           testId="share-unlock"
-          description={
-            info.scope.kind === "user"
-              ? "Type the recovery phrase of the person whose backups these are."
-              : "Type your recovery phrase."
-          }
+          description="Type your recovery phrase. It opens the backups you have access to, and your own private backups."
           onUnlock={onUnlock}
         />
       </div>
