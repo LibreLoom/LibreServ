@@ -1,0 +1,1199 @@
+// Owned by task C4.
+//! The setup routes for a `.lunamailbak` file.
+//!
+//! The wizard asks four things: who hosts the address, whether a sign-in works,
+//! which folders to keep, and how often to check. These handlers answer those
+//! questions without storing anything until [`finish`], except for the
+//! Microsoft refresh token, which [`microsoft_poll`] saves the moment Microsoft
+//! hands it over.
+//!
+//! Microsoft's device code is a long secret that only this process polls with,
+//! so it lives in a small in-memory map keyed by the file id, never in the file
+//! or the credential store. A restart loses it, and the poll answers `expired`
+//! so the wizard shows "Get a new code".
+//!
+//! The routes in [`router`] are merged into the feature's router by
+//! `api::mailbak::router`; see `NEEDS.md`.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::routing::{post, put};
+use axum::{Extension, Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::AppState;
+use crate::access::CAP_EDIT;
+use crate::api::mailbak::{OpenedFile, mailbak_error, off_thread, open_file};
+use crate::api::response::json_error;
+use crate::auth::CurrentUser;
+use crate::mailbak::auth::microsoft::{DeviceCode, MicrosoftSignIn, PollResult, xoauth2_string};
+use crate::mailbak::auth::password::Credential;
+use crate::mailbak::dns::{self, Security};
+use crate::mailbak::errors::MailbakError;
+use crate::mailbak::imap::client::Client;
+use crate::mailbak::imap::tls::TlsPolicy;
+use crate::mailbak::imap::wire::Folder;
+use crate::mailbak::provider::{self, Provider, SigninMethod};
+use crate::mailbak::registry;
+use crate::mailbak::store::Settings;
+use crate::secrets;
+
+/// The route answer shape both the error string and the code use.
+type ApiError = (StatusCode, Json<Value>);
+
+/// Every resolver question gives up after this, so a dead network cannot hold
+/// the wizard's "Email address" step for long.
+const DNS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A mail server that accepts TLS but never answers is still unreachable.
+const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The one security value the IMAP client speaks: TLS from the first byte.
+const TLS: &str = "tls";
+
+/// The setup routes, as `api::mailbak::router` merges them.
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/mailbak/setup/check-address", post(check_address))
+        .route("/api/v1/mailbak/setup/test", post(test_server))
+        .route(
+            "/api/v1/mailbak/setup/microsoft/start",
+            post(microsoft_start),
+        )
+        .route("/api/v1/mailbak/setup/microsoft/poll", post(microsoft_poll))
+        .route("/api/v1/mailbak/setup/finish", put(finish))
+        .route("/api/v1/mailbak/setup/credentials", put(credentials))
+}
+
+/// `drive_id` and `path` name the file, like every route in this feature.
+#[derive(Debug, Deserialize)]
+struct FileQuery {
+    drive_id: String,
+    path: String,
+}
+
+// ── check-address ──────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+struct CheckAddressBody {
+    address: String,
+}
+
+/// `POST /setup/check-address` — who hosts this address, and how to sign in.
+async fn check_address(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(file): Query<FileQuery>,
+    Json(body): Json<CheckAddressBody>,
+) -> Result<Json<Value>, ApiError> {
+    // The wizard checks as it types, so only a file the person may edit is
+    // looked into. Nothing is written here beyond the schema an empty
+    // `.lunamailbak` file needs to become a backup, and the connection is
+    // dropped before the DNS lookup.
+    let _ = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+    let (_, domain) = address_parts(&body.address)?;
+    let checked = tokio::task::spawn_blocking(move || check_answer(&domain))
+        .await
+        .map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The address check stopped before it finished. Try again.",
+            )
+        })??;
+    Ok(Json(checked))
+}
+
+/// The `check-address` answer, from the domain's MX records.
+fn check_answer(domain: &str) -> Result<Value, ApiError> {
+    let mx = dns::lookup_mx(domain, DNS_TIMEOUT).map_err(mailbak_error)?;
+    let Some(first) = mx.first() else {
+        return Err(mailbak_error(MailbakError::NoMailServers {
+            domain: domain.to_string(),
+        }));
+    };
+    let chosen = provider::for_mx_host(&first.host);
+    if chosen.unsupported {
+        return Err(mailbak_error(MailbakError::ProviderUnsupported));
+    }
+    let (host, port, security) = server_for(&chosen, domain);
+    Ok(json!({
+        "domain": domain,
+        "provider": chosen.id,
+        "provider_name": chosen.name,
+        "mx_host": first.host.clone(),
+        "signin": chosen.signin.as_str(),
+        "server": {
+            "host": host,
+            "port": port,
+            "security": security.as_str(),
+        },
+        "help": help_for(&chosen, domain),
+        "warning": chosen.warning,
+    }))
+}
+
+/// The server a provider uses. A known provider has one; the generic fallback
+/// is a best guess from the domain's own autoconfig file or an `_imaps` SRV
+/// record, and `imap.<domain>` when neither exists.
+fn server_for(chosen: &Provider, domain: &str) -> (String, u16, Security) {
+    if !chosen.imap_host.is_empty() {
+        return (
+            chosen.imap_host.to_string(),
+            chosen.imap_port,
+            Security::Tls,
+        );
+    }
+    if let Some(autoconfig) = dns::fetch_autoconfig(domain)
+        && autoconfig.security == Security::Tls
+    {
+        return (autoconfig.host, autoconfig.port, Security::Tls);
+    }
+    let srv_name = format!("_imaps._tcp.{domain}");
+    if let Some(srv) = dns::lookup_srv(&srv_name, DNS_TIMEOUT)
+        .into_iter()
+        .min_by_key(|srv| srv.priority)
+    {
+        return (srv.target, srv.port, Security::Tls);
+    }
+    (format!("imap.{domain}"), 993, Security::Tls)
+}
+
+/// The help link the sign-in step shows, or `null` when Outlook needs none.
+fn help_for(chosen: &Provider, domain: &str) -> Value {
+    if let Some(url) = chosen.help_url {
+        json!({ "kind": "vendor", "url": url })
+    } else if chosen.id == "outlook" {
+        json!({ "kind": null, "url": null })
+    } else {
+        json!({ "kind": "chatgpt", "url": provider::chatgpt_help(domain) })
+    }
+}
+
+// ── test ───────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+struct TestBody {
+    address: String,
+    #[serde(default)]
+    signin: String,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    host: Option<String>,
+    #[serde(default)]
+    port: Option<u16>,
+    #[serde(default)]
+    security: Option<String>,
+    #[serde(default)]
+    trust_fingerprint: Option<String>,
+}
+
+/// Everything the blocking part of a test needs, owned so it can move to a
+/// worker thread.
+struct TestPlan {
+    host: String,
+    port: u16,
+    username: String,
+    credential: Credential,
+    signin: SigninMethod,
+    /// Names the provider's refusal sentence (Fastmail, Yahoo).
+    provider_id: &'static str,
+    trust_fingerprint: Option<String>,
+    microsoft: Option<MicrosoftSignIn>,
+}
+
+/// `POST /setup/test` — reach the server, sign in, and list the folders.
+///
+/// Testing stores nothing: the password is used and dropped, and a folder
+/// count is read with `EXAMINE`, never written to the file.
+async fn test_server(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(file): Query<FileQuery>,
+    Json(body): Json<TestBody>,
+) -> Result<Json<Value>, ApiError> {
+    let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+    let (_, domain) = address_parts(&body.address)?;
+    check_security(body.security.as_deref())?;
+
+    let chosen = provider_for_test(&domain, body.host.as_deref());
+    if chosen.unsupported {
+        return Err(mailbak_error(MailbakError::ProviderUnsupported));
+    }
+    let signin = match body.signin.trim() {
+        "" => chosen.signin,
+        value => signin_from(value).ok_or_else(|| bad_request("Pick a sign-in method."))?,
+    };
+    let (host, port) = host_and_port(body.host.as_deref(), body.port, &chosen, &domain);
+
+    let credential = test_credential(&state, &opened, signin, body.password.as_deref())?;
+    let username = saved_username(
+        body.username.as_deref(),
+        opened.store.meta("username").ok().flatten(),
+        &body.address,
+    );
+    let microsoft = match signin {
+        SigninMethod::Microsoft => {
+            let file_id = opened.file_id().map_err(mailbak_error)?;
+            Some(MicrosoftSignIn::new(state.data_dir.as_path(), file_id))
+        }
+        _ => None,
+    };
+
+    let plan = TestPlan {
+        host,
+        port,
+        username,
+        credential,
+        signin,
+        provider_id: chosen.id,
+        trust_fingerprint: body.trust_fingerprint,
+        microsoft,
+    };
+    // The file is not touched while the server is tested, so its connection
+    // goes back before the blocking work starts.
+    drop(opened);
+    let outcome = tokio::task::spawn_blocking(move || run_test(plan))
+        .await
+        .map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The connection test stopped before it finished. Try again.",
+            )
+        })?
+        .map_err(TestFailure::into_api_error)?;
+    Ok(Json(outcome.into_json()))
+}
+
+/// The steps the test reached, in order, and the folders it found.
+struct TestOutcome {
+    steps: Vec<Value>,
+    folders: Vec<Value>,
+}
+
+impl TestOutcome {
+    fn into_json(self) -> Value {
+        json!({ "steps": self.steps, "folders": self.folders })
+    }
+}
+
+/// A failed test: the error the contract sends, plus the steps reached so the
+/// wizard can show where it stopped.
+struct TestFailure {
+    error: MailbakError,
+    steps: Vec<Value>,
+}
+
+impl TestFailure {
+    fn into_api_error(self) -> ApiError {
+        let mut body = json!({
+            "error": self.error.message(),
+            "code": self.error.code(),
+            "steps": self.steps,
+        });
+        if let MailbakError::CertificateNotTrusted { fingerprint } = &self.error {
+            body["fingerprint"] = json!(fingerprint);
+        }
+        (self.error.status(), Json(body))
+    }
+}
+
+/// Connect, sign in, list the folders and read each folder's message count.
+fn run_test(plan: TestPlan) -> Result<TestOutcome, TestFailure> {
+    let policy = match &plan.trust_fingerprint {
+        Some(fingerprint) if !fingerprint.trim().is_empty() => {
+            TlsPolicy::PinnedFingerprint(fingerprint.clone())
+        }
+        _ => TlsPolicy::WebPki,
+    };
+
+    let mut steps = Vec::new();
+    let mut client = match Client::connect(&plan.host, plan.port, &policy, IMAP_CONNECT_TIMEOUT) {
+        Ok(client) => client,
+        Err(error) => {
+            return Err(TestFailure {
+                error,
+                steps: vec![step("Reached the server", false)],
+            });
+        }
+    };
+    steps.push(step("Reached the server", true));
+
+    let signed_in = match plan.signin {
+        SigninMethod::Microsoft => match plan.microsoft.as_ref() {
+            Some(sign_in) if matches!(&plan.credential, Credential::MicrosoftRefresh(_)) => {
+                match sign_in.refresh(plan.credential.secret()) {
+                    Ok(access) => {
+                        let sasl = xoauth2_string(&plan.username, access.token());
+                        client.authenticate_xoauth2(sasl.as_str())
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            _ => Err(MailbakError::NeedsReconnect),
+        },
+        SigninMethod::AppPassword | SigninMethod::Password => {
+            client.login(&plan.username, plan.credential.secret())
+        }
+    };
+    if let Err(error) = signed_in {
+        let error = if plan.signin == SigninMethod::Microsoft {
+            error
+        } else if error == MailbakError::SignInRefused {
+            // Fastmail's Basic plan and Yahoo's ordinary password need their
+            // own sentence, not the generic one.
+            MailbakError::sign_in_refused(plan.provider_id)
+        } else {
+            error
+        };
+        steps.push(step("Signed in", false));
+        return Err(TestFailure { error, steps });
+    }
+    steps.push(step("Signed in", true));
+
+    let folders = match client.list() {
+        Ok(folders) => folders,
+        Err(error) => {
+            steps.push(step("Found the folders", false));
+            return Err(TestFailure { error, steps });
+        }
+    };
+
+    let mut items = Vec::new();
+    for folder in folders {
+        if has_noselect(&folder) {
+            continue;
+        }
+        let count = client
+            .examine(&folder.name)
+            .map_or(0, |mailbox| mailbox.exists);
+        items.push(folder_json(&folder, count));
+    }
+    steps.push(step(&found_label(items.len()), true));
+    client.logout();
+
+    Ok(TestOutcome {
+        steps,
+        folders: items,
+    })
+}
+
+/// The credential a test signs in with: the one typed into the wizard, or the
+/// saved one when Settings re-tests a finished backup.
+fn test_credential(
+    state: &AppState,
+    opened: &OpenedFile,
+    signin: SigninMethod,
+    password: Option<&str>,
+) -> Result<Credential, ApiError> {
+    if let Some(password) = password.filter(|password| !password.trim().is_empty()) {
+        if signin == SigninMethod::Microsoft {
+            return Err(bad_request(
+                "Microsoft sign-in uses a code, not a password.",
+            ));
+        }
+        return Ok(credential_from_password(signin, password));
+    }
+    let Some(file_id) = opened
+        .store
+        .meta("file_id")
+        .map_err(mailbak_error)?
+        .filter(|id| !id.trim().is_empty())
+    else {
+        return Err(mailbak_error(MailbakError::NeedsReconnect));
+    };
+    let credential = secrets::load_mail_credential(&state.data_dir, &file_id)
+        .map_err(|error| internal("could not read the saved sign-in", error))?
+        .ok_or_else(|| mailbak_error(MailbakError::NeedsReconnect))?;
+    let wrong_kind = match signin {
+        SigninMethod::Microsoft => matches!(&credential, Credential::Password(_)),
+        SigninMethod::AppPassword | SigninMethod::Password => {
+            matches!(&credential, Credential::MicrosoftRefresh(_))
+        }
+    };
+    if wrong_kind {
+        return Err(mailbak_error(MailbakError::NeedsReconnect));
+    }
+    Ok(credential)
+}
+
+/// The provider a test is aimed at. A known server host wins; otherwise the
+/// address's MX records decide, so Fastmail on a custom domain still gets
+/// Fastmail's refusal sentence. An offline lookup falls back to generic, which
+/// only changes the words, not the attempt.
+fn provider_for_test(domain: &str, host: Option<&str>) -> Provider {
+    if let Some(host) = host {
+        let host = host.trim().trim_end_matches('.');
+        for id in ["fastmail", "gmail", "icloud", "yahoo", "outlook"] {
+            if let Some(chosen) = provider::by_id(id)
+                && chosen.imap_host.eq_ignore_ascii_case(host)
+            {
+                return chosen;
+            }
+        }
+    }
+    if let Ok(mx) = dns::lookup_mx(domain, DNS_TIMEOUT)
+        && let Some(first) = mx.first()
+    {
+        return provider::for_mx_host(&first.host);
+    }
+    provider::by_id("generic").expect("the generic provider is in the table")
+}
+
+/// The host and port for a test or a finish. The wizard sends both; the
+/// fallback is the provider's own server, or the generic best guess.
+fn host_and_port(
+    host: Option<&str>,
+    port: Option<u16>,
+    chosen: &Provider,
+    domain: &str,
+) -> (String, u16) {
+    let (default_host, default_port, _) = server_for(chosen, domain);
+    let host = host
+        .map(|host| host.trim().trim_end_matches('.').to_string())
+        .filter(|host| !host.is_empty())
+        .unwrap_or(default_host);
+    (host, port.unwrap_or(default_port))
+}
+
+// ── Microsoft device-code sign-in ──────────────────────────────────────────
+
+/// The device codes this process is polling, keyed by the backup's file id.
+/// The long device code itself never leaves this map.
+static DEVICE_CODES: OnceLock<Mutex<HashMap<String, DeviceCode>>> = OnceLock::new();
+
+fn device_codes() -> &'static Mutex<HashMap<String, DeviceCode>> {
+    DEVICE_CODES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// `POST /setup/microsoft/start` — ask Microsoft for a code to show.
+async fn microsoft_start(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(file): Query<FileQuery>,
+) -> Result<Json<Value>, ApiError> {
+    off_thread(move || {
+        let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+        let file_id = ensure_file_id(&mut opened)?;
+        drop(opened);
+        let code = crate::mailbak::auth::microsoft::start().map_err(mailbak_error)?;
+        let body = json!({
+            "user_code": code.user_code.clone(),
+            "verify_url": code.verify_url.clone(),
+            "expires_in": code.expires_in,
+            "interval": code.interval,
+        });
+        let mut codes = device_codes()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A code is good for fifteen minutes; anything older is dead weight.
+        codes.retain(|_, pending| !pending.expired());
+        codes.insert(file_id, code);
+        Ok(Json(body))
+    })
+    .await
+}
+
+/// `POST /setup/microsoft/poll` — has the person finished at Microsoft's page?
+///
+/// `done` means the refresh token is already saved as this backup's credential;
+/// `expired` covers both a code Microsoft retired and a Luna that restarted.
+async fn microsoft_poll(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(file): Query<FileQuery>,
+) -> Result<Json<Value>, ApiError> {
+    off_thread(move || {
+        let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+        let file_id = ensure_file_id(&mut opened)?;
+        drop(opened);
+        let pending = device_codes()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&file_id)
+            .cloned();
+        let Some(code) = pending else {
+            return Ok(Json(json!({ "status": "expired" })));
+        };
+
+        let sign_in = MicrosoftSignIn::new(state.data_dir.as_path(), file_id.clone());
+        let result = sign_in.poll(&code).map_err(mailbak_error)?;
+        let status = match result {
+            PollResult::Waiting => "waiting",
+            PollResult::Done => "done",
+            PollResult::Expired => "expired",
+            PollResult::Denied => "denied",
+        };
+        if !matches!(result, PollResult::Waiting) {
+            device_codes()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&file_id);
+        }
+        Ok(Json(json!({ "status": status })))
+    })
+    .await
+}
+
+// ── finish and credentials ─────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+struct FinishBody {
+    address: String,
+    provider: String,
+    signin: String,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    host: Option<String>,
+    #[serde(default)]
+    port: Option<u16>,
+    #[serde(default)]
+    security: Option<String>,
+    #[serde(default)]
+    trust_fingerprint: Option<String>,
+    #[serde(default)]
+    folders: Vec<String>,
+    #[serde(default = "default_schedule")]
+    schedule: String,
+    #[serde(default = "default_true")]
+    index_search: bool,
+    #[serde(default = "default_true")]
+    index_ocr: bool,
+    #[serde(default = "default_true")]
+    index_photos: bool,
+}
+
+fn default_schedule() -> String {
+    "1h".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// `PUT /setup/finish` — save the account and settings, then make the file a
+/// registered backup.
+///
+/// The first sync is the scheduler's job: the new registry row has no
+/// `last_sync_at`, so the next scheduler tick (C2) starts it at once.
+async fn finish(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(file): Query<FileQuery>,
+    Json(body): Json<FinishBody>,
+) -> Result<Json<Value>, ApiError> {
+    off_thread(move || finish_blocking(state, user, file, body)).await
+}
+
+fn finish_blocking(
+    state: AppState,
+    user: CurrentUser,
+    file: FileQuery,
+    body: FinishBody,
+) -> Result<Json<Value>, ApiError> {
+    let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+    let (address_local, domain) = address_parts(&body.address)?;
+    let address = format!("{address_local}@{domain}");
+    check_security(body.security.as_deref())?;
+
+    let chosen =
+        provider::by_id(&body.provider).ok_or_else(|| bad_request("Choose a mail provider."))?;
+    if chosen.unsupported {
+        return Err(mailbak_error(MailbakError::ProviderUnsupported));
+    }
+    let signin = signin_from(&body.signin).ok_or_else(|| bad_request("Pick a sign-in method."))?;
+    if body.folders.is_empty() {
+        return Err(bad_request("Pick at least one folder to back up."));
+    }
+    if !registry::SCHEDULES.contains(&body.schedule.as_str()) {
+        return Err(bad_request("Pick a backup schedule."));
+    }
+
+    let (host, port) = host_and_port(body.host.as_deref(), body.port, &chosen, &domain);
+    let username = saved_username(
+        body.username.as_deref(),
+        opened.store.meta("username").ok().flatten(),
+        &address,
+    );
+    let file_id = ensure_file_id(&mut opened)?;
+    save_finish_credential(&state, &file_id, signin, body.password.as_deref())?;
+
+    // `finish` is also how someone re-enters a password after `reconnect`, so a
+    // clean save clears the old problem and the pause that came with it.
+    let created_at = opened
+        .store
+        .meta("created_at")
+        .map_err(mailbak_error)?
+        .unwrap_or_else(|| crate::db::now_unix().to_string());
+    let settings = Settings {
+        folders: body.folders,
+        schedule: body.schedule.clone(),
+        paused: false,
+        index_search: body.index_search,
+        index_ocr: body.index_ocr,
+        index_photos: body.index_photos,
+    };
+    opened
+        .store
+        .set_meta_many(&[
+            ("address", address),
+            ("provider", chosen.id.to_string()),
+            ("signin", signin.as_str().to_string()),
+            ("host", host),
+            ("port", port.to_string()),
+            ("security", TLS.to_string()),
+            ("username", username),
+            (
+                "cert_fingerprint",
+                body.trust_fingerprint.unwrap_or_default(),
+            ),
+            ("created_at", created_at),
+            ("last_error_code", String::new()),
+            ("last_error_text", String::new()),
+        ])
+        .map_err(mailbak_error)?;
+    opened
+        .store
+        .save_settings(&settings)
+        .map_err(mailbak_error)?;
+
+    register_backup(
+        &state,
+        &user,
+        &file.drive_id,
+        &file.path,
+        &file_id,
+        &settings.schedule,
+    );
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Save the credential the wizard collected. Microsoft's refresh token was
+/// already saved by the poll, so finish only checks that it is there.
+fn save_finish_credential(
+    state: &AppState,
+    file_id: &str,
+    signin: SigninMethod,
+    password: Option<&str>,
+) -> Result<(), ApiError> {
+    if signin == SigninMethod::Microsoft {
+        return match secrets::load_mail_credential(&state.data_dir, file_id)
+            .map_err(|error| internal("could not read the saved sign-in", error))?
+        {
+            Some(Credential::MicrosoftRefresh(_)) => Ok(()),
+            _ => Err(mailbak_error(MailbakError::NeedsReconnect)),
+        };
+    }
+    let password = password
+        .filter(|password| !password.trim().is_empty())
+        .ok_or_else(|| {
+            bad_request(match signin {
+                SigninMethod::AppPassword => "Enter the app password for this mailbox.",
+                _ => "Enter the password for this mailbox.",
+            })
+        })?;
+    save_credential(state, file_id, &credential_from_password(signin, password))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CredentialsBody {
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    host: Option<String>,
+    #[serde(default)]
+    port: Option<u16>,
+    #[serde(default)]
+    security: Option<String>,
+    #[serde(default)]
+    trust_fingerprint: Option<String>,
+}
+
+/// `PUT /setup/credentials` — replace a lost password, or confirm a Microsoft
+/// sign-in that the poll just finished.
+///
+/// The contract lists `{ "password" }` and `{}`; the server fields are accepted
+/// too because Settings' "Edit server details" saves through this route.
+async fn credentials(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(file): Query<FileQuery>,
+    Json(body): Json<CredentialsBody>,
+) -> Result<Json<Value>, ApiError> {
+    off_thread(move || credentials_blocking(state, user, file, body)).await
+}
+
+fn credentials_blocking(
+    state: AppState,
+    user: CurrentUser,
+    file: FileQuery,
+    body: CredentialsBody,
+) -> Result<Json<Value>, ApiError> {
+    let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+    let address = opened.store.meta("address").map_err(mailbak_error)?;
+    let signin = opened.store.meta("signin").map_err(mailbak_error)?;
+    let (Some(address), Some(signin)) = (address, signin) else {
+        return Err(mailbak_error(MailbakError::NotSetUp));
+    };
+    if address.trim().is_empty() || signin.trim().is_empty() {
+        return Err(mailbak_error(MailbakError::NotSetUp));
+    }
+    check_security(body.security.as_deref())?;
+
+    let file_id = ensure_file_id(&mut opened)?;
+    if let Some(password) = body.password.as_deref().filter(|p| !p.trim().is_empty()) {
+        let credential = match signin.as_str() {
+            "microsoft" => {
+                return Err(bad_request(
+                    "Microsoft sign-in uses a code, not a password.",
+                ));
+            }
+            "app_password" => Credential::app_password(password),
+            _ => Credential::password(password),
+        };
+        save_credential(&state, &file_id, &credential)?;
+    } else if secrets::load_mail_credential(&state.data_dir, &file_id)
+        .map_err(|error| internal("could not read the saved sign-in", error))?
+        .is_none()
+    {
+        return Err(mailbak_error(MailbakError::NeedsReconnect));
+    }
+
+    let mut values: Vec<(&str, String)> = vec![
+        ("last_error_code", String::new()),
+        ("last_error_text", String::new()),
+    ];
+    if let Some(host) = clean(body.host) {
+        values.push(("host", host));
+    }
+    if let Some(port) = body.port {
+        values.push(("port", port.to_string()));
+    }
+    if let Some(username) = clean(body.username) {
+        values.push(("username", username));
+    }
+    if body.security.is_some() {
+        values.push(("security", TLS.to_string()));
+    }
+    if let Some(fingerprint) = body.trust_fingerprint {
+        values.push(("cert_fingerprint", fingerprint));
+    }
+    opened.store.set_meta_many(&values).map_err(mailbak_error)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Add the backup to its drive's registry, where the scheduler finds it.
+///
+/// Never fails the request: the settings in the file are already saved, and a
+/// registry that cannot be written is rebuilt from a drive scan or the next
+/// open.
+fn register_backup(
+    state: &AppState,
+    user: &CurrentUser,
+    drive_id: &str,
+    path: &str,
+    file_id: &str,
+    schedule: &str,
+) {
+    let drive_row = {
+        let conn = match state.db.lock() {
+            Ok(conn) => conn,
+            Err(_) => {
+                tracing::warn!("could not register an email backup: the drive database is busy");
+                return;
+            }
+        };
+        match crate::db::get_drive(&conn, drive_id) {
+            Ok(Some(drive)) => drive,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(error = %error, "could not read the drive for an email backup");
+                return;
+            }
+        }
+    };
+    if drive_row.locked
+        || drive_row.mount_point.is_empty()
+        || drive_row.state == "missing"
+        || drive_row.state == "ejected"
+    {
+        return;
+    }
+    let drive = match crate::drives::drive_db::open(std::path::Path::new(&drive_row.mount_point)) {
+        Ok(drive) => drive,
+        Err(error) => {
+            tracing::warn!(error = %error, "could not open a drive to register an email backup");
+            return;
+        }
+    };
+    if let Err(error) = registry::register(&drive, file_id, path, &user.id) {
+        tracing::warn!(error = %error, "could not register an email backup");
+    }
+    if let Err(error) = registry::set_schedule(&drive, file_id, schedule) {
+        tracing::warn!(error = %error, "could not store an email backup's schedule");
+    }
+    let _ = registry::set_paused(&drive, file_id, false);
+}
+
+// ── small helpers ──────────────────────────────────────────────────────────
+
+/// Split an address into its local part and its lower-case domain.
+fn address_parts(address: &str) -> Result<(String, String), ApiError> {
+    let trimmed = address.trim();
+    let Some((local, domain)) = trimmed.rsplit_once('@') else {
+        return Err(bad_request("Enter an email address like name@example.com."));
+    };
+    let local = local.trim();
+    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    if local.is_empty() || domain.is_empty() || domain.contains(char::is_whitespace) {
+        return Err(bad_request("Enter an email address like name@example.com."));
+    }
+    Ok((local.to_string(), domain))
+}
+
+/// The sign-in method a draft string names.
+fn signin_from(value: &str) -> Option<SigninMethod> {
+    match value.trim() {
+        "app_password" => Some(SigninMethod::AppPassword),
+        "microsoft" => Some(SigninMethod::Microsoft),
+        "password" => Some(SigninMethod::Password),
+        _ => None,
+    }
+}
+
+/// Build the credential for a typed password, keeping app-password spacing
+/// rules (`Credential::app_password` drops the display spaces).
+fn credential_from_password(signin: SigninMethod, password: &str) -> Credential {
+    match signin {
+        SigninMethod::AppPassword => Credential::app_password(password),
+        _ => Credential::password(password),
+    }
+}
+
+/// Store a credential, with the file id as the only key.
+fn save_credential(
+    state: &AppState,
+    file_id: &str,
+    credential: &Credential,
+) -> Result<(), ApiError> {
+    secrets::save_mail_credential(&state.data_dir, file_id, credential)
+        .map_err(|error| internal("could not save the sign-in", error))
+}
+
+/// The backup's file id, created on first use. The id names the credential
+/// file and the registry row, so a copy that keeps it shares the sign-in and
+/// a restored file asks to sign in again.
+fn ensure_file_id(opened: &mut OpenedFile) -> Result<String, ApiError> {
+    if let Some(id) = opened
+        .store
+        .meta("file_id")
+        .map_err(mailbak_error)?
+        .filter(|id| !id.trim().is_empty())
+    {
+        return Ok(id);
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    opened
+        .store
+        .set_setting("file_id", &id)
+        .map_err(mailbak_error)?;
+    if opened
+        .store
+        .meta("created_at")
+        .map_err(mailbak_error)?
+        .is_none()
+    {
+        opened
+            .store
+            .set_setting("created_at", &crate::db::now_unix().to_string())
+            .map_err(mailbak_error)?;
+    }
+    Ok(id)
+}
+
+/// The username a server sees: the one typed, the one saved, or the address.
+fn saved_username(typed: Option<&str>, saved: Option<String>, address: &str) -> String {
+    typed
+        .map(str::trim)
+        .filter(|username| !username.is_empty())
+        .map(str::to_string)
+        .or_else(|| saved.filter(|username| !username.trim().is_empty()))
+        .unwrap_or_else(|| address.trim().to_string())
+}
+
+/// Only TLS from the first byte is implemented by the IMAP client.
+fn check_security(security: Option<&str>) -> Result<(), ApiError> {
+    match security.map(str::trim).filter(|value| !value.is_empty()) {
+        None | Some(TLS) => Ok(()),
+        Some(_) => Err(bad_request(
+            "Luna can only reach a mail server over TLS, the encrypted connection mail servers use.",
+        )),
+    }
+}
+
+/// A manual provider's folders have no special-use attributes, so the common
+/// English names stand in. This only shapes the folder picker; the first sync
+/// overwrites the role with whatever the server reports.
+fn folder_role(name: &str, attrs: &[String]) -> &'static str {
+    for attr in attrs {
+        match attr.to_ascii_lowercase().as_str() {
+            "\\inbox" => return "inbox",
+            "\\sent" | "\\sentmail" => return "sent",
+            "\\drafts" | "\\draft" => return "drafts",
+            "\\trash" | "\\deleted" | "\\deleteditems" => return "trash",
+            "\\junk" | "\\spam" => return "junk",
+            "\\archive" | "\\all" | "\\allmail" => return "archive",
+            _ => {}
+        }
+    }
+    let lower = name.to_ascii_lowercase();
+    let tail = lower.rsplit(['/', '.']).next().unwrap_or(&lower).trim();
+    match tail {
+        "inbox" => "inbox",
+        "sent" | "sent items" | "sent mail" | "sent messages" => "sent",
+        "drafts" | "draft" => "drafts",
+        "trash" | "deleted items" | "deleted messages" | "bin" => "trash",
+        "junk" | "spam" | "junk e-mail" | "bulk mail" => "junk",
+        "archive" | "archives" | "all mail" => "archive",
+        _ => "other",
+    }
+}
+
+fn has_noselect(folder: &Folder) -> bool {
+    folder
+        .attrs
+        .iter()
+        .any(|attr| attr.eq_ignore_ascii_case("\\Noselect"))
+}
+
+fn folder_json(folder: &Folder, count: u32) -> Value {
+    json!({
+        "name": folder.name.clone(),
+        "role": folder_role(&folder.name, &folder.attrs),
+        "count": count,
+    })
+}
+
+fn found_label(count: usize) -> String {
+    if count == 1 {
+        "Found 1 folder".to_string()
+    } else {
+        format!("Found {count} folders")
+    }
+}
+
+fn step(label: &str, ok: bool) -> Value {
+    json!({ "label": label, "ok": ok })
+}
+
+fn clean(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn bad_request(message: &'static str) -> ApiError {
+    json_error(StatusCode::BAD_REQUEST, message)
+}
+
+/// A failure with a log detail the person never needs to read.
+fn internal(what: &str, error: impl std::fmt::Display) -> ApiError {
+    let detail = format!("{what}: {error}");
+    tracing::warn!("{detail}");
+    mailbak_error(MailbakError::Internal(detail))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chosen_provider(id: &str) -> Provider {
+        provider::by_id(id).expect("the provider is in the table")
+    }
+
+    #[test]
+    fn an_address_splits_into_its_local_part_and_domain() {
+        assert_eq!(
+            address_parts(" Maria@ChenFamily.Example. ").unwrap(),
+            ("Maria".to_string(), "chenfamily.example".to_string())
+        );
+        let error = address_parts("maria.chenfamily.example").unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(
+            error.1.0["error"]
+                .as_str()
+                .unwrap()
+                .contains("name@example.com")
+        );
+    }
+
+    #[test]
+    fn a_domain_with_a_space_is_refused() {
+        assert!(address_parts("maria@chen family.example").is_err());
+        assert!(address_parts("@example.com").is_err());
+        assert!(address_parts("maria@").is_err());
+    }
+
+    #[test]
+    fn sign_in_names_round_trip_and_unknown_names_are_refused() {
+        assert_eq!(signin_from("app_password"), Some(SigninMethod::AppPassword));
+        assert_eq!(signin_from("microsoft"), Some(SigninMethod::Microsoft));
+        assert_eq!(signin_from(" password "), Some(SigninMethod::Password));
+        assert_eq!(signin_from("cookie"), None);
+    }
+
+    #[test]
+    fn app_passwords_lose_their_display_spaces_but_passwords_keep_them() {
+        assert_eq!(
+            credential_from_password(SigninMethod::AppPassword, "abcd efgh").secret(),
+            "abcdefgh"
+        );
+        assert_eq!(
+            credential_from_password(SigninMethod::Password, "correct horse").secret(),
+            "correct horse"
+        );
+    }
+
+    #[test]
+    fn special_use_attributes_win_over_the_folder_name() {
+        assert_eq!(folder_role("Anything", &["\\Junk".to_string()]), "junk");
+        assert_eq!(folder_role("Archive", &["\\Sent".to_string()]), "sent");
+        assert_eq!(folder_role("INBOX", &[]), "inbox");
+    }
+
+    #[test]
+    fn common_folder_names_get_their_role() {
+        let expected = [
+            ("Inbox", "inbox"),
+            ("Sent Items", "sent"),
+            ("Sent Mail", "sent"),
+            ("[Gmail]/Sent Mail", "sent"),
+            ("Drafts", "drafts"),
+            ("Deleted Items", "trash"),
+            ("Junk E-mail", "junk"),
+            ("Bulk Mail", "junk"),
+            ("Archives", "archive"),
+            ("Projects", "other"),
+            ("", "other"),
+        ];
+        for (name, role) in expected {
+            assert_eq!(folder_role(name, &[]), role, "role for {name}");
+        }
+    }
+
+    #[test]
+    fn folders_that_cannot_be_opened_are_skipped() {
+        let folder = Folder {
+            name: "[Gmail]".to_string(),
+            delimiter: Some('/'),
+            attrs: vec!["\\Noselect".to_string()],
+        };
+        assert!(has_noselect(&folder));
+        let folder = Folder {
+            name: "Inbox".to_string(),
+            delimiter: Some('/'),
+            attrs: Vec::new(),
+        };
+        assert!(!has_noselect(&folder));
+    }
+
+    #[test]
+    fn the_found_step_is_singular_for_one_folder() {
+        assert_eq!(found_label(0), "Found 0 folders");
+        assert_eq!(found_label(1), "Found 1 folder");
+        assert_eq!(found_label(9), "Found 9 folders");
+    }
+
+    #[test]
+    fn a_known_provider_uses_its_own_server() {
+        assert_eq!(
+            server_for(&chosen_provider("fastmail"), "chenfamily.example"),
+            ("imap.fastmail.com".to_string(), 993, Security::Tls)
+        );
+        assert_eq!(
+            server_for(&chosen_provider("outlook"), "example.com"),
+            ("outlook.office365.com".to_string(), 993, Security::Tls)
+        );
+    }
+
+    #[test]
+    fn only_outlook_has_no_help_link() {
+        let outlook = help_for(&chosen_provider("outlook"), "example.com");
+        assert_eq!(outlook["kind"], Value::Null);
+        assert_eq!(outlook["url"], Value::Null);
+        assert_eq!(
+            help_for(&chosen_provider("fastmail"), "chenfamily.example")["kind"],
+            "vendor"
+        );
+        let chatgpt = help_for(&chosen_provider("generic"), "chenfamily.example");
+        assert_eq!(chatgpt["kind"], "chatgpt");
+        assert!(!chatgpt["url"].as_str().unwrap().contains('@'));
+    }
+
+    #[test]
+    fn every_known_provider_has_a_server_and_a_sign_in() {
+        for id in ["fastmail", "gmail", "icloud", "yahoo", "outlook"] {
+            let chosen = chosen_provider(id);
+            let (host, port, security) = server_for(&chosen, "example.test");
+            assert!(!host.trim().is_empty(), "{id} has no server");
+            assert_ne!(port, 0, "{id} has no port");
+            assert_eq!(security, Security::Tls, "{id} should use TLS");
+        }
+        assert_eq!(chosen_provider("generic").signin, SigninMethod::Password);
+    }
+
+    #[test]
+    fn only_tls_is_accepted() {
+        assert!(check_security(None).is_ok());
+        assert!(check_security(Some("")).is_ok());
+        assert!(check_security(Some("tls")).is_ok());
+        for other in ["starttls", "none", "plain"] {
+            let error = check_security(Some(other)).unwrap_err();
+            assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[test]
+    fn an_unreachable_test_reports_the_step_it_reached() {
+        let failure = TestFailure {
+            error: MailbakError::CannotReachServer {
+                host: "imap.example".to_string(),
+            },
+            steps: vec![step("Reached the server", false)],
+        };
+        let (status, body) = failure.into_api_error();
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body.0["code"], "cannot_reach_server");
+        assert_eq!(body.0["steps"][0]["ok"], false);
+        assert_eq!(
+            body.0["error"],
+            "Could not reach imap.example. Check the server address and port, and that this Luna is online."
+        );
+    }
+
+    #[test]
+    fn an_untrusted_certificate_carries_its_fingerprint() {
+        let failure = TestFailure {
+            error: MailbakError::CertificateNotTrusted {
+                fingerprint: "4F:A1:9C:E2".to_string(),
+            },
+            steps: vec![step("Reached the server", false)],
+        };
+        let (status, body) = failure.into_api_error();
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body.0["code"], "certificate_not_trusted");
+        assert_eq!(body.0["fingerprint"], "4F:A1:9C:E2");
+    }
+}

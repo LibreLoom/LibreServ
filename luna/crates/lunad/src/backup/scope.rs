@@ -119,6 +119,11 @@ fn is_sqlite_scratch(name: &str) -> bool {
         .or_else(|| name.strip_suffix("-wal"))
         .or_else(|| name.strip_suffix("-shm"))
     {
+        // An email backup is one file. Its hot journal or WAL never travels
+        // beside it — the backup's own copy is the complete file.
+        if stem.ends_with(".lunamailbak") {
+            return true;
+        }
         stem
     } else {
         return false;
@@ -273,6 +278,17 @@ mod tests {
             rels(root),
             [".survey.lunaform.responses.sqlite", "survey.lunaform"]
         );
+    }
+
+    #[test]
+    fn email_backup_scratch_is_skipped_but_the_backup_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(root, "Fastmail.lunamailbak");
+        touch(root, "Fastmail.lunamailbak-journal");
+        touch(root, "Fastmail.lunamailbak-wal");
+        touch(root, "Fastmail.lunamailbak-shm");
+        assert_eq!(rels(root), ["Fastmail.lunamailbak"]);
     }
 
     #[test]

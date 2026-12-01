@@ -305,6 +305,9 @@ pub fn candidates(
                     kind: r.get(2)?,
                     size: r.get(3)?,
                     modified: r.get(4)?,
+                    container: None,
+                    message_id: None,
+                    subject: None,
                 })
             })
             .optional()?;

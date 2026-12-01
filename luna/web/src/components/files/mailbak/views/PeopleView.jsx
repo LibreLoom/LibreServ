@@ -1,0 +1,461 @@
+import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ChevronLeft, Ellipsis, Mail, Paperclip, Users } from "lucide-react";
+import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Card from "@libreloom/ui/components/cards/Card.jsx";
+import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
+import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
+import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
+import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
+import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
+import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
+import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
+import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import { apiErrorMessage } from "../../../../lib/api.js";
+import * as api from "../api.js";
+import Avatar from "../Avatar.jsx";
+import ListRow from "../ListRow.jsx";
+import { formatWhen } from "../format.js";
+import { invalidateAll, usePeople, usePerson } from "../queries.js";
+import useIsMdUp from "../useIsMdUp.js";
+
+/**
+ * @typedef {{
+ *   key: string,
+ *   name?: string,
+ *   addrs?: string[],
+ *   count?: number,
+ *   attachments?: number,
+ *   first?: number,
+ *   last?: number,
+ *   per_year?: Array<{ year: number, count: number }>,
+ *   often_with?: Array<{ key: string, name?: string }>,
+ * }} MailbakPerson
+ */
+
+const MONTH_YEAR = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" });
+
+const SORTS = [
+  { value: "count", label: "Most messages" },
+  { value: "recent", label: "Recent" },
+  { value: "name", label: "A to Z" },
+];
+
+/** `Mar 2019`, or "" when the time is unknown. */
+function monthYear(unix) {
+  const seconds = Number(unix) || 0;
+  if (seconds <= 0) return "";
+  const at = new Date(seconds * 1000);
+  return Number.isNaN(at.getTime()) ? "" : MONTH_YEAR.format(at);
+}
+
+/** The name to show for a person, falling back to their key. */
+function personName(person) {
+  return person?.name || person?.key || "";
+}
+
+function Loading({ label }) {
+  return (
+    <div className="flex min-h-[30vh] flex-1 items-center justify-center" role="status" aria-label={label}>
+      <Spinner size="md" decorative />
+    </div>
+  );
+}
+
+function ErrorNotice({ error, fallback, onRetry }) {
+  return (
+    <PageNotice variant="error">
+      <p>{apiErrorMessage(error, fallback)}</p>
+      <Button variant="outline" surface="primary" size="sm" onClick={() => onRetry?.()}>
+        Retry
+      </Button>
+    </PageNotice>
+  );
+}
+
+/**
+ * The People view: everyone the mailbox has written to or heard from, built
+ * from the From, To and Cc headers. A person opens to counts, first and last
+ * contact, their years of activity and the people they write with. Two people
+ * can be merged by hand, linked mail and attachments are one click away.
+ *
+ * `initialKey` opens one person on arrival (a sender name in a message links
+ * here); `goTo(view, params)` moves to Mail or Attachments with the person's
+ * address in the `from` filter.
+ *
+ * @param {{
+ *   file: { driveId: string, path: string },
+ *   canWrite?: boolean,
+ *   goTo?: (view: string, params?: Record<string, any>) => void,
+ *   initialKey?: string | null,
+ * }} props
+ */
+export default function PeopleView({ file, canWrite = false, goTo, initialKey = null }) {
+  const isMdUp = useIsMdUp();
+  const [sort, setSort] = useState("count");
+  const [selectedKey, setSelectedKey] = useState(initialKey);
+  const peopleQuery = usePeople(file, { sort });
+
+  if (peopleQuery.isPending) return <Loading label="Loading people" />;
+  if (peopleQuery.isError) {
+    return (
+      <ErrorNotice
+        error={peopleQuery.error}
+        fallback="Couldn't load the people list."
+        onRetry={() => peopleQuery.refetch()}
+      />
+    );
+  }
+
+  const people = peopleQuery.data || [];
+  if (people.length === 0) {
+    return (
+      <EmptyState
+        icon={Users}
+        title="No people yet"
+        description="People appear once mail is backed up."
+      />
+    );
+  }
+
+  // Desktop keeps the detail filled, as in the sketch. The phone keeps the
+  // list until a row is picked, so the back button has a job.
+  const activeKey = selectedKey ?? (isMdUp ? people[0].key : null);
+
+  const list = (
+    <div className={isMdUp ? "flex min-h-0 w-72 shrink-0 flex-col gap-3" : "flex min-h-0 flex-col gap-3"}>
+      <SegmentedControl
+        aria-label="Sort people"
+        surface="primary"
+        value={sort}
+        onChange={setSort}
+        options={SORTS}
+      />
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+        {people.map((person) => (
+          <ListRow
+            key={person.key}
+            selected={person.key === activeKey}
+            onClick={() => setSelectedKey(person.key)}
+            leading={<Avatar name={personName(person)} />}
+            title={personName(person)}
+            meta={Number(person.count || 0).toLocaleString()}
+          />
+        ))}
+      </div>
+    </div>
+  );
+
+  if (!isMdUp) {
+    if (!activeKey) {
+      return <div className="flex min-h-0 flex-1 flex-col gap-3">{list}</div>;
+    }
+    return (
+      <div className="flex min-h-0 flex-1 flex-col gap-3">
+        <div>
+          <Button
+            variant="outline"
+            surface="primary"
+            size="sm"
+            onClick={() => setSelectedKey(null)}
+          >
+            <ChevronLeft size={ICON_SIZE.sm} aria-hidden="true" />
+            Back
+          </Button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <PersonDetail
+            file={file}
+            personKey={activeKey}
+            canWrite={canWrite}
+            goTo={goTo}
+            people={people}
+            onSelectPerson={setSelectedKey}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 gap-3">
+      {list}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto">
+        <PersonDetail
+          file={file}
+          personKey={activeKey}
+          canWrite={canWrite}
+          goTo={goTo}
+          people={people}
+          onSelectPerson={setSelectedKey}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * One person in full, beside the list. The years chart is the only picture:
+ * an image role with its numbers spelled out for a screen reader.
+ *
+ * @param {{
+ *   file: { driveId: string, path: string },
+ *   personKey: string | null,
+ *   canWrite: boolean,
+ *   goTo?: (view: string, params?: Record<string, any>) => void,
+ *   people: MailbakPerson[],
+ *   onSelectPerson: (key: string | null) => void,
+ * }} props
+ */
+function PersonDetail({ file, personKey, canWrite, goTo, people, onSelectPerson }) {
+  const personQuery = usePerson(file, personKey);
+  const queryClient = useQueryClient();
+  const { addToast } = useToast();
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [candidate, setCandidate] = useState(null);
+  const merge = useMutation({
+    mutationFn: (/** @type {string[]} */ keys) => api.mergePeople(file, keys),
+    onSuccess: async () => {
+      await invalidateAll(queryClient, file);
+      setMergeOpen(false);
+      setCandidate(null);
+      addToast({ type: "success", message: "People merged." });
+      // The merged person may answer to either key; the refreshed list picks
+      // the name and counts that survived.
+      onSelectPerson(null);
+    },
+  });
+
+  if (personQuery.isPending) return <Loading label="Loading this person" />;
+  if (personQuery.isError) {
+    return (
+      <ErrorNotice
+        error={personQuery.error}
+        fallback="Couldn't load this person."
+        onRetry={() => personQuery.refetch()}
+      />
+    );
+  }
+
+  const person = personQuery.data;
+  if (!person) return <Loading label="Loading this person" />;
+
+  const name = personName(person);
+  const addrs = person.addrs?.length ? person.addrs : [person.key];
+  const address = person.addrs?.[0] || person.key;
+  const years = person.per_year || [];
+  const oftenWith = person.often_with || [];
+  const aliases = new Set([person.key, ...addrs]);
+  const candidates = people.filter(
+    (other) =>
+      !aliases.has(other.key) && !(other.addrs || []).some((alias) => aliases.has(alias)),
+  );
+
+  return (
+    <>
+      <Card padding={false} className="min-h-full">
+        <div className="space-y-4 p-5">
+          <div className="flex items-start gap-3">
+            <Avatar name={name} size="lg" />
+            <div className="min-w-0 flex-1">
+              <h3 className="truncate font-mono text-lg">{name}</h3>
+              <div className="mt-1 text-sm">
+                {addrs.map((addr, index) => (
+                  <span key={addr}>
+                    <InlinePill>{addr}</InlinePill>
+                    {index < addrs.length - 1 ? ", " : ""}
+                  </span>
+                ))}
+              </div>
+            </div>
+            {canWrite && candidates.length > 0 ? (
+              <Dropdown
+                className="shrink-0"
+                menu
+                menuLabel="Person actions"
+                icon={Ellipsis}
+                aria-label="More actions"
+                value=""
+                options={[
+                  { value: "merge", label: "Merge with another person", icon: Users },
+                ]}
+                onChange={() => {
+                  merge.reset();
+                  setCandidate(null);
+                  setMergeOpen(true);
+                }}
+              />
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <Stat label="Messages" value={Number(person.count || 0).toLocaleString()} />
+            <Stat label="First contact" value={monthYear(person.first)} />
+            <Stat label="Last contact" value={formatWhen(person.last)} />
+          </div>
+
+          {years.length > 0 ? <MessagesPerYear years={years} /> : null}
+
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => goTo?.("mail", { from: address })}
+            >
+              <Mail size={ICON_SIZE.sm} aria-hidden="true" />
+              Open their mail
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => goTo?.("attachments", { from: address })}
+            >
+              <Paperclip size={ICON_SIZE.sm} aria-hidden="true" />
+              Their attachments ({Number(person.attachments || 0).toLocaleString()})
+            </Button>
+          </div>
+
+          {oftenWith.length > 0 ? (
+            <Card surface="primary" padding={false}>
+              <div className="space-y-2 p-4">
+                <div className="text-sm">Often together with</div>
+                <div className="flex flex-wrap gap-2">
+                  {oftenWith.map((other) => (
+                    <Button
+                      key={other.key}
+                      variant="outline"
+                      surface="primary"
+                      size="sm"
+                      onClick={() => {
+                        // The detail follows the key even when the list has
+                        // no row for this contact.
+                        onSelectPerson(other.key);
+                      }}
+                    >
+                      {other.name || other.key}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            </Card>
+          ) : null}
+        </div>
+      </Card>
+
+      <ModalCard
+        open={mergeOpen}
+        title="Merge with another person"
+        overlayClassName={NESTED_OVERLAY_CLASS}
+        onClose={() => {
+          setMergeOpen(false);
+          setCandidate(null);
+          merge.reset();
+        }}
+        footer={(
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              variant="outline"
+              surface="secondary"
+              size="sm"
+              onClick={() => {
+                setMergeOpen(false);
+                setCandidate(null);
+                merge.reset();
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              surface="secondary"
+              size="sm"
+              loading={merge.isPending}
+              disabled={!candidate}
+              onClick={() => {
+                if (candidate) merge.mutate([person.key, candidate]);
+              }}
+            >
+              Merge
+            </Button>
+          </div>
+        )}
+      >
+        <div className="space-y-3">
+          <p className="text-sm">Pick another person to merge with this one.</p>
+          <Card surface="primary" padding={false}>
+            <div className="max-h-64 overflow-y-auto p-1">
+              {candidates.map((other) => (
+                <ListRow
+                  key={other.key}
+                  selected={other.key === candidate}
+                  onClick={() => setCandidate(other.key)}
+                  leading={<Avatar name={personName(other)} />}
+                  title={personName(other)}
+                  meta={Number(other.count || 0).toLocaleString()}
+                />
+              ))}
+            </div>
+          </Card>
+          {merge.isError ? (
+            <PageNotice variant="error">
+              {apiErrorMessage(merge.error, "Couldn't merge these people.")}
+            </PageNotice>
+          ) : null}
+        </div>
+      </ModalCard>
+    </>
+  );
+}
+
+function Stat({ label, value }) {
+  return (
+    <Card surface="primary" padding={false} className="p-3">
+      <div className="text-sm">{label}</div>
+      <h3 className="mt-1 font-mono text-lg">{value}</h3>
+    </Card>
+  );
+}
+
+/**
+ * One bar per year, scaled to the busiest year. The chart is drawn, so the
+ * label carries the years and their counts for screen readers.
+ *
+ * @param {{ years: Array<{ year: number, count: number }> }} props
+ */
+function MessagesPerYear({ years }) {
+  const max = Math.max(...years.map((entry) => Number(entry.count) || 0), 1);
+  const summary = years
+    .map((entry) => `${entry.year} has ${Number(entry.count || 0).toLocaleString()}`)
+    .join(", ");
+
+  return (
+    <Card surface="primary" padding={false}>
+      <div className="space-y-2 p-4">
+        <div className="text-sm">Messages per year</div>
+        <div
+          role="img"
+          aria-label={`Messages per year: ${summary}.`}
+          className="flex items-end gap-2"
+        >
+          {years.map((entry) => (
+            <div key={entry.year} className="flex min-w-0 flex-1 flex-col items-center gap-1">
+              <div
+                className="flex h-[70px] w-full items-end"
+                title={`${entry.year}: ${Number(entry.count || 0).toLocaleString()}`}
+              >
+                <div
+                  className="w-full rounded-chip surface-secondary"
+                  style={{
+                    height: `${Math.max(2, Math.round(((Number(entry.count) || 0) / max) * 70))}px`,
+                  }}
+                />
+              </div>
+              <span className="text-xs">{entry.year}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </Card>
+  );
+}

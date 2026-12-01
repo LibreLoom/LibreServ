@@ -24,6 +24,7 @@ use luna_core::path::{PathError, resolve_child_nofollow, resolve_for_create_nofo
 
 use crate::access::{CAP_EDIT, CAP_UPLOAD, CAP_VIEW};
 use crate::auth::CurrentUser;
+use crate::files::container;
 
 #[derive(Clone)]
 pub struct JailedFs {
@@ -277,6 +278,18 @@ impl GrantFs {
 
     fn require_browse(&self, rel: &str) -> FsResult<()> {
         self.browse_caps(rel).map(|_| ())
+    }
+
+    /// Open the email backup a virtual path belongs to. The backup file is
+    /// resolved through the jail, so a symlink can never point the reader
+    /// outside the drive.
+    fn virtual_tree(&self, container_rel: &str) -> FsResult<container::Container> {
+        let disk =
+            resolve_child_nofollow(&self.inner.root, container_rel).map_err(JailedFs::map_err)?;
+        container::Container::open(&disk).map_err(|e| {
+            tracing::debug!(path = container_rel, error = %e, "email backup could not be read");
+            FsError::GeneralFailure
+        })
     }
 
     /// How a directory child may appear to this caller: fully (CAP_VIEW), as
@@ -608,6 +621,92 @@ impl DavDirEntry for DirEntry {
     }
 }
 
+/// Metadata for an entry inside an email backup. There is no file on disk to
+/// stat, so the size and time come from the mail tables.
+#[derive(Debug, Clone, Copy)]
+struct VirtualMeta {
+    size: u64,
+    modified: i64,
+    dir: bool,
+}
+
+impl VirtualMeta {
+    fn of(entry: &container::VirtualEntry) -> Self {
+        Self {
+            size: entry.size,
+            modified: entry.modified.max(0),
+            dir: entry.kind.is_dir(),
+        }
+    }
+}
+
+impl DavMetaData for VirtualMeta {
+    fn len(&self) -> u64 {
+        self.size
+    }
+    fn modified(&self) -> FsResult<SystemTime> {
+        Ok(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(self.modified as u64))
+    }
+    fn is_dir(&self) -> bool {
+        self.dir
+    }
+    fn is_file(&self) -> bool {
+        !self.dir
+    }
+}
+
+/// A directory entry listed from an email backup.
+#[derive(Debug, Clone)]
+struct VirtualDirEntry {
+    name: Vec<u8>,
+    meta: VirtualMeta,
+}
+
+impl DavDirEntry for VirtualDirEntry {
+    fn name(&self) -> Vec<u8> {
+        self.name.clone()
+    }
+    fn metadata(&'_ self) -> FsFuture<'_, Box<dyn DavMetaData>> {
+        let meta = self.meta;
+        Box::pin(async move { Ok(Box::new(meta) as Box<dyn DavMetaData>) })
+    }
+}
+
+/// A virtual file read from an email backup: its bytes are already in
+/// memory. Writes are refused — mail is changed through the mail API only.
+#[derive(Debug)]
+struct VirtualFile {
+    bytes: std::io::Cursor<Vec<u8>>,
+    meta: VirtualMeta,
+}
+
+impl DavFile for VirtualFile {
+    fn metadata(&'_ mut self) -> FsFuture<'_, Box<dyn DavMetaData>> {
+        let meta = self.meta;
+        Box::pin(async move { Ok(Box::new(meta) as Box<dyn DavMetaData>) })
+    }
+    fn write_buf(&'_ mut self, _buf: Box<dyn Buf + Send>) -> FsFuture<'_, ()> {
+        Box::pin(async move { Err(FsError::Forbidden) })
+    }
+    fn write_bytes(&'_ mut self, _buf: Bytes) -> FsFuture<'_, ()> {
+        Box::pin(async move { Err(FsError::Forbidden) })
+    }
+    fn read_bytes(&'_ mut self, count: usize) -> FsFuture<'_, Bytes> {
+        Box::pin(async move {
+            let mut buf = vec![0u8; count];
+            let n = self.bytes.read(&mut buf).map_err(io_to_fs)?;
+            buf.truncate(n);
+            Ok(Bytes::from(buf))
+        })
+    }
+    fn seek(&'_ mut self, pos: SeekFrom) -> FsFuture<'_, u64> {
+        Box::pin(async move { self.bytes.seek(pos).map_err(io_to_fs) })
+    }
+    fn flush(&'_ mut self) -> FsFuture<'_, ()> {
+        Box::pin(async move { Ok(()) })
+    }
+}
+
 fn open_write_requested(options: &OpenOptions) -> bool {
     options.write || options.append || options.truncate || options.create || options.create_new
 }
@@ -624,6 +723,11 @@ fn is_reserved(rel: &str) -> bool {
         || rel
             .split('/')
             .any(|seg| seg == crate::files::TRASH_API_ALIAS)
+}
+
+/// Is this path below an email backup file rather than the file itself?
+fn inside_container(rel: &str) -> bool {
+    container::split_ref(rel).is_some_and(|(_, inner)| !inner.is_empty())
 }
 
 /// Map a `files` module error onto a DAV status.
@@ -928,6 +1032,28 @@ impl DavFileSystem for GrantFs {
     ) -> FsFuture<'a, Box<dyn DavFile>> {
         Box::pin(async move {
             let rel = Self::rel(path)?;
+            if let Some((container_rel, inner)) = container::split_ref(&rel)
+                && !inner.is_empty()
+            {
+                if open_write_requested(&options) {
+                    return Err(FsError::Forbidden);
+                }
+                self.require_cap(container_rel, CAP_VIEW)?;
+                let tree = self.virtual_tree(container_rel)?;
+                let entry = tree
+                    .stat(inner)
+                    .map_err(|_| FsError::GeneralFailure)?
+                    .ok_or(FsError::NotFound)?;
+                if entry.kind.is_dir() {
+                    return Err(FsError::Forbidden);
+                }
+                let bytes = tree.read(inner).map_err(|_| FsError::GeneralFailure)?;
+                let meta = VirtualMeta::of(&entry);
+                return Ok(Box::new(VirtualFile {
+                    bytes: std::io::Cursor::new(bytes),
+                    meta,
+                }) as Box<dyn DavFile>);
+            }
             if options.create || options.create_new {
                 // A path this request already "deleted" (buffered into one
                 // trash entry) must physically go before the create checks.
@@ -952,6 +1078,23 @@ impl DavFileSystem for GrantFs {
     ) -> FsFuture<'a, FsStream<Box<dyn DavDirEntry>>> {
         Box::pin(async move {
             let rel = Self::rel(path)?;
+            if let Some((container_rel, inner)) = container::split_ref(&rel) {
+                self.require_cap(container_rel, CAP_VIEW)?;
+                let tree = self.virtual_tree(container_rel)?;
+                let entries = tree.list(inner).map_err(|_| FsError::GeneralFailure)?;
+                let mut listed: Vec<FsResult<Box<dyn DavDirEntry>>> =
+                    Vec::with_capacity(entries.len());
+                for entry in entries {
+                    let meta = VirtualMeta::of(&entry);
+                    listed.push(Ok(Box::new(VirtualDirEntry {
+                        name: entry.name.into_bytes(),
+                        meta,
+                    }) as Box<dyn DavDirEntry>));
+                }
+                return Ok(
+                    Box::pin(futures_util::stream::iter(listed)) as FsStream<Box<dyn DavDirEntry>>
+                );
+            }
             self.require_browse(&rel)?;
             let stream = self.inner.read_dir(path, meta).await?;
             // Filter to grant-visible children; traversal-waypoint ancestors
@@ -984,6 +1127,17 @@ impl DavFileSystem for GrantFs {
     fn symlink_metadata<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Box<dyn DavMetaData>> {
         Box::pin(async move {
             let rel = Self::rel(path)?;
+            if let Some((container_rel, inner)) = container::split_ref(&rel)
+                && !inner.is_empty()
+            {
+                self.require_cap(container_rel, CAP_VIEW)?;
+                let tree = self.virtual_tree(container_rel)?;
+                let entry = tree
+                    .stat(inner)
+                    .map_err(|_| FsError::GeneralFailure)?
+                    .ok_or(FsError::NotFound)?;
+                return Ok(Box::new(VirtualMeta::of(&entry)) as Box<dyn DavMetaData>);
+            }
             let caps = self.browse_caps(&rel)?;
             let meta = self.inner.symlink_metadata(path).await?;
             if caps & CAP_VIEW == CAP_VIEW {
@@ -1000,6 +1154,9 @@ impl DavFileSystem for GrantFs {
     fn create_dir<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
         Box::pin(async move {
             let rel = Self::rel(path)?;
+            if inside_container(&rel) {
+                return Err(FsError::Forbidden);
+            }
             self.flush_pending_under(&rel)?;
             self.require_cap(&rel, CAP_UPLOAD)?;
             self.inner.create_dir(path).await?;
@@ -1011,6 +1168,9 @@ impl DavFileSystem for GrantFs {
     fn remove_dir<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
         Box::pin(async move {
             let rel = Self::rel(path)?;
+            if inside_container(&rel) {
+                return Err(FsError::Forbidden);
+            }
             self.buffer_remove(&rel)
         })
     }
@@ -1018,6 +1178,9 @@ impl DavFileSystem for GrantFs {
     fn remove_file<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
         Box::pin(async move {
             let rel = Self::rel(path)?;
+            if inside_container(&rel) {
+                return Err(FsError::Forbidden);
+            }
             self.buffer_remove(&rel)
         })
     }
@@ -1026,6 +1189,9 @@ impl DavFileSystem for GrantFs {
         Box::pin(async move {
             let from_rel = Self::rel(from)?;
             let to_rel = Self::rel(to)?;
+            if inside_container(&from_rel) || inside_container(&to_rel) {
+                return Err(FsError::Forbidden);
+            }
             self.require_cap(&from_rel, CAP_EDIT)?;
             self.require_cap(&to_rel, CAP_UPLOAD)?;
             // dav-server deletes an overwritten destination inside this same
@@ -1059,6 +1225,9 @@ impl DavFileSystem for GrantFs {
         Box::pin(async move {
             let from_rel = Self::rel(from)?;
             let to_rel = Self::rel(to)?;
+            if inside_container(&from_rel) || inside_container(&to_rel) {
+                return Err(FsError::Forbidden);
+            }
             self.require_cap(&from_rel, CAP_VIEW)?;
             self.require_cap(&to_rel, CAP_UPLOAD)?;
             self.flush_pending_under(&to_rel)?;
@@ -1676,5 +1845,106 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, FsError::Forbidden);
+    }
+
+    /// Write a one-message backup with no attachments. Returns the raw
+    /// message length.
+    fn write_mail_backup(path: &std::path::Path) -> u64 {
+        use crate::mailbak::mime;
+        use crate::mailbak::store::{NewEvent, NewMessage, Store};
+
+        let raw = concat!(
+            "From: Maria Chen <maria@chenbuilds.example>\r\n",
+            "To: Sam <sam@example.com>\r\n",
+            "Subject: Hello\r\n",
+            "Date: Thu, 27 Nov 2025 09:30:00 +0000\r\n",
+            "Message-ID: <hello-1@chenbuilds.example>\r\n",
+            "\r\n",
+            "Hello there.\r\n",
+        );
+        let parsed = mime::parse(raw.as_bytes());
+        let mut store = Store::open(path).unwrap();
+        let folder = store.upsert_folder("Inbox", "inbox", 1).unwrap();
+        store
+            .insert_message(&NewMessage {
+                folder_id: folder,
+                uid: 1,
+                message_id: parsed.headers.message_id.clone(),
+                thread_key: parsed.thread_key.clone(),
+                date: 1_764_229_000,
+                from_name: parsed.headers.from_name.clone(),
+                from_addr: parsed.headers.from_addr.clone(),
+                to: Vec::new(),
+                cc: Vec::new(),
+                subject: parsed.headers.subject.clone(),
+                snippet: mime::snippet(&parsed),
+                flags: 0,
+                size: raw.len() as i64,
+                has_attachments: false,
+                list_id: String::new(),
+                list_unsubscribe: String::new(),
+                raw_zstd: mime::compress(raw.as_bytes()),
+                attachments: Vec::new(),
+                events: Vec::<NewEvent>::new(),
+            })
+            .unwrap();
+        raw.len() as u64
+    }
+
+    /// A backup's mail is readable over WebDAV under the container's path,
+    /// its access answers on the container file, and it is read-only.
+    #[tokio::test]
+    async fn grantfs_serves_mail_inside_a_backup() {
+        use futures_util::StreamExt;
+        let fx = fixture();
+        let raw_len = write_mail_backup(&fx.root.join("Fastmail.lunamailbak"));
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+
+        let mut stream = fs
+            .read_dir(&davpath("Fastmail.lunamailbak"), ReadDirMeta::None)
+            .await
+            .unwrap();
+        let mut names = Vec::new();
+        while let Some(entry) = stream.next().await {
+            names.push(String::from_utf8_lossy(&entry.unwrap().name()).into_owned());
+        }
+        assert_eq!(names, ["Inbox"]);
+
+        let mut file = fs
+            .open(
+                &davpath("Fastmail.lunamailbak/Inbox/1"),
+                OpenOptions {
+                    read: true,
+                    ..OpenOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            file.read_bytes(4096)
+                .await
+                .unwrap()
+                .starts_with(b"From: Maria Chen"),
+            "the message reads as its original .eml bytes"
+        );
+        let meta = file.metadata().await.unwrap();
+        assert!(!meta.is_dir());
+        assert_eq!(meta.len(), raw_len);
+
+        // Mail is changed through the mail API, never over WebDAV.
+        let write = fs
+            .open(
+                &davpath("Fastmail.lunamailbak/Inbox/1"),
+                OpenOptions {
+                    write: true,
+                    ..OpenOptions::default()
+                },
+            )
+            .await;
+        assert_eq!(write.err(), Some(FsError::Forbidden));
+        let delete = fs
+            .remove_file(&davpath("Fastmail.lunamailbak/Inbox/1"))
+            .await;
+        assert_eq!(delete.err(), Some(FsError::Forbidden));
     }
 }

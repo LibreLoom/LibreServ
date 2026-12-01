@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import PropTypes from "prop-types";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
+import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import ModalErrorNotice from "@libreloom/ui/components/common/ModalErrorNotice.jsx";
@@ -39,6 +39,7 @@ const UPLOAD_ONLY = (
  *   busy?: boolean,
  *   error?: string | null,
  *   movingPaths?: string[],
+ *   overlayClassName?: string,
  * }} props
  */
 export default function FolderPickerModal({
@@ -53,6 +54,7 @@ export default function FolderPickerModal({
   busy = false,
   error = null,
   movingPaths = EMPTY_LIST,
+  overlayClassName = "",
 }) {
   const queryClient = useQueryClient();
   const source = useFileSource();
@@ -211,7 +213,13 @@ export default function FolderPickerModal({
     : null, [canCreateFolder, openCreateFolder]);
 
   return (
-    <ModalCard open={open} title={title} size="lg" onClose={onClose}>
+    <ModalCard
+      open={open}
+      title={title}
+      size="lg"
+      onClose={onClose}
+      overlayClassName={overlayClassName}
+    >
       {({ close }) => (
         <>
           <ModalErrorNotice error={error} className="mb-3" />
@@ -344,4 +352,5 @@ FolderPickerModal.propTypes = {
   busy: PropTypes.bool,
   error: PropTypes.string,
   movingPaths: PropTypes.arrayOf(PropTypes.string),
+  overlayClassName: PropTypes.string,
 };

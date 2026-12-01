@@ -23,6 +23,68 @@ fn drive_dir() -> (tempfile::TempDir, rusqlite::Connection, String) {
 }
 
 #[test]
+fn email_backup_children_list_and_stat_through_the_container() {
+    let (_dir, conn, id) = drive_dir();
+    let drive = drive_root(&conn, &id).unwrap();
+    let container = std::path::PathBuf::from(&drive.mount_point).join("Fastmail.lunamailbak");
+    let mut store = crate::mailbak::store::Store::open(&container).unwrap();
+    let inbox = store.upsert_folder("Inbox", "inbox", 1).unwrap();
+    let message = crate::mailbak::store::NewMessage {
+        folder_id: inbox,
+        uid: 7,
+        message_id: "<7@chenbuilds.example>".to_string(),
+        thread_key: "t_7".to_string(),
+        date: 1_764_400_000,
+        from_name: "Maria Chen".to_string(),
+        from_addr: "maria@chenbuilds.example".to_string(),
+        to: Vec::new(),
+        cc: Vec::new(),
+        subject: "Kitchen quote".to_string(),
+        snippet: "Thanks for the call".to_string(),
+        flags: crate::mailbak::store::FLAG_SEEN,
+        size: 12,
+        has_attachments: false,
+        list_id: String::new(),
+        list_unsubscribe: String::new(),
+        raw_zstd: b"raw message".to_vec(),
+        attachments: Vec::new(),
+        events: Vec::new(),
+    };
+    let message_id = store.insert_message(&message).unwrap().expect("inserted");
+    drop(store);
+
+    let folder = list_dir(&conn, &id, "Fastmail.lunamailbak").unwrap();
+    assert_eq!(
+        folder.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        ["Inbox"]
+    );
+
+    let entries = list_dir(&conn, &id, "Fastmail.lunamailbak/Inbox").unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, message_id.to_string());
+    assert_eq!(entries[0].kind, "file");
+
+    let folder_stat = stat(&conn, &id, "Fastmail.lunamailbak/Inbox").unwrap();
+    assert_eq!(folder_stat.kind, "dir");
+    assert_eq!(folder_stat.children.unwrap().files, 1);
+
+    let file_stat = stat(
+        &conn,
+        &id,
+        &format!("Fastmail.lunamailbak/Inbox/{message_id}"),
+    )
+    .unwrap();
+    assert_eq!(file_stat.kind, "file");
+    assert_eq!(file_stat.size, 12);
+    assert!(!file_stat.writable, "a virtual entry is read-only");
+    // A missing message is a 404, not an empty file.
+    assert!(matches!(
+        stat(&conn, &id, "Fastmail.lunamailbak/Inbox/999999"),
+        Err(FilesError::Io(ref e)) if e.kind() == std::io::ErrorKind::NotFound
+    ));
+}
+
+#[test]
 fn private_items_nest_and_follow_moves_and_trash() {
     let (_dir, conn, id) = drive_dir();
     let root = std::path::Path::new(&db::get_drive(&conn, &id).unwrap().unwrap().mount_point)
@@ -449,6 +511,11 @@ fn internal_temps_are_hidden() {
     assert!(is_internal_temp(&format!("{p}-trash/entry")));
     assert!(is_internal_temp(&format!("docs/{p}-trash/entry")));
     assert!(is_internal_temp("notes/.x.part"));
+    assert!(is_internal_temp("Fastmail.lunamailbak-journal"));
+    assert!(is_internal_temp("backups/Fastmail.lunamailbak-wal"));
+    assert!(is_internal_temp("Fastmail.lunamailbak-shm"));
+    assert!(!is_internal_temp("Fastmail.lunamailbak"));
+    assert!(!is_internal_temp("notes.sqlite-wal"));
     assert!(!is_internal_temp("photo.jpg"));
     assert!(!is_internal_temp("notes.part"));
     // Fixed legacy names are ordinary files now — users may see them.

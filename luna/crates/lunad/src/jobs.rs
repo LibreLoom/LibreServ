@@ -43,6 +43,11 @@ const MAX_QUEUED_PER_USER: usize = 4;
 /// How far back the queue-depth check reads — comfortably past the queue
 /// ceiling, so every still-"running" row is seen.
 const QUEUE_CHECK_LIMIT: i64 = 256;
+/// The jobs-list kind a scheduled email backup sync records.
+pub const MAILBAK_SYNC: &str = "mailbak_sync";
+/// What the jobs list says when a sync's worker panicked before it could
+/// report anything.
+const MAILBAK_JOB_PANIC: &str = "Luna ran into a problem with this email backup. Try again, and if it keeps happening, restart Luna.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum JobError {
@@ -62,6 +67,9 @@ pub enum JobError {
     Io(#[source] std::io::Error),
     #[error("A file or folder with this name is already there.")]
     Conflict,
+    /// Another email backup is syncing: one runs at a time on a Luna.
+    #[error("Luna is already working on an email backup. Try again in a moment.")]
+    Busy,
     #[error("This includes a shortcut (symbolic link). Luna can't copy or move shortcuts.")]
     Symlink,
     #[error("You no longer have permission to do this.")]
@@ -115,6 +123,10 @@ pub struct JobManager {
     queue: JobQueue,
     /// How many workers are running right now.
     running: Arc<AtomicUsize>,
+    /// The email backup sync allowed to run now, by file id. A sync holds a
+    /// mailbox connection and writes hundreds of bursts, so the scheduler and
+    /// a manual sync share this one slot.
+    mailbak: Arc<Mutex<Option<String>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -138,10 +150,15 @@ impl JobManager {
         // forever. Mark them interrupted once, at boot.
         if let Ok(conn) = db.lock() {
             let _ = conn.execute(
-                "UPDATE jobs SET state = 'interrupted', error = ?1, \
+                "UPDATE jobs SET state = 'interrupted', \
+                 error = CASE WHEN kind = ?2 THEN ?3 ELSE ?1 END, \
                  updated_at = CAST(strftime('%s', 'now') AS INTEGER) \
                  WHERE state = 'running'",
-                rusqlite::params!["Luna restarted while this copy or move was running."],
+                rusqlite::params![
+                    "Luna restarted while this copy or move was running.",
+                    MAILBAK_SYNC,
+                    "Luna restarted while this email backup was syncing.",
+                ],
             );
         }
         Self {
@@ -150,6 +167,7 @@ impl JobManager {
             photos,
             queue: Arc::new(Mutex::new(VecDeque::new())),
             running: Arc::new(AtomicUsize::new(0)),
+            mailbak: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -263,6 +281,105 @@ impl JobManager {
 
     pub fn owns_or_admin(&self, job: &JobRow, user: &crate::auth::CurrentUser) -> bool {
         user.role == "admin" || job.user_id == user.id
+    }
+
+    /// Run one email backup sync on the blocking pool, as the account that
+    /// made the backup, and record it in the jobs list as a
+    /// [`MAILBAK_SYNC`] job.
+    ///
+    /// One sync runs at a time on a Luna: the scheduler and a manual
+    /// `POST /sync` both come through here, so the second start answers
+    /// [`JobError::Busy`] rather than opening a second mailbox connection and
+    /// competing with the first for the same disk. `work` returns the
+    /// plain-language failure for the jobs list, or `None` when the run was
+    /// clean; it owns the outcome, because only the sync knows whether a
+    /// failure means "sign in again".
+    pub fn spawn_mailbak_sync<F>(
+        &self,
+        drive_id: &str,
+        rel_path: &str,
+        file_id: &str,
+        user_id: &str,
+        work: F,
+    ) -> Result<String, JobError>
+    where
+        F: FnOnce() -> Option<String> + Send + 'static,
+    {
+        if !self.begin_mailbak_sync(file_id) {
+            return Err(JobError::Busy);
+        }
+        let id = Uuid::new_v4().to_string();
+        let inserted = {
+            let conn = self
+                .db
+                .lock()
+                .map_err(|_| JobError::Db(anyhow::anyhow!("db busy")))?;
+            // A sync has no byte count to report, so the bar is one step: the
+            // jobs list shows it as running until the worker says done.
+            db::insert_job(
+                &conn,
+                &id,
+                MAILBAK_SYNC,
+                drive_id,
+                rel_path,
+                // The backup is both what is read and what is written; an
+                // empty destination drive would read as a private path and
+                // hide the row from everyone but its owner.
+                drive_id,
+                "",
+                1,
+                user_id,
+            )
+        };
+        if let Err(err) = inserted {
+            self.end_mailbak_sync(file_id);
+            return Err(JobError::Db(err));
+        }
+
+        let db = self.db.clone();
+        let slot = self.mailbak.clone();
+        let job_id = id.clone();
+        let file_id = file_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            // A panic in the sync must still give the slot back and leave a
+            // finished row, or no backup ever syncs again until a restart.
+            let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .unwrap_or_else(|_| Some(MAILBAK_JOB_PANIC.to_string()));
+            if let Ok(conn) = db.lock() {
+                match error {
+                    Some(text) => {
+                        let _ = db::set_job_state(&conn, &job_id, "error", &text);
+                    }
+                    None => {
+                        let _ = db::update_job_progress(&conn, &job_id, 1, 1);
+                        let _ = db::set_job_state(&conn, &job_id, "done", "");
+                    }
+                }
+            }
+            let mut slot = lock_mailbak(&slot);
+            if slot.as_deref() == Some(file_id.as_str()) {
+                *slot = None;
+            }
+        });
+        Ok(id)
+    }
+
+    /// Take the one mailbak sync slot. False while any backup is syncing.
+    fn begin_mailbak_sync(&self, file_id: &str) -> bool {
+        let mut slot = lock_mailbak(&self.mailbak);
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(file_id.to_string());
+        true
+    }
+
+    /// Give the slot back. Only the run that holds it may clear it.
+    fn end_mailbak_sync(&self, file_id: &str) {
+        let mut slot = lock_mailbak(&self.mailbak);
+        if slot.as_deref() == Some(file_id) {
+            *slot = None;
+        }
     }
 }
 
@@ -1354,6 +1471,11 @@ fn lock_cancels(
     cancels
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The mailbak slot is one `Option`; a panicked sync must not wedge it.
+fn lock_mailbak(slot: &Mutex<Option<String>>) -> std::sync::MutexGuard<'_, Option<String>> {
+    slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn index_busy() -> JobError {

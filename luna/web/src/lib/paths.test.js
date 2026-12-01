@@ -60,6 +60,19 @@ describe("searchResultHref", () => {
       }),
     ).toBe("/files/d1?path=Documents&select=Documents%2Ftaxes.pdf");
   });
+
+  it("opens a mail message at that message in its backup viewer", () => {
+    expect(
+      searchResultHref({
+        drive_id: "d1",
+        path: "backups/Fastmail.lunamailbak/Inbox/981",
+        parent: "backups/Fastmail.lunamailbak/Inbox",
+        kind: "message",
+        container: "backups/Fastmail.lunamailbak",
+        message_id: 981,
+      }),
+    ).toBe("/files/d1?path=backups&file=Fastmail.lunamailbak&message=981");
+  });
 });
 
 describe("folderHref / parentPath", () => {

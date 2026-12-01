@@ -56,18 +56,27 @@ export function fileHref(driveId, filePath) {
 /**
  * Router href for a search hit: folders open into themselves; files open the
  * parent folder and deep-link a `select=` path so the browser can highlight
- * and scroll to the file.
+ * and scroll to the file. A mail message inside a `.lunamailbak` opens the
+ * backup in the viewer at that message instead.
  *
  * @param {{
  *   drive_id: string,
  *   path: string,
  *   kind?: string,
  *   parent?: string | null,
+ *   container?: string | null,
+ *   message_id?: number | null,
  * }} item
  */
 export function searchResultHref(item) {
   if (item.kind === "dir") {
     return folderHref(item.drive_id, item.path || "");
+  }
+  if (item.kind === "message" && item.container && item.message_id != null) {
+    const folder = parentPath(item.container) ?? "";
+    const base = folderHref(item.drive_id, folder);
+    const sep = base.includes("?") ? "&" : "?";
+    return `${base}${sep}file=${encodeURIComponent(pathBasename(item.container))}&message=${encodeURIComponent(item.message_id)}`;
   }
   const folder = item.parent != null ? item.parent : (parentPath(item.path) ?? "");
   const base = folderHref(item.drive_id, folder);

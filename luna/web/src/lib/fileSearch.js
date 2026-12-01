@@ -28,6 +28,7 @@ export function searchUrl(q, kind = "all", { quick = false } = {}) {
  * @typedef {{
  *   drive_id: string, path: string, parent: string, name: string,
  *   kind: string, size: number, modified: number,
+ *   container?: string | null, message_id?: number | null, subject?: string | null,
  *   match: SearchMatch, private?: boolean,
  *   snippet?: { text: string, hit: boolean }[] | null,
  * }} SearchHit

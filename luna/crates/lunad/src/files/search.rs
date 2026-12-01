@@ -14,14 +14,24 @@
 //! Candidates are ranked by [`search_rank`](crate::files::search_rank); the
 //! caller applies access checks in rank order, so the result limit counts
 //! only what the person can actually see.
+//!
+//! Mail inside an email backup is found twice over: its subject and the
+//! people on it are matched here ([`mail_pass`]), because the name index
+//! knows a message only by its numeric id, and its body text comes from the
+//! drive's content index like any other file. Both kinds of hit name the
+//! same virtual path (`Fastmail.lunamailbak/Inbox/981`), so a message can
+//! open in the mail viewer wherever it was found.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use rusqlite::{Connection, params};
 
+use crate::files::container;
 use crate::files::search_rank::{self, Query, Rank, Tier};
+use crate::mailbak::errors::MailbakError;
+use crate::mailbak::store::{ConversationQuery, Folder, Store, StoredMessage};
 
 /// A drive to search: its id and where it is mounted.
 #[derive(Debug, Clone)]
@@ -75,6 +85,14 @@ pub struct SearchHit {
     pub kind: String,
     pub size: i64,
     pub modified: i64,
+    /// The `.lunamailbak` a virtual message or attachment lives in, for a
+    /// result the viewer opens at that message. `None` for ordinary files.
+    pub container: Option<String>,
+    /// The message a `kind: "message"` hit names.
+    pub message_id: Option<i64>,
+    /// A mail message's subject, so the result reads as mail and not as a
+    /// numeric virtual file name.
+    pub subject: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -134,7 +152,9 @@ pub fn search_all_with(
                 scope.spawn(move || {
                     let mut conn = pool::open(&drive.mount)?;
                     set_deadline(&mut conn, Some(deadline));
-                    let found = exact_pass(&conn, &drive.id, terms, kind, ROW_BUDGET)?;
+                    let mut found = exact_pass(&conn, &drive.id, terms, kind, ROW_BUDGET)?;
+                    // Mail names live in the backup file, not the index.
+                    mail_pass(&conn, &drive.id, &drive.mount, terms, kind, &mut found);
                     Ok::<_, anyhow::Error>((drive, conn, found))
                 })
             })
@@ -157,7 +177,14 @@ pub fn search_all_with(
         .iter_mut()
         .flat_map(|(_, _, found)| std::mem::take(&mut found.out))
         .collect();
+    // A folder marked `.noindex`, or a backup whose owner turned its search
+    // switch off, must not surface through the name index either. Content,
+    // meaning and Photos already ask the same helper.
+    names.retain(|candidate| !excluded_from_search(drives, &candidate.hit));
     sort_candidates(&mut names);
+    for candidate in &mut names {
+        mark_mail_kind(&mut candidate.hit);
+    }
     if names_suffice(&names) {
         for (_, conn, found) in &mut searched {
             set_deadline(conn, None);
@@ -231,6 +258,9 @@ pub fn search_all_with(
     });
     if all.len() != name_count {
         sort_candidates(&mut all);
+    }
+    for candidate in &mut all {
+        mark_mail_kind(&mut candidate.hit);
     }
     Ok((all, incomplete))
 }
@@ -344,6 +374,20 @@ impl Found {
     }
 }
 
+/// Is this hit's path outside every index, through a `.noindex` marker on an
+/// ancestor folder or an email backup's own search switch?
+fn excluded_from_search(drives: &[DriveRef], hit: &SearchHit) -> bool {
+    let Some(drive) = drives.iter().find(|drive| drive.id == hit.drive_id) else {
+        return true;
+    };
+    let path = if hit.parent.is_empty() {
+        hit.name.clone()
+    } else {
+        format!("{}/{}", hit.parent, hit.name)
+    };
+    crate::photos::excluded_from(&drive.mount, &path, crate::photos::IndexPart::Search)
+}
+
 fn photo_pass(
     conn: &Connection,
     drive_id: &str,
@@ -374,6 +418,289 @@ fn photo_pass(
             }
         }
         Err(e) => tracing::debug!(error = %e, "photo search on a drive failed"),
+    }
+}
+
+// ── Mail inside an email backup ────────────────────────────────────────────
+//
+// The name index spells a message by its numeric id, which nobody types. Its
+// subject and the people on it are in the backup file, so they are matched
+// here instead: one store read per backup that the index says exists. Body
+// text stays the content indexer's job.
+
+/// Most messages one drive's backups may add to one answer. Like
+/// [`CONTENT_LIMIT`], this is a cut of the best matches, not a work limit.
+const MAIL_LIMIT: usize = 200;
+
+/// One message a backup matched, with the folder name the index uses for it.
+struct MailMatch {
+    container: String,
+    folder: String,
+    message: StoredMessage,
+    rank: Rank,
+}
+
+/// Messages in this drive's email backups whose subject or people match.
+///
+/// The search runs on the drive's index connection, so the backup files are
+/// found through `index_fts` (every indexed name containing the extension)
+/// rather than by walking the drive. A backup that can't be read is logged
+/// and skipped: its mail is not indexed anyway, so the answer is no less
+/// complete than the index says it is.
+fn mail_pass(
+    conn: &Connection,
+    drive_id: &str,
+    root: &Path,
+    terms: &SearchTerms<'_>,
+    kind: KindFilter,
+    found: &mut Found,
+) {
+    if kind == KindFilter::Folders || terms.query.is_empty() {
+        return;
+    }
+    let backups = container_files(conn, drive_id);
+    if backups.is_empty() {
+        return;
+    }
+    let mut timer = crate::perf::Timer::debug("W10", "search.mail");
+    timer.field("drive", drive_id);
+    timer.field("backups", backups.len());
+    found.track_seen();
+    let mut matches = Vec::new();
+    for rel in &backups {
+        match read_mail(root, rel, terms.query) {
+            Ok(hits) => matches.extend(hits),
+            Err(error) => {
+                tracing::debug!(drive_id, path = %rel, %error, "could not read an email backup for search");
+            }
+        }
+    }
+    matches.sort_by(|a, b| a.rank.cmp(&b.rank));
+    matches.truncate(MAIL_LIMIT);
+    timer.field("hits", matches.len());
+    for mail in matches {
+        if luna_core::scan::is_hidden_name(&mail.folder) {
+            continue;
+        }
+        let parent = container::join(&mail.container, &mail.folder);
+        let name = mail.message.id.to_string();
+        if !found.seen.insert(&parent, &name) {
+            continue;
+        }
+        let size = mail.message.size.max(0);
+        let modified = mail.message.date;
+        found.out.push(Candidate {
+            hit: SearchHit {
+                drive_id: drive_id.to_string(),
+                parent: parent.clone(),
+                name: name.clone(),
+                kind: "message".to_string(),
+                size,
+                modified,
+                container: Some(mail.container.clone()),
+                message_id: Some(mail.message.id),
+                subject: Some(mail.message.subject.clone()),
+            },
+            rank: mail.rank,
+            doc: content_doc(conn, drive_id, &parent, &name, size, modified),
+            passage: None,
+        });
+    }
+}
+
+/// Every email backup file on the drive, as a drive-relative path. The FTS
+/// trigram index makes this a few rows instead of a scan of every name.
+fn container_files(conn: &Connection, drive_id: &str) -> Vec<String> {
+    let Ok(mut stmt) = conn.prepare_cached(
+        "SELECT e.parent, e.name
+           FROM index_fts JOIN index_entries e ON e.rowid = index_fts.rowid
+          WHERE index_fts MATCH '\"lunamailbak\"' AND e.drive_id = ?1
+            AND e.kind = 'file' AND e.hidden = 0",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([drive_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (parent, name) in rows.flatten() {
+        if !container::is_mailbak_name(&name) {
+            continue;
+        }
+        let rel = if parent.is_empty() {
+            name
+        } else {
+            format!("{parent}/{name}")
+        };
+        // A virtual attachment may carry the extension too; only the backup
+        // file itself ends a path at the extension, not a path inside one.
+        if container::split_ref(&rel).is_some_and(|(_, inner)| inner.is_empty()) {
+            out.push(rel);
+        }
+    }
+    out
+}
+
+/// Read one backup's messages that the query could name. The subject and
+/// people are matched in Rust, so the store's word filter only narrows the
+/// rows (it also looks in the snippet; those rows fail [`mail_rank`]).
+///
+/// The virtual tree lists a message as one file named by its id; a subject
+/// and its people are not files, so the backup's own store is read here,
+/// read-only, the same reader the mail API uses.
+///
+/// Mail that left its folder is not in the conversation list; the content
+/// index still finds it by its words, and the Left view lists it by hand.
+fn read_mail(root: &Path, rel: &str, query: &Query) -> Result<Vec<MailMatch>, MailbakError> {
+    let (path, virtual_folders) = {
+        let tree = container::Container::open_in_drive(root, rel)?;
+        let folders: Vec<String> = tree.list("")?.into_iter().map(|entry| entry.name).collect();
+        (tree.path().to_path_buf(), folders)
+    };
+    if virtual_folders.is_empty() {
+        return Ok(Vec::new());
+    }
+    let store = Store::open_readonly(&path)?;
+    let server_folders = store.folders()?;
+    let page = store.conversations(&ConversationQuery {
+        q: query.norm.clone(),
+        flat: true,
+        limit: MAIL_LIMIT as i64,
+        ..ConversationQuery::default()
+    })?;
+    let mut out = Vec::new();
+    for item in page.items {
+        let Some(message) = store.message(item.id)? else {
+            continue;
+        };
+        let Some(rank) = mail_rank(query, &message) else {
+            continue;
+        };
+        out.push(MailMatch {
+            container: rel.to_string(),
+            folder: virtual_folder(&server_folders, &virtual_folders, &message.folder),
+            message,
+            rank,
+        });
+    }
+    Ok(out)
+}
+
+/// The name the index uses for a server folder. Duplicate names get
+/// ` (2)`, so the container's own listing is the source, not the name.
+fn virtual_folder(server_folders: &[Folder], virtual_folders: &[String], folder: &str) -> String {
+    server_folders
+        .iter()
+        .position(|known| known.name == folder)
+        .and_then(|i| virtual_folders.get(i).cloned())
+        .unwrap_or_else(|| container::folder_name(folder))
+}
+
+/// Rank a message by what people search it for: its subject and the people
+/// on it. A message matched by neither is not a name match at all.
+///
+/// The score slot orders mail within one tier: the newest first, and a
+/// subject match before one that only matched a person. Mail still ranks
+/// after a file name match of the same tier (score zero), which is right: a
+/// file named what you typed is a closer answer than a message that mentions
+/// it.
+fn mail_rank(query: &Query, message: &StoredMessage) -> Option<Rank> {
+    let subject = search_rank::rank(query, reply_subject(&message.subject), false);
+    let mut person: Option<Rank> = None;
+    for who in std::iter::once(&message.from)
+        .chain(message.to.iter())
+        .chain(message.cc.iter())
+    {
+        let text = format!("{} {}", who.name, who.addr);
+        if let Some(rank) = search_rank::rank(query, &text, false) {
+            person = Some(match person {
+                Some(best) => best.min(rank),
+                None => rank,
+            });
+        }
+    }
+    let subject_only = subject.is_some();
+    let mut rank = match (subject, person) {
+        (None, None) => return None,
+        (Some(rank), None) | (None, Some(rank)) => rank,
+        (Some(subject), Some(person)) => subject.min(person),
+    };
+    let days = (message.date.max(0) / 86_400).min(1_000_000) as u32;
+    rank.score = (1_000_000 - days) * 2 + u32::from(!subject_only);
+    rank.len = search_rank::normalize(reply_subject(&message.subject)).len();
+    Some(rank)
+}
+
+/// A subject without the `Re:` / `Fwd:` marks a reply carries, so every
+/// message of a thread ranks the same and the date decides between them.
+fn reply_subject(subject: &str) -> &str {
+    let mut text = subject.trim_start();
+    loop {
+        let rest = if text.get(..3).is_some_and(|start| {
+            start.eq_ignore_ascii_case("re:") || start.eq_ignore_ascii_case("fw:")
+        }) {
+            &text[3..]
+        } else if text
+            .get(..4)
+            .is_some_and(|start| start.eq_ignore_ascii_case("fwd:"))
+        {
+            &text[4..]
+        } else {
+            return text;
+        };
+        text = rest.trim_start();
+    }
+}
+
+/// The content index row for this message, when one exists, so the page can
+/// show the matching words from the message's own text.
+fn content_doc(
+    conn: &Connection,
+    drive_id: &str,
+    parent: &str,
+    name: &str,
+    size: i64,
+    modified: i64,
+) -> Option<i64> {
+    if modified <= 0 {
+        return None;
+    }
+    conn.query_row(
+        "SELECT id FROM content_docs
+          WHERE drive_id = ?1 AND parent = ?2 AND name = ?3
+            AND size = ?4 AND modified = ?5",
+        params![drive_id, parent, name, size, modified],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+/// Give a hit that names one message inside an email backup the `message`
+/// kind, so the page opens it in the mail viewer rather than Files. Only a
+/// path with exactly the folder and message segments counts; an attachment
+/// sits one level deeper.
+fn mark_mail_kind(hit: &mut SearchHit) {
+    if hit.kind != "file" {
+        return;
+    }
+    let path = if hit.parent.is_empty() {
+        hit.name.clone()
+    } else {
+        format!("{}/{}", hit.parent, hit.name)
+    };
+    let Some((container, inner)) = container::split_ref(&path) else {
+        return;
+    };
+    let mut parts = inner.split('/');
+    let (Some(_folder), Some(message), None) = (parts.next(), parts.next(), parts.next()) else {
+        return;
+    };
+    if let Ok(message_id) = message.parse::<i64>() {
+        hit.kind = "message".to_string();
+        hit.container = Some(container.to_string());
+        hit.message_id = Some(message_id);
     }
 }
 
@@ -475,6 +802,9 @@ fn search_drive_with_limits(
     set_deadline(conn, None);
     let mut found = found?;
     found.out.sort_by(|a, b| a.rank.cmp(&b.rank));
+    for candidate in &mut found.out {
+        mark_mail_kind(&mut candidate.hit);
+    }
     Ok((found.out, found.incomplete))
 }
 
@@ -543,6 +873,9 @@ fn take(
                 kind,
                 size: row.get(3)?,
                 modified: row.get(4)?,
+                container: None,
+                message_id: None,
+                subject: None,
             },
             rank,
             doc: None,
@@ -1475,6 +1808,9 @@ mod tests {
                 kind: "file".into(),
                 size: 0,
                 modified: 0,
+                container: None,
+                message_id: None,
+                subject: None,
             },
             rank: Rank {
                 tier,
@@ -1605,5 +1941,298 @@ mod tests {
             let got = search_drive(&mut conn, "d1", &Query::new(q), KindFilter::All).unwrap();
             println!("{q:>16}: {:>4} hits in {:?}", got.len(), start.elapsed());
         }
+    }
+
+    #[test]
+    fn mail_in_a_backup_is_found_by_subject_and_sender() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        std::fs::create_dir_all(&root).unwrap();
+        let conn = drive_conn(&root);
+        replace_dir(
+            &conn,
+            "d1",
+            "",
+            1,
+            &[entry("Fastmail.lunamailbak", "file", false)],
+        )
+        .unwrap();
+        drop(conn);
+        mail_backup(&root.join("Fastmail.lunamailbak"));
+        let drives = [DriveRef {
+            id: "d1".into(),
+            mount: root,
+        }];
+        let search = |q: &str, kind: KindFilter| {
+            let (hits, incomplete) =
+                search_all_with(&drives, &Query::new(q), kind, false, |_| false).unwrap();
+            assert!(!incomplete);
+            hits
+        };
+
+        let by_subject = search("kitchen quote", KindFilter::All);
+        assert_eq!(by_subject.len(), 1, "{by_subject:?}");
+        let hit = &by_subject[0].hit;
+        assert_eq!(hit.kind, "message");
+        assert_eq!(hit.parent, "Fastmail.lunamailbak/Inbox");
+        assert_eq!(hit.name, "1");
+        assert_eq!(hit.modified, 1_764_229_000);
+        assert_eq!(hit.container.as_deref(), Some("Fastmail.lunamailbak"));
+        assert_eq!(hit.message_id, Some(1));
+        assert_eq!(hit.subject.as_deref(), Some("Kitchen quote and timeline"));
+
+        let by_sender = search("maria chen", KindFilter::All);
+        assert_eq!(by_sender.len(), 1, "{by_sender:?}");
+        assert_eq!(by_sender[0].hit.name, "1");
+
+        assert!(search("kitchen", KindFilter::Folders).is_empty());
+        assert!(search("zebra", KindFilter::All).is_empty());
+    }
+
+    #[test]
+    fn mail_matches_in_one_thread_show_the_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        std::fs::create_dir_all(&root).unwrap();
+        let conn = drive_conn(&root);
+        replace_dir(
+            &conn,
+            "d1",
+            "",
+            1,
+            &[entry("Fastmail.lunamailbak", "file", false)],
+        )
+        .unwrap();
+        drop(conn);
+        let path = root.join("Fastmail.lunamailbak");
+        mail_backup(&path);
+        // A reply with the same subject and people, a year later.
+        add_mail(
+            &path,
+            "Re: Kitchen quote and timeline",
+            "Maria Chen",
+            "maria@chenbuilds.example",
+            1_795_669_000,
+        );
+        let drives = [DriveRef {
+            id: "d1".into(),
+            mount: root,
+        }];
+        let (hits, _) = search_all_with(
+            &drives,
+            &Query::new("kitchen quote"),
+            KindFilter::All,
+            false,
+            |_| false,
+        )
+        .unwrap();
+        let dates: Vec<i64> = hits.iter().map(|c| c.hit.modified).collect();
+        assert_eq!(dates, [1_795_669_000, 1_764_229_000], "{hits:?}");
+    }
+
+    #[test]
+    fn an_unreadable_backup_does_not_stop_the_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        std::fs::create_dir_all(&root).unwrap();
+        let conn = drive_conn(&root);
+        replace_dir(
+            &conn,
+            "d1",
+            "",
+            1,
+            &[
+                entry("Broken.lunamailbak", "file", false),
+                entry("budget notes.txt", "file", false),
+            ],
+        )
+        .unwrap();
+        drop(conn);
+        std::fs::write(root.join("Broken.lunamailbak"), b"not a database").unwrap();
+        let drives = [DriveRef {
+            id: "d1".into(),
+            mount: root,
+        }];
+        let (hits, incomplete) = search_all_with(
+            &drives,
+            &Query::new("budget"),
+            KindFilter::All,
+            false,
+            |_| false,
+        )
+        .unwrap();
+        assert!(!incomplete);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].hit.name, "budget notes.txt");
+    }
+
+    #[test]
+    fn only_a_message_path_gets_the_message_kind() {
+        let hit = |parent: &str, name: &str, kind: &str| {
+            let mut hit = SearchHit {
+                drive_id: "d1".into(),
+                parent: parent.into(),
+                name: name.into(),
+                kind: kind.into(),
+                size: 1,
+                modified: 1,
+                container: None,
+                message_id: None,
+                subject: None,
+            };
+            mark_mail_kind(&mut hit);
+            hit.kind
+        };
+        assert_eq!(hit("Fastmail.lunamailbak/Inbox", "981", "file"), "message");
+        assert_eq!(
+            hit("Fastmail.lunamailbak/Inbox/981", "quote.pdf", "file"),
+            "file"
+        );
+        assert_eq!(
+            hit("Fastmail.lunamailbak/Inbox/981", "123", "file"),
+            "file",
+            "an attachment named like a message stays a file"
+        );
+        assert_eq!(hit("Fastmail.lunamailbak", "Inbox", "dir"), "dir");
+        assert_eq!(hit("docs", "notes.txt", "file"), "file");
+    }
+
+    #[test]
+    fn a_subject_match_ranks_before_a_sender_only_match() {
+        let query = Query::new("maria");
+        let subject = mail_rank(
+            &query,
+            &message_at("Maria's kitchen", "Sam", "sam@example.com", 1_764_229_000),
+        )
+        .unwrap();
+        let sender = mail_rank(
+            &query,
+            &message_at("Lease renewal", "Maria", "maria@example.com", 1_764_229_000),
+        )
+        .unwrap();
+        assert_eq!(subject.tier, Tier::Prefix);
+        assert_eq!(sender.tier, Tier::Prefix);
+        assert!(subject < sender, "a subject match comes first");
+    }
+
+    #[test]
+    fn newer_mail_in_a_thread_ranks_first() {
+        let query = Query::new("kitchen quote");
+        let newer = mail_rank(
+            &query,
+            &message_at(
+                "Re: Kitchen quote and timeline",
+                "Maria",
+                "maria@example.com",
+                1_795_669_000,
+            ),
+        )
+        .unwrap();
+        let older = mail_rank(
+            &query,
+            &message_at(
+                "Kitchen quote and timeline",
+                "Maria",
+                "maria@example.com",
+                1_764_229_000,
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            newer.tier, older.tier,
+            "the reply mark is not part of the name"
+        );
+        assert!(newer < older);
+    }
+
+    fn message_at(subject: &str, from_name: &str, from_addr: &str, date: i64) -> StoredMessage {
+        StoredMessage {
+            id: 1,
+            thread: "t".into(),
+            message_id: "m@example.com".into(),
+            subject: subject.into(),
+            from: crate::mailbak::store::Person {
+                name: from_name.into(),
+                addr: from_addr.into(),
+            },
+            to: Vec::new(),
+            cc: Vec::new(),
+            date,
+            folder: "Inbox".into(),
+            flags: 0,
+            size: 100,
+            has_attachments: false,
+            list_id: String::new(),
+            list_unsubscribe: String::new(),
+            left_folder_at: None,
+            pending_delete: false,
+            attachments: Vec::new(),
+            thread_ids: vec![1],
+        }
+    }
+
+    /// Write a backup with two messages: one from Maria about the kitchen
+    /// quote, and one from the landlord about the lease.
+    fn mail_backup(path: &std::path::Path) {
+        let mut store = Store::open(path).unwrap();
+        store.upsert_folder("Inbox", "inbox", 1).unwrap();
+        drop(store);
+        add_mail(
+            path,
+            "Kitchen quote and timeline",
+            "Maria Chen",
+            "maria@chenbuilds.example",
+            1_764_229_000,
+        );
+        add_mail(
+            path,
+            "Lease renewal",
+            "Landlord",
+            "landlord@example.com",
+            1_700_000_000,
+        );
+    }
+
+    fn add_mail(
+        path: &std::path::Path,
+        subject: &str,
+        from_name: &str,
+        from_addr: &str,
+        date: i64,
+    ) {
+        let mut store = Store::open(path).unwrap();
+        let folder = store
+            .folder("Inbox")
+            .unwrap()
+            .expect("the folder was created")
+            .id;
+        let raw = format!(
+            "From: {from_name} <{from_addr}>\r\nTo: Sam <sam@example.com>\r\nSubject: {subject}\r\nMessage-ID: <{date}@example.com>\r\n\r\nHello.\r\n"
+        );
+        let parsed = crate::mailbak::mime::parse(raw.as_bytes());
+        let uid = store.folder_messages("Inbox").unwrap().len() as u32 + 1;
+        store
+            .insert_message(&crate::mailbak::store::NewMessage {
+                folder_id: folder,
+                uid,
+                message_id: parsed.headers.message_id.clone(),
+                thread_key: parsed.thread_key.clone(),
+                date,
+                from_name: parsed.headers.from_name.clone(),
+                from_addr: parsed.headers.from_addr.clone(),
+                to: Vec::new(),
+                cc: Vec::new(),
+                subject: parsed.headers.subject.clone(),
+                snippet: crate::mailbak::mime::snippet(&parsed),
+                flags: 0,
+                size: raw.len() as i64,
+                has_attachments: false,
+                list_id: String::new(),
+                list_unsubscribe: String::new(),
+                raw_zstd: crate::mailbak::mime::compress(raw.as_bytes()),
+                attachments: Vec::new(),
+                events: Vec::new(),
+            })
+            .unwrap();
     }
 }

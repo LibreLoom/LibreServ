@@ -50,6 +50,27 @@ const picture = () => document.querySelector("[data-slot=file-search-actions-pic
 const shareButton = () => screen.queryByRole("button", { name: "Sharing for beach.jpg" });
 
 describe("FileSearchRow", () => {
+  it("shows a mail message by its subject and opens it at that message", () => {
+    renderRow({
+      item: {
+        drive_id: "d1",
+        path: "Fastmail.lunamailbak/Inbox/981",
+        parent: "Fastmail.lunamailbak/Inbox",
+        name: "981",
+        kind: "message",
+        size: 2200,
+        modified: 1,
+        match: "name",
+        container: "Fastmail.lunamailbak",
+        message_id: 981,
+        subject: "Kitchen quote and timeline",
+      },
+    });
+    const link = screen.getByRole("link", { name: "Open this message" });
+    expect(link).toHaveAttribute("href", "/files/d1?file=Fastmail.lunamailbak&message=981");
+    expect(screen.getByText("Kitchen quote and timeline")).toBeInTheDocument();
+  });
+
   it("first paints its action icons as one hidden picture, then mounts the buttons", () => {
     const { update } = renderRow();
     expect(picture()).toHaveAttribute("aria-hidden", "true");

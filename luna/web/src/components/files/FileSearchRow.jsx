@@ -117,24 +117,37 @@ function FileSearchRow({
     : capsOnPath(memberAccess, item.drive_id, item.path);
   const canShare = canSeeLinks(itemCaps);
   const canEdit = (itemCaps & CAP.EDIT) !== 0;
+  // A mail message is a virtual file inside its backup. The hit's href
+  // already opens the backup at that message, so it is the row's target and
+  // the subject is what the person sees.
+  const messageTarget = !memberAccess
+    && item.kind === "message"
+    && Boolean(item.container)
+    && item.message_id != null;
+  const title = messageTarget && item.subject ? item.subject : item.name;
   // Openable files open in the viewer on a plain click; the folder icon still
   // jumps to the file's folder.
-  const opensInViewer = !isDir && canViewerOpen(item.name);
-  const rowHref = opensInViewer
-    ? (memberAccess
-      ? memberFileHref(memberAccess, item.drive_id, item.path)
-      : fileHref(item.drive_id, item.path))
-    : href;
-  const openLabel = isDir || opensInViewer
-    ? `Open ${item.name}`
-    : `Show ${item.name} in its folder`;
+  const opensInViewer = !isDir && (messageTarget || canViewerOpen(item.name));
+  const rowHref = messageTarget
+    ? href
+    : opensInViewer
+      ? (memberAccess
+        ? memberFileHref(memberAccess, item.drive_id, item.path)
+        : fileHref(item.drive_id, item.path))
+      : href;
+  const openLabel = messageTarget
+    ? "Open this message"
+    : isDir || opensInViewer
+      ? `Open ${title}`
+      : `Show ${title} in its folder`;
   // A near miss wasn't typed exactly, so underlining "the match" would lie.
   const detail = useMemo(() => detailLine(item, driveLabel, isDir), [item, driveLabel, isDir]);
   // Only a name match underlines the name: a file found by its words or
-  // meaning would otherwise show a few stray letters underlined.
-  const parts = useMemo(() => item.match === "name"
-    ? highlightParts(item.name, query)
-    : [{ text: item.name, hit: false }], [item.match, item.name, query]);
+  // meaning would otherwise show a few stray letters underlined. A message
+  // matched by its subject or people, so its subject is shown plain.
+  const parts = useMemo(() => item.match === "name" && !messageTarget
+    ? highlightParts(title, query)
+    : [{ text: title, hit: false }], [item.match, messageTarget, title, query]);
   const snippet = Array.isArray(item.snippet) && item.snippet.length ? item.snippet : null;
 
   // One action list, rendered two ways: icon buttons in the row on wide
@@ -142,11 +155,11 @@ function FileSearchRow({
   // `aria` is the icon's accessible name, which is not always the sheet's
   // label (the trash button puts the verb on the name).
   const actions = [];
-  if (!isDir) {
+  if (!isDir && !messageTarget) {
     actions.push({
       key: "folder",
       label: "Go to folder",
-      aria: `Go to folder for ${item.name}`,
+      aria: `Go to folder for ${title}`,
       icon: FolderOpen,
       to: href,
       run: onNavigate,
@@ -155,7 +168,7 @@ function FileSearchRow({
   actions.push({
     key: "download",
     label: "Download",
-    aria: `Download ${item.name}`,
+    aria: `Download ${title}`,
     icon: Download,
     href: downloadHref(item.drive_id, item.path),
     run: () => window.location.assign(downloadHref(item.drive_id, item.path)),
@@ -164,7 +177,7 @@ function FileSearchRow({
     actions.push({
       key: "share",
       label: "Share",
-      aria: `Sharing for ${item.name}`,
+      aria: `Sharing for ${title}`,
       icon: Share,
       run: () => onShare(item),
     });
@@ -172,7 +185,7 @@ function FileSearchRow({
   actions.push({
     key: "copy",
     label: "Copy",
-    aria: `Copy ${item.name}`,
+    aria: `Copy ${title}`,
     icon: Copy,
     run: () => onCopy("copy", item),
   });
@@ -180,14 +193,14 @@ function FileSearchRow({
     actions.push({
       key: "move",
       label: "Move",
-      aria: `Move ${item.name}`,
+      aria: `Move ${title}`,
       icon: FolderInput,
       run: () => onCopy("move", item),
     });
     actions.push({
       key: "delete",
       label: "Move to trash",
-      aria: `Move ${item.name} to trash`,
+      aria: `Move ${title} to trash`,
       icon: Trash2,
       danger: true,
       run: () => onTrash(item),
@@ -292,7 +305,7 @@ function FileSearchRow({
             className="shrink-0 pointer-events-auto"
             onClick={(event) => event.stopPropagation()}
           >
-            <RowActionMenu label={item.name} actions={actions} surface="primary" tabIndex={-1} />
+            <RowActionMenu label={title} actions={actions} surface="primary" tabIndex={-1} />
           </div>
         )}
       </div>

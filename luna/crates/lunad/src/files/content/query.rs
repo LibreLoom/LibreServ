@@ -71,6 +71,9 @@ pub fn candidates(
                 kind: r.get(3)?,
                 size: r.get(4)?,
                 modified: r.get(5)?,
+                container: None,
+                message_id: None,
+                subject: None,
             },
             bm25: r.get(6)?,
         })
