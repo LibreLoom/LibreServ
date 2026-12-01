@@ -83,3 +83,10 @@ A required payment field guarantees every saved response was paid. Stripe only.
 - **One payment, one response:** the PaymentIntent id is stored on the response under a uniqueness rule. If the save
   fails after paying, retrying with the same payment saves the response without charging again.
 - **Refunds and disputes:** left to Stripe's dashboard.
+
+## Known gaps after the first implementation pass
+
+- **Stripe key id on copied forms.** The key id lives in `.stripe-key-id` in the form's files folder and follows the form through moves. A backup restore or a manual copy of that folder can share the id with the original, so deleting the copy deletes the original's key. Binding the id to the form's path would fix it but makes a moved form ask to reconnect, so it was left as a decision for later.
+- **Paid submits and the response cap.** A payment that already succeeded is always saved, even if the form filled up while the person was paying.
+- **Not yet checked in a running app:** section routing and the payment field.
+- **Tests not run.** Only `./ci check -r` and `cargo clippy -p lunad --all-targets -- -D warnings` have passed.
