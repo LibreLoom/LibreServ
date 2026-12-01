@@ -354,32 +354,32 @@ export default function AdminTokensPage() {
             </p>
           ) : (
             <div className="overflow-x-auto rounded-large-element border border-border">
-              <table className="w-full text-sm">
+              <table className="w-full min-w-[60rem] text-sm">
                 <thead className="bg-card border-b border-border">
                   <tr className="text-left font-mono text-xs text-muted-foreground">
                     <th className="px-3 py-2">Order reference</th>
                     <th className="px-3 py-2">Token hint</th>
-                    <th className="px-3 py-2">Kind</th>
-                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2 whitespace-nowrap">Kind</th>
+                    <th className="px-3 py-2 whitespace-nowrap">Status</th>
                     <th className="px-3 py-2">Account</th>
                     <th className="px-3 py-2">Address</th>
-                    <th className="px-3 py-2">Created</th>
+                    <th className="px-3 py-2 whitespace-nowrap">Created</th>
                     <th className="px-3 py-2" />
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((r) => (
-                    <tr key={r.id} className="border-b border-border last:border-0 align-top">
+                    <tr key={r.id} className="border-b border-border last:border-0 align-middle">
                       <td className="px-3 py-2">
                         <span className="font-mono break-all">{r.order_ref || "None"}</span>
                       </td>
                       <td className="px-3 py-2">
                         <span className="font-mono break-all">{r.hint || "None"}</span>
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-3 py-2 whitespace-nowrap">
                         <Badge variant="outline">{kindLabel(r.kind)}</Badge>
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-3 py-2 whitespace-nowrap">
                         <DeviceTokenStatusBadge status={r.status} />
                       </td>
                       <td className="px-3 py-2 font-mono break-all max-w-[14rem]">
