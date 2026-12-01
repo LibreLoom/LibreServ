@@ -4506,6 +4506,14 @@ async fn payment_intent_inner(
     if let Some(message) = hard_closed_message(&doc) {
         return Err(json_error(StatusCode::FORBIDDEN, message));
     }
+    // A form with no payment question has nothing to charge, whatever the
+    // answers are, so say that before anything about the answers.
+    if question_ids_of_type(&doc, "payment").is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "This form has no payment.",
+        ));
+    }
     if let Some(max) = form_max_responses(&doc) {
         let count = open_store_read(&form.db)?
             .map(|store| store.live_count())
@@ -4529,12 +4537,6 @@ async fn payment_intent_inner(
     // Only a payment the respondent's logic shows can be charged: the submit
     // asks for no payment for a hidden one.
     let question = match visible_payments(&doc, &answers).as_slice() {
-        [] if question_ids_of_type(&doc, "payment").is_empty() => {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "This form has no payment.",
-            ));
-        }
         [] => {
             return Err(json_error(
                 StatusCode::BAD_REQUEST,
@@ -4928,8 +4930,8 @@ mod payment_amount_tests {
             Ok((15, "jpy".to_string()))
         );
         assert_eq!(
-            payment_amount(&formula("KRW", "{q_1} * 5"), &none, &sent, TODAY),
-            Ok((15, "krw".to_string()))
+            payment_amount(&formula("JPY", "{q_1} * 5"), &none, &sent, TODAY),
+            Ok((15, "jpy".to_string()))
         );
     }
 

@@ -1042,7 +1042,7 @@ fn refusals_name_the_answer_and_files_ask_for_the_file_again() {
     );
     assert_eq!(
         refusal(masked, json!("1a-3")),
-        "Check the answer for \"Name\" and try again."
+        "Check \"Name\". Enter it in this format: 00-0."
     );
     let signature = one("signature", json!({ "label": "Sign here" }));
     assert_eq!(

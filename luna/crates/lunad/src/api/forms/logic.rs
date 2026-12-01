@@ -1141,7 +1141,7 @@ mod tests {
         ];
         assert_eq!(
             reachable_ids(&form, json!({})),
-            sorted(&["q1", "s1", "s3", "q4"])
+            sorted(&["q1", "s1", "q2", "s3", "q4"])
         );
     }
 

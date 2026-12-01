@@ -690,7 +690,7 @@ mod tests {
     fn shape_ok_and_window_rules() {
         let yes = |_: &str| true;
         let no = |_: &str| false;
-        let q = json!({ "type": "multi_file" });
+        let q = json!({ "type": "multi_file", "config": { "maxFiles": 5 } });
         let six: Vec<String> = (0..6).map(|i| format!("{i:016x}.png")).collect();
         assert_eq!(
             shape_ok("multi_file", &q, &json!(&six[..5]), &yes),

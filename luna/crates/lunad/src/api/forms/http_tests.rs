@@ -2224,8 +2224,9 @@ async fn bulk_delete_needs_edit_and_removes_only_the_chosen_attachments() {
         assert!(files.join(name).is_file(), "{name}");
     }
 
-    // Two members: Ann can edit the folder, Bob can only read it.
-    register_and_login(&app, "max", "hunter22hunter1").await;
+    // Two members: Ann can edit the folder, Bob can only read it. The share
+    // link above already created the first account, so both are added
+    // straight to the database rather than through sign-up.
     {
         let conn = state.db.lock().unwrap();
         crate::db::insert_user(&conn, "u-ann", "ann", "Ann", "unused", "member").unwrap();
@@ -2963,6 +2964,14 @@ fn permanent_delete_removes_the_saved_stripe_key() {
     const KEY: &str = "rk_live_51HsecretLiveValue0123456789";
     let mount = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
+    // The files folder's name comes from the drive's layout, so the mount
+    // needs a real drive marker first.
+    crate::drives::drive_db::create(
+        mount.path(),
+        &luna_core::marker::Marker::new("photos", "Photos"),
+        &luna_core::marker::pick_prefix(mount.path()).unwrap(),
+    )
+    .unwrap();
     let setup = |dir: &std::path::Path, name: &str, id: &str| {
         std::fs::create_dir_all(dir).unwrap();
         let form = dir.join(name);
@@ -3017,7 +3026,7 @@ const PAID_FORM: &str = r#"{
     "title": "Class trip",
     "settings": { "collecting": true, "allowEdits": true },
     "questions": [
-        { "id": "q_1", "type": "text", "label": "Name" },
+        { "id": "q_1", "type": "short_text", "label": "Name" },
         { "id": "p_1", "type": "payment", "label": "Pay",
           "config": { "amountMode": "fixed", "amountMinor": 1250, "currency": "usd",
                       "publishableKey": "pk_test_example" } }
@@ -3869,8 +3878,8 @@ async fn an_unpaid_response_on_a_form_that_later_gained_a_payment_can_still_be_e
 #[tokio::test]
 async fn retrying_a_paid_submit_with_an_attachment_gets_the_saved_response_back() {
     let doc = PAID_FORM.replace(
-        "{ \"id\": \"q_1\", \"type\": \"text\", \"label\": \"Name\" },",
-        "{ \"id\": \"q_1\", \"type\": \"text\", \"label\": \"Name\" },\n        { \"id\": \"q_file\", \"type\": \"file\", \"label\": \"Receipt\" },",
+        "{ \"id\": \"q_1\", \"type\": \"short_text\", \"label\": \"Name\" },",
+        "{ \"id\": \"q_1\", \"type\": \"short_text\", \"label\": \"Name\" },\n        { \"id\": \"q_file\", \"type\": \"file\", \"label\": \"Receipt\" },",
     );
     let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
     let (_m, _d, app, _state, token, form) = paid_doc_with_stripe(&doc, &url);
