@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::access::{CAP_EDIT, CAP_VIEW};
-use crate::api::mailbak::{mailbak_error, open_file};
+use crate::api::mailbak::{mailbak_error, off_thread, open_file};
 use crate::api::response::json_error;
 use crate::auth::CurrentUser;
 use crate::mailbak::errors::MailbakError;
@@ -70,24 +70,28 @@ async fn status(
     Extension(user): Extension<CurrentUser>,
     Query(file): Query<FileQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_VIEW)?;
-    // A file just made by the create kind has no `file_id` yet: the wizard's
-    // first status call still has to answer, and `setup` is the right state.
-    let file_id = opened.store.meta("file_id").map_err(mailbak_error)?;
-    let state_name = opened.store.state().map_err(mailbak_error)?;
-    let settings = opened.store.settings().map_err(mailbak_error)?;
-    let last_sync_at = opened.store.last_sync_at().map_err(mailbak_error)?;
-    let running = file_id.as_deref().is_some_and(scheduler::running);
-    let next_run_at = next_run_for(
-        state_name,
-        file_id.as_deref(),
-        &settings.schedule,
-        last_sync_at,
-        crate::db::now_unix(),
-    );
-    let body =
-        status_json(&opened.store, opened.can_edit, running, next_run_at).map_err(mailbak_error)?;
-    Ok(Json(body))
+    off_thread(move || {
+        let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_VIEW)?;
+        // A file just made by the create kind has no `file_id` yet: the
+        // wizard's first status call still has to answer, and `setup` is the
+        // right state.
+        let file_id = opened.store.meta("file_id").map_err(mailbak_error)?;
+        let state_name = opened.store.state().map_err(mailbak_error)?;
+        let settings = opened.store.settings().map_err(mailbak_error)?;
+        let last_sync_at = opened.store.last_sync_at().map_err(mailbak_error)?;
+        let running = file_id.as_deref().is_some_and(scheduler::running);
+        let next_run_at = next_run_for(
+            state_name,
+            file_id.as_deref(),
+            &settings.schedule,
+            last_sync_at,
+            crate::db::now_unix(),
+        );
+        let body = status_json(&opened.store, opened.can_edit, running, next_run_at)
+            .map_err(mailbak_error)?;
+        Ok(Json(body))
+    })
+    .await
 }
 
 /// The `GET /status` body, read from one open store.
@@ -173,9 +177,12 @@ async fn get_settings(
     Extension(user): Extension<CurrentUser>,
     Query(file): Query<FileQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_VIEW)?;
-    let settings = opened.store.settings().map_err(mailbak_error)?;
-    Ok(Json(json!(settings)))
+    off_thread(move || {
+        let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_VIEW)?;
+        let settings = opened.store.settings().map_err(mailbak_error)?;
+        Ok(Json(json!(settings)))
+    })
+    .await
 }
 
 /// The settings card's write. Every field is optional so a caller may send
@@ -235,23 +242,26 @@ async fn put_settings(
     Query(file): Query<FileQuery>,
     Json(body): Json<SettingsBody>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
-    let current = opened.store.settings().map_err(mailbak_error)?;
-    let settings = body.merge(current)?;
-    opened
-        .store
-        .save_settings(&settings)
-        .map_err(mailbak_error)?;
-    if let Some(file_id) = opened.store.meta("file_id").map_err(mailbak_error)? {
-        mirror_registry(
-            &state,
-            &file.drive_id,
-            &file_id,
-            &settings.schedule,
-            settings.paused,
-        );
-    }
-    Ok(Json(json!({ "ok": true })))
+    off_thread(move || {
+        let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+        let current = opened.store.settings().map_err(mailbak_error)?;
+        let settings = body.merge(current)?;
+        opened
+            .store
+            .save_settings(&settings)
+            .map_err(mailbak_error)?;
+        if let Some(file_id) = opened.store.meta("file_id").map_err(mailbak_error)? {
+            mirror_registry(
+                &state,
+                &file.drive_id,
+                &file_id,
+                &settings.schedule,
+                settings.paused,
+            );
+        }
+        Ok(Json(json!({ "ok": true })))
+    })
+    .await
 }
 
 /// Keep the drive's registry row in step with the file's schedule and pause.
@@ -308,9 +318,12 @@ async fn folders(
     Extension(user): Extension<CurrentUser>,
     Query(file): Query<FileQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_VIEW)?;
-    let folders = opened.store.folders().map_err(mailbak_error)?;
-    Ok(Json(folders_json(&folders)))
+    off_thread(move || {
+        let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_VIEW)?;
+        let folders = opened.store.folders().map_err(mailbak_error)?;
+        Ok(Json(folders_json(&folders)))
+    })
+    .await
 }
 
 /// The picker's row shape. `count` is the server's last count; `unread` counts
@@ -343,29 +356,34 @@ async fn sync(
     Extension(user): Extension<CurrentUser>,
     Query(file): Query<FileQuery>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
-    match opened.store.state().map_err(mailbak_error)? {
-        "setup" => return Err(mailbak_error(MailbakError::NotSetUp)),
-        "reconnect" => return Err(mailbak_error(MailbakError::NeedsReconnect)),
-        _ => {}
-    }
-    // Only a finished setup has an id, and the credential is keyed by it.
-    let file_id = opened.file_id().map_err(mailbak_error)?;
-    // A missing credential is a sign-in problem, not a sync that fails later.
-    // Microsoft's token lives here too, so this catches a moved file as well.
-    let credential = secrets::load_mail_credential(&state.data_dir, &file_id).map_err(|error| {
-        mailbak_error(MailbakError::Internal(format!(
-            "could not read the saved sign-in: {error}"
-        )))
-    })?;
-    if credential.is_none() {
-        return Err(mailbak_error(MailbakError::NeedsReconnect));
-    }
-    // The check runs on its own connection and may wait for this one.
-    drop(opened);
-    scheduler::sync_now(&state, &file.drive_id, &file.path, &file_id, &user.id)
-        .map_err(mailbak_error)?;
-    Ok((StatusCode::ACCEPTED, Json(json!({}))))
+    off_thread(move || {
+        let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+        match opened.store.state().map_err(mailbak_error)? {
+            "setup" => return Err(mailbak_error(MailbakError::NotSetUp)),
+            "reconnect" => return Err(mailbak_error(MailbakError::NeedsReconnect)),
+            _ => {}
+        }
+        // Only a finished setup has an id, and the credential is keyed by it.
+        let file_id = opened.file_id().map_err(mailbak_error)?;
+        // A missing credential is a sign-in problem, not a sync that fails
+        // later. Microsoft's token lives here too, so this catches a moved
+        // file as well.
+        let credential =
+            secrets::load_mail_credential(&state.data_dir, &file_id).map_err(|error| {
+                mailbak_error(MailbakError::Internal(format!(
+                    "could not read the saved sign-in: {error}"
+                )))
+            })?;
+        if credential.is_none() {
+            return Err(mailbak_error(MailbakError::NeedsReconnect));
+        }
+        // The check runs on its own connection and may wait for this one.
+        drop(opened);
+        scheduler::sync_now(&state, &file.drive_id, &file.path, &file_id, &user.id)
+            .map_err(mailbak_error)?;
+        Ok((StatusCode::ACCEPTED, Json(json!({}))))
+    })
+    .await
 }
 
 /// `POST /stop` — forget the saved password and stop checking.
@@ -378,26 +396,29 @@ async fn stop(
     Extension(user): Extension<CurrentUser>,
     Query(file): Query<FileQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
-    if opened.store.state().map_err(mailbak_error)? == "setup" {
-        return Err(mailbak_error(MailbakError::NotSetUp));
-    }
-    let file_id = opened.file_id().map_err(mailbak_error)?;
-    let settings = opened.store.settings().map_err(mailbak_error)?;
-    // A password that cannot be removed must not look removed: the person
-    // would think the account was disconnected while it still was not.
-    secrets::remove_mail_credential(&state.data_dir, &file_id).map_err(|error| {
-        mailbak_error(MailbakError::Internal(format!(
-            "could not remove the saved sign-in: {error}"
-        )))
-    })?;
-    opened
-        .store
-        .set_setting("paused", "1")
-        .map_err(mailbak_error)?;
-    opened.store.clear_problem().map_err(mailbak_error)?;
-    mirror_registry(&state, &file.drive_id, &file_id, &settings.schedule, true);
-    Ok(Json(json!({ "ok": true })))
+    off_thread(move || {
+        let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+        if opened.store.state().map_err(mailbak_error)? == "setup" {
+            return Err(mailbak_error(MailbakError::NotSetUp));
+        }
+        let file_id = opened.file_id().map_err(mailbak_error)?;
+        let settings = opened.store.settings().map_err(mailbak_error)?;
+        // A password that cannot be removed must not look removed: the person
+        // would think the account was disconnected while it still was not.
+        secrets::remove_mail_credential(&state.data_dir, &file_id).map_err(|error| {
+            mailbak_error(MailbakError::Internal(format!(
+                "could not remove the saved sign-in: {error}"
+            )))
+        })?;
+        opened
+            .store
+            .set_setting("paused", "1")
+            .map_err(mailbak_error)?;
+        opened.store.clear_problem().map_err(mailbak_error)?;
+        mirror_registry(&state, &file.drive_id, &file_id, &settings.schedule, true);
+        Ok(Json(json!({ "ok": true })))
+    })
+    .await
 }
 
 // ── small helpers ──────────────────────────────────────────────────────────

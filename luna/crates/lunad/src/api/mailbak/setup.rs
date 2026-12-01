@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::access::CAP_EDIT;
-use crate::api::mailbak::{OpenedFile, mailbak_error, open_file};
+use crate::api::mailbak::{OpenedFile, mailbak_error, off_thread, open_file};
 use crate::api::response::json_error;
 use crate::auth::CurrentUser;
 use crate::mailbak::auth::microsoft::{DeviceCode, MicrosoftSignIn, PollResult, xoauth2_string};
@@ -479,23 +479,26 @@ async fn microsoft_start(
     Extension(user): Extension<CurrentUser>,
     Query(file): Query<FileQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
-    let file_id = ensure_file_id(&mut opened)?;
-    drop(opened);
-    let code = crate::mailbak::auth::microsoft::start().map_err(mailbak_error)?;
-    let body = json!({
-        "user_code": code.user_code.clone(),
-        "verify_url": code.verify_url.clone(),
-        "expires_in": code.expires_in,
-        "interval": code.interval,
-    });
-    let mut codes = device_codes()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // A code is good for fifteen minutes; anything older is dead weight.
-    codes.retain(|_, pending| !pending.expired());
-    codes.insert(file_id, code);
-    Ok(Json(body))
+    off_thread(move || {
+        let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+        let file_id = ensure_file_id(&mut opened)?;
+        drop(opened);
+        let code = crate::mailbak::auth::microsoft::start().map_err(mailbak_error)?;
+        let body = json!({
+            "user_code": code.user_code.clone(),
+            "verify_url": code.verify_url.clone(),
+            "expires_in": code.expires_in,
+            "interval": code.interval,
+        });
+        let mut codes = device_codes()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A code is good for fifteen minutes; anything older is dead weight.
+        codes.retain(|_, pending| !pending.expired());
+        codes.insert(file_id, code);
+        Ok(Json(body))
+    })
+    .await
 }
 
 /// `POST /setup/microsoft/poll` — has the person finished at Microsoft's page?
@@ -507,33 +510,36 @@ async fn microsoft_poll(
     Extension(user): Extension<CurrentUser>,
     Query(file): Query<FileQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
-    let file_id = ensure_file_id(&mut opened)?;
-    drop(opened);
-    let pending = device_codes()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&file_id)
-        .cloned();
-    let Some(code) = pending else {
-        return Ok(Json(json!({ "status": "expired" })));
-    };
-
-    let sign_in = MicrosoftSignIn::new(state.data_dir.as_path(), file_id.clone());
-    let result = sign_in.poll(&code).map_err(mailbak_error)?;
-    let status = match result {
-        PollResult::Waiting => "waiting",
-        PollResult::Done => "done",
-        PollResult::Expired => "expired",
-        PollResult::Denied => "denied",
-    };
-    if !matches!(result, PollResult::Waiting) {
-        device_codes()
+    off_thread(move || {
+        let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+        let file_id = ensure_file_id(&mut opened)?;
+        drop(opened);
+        let pending = device_codes()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&file_id);
-    }
-    Ok(Json(json!({ "status": status })))
+            .get(&file_id)
+            .cloned();
+        let Some(code) = pending else {
+            return Ok(Json(json!({ "status": "expired" })));
+        };
+
+        let sign_in = MicrosoftSignIn::new(state.data_dir.as_path(), file_id.clone());
+        let result = sign_in.poll(&code).map_err(mailbak_error)?;
+        let status = match result {
+            PollResult::Waiting => "waiting",
+            PollResult::Done => "done",
+            PollResult::Expired => "expired",
+            PollResult::Denied => "denied",
+        };
+        if !matches!(result, PollResult::Waiting) {
+            device_codes()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&file_id);
+        }
+        Ok(Json(json!({ "status": status })))
+    })
+    .await
 }
 
 // ── finish and credentials ─────────────────────────────────────────────────
@@ -585,6 +591,15 @@ async fn finish(
     Extension(user): Extension<CurrentUser>,
     Query(file): Query<FileQuery>,
     Json(body): Json<FinishBody>,
+) -> Result<Json<Value>, ApiError> {
+    off_thread(move || finish_blocking(state, user, file, body)).await
+}
+
+fn finish_blocking(
+    state: AppState,
+    user: CurrentUser,
+    file: FileQuery,
+    body: FinishBody,
 ) -> Result<Json<Value>, ApiError> {
     let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
     let (address_local, domain) = address_parts(&body.address)?;
@@ -716,6 +731,15 @@ async fn credentials(
     Extension(user): Extension<CurrentUser>,
     Query(file): Query<FileQuery>,
     Json(body): Json<CredentialsBody>,
+) -> Result<Json<Value>, ApiError> {
+    off_thread(move || credentials_blocking(state, user, file, body)).await
+}
+
+fn credentials_blocking(
+    state: AppState,
+    user: CurrentUser,
+    file: FileQuery,
+    body: CredentialsBody,
 ) -> Result<Json<Value>, ApiError> {
     let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
     let address = opened.store.meta("address").map_err(mailbak_error)?;

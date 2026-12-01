@@ -25,16 +25,13 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::access::{CAP_EDIT, CAP_VIEW};
-use crate::api::mailbak::{mailbak_error, open_file};
+use crate::api::mailbak::{ApiError, mailbak_error, off_thread, open_file};
 use crate::api::response::json_error;
 use crate::auth::CurrentUser;
 use crate::mailbak::commit;
 use crate::mailbak::errors::MailbakError;
 use crate::mailbak::scheduler;
 use crate::mailbak::store::{DeleteSelector, Store};
-
-/// The route answer shape the contract's `{ error, code }` uses.
-type ApiError = (StatusCode, Json<Value>);
 
 /// The routes this module owns. The lead merges it into `mailbak::router()`.
 pub fn router() -> Router<AppState> {
@@ -105,9 +102,12 @@ async fn list(
     Extension(user): Extension<CurrentUser>,
     Query(file): Query<FileQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_VIEW)?;
-    let pending = opened.store.pending_deletes().map_err(mailbak_error)?;
-    Ok(Json(json!(pending)))
+    off_thread(move || {
+        let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_VIEW)?;
+        let pending = opened.store.pending_deletes().map_err(mailbak_error)?;
+        Ok(Json(json!(pending)))
+    })
+    .await
 }
 
 /// `POST /deletes` — stage a group of messages for the next Save.
@@ -117,14 +117,17 @@ async fn stage(
     Query(file): Query<FileQuery>,
     Json(body): Json<DeleteBody>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
-    require_started(&opened.store)?;
-    let selector = selector_of(&body)?;
-    let result = opened
-        .store
-        .stage_deletes(&selector)
-        .map_err(mailbak_error)?;
-    Ok(Json(json!(result)))
+    off_thread(move || {
+        let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+        require_started(&opened.store)?;
+        let selector = selector_of(&body)?;
+        let result = opened
+            .store
+            .stage_deletes(&selector)
+            .map_err(mailbak_error)?;
+        Ok(Json(json!(result)))
+    })
+    .await
 }
 
 /// `POST /deletes/remove` — take a group back out of the staged set.
@@ -134,14 +137,17 @@ async fn unstage(
     Query(file): Query<FileQuery>,
     Json(body): Json<DeleteBody>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
-    require_started(&opened.store)?;
-    let selector = selector_of(&body)?;
-    let result = opened
-        .store
-        .unstage_deletes(&selector)
-        .map_err(mailbak_error)?;
-    Ok(Json(json!(result)))
+    off_thread(move || {
+        let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+        require_started(&opened.store)?;
+        let selector = selector_of(&body)?;
+        let result = opened
+            .store
+            .unstage_deletes(&selector)
+            .map_err(mailbak_error)?;
+        Ok(Json(json!(result)))
+    })
+    .await
 }
 
 // ── saving and freeing space ───────────────────────────────────────────────
@@ -153,11 +159,14 @@ async fn commit_deletes(
     Extension(user): Extension<CurrentUser>,
     Query(file): Query<FileQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
-    require_started(&opened.store)?;
-    require_idle(&opened.store)?;
-    let result = commit::commit_pending(&mut opened.store).map_err(mailbak_error)?;
-    Ok(Json(json!(result)))
+    off_thread(move || {
+        let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+        require_started(&opened.store)?;
+        require_idle(&opened.store)?;
+        let result = commit::commit_pending(&mut opened.store).map_err(mailbak_error)?;
+        Ok(Json(json!(result)))
+    })
+    .await
 }
 
 /// `POST /compact` — "Free up space": return freed pages without deleting
@@ -167,11 +176,14 @@ async fn compact(
     Extension(user): Extension<CurrentUser>,
     Query(file): Query<FileQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
-    require_started(&opened.store)?;
-    require_idle(&opened.store)?;
-    let freed = commit::compact(&mut opened.store).map_err(mailbak_error)?;
-    Ok(Json(json!({ "freed_bytes": freed })))
+    off_thread(move || {
+        let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+        require_started(&opened.store)?;
+        require_idle(&opened.store)?;
+        let freed = commit::compact(&mut opened.store).map_err(mailbak_error)?;
+        Ok(Json(json!({ "freed_bytes": freed })))
+    })
+    .await
 }
 
 // ── gates ──────────────────────────────────────────────────────────────────

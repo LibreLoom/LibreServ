@@ -48,7 +48,7 @@ use crate::mailbak::store::{
     StoredAttachment, StoredMessage,
 };
 
-use super::{mailbak_error, open_file};
+use super::{mailbak_error, off_thread, open_file};
 
 /// The routes this module owns. The lead merges it into `mailbak::router()`.
 pub fn router() -> Router<AppState> {
@@ -142,25 +142,28 @@ async fn conversations(
     Extension(user): Extension<CurrentUser>,
     Query(params): Query<ConversationsParams>,
 ) -> Result<Json<ConversationPage>, (StatusCode, Json<Value>)> {
-    let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
-    ready(&file.store)?;
-    let query = params.to_query();
-    let mut page = file.store.conversations(&query).map_err(mailbak_error)?;
-    // The meaning pass only ever joins the first page of a text search.
-    if !query.q.trim().is_empty()
-        && query.offset == 0
-        && let Some(db) = drive_index(&state, &file.drive_id)
-    {
-        merge_indexed_matches(
-            &file.store,
-            &db,
-            &file.drive_id,
-            &file.path,
-            &query,
-            &mut page,
-        );
-    }
-    Ok(Json(page))
+    off_thread(move || {
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
+        ready(&file.store)?;
+        let query = params.to_query();
+        let mut page = file.store.conversations(&query).map_err(mailbak_error)?;
+        // The meaning pass only ever joins the first page of a text search.
+        if !query.q.trim().is_empty()
+            && query.offset == 0
+            && let Some(db) = drive_index(&state, &file.drive_id)
+        {
+            merge_indexed_matches(
+                &file.store,
+                &db,
+                &file.drive_id,
+                &file.path,
+                &query,
+                &mut page,
+            );
+        }
+        Ok(Json(page))
+    })
+    .await
 }
 
 /// `GET /message` — one message's headers, body, attachment index and thread.
@@ -169,50 +172,53 @@ async fn message(
     Extension(user): Extension<CurrentUser>,
     Query(params): Query<IdParams>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let id = required_id(params.id, "message")?;
-    let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
-    ready(&file.store)?;
-    let stored = file
-        .store
-        .message(id)
-        .map_err(mailbak_error)?
-        .ok_or_else(missing_message)?;
-    let (text, html) = body_of(&file.store, stored.id)?;
-    let attachments: Vec<Value> = stored
-        .attachments
-        .iter()
-        .map(|attachment| {
-            json!({
-                "id": attachment.id,
-                "name": attachment.name,
-                "mime": attachment.mime,
-                "size": attachment.size,
-                "inline": attachment.inline,
+    off_thread(move || {
+        let id = required_id(params.id, "message")?;
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
+        ready(&file.store)?;
+        let stored = file
+            .store
+            .message(id)
+            .map_err(mailbak_error)?
+            .ok_or_else(missing_message)?;
+        let (text, html) = body_of(&file.store, stored.id)?;
+        let attachments: Vec<Value> = stored
+            .attachments
+            .iter()
+            .map(|attachment| {
+                json!({
+                    "id": attachment.id,
+                    "name": attachment.name,
+                    "mime": attachment.mime,
+                    "size": attachment.size,
+                    "inline": attachment.inline,
+                })
             })
-        })
-        .collect();
-    let left_folder = stored.left_folder_at.map(|at| {
-        json!({
+            .collect();
+        let left_folder = stored.left_folder_at.map(|at| {
+            json!({
+                "folder": stored.folder,
+                "at": at,
+            })
+        });
+        Ok(Json(json!({
+            "id": stored.id,
+            "thread": stored.thread,
+            "subject": stored.subject,
+            "from": { "name": stored.from.name, "addr": stored.from.addr },
+            "to": stored.to,
+            "cc": stored.cc,
+            "date": stored.date,
             "folder": stored.folder,
-            "at": at,
-        })
-    });
-    Ok(Json(json!({
-        "id": stored.id,
-        "thread": stored.thread,
-        "subject": stored.subject,
-        "from": { "name": stored.from.name, "addr": stored.from.addr },
-        "to": stored.to,
-        "cc": stored.cc,
-        "date": stored.date,
-        "folder": stored.folder,
-        "text": text,
-        "html": html,
-        "attachments": attachments,
-        "left_folder": left_folder,
-        "pending_delete": stored.pending_delete,
-        "thread_ids": stored.thread_ids,
-    })))
+            "text": text,
+            "html": html,
+            "attachments": attachments,
+            "left_folder": left_folder,
+            "pending_delete": stored.pending_delete,
+            "thread_ids": stored.thread_ids,
+        })))
+    })
+    .await
 }
 
 /// `GET /message/raw` — the original `.eml` bytes as a download.
@@ -221,25 +227,28 @@ async fn message_raw(
     Extension(user): Extension<CurrentUser>,
     Query(params): Query<IdParams>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    let id = required_id(params.id, "message")?;
-    let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
-    ready(&file.store)?;
-    let stored = file
-        .store
-        .message(id)
-        .map_err(mailbak_error)?
-        .ok_or_else(missing_message)?;
-    let raw_zstd = file
-        .store
-        .raw_message(id)
-        .map_err(mailbak_error)?
-        .ok_or_else(missing_message)?;
-    let name = eml_name(&stored.subject, id);
-    Ok(download(
-        mime::export_eml(&raw_zstd),
-        "message/rfc822",
-        &name,
-    ))
+    off_thread(move || {
+        let id = required_id(params.id, "message")?;
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
+        ready(&file.store)?;
+        let stored = file
+            .store
+            .message(id)
+            .map_err(mailbak_error)?
+            .ok_or_else(missing_message)?;
+        let raw_zstd = file
+            .store
+            .raw_message(id)
+            .map_err(mailbak_error)?
+            .ok_or_else(missing_message)?;
+        let name = eml_name(&stored.subject, id);
+        Ok(download(
+            mime::export_eml(&raw_zstd),
+            "message/rfc822",
+            &name,
+        ))
+    })
+    .await
 }
 
 /// `GET /attachment` — the decoded attachment bytes as a download.
@@ -248,12 +257,15 @@ async fn attachment(
     Extension(user): Extension<CurrentUser>,
     Query(params): Query<IdParams>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    let id = required_id(params.id, "attachment")?;
-    let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
-    ready(&file.store)?;
-    let stored = attachment_row(&file.store, id)?;
-    let data = attachment_data(&file.store, &stored).map_err(|_| missing_attachment())?;
-    Ok(download(data, content_type(&stored.mime), &stored.name))
+    off_thread(move || {
+        let id = required_id(params.id, "attachment")?;
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
+        ready(&file.store)?;
+        let stored = attachment_row(&file.store, id)?;
+        let data = attachment_data(&file.store, &stored).map_err(|_| missing_attachment())?;
+        Ok(download(data, content_type(&stored.mime), &stored.name))
+    })
+    .await
 }
 
 /// `GET /attachment/thumb` — a small PNG for an image attachment, or 404.
@@ -262,16 +274,19 @@ async fn attachment_thumb(
     Extension(user): Extension<CurrentUser>,
     Query(params): Query<IdParams>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    let id = required_id(params.id, "attachment")?;
-    let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
-    ready(&file.store)?;
-    let stored = attachment_row(&file.store, id)?;
-    if !stored.mime.starts_with("image/") || stored.mime == "image/svg+xml" {
-        return Err(no_preview());
-    }
-    let data = attachment_data(&file.store, &stored).map_err(|_| no_preview())?;
-    let png = thumbnail_png(&data).ok_or_else(no_preview)?;
-    Ok(inline_image(png))
+    off_thread(move || {
+        let id = required_id(params.id, "attachment")?;
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
+        ready(&file.store)?;
+        let stored = attachment_row(&file.store, id)?;
+        if !stored.mime.starts_with("image/") || stored.mime == "image/svg+xml" {
+            return Err(no_preview());
+        }
+        let data = attachment_data(&file.store, &stored).map_err(|_| no_preview())?;
+        let png = thumbnail_png(&data).ok_or_else(no_preview)?;
+        Ok(inline_image(png))
+    })
+    .await
 }
 
 /// `POST /attachment/save` — copy one attachment into a folder on a drive the
@@ -282,47 +297,50 @@ async fn save_attachment(
     Query(params): Query<FileParams>,
     Json(body): Json<SaveAttachmentBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_EDIT)?;
-    ready(&file.store)?;
-    let stored = attachment_row(&file.store, body.id)?;
-    let data = attachment_data(&file.store, &stored).map_err(|_| missing_attachment())?;
-    let dest_dir = body.dest_dir.trim_matches('/').to_string();
+    off_thread(move || {
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_EDIT)?;
+        ready(&file.store)?;
+        let stored = attachment_row(&file.store, body.id)?;
+        let data = attachment_data(&file.store, &stored).map_err(|_| missing_attachment())?;
+        let dest_dir = body.dest_dir.trim_matches('/').to_string();
 
-    let (dir, name, rel) = {
-        let conn = state.db.lock().map_err(|_| busy())?;
-        if !auth::has_cap(&user, &conn, &body.dest_drive_id, &dest_dir, CAP_UPLOAD) {
-            return Err(json_error(
-                StatusCode::FORBIDDEN,
-                "You need Write access to save files in this folder.",
-            ));
+        let (dir, name, rel) = {
+            let conn = state.db.lock().map_err(|_| busy())?;
+            if !auth::has_cap(&user, &conn, &body.dest_drive_id, &dest_dir, CAP_UPLOAD) {
+                return Err(json_error(
+                    StatusCode::FORBIDDEN,
+                    "You need Write access to save files in this folder.",
+                ));
+            }
+            let dir = crate::files::dest_dir_create(&conn, &body.dest_drive_id, &dest_dir)
+                .map_err(crate::api::files::map_files_err)?;
+            let name = crate::files::uploads::find_free_name(&dir, &save_name(&stored.name));
+            let rel = crate::photos::photos_indexer::join_rel(&dest_dir, &name);
+            (dir, name, rel)
+        };
+        let dest = crate::files::entry_path(&dir, &name);
+        let temp = {
+            let conn = state.db.lock().map_err(|_| busy())?;
+            crate::files::temp_path(&conn, &body.dest_drive_id, &dir)
+                .map_err(|e| copy_failed(&e.to_string()))?
+        };
+        if let Err(e) = std::fs::write(&temp, &data) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(copy_failed(&e.to_string()));
         }
-        let dir = crate::files::dest_dir_create(&conn, &body.dest_drive_id, &dest_dir)
-            .map_err(crate::api::files::map_files_err)?;
-        let name = crate::files::uploads::find_free_name(&dir, &save_name(&stored.name));
-        let rel = crate::photos::photos_indexer::join_rel(&dest_dir, &name);
-        (dir, name, rel)
-    };
-    let dest = crate::files::entry_path(&dir, &name);
-    let temp = {
-        let conn = state.db.lock().map_err(|_| busy())?;
-        crate::files::temp_path(&conn, &body.dest_drive_id, &dir)
-            .map_err(|e| copy_failed(&e.to_string()))?
-    };
-    if let Err(e) = std::fs::write(&temp, &data) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(copy_failed(&e.to_string()));
-    }
-    if let Ok(handle) = std::fs::File::open(&temp) {
-        let _ = handle.sync_all();
-    }
-    if let Err(e) = crate::files::install_temp(&temp, &dest, false) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(copy_failed(&e.to_string()));
-    }
-    state.photos.upsert(&body.dest_drive_id, &rel);
-    crate::api::files::invalidate_parent_listing(&state, &body.dest_drive_id, &rel);
-    state.touch_io_activity();
-    Ok(Json(json!({ "saved_path": rel })))
+        if let Ok(handle) = std::fs::File::open(&temp) {
+            let _ = handle.sync_all();
+        }
+        if let Err(e) = crate::files::install_temp(&temp, &dest, false) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(copy_failed(&e.to_string()));
+        }
+        state.photos.upsert(&body.dest_drive_id, &rel);
+        crate::api::files::invalidate_parent_listing(&state, &body.dest_drive_id, &rel);
+        state.touch_io_activity();
+        Ok(Json(json!({ "saved_path": rel })))
+    })
+    .await
 }
 
 // ── Searching words and meaning ────────────────────────────────────────────

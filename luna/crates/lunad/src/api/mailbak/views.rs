@@ -31,7 +31,7 @@ use crate::mailbak::store::{
     StoragePage, Store, Subscription,
 };
 
-use super::{mailbak_error, open_file};
+use super::{mailbak_error, off_thread, open_file};
 
 /// The routes this module owns. The lead merges it into `mailbak::router()`.
 pub fn router() -> Router<AppState> {
@@ -175,12 +175,15 @@ async fn people(
     Extension(user): Extension<CurrentUser>,
     Query(params): Query<PeopleParams>,
 ) -> Result<Json<Vec<PersonSummary>>, (StatusCode, Json<Value>)> {
-    let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
-    ready(&file.store)?;
-    let q = params.q.as_deref().unwrap_or("");
-    let sort = non_empty(params.sort.as_deref()).unwrap_or("count");
-    let rows = file.store.people(q, sort).map_err(mailbak_error)?;
-    Ok(Json(rows))
+    off_thread(move || {
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
+        ready(&file.store)?;
+        let q = params.q.as_deref().unwrap_or("");
+        let sort = non_empty(params.sort.as_deref()).unwrap_or("count");
+        let rows = file.store.people(q, sort).map_err(mailbak_error)?;
+        Ok(Json(rows))
+    })
+    .await
 }
 
 /// `GET /people/detail` — one person with their years and usual contacts.
@@ -189,30 +192,33 @@ async fn person(
     Extension(user): Extension<CurrentUser>,
     Query(params): Query<PersonParams>,
 ) -> Result<Json<PersonDetail>, (StatusCode, Json<Value>)> {
-    let key = params
-        .key
-        .as_deref()
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .ok_or_else(|| {
-            json_error(
-                StatusCode::BAD_REQUEST,
-                "Luna didn't get which person to open. Reload the page and try again.",
-            )
-        })?;
-    let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
-    ready(&file.store)?;
-    let person = file
-        .store
-        .person(key)
-        .map_err(mailbak_error)?
-        .ok_or_else(|| {
-            json_error(
-                StatusCode::NOT_FOUND,
-                "That person is not in this backup. Reload the page and try again.",
-            )
-        })?;
-    Ok(Json(person))
+    off_thread(move || {
+        let key = params
+            .key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| {
+                json_error(
+                    StatusCode::BAD_REQUEST,
+                    "Luna didn't get which person to open. Reload the page and try again.",
+                )
+            })?;
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
+        ready(&file.store)?;
+        let person = file
+            .store
+            .person(key)
+            .map_err(mailbak_error)?
+            .ok_or_else(|| {
+                json_error(
+                    StatusCode::NOT_FOUND,
+                    "That person is not in this backup. Reload the page and try again.",
+                )
+            })?;
+        Ok(Json(person))
+    })
+    .await
 }
 
 /// `POST /people/merge` — join addresses into the first key's person.
@@ -222,22 +228,25 @@ async fn merge_people(
     Query(params): Query<FileParams>,
     Json(body): Json<MergeBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let keys: Vec<String> = body
-        .keys
-        .into_iter()
-        .map(|key| key.trim().to_string())
-        .filter(|key| !key.is_empty())
-        .collect();
-    if keys.len() < 2 {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "Pick at least two people to merge.",
-        ));
-    }
-    let mut file = open_file(&state, &user, &params.drive_id, &params.path, CAP_EDIT)?;
-    ready(&file.store)?;
-    file.store.merge_people(&keys).map_err(mailbak_error)?;
-    Ok(Json(json!({ "ok": true })))
+    off_thread(move || {
+        let keys: Vec<String> = body
+            .keys
+            .into_iter()
+            .map(|key| key.trim().to_string())
+            .filter(|key| !key.is_empty())
+            .collect();
+        if keys.len() < 2 {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "Pick at least two people to merge.",
+            ));
+        }
+        let mut file = open_file(&state, &user, &params.drive_id, &params.path, CAP_EDIT)?;
+        ready(&file.store)?;
+        file.store.merge_people(&keys).map_err(mailbak_error)?;
+        Ok(Json(json!({ "ok": true })))
+    })
+    .await
 }
 
 // ── Attachments ────────────────────────────────────────────────────────────
@@ -248,13 +257,16 @@ async fn attachments(
     Extension(user): Extension<CurrentUser>,
     Query(params): Query<AttachmentsParams>,
 ) -> Result<Json<AttachmentPage>, (StatusCode, Json<Value>)> {
-    let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
-    ready(&file.store)?;
-    let page = file
-        .store
-        .attachments(&params.to_query())
-        .map_err(mailbak_error)?;
-    Ok(Json(page))
+    off_thread(move || {
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
+        ready(&file.store)?;
+        let page = file
+            .store
+            .attachments(&params.to_query())
+            .map_err(mailbak_error)?;
+        Ok(Json(page))
+    })
+    .await
 }
 
 // ── Subscriptions ──────────────────────────────────────────────────────────
@@ -265,11 +277,14 @@ async fn subscriptions(
     Extension(user): Extension<CurrentUser>,
     Query(params): Query<SubscriptionsParams>,
 ) -> Result<Json<Vec<Subscription>>, (StatusCode, Json<Value>)> {
-    let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
-    ready(&file.store)?;
-    let sort = non_empty(params.sort.as_deref()).unwrap_or("space");
-    let rows = file.store.subscriptions(sort).map_err(mailbak_error)?;
-    Ok(Json(rows))
+    off_thread(move || {
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
+        ready(&file.store)?;
+        let sort = non_empty(params.sort.as_deref()).unwrap_or("space");
+        let rows = file.store.subscriptions(sort).map_err(mailbak_error)?;
+        Ok(Json(rows))
+    })
+    .await
 }
 
 // ── Calendar ───────────────────────────────────────────────────────────────
@@ -280,14 +295,17 @@ async fn events(
     Extension(user): Extension<CurrentUser>,
     Query(params): Query<EventsParams>,
 ) -> Result<Json<Vec<EventRow>>, (StatusCode, Json<Value>)> {
-    let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
-    ready(&file.store)?;
-    // `to` of zero means no upper bound, matching an absent parameter.
-    let rows = file
-        .store
-        .events(params.from.unwrap_or(0), params.to.unwrap_or(0))
-        .map_err(mailbak_error)?;
-    Ok(Json(rows))
+    off_thread(move || {
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
+        ready(&file.store)?;
+        // `to` of zero means no upper bound, matching an absent parameter.
+        let rows = file
+            .store
+            .events(params.from.unwrap_or(0), params.to.unwrap_or(0))
+            .map_err(mailbak_error)?;
+        Ok(Json(rows))
+    })
+    .await
 }
 
 // ── Storage ────────────────────────────────────────────────────────────────
@@ -298,11 +316,14 @@ async fn storage(
     Extension(user): Extension<CurrentUser>,
     Query(params): Query<StorageParams>,
 ) -> Result<Json<StoragePage>, (StatusCode, Json<Value>)> {
-    let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
-    ready(&file.store)?;
-    let by = non_empty(params.by.as_deref()).unwrap_or("sender");
-    let page = file.store.storage(by).map_err(mailbak_error)?;
-    Ok(Json(page))
+    off_thread(move || {
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
+        ready(&file.store)?;
+        let by = non_empty(params.by.as_deref()).unwrap_or("sender");
+        let page = file.store.storage(by).map_err(mailbak_error)?;
+        Ok(Json(page))
+    })
+    .await
 }
 
 // ── Left your folders ──────────────────────────────────────────────────────
@@ -313,10 +334,13 @@ async fn left(
     Extension(user): Extension<CurrentUser>,
     Query(params): Query<LeftParams>,
 ) -> Result<Json<LeftPage>, (StatusCode, Json<Value>)> {
-    let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
-    ready(&file.store)?;
-    let page = file.store.left(&params.to_query()).map_err(mailbak_error)?;
-    Ok(Json(page))
+    off_thread(move || {
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
+        ready(&file.store)?;
+        let page = file.store.left(&params.to_query()).map_err(mailbak_error)?;
+        Ok(Json(page))
+    })
+    .await
 }
 
 // ── Shared helpers ─────────────────────────────────────────────────────────

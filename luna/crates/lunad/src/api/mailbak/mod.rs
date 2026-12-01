@@ -25,6 +25,29 @@ use crate::auth::CurrentUser;
 use crate::mailbak::errors::MailbakError;
 use crate::mailbak::store::Store;
 
+/// The route answer shape the contract's `{ error, code }` uses.
+pub type ApiError = (StatusCode, Json<Value>);
+
+/// Run a handler's work on the blocking pool.
+///
+/// Luna runs two async workers. A backup query, a decompression or a file read
+/// that waits on the drive (or on a sync's write lock) would stall every other
+/// request when it ran on a worker; the blocking pool is where every other
+/// disk-heavy route in Luna runs.
+pub async fn off_thread<T, F>(work: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, ApiError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(work).await.map_err(|err| {
+        tracing::error!(error = %err, "an email backup task did not finish");
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna is busy. Try again in a moment.",
+        )
+    })?
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(setup::router())
