@@ -444,7 +444,11 @@ impl VirtualTree for Container {
                 let raw = store
                     .raw_message(message.id)?
                     .ok_or_else(|| not_found(inner))?;
-                mime::attachment_bytes(&raw, &attachment.part_path).ok_or_else(|| not_found(inner))
+                // The column holds the zstd frame, not the message, so the
+                // parser gets the decompressed `.eml` exactly as the message
+                // and API paths do.
+                mime::attachment_bytes(&mime::export_eml(&raw), &attachment.part_path)
+                    .ok_or_else(|| not_found(inner))
             }
             _ => Err(not_found(inner)),
         }

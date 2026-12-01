@@ -97,6 +97,23 @@ struct Shared {
     plans: Arc<Mutex<HashMap<String, Plan>>>,
 }
 
+/// Gives the one-sync slot back when the closure leaves, including on unwind.
+///
+/// `jobs::spawn_mailbak_sync` catches a panic so the job row is written, but it
+/// cannot release this slot: the release lives in the closure it wrapped, which
+/// never reaches its own end after a panic. Holding the slot in a guard makes
+/// the panic path release it too.
+struct SlotGuard {
+    shared: Shared,
+    file_id: String,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        self.shared.end(&self.file_id);
+    }
+}
+
 /// One backup's next planned run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Plan {
@@ -413,11 +430,13 @@ impl Scheduler {
         let outcome =
             self.jobs
                 .spawn_mailbak_sync(&drive_id, &rel_path, &file_id, &created_by, move || {
+                    let _slot = SlotGuard {
+                        shared: scheduler.shared.clone(),
+                        file_id: due.file_id.clone(),
+                    };
                     let runner = scheduler.runner.clone();
                     let result = (*runner)(&due.path());
-                    let error = scheduler.finish(&due, &result);
-                    scheduler.shared.end(&due.file_id);
-                    error
+                    scheduler.finish(&due, &result)
                 });
         match outcome {
             Ok(_) => Ok(()),

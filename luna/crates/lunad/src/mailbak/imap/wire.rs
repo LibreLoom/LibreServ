@@ -457,13 +457,20 @@ pub fn parse_internal_date(value: &str) -> Option<i64> {
         return None;
     }
 
-    let (sign, digits) = zone.split_at(1);
-    if digits.len() != 4 {
+    // A hostile or broken server can put any bytes in the zone. Work on the
+    // sign as a byte and check the four digits before slicing, so a multibyte
+    // character can never split at a panic point.
+    let (sign, digits) = match zone.as_bytes().first() {
+        Some(b'-') => (-1, &zone[1..]),
+        Some(b'+') => (1, &zone[1..]),
+        _ => return None,
+    };
+    if digits.len() != 4 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     let zone_hours: i64 = digits[..2].parse().ok()?;
     let zone_minutes: i64 = digits[2..].parse().ok()?;
-    let offset = (zone_hours * 3600 + zone_minutes * 60) * if sign == "-" { -1 } else { 1 };
+    let offset = (zone_hours * 3600 + zone_minutes * 60) * sign;
 
     let days = days_from_civil(year, month, day);
     Some(days * 86_400 + hour * 3_600 + minute * 60 + second - offset)
@@ -1100,6 +1107,11 @@ mod tests {
         assert_eq!(parse_internal_date("27-Xxx-2026 10:42:31 +0100"), None);
         assert_eq!(parse_internal_date("27-Nov-2026 25:42:31 +0100"), None);
         assert_eq!(parse_internal_date("27-Nov-2026 10:42:31"), None);
+        // A zone the server made up must not panic at a UTF-8 boundary.
+        assert_eq!(parse_internal_date("27-Nov-2026 10:42:31 é123"), None);
+        assert_eq!(parse_internal_date("27-Nov-2026 10:42:31 +1é2"), None);
+        assert_eq!(parse_internal_date("27-Nov-2026 10:42:31 +01é0"), None);
+        assert_eq!(parse_internal_date("27-Nov-2026 10:42:31 0100"), None);
     }
 
     #[test]
