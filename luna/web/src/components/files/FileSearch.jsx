@@ -575,7 +575,7 @@ export default function FileSearch({ initialRequest }) {
 
             <div
               data-slot="file-search-toolbar"
-              className="relative flex flex-wrap items-center justify-between gap-2 px-4 py-2 shrink-0 border-b border-primary/20"
+              className="relative @container flex flex-wrap items-center justify-between gap-2 px-4 py-2 shrink-0 border-b border-primary/20"
             >
               {/* The old list stays up while a new answer loads; this says so. */}
               <LinearProgress
@@ -641,7 +641,7 @@ export default function FileSearch({ initialRequest }) {
                     surface="primary"
                     title="Nothing yet"
                     description={search.scan?.scanning
-                      ? "Luna is still reading your drives. Matches appear here as they're found."
+                      ? "Luna is still indexing your drives. Matches appear here as they're found."
                       : (
                         <>
                           Luna is still <TermHint surface="primary" content={INDEXING_HINT}>indexing</TermHint> your files. Matches appear here as they're found.

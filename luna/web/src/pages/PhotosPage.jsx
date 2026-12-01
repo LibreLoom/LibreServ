@@ -700,7 +700,10 @@ export default function PhotosPage() {
   const photosStatus = useQuery({
     queryKey: ["photos-status"],
     queryFn: () => getJson("/api/v1/photos/status"),
-    refetchInterval: (query) => (query.state.data?.busy ? 1500 : 8000),
+    // Reading for search runs after the scan, and its count drives the pill's
+    // progress and ETA, so keep asking while either job is live.
+    refetchInterval: (query) =>
+      query.state.data?.busy || query.state.data?.search_reading ? 1500 : 8000,
   });
   const drivesEmpty =
     !drives.isLoading && Array.isArray(drives.data) && drives.data.length === 0;
@@ -1097,10 +1100,21 @@ export default function PhotosPage() {
   // runs on after, so a search can miss photos for a while.
   const searchReading = !!photosStatus.data?.search_reading;
   const photosUnread = Number(photosStatus.data?.photos_unread) || 0;
-  const searchReadingText =
-    photosUnread > 0
-      ? `Still reading your photos for search · ${photosUnread.toLocaleString()} left`
-      : "Still reading your photos for search";
+  const filesUnread = Number(photosStatus.data?.files_unread) || 0;
+  // `photos_unread` counts photo vectors; `files_unread` is the content
+  // reader's real leftover (it also covers photo text). Show the larger one
+  // so the pill never claims less work than is left.
+  const searchLeft = Math.max(photosUnread, filesUnread) || null;
+  const indexStatus =
+    indexing || searchReading
+      ? {
+          finding: indexing,
+          reading: searchReading,
+          foundCount,
+          driveLabel: indexingDriveLabel,
+          left: searchLeft,
+        }
+      : null;
   const indexingProgress =
     indexing && foundCount > 0
       ? indexingDriveLabel
@@ -1745,6 +1759,7 @@ export default function PhotosPage() {
         onRescan={handleRescan}
         rescanPending={rescan.isPending}
         onOpenShortcuts={shortcutsSheet ? shortcutsSheet.open : undefined}
+        indexStatus={indexStatus}
       />
       <SlidePages
         pageKey={pageKey}
@@ -1929,18 +1944,6 @@ export default function PhotosPage() {
         </Card>
       )}
 
-      {searchReading && !indexing && activeSegment === "library" && (
-        <p className="mb-3 text-sm font-mono" role="status" aria-live="polite" data-slot="photo-search-reading">
-          {searchReadingText}
-        </p>
-      )}
-
-      {indexing && photos.length > 0 && activeSegment === "library" && indexingProgress && (
-        <p className="mb-3 text-sm font-mono" role="status" aria-live="polite">
-          {indexingProgress}
-        </p>
-      )}
-
       {showOnThisDayPeek && memoriesCount > 0 && (
         <div className="mb-4" data-slot="memories-pill">
           <div className="inline-flex items-center rounded-pill border-2 border-primary/20 surface-secondary transition-colors hover:border-accent">
@@ -2052,7 +2055,7 @@ export default function PhotosPage() {
         <EmptyState
           icon={ImageIcon}
           title="No matches"
-          description={`Nothing matched “${search}”${albumView ? " in this album" : ""}. ${searchReading ? "Luna is still reading your photos, so try again in a bit." : "Try another word or clear the search."}`}
+          description={`Nothing matched “${search}”${albumView ? " in this album" : ""}. ${searchReading ? "Luna is still indexing your photos, so try again in a bit." : "Try another word or clear the search."}`}
         />
       )}
 
