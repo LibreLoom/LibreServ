@@ -912,13 +912,13 @@ function variableIndex(ydoc, id) {
 
 /**
  * Add a variable at the end. An id that already exists is ignored, so a
- * replayed add changes nothing. An empty id is ignored too, because
- * `cleanVariables` would drop it on the next read.
+ * replayed add changes nothing. An id that does not start with `v_` is
+ * ignored too, because `cleanVariables` would drop it on the next read.
  * @param {Y.Doc} ydoc
  * @param {{ id: string, name?: string, expression?: string }} variable
  */
 export function addFormVariable(ydoc, variable) {
-  if (!isObject(variable) || typeof variable.id !== "string" || variable.id === "") return;
+  if (!isObject(variable) || typeof variable.id !== "string" || !variable.id.startsWith("v_")) return;
   if (variableIndex(ydoc, variable.id) >= 0) return;
   variablesArray(ydoc).push([buildVariable(variable)]);
 }

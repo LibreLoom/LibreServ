@@ -100,7 +100,7 @@ describe("LogicEditor", () => {
 
   it("swaps the value for a question when comparing to another question", () => {
     const { onChange } = setup(oneCondition);
-    fireEvent.click(screen.getByText("Compare to another question"));
+    fireEvent.click(screen.getByRole("switch", { name: "Compare to another question" }));
     const next = onChange.mock.calls[0][0].conditions.items[0];
     expect(next.valueQuestionId).toBe("q_2");
     expect(next.value).toBeUndefined();

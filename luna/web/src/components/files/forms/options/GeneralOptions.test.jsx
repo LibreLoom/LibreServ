@@ -31,7 +31,11 @@ describe("GeneralOptions", () => {
     const input = screen.getByLabelText("Starting answer");
     fireEvent.change(input, { target: { value: "Hello" } });
     expect(onPatch).toHaveBeenCalledWith({ prefill: "Hello" });
-    fireEvent.change(input, { target: { value: "" } });
+  });
+
+  it("clears a text starting answer to null", () => {
+    const onPatch = setup({ type: "short_text", config: {}, prefill: "Hello" });
+    fireEvent.change(screen.getByLabelText("Starting answer"), { target: { value: "" } });
     expect(onPatch).toHaveBeenLastCalledWith({ prefill: null });
   });
 

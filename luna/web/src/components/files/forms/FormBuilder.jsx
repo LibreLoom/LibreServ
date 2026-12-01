@@ -1824,7 +1824,7 @@ function QuestionCard({
             renderImage={renderPicture}
           />
           {canWrite && (question.type === "text" || question.type === "heading") ? (
-            <p className="flex items-center gap-1.5 text-xs text-secondary">
+            <p className="flex items-center gap-1.5 text-xs">
               Can show calculated values
               <InfoHint
                 label="Calculated values in text"
@@ -2477,7 +2477,7 @@ function OptionRow({ option, index, canWrite, mark, numbered = false, compact, a
             <span
               data-preview="rank"
               aria-hidden="true"
-              className="flex size-5 shrink-0 items-center justify-center rounded-full border-2 border-secondary/50 text-xs tabular-nums text-primary"
+              className="flex size-5 shrink-0 items-center justify-center rounded-full border-2 border-secondary/50 text-xs tabular-nums text-secondary"
             >
               {index + 1}
             </span>

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { FORM_DOC_VERSION } from "./formDocument.js";
 import { CREATE_KINDS, createKindsFor, groupedCreateKinds } from "./createKinds.js";
 
 describe("createKinds", () => {
@@ -82,7 +83,7 @@ describe("createKinds", () => {
     expect(form?.openAfter).toBe("viewer");
     expect(form?.defaultExt).toBe(".lunaform");
     const doc = JSON.parse(form?.initialContent?.() || "{}");
-    expect(doc.version).toBe(1);
+    expect(doc.version).toBe(FORM_DOC_VERSION);
     expect(doc.questions).toEqual([]);
     expect(doc.settings.collecting).toBe(true);
   });

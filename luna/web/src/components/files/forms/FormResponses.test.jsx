@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
+import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
 import FormResponses from "./FormResponses.jsx";
 import { FileSourceProvider, driveSource, shareSource } from "../../../lib/fileSource.jsx";
 
@@ -37,9 +38,11 @@ const RESPONSES = [
   { id: "r1", at: 1727000000, answers: { q_c: "Yes", q_n: 10, q_t: "Ada" } },
 ];
 
-function renderResponses(props = {}) {
+/** @param {{ withToaster?: boolean, [key: string]: any }} [options] */
+function renderResponses({ withToaster = false, ...props } = {}) {
   return render(
     <ToastProvider>
+      {withToaster ? <Toaster /> : null}
       <FormResponses
         driveId="d1"
         formPath="forms/rsvp.lunaform"
@@ -151,8 +154,8 @@ describe("FormResponses", () => {
     // b has the lower average (1.33), so it ranks first.
     const items = screen.getAllByRole("listitem");
     expect(items[0]).toHaveTextContent("b");
-    expect(items[0]).toHaveTextContent("average position 1.3");
-    expect(items[1]).toHaveTextContent("average position 1.7");
+    expect(items[0]).toHaveTextContent("average position 1.33");
+    expect(items[1]).toHaveTextContent("average position 1.67");
   });
 
   it("draws a rating summary with its average and a bar per point", () => {
@@ -580,7 +583,7 @@ describe("FormResponses selection, bulk delete and detail", () => {
 
   it("bulk deletes the ticked answers after one confirm and removes their rows", async () => {
     const deleteMany = vi.fn().mockResolvedValue({});
-    renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: deleteMany });
+    renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: deleteMany, withToaster: true });
 
     fireEvent.click(screen.getByLabelText(SELECT_ALL));
     fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));

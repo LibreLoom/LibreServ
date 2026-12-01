@@ -141,6 +141,7 @@ export const CASES = {
     body: (w) => ({ drive_id: driveId(w), path: "Documents/form.lform", ids: [] }),
   },
   "GET /api/v1/forms/usage": { skip: "New route; the contract fixture is rewritten by a full luna run." },
+  "GET /api/v1/forms/payment-key": { skip: "New route; the contract fixture is rewritten by a full luna run." },
   "GET /api/v1/forms/file": { skip: "file bytes in lunad, not JSON" },
   "GET /s/:token": { url: (w) => { const l = openLink(w); return l ? `/s/${q(l.token)}` : null; } },
   "GET /s/:token/items": { url: (w) => { const l = openLink(w); return l ? `/s/${q(l.token)}/items` : null; } },

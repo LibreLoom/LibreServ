@@ -76,7 +76,7 @@ export function TextAnswer({ question, value, onChange, disabled, error, id, lab
             className={cn(inputClass, isPassword && "pr-20")}
           />
           {isPassword ? (
-            <div className="absolute inset-y-0 right-1 flex items-center">
+            <div className="absolute inset-y-1 right-1 flex items-center rounded-pill surface-primary">
               <Button
                 type="button"
                 variant="ghost"

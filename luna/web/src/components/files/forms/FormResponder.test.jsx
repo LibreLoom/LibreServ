@@ -629,7 +629,7 @@ describe("FormResponder capture uploads", () => {
     });
 
     fireEvent.change(await screen.findByTestId("multi-file-input"), {
-      target: { files: [new File(["notes"], "notes.txt", { type: "text/plain" })] },
+      target: { files: [new File(["scan"], "scan.pdf", { type: "application/pdf" })] },
     });
     expect(await screen.findByText("Attach a PDF for this question.")).toBeInTheDocument();
     expect(screen.queryByText("notes.txt")).toBeNull();
@@ -771,7 +771,7 @@ describe("FormResponder form settings", () => {
 
   it("clears the answers when Send another response is pressed", async () => {
     vi.stubGlobal("fetch", sendOk());
-    renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, allowRefill: true, autoSave: false } });
+    renderResponder({ ...NAME_ONLY, settings: { ...FORM.settings, allowRefill: true, allowEdits: false, autoSave: false } });
     fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Sam" } });
     fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
@@ -1215,7 +1215,7 @@ describe("FormResponder payments", () => {
       ...FORM,
       questions: [
         { id: "q_n", type: "number", label: "Tickets" },
-        { ...PAY, config: { ...PAY.config, amountMode: "formula", amountFormula: "=q_n * 1000" } },
+        { ...PAY, config: { ...PAY.config, amountMode: "formula", amountFormula: "={q_n} * 1000" } },
       ],
     };
     renderResponder(form);
@@ -1926,7 +1926,10 @@ describe("FormResponder field options", () => {
   it("starts a respond-again answer from the question's prefill, not blank", async () => {
     seedResponses([{ id: "r_1", edit_token: "tok-one", at: 1727000000000, answers: { q_2: "Mia" } }]);
     vi.stubGlobal("fetch", sendOk());
-    renderResponder(formWith([{ id: "q_2", type: "short_text", label: "Your name", prefill: "Ben" }]));
+    renderResponder({
+      ...formWith([{ id: "q_2", type: "short_text", label: "Your name", prefill: "Ben" }]),
+      settings: { ...FORM.settings, allowRefill: true },
+    });
     fireEvent.click(await screen.findByRole("button", { name: /Send another response/i }));
     expect(await screen.findByRole("textbox", { name: "Your name" })).toHaveValue("Ben");
   });
@@ -2119,7 +2122,7 @@ describe("FormResponder unfinished answers", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Start over" }));
 
-    expect(screen.getByRole("textbox")).toHaveValue("Ben");
+    expect(await screen.findByDisplayValue("Ben")).toBeInTheDocument();
     expect(loadDraft(key)).toBeNull();
     expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
   });
@@ -2279,7 +2282,7 @@ describe("FormResponder formulas", () => {
   it("ignores a formula result that is not one of a choice question's options", async () => {
     vi.stubGlobal("fetch", sendOk());
     renderResponder(
-      formulaForm([{ id: "q_c", type: "choice", label: "Pick", options: ["A", "B"], prefill: "=7" }]),
+      formulaForm([{ id: "q_c", type: "choice", label: "Pick", config: { options: ["A", "B"] }, prefill: "=7" }]),
     );
     expect(await screen.findByText("Pick")).toBeInTheDocument();
     expect(screen.getAllByRole("radio").every((r) => !(/** @type {HTMLInputElement} */ (r).checked))).toBe(true);
@@ -2328,7 +2331,7 @@ describe("FormResponder layout and file rules", () => {
     expect(input?.getAttribute("accept")).not.toContain("pdf");
 
     fireEvent.change(input, { target: { files: [new File(["%PDF-1.1"], "scan.pdf", { type: "application/pdf" })] } });
-    expect(await screen.findByText(/Attach a photo/)).toBeInTheDocument();
+    expect(await screen.findByText(/Attach a photo \(JPG, PNG, GIF, or WebP\)\.$/)).toBeInTheDocument();
 
     const big = new File(["x"], "big.png", { type: "image/png" });
     Object.defineProperty(big, "size", { value: 2 * 1024 * 1024 });

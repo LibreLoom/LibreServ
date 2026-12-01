@@ -27,7 +27,7 @@ import {
 
 /** @returns {any} */
 const when = (questionId, value) => ({
-  conditions: { type: "group", operator: "and", children: [{ type: "condition", questionId, op: "contains", value }] },
+  conditions: { type: "group", operator: "and", items: [{ type: "condition", questionId, op: "contains", value }] },
   actions: ["hide"],
 });
 
@@ -170,6 +170,7 @@ describe("item kinds", () => {
       "barcode",
       "auto_id",
       "uuid",
+      "payment",
     ]);
   });
 
@@ -510,7 +511,7 @@ describe("registry entries for the grid, ranking, range, file, signature, scan a
       rows: [
         { label: "B", averagePosition: 1.33, count: 3 },
         { label: "A", averagePosition: 1.67, count: 3 },
-        { label: "C", averagePosition: null, count: 0 },
+        { label: "C", averagePosition: 3, count: 1 },
       ],
       answered: 3,
     });
@@ -640,10 +641,10 @@ describe("display and required rules for the new answer types", () => {
     expect(formatAnswer({ id: "t", type: "time" }, "")).toBe("");
   });
 
-  it("counts a toggle as answered whether it is on or off", () => {
+  it("counts a toggle as answered only when it is on, like lunad", () => {
     const toggle = { id: "t", type: "toggle" };
     expect(isAnswered(toggle, true)).toBe(true);
-    expect(isAnswered(toggle, false)).toBe(true);
+    expect(isAnswered(toggle, false)).toBe(false);
     expect(isAnswered(toggle, undefined)).toBe(false);
     expect(isAnswered(toggle, null)).toBe(false);
   });

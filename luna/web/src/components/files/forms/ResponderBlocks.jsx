@@ -6,7 +6,7 @@ import { formattedBlocks } from "./formattedText.js";
 /** Paragraphs and bullet lists for a formatted text block. */
 function FormattedText({ text }) {
   return (
-    <div className="space-y-2 text-sm text-primary" data-layout-block="rich_text">
+    <div className="space-y-2 text-sm" data-layout-block="rich_text">
       {formattedBlocks(text).map((block, i) =>
         block.kind === "ul" ? (
           <ul key={i} className="list-disc space-y-1 pl-5">
@@ -31,7 +31,7 @@ export function LayoutBlock({ block, renderImage = undefined }) {
   const { type } = block;
   if (type === "text") {
     return (
-      <p className="whitespace-pre-wrap text-sm text-primary" data-layout-block="text">
+      <p className="whitespace-pre-wrap text-sm" data-layout-block="text">
         {block.label || ""}
       </p>
     );
@@ -41,7 +41,7 @@ export function LayoutBlock({ block, renderImage = undefined }) {
   }
   if (type === "heading") {
     return (
-      <h2 className="font-mono text-lg text-primary" data-layout-block="heading">
+      <h2 className="font-mono text-lg" data-layout-block="heading">
         {block.label || ""}
       </h2>
     );
@@ -93,8 +93,8 @@ export function SectionHeader({ title = "", description = "" }) {
   if (!title && !description) return null;
   return (
     <header className="space-y-1">
-      {title ? <h2 className="font-mono text-xl text-primary">{title}</h2> : null}
-      {description ? <p className="text-sm text-primary">{description}</p> : null}
+      {title ? <h2 className="font-mono text-xl">{title}</h2> : null}
+      {description ? <p className="text-sm">{description}</p> : null}
     </header>
   );
 }
@@ -110,7 +110,7 @@ export function PageProgress({ current, total }) {
   const pct = Math.min(100, Math.max(0, (current / total) * 100));
   return (
     <div className="space-y-1">
-      <p className="text-sm text-primary">{`Page ${current} of ${total}`}</p>
+      <p className="text-sm">{`Page ${current} of ${total}`}</p>
       <div
         role="progressbar"
         aria-label="Form progress"

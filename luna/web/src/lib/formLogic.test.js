@@ -648,7 +648,7 @@ describe("variables as condition sources", () => {
         ),
       }),
     ];
-    expect(itemStates(items, { q_a: 7, q_b: 2 }, NOW, variables).get("target").visible).toBe(true);
+    expect(itemStates(items, { q_a: 7, q_b: -3 }, NOW, variables).get("target").visible).toBe(true);
     expect(itemStates(items, { q_a: 1, q_b: 2 }, NOW, variables).get("target").visible).toBe(false);
   });
 

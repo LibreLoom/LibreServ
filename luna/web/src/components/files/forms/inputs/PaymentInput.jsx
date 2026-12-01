@@ -200,7 +200,7 @@ export default function PaymentInput({
   }
 
   if (!isSecureContext()) {
-    return <p className="text-sm text-secondary">Payments only work on secure (https) links.</p>;
+    return <p className="text-sm">Payments only work on secure (https) links.</p>;
   }
 
   const showForm = phase === "ready" || phase === "paying";
@@ -212,8 +212,7 @@ export default function PaymentInput({
           <div>
             <Button
               type="button"
-              variant="secondary"
-              surface="primary"
+              variant="primary"
               onClick={pay}
               disabled={disabled || phase === "paying"}
             >
@@ -225,8 +224,7 @@ export default function PaymentInput({
         <div>
           <Button
             type="button"
-            variant="secondary"
-            surface="primary"
+            variant="primary"
             onClick={start}
             disabled={disabled || phase === "loading"}
           >

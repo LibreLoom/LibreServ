@@ -252,7 +252,7 @@ export function BarcodeInput({ value, onChange, disabled = false, id }) {
         const video = videoRef.current;
         if (video) {
           video.srcObject = s;
-          await video.play?.().catch(() => {});
+          await Promise.resolve(video.play?.()).catch(() => {});
         }
         const detector = new (BD())();
         let detecting = false;

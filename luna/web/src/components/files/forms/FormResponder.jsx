@@ -1051,7 +1051,7 @@ function Responder({
             editLink={editLink}
             canEdit={editableResponses.length > 0}
             editCount={editableResponses.length}
-            canRespondAgain={!limitOne && !full && (!justSent || allowRefill)}
+            canRespondAgain={!limitOne && !full && allowRefill}
             refillText={refillText}
             redirecting={redirectTarget !== ""}
             limitOne={limitOne}

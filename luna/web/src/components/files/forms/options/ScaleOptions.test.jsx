@@ -38,6 +38,10 @@ describe("ScaleOptions", () => {
     expect(onPatch).toHaveBeenCalledWith({ config: { max: 10 } });
     fireEvent.change(screen.getByLabelText("Label for lowest"), { target: { value: "Bad" } });
     expect(onPatch).toHaveBeenLastCalledWith({ config: { minLabel: "Bad" } });
+  });
+
+  it("clears the highest label to null", () => {
+    const onPatch = setup({ type: "scale", config: { min: 1, max: 5, maxLabel: "Top" } });
     fireEvent.change(screen.getByLabelText("Label for highest"), { target: { value: "" } });
     expect(onPatch).toHaveBeenLastCalledWith({ config: { maxLabel: null } });
   });

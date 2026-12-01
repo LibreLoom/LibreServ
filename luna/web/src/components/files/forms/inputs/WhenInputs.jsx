@@ -1,3 +1,4 @@
+import { useId } from "react";
 import PropTypes from "prop-types";
 import { todayLocal } from "./whenDate.js";
 
@@ -62,14 +63,16 @@ export function DateRangeAnswer({ question, value, onChange, disabled, id }) {
   const end = typeof value?.end === "string" ? value.end : "";
   const { min, max } = windowFor(question?.config, false);
   const labelClass = "mb-1 block text-sm";
+  const autoId = useId();
+  const base = id || autoId;
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       <div>
-        <label htmlFor={id ? `${id}-start` : undefined} className={labelClass}>
+        <label htmlFor={`${base}-start`} className={labelClass}>
           From
         </label>
         <input
-          id={id ? `${id}-start` : undefined}
+          id={`${base}-start`}
           type="date"
           className={inputClass}
           value={start}
@@ -80,11 +83,11 @@ export function DateRangeAnswer({ question, value, onChange, disabled, id }) {
         />
       </div>
       <div>
-        <label htmlFor={id ? `${id}-end` : undefined} className={labelClass}>
+        <label htmlFor={`${base}-end`} className={labelClass}>
           To
         </label>
         <input
-          id={id ? `${id}-end` : undefined}
+          id={`${base}-end`}
           type="date"
           className={inputClass}
           value={end}

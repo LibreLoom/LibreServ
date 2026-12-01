@@ -16,8 +16,8 @@
  *
  * Version 4 (the current version) carries `variables`: named formulas, each
  * `{ id, name, expression }`, that questions and other formulas read by id.
- * Entries with no text id are dropped and a missing name or formula becomes
- * empty (see `cleanVariables`). The version was not bumped for this because
+ * Entries whose id does not start with `v_`, or whose name or formula is not
+ * text, are dropped (see `cleanVariables`). The version was not bumped because
  * no released build wrote the earlier shape.
  */
 
@@ -179,14 +179,18 @@ export function canonicalSettings(raw) {
 }
 
 /**
- * A variable entry that can be kept: an object with a non-empty text `id`.
+ * A variable entry that can be kept: an object whose `id` starts with `v_`
+ * (formulas can only refer to `{v_...}`) and whose `name` and `expression`
+ * are both text.
  * @param {any} item
  * @returns {boolean}
  */
 function isWellFormedVariable(item) {
   return isObject(item)
     && typeof item.id === "string"
-    && item.id !== "";
+    && /^v_.+/.test(item.id)
+    && typeof item.name === "string"
+    && typeof item.expression === "string";
 }
 
 /**

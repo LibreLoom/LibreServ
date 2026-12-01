@@ -65,7 +65,7 @@ describe("MatrixOptions", () => {
 
   it("warns about duplicate names", () => {
     setup({ rows: [ROWS[0], { id: "r2", label: "Speed" }] });
-    expect(screen.getByText("Each row needs a different name.")).toBeInTheDocument();
+    expect(screen.getAllByText("Each row needs a different name.")).toHaveLength(2);
     expect(screen.queryByText("Each column needs a different name.")).toBeNull();
   });
 

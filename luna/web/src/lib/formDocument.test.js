@@ -14,19 +14,19 @@ import {
 } from "./formDocument.js";
 
 describe("formDocument", () => {
-  it("writes blank forms at envelope version 3", () => {
+  it("writes blank forms at envelope version 4", () => {
     expect(FORM_DOC_VERSION).toBe(4);
     expect(blankFormDocument().version).toBe(4);
     expect(blankFormDocument("Party").version).toBe(FORM_DOC_VERSION);
   });
 
-  it("opens version 1 to 3 files, and refuses version 4", () => {
-    for (const version of [1, 2, 3]) {
+  it("opens version 1 to 4 files, and refuses version 5", () => {
+    for (const version of [1, 2, 3, 4]) {
       const parsed = parseFormDocument(JSON.stringify({ version, title: "Old", questions: [] }));
       expect(parsed.ok).toBe(true);
       expect(parsed.doc.version).toBe(version);
     }
-    const future = parseFormDocument(JSON.stringify({ version: 4, questions: [] }));
+    const future = parseFormDocument(JSON.stringify({ version: 5, questions: [] }));
     expect(future.ok).toBe(false);
     expect(future.error).toMatch(/newer version of Luna/i);
   });
@@ -327,11 +327,7 @@ describe("form variables", () => {
       ],
       questions: [],
     }));
-    expect(parsed.doc.variables).toEqual([
-      { id: "v_a", name: "A", expression: "1" },
-      { id: "v_b", name: "", expression: "" },
-      { id: "calc", name: "Old id", expression: "3" },
-    ]);
+    expect(parsed.doc.variables).toEqual([{ id: "v_a", name: "A", expression: "1" }]);
     expect(parseFormDocument(JSON.stringify({ version: 3, variables: "x", questions: [] })).doc.variables).toEqual([]);
   });
 });

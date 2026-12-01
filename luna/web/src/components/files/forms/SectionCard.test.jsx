@@ -45,7 +45,7 @@ describe("SectionCard", () => {
 
   it("lists routing options and patches afterSection", () => {
     const { onPatch } = setup();
-    fireEvent.click(screen.getByRole("button", { name: /Continue to the next section/ }));
+    fireEvent.click(screen.getByRole("button", { name: "After this section" }));
     expect(screen.getByText("Submit the form")).toBeInTheDocument();
     expect(screen.getByText("Go to Untitled section")).toBeInTheDocument();
     expect(screen.queryByText("Go to About you")).not.toBeInTheDocument();

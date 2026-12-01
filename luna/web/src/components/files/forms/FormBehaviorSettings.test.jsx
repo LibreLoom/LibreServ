@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import FormBehaviorSettings from "./FormBehaviorSettings.jsx";
 
 function setup(settings = {}, props = {}) {
@@ -83,15 +83,16 @@ describe("FormBehaviorSettings", () => {
     expect(onSetting).toHaveBeenCalledWith("autoDeleteDays", 7);
   });
 
-  it("puts the old number back when the person says no to automatic deletion", () => {
+  it("puts the old number back when the person says no to automatic deletion", async () => {
     const { onSetting } = setup({ autoDeleteDays: 30 });
     const input = screen.getByLabelText("Delete answers after");
     fireEvent.change(input, { target: { value: "7" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.getByText("Delete old answers automatically?")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    // The dialog closes with an exit animation, so the number goes back a moment later.
+    await waitFor(() => expect(input).toHaveValue("30"));
     expect(onSetting).not.toHaveBeenCalled();
-    expect(input).toHaveValue("30");
   });
 
   it("edits the closed and full messages", () => {
