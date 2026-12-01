@@ -146,6 +146,12 @@ function statusJson(world, user, driveId, path) {
     problem: mb.problem || null,
     pending_deletes: setup ? 0 : staged.count,
     can_edit: hasCap(world, user, driveId, path, CAP_EDIT),
+    // Saved by the wizard, so Settings can show and edit the server. A fresh
+    // file has none yet, like lunad's status_json.
+    ...(mb.host ? { host: mb.host } : {}),
+    ...(mb.port ? { port: intOf(mb.port, 0) } : {}),
+    ...(mb.username ? { username: mb.username } : {}),
+    ...(mb.security ? { security: mb.security } : {}),
   };
 }
 
@@ -499,12 +505,14 @@ get("/api/v1/mailbak/conversations", ({ world, user, query }) => {
   if (flat) {
     items = rows.map((m) => itemOf([m])).sort((a, b) => b.date - a.date);
   } else {
+    // A conversation is the thread, wherever its messages sit: the store
+    // groups by thread_key alone, so a message moved to another folder stays
+    // in the same conversation.
     const groups = new Map();
     for (const m of rows) {
-      const key = `${m.folder}\0${m.thread}`;
-      const held = groups.get(key);
+      const held = groups.get(m.thread);
       if (held) held.push(m);
-      else groups.set(key, [m]);
+      else groups.set(m.thread, [m]);
     }
     items = [...groups.values()].map((held) => held.sort((a, b) => b.date - a.date)).map(itemOf);
     items.sort((a, b) => b.date - a.date);
@@ -521,7 +529,7 @@ get("/api/v1/mailbak/message", ({ world, user, query }) => {
   if (!m) return fail(404, "That message is not in this backup.");
   const pending = pendingIds(mb);
   const thread = mb.messages
-    .filter((x) => x.folder === m.folder && x.thread === m.thread)
+    .filter((x) => x.thread === m.thread && !x.left_folder_at)
     .sort((a, b) => b.date - a.date);
   return {
     id: m.id,
@@ -800,6 +808,8 @@ post("/api/v1/mailbak/deletes/commit", ({ world, user, query }) => {
   fileGate(world, user, query, CAP_EDIT);
   const mb = mbOf(world);
   requireReady(mb);
+  // A sync holds the file: Save answers busy rather than wait behind it.
+  if (running(mb)) return fail(409, BUSY, "busy");
   const staged = stagedSummary(mb);
   const senders = new Set(mb.staged_senders);
   const removedAttachments = mb.attachments.filter((a) => staged.ids.has(a.message_id)).length;
@@ -821,6 +831,8 @@ post("/api/v1/mailbak/compact", ({ world, user, query }) => {
   fileGate(world, user, query, CAP_EDIT);
   const mb = mbOf(world);
   requireReady(mb);
+  // A vacuum must never run beside a sync that is still writing.
+  if (running(mb)) return fail(409, BUSY, "busy");
   const freed = mb.reclaimable_bytes;
   mb.reclaimable_bytes = 0;
   mb.file_bytes = Math.max(0, mb.file_bytes - freed);
