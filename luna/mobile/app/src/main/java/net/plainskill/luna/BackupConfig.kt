@@ -25,23 +25,38 @@ object BackupConfig {
     fun isGranted(context: Context, permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
+    /** True when Luna may read photos and videos: all of them, or only the picked ones. */
     fun hasPhotoAccess(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= 33) {
-            isGranted(context, Manifest.permission.READ_MEDIA_IMAGES)
+            isGranted(context, Manifest.permission.READ_MEDIA_IMAGES) ||
+                isGranted(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
         } else {
             isGranted(context, Manifest.permission.READ_EXTERNAL_STORAGE)
         }
     }
 
-    /** Photos, videos, and the location Android hides from them, asked together. */
-    fun mediaPermissions(): Array<String> {
+    /** True when Android shows Luna only the photos and videos someone picked. */
+    fun hasSelectedPhotosOnly(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= 34 &&
+            !isGranted(context, Manifest.permission.READ_MEDIA_IMAGES) &&
+            isGranted(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+
+    /** Photos and videos, including the picked-only access Android 14 added. */
+    fun photoPermissions(): Array<String> {
         val list = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 33) {
             list += Manifest.permission.READ_MEDIA_IMAGES
             list += Manifest.permission.READ_MEDIA_VIDEO
+            if (Build.VERSION.SDK_INT >= 34) list += Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
         } else {
             list += Manifest.permission.READ_EXTERNAL_STORAGE
         }
+        return list.toTypedArray()
+    }
+
+    /** Photos, videos, and the location Android hides from them, asked together. */
+    fun mediaPermissions(): Array<String> {
+        val list = photoPermissions().toMutableList()
         if (Build.VERSION.SDK_INT >= 29) list += Manifest.permission.ACCESS_MEDIA_LOCATION
         return list.toTypedArray()
     }
@@ -54,9 +69,27 @@ object BackupConfig {
     fun canReadOriginals(context: Context): Boolean =
         Build.VERSION.SDK_INT >= 29 && isGranted(context, Manifest.permission.ACCESS_MEDIA_LOCATION)
 
-    /** Media permissions this phone still lacks (videos and location can be missing after an update). */
-    fun missingMediaPermissions(context: Context): List<String> =
-        mediaPermissions().filter { !isGranted(context, it) }
+    /** Media permissions this phone can still add: videos and locations after an update. */
+    fun missingMediaPermissions(context: Context): List<String> {
+        // A picked-only grant already covers photos and videos; only the
+        // location inside them can still be added on its own. "Allow all" is
+        // offered on the Backup page.
+        if (hasSelectedPhotosOnly(context)) {
+            return if (Build.VERSION.SDK_INT >= 29 && !isGranted(context, Manifest.permission.ACCESS_MEDIA_LOCATION)) {
+                listOf(Manifest.permission.ACCESS_MEDIA_LOCATION)
+            } else {
+                emptyList()
+            }
+        }
+        val wanted = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= 33) {
+            wanted += Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            wanted += Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (Build.VERSION.SDK_INT >= 29) wanted += Manifest.permission.ACCESS_MEDIA_LOCATION
+        return wanted.filter { !isGranted(context, it) }
+    }
 
     fun photosDeniedMessage(): String =
         "Luna needs access to the photos and videos on this phone. " +

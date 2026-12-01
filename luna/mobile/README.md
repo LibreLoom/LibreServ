@@ -20,6 +20,12 @@ where it was taken. That needs the photo-location permission (it comes with the
 photos-and-videos prompt); without it Android blanks the GPS location inside
 each photo it hands over.
 
+Android 14 and newer also offer **Allow limited access** on that prompt, which
+hands over only the photos and videos someone picks. Luna backs up those and
+nothing else, and says so in setup and on the Backup page, where **Allow all
+photos and videos** asks Android again for the rest. New photos are not
+included until that is allowed.
+
 ## Background backup
 
 Android's battery saver pauses apps. That stops media backup. After sign-in,

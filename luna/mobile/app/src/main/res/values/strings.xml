@@ -18,6 +18,8 @@
     <string name="backup_now">Upload now</string>
     <string name="last_upload_label">Last upload</string>
     <string name="last_upload_none">None yet</string>
+    <string name="photo_access_title">Only some photos and videos</string>
+    <string name="photo_access_allow">Allow all photos and videos</string>
     <string name="background_label">Background upload</string>
     <string name="background_allowed">Allowed</string>
     <string name="background_allow">Allow</string>
@@ -54,6 +56,7 @@
     <string name="perm_optional">Optional</string>
     <string name="perm_photos_title">Photos and videos</string>
     <string name="perm_photos_body">Luna copies them to the folder you chose.</string>
+    <string name="photos_selected_body">Luna copies just the ones you picked. New photos are not copied until you allow all.</string>
     <string name="perm_location_title">Photo locations</string>
     <string name="perm_location_body">Keeps where each photo was taken.</string>
     <string name="perm_notify_title">Notifications</string>

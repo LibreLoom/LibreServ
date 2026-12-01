@@ -120,6 +120,7 @@ class SetupActivity : AppCompatActivity() {
         driveStep.visibility = View.GONE
         permissionStep.visibility = View.VISIBLE
         grantStatus.text = ""
+        bindPhotoRow()
         // Android 9 and older has no location or notification prompt to explain.
         val hasLocation = Build.VERSION.SDK_INT >= 29
         val hasNotifications = BackupConfig.notificationPermissions().isNotEmpty()
@@ -127,6 +128,14 @@ class SetupActivity : AppCompatActivity() {
         findViewById<View>(R.id.permLocationDivider).visibility = if (hasLocation) View.VISIBLE else View.GONE
         findViewById<View>(R.id.permNotifyRow).visibility = if (hasNotifications) View.VISIBLE else View.GONE
         findViewById<View>(R.id.permNotifyDivider).visibility = if (hasNotifications) View.VISIBLE else View.GONE
+    }
+
+    /** Says so when Android handed over only the photos and videos someone picked. */
+    private fun bindPhotoRow() {
+        findViewById<TextView>(R.id.permPhotosBody).setText(
+            if (BackupConfig.hasSelectedPhotosOnly(this)) R.string.photos_selected_body
+            else R.string.perm_photos_body
+        )
     }
 
     private fun loadDrives() {
@@ -238,6 +247,7 @@ class SetupActivity : AppCompatActivity() {
         }
         reasked = false
         asking = Asking.NOTHING
+        bindPhotoRow()
         if (!BackupConfig.hasPhotoAccess(this)) {
             grantStatus.text = BackupConfig.photosDeniedMessage()
             grantButton.isEnabled = true

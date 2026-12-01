@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.widget.SwitchCompat
 import androidx.fragment.app.Fragment
 import com.google.android.material.button.MaterialButton
@@ -31,6 +32,10 @@ class StatusFragment : Fragment() {
     }
     private var switchBinding = false
 
+    // Android 14+ hands over only the picked photos until the person allows all.
+    private val requestAllPhotos =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { bind() }
+
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         return inflater.inflate(R.layout.fragment_status, container, false)
     }
@@ -46,6 +51,9 @@ class StatusFragment : Fragment() {
         }
         view.findViewById<MaterialButton>(R.id.backgroundAllow).setOnClickListener {
             BackgroundAccess.requestUnrestricted(requireActivity())
+        }
+        view.findViewById<MaterialButton>(R.id.photoAccessAllow).setOnClickListener {
+            requestAllPhotos.launch(BackupConfig.photoPermissions())
         }
         bind()
     }
@@ -95,6 +103,9 @@ class StatusFragment : Fragment() {
             toggle.isChecked = enabled
             switchBinding = false
         }
+
+        view.findViewById<View>(R.id.photoAccessCard).visibility =
+            if (BackupConfig.hasSelectedPhotosOnly(ctx)) View.VISIBLE else View.GONE
 
         val at = BackupPrefs.lastBackupAt(ctx)
         view.findViewById<TextView>(R.id.lastUploadValue).text = if (at <= 0L) {
