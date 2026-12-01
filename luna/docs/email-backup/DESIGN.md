@@ -243,8 +243,10 @@ code is a polling secret, so it lives in an in-memory map keyed by file id,
 never in the file or the credential store; a restart makes the poll answer
 `expired`. Every new refresh token is written before the access token that came
 with it is used, because Microsoft retires the old token on each exchange. The
-client id is a placeholder with a `TODO(register-entra-app)` comment; real
-Outlook sign-in cannot work until the registered app id replaces it.
+client id is the registered "Luna Mail Backup" app in the
+`lunamb482913outlook.onmicrosoft.com` tenant, configured for personal Microsoft
+accounts only with public client flows; the live Outlook and Hotmail sign-in
+checks are still pending.
 
 ## HTTP API
 
@@ -414,8 +416,8 @@ has a render test, and the API, queries and format helpers have their own.
 These are the places where the build is intentionally or accidentally short.
 None blocks the app-password providers; the first two are the ones that show.
 
-- Microsoft's client id is a placeholder. The Entra app registration and the
-  real Outlook/Hotmail checks still have to happen before release.
+- The Entra app is registered, but a live Outlook/Hotmail sign-in and IMAP sync
+  still have to be checked against a real mailbox before release.
 - The Files browser has no "enter this backup as a folder" affordance. The
   listing, stat and content routes resolve virtual paths when a link or a
   search hit supplies one, and a `kind: "message"` hit opens the mail viewer at

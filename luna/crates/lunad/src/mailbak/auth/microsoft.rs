@@ -31,10 +31,11 @@ use crate::secrets;
 
 /// The public Entra application Luna signs in with. A public client has no
 /// secret, and the device-code flow needs none.
-// TODO(register-entra-app): replace the placeholder with the registered app's
-// client id, then sign in with a personal Outlook.com address and an old
-// Hotmail address before release.
-const MS_CLIENT_ID: &str = "00000000-0000-0000-0000-000000000000";
+///
+/// Registered as "Luna Mail Backup" in the lunamb482913outlook tenant, with
+/// personal Microsoft accounts only and public client flows enabled. The live
+/// Outlook.com and Hotmail sign-in checks still have to happen before release.
+const MS_CLIENT_ID: &str = "6832ef51-aad3-44be-939f-b4fe7953a903";
 
 /// Where a device-code sign-in starts.
 const DEVICE_CODE_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
