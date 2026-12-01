@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
-	"gt.plainskill.net/LibreLoom/LunaConnect/internal/store"
 )
 
 const privTestLuna = "luna-private"
@@ -267,9 +266,7 @@ func TestPrivateOpenAcceptsRustFixture(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := d.Store.Put(acct, store.StorageSlot(fx.LunaID), store.StorageRecordPath(kind, r.Name), bytes.NewReader(data)); err != nil {
-				t.Fatal(err)
-			}
+			cloudRecord(t, d, acct, fx.LunaID, kind, r.Name, data)
 		}
 	}
 

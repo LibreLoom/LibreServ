@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -120,10 +121,14 @@ func TestSendHTMLBody(t *testing.T) {
 	if err := c.SendHTML("to@x", "subj", "<p>hi</p>", ""); err != nil {
 		t.Fatalf("SendHTML: %v", err)
 	}
-	if !strings.Contains(sawBody, `"html":"<p>hi</p>"`) {
-		t.Fatalf("body missing html: %s", sawBody)
+	var sent sendRequest
+	if err := json.Unmarshal([]byte(sawBody), &sent); err != nil {
+		t.Fatalf("decode body %s: %v", sawBody, err)
 	}
-	if strings.Contains(sawBody, `"text"`) {
+	if sent.HTML != "<p>hi</p>" {
+		t.Fatalf("html = %q, want %q", sent.HTML, "<p>hi</p>")
+	}
+	if sent.Text != "" || strings.Contains(sawBody, `"text"`) {
 		t.Fatalf("body should omit empty text: %s", sawBody)
 	}
 }

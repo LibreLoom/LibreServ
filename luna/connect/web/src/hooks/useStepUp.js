@@ -13,6 +13,7 @@ const CONFIRMED_POLL_MS = 30000;
 export function useStepUp() {
   const [state, setState] = useState({ ready: false, steppedUp: false, expiresAt: 0 });
   const inFlight = useRef(false);
+  const fetchedOnce = useRef(false);
 
   const refresh = useCallback(async () => {
     if (inFlight.current) return null;
@@ -40,7 +41,13 @@ export function useStepUp() {
   }, []);
 
   useEffect(() => {
-    refresh();
+    // Only the first mount fetches immediately. State changes below re-run this
+    // effect to reset the poll and expiry timers; fetching again here would
+    // spend an extra request the moment an answer arrives.
+    if (!fetchedOnce.current) {
+      fetchedOnce.current = true;
+      refresh();
+    }
     const timer = setInterval(refresh, state.steppedUp ? CONFIRMED_POLL_MS : WAITING_POLL_MS);
     let expiryTimer = null;
     if (state.steppedUp && state.expiresAt > 0) {
