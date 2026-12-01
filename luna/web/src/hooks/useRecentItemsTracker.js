@@ -6,7 +6,7 @@ import { getDrives, recordRecent } from "../lib/api.js";
 import { recentItemFromLocation, recordRecentItem } from "../lib/recentItems.js";
 
 /**
- * Watches the route and records the file/folder/drive being browsed into the
+ * Watches the route and records the file or folder being browsed into the
  * signed-in user's recent list (server backed + localStorage fallback). Mount once inside the
  * authenticated app shell — see RecentItemsTracker in App.jsx.
  */

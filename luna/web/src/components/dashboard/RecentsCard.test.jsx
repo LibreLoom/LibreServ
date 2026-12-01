@@ -9,13 +9,12 @@ const DAY = 86_400_000;
 
 const DRIVES = [{ id: "d1", label: "Family photos" }];
 
-/** The three kinds, newest first, the way the dashboard hands them over. */
-function threeKinds() {
+/** The two kinds of recents, newest first, the way the dashboard hands them over. */
+function twoKinds() {
   const now = Date.now();
   return [
     { kind: "file", driveId: "d1", driveLabel: "Old label", path: "Documents/note.md", at: now - 5 * MIN },
     { kind: "folder", driveId: "d1", path: "Office", at: now - 3 * HOUR },
-    { kind: "drive", driveId: "d1", path: "", at: now - 2 * DAY },
   ];
 }
 
@@ -64,41 +63,39 @@ describe("RecentsCard", () => {
 
   describe("rows", () => {
     it("shows the Recents heading and one link per item", () => {
-      renderCard({ items: threeKinds() });
+      renderCard({ items: twoKinds() });
       expect(screen.getByRole("heading", { name: "Recents" })).toBeInTheDocument();
-      expect(screen.getAllByRole("link")).toHaveLength(3);
-      expect(screen.getAllByRole("listitem")).toHaveLength(3);
+      expect(screen.getAllByRole("link")).toHaveLength(2);
+      expect(screen.getAllByRole("listitem")).toHaveLength(2);
     });
 
-    it("links each row to its file, folder or drive", () => {
-      renderCard({ items: threeKinds() });
-      const [file, folder, drive] = screen.getAllByRole("link");
+    it("links each row to its file or folder", () => {
+      renderCard({ items: twoKinds() });
+      const [file, folder] = screen.getAllByRole("link");
       expect(file).toHaveAttribute("href", "/files/d1?path=Documents&file=note.md");
       expect(folder).toHaveAttribute("href", "/files/d1?path=Office");
-      expect(drive).toHaveAttribute("href", "/files/d1");
     });
 
     it("has no separate Open button or link", () => {
-      renderCard({ items: threeKinds() });
+      renderCard({ items: twoKinds() });
       expect(screen.queryByRole("link", { name: /^Open$/ })).toBeNull();
       expect(screen.queryByRole("button")).toBeNull();
       expect(screen.queryByText(/^Open$/)).toBeNull();
     });
 
     it("has no kind eyebrow", () => {
-      renderCard({ items: threeKinds() });
+      renderCard({ items: twoKinds() });
       expect(screen.queryByText("File")).toBeNull();
       expect(screen.queryByText("Folder")).toBeNull();
       expect(screen.queryByText("Drive")).toBeNull();
     });
 
-    it("shows the file name, folder name and live drive name", () => {
-      renderCard({ items: threeKinds() });
+    it("shows the file and folder names and the live drive name", () => {
+      renderCard({ items: twoKinds() });
       expect(screen.getByText("note.md")).toBeInTheDocument();
       expect(screen.getByText("Office")).toBeInTheDocument();
-      const [, , driveLink] = screen.getAllByRole("link");
-      // The whole-drive row is named after the drive itself.
-      expect(within(driveLink).getByText("Family photos")).toBeInTheDocument();
+      expect(screen.getByText("Family photos")).toBeInTheDocument();
+      expect(screen.queryByText(/Old label/)).toBeNull();
     });
 
     it("keeps duplicate paths on different drives as separate rows without key warnings", () => {
@@ -155,13 +152,13 @@ describe("RecentsCard", () => {
 
   describe("drive names and location", () => {
     it("prefers the live drive name over the one saved with the item", () => {
-      renderCard({ items: threeKinds() });
+      renderCard({ items: twoKinds() });
       expect(screen.getByText("Family photos · Documents")).toBeInTheDocument();
       expect(screen.queryByText(/Old label/)).toBeNull();
     });
 
     it("falls back to the saved drive name when the drive is not in the list", () => {
-      renderCard({ items: threeKinds(), drives: [] });
+      renderCard({ items: twoKinds(), drives: [] });
       expect(screen.getByText("Old label · Documents")).toBeInTheDocument();
     });
 
@@ -188,53 +185,55 @@ describe("RecentsCard", () => {
       expect(screen.getByText("Family photos · Work/2026")).toBeInTheDocument();
     });
 
-    it("leaves the location line out for a whole-drive item", () => {
+    it("ignores a drive row left by an older version", () => {
       renderCard({
-        items: [{ kind: "drive", driveId: "d1", path: "", at: Date.now() - MIN }],
+        items: [
+          { kind: "drive", driveId: "d1", path: "", at: Date.now() },
+          ...twoKinds(),
+        ],
       });
-      const link = screen.getByRole("link");
-      expect(link.querySelector("p")).toBeNull();
+      expect(screen.getAllByRole("link")).toHaveLength(2);
+      expect(screen.queryByText("Just now")).toBeNull();
     });
   });
 
   describe("time", () => {
     it("shows relative times in <time> elements", () => {
-      renderCard({ items: threeKinds() });
+      renderCard({ items: twoKinds() });
       expect(screen.getByText("5 min ago").tagName).toBe("TIME");
       expect(screen.getByText("3 h ago").tagName).toBe("TIME");
-      expect(screen.getByText("2 days ago").tagName).toBe("TIME");
     });
 
     it("sets the exact moment on each <time> element", () => {
-      const items = threeKinds();
+      const items = twoKinds();
       renderCard({ items });
       expect(screen.getByText("5 min ago")).toHaveAttribute(
         "datetime",
         new Date(items[0].at).toISOString(),
       );
-      expect(screen.getByText("2 days ago")).toHaveAttribute(
+      expect(screen.getByText("3 h ago")).toHaveAttribute(
         "datetime",
-        new Date(items[2].at).toISOString(),
+        new Date(items[1].at).toISOString(),
       );
     });
 
     it("says Just now for something opened a moment ago", () => {
       renderCard({
-        items: [{ kind: "drive", driveId: "d1", path: "", at: Date.now() - 10_000 }],
+        items: [{ kind: "file", driveId: "d1", path: "a.md", at: Date.now() - 10_000 }],
       });
       expect(screen.getByText("Just now").tagName).toBe("TIME");
     });
 
     it("uses the singular for one day", () => {
       renderCard({
-        items: [{ kind: "drive", driveId: "d1", path: "", at: Date.now() - DAY - MIN }],
+        items: [{ kind: "folder", driveId: "d1", path: "Docs", at: Date.now() - DAY - MIN }],
       });
       expect(screen.getByText("1 day ago")).toBeInTheDocument();
     });
 
     it("switches to a calendar date after a week", () => {
       renderCard({
-        items: [{ kind: "drive", driveId: "d1", path: "", at: Date.now() - 8 * DAY }],
+        items: [{ kind: "file", driveId: "d1", path: "old.md", at: Date.now() - 8 * DAY }],
       });
       expect(screen.queryByText(/ago$/)).toBeNull();
       expect(screen.getByRole("link").querySelector("time")).toHaveTextContent(/\w/);
@@ -243,15 +242,14 @@ describe("RecentsCard", () => {
 
   describe("link name", () => {
     it("includes the name, location and time", () => {
-      renderCard({ items: threeKinds() });
-      const [file, folder, drive] = screen.getAllByRole("link");
+      renderCard({ items: twoKinds() });
+      const [file, folder] = screen.getAllByRole("link");
       expect(file).toHaveAccessibleName(/note\.md.*Family photos · Documents.*5 min ago/);
       expect(folder).toHaveAccessibleName(/Office.*Family photos.*3 h ago/);
-      expect(drive).toHaveAccessibleName(/Family photos.*2 days ago/);
     });
 
     it("finds a row by its name alone", () => {
-      renderCard({ items: threeKinds() });
+      renderCard({ items: twoKinds() });
       expect(screen.getByRole("link", { name: /Office/ })).toHaveAttribute(
         "href",
         "/files/d1?path=Office",
@@ -261,7 +259,7 @@ describe("RecentsCard", () => {
 
   describe("look", () => {
     it("shows a ring on hover and keyboard focus and no border", () => {
-      renderCard({ items: threeKinds() });
+      renderCard({ items: twoKinds() });
       for (const link of screen.getAllByRole("link")) {
         const classes = Array.from(link.classList);
         expect(classes).toContain("hover:ring-2");
@@ -274,7 +272,7 @@ describe("RecentsCard", () => {
     });
 
     it("keeps each row on the page surface and sets no text color of its own", () => {
-      renderCard({ items: threeKinds() });
+      renderCard({ items: twoKinds() });
       for (const link of screen.getAllByRole("link")) {
         expect(link).toHaveClass("surface-primary", "rounded-large-element");
         expect(link.querySelectorAll("[class*='text-primary'], [class*='text-secondary']")).toHaveLength(0);
@@ -283,14 +281,14 @@ describe("RecentsCard", () => {
     });
 
     it("renders the name in mono without bold", () => {
-      renderCard({ items: threeKinds() });
+      renderCard({ items: twoKinds() });
       const name = screen.getByText("note.md");
       expect(name).toHaveClass("font-mono", "font-normal");
       expect(name.className).not.toMatch(/font-(medium|semibold|bold)/);
     });
 
     it("carries the location as a pill and a kind icon", () => {
-      renderCard({ items: threeKinds() });
+      renderCard({ items: twoKinds() });
       const links = screen.getAllByRole("link");
       // File and folder rows wear the drive + folder pill.
       const pillTexts = links.map((link) => {
@@ -299,7 +297,6 @@ describe("RecentsCard", () => {
       });
       expect(pillTexts[0]).toBe("Family photos · Documents");
       expect(pillTexts[1]).toBe("Family photos");
-      expect(pillTexts[2]).toBeNull();
       // Each row carries its kind's glyph, already hidden from reading order.
       for (const link of links) {
         const glyph = link.querySelector("svg");
@@ -310,11 +307,11 @@ describe("RecentsCard", () => {
   });
 
   describe("all states together", () => {
-    it("renders file, folder, drive, nested and the cap in one card", () => {
+    it("renders files, folders, nested items and the cap in one card", () => {
       const now = Date.now();
       renderCard({
         items: [
-          ...threeKinds(),
+          ...twoKinds(),
           { kind: "file", driveId: "d1", path: "Work/2026/report.pdf", at: now - 4 * DAY },
           ...files(5),
         ],

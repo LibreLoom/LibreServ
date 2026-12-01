@@ -3,7 +3,7 @@
 //! When files or folders are visited, they are recorded into `user_recents`.
 //! When a file or folder is moved or renamed, its recent entries are updated
 //! and deduplicated. When a file is trashed or deleted, its recent entries
-//! are removed.
+//! are removed. Drives are never recents: opening a drive root records nothing.
 
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -40,7 +40,11 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         ON user_recents (user_id, accessed_at DESC);
         CREATE INDEX IF NOT EXISTS idx_user_recents_drive_path
         ON user_recents (drive_id, path);",
-    )
+    )?;
+    // Older versions stored whole drives at an empty path. They are not useful
+    // recents, so clear them out rather than carry them forward.
+    conn.execute("DELETE FROM user_recents WHERE kind = 'drive' OR path = ''", [])?;
+    Ok(())
 }
 
 fn is_trash(path: &str) -> bool {
@@ -58,18 +62,13 @@ pub fn record(
     now_ms: i64,
 ) -> anyhow::Result<()> {
     let path = normalize_subject_path(path);
-    if is_trash(&path) || drive_id.is_empty() || user_id.is_empty() {
+    // An empty path is a drive root, and drives are never recent items.
+    if path.is_empty() || is_trash(&path) || drive_id.is_empty() || user_id.is_empty() {
         return Ok(());
     }
     let kind = match kind {
-        "file" | "folder" | "drive" => kind,
-        _ => {
-            if path.is_empty() {
-                "drive"
-            } else {
-                "file"
-            }
-        }
+        "file" | "folder" => kind,
+        _ => "file",
     };
 
     conn.execute(
@@ -207,6 +206,47 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn record_ignores_a_drive_root() {
+        let conn = test_conn();
+        record(&conn, "user1", "d1", "", "drive", 1000).unwrap();
+        record(&conn, "user1", "d1", "Docs", "folder", 2000).unwrap();
+
+        let paths: Vec<String> = conn
+            .prepare("SELECT path FROM user_recents WHERE user_id = 'user1'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(paths, vec!["Docs".to_string()]);
+    }
+
+    #[test]
+    fn migrate_discards_drive_rows_from_older_versions() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        for (path, kind) in [("", "drive"), ("Docs", "folder")] {
+            conn.execute(
+                "INSERT INTO user_recents (user_id, drive_id, path, kind, accessed_at)
+                 VALUES ('user1', 'd1', ?1, ?2, 1000)",
+                params![path, kind],
+            )
+            .unwrap();
+        }
+
+        migrate(&conn).unwrap();
+
+        let paths: Vec<String> = conn
+            .prepare("SELECT path FROM user_recents WHERE user_id = 'user1'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(paths, vec!["Docs".to_string()]);
     }
 
     #[test]

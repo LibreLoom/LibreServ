@@ -3006,29 +3006,24 @@ async fn recents_reflect_renames_without_duplicates_and_prune_deletes() {
 }
 
 #[tokio::test]
-async fn recents_check_drive_entries() {
+async fn recents_never_store_a_drive() {
     let mount = tempfile::tempdir().unwrap();
     let (_dir, app) = test_app(mount.path());
     let (cookie, csrf) = admin_cookie(&app).await;
-    let post = |drive: &str| {
+    let res = call(
+        &app,
         json_req(
             Method::POST,
             "/api/v1/me/recents",
-            &serde_json::to_string(&serde_json::json!({ "driveId": drive, "path": "" })).unwrap(),
+            &serde_json::to_string(&serde_json::json!({ "driveId": "photos", "path": "" })).unwrap(),
             Some(&cookie),
             Some(&csrf),
-        )
-    };
-    // A drive that doesn't exist is refused, not stored.
-    let res = call(&app, post("no-such-drive")).await;
-    assert_eq!(res.status(), 404);
-    // A real drive is stored and listed as a drive.
-    let res = call(&app, post("photos")).await;
+        ),
+    )
+    .await;
     assert_eq!(res.status(), 200);
     let (_, recents) = get_json(&app, &cookie, &csrf, "/api/v1/me/recents").await;
-    let list = recents.as_array().unwrap();
-    assert_eq!(list.len(), 1);
-    assert_eq!(list[0]["kind"], "drive");
+    assert_eq!(recents.as_array().unwrap().len(), 0);
 }
 
 async fn trash_one(app: &axum::Router, cookie: &str, csrf: &str, name: &str) -> String {
