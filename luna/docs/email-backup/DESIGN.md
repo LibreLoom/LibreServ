@@ -172,14 +172,21 @@ For each selected folder:
    renumbering server does not download the mailbox twice and nothing is
    deleted.
 3. `UID SEARCH` above `last_uid`, in ranges of 1000 UIDs, finds new messages.
+   One run searches at most 200,000 numbers per folder: `UIDNEXT` can sit far
+   above a folder's message count, and an incremental run saves the end of the
+   range it covered and continues from there on the next run.
 4. Bodies arrive in FETCH batches of 50, are parsed by `mailbak/mime.rs`, and
    are inserted in batches of at most 200 rows. A tombstoned message is
-   skipped; a `(folder, uid)` already held keeps its row.
+   skipped; a `(folder, uid)` already held keeps its row. A tombstone's UID
+   only matches inside the UIDVALIDITY epoch it was written in, so a server
+   that renumbers a folder cannot hide new mail behind an old delete; the
+   `Message-ID` still matches in any epoch.
 5. A flags fetch both refreshes seen/flagged/answered and tells the store which
    held UIDs the server still has. `mark_left` stamps `left_folder_at` on the
    missing ones, clears it if one reappears, and never deletes.
-6. `last_uid` moves forward to the highest UID seen and never backwards, so a
-   server that loses its newest messages cannot trigger a full re-download.
+6. `last_uid` moves forward to the highest UID seen, or to the end of the
+   range the search covered, and never backwards, so a server that loses its
+   newest messages cannot trigger a full re-download.
 
 Between batches the run waits while free memory is below 320 MiB and then
 sleeps 50 ms, copying the content indexer's guard. A run records the first
@@ -282,6 +289,10 @@ when the file has them, which the contract omitted but Settings needs to show
 the generic provider's server details. `GET /settings` returns the six
 settings fields and `PUT /settings` layers only the fields sent, then mirrors
 the schedule and paused flag into the drive registry.
+
+Every route opens the backup, queries it and reads its blobs on the blocking
+pool. lunad runs two async workers, and a query or a decompression waiting on
+a sync's write lock must not stall unrelated requests.
 
 List routes default to 50 rows; attachments default to 60 and stop at 200.
 `/folders`, `/people`, `/subscriptions`, `/events` and `/storage` answer whole
