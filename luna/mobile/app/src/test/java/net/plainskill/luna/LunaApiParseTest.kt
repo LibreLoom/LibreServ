@@ -113,6 +113,15 @@ class LunaApiParseTest {
     }
 
     @Test
+    fun parseFilesMarksPrivateFolders() {
+        val entries = LunaApi.parseFiles(
+            """[{"name":"Letters","kind":"dir","private":true},{"name":"Family","kind":"dir"}]"""
+        )
+        assertEquals(true, entries[0].isPrivate)
+        assertEquals(false, entries[1].isPrivate)
+    }
+
+    @Test
     fun joinPathSkipsBlanksAndSlashes() {
         assertEquals("2026/08", LunaApi.joinPath("", "2026/08"))
         assertEquals("Photos/2026/08", LunaApi.joinPath("Photos", "2026/08"))

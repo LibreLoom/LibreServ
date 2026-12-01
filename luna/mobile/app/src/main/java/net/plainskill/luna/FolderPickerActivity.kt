@@ -27,6 +27,7 @@ class FolderPickerActivity : AppCompatActivity() {
     private lateinit var driveChoices: RadioGroup
     private lateinit var upButton: MaterialButton
     private lateinit var newFolder: MaterialButton
+    private lateinit var newPrivateFolder: MaterialButton
     private lateinit var useFolder: MaterialButton
 
     private lateinit var baseUrl: String
@@ -36,7 +37,7 @@ class FolderPickerActivity : AppCompatActivity() {
     private var path: String = ""
     private var pickingDrive = false
     private var drives: List<LunaApi.Drive> = emptyList()
-    private var folders: List<String> = emptyList()
+    private var folders: List<LunaApi.FileEntry> = emptyList()
     private var busy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -62,11 +63,13 @@ class FolderPickerActivity : AppCompatActivity() {
         driveChoices = findViewById(R.id.driveChoices)
         upButton = findViewById(R.id.folderUp)
         newFolder = findViewById(R.id.folderNew)
+        newPrivateFolder = findViewById(R.id.folderNewPrivate)
         useFolder = findViewById(R.id.folderUse)
 
         toolbar.setNavigationOnClickListener { finish() }
         upButton.setOnClickListener { goUp() }
-        newFolder.setOnClickListener { promptNewFolder() }
+        newFolder.setOnClickListener { promptNewFolder(isPrivate = false) }
+        newPrivateFolder.setOnClickListener { promptNewFolder(isPrivate = true) }
         useFolder.setOnClickListener { useCurrentFolder() }
         list.setOnItemClickListener { _, _, position, _ -> onRow(position) }
 
@@ -84,6 +87,7 @@ class FolderPickerActivity : AppCompatActivity() {
         pathLabel.text = getString(R.string.setup_drive_help)
         upButton.visibility = View.GONE
         newFolder.visibility = View.GONE
+        newPrivateFolder.visibility = View.GONE
         useFolder.visibility = View.VISIBLE
         useFolder.text = getString(R.string.continue_label)
         list.visibility = View.GONE
@@ -96,6 +100,7 @@ class FolderPickerActivity : AppCompatActivity() {
         toolbar.title = getString(R.string.setup_folder_title)
         upButton.visibility = View.VISIBLE
         newFolder.visibility = View.VISIBLE
+        newPrivateFolder.visibility = View.VISIBLE
         useFolder.visibility = View.VISIBLE
         useFolder.text = getString(R.string.use_this_folder)
         list.visibility = View.VISIBLE
@@ -113,6 +118,7 @@ class FolderPickerActivity : AppCompatActivity() {
         busy = value
         upButton.isEnabled = !value && path.isNotEmpty() && !pickingDrive
         newFolder.isEnabled = !value && !pickingDrive
+        newPrivateFolder.isEnabled = !value && !pickingDrive
         useFolder.isEnabled = !value && (if (pickingDrive) driveId.isNotBlank() else true)
         list.isEnabled = !value
         driveChoices.isEnabled = !value
@@ -120,7 +126,7 @@ class FolderPickerActivity : AppCompatActivity() {
 
     private fun onRow(position: Int) {
         if (busy || pickingDrive) return
-        val name = folders.getOrNull(position) ?: return
+        val name = folders.getOrNull(position)?.name ?: return
         path = LunaApi.joinPath(path, name)
         loadFolders()
     }
@@ -131,7 +137,7 @@ class FolderPickerActivity : AppCompatActivity() {
         loadFolders()
     }
 
-    private fun promptNewFolder() {
+    private fun promptNewFolder(isPrivate: Boolean) {
         if (busy || pickingDrive) return
         val input = EditText(this).apply {
             hint = getString(R.string.folder_name_hint)
@@ -140,17 +146,17 @@ class FolderPickerActivity : AppCompatActivity() {
             setHintTextColor(getColor(R.color.luna_hint))
         }
         AlertDialog.Builder(this)
-            .setTitle(R.string.new_folder)
-            .setMessage(R.string.new_folder_help)
+            .setTitle(if (isPrivate) R.string.new_private_folder else R.string.new_folder)
+            .setMessage(if (isPrivate) R.string.new_private_folder_help else R.string.new_folder_help)
             .setView(input)
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.create) { _, _ ->
-                createFolder(input.text.toString())
+                createFolder(input.text.toString(), isPrivate)
             }
             .show()
     }
 
-    private fun createFolder(rawName: String) {
+    private fun createFolder(rawName: String, isPrivate: Boolean) {
         val name = rawName.trim()
         if (name.isEmpty()) {
             status.text = getString(R.string.folder_name_empty)
@@ -161,11 +167,13 @@ class FolderPickerActivity : AppCompatActivity() {
             return
         }
         setBusy(true)
-        status.text = getString(R.string.creating_folder)
+        status.text = getString(
+            if (isPrivate) R.string.creating_private_folder else R.string.creating_folder,
+        )
         val dest = LunaApi.joinPath(path, name)
         thread {
             try {
-                LunaApi.mkdir(baseUrl, token, driveId, dest)
+                LunaApi.mkdir(baseUrl, token, driveId, dest, isPrivate)
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
                     path = dest
@@ -259,8 +267,7 @@ class FolderPickerActivity : AppCompatActivity() {
             try {
                 val entries = LunaApi.listFiles(baseUrl, token, driveId, path)
                     .filter { it.isDir }
-                    .map { it.name }
-                    .sortedWith { a, b -> a.lowercase(Locale.US).compareTo(b.lowercase(Locale.US)) }
+                    .sortedWith { a, b -> a.name.lowercase(Locale.US).compareTo(b.name.lowercase(Locale.US)) }
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
                     folders = entries
@@ -284,11 +291,15 @@ class FolderPickerActivity : AppCompatActivity() {
         }
     }
 
-    private fun bindRows(labels: List<String>) {
-        list.adapter = object : ArrayAdapter<String>(this, R.layout.item_browse_row, R.id.rowLabel, labels) {
+    private fun bindRows(entries: List<LunaApi.FileEntry>) {
+        val rowLayout = R.layout.item_browse_row
+        list.adapter = object : ArrayAdapter<LunaApi.FileEntry>(this, rowLayout, R.id.rowLabel, entries) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val view = super.getView(position, convertView, parent)
-                view.findViewById<TextView>(R.id.rowLabel).text = getItem(position)
+                val entry = getItem(position)
+                view.findViewById<TextView>(R.id.rowLabel).text = entry?.name.orEmpty()
+                view.findViewById<View>(R.id.rowLock).visibility =
+                    if (entry?.isPrivate == true) View.VISIBLE else View.GONE
                 return view
             }
         }
