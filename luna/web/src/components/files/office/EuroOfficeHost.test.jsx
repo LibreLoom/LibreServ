@@ -16,6 +16,7 @@ import { CollabSocket } from "./collabSocket.js";
 // source the host hands to session/content/save plumbing.
 const apiMocks = vi.hoisted(() => ({
   editors: /** @type {any[]} */ ([]),
+  resolvedTheme: "light",
 }));
 
 vi.mock("./euroOfficeApi.js", async (importOriginal) => {
@@ -60,7 +61,7 @@ vi.mock("./collabSocket.js", () => ({
 }));
 
 vi.mock("@libreloom/ui/hooks/useTheme.jsx", () => ({
-  useTheme: () => ({ resolvedTheme: "light" }),
+  useTheme: () => ({ resolvedTheme: apiMocks.resolvedTheme }),
 }));
 
 /** @param {Record<string, any>} [over] */
@@ -86,6 +87,7 @@ function lastEditor() {
 describe("EuroOfficeHost source plumbing", () => {
   beforeEach(() => {
     apiMocks.editors.length = 0;
+    apiMocks.resolvedTheme = "light";
     vi.mocked(createEuroOfficeSession).mockReset().mockResolvedValue(session());
     vi.mocked(ensureOfficeBundle).mockClear();
     vi.mocked(loadEuroOfficeDocsApi).mockClear();
@@ -111,6 +113,19 @@ describe("EuroOfficeHost source plumbing", () => {
     expect(lastEditor().editorConfig.mode).toBe("edit");
     expect(lastEditor().token).toBe("jwt-1");
     expect(vi.mocked(CollabSocket)).toHaveBeenCalled();
+  });
+
+  it("opens the editor in the modern light theme", async () => {
+    render(<EuroOfficeHost driveId="d1" path="docs/Report.docx" />);
+    await waitFor(() => expect(lastEditor()).toBeTruthy());
+    expect(lastEditor().editorConfig.customization.uiTheme).toBe("theme-white");
+  });
+
+  it("opens the editor in the modern dark theme", async () => {
+    apiMocks.resolvedTheme = "dark";
+    render(<EuroOfficeHost driveId="d1" path="docs/Report.docx" />);
+    await waitFor(() => expect(lastEditor()).toBeTruthy());
+    expect(lastEditor().editorConfig.customization.uiTheme).toBe("theme-night");
   });
 
   it("opens a guest session through the share source without a presence socket", async () => {
