@@ -21,8 +21,6 @@ import (
 
 type AccountHandler struct {
 	Deps
-	// Resend is optional; tests inject a mock. Production uses the default client.
-	Resend *providers.ResendClient
 }
 
 const authAttemptMax = 10

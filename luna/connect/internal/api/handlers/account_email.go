@@ -15,12 +15,12 @@ import (
 
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/config"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
-	"gt.plainskill.net/LibreLoom/LunaConnect/internal/providers"
+	lunamail "gt.plainskill.net/LibreLoom/LunaConnect/internal/mail"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
 
 // errMailNotConfigured means this site has no email provider or API key, so a retry cannot help.
-var errMailNotConfigured = errors.New("email provider not configured")
+var errMailNotConfigured = lunamail.ErrNotConfigured
 
 // mailNotSetUpMessage answers a send that failed because this site has no email provider.
 const mailNotSetUpMessage = "Email is not set up on this Luna Connect site. Contact support."
@@ -30,13 +30,6 @@ const mailNotSetUpMessage = "Email is not set up on this Luna Connect site. Cont
 // restart does not reset it.
 func emailRateLimitOK(db *database.DB, accountID string) bool {
 	return allowGuess(db, "email-verify:"+accountID, 3, 60)
-}
-
-func (h AccountHandler) resendClient() *providers.ResendClient {
-	if h.Resend != nil {
-		return h.Resend
-	}
-	return providers.NewResendClient(nil)
 }
 
 // RequireVerifiedEmail blocks product routes until the account email is confirmed.
@@ -291,25 +284,14 @@ func (h AccountHandler) sendVerificationEmailSync(email, token, source string) e
 </body>
 </html>`, verifyURL, verifyURL, verifyURL)
 
-	prov, err := providers.NewService(h.DB).FindEnabled("smtp")
-	if err != nil || prov == nil {
-		return fmt.Errorf("%w: no email provider configured. Add Resend in Admin -> Connections", errMailNotConfigured)
+	if h.Mail == nil {
+		return fmt.Errorf("%w: no email provider configured. Add Nightmail in Admin -> Connections", errMailNotConfigured)
 	}
-	apiKey := prov.Credential("api_key", "")
-	if apiKey == "" {
-		return fmt.Errorf("%w: resend API key not configured", errMailNotConfigured)
+	if err := h.Mail.SendHTML(email, "Verify your email for Luna Connect", htmlBody, ""); err != nil {
+		if errors.Is(err, errMailNotConfigured) {
+			return fmt.Errorf("%w: no email provider configured. Add Nightmail in Admin -> Connections", err)
+		}
+		return err
 	}
-	from := strings.TrimSpace(prov.Setting("from_email", ""))
-	if from == "" {
-		from = defaultVerificationFrom(baseURL)
-	}
-	return h.resendClient().SendEmail(apiKey, from, email, "Verify your email for Luna Connect", htmlBody, "")
-}
-
-func defaultVerificationFrom(baseURL string) string {
-	host := "connect.luna.libreloom.org"
-	if u, err := url.Parse(baseURL); err == nil && u.Host != "" {
-		host = u.Host
-	}
-	return "Luna Connect <noreply@" + host + ">"
+	return nil
 }

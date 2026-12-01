@@ -66,7 +66,7 @@ cp configs/luna-connect.yaml.example configs/luna-connect.yaml
 make test
 make build   # -> bin/luna-connect
 ```
-Env prefix: `LUNACONNECT_`. Admin -> Connections stores Stripe, Resend, B2, and
+Env prefix: `LUNACONNECT_`. Admin -> Connections stores Stripe, Nightmail, B2, and
 Cloudflare (tunnel + DNS) in `service_providers`; yaml/env is the fallback when
 no enabled DB provider exists (same overlay pattern as Stripe). Deploy scripts
 live in `connect/deploy/` — note `deploy.sh` resolves repo root three levels up.

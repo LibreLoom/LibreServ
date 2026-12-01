@@ -64,7 +64,7 @@ stripe:
   egress_meter_event_name: "luna_egress_gb"
   egress_price_id: ""
 
-# Resend (email) and Backblaze B2 credentials are managed in Admin -> Connections
+# Nightmail (email) and Backblaze B2 credentials are managed in Admin -> Connections
 # (stored in the database). There is no yaml section for them.
 
 backup:
@@ -74,7 +74,11 @@ backup:
   max_object_bytes: 1073741824
   max_account_bytes: 2000000000000
 
-# Server-only transactional mail (billing warnings). The website never talks to Resend.
+# Server-only transactional mail (verification links, billing notices). The
+# website never talks to Nightmail. Admin -> Connections is the primary place
+# for the key and From address; these are the fallback.
 mail:
-  resend_api_key: ""
-  from: "Luna Connect <noreply@connect.luna.libreloom.org>"
+  nightmail_api_key: ""
+  from: "Luna Connect <noreply@mail.libreloom.org>"
+  # API origin: https://nightmail.dev (hosted) or a self-hosted installation.
+  base_url: "https://nightmail.dev"

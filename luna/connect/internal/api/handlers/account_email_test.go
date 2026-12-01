@@ -8,28 +8,29 @@ import (
 	"strings"
 	"testing"
 
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/mail"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/providers"
 )
 
 func seedSMTPProvider(t *testing.T, h AccountHandler) {
 	t.Helper()
-	_, err := providers.NewService(h.DB).Create("smtp", "Resend",
-		map[string]string{"api_key": "re_test"},
-		map[string]string{"from_email": "Luna Connect <noreply@test.example>"},
+	_, err := providers.NewService(h.DB).Create("smtp", "Nightmail",
+		map[string]string{"api_key": "nm_test"},
+		map[string]string{"from_email": "Luna Connect <noreply@mail.libreloom.org>"},
 		true)
 	if err != nil {
 		t.Fatalf("seed smtp: %v", err)
 	}
 }
 
-func withMockResend(t *testing.T, h *AccountHandler) *httptest.Server {
+func withMockNightmail(t *testing.T, h *AccountHandler) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"id":"email_test"}`))
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"id":"email_test","status":"queued"}`))
 	}))
 	t.Cleanup(srv.Close)
-	h.Resend = providers.NewResendClientWithBaseURL(nil, srv.URL)
+	h.Mail = &mail.Client{DB: h.DB, BaseURL: srv.URL, HTTP: srv.Client()}
 	return srv
 }
 
@@ -37,7 +38,7 @@ func TestRegisterCreatesVerificationToken(t *testing.T) {
 	d := testDeps(t)
 	acct := AccountHandler{Deps: d}
 	seedSMTPProvider(t, acct)
-	withMockResend(t, &acct)
+	withMockNightmail(t, &acct)
 
 	cookie := registerUnverifiedAccount(t, acct, "new@example.com")
 	if cookie == nil {
@@ -68,7 +69,7 @@ func TestVerifyEmailMarksVerified(t *testing.T) {
 	d := testDeps(t)
 	acct := AccountHandler{Deps: d}
 	seedSMTPProvider(t, acct)
-	withMockResend(t, &acct)
+	withMockNightmail(t, &acct)
 	_ = registerUnverifiedAccount(t, acct, "v@example.com")
 
 	var accountID, tokenHash string
@@ -132,7 +133,7 @@ func TestUpdateEmailChangesAddressAndReissuesToken(t *testing.T) {
 	d := testDeps(t)
 	acct := AccountHandler{Deps: d}
 	seedSMTPProvider(t, acct)
-	withMockResend(t, &acct)
+	withMockNightmail(t, &acct)
 	cookie := registerUnverifiedAccount(t, acct, "typo@example.com")
 
 	req := httptest.NewRequest(http.MethodPost, "/account/email",

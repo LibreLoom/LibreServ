@@ -14,6 +14,11 @@ type ResendSMTP struct {
 }
 
 // ResendClient talks to the Resend API.
+//
+// Sol Connect deliberately still sends device mail through Resend. Luna
+// Connect's site mail moved to Nightmail on 2026-11-30; Sol's relay carries
+// customer-written content, so its migration is planned but deferred. Read
+// sol/connect/docs/nightmail-migration.md before replacing this client.
 type ResendClient struct {
 	httpClient *http.Client
 	baseURL    string

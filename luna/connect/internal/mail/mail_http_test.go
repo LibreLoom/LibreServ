@@ -24,12 +24,12 @@ func TestDefaultHTTPClient_RefusesRedirects(t *testing.T) {
 }
 
 func TestNew_UsesRefuseRedirectClient(t *testing.T) {
-	c := New()
+	c := New(nil)
 	if c == nil || c.HTTP == nil {
-		t.Fatal("New() HTTP client is nil")
+		t.Fatal("New(nil) HTTP client is nil")
 	}
 	if c.HTTP.CheckRedirect == nil {
-		t.Fatal("expected CheckRedirect on New() HTTP client")
+		t.Fatal("expected CheckRedirect on New(nil) HTTP client")
 	}
 	err := c.HTTP.CheckRedirect(nil, nil)
 	if err != errMailHTTPRedirect {

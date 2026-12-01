@@ -34,7 +34,7 @@ func NewServer(db *database.DB, objectStore store.Store) *Server {
 	s := &Server{
 		db: db,
 		deps: handlers.Deps{
-			DB: db, Store: objectStore, Tunnel: tunnel, DNS: dns, Mail: mail.New(),
+			DB: db, Store: objectStore, Tunnel: tunnel, DNS: dns, Mail: mail.New(db),
 		},
 	}
 	s.routes()
