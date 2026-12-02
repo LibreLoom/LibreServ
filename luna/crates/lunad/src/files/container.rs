@@ -162,8 +162,15 @@ impl Container {
     /// Open a backup from a drive-relative path, translating a private
     /// folder's on-disk name to the name people see.
     pub fn open_in_drive(root: &Path, container_rel: &str) -> Result<Self, MailbakError> {
-        let rel = crate::private::disk_rel(root, container_rel);
-        Self::open(&root.join(rel))
+        let shown = root.join(container_rel);
+        // Reject a symlinked container instead of following it out of the
+        // drive. The DAV backend already resolves this way; the API, indexers
+        // and Photos must agree.
+        let path =
+            luna_core::path::resolve_child_nofollow(root, container_rel).map_err(|error| {
+                MailbakError::Internal(format!("Could not read {}: {error}", shown.display()))
+            })?;
+        Self::open(&path)
     }
 
     /// The file this container was opened from.
@@ -845,5 +852,18 @@ mod tests {
         assert!(tree.list("../outside").is_err());
         assert!(tree.list("Inbox/../Inbox").is_err());
         assert!(tree.read("").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_backup_is_not_opened_from_a_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.lunamailbak");
+        std::fs::write(&real, b"").unwrap();
+        let link = dir.path().join("link.lunamailbak");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        assert!(Container::open_in_drive(dir.path(), "link.lunamailbak").is_err());
+        assert!(Container::open_in_drive(dir.path(), "real.lunamailbak").is_ok());
     }
 }
