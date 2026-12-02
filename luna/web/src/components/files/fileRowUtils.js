@@ -16,6 +16,27 @@ export function canOpenRow(entry, displayName, trashView) {
   return true;
 }
 
+const ROW_INTERACTIVE_SELECTOR =
+  "a, button, input, select, textarea, [role='button'], [data-no-row-drag]";
+
+/**
+ * Forward a click on a file-explorer row's empty space to its primary name
+ * link/button. Ignores interactive controls, active text selections, and
+ * React synthetic events bubbling out of portals (such as a phone action sheet).
+ *
+ * @param {import("react").MouseEvent<HTMLElement>} event
+ * @param {HTMLElement | null | undefined} openTarget
+ */
+export function forwardRowClick(event, openTarget) {
+  if (event.defaultPrevented || event.button !== 0) return;
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  if (!event.currentTarget.contains(target)) return;
+  if (target.closest(ROW_INTERACTIVE_SELECTOR)) return;
+  if (typeof window !== "undefined" && window.getSelection?.()?.toString()) return;
+  openTarget?.click();
+}
+
 const SM_UP_QUERY = "(min-width: 640px)";
 
 /** @type {MediaQueryList | null} */

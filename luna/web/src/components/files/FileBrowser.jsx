@@ -104,7 +104,7 @@ import { perfSinceNavigation } from "../../lib/perf.js";
 import { whenIdleAndStill } from "../../lib/whenStill.js";
 import usePerfJourney from "../../hooks/usePerfJourney.js";
 import { warmTextEditor } from "./editorWarm.js";
-import { canOpenRow, displayNameOf, useIsSmUp } from "./fileRowUtils.js";
+import { canOpenRow, displayNameOf, forwardRowClick, useIsSmUp } from "./fileRowUtils.js";
 import PrivateBadge from "../private/PrivateBadge.jsx";
 import PropertiesSheet, { PropertiesButton } from "./PropertiesSheet.jsx";
 import {
@@ -2501,7 +2501,7 @@ export default function FileBrowser({
                   return (
                     <li
                       className={[
-                        "flex items-center gap-2 px-3",
+                        "group flex items-center gap-2 px-3 cursor-pointer",
                         padY,
                         // Trash is row 0 of the listing: the plain card surface.
                         `${rowSurface(0)} ${fg}`,
@@ -2513,6 +2513,7 @@ export default function FileBrowser({
                         entries.length > 0 ? "last:border-b-0 last:rounded-b-large-element" : "",
                         "motion-safe:transition-colors",
                       ].filter(Boolean).join(" ")}
+                  onClick={(e) => forwardRowClick(e, /** @type {HTMLElement | null} */ (e.currentTarget.querySelector("[data-row-open]")))}
                   onDragOver={(e) => {
                     if (!onDelete || !hasLunaPaths(e)) return;
                     e.preventDefault();
@@ -2544,8 +2545,9 @@ export default function FileBrowser({
                     {linkNavigation ? (
                       <Link
                         to={trashHref}
+                        data-row-open
                         draggable={false}
-                        className={`flex items-center gap-2 min-w-0 ${fg} hover:underline`}
+                        className={`flex items-center gap-2 min-w-0 ${fg} group-hover:underline`}
                       >
                         <Trash2 size={16} className="shrink-0" aria-hidden="true" />
                         <span className="font-mono text-sm truncate">Trash</span>
@@ -2553,8 +2555,9 @@ export default function FileBrowser({
                     ) : (
                       <a
                         href={trashHref}
+                        data-row-open
                         draggable={false}
-                        className={`flex items-center gap-2 min-w-0 ${fg} hover:underline`}
+                        className={`flex items-center gap-2 min-w-0 ${fg} group-hover:underline`}
                       >
                         <Trash2 size={16} className="shrink-0" aria-hidden="true" />
                         <span className="font-mono text-sm truncate">Trash</span>
@@ -2582,7 +2585,7 @@ export default function FileBrowser({
             {showBackupsEntry ? (
               <li
                 className={[
-                  "flex items-center gap-2 px-3",
+                  "group flex items-center gap-2 px-3 cursor-pointer",
                   padY,
                   // Row 1 when Trash is above it, so this is where the stripe
                   // starts showing; without Trash it leads as row 0.
@@ -2590,6 +2593,7 @@ export default function FileBrowser({
                   "border-b border-primary/15",
                   entries.length > 0 ? "last:border-b-0 last:rounded-b-large-element" : "",
                 ].filter(Boolean).join(" ")}
+                onClick={(e) => forwardRowClick(e, /** @type {HTMLElement | null} */ (e.currentTarget.querySelector("[data-row-open]")))}
               >
                 {!isPicker && multiSelect ? (
                   <span className="w-5 shrink-0" aria-hidden="true" />
@@ -2598,8 +2602,9 @@ export default function FileBrowser({
                   {linkNavigation ? (
                     <Link
                       to={backupsHref}
+                      data-row-open
                       draggable={false}
-                      className={`flex items-center gap-2 min-w-0 ${fg} hover:underline`}
+                      className={`flex items-center gap-2 min-w-0 ${fg} group-hover:underline`}
                     >
                       <Archive size={16} className="shrink-0" aria-hidden="true" />
                       <span className="font-mono text-sm truncate">Backups</span>
@@ -2607,8 +2612,9 @@ export default function FileBrowser({
                   ) : (
                     <a
                       href={backupsHref}
+                      data-row-open
                       draggable={false}
-                      className={`flex items-center gap-2 min-w-0 ${fg} hover:underline`}
+                      className={`flex items-center gap-2 min-w-0 ${fg} group-hover:underline`}
                     >
                       <Archive size={16} className="shrink-0" aria-hidden="true" />
                       <span className="font-mono text-sm truncate">Backups</span>

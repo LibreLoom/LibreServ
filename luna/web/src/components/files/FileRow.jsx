@@ -1,4 +1,4 @@
-import { memo, useMemo } from "react";
+import { memo, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 import {
   Check,
@@ -28,7 +28,7 @@ import PrivateBadge from "../private/PrivateBadge.jsx";
 import BackupNotes from "../protect/BackupNotes.jsx";
 import { backupStatus, backupWaitingReason } from "../../lib/backupRows.js";
 import PausedByLockNote from "../protect/PausedByLockNote.jsx";
-import { canOpenRow, displayNameOf } from "./fileRowUtils.js";
+import { canOpenRow, displayNameOf, forwardRowClick } from "./fileRowUtils.js";
 import { warmTextEditor } from "./editorWarm.js";
 
 /**
@@ -107,6 +107,7 @@ function FileRow({
 
   const openable = canOpenRow(entry, displayName, trashView);
   const isDir = entry.kind === "dir";
+  const rowOpens = isDir || openable;
   // A text-ish file will open in the CodeMirror editor; fetch that chunk as
   // soon as the pointer says this row is the likely target.
   const warmsEditor = !isDir && openable
@@ -285,8 +286,17 @@ function FileRow({
       <span className="font-mono text-sm truncate">{displayName}</span>
     </>
   );
+  // The name control owns every way to open a row: a router link for folders,
+  // the viewer for files, and the haptic and prefetch that go with them. A
+  // click on the rest of the row delegates to it instead of repeating that
+  // logic, so keyboard and pointer paths stay identical.
+  const nameRef = useRef(null);
+  function handleRowClick(event) {
+    forwardRowClick(event, nameRef.current);
+  }
+
   // Folders warm their listing before the click; mouse hover waits a beat,
-  // press/keyboard focus fetch at once.
+  // press/keyboard focus fetch at once. The whole row is the hover target now.
   const prefetchProps = isDir
     ? {
       onPointerEnter: (e) => { if (e.pointerType === "mouse") api.prefetchFolder(fullPath); },
@@ -297,18 +307,18 @@ function FileRow({
     : warmsEditor
       ? { onPointerEnter: () => warmTextEditor(), onFocus: () => warmTextEditor() }
       : {};
-  const linkClass = `flex items-center gap-2 min-w-0 ${fg} hover:underline`;
-  const buttonClass = `flex items-center gap-2 min-w-0 text-left ${fg} hover:underline`;
+  const linkClass = `flex items-center gap-2 min-w-0 ${fg} group-hover:underline`;
+  const buttonClass = `flex items-center gap-2 min-w-0 text-left ${fg} group-hover:underline`;
 
   let name;
-  if (isDir || openable) {
+  if (rowOpens) {
     if (linkNavigation) {
       name = (
         <Link
           to={isDir ? folderHref(driveId, fullPath) : fileHref(driveId, fullPath)}
           draggable={false}
+          ref={nameRef}
           className={linkClass}
-          {...prefetchProps}
           onClick={isDir ? undefined : () => {
             haptic("medium");
             api.openFile(ctx);
@@ -322,8 +332,8 @@ function FileRow({
         <button
           type="button"
           draggable={false}
+          ref={nameRef}
           className={buttonClass}
-          {...prefetchProps}
           onClick={() => api.openEntry(ctx)}
         >
           {label}
@@ -347,7 +357,7 @@ function FileRow({
       data-file-path={fullPath}
       data-selected={isSelected ? "true" : undefined}
       className={[
-        "flex items-center gap-2 px-3",
+        "group flex items-center gap-2 px-3",
         padY,
         // The stripe IS the row's background — the only place it
         // may ever paint. Selection and drop-target states own the
@@ -373,10 +383,12 @@ function FileRow({
         // spacer after it, so the flag says it explicitly.
         isLast ? "rounded-b-large-element" : "",
         "motion-safe:transition-colors",
-        canDragRow ? "cursor-grab active:cursor-grabbing select-none" : "",
+        canDragRow ? "cursor-grab active:cursor-grabbing select-none" : rowOpens ? "cursor-pointer" : "",
       ].filter(Boolean).join(" ")}
       draggable={canDragRow}
+      onClick={handleRowClick}
       onDragStart={(e) => api.dragStart(ctx, e)}
+      {...prefetchProps}
       {...dropProps}
     >
       {!isPicker && multiSelect ? (
