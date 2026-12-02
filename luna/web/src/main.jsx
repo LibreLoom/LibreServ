@@ -8,8 +8,10 @@ import "./index.css";
 async function start() {
   // Journey timing for luna/perf (devtools and the perf spec only; no UI).
   initPerf();
-  // A guest's share link: ask for its meta and listing now (W15).
-  startShareEarly();
+  // A guest's share link: ask for its meta and listing now (W15). In dev the
+  // fake Luna must be installed first, or the early request goes to a dev
+  // server with no lunad behind it and the page opens with an error banner.
+  if (!import.meta.env.DEV) startShareEarly();
   // Dev only: the testing gallery (/__states) and the fake Luna it drives. Both
   // sit behind import.meta.env.DEV so production builds drop them.
   if (import.meta.env.DEV) {
@@ -20,6 +22,7 @@ async function start() {
     }
     const { bootMock } = await import("./dev/boot.js");
     bootMock();
+    startShareEarly();
   }
   createRoot(document.getElementById("root")).render(
     <StrictMode>
