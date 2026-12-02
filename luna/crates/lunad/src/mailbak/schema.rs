@@ -363,7 +363,7 @@ mod tests {
         let path = d.path().join("Newer.lunamailbak");
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(
-            "CREATE TABLE meta (key TEXT PRIMARY KEY) WITHOUT ROWID; PRAGMA user_version = 3;",
+            "CREATE TABLE meta (key TEXT PRIMARY KEY) WITHOUT ROWID; PRAGMA user_version = 99;",
         )
         .unwrap();
         drop(conn);

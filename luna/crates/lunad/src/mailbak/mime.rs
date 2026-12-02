@@ -193,6 +193,9 @@ pub fn compress(raw: &[u8]) -> Vec<u8> {
 /// file cannot make Luna expand a small frame into an unbounded allocation;
 /// a frame that would pass the cap yields no message bytes instead.
 pub fn export_eml(raw_zstd: &[u8]) -> Vec<u8> {
+    if !raw_zstd.starts_with(&ZSTD_MAGIC) {
+        return raw_zstd.to_vec();
+    }
     match zstd::stream::Decoder::new(raw_zstd) {
         Ok(decoder) => decode_capped(decoder, MAX_EML_BYTES).unwrap_or_default(),
         Err(_) => raw_zstd.to_vec(),
@@ -206,6 +209,9 @@ fn decode_capped(mut reader: impl std::io::Read, cap: u64) -> Option<Vec<u8>> {
     std::io::Read::read_to_end(&mut limited, &mut out).ok()?;
     (out.len() as u64 <= cap).then_some(out)
 }
+
+/// The first four bytes of every zstd frame; a blob without them is plain.
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
 /// The most a stored message may expand to: one IMAP literal.
 const MAX_EML_BYTES: u64 = 64 * 1024 * 1024;
@@ -1255,9 +1261,10 @@ mod tests {
         let raw = b"From: Ann <ann@example.com>\r\n\r\nhello";
         let packed = compress(raw);
         assert_eq!(export_eml(&packed), raw.to_vec());
-        assert!(decode_capped(std::io::Cursor::new(&packed), 8).is_none());
+        let frame = || zstd::stream::Decoder::new(&packed[..]).unwrap();
+        assert!(decode_capped(frame(), 8).is_none());
         assert_eq!(
-            decode_capped(std::io::Cursor::new(&packed), 4096).unwrap(),
+            decode_capped(frame(), 4096).unwrap(),
             raw.to_vec()
         );
         // A blob that is not zstd is assumed to already be the message.
@@ -1478,7 +1485,7 @@ mod tests {
 
     #[test]
     fn folded_calendar_lines_are_read() {
-        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Planning\r\n meeting\r\nDTSTART:20261110T083000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Planning \r\n meeting\r\nDTSTART:20261110T083000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         let events = extract_ics(ics.as_bytes());
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].title, "Planning meeting");

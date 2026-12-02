@@ -696,7 +696,7 @@ fn parse_autoconfig(xml: &str) -> Option<Autoconfig> {
         if host.is_empty() || !host.is_ascii() {
             continue;
         }
-        let socket_type = element_text(body, "socketype").unwrap_or_default();
+        let socket_type = element_text(body, "sockettype").unwrap_or_default();
         let security = match socket_type.trim().to_ascii_lowercase().as_str() {
             // Thunderbird's file, which this follows, defaults to SSL.
             "" | "ssl" | "tls" => Security::Tls,

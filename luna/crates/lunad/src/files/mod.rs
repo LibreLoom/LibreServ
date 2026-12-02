@@ -415,8 +415,9 @@ fn list_dir_unstamped(
     let drive_id = drive.id.as_str();
     let root = PathBuf::from(&drive.mount_point);
     let api_rel = canonical_rel(rel)?;
-    // A folder inside an email backup lists from the container.
-    if let Some((container_rel, inner)) = mailbak_virtual_at(&root, &api_rel) {
+    // A folder inside an email backup lists from the container, and so does
+    // the backup file itself (its folders), as WebDAV already does.
+    if let Some((container_rel, inner)) = mailbak_listable_at(&root, &api_rel) {
         return list_virtual(&root, container_rel, inner);
     }
     let rel = real_rel(&root, &api_rel).into_owned();
@@ -672,6 +673,15 @@ pub(crate) fn mailbak_virtual(rel: &str) -> Option<(&str, &str)> {
 /// merely ends in `.lunamailbak` is an ordinary folder, not a backup.
 pub(crate) fn mailbak_virtual_at<'a>(root: &Path, rel: &'a str) -> Option<(&'a str, &'a str)> {
     let (container_rel, inner) = mailbak_virtual(rel)?;
+    let disk = crate::private::disk_rel(root, container_rel);
+    let meta = std::fs::metadata(root.join(disk)).ok()?;
+    meta.is_file().then_some((container_rel, inner))
+}
+
+/// Like [`mailbak_virtual_at`], but the backup file itself counts too (its
+/// virtual path is `""`), because listing it gives the backup's folders.
+fn mailbak_listable_at<'a>(root: &Path, rel: &'a str) -> Option<(&'a str, &'a str)> {
+    let (container_rel, inner) = container::split_ref(rel)?;
     let disk = crate::private::disk_rel(root, container_rel);
     let meta = std::fs::metadata(root.join(disk)).ok()?;
     meta.is_file().then_some((container_rel, inner))

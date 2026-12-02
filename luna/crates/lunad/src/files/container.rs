@@ -799,7 +799,7 @@ mod tests {
             true
         })
         .unwrap();
-        assert_eq!(found, ["Inbox/981", "Inbox/981/quote-v2.pdf"]);
+        assert_eq!(found, ["Inbox/1", "Inbox/1/quote-v2.pdf"]);
     }
 
     #[test]

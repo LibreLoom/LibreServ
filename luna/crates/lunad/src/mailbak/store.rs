@@ -1720,7 +1720,7 @@ impl Store {
     pub fn storage(&self, by: &str) -> Result<StoragePage, MailbakError> {
         let (sql, label_is_key) = match by {
             "year" => (
-                "SELECT CAST(strftime('%Y', m.date, 'unixepoch') AS TEXT) AS k,
+                "SELECT CAST(strftime('%Y', m.date, 'unixepoch') AS TEXT) AS k, '',
                         COUNT(*), COALESCE(SUM(m.size), 0),
                         CASE WHEN COUNT(*) = SUM(EXISTS (
                                  SELECT 1 FROM pending_deletes p
@@ -1733,7 +1733,7 @@ impl Store {
                 true,
             ),
             "folder" => (
-                "SELECT f.name, COUNT(*), COALESCE(SUM(m.size), 0),
+                "SELECT f.name, '', COUNT(*), COALESCE(SUM(m.size), 0),
                         CASE WHEN COUNT(*) = SUM(EXISTS (
                                  SELECT 1 FROM pending_deletes p
                                   WHERE p.message_id = m.id))

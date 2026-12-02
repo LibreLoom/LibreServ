@@ -1239,8 +1239,11 @@ mod tests {
         )
         .unwrap();
         write_backup(&root.join("Fastmail.lunamailbak"));
-        // A hot journal is scratch; it must never look like a user file.
-        std::fs::write(root.join("Fastmail.lunamailbak-journal"), b"x").unwrap();
+        // A journal sidecar is scratch; it must never look like a user file.
+        // It is empty: SQLite treats an empty journal as nothing to recover,
+        // while a journal with junk in it counts as a crashed write, which a
+        // read-only reader cannot repair and so refuses to open the backup.
+        std::fs::write(root.join("Fastmail.lunamailbak-journal"), b"").unwrap();
 
         scan_drive(&conn, "d1", &root).unwrap();
         let names = |parent: &str| -> Vec<String> {
