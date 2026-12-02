@@ -220,25 +220,61 @@ async fn test_server(
     Json(body): Json<TestBody>,
 ) -> Result<Json<Value>, ApiError> {
     let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
-    let (_, domain) = address_parts(&body.address)?;
-    check_security(body.security.as_deref())?;
+    // A test that reuses the saved sign-in must also reuse the saved server.
+    // The request may not point that secret at another host or certificate.
+    let typed_password = body
+        .password
+        .as_deref()
+        .is_some_and(|password| !password.trim().is_empty());
+    let saved = if typed_password {
+        None
+    } else {
+        saved_target(&state.data_dir, &opened)?
+    };
+    let address = saved
+        .as_ref()
+        .map(|saved| saved.address.clone())
+        .unwrap_or_else(|| body.address.clone());
+    let (_, domain) = address_parts(&address)?;
+    check_security(if saved.is_some() {
+        Some(TLS)
+    } else {
+        body.security.as_deref()
+    })?;
 
-    let chosen = provider_for_test(&domain, body.host.as_deref());
+    let host_for_provider = saved
+        .as_ref()
+        .map(|saved| saved.host.as_str())
+        .or(body.host.as_deref());
+    let chosen = provider_for_test(&domain, host_for_provider);
     if chosen.unsupported {
         return Err(mailbak_error(MailbakError::ProviderUnsupported));
     }
-    let signin = match body.signin.trim() {
-        "" => chosen.signin,
-        value => signin_from(value).ok_or_else(|| bad_request("Pick a sign-in method."))?,
+    let signin = match &saved {
+        Some(saved) => saved.signin,
+        None => match body.signin.trim() {
+            "" => chosen.signin,
+            value => signin_from(value).ok_or_else(|| bad_request("Pick a sign-in method."))?,
+        },
     };
-    let (host, port) = host_and_port(body.host.as_deref(), body.port, &chosen, &domain);
-
-    let credential = test_credential(&state, &opened, signin, body.password.as_deref())?;
-    let username = saved_username(
-        body.username.as_deref(),
-        opened.store.meta("username").ok().flatten(),
-        &body.address,
-    );
+    let (host, port, username, trust_fingerprint, credential) = if let Some(saved) = saved {
+        (
+            saved.host,
+            saved.port,
+            saved.username,
+            saved.trust_fingerprint,
+            saved.credential,
+        )
+    } else {
+        let (host, port) = host_and_port(body.host.as_deref(), body.port, &chosen, &domain);
+        let credential = typed_credential(signin, body.password.as_deref())?;
+        let username = saved_username(
+            body.username.as_deref(),
+            opened.store.meta("username").ok().flatten(),
+            &address,
+        );
+        (host, port, username, body.trust_fingerprint, credential)
+    };
     let microsoft = match signin {
         SigninMethod::Microsoft => {
             let file_id = opened.file_id().map_err(mailbak_error)?;
@@ -254,7 +290,7 @@ async fn test_server(
         credential,
         signin,
         provider_id: chosen.id,
-        trust_fingerprint: body.trust_fingerprint,
+        trust_fingerprint,
         microsoft,
     };
     // The file is not touched while the server is tested, so its connection
@@ -385,33 +421,79 @@ fn run_test(plan: TestPlan) -> Result<TestOutcome, TestFailure> {
     })
 }
 
-/// The credential a test signs in with: the one typed into the wizard, or the
-/// saved one when Settings re-tests a finished backup.
-fn test_credential(
-    state: &AppState,
-    opened: &OpenedFile,
+/// The saved sign-in and the server it belongs to. Settings may re-test a
+/// finished backup without typing the password again; that test must use the
+/// server saved in the file, never one supplied in the request.
+struct SavedTarget {
+    address: String,
     signin: SigninMethod,
-    password: Option<&str>,
-) -> Result<Credential, ApiError> {
-    if let Some(password) = password.filter(|password| !password.trim().is_empty()) {
-        if signin == SigninMethod::Microsoft {
-            return Err(bad_request(
-                "Microsoft sign-in uses a code, not a password.",
-            ));
-        }
-        return Ok(credential_from_password(signin, password));
-    }
+    host: String,
+    port: u16,
+    username: String,
+    trust_fingerprint: Option<String>,
+    credential: Credential,
+}
+
+/// Load the saved sign-in and the server details it was saved for. `None`
+/// means there is no saved credential; a backup with a credential but no
+/// server details is treated as needing reconnect.
+fn saved_target(
+    data_dir: &std::path::Path,
+    opened: &OpenedFile,
+) -> Result<Option<SavedTarget>, ApiError> {
     let Some(file_id) = opened
         .store
         .meta("file_id")
         .map_err(mailbak_error)?
         .filter(|id| !id.trim().is_empty())
     else {
-        return Err(mailbak_error(MailbakError::NeedsReconnect));
+        return Ok(None);
     };
-    let credential = secrets::load_mail_credential(&state.data_dir, &file_id)
+    let Some(credential) = secrets::load_mail_credential(data_dir, &file_id)
         .map_err(|error| internal("could not read the saved sign-in", error))?
+    else {
+        return Ok(None);
+    };
+    let address = opened
+        .store
+        .meta("address")
+        .map_err(mailbak_error)?
+        .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| mailbak_error(MailbakError::NeedsReconnect))?;
+    let signin = opened
+        .store
+        .meta("signin")
+        .map_err(mailbak_error)?
+        .and_then(|value| signin_from(&value))
+        .ok_or_else(|| mailbak_error(MailbakError::NeedsReconnect))?;
+    let host = opened
+        .store
+        .meta("host")
+        .map_err(mailbak_error)?
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| mailbak_error(MailbakError::NeedsReconnect))?;
+    let port = opened
+        .store
+        .meta("port")
+        .map_err(mailbak_error)?
+        .and_then(|value| value.trim().parse::<u16>().ok())
+        .ok_or_else(|| mailbak_error(MailbakError::NeedsReconnect))?;
+    if let Some(security) = opened.store.meta("security").map_err(mailbak_error)?
+        && !security.trim().eq_ignore_ascii_case(TLS)
+    {
+        return Err(mailbak_error(MailbakError::NeedsReconnect));
+    }
+    let username = opened
+        .store
+        .meta("username")
+        .map_err(mailbak_error)?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| address.clone());
+    let trust_fingerprint = opened
+        .store
+        .meta("cert_fingerprint")
+        .map_err(mailbak_error)?
+        .filter(|value| !value.trim().is_empty());
     let wrong_kind = match signin {
         SigninMethod::Microsoft => matches!(&credential, Credential::Password(_)),
         SigninMethod::AppPassword | SigninMethod::Password => {
@@ -421,7 +503,34 @@ fn test_credential(
     if wrong_kind {
         return Err(mailbak_error(MailbakError::NeedsReconnect));
     }
-    Ok(credential)
+    Ok(Some(SavedTarget {
+        address,
+        signin,
+        host,
+        port,
+        username,
+        trust_fingerprint,
+        credential,
+    }))
+}
+
+/// The credential a test signs in with when the person typed a new password.
+/// A saved credential goes through [`saved_target`] instead, so this function
+/// never reaches into the credential store.
+fn typed_credential(signin: SigninMethod, password: Option<&str>) -> Result<Credential, ApiError> {
+    if signin == SigninMethod::Microsoft {
+        return if password.is_some_and(|password| !password.trim().is_empty()) {
+            Err(bad_request(
+                "Microsoft sign-in uses a code, not a password.",
+            ))
+        } else {
+            Err(mailbak_error(MailbakError::NeedsReconnect))
+        };
+    }
+    let Some(password) = password.filter(|password| !password.trim().is_empty()) else {
+        return Err(bad_request("Enter the password to test the connection."));
+    };
+    Ok(credential_from_password(signin, password))
 }
 
 /// The provider a test is aimed at. A known server host wins; otherwise the
@@ -721,6 +830,43 @@ struct CredentialsBody {
     trust_fingerprint: Option<String>,
 }
 
+/// Does this request ask to move the saved sign-in to a different server?
+///
+/// Changing the host, port, username or pinned certificate without typing the
+/// password would let anyone who can write a copy of the backup send the saved
+/// secret to a server they control. The route refuses that combination.
+fn server_details_changed(opened: &OpenedFile, body: &CredentialsBody) -> Result<bool, ApiError> {
+    let host = clean(body.host.clone());
+    let username = clean(body.username.clone());
+    let fingerprint = clean(body.trust_fingerprint.clone());
+    let security = body
+        .security
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let saved_host = opened.store.meta("host").map_err(mailbak_error)?;
+    let saved_username = opened.store.meta("username").map_err(mailbak_error)?;
+    let saved_fingerprint = opened
+        .store
+        .meta("cert_fingerprint")
+        .map_err(mailbak_error)?;
+    let saved_security = opened.store.meta("security").map_err(mailbak_error)?;
+    let saved_port = opened.store.meta("port").map_err(mailbak_error)?;
+    Ok(host
+        .as_deref()
+        .is_some_and(|value| Some(value) != saved_host.as_deref())
+        || username
+            .as_deref()
+            .is_some_and(|value| Some(value) != saved_username.as_deref())
+        || fingerprint
+            .as_deref()
+            .is_some_and(|value| Some(value) != saved_fingerprint.as_deref())
+        || security.is_some_and(|value| Some(value) != saved_security.as_deref())
+        || body
+            .port
+            .is_some_and(|port| Some(port.to_string()) != saved_port))
+}
+
 /// `PUT /setup/credentials` — replace a lost password, or confirm a Microsoft
 /// sign-in that the poll just finished.
 ///
@@ -751,6 +897,15 @@ fn credentials_blocking(
         return Err(mailbak_error(MailbakError::NotSetUp));
     }
     check_security(body.security.as_deref())?;
+    let typed_password = body
+        .password
+        .as_deref()
+        .is_some_and(|password| !password.trim().is_empty());
+    if !typed_password && server_details_changed(&opened, &body)? {
+        return Err(bad_request(
+            "Enter the password again to change the server.",
+        ));
+    }
 
     let file_id = ensure_file_id(&mut opened)?;
     if let Some(password) = body.password.as_deref().filter(|p| !p.trim().is_empty()) {
@@ -1195,5 +1350,61 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert_eq!(body.0["code"], "certificate_not_trusted");
         assert_eq!(body.0["fingerprint"], "4F:A1:9C:E2");
+    }
+
+    #[test]
+    fn a_saved_sign_in_uses_only_the_server_saved_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("maria.lunamailbak");
+        let mut store = crate::mailbak::store::Store::open(&path).unwrap();
+        store
+            .set_meta_many(&[
+                ("file_id", "c6-saved-file".to_string()),
+                ("address", "maria@fastmail.example".to_string()),
+                ("signin", "app_password".to_string()),
+                ("host", "imap.fastmail.example".to_string()),
+                ("port", "993".to_string()),
+                ("security", "tls".to_string()),
+                ("username", "maria@fastmail.example".to_string()),
+            ])
+            .unwrap();
+        crate::secrets::save_mail_credential(
+            dir.path(),
+            "c6-saved-file",
+            &Credential::app_password("secret"),
+        )
+        .unwrap();
+        let opened = OpenedFile {
+            abs_path: path.clone(),
+            drive_id: "drive-1".to_string(),
+            path: "maria.lunamailbak".to_string(),
+            store,
+            can_edit: true,
+        };
+
+        let target = saved_target(dir.path(), &opened).unwrap().unwrap();
+        assert_eq!(target.host, "imap.fastmail.example");
+        assert_eq!(target.port, 993);
+        assert_eq!(target.username, "maria@fastmail.example");
+
+        let redirect = CredentialsBody {
+            password: None,
+            username: None,
+            host: Some("imap.attacker.example".to_string()),
+            port: None,
+            security: None,
+            trust_fingerprint: None,
+        };
+        assert!(server_details_changed(&opened, &redirect).unwrap());
+
+        let unchanged = CredentialsBody {
+            password: None,
+            username: None,
+            host: Some("imap.fastmail.example".to_string()),
+            port: Some(993),
+            security: Some("tls".to_string()),
+            trust_fingerprint: None,
+        };
+        assert!(!server_details_changed(&opened, &unchanged).unwrap());
     }
 }

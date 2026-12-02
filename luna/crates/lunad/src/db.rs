@@ -665,9 +665,11 @@ pub fn factory_reset(conn: &Connection) -> anyhow::Result<()> {
     }
     tx.execute("DELETE FROM meta", [])?;
     tx.commit()?;
-    // The cloud signing seed and backup keys belong to the identity just wiped.
+    // The cloud signing seed, backup keys, mailbox credentials and the master
+    // key belong to the identity just wiped. Files on the drives stay, but no
+    // saved sign-in may survive to be used by the next Admin.
     if let Ok(root) = crate::secrets::root_for(conn) {
-        crate::secrets::remove_all_cloud_secrets(&root)?;
+        crate::secrets::remove_all_local_secrets(&root)?;
     }
     Ok(())
 }

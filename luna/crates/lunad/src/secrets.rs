@@ -288,6 +288,24 @@ pub fn remove_all_cloud_secrets(root: &Path) -> anyhow::Result<()> {
     }
 }
 
+/// Remove every secret this Luna owns on its own disk: cloud keys, mail
+/// credentials and the master key that seals form Stripe keys.
+///
+/// Factory reset calls this instead of [`remove_all_cloud_secrets`]. Files on
+/// the drives are kept, but no saved sign-in may outlive the people it
+/// belonged to: a later Admin who adopts an old drive must see Reconnect, not
+/// a working mailbox.
+pub fn remove_all_local_secrets(root: &Path) -> anyhow::Result<()> {
+    remove_all_cloud_secrets(root)?;
+    match fs::remove_dir_all(root.join(MAIL_CREDENTIALS_DIR)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    remove_if_present(&root.join(MASTER_FILE))?;
+    Ok(())
+}
+
 fn remove_if_present(path: &Path) -> anyhow::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(crate::datadir::sync_parent_directory(path)?),
@@ -640,6 +658,27 @@ mod tests {
         assert!(load_backup_key(dir.path(), "p10", 1).is_ok());
         remove_all_cloud_secrets(dir.path()).unwrap();
         assert!(load_backup_key(dir.path(), "p10", 1).is_err());
+    }
+
+    #[test]
+    fn factory_reset_erases_mail_credentials_and_the_master_key() {
+        let dir = tempfile::tempdir().unwrap();
+        save_mail_credential(
+            dir.path(),
+            "c6-reset-file",
+            &Credential::app_password("secret"),
+        )
+        .unwrap();
+        master_key(dir.path()).unwrap();
+        save_cloud_seed(dir.path(), &[7; 32]).unwrap();
+        save_backup_key(dir.path(), "p1", 1, &[1; 32], &[2; 32]).unwrap();
+
+        remove_all_local_secrets(dir.path()).unwrap();
+
+        assert!(!dir.path().join("mail-credentials").exists());
+        assert!(!dir.path().join("master_key").exists());
+        assert!(!dir.path().join("cloud-signing-seed").exists());
+        assert!(!dir.path().join("backup-keys").exists());
     }
 
     #[test]
