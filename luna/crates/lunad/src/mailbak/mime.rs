@@ -1202,7 +1202,12 @@ fn is_script_url(url: &str) -> bool {
 }
 
 /// Decode just enough HTML entities to see through a hidden URL scheme.
+///
+/// An entity name is short. The scan is bounded to a small window so a value
+/// made of thousands of bare `&` characters cannot make every `&` search the
+/// rest of the string (a quadratic stall on one crafted message).
 fn decode_entities(value: &str) -> String {
+    const MAX_ENTITY_BYTES: usize = 64;
     let mut out = String::with_capacity(value.len());
     let bytes = value.as_bytes();
     let mut i = 0usize;
@@ -1215,7 +1220,12 @@ fn decode_entities(value: &str) -> String {
             i += ch.len_utf8();
             continue;
         }
-        let Some(semicolon) = value[i..].find(';').map(|offset| i + offset) else {
+        let window_end = (i + 1 + MAX_ENTITY_BYTES).min(bytes.len());
+        let semicolon = bytes[i + 1..window_end]
+            .iter()
+            .position(|&byte| byte == b';')
+            .map(|offset| i + 1 + offset);
+        let Some(semicolon) = semicolon else {
             out.push('&');
             i += 1;
             continue;
@@ -1263,10 +1273,7 @@ mod tests {
         assert_eq!(export_eml(&packed), raw.to_vec());
         let frame = || zstd::stream::Decoder::new(&packed[..]).unwrap();
         assert!(decode_capped(frame(), 8).is_none());
-        assert_eq!(
-            decode_capped(frame(), 4096).unwrap(),
-            raw.to_vec()
-        );
+        assert_eq!(decode_capped(frame(), 4096).unwrap(), raw.to_vec());
         // A blob that is not zstd is assumed to already be the message.
         assert_eq!(export_eml(raw), raw.to_vec());
     }
@@ -1615,5 +1622,12 @@ mod tests {
             parse(one.as_bytes()).thread_key,
             parse(two.as_bytes()).thread_key
         );
+    }
+
+    #[test]
+    fn bare_ampersands_do_not_scan_the_rest_of_the_value() {
+        let value = "&".repeat(100_000);
+        let decoded = decode_entities(&value);
+        assert_eq!(decoded.len(), value.len());
     }
 }
