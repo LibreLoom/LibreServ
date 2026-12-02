@@ -16,7 +16,7 @@ function readToken(searchParams) {
 
 export default function VerifyEmail() {
   const navigate = useNavigate();
-  const { markEmailVerified, refresh } = useAuth();
+  const { markEmailVerified, refresh, ready = true } = useAuth();
   const [searchParams] = useSearchParams();
   // Read the token once: a successful confirmation clears the fragment, and a
   // later render must not decide the link is missing.
@@ -34,6 +34,10 @@ export default function VerifyEmail() {
       setError("No verification link found. Open the link from your email again.");
       return;
     }
+    // The API call needs the CSRF cookie the auth request sets. On a fresh
+    // browser (an emailed link opened in a new tab) the POST used to race that
+    // GET and fail with "This page expired". Wait for the auth check first.
+    if (!ready) return;
     // StrictMode runs effects twice in development; a one-time token must be
     // posted only once.
     if (posted.current) return;
@@ -63,7 +67,7 @@ export default function VerifyEmail() {
         setStatus("error");
         setError(err.message || "This link is invalid or has expired.");
       });
-  }, [token, markEmailVerified, refresh]);
+  }, [token, markEmailVerified, refresh, ready]);
 
   const stepUp = purpose === "step_up";
 
