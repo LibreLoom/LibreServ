@@ -2858,9 +2858,6 @@ async fn respond_submit_inner(
     };
     let form_path = form.path.clone();
     let doc = read_form_document(&form_path)?;
-    if let Some(message) = hard_closed_message(&doc) {
-        return Err(json_error(StatusCode::FORBIDDEN, message));
-    }
     let allow_edits = form_allows_edits(&doc);
     // When the form disallows changes, anything that smells like an edit —
     // a presented edit secret or a target response id — is refused before
@@ -2958,6 +2955,14 @@ async fn respond_submit_inner(
     } else {
         verify_new_payment(state, &form, &doc, &answers).await?
     };
+    // A Stripe-confirmed payment is the one exception to "not collecting":
+    // the money has already moved, and refusing here leaves the respondent
+    // with nothing. A free response still obeys the closed form.
+    if verified_payment.is_none()
+        && let Some(message) = hard_closed_message(&doc)
+    {
+        return Err(json_error(StatusCode::FORBIDDEN, message));
+    }
     // Cap check, secret match, attachment claim and write are one step under
     // this form's lock. Other forms never wait on it.
     let (response_id, edit_token, is_new, revision, generated) = {

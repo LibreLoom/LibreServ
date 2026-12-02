@@ -3625,6 +3625,23 @@ async fn a_verified_payment_is_saved_even_if_the_form_filled_up_meanwhile() {
     assert_eq!(live_responses(&form), 2);
 }
 
+#[tokio::test]
+async fn a_verified_payment_is_saved_even_if_the_form_closed_meanwhile() {
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, None);
+
+    // The owner stopped collecting after this respondent started paying. The
+    // money has already moved, so the response must still be saved.
+    let doc = std::fs::read_to_string(&form)
+        .unwrap()
+        .replace("\"collecting\": true", "\"collecting\": false");
+    std::fs::write(&form, doc).unwrap();
+
+    let res = submit_paid(&app, &token, "Ada").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(live_responses(&form), 1);
+}
+
 async fn intent_request(app: &axum::Router, token: &str, body: &str) -> axum::response::Response {
     call(
         app,

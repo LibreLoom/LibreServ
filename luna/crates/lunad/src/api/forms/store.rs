@@ -41,8 +41,8 @@ use crate::drives::layout::Layout;
 
 /// Current schema version; stored in `PRAGMA user_version`. Version 2 added
 /// the `counters` table; version 3 adds `responses.payment_id`; version 4 adds
-/// `spent_payments`. There are no migrations: a sidecar written by an older
-/// version is recreated empty the next time Luna opens it.
+/// `spent_payments`. An older sidecar is upgraded in place and keeps every
+/// response and answer.
 const SCHEMA_VERSION: i64 = 4;
 
 /// Largest database the browser editor will load. The API can still read a
@@ -507,8 +507,9 @@ impl FormStore {
         Ok(Self { conn })
     }
 
-    /// Open an existing database for reading only. A read-only drive still
-    /// lets people see answers; nothing here changes the file or its journal.
+    /// Open an existing database for reading. A read-only drive still lets
+    /// people see answers; an older sidecar is upgraded in place (never
+    /// dropped) when the drive is writable.
     pub fn open_read(path: &Path) -> Result<Self> {
         if std::fs::symlink_metadata(path)
             .map(|m| m.file_type().is_symlink())
@@ -540,8 +541,8 @@ impl FormStore {
             ));
         }
         // A sidecar from an older Luna has no `payment_id` column, so every
-        // read of it would fail. It is recreated empty, like `open` does; on
-        // a read-only drive that cannot be done and the open fails.
+        // read of it would fail. Upgrade it in place; a read-only drive
+        // cannot be upgraded, and the open reports that instead of losing rows.
         if version < SCHEMA_VERSION {
             bring_current(&conn)?;
         }
@@ -1197,9 +1198,9 @@ fn spent_payments_of(path: &Path) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// Replace a database from an older Luna with an empty current one. There
-/// are no migrations. The version is read again inside the write lock, so two
-/// openers racing on the same stale file cannot wipe each other's new rows.
+/// Upgrade an older sidecar in place. There are no data-dropping steps: a
+/// v1 (0.0.12) file gains the columns and tables v2-v4 added, and every
+/// response and answer stays exactly where it was.
 fn bring_current(conn: &Connection) -> Result<()> {
     conn.execute_batch("BEGIN IMMEDIATE")
         .context("lock form answers for upgrade")?;
@@ -1210,17 +1211,23 @@ fn bring_current(conn: &Connection) -> Result<()> {
         if version >= SCHEMA_VERSION {
             return Ok(());
         }
-        if version > 0 {
-            conn.execute_batch(
-                "DROP TABLE IF EXISTS answers;
-                 DROP TABLE IF EXISTS responses;
-                 DROP TABLE IF EXISTS counters;
-                 DROP TABLE IF EXISTS spent_payments;
-                 DROP TABLE IF EXISTS form_meta;",
-            )
-            .context("remove old form answers tables")?;
+        if version > 0 && !has_column(conn, "responses", "payment_id")? {
+            conn.execute("ALTER TABLE responses ADD COLUMN payment_id TEXT", [])
+                .context("add the payment column to old form answers")?;
         }
+        // CREATE IF NOT EXISTS for every table and index the old file lacks.
+        // It never touches an existing `responses` row.
         init_schema(conn)?;
+        if version > 0 {
+            // v3 wrote payment ids before v4 added the spent-payment ledger.
+            // Carry those forward so a paid answer cannot be replayed.
+            conn.execute(
+                "INSERT OR IGNORE INTO spent_payments (payment_id, response_id)
+                 SELECT payment_id, id FROM responses WHERE payment_id IS NOT NULL",
+                [],
+            )
+            .context("carry old paid answers into the spent-payment ledger")?;
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
     })();
@@ -1233,6 +1240,21 @@ fn bring_current(conn: &Connection) -> Result<()> {
             Err(e)
         }
     }
+}
+
+/// Does `table` have a column named `column`? The table name is a fixed
+/// caller-supplied string, never user input.
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .with_context(|| format!("inspect {table}"))?;
+    let mut rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for name in &mut rows {
+        if name? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn init_schema(conn: &Connection) -> Result<()> {
@@ -1899,7 +1921,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_sidecar_is_recreated_on_open_and_read() {
+    fn an_older_sidecar_is_upgraded_on_open_and_read() {
         for read in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let form = form_path(dir.path(), "rsvp.lunaform");
@@ -1909,8 +1931,14 @@ mod tests {
                 "CREATE TABLE responses (id TEXT PRIMARY KEY, edit_hash TEXT NOT NULL,
                     sent_at INTEGER NOT NULL, changed_at INTEGER NOT NULL,
                     deleted INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE answers (response_id TEXT NOT NULL, question_id TEXT NOT NULL,
+                    value TEXT NOT NULL, PRIMARY KEY (response_id, question_id));
+                 CREATE TABLE form_meta (id INTEGER PRIMARY KEY CHECK (id = 1),
+                    revision INTEGER NOT NULL);
                  INSERT INTO responses VALUES ('old', 'h', 1, 1, 0);
-                 PRAGMA user_version = 2;",
+                 INSERT INTO answers VALUES ('old', 'q_1', '\"yes\"');
+                 INSERT INTO form_meta VALUES (1, 1);
+                 PRAGMA user_version = 1;",
             )
             .unwrap();
             drop(conn);
@@ -1919,14 +1947,15 @@ mod tests {
             } else {
                 FormStore::open(&db).unwrap()
             };
-            assert_eq!(store.live_count().unwrap(), 0);
-            assert!(store.get("old").unwrap().is_none());
+            assert_eq!(store.live_count().unwrap(), 1);
+            let old = store.get("old").unwrap().unwrap();
+            assert_eq!(old.answers["q_1"], json!("yes"));
             drop(store);
             let mut store = FormStore::open(&db).unwrap();
             store
                 .insert_paid("r1", "h", 1, &answers(&[]), &[], "pi_1")
                 .unwrap();
-            assert_eq!(store.live_count().unwrap(), 1);
+            assert_eq!(store.live_count().unwrap(), 2);
         }
     }
 
