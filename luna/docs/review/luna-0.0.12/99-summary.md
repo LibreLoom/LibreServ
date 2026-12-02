@@ -181,3 +181,6 @@ are not fixed on this branch.
 5. Rerun `./ci run -p luna` on this branch; regenerate
    `lunad-responses.json` and commit it separately as `test(luna): ...`.
 6. Install `zstd` on the remote host or run the OS lane where it exists.
+
+One forms UI/Yjs unit was still running when this summary was written; its
+report will be `24-forms-ui-ydoc.md` if it lands. Every other unit is in.
