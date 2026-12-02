@@ -6,6 +6,7 @@ import VerifyEmail from "./VerifyEmail.jsx";
 import { api } from "../api.js";
 
 const markEmailVerified = vi.fn();
+const auth = vi.hoisted(() => ({ ready: true }));
 
 vi.mock("../api.js", () => ({
   api: vi.fn(),
@@ -15,11 +16,13 @@ vi.mock("../context/AuthContext.jsx", () => ({
   useAuth: () => ({
     markEmailVerified,
     refresh: vi.fn(),
+    ready: auth.ready,
   }),
 }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  auth.ready = true;
   window.history.replaceState(null, "", "/verify-email");
 });
 
@@ -78,5 +81,23 @@ describe("VerifyEmail", () => {
     renderPage();
     expect((await screen.findByText("Verification failed")).textContent).toBe("Verification failed");
     expect(api).not.toHaveBeenCalled();
+  });
+
+  it("waits for the auth request before posting the token", async () => {
+    auth.ready = false;
+    api.mockResolvedValue({ purpose: "verify_email" });
+    const view = renderPage("/verify-email?token=abc");
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(api).not.toHaveBeenCalled();
+
+    auth.ready = true;
+    view.rerender(
+      <MemoryRouter initialEntries={["/verify-email?token=abc"]}>
+        <VerifyEmail />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Email verified!")).toBeTruthy();
+    expect(api).toHaveBeenCalledTimes(1);
   });
 });
