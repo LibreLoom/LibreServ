@@ -48,6 +48,40 @@ never sets `LUNA_CONTRACT_RECORD`, so it cannot validate this test after a
 forms-shape change. This is a fast-tier limitation, not necessarily a product
 failure.
 
+## Full gate baseline
+
+`./ci run -p luna` on the pre-fix commit `0850cd91b`: 6 tests passed, 1 failed.
+The failing lane was `luna-ci` on the OS script check:
+
+```
+os/lib/flash-disk_test.sh: 182: zstd: not found
+==> lane lane_os: 3s (exit 127)
+```
+
+The remote host/container has no `zstd` binary, so the OS lane aborted before
+running its script checks. This is an environment gap, not a code failure. The
+other lanes (Rust checks, Clippy, desktop, Android, web, E2E, lint, typecheck,
+colour scan) passed. The fast-tier contract test failure is the stale fixture
+described above; the full gate's `lane_check` records the fixture before the
+web unit lane, so a fresh full gate is the way to validate it.
+
+## Post-fix verification
+
+Fixes are on `review/luna-0.0.12` after commit `469a5d0cc`.
+
+- `cargo test -p lunad --lib` on the remote warm target: **2,308 passed, 0
+  failed, 4 ignored**.
+- New regression tests: saved sign-in uses the file's server, reset erases mail
+  credentials and the master key, a paid response survives a closed form, a v1
+  answer sidecar is upgraded without losing rows, the entity scan is linear, a
+  symlinked backup is refused, and a deleted user's mail credential is removed
+  while another owner's survives. All pass.
+- `luna/connect/web` `VerifyEmail.test.jsx`: **6 passed**, including the new
+  wait-for-auth case.
+- `luna-fast` was not rerun; its web contract failure is the stale fixture, not
+  a product regression. A fresh `./ci run -p luna` after the fixes is still
+  needed for the release gate and to regenerate `lunad-responses.json`.
+
 ## Next
 
 - Run the Rust lane separately.

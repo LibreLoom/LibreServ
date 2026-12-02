@@ -47,6 +47,12 @@ Files read in full or in the relevant parts:
 | R-FF-12 | P2 | The SQLite editor discards the accepted revision when a change lands mid-save, stranding the form editor on a false "new answers arrived" conflict |
 | R-FF-13 | P2 | Pre-existing: anonymous pending uploads are charged to the form quota and can close a form for up to an hour |
 
+Introduced in this range: 1, 2, 3, 8, 9, 11, and the auto-delete/filtered parts of
+5 and 7. Pre-existing at `luna/v0.0.12`: 4, 6, 10, 12, 13 (and the delete/export
+parts of 5 and 7); each finding's `Where` line says which. The pre-existing ones are
+listed because they are live at HEAD and two of them (6, 12) interact with the new
+forms editor and the decided answer-access model.
+
 ---
 
 ### R-FF-1: A read of a 0.0.12 answers database drops every table, from the public form page and the file-list badge
@@ -219,10 +225,12 @@ Where: `luna/crates/lunad/src/api/forms.rs:1932`-`:1951` (the export's column li
 `form_questions(&doc)` filtered to current input items only) and `:1963`-`:1967`
 (row cells are looked up by those ids); the UI side is
 `web/src/components/files/forms/FormResponses.jsx:405`-`:441` (orphan ids become
-"Removed question" columns) and `:464`/`:476` (`exportSection = searchActive ?
-"Download what you see" : "Download"`), plus `web/src/lib/formDocument.js:386`-`:396`
-(the client-side CSV that *does* include them). Overlaps recon C8; the UI columns are
-new in `d2f733f93`/`f33978ebf`.
+"Removed question" columns, from `06423eaea`, before v0.0.12) and `:464`/`:476`
+(`exportSection = searchActive ? "Download what you see" : "Download"`, from
+`34e915211`, w21), plus `web/src/lib/formDocument.js:386`-`:396` (the client-side CSV
+that *does* include them). The server omission itself predates v0.0.12; the new
+"Download what you see" label and the summary-fed orphan columns make it a broken
+promise. Overlaps recon C8.
 
 What: answers key on the question id and survive the question being deleted from the
 document; that is the whole reason the table adds "Removed question" columns from the
@@ -265,9 +273,11 @@ Where: `luna/crates/lunad/src/api/forms/store.rs:393`-`:402` (`install_upload` w
 (`clear_responses` removes it, with the comment "A reset must not leave the old
 answers behind in the editor's restore snapshot"); the delete paths at `:1520`-`:1569`
 (`delete_response`), `:1576`-`:1621` (`delete_responses`) and the purge
-(`store.rs:963`-`:1009`) do not. The `.bak` path is a plain dotfile sibling of the
-form, and `remove_form_files` (`forms.rs:413`-`:425`) only runs on permanent form
-deletion.
+(`store.rs:963`-`:1009`) do not. The `.bak` and the delete gap predate v0.0.12; the
+new auto-delete/purge path inherits it, and the retention setting makes it a
+functional lie rather than a tidiness issue. The `.bak` path is a plain dotfile
+sibling of the form, and `remove_form_files` (`forms.rs:413`-`:425`) only runs on
+permanent form deletion.
 
 What: every save from the browser SQLite editor snapshots the previous database to
 `.name.lunaform.responses.sqlite.bak` (up to 16 MiB, `MAX_EDITOR_BYTES`). Nothing in
@@ -315,8 +325,10 @@ pictures with `CAP_VIEW`, everything else through `member_managed_form`, i.e.
 file"/"Open the signature" for every response detail); the database and CSV the same
 member may read are `:1179`-`:1234` (`member_form_sqlite`, `CAP_VIEW`) and
 `:1159`-`:1174` (`member_form_export`, `CAP_VIEW`). Test
-`http_tests.rs:671`-`:720` codifies the 403 for a view link. Overlaps recon C7; the
-split is new with the form file routes (`c00291ec6`, `f33978ebf`).
+`http_tests.rs:671`-`:720` codifies the 403 for a view link. Overlaps recon C7.
+The split predates v0.0.12 (`member_form_file` came in `7edc21d0a`) but the new
+`signature`/`multi_file` types and the new response detail view make file answers
+common where they were rare.
 
 What: `AGENTS.md:101` says reading answers — the Responses list, totals, CSV export,
 usage and the SQLite download/editor — needs `CAP_VIEW`. The file route splits
@@ -357,12 +369,12 @@ an authorization concept that only exists for one endpoint.
 
 Severity: P2
 Confidence: high
-Where: `luna/crates/lunad/src/api/forms.rs:1710`-`:1716` (filtered list loop) and
-`:1955`-`:1977` (export loop), both `store.page(offset, 500)` with
-`ORDER BY sent_at, id` (`store.rs:629`-`:663`); neither handler takes
-`form_write_lock`, while `delete_response` (`forms.rs:1535`),
-`delete_responses` (`:1599`) and `purge_older_than` (`store.rs:963`) delete rows under
-that lock.
+Where: `luna/crates/lunad/src/api/forms.rs:1710`-`:1716` (filtered list loop, new
+with the filters in `49637889a`/`ad1a40980`) and `:1955`-`:1977` (export loop,
+pre-existing), both `store.page(offset, 500)` with `ORDER BY sent_at, id`
+(`store.rs:629`-`:663`); neither handler takes `form_write_lock`, while
+`delete_response` (`forms.rs:1535`), `delete_responses` (`:1599`) and
+`purge_older_than` (`store.rs:963`) delete rows under that lock.
 
 What: an offset is a position in a result set that can shrink under the reader. If a
 response before the current offset is deleted between two pages (owner deletes from
@@ -476,7 +488,9 @@ Confidence: high
 Where: `luna/crates/lunad/src/api/forms.rs:2011` (xlsx), `:2028` (csv), `:1927`
 (jsonl), `:1227` (sqlite); the UI sets `download={`${stem}-responses.csv`}` and the
 same for `.xlsx` at `web/src/components/files/forms/FormResponses.jsx:625`/`:631`
-(`stem` from the form's path, `:461`).
+(`stem` from the form's path, `:461`). Pre-existing: both the hard-coded header and
+the per-form download name were present at `luna/v0.0.12` (`6f6fd2bfb`,
+`df099d37f`), so this is a live UX bug, not a regression of the range.
 
 What: the anchor's `download` value is only honored when the response has no
 `Content-Disposition` filename; a filename in the header wins. Every form's export

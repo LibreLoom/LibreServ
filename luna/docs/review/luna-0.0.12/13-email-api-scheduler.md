@@ -18,7 +18,8 @@ in `api/mailbak/setup.rs`, `files/container.rs`, `files/mod.rs`,
 against `0850cd91b`; line numbers for `setup.rs` follow the current worktree.
 The setup edit reworks which saved target a re-test uses but does not move the
 blocking work off the worker (see R-EML-6); the container/files edits add
-symlink refusal and do not touch the scheduler or registry findings.
+symlink refusal, which fixes the container half of R-EML-19 but not
+`open_file`, and do not touch the scheduler or registry findings.
 
 ## Ranked findings
 
@@ -130,9 +131,10 @@ Repro / test gap: Register `id-a` at `Mail/A.lunamailbak`, copy the file to
 `Z/A.lunamailbak`, run `rebuild_from_scan`, then `forget("Mail")` and load the
 credential for `id-a`. The row moves to `Z/`, and the credential is gone. No test
 covers two files with one id; registry tests only use unique ids.
-Fix sketch: key the registry by `(file_id, rel_path)` or give a copy a fresh
-`file_id` when it is created/copied (the web create kind already controls this),
-and make a credential removal check that no other live row for the id remains.
+Fix sketch: key the registry by `(file_id, rel_path)`, or have the copy and
+restore paths mint a fresh `file_id` in the copy's meta (which also forces a
+reconnect on the copy, the safe outcome), and make a credential removal check
+that no other live row for the id remains.
 At minimum, make `rebuild_from_scan` preserve an existing row's path when the
 file still exists, instead of letting sort order decide.
 
@@ -533,6 +535,55 @@ blocking filesystem would show it.
 Fix sketch: copy the drive row and drop the lock, like `mirror_registry`; run
 `forget` on the blocking pool.
 
+### R-EML-19: The container and mail readers follow a symlinked `.lunamailbak`, and access is checked on the link path, not the private target
+Severity: P2
+Confidence: high
+Where: `luna/crates/lunad/src/files/container.rs:164-167`, `luna/crates/lunad/src/files/mod.rs:674-687`, `luna/crates/lunad/src/files/mod.rs:1081-1110`, `luna/crates/lunad/src/api/mailbak/mod.rs:107-139` (introduced by `cbe65151d` / `a5050d0c6`). Ranked here rather than with the other P2s because it was confirmed late and the worktree already patches the container half.
+What: At HEAD `mailbak_virtual_at`, `mailbak_listable_at` and
+`Container::open_in_drive` resolve the container with `private::disk_rel` and
+then `std::fs::metadata(root.join(...))` / `Container::open`'s `fs::metadata`,
+all of which follow a symlink. `open_file` uses `files::file_path` ->
+`resolve_child`, which also follows a link whose target is inside the drive.
+Capabilities are checked on the **link path** (`has_cap` -> `caps_on_path`), and
+`private_wall` is evaluated on that path too, never on the canonical target. For
+a member holding a grant on the drive root (or a folder above the link),
+`grant_covers_canonical` resolves the request to the target, finds it inside
+the root and under the grant, and returns view, so the private item's owner
+check is skipped. The Files content route, the Photos preview and every
+`/api/v1/mailbak/*` route then serve the private backup's mail.
+Why it matters: Private folders are the product's promise that even another
+Admin cannot read a member's files over REST. A housemate with brief physical
+access to a USB drive (or anyone who can prepare a drive that is later plugged
+in) can place `Shared/Family.lunamailbak` as a link to another member's private
+backup under the drive's private disk name; any member with a drive-root grant
+can then open or download it through the mail API or Files, and the private
+wall never sees the target. The name and content indexers do **not** ingest it
+(a symlink entry has `kind = "symlink"`, and `container_files` filters
+`kind == "file"`), and the Photos walk skips non-file entries, so search and
+the gallery stay clean; this is a read-path bypass, not an indexing leak.
+Evidence: `Container::open_in_drive` at container.rs:164-167 (HEAD);
+`mailbak_virtual_at`/`mailbak_listable_at` at files/mod.rs:674-687 (HEAD);
+`file_path`/`resolve_any_at` following links at files/mod.rs:1081-1094 and
+645-664; `caps_on_path` mapping the virtual child to the link path and calling
+`member_row_caps` on it at auth.rs:1332-1338 and 1592-1621;
+`grant_covers_canonical` at 1657-1695. The worktree edit replaces the three
+container helpers with `resolve_child_nofollow` and adds
+`a_symlinked_backup_is_not_opened_from_a_drive`, but `open_file`'s
+`files::file_path` still follows links, so the mail API remains reachable
+through a link.
+Repro / test gap: On one drive, make a private folder with a backup, symlink
+`Shared/x.lunamailbak` to the private backup's disk path
+(`.luna-<uuid>-<id>/Mail/x.lunamailbak`), grant a non-admin member the drive
+root, and call `GET /api/v1/mailbak/status?path=Shared/x.lunamailbak`. At HEAD it
+answers instead of 403. No symlink test exists at HEAD; the worktree adds one for
+the container only.
+Fix sketch: resolve the container (and `open_file`'s file) with a no-follow walk
+and check the private wall on the canonical path, or forbid symlinked backups by
+rejecting any symlink component in the mailbak/virtual paths. Keep the worktree's
+`resolve_child_nofollow` change and extend it to `files::file_path` for
+`.lunamailbak` targets, or make `caps_on_path` canonicalize the path *before*
+`private_wall` so a link cannot stand for a private target.
+
 ## Checked, no issue found
 
 - **Route auth and caps.** `api::router()` is entirely under `auth::guard`
@@ -546,7 +597,9 @@ Fix sketch: copy the drive row and drop the lock, like `mirror_registry`; run
   `canonical_rel` (rejects `..`, backslashes, absolute) and `resolve_child`
   (canonicalizes, requires the result under the root, applies the private
   mapper). The returned `abs_path` is canonical, so a symlink swap after the
-  check cannot redirect the open.
+  check cannot redirect the open. Following a link to a private target is the
+  exception at HEAD, tracked as R-EML-19; the worktree patches the container
+  half, not `open_file`.
 - **Credential store.** `mail_credentials_path` restricts the id to ASCII
   alphanumerics, `-`, `_`, length <= 64, before joining it to the data dir, and
   rejects a malformed id (secrets.rs:446-452); files are written atomically with
