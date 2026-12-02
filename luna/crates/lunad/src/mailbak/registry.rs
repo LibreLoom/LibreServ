@@ -410,7 +410,7 @@ fn connected_root(conn: &Connection, drive_id: &str) -> anyhow::Result<Option<Pa
 
 /// A drive-relative path with no `.` or empty parts. `..` is refused: a row
 /// read from a microdb anyone can write must never leave the drive.
-fn clean_rel(rel_path: &str) -> Option<String> {
+pub(crate) fn clean_rel(rel_path: &str) -> Option<String> {
     let cleaned = rel_path.trim().trim_matches('/');
     if cleaned.is_empty() || cleaned.split('/').any(|part| part == "..") {
         return None;

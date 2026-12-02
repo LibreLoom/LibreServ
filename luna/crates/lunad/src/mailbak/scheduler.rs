@@ -278,7 +278,12 @@ pub fn sync_now(
         }
         PathBuf::from(drive.mount_point)
     };
-    let store = Store::open_readonly(&backup_path(&root, rel_path))?;
+    let Some(rel_path) = registry::clean_rel(rel_path) else {
+        return Err(MailbakError::Internal(
+            "this email backup path is not valid".into(),
+        ));
+    };
+    let store = Store::open_readonly(&backup_path(&root, &rel_path))?;
     match store.state()? {
         "setup" => return Err(MailbakError::NotSetUp),
         "reconnect" => return Err(MailbakError::NeedsReconnect),
@@ -288,13 +293,13 @@ pub fn sync_now(
     // A manual sync of a backup whose registry row was lost (a copy, or a
     // fresh drive) puts the row back for the periodic tick.
     if let Ok(conn) = crate::drives::drive_db::open(&root) {
-        let _ = registry::register(&conn, file_id, rel_path, created_by);
+        let _ = registry::register(&conn, file_id, &rel_path, created_by);
     }
     let due = Due {
         drive_id: drive_id.to_string(),
         root,
         file_id: file_id.to_string(),
-        rel_path: rel_path.to_string(),
+        rel_path,
         created_by: created_by.to_string(),
         schedule: settings.schedule,
         due_at: crate::db::now_unix(),
@@ -367,7 +372,11 @@ impl Scheduler {
     /// its next run meanwhile.
     fn inspect(&self, drive: &crate::db::DriveRow, entry: &Entry, now: i64) -> Option<Due> {
         let root = PathBuf::from(&drive.mount_point);
-        let path = backup_path(&root, &entry.rel_path);
+        let Some(rel_path) = registry::clean_rel(&entry.rel_path) else {
+            self.shared.set_plan(&entry.file_id, None);
+            return None;
+        };
+        let path = backup_path(&root, &rel_path);
         if !path.is_file() {
             self.shared.set_plan(&entry.file_id, None);
             return None;
@@ -417,7 +426,7 @@ impl Scheduler {
             drive_id: drive.id.clone(),
             root,
             file_id: entry.file_id.clone(),
-            rel_path: entry.rel_path.clone(),
+            rel_path,
             created_by: entry.created_by.clone(),
             schedule: settings.schedule,
             due_at,
