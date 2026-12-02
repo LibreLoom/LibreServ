@@ -234,6 +234,34 @@ pub fn delete(conn: &Connection, data_dir: &Path, file_id: &str) -> anyhow::Resu
     Ok(removed)
 }
 
+/// Remove the saved sign-in for every backup a deleted account made. The
+/// backup files stay on their drives; the next person who opens one must sign
+/// in again instead of syncing the departed person's mailbox.
+///
+/// Best effort: a drive that is not mounted is skipped, and its credential is
+/// left for the next reset. User deletion must not fail because a stick is
+/// unplugged.
+pub fn remove_credentials_created_by(
+    data_dir: &Path,
+    user_id: &str,
+    conn: &Connection,
+) -> anyhow::Result<()> {
+    for drive in crate::db::list_drives(conn)? {
+        if drive.mount_point.is_empty() || drive.locked {
+            continue;
+        }
+        let Ok(drive_conn) = drive_db::open(Path::new(&drive.mount_point)) else {
+            continue;
+        };
+        for entry in list(&drive_conn)? {
+            if entry.created_by == user_id {
+                remove_credential(data_dir, &entry.file_id);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The item at `rel_path` left Files (it was trashed): drop every backup at or
 /// under it and the passwords saved for them. Restoring the file later asks
 /// the person to sign in again, which is what a restored backup should do.
@@ -672,5 +700,22 @@ mod tests {
         assert_eq!(rebuild_from_scan(&root, dir.path(), "u1"), 0);
         assert!(list(&conn).unwrap().is_empty());
         assert!(!secret.exists());
+    }
+
+    #[test]
+    fn deleting_a_user_removes_only_their_mail_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let central = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        let (_, root) = new_drive(dir.path(), &central, "Mail");
+        let conn = open_registry(&root);
+        register(&conn, "f-alice", "alice.lunamailbak", "alice").unwrap();
+        register(&conn, "f-bob", "bob.lunamailbak", "bob").unwrap();
+        let alice = credential(dir.path(), "f-alice");
+        let bob = credential(dir.path(), "f-bob");
+
+        remove_credentials_created_by(dir.path(), "alice", &central).unwrap();
+
+        assert!(!alice.exists());
+        assert!(bob.exists());
     }
 }

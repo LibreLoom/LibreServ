@@ -887,6 +887,14 @@ pub fn delete_user(conn: &Connection, id: &str) -> anyhow::Result<()> {
     // transaction, so a delete never happens without the record.
     queue_share_revoke(&tx, id)?;
     tx.commit()?;
+    // A deleted person's saved mailbox passwords must not stay usable by the
+    // next Admin who mounts the drive. Best effort: an unmounted drive keeps
+    // its file and is handled by the next reset.
+    if let Ok(root) = crate::secrets::root_for(conn)
+        && let Err(error) = crate::mailbak::registry::remove_credentials_created_by(&root, id, conn)
+    {
+        tracing::warn!(error = %error, "could not remove a deleted user's mail credentials");
+    }
     Ok(())
 }
 
