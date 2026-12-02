@@ -27,25 +27,82 @@ const MASTER_FILE: &str = "master_key";
 const SEAL_VERSION: u8 = 1;
 const NONCE_LEN: usize = 24;
 
-fn write_secret_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+/// A private file written to a temp name, waiting to be renamed into place.
+/// Dropping it without [`commit`](Self::commit) or [`discard`](Self::discard)
+/// leaves the temp file behind, so call one of them.
+pub struct StagedFile {
+    path: std::path::PathBuf,
+    temp: std::path::PathBuf,
+}
+
+impl StagedFile {
+    /// Rename the staged bytes over `path` and sync the folder. On failure the
+    /// temp file is removed and the old file is untouched.
+    pub fn commit(self) -> std::io::Result<()> {
+        let StagedFile { path, temp } = self;
+        let result = (|| {
+            fs::rename(&temp, &path)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            }
+            crate::datadir::sync_parent_directory(&path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result
+    }
+
+    /// Throw the staged bytes away.
+    pub fn discard(self) {
+        let _ = fs::remove_file(&self.temp);
+    }
+}
+
+/// Write `bytes` to a new temp file next to `path` that only its owner can
+/// read from the first byte (never world-readable, even briefly), and sync it.
+/// A link left at the temp name is never written through.
+pub fn stage_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<StagedFile> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut tmp = path.to_path_buf();
-    tmp.set_extension("tmp");
-    {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)?;
+    let temp = path.with_extension(format!(
+        "tmp-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    crate::datadir::sync_parent_directory(path)?;
-    Ok(())
+    let result = (|| {
+        let mut file = options.open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&temp);
+        return Err(e);
+    }
+    Ok(StagedFile {
+        path: path.to_path_buf(),
+        temp,
+    })
+}
+
+/// Atomically write a 0600 secret file: a crash leaves the old file or the
+/// new one, never a mix. This is the one writer every secret file goes through.
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    stage_private_file(path, bytes)?.commit()
+}
+
+fn write_secret_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    Ok(write_private_file(path, bytes)?)
 }
 
 fn read_secret_file(path: &Path) -> anyhow::Result<Vec<u8>> {
@@ -197,7 +254,7 @@ mod tests {
         let leftovers: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
             .collect();
         assert!(
             leftovers.is_empty(),

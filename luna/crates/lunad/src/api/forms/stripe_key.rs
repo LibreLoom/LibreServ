@@ -7,8 +7,8 @@
 //! taken to another Luna just asks for the key again. Keys are never logged
 //! and never shown back in full.
 
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -115,31 +115,9 @@ pub(super) fn save_key_tagged(
     {
         fs::remove_dir_all(&path).context("Luna couldn't save the Stripe key.")?;
     }
-    let tmp = files_dir.join(format!("{KEY_FILE}.tmp"));
-    match fs::remove_file(&tmp) {
-        Ok(()) => {}
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(_) => bail!("Luna couldn't save the Stripe key."),
-    }
-    write_private(&tmp, &sealed).context("Luna couldn't save the Stripe key.")?;
-    fs::rename(&tmp, &path).context("Luna couldn't save the Stripe key.")?;
-    crate::datadir::sync_parent_directory(&path).context("Luna couldn't save the Stripe key.")?;
+    crate::secrets::write_private_file(&path, &sealed)
+        .context("Luna couldn't save the Stripe key.")?;
     Ok(())
-}
-
-/// Creates a new file that only its owner can read, with the bytes written and
-/// synced before the caller renames it into place.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
 }
 
 /// Reads the key saved in `files_dir`. `Ok(None)` means there is no key this
@@ -265,7 +243,7 @@ mod tests {
         let leftovers: Vec<_> = fs::read_dir(files.path())
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "the temp file must be renamed away");
     }
