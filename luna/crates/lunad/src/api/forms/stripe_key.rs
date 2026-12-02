@@ -1,23 +1,34 @@
-//! The restricted Stripe key for a form's payment question, kept outside the
-//! form file as a 0600 secret.
+//! The restricted Stripe key for a form's payment question.
 //!
-//! Each secret is named by the form file's id, not its path, so moving or
-//! renaming a form keeps its key. A restored copy has a new id and needs the
-//! key connected again. Keys are never logged and never shown back in full.
+//! The key is sealed with this Luna's master key (`crate::secrets`) and saved
+//! as `.stripe-key` in the form's files folder. It is never in the form file
+//! and never sent to a browser. Because it sits in the form's folder, it moves,
+//! renames and restores with the form; only this Luna can open it, so a folder
+//! taken to another Luna just asks for the key again. Keys are never logged
+//! and never shown back in full.
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use zeroize::Zeroizing;
 
-/// The folder under the data directory that holds one file per form.
-const SECRETS_DIR: &str = "form-secrets";
+/// Name of the sealed key inside a form's files folder.
+pub(super) const KEY_FILE: &str = ".stripe-key";
+/// What the key is sealed for; a blob sealed for something else never opens here.
+const PURPOSE: &str = "form-stripe-key";
 /// Longest key Luna accepts. Stripe keys are far shorter than this.
 const MAX_KEY_LEN: usize = 200;
-/// Suffix for each key file, so the file name is `{form file id}.key`.
-const KEY_SUFFIX: &str = ".key";
+
+/// A form's saved key and the tag that ties its payments to this form.
+pub(super) struct Stored {
+    pub key: Zeroizing<String>,
+    /// Random, made when the first key is saved and kept when the key is
+    /// replaced. Payments are tagged with it so one form's payment can't
+    /// complete another form's response.
+    pub form_tag: String,
+}
 
 /// Which Stripe environment a key belongs to. Test keys take no real money.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,84 +84,98 @@ fn validate_key(key: &str) -> Result<()> {
     Ok(())
 }
 
-/// The file id must be a plain name, so it can never walk out of the folder.
-fn validate_id(form_file_id: &str) -> Result<()> {
-    let plain = !form_file_id.is_empty()
-        && form_file_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if !plain {
-        bail!("Luna couldn't find the key for this form.");
-    }
-    Ok(())
+/// Stores the key in `files_dir`, replacing any earlier key. The write goes to
+/// a temp file first, is synced, then renamed over the old key, so a crash
+/// leaves either the old key or the new one. A link or folder left under the
+/// key's name is replaced, never written through.
+pub(super) fn save_key(data_dir: &Path, files_dir: &Path, key: &str) -> Result<()> {
+    let form_tag = match load_key(data_dir, files_dir) {
+        Ok(Some(old)) => old.form_tag,
+        _ => uuid::Uuid::new_v4().simple().to_string(),
+    };
+    save_key_tagged(data_dir, files_dir, key, &form_tag)
 }
 
-fn secrets_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join(SECRETS_DIR)
-}
-
-fn key_path(data_dir: &Path, form_file_id: &str) -> Result<PathBuf> {
-    validate_id(form_file_id)?;
-    Ok(secrets_dir(data_dir).join(format!("{form_file_id}{KEY_SUFFIX}")))
-}
-
-/// Stores the key for a form file, replacing any earlier key. The write goes
-/// to a temp file first, is synced, then renamed over the old key, so a crash
-/// leaves either the old key or the new one.
-pub(super) fn save_key(data_dir: &Path, form_file_id: &str, key: &str) -> Result<()> {
+/// [`save_key`] with the form tag given, for the first save and for tests.
+pub(super) fn save_key_tagged(
+    data_dir: &Path,
+    files_dir: &Path,
+    key: &str,
+    form_tag: &str,
+) -> Result<()> {
     validate_key(key)?;
-    let path = key_path(data_dir, form_file_id)?;
-    let dir = secrets_dir(data_dir);
-    fs::create_dir_all(&dir).context("Luna couldn't create the folder for Stripe keys.")?;
+    let payload = Zeroizing::new(format!("{form_tag}\n{key}"));
+    let sealed = crate::secrets::seal(data_dir, PURPOSE, payload.as_bytes())
+        .context("Luna couldn't save the Stripe key.")?;
 
-    let tmp = dir.join(format!(".{form_file_id}{KEY_SUFFIX}.tmp"));
-    write_private(&tmp, key.as_bytes()).context("Luna couldn't save the Stripe key.")?;
+    fs::create_dir_all(files_dir).context("Luna couldn't save the Stripe key.")?;
+    let path = files_dir.join(KEY_FILE);
+    if let Ok(meta) = fs::symlink_metadata(&path)
+        && meta.is_dir()
+    {
+        fs::remove_dir_all(&path).context("Luna couldn't save the Stripe key.")?;
+    }
+    let tmp = files_dir.join(format!("{KEY_FILE}.tmp"));
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(_) => bail!("Luna couldn't save the Stripe key."),
+    }
+    write_private(&tmp, &sealed).context("Luna couldn't save the Stripe key.")?;
     fs::rename(&tmp, &path).context("Luna couldn't save the Stripe key.")?;
     crate::datadir::sync_parent_directory(&path).context("Luna couldn't save the Stripe key.")?;
     Ok(())
 }
 
-/// Creates a file that only its owner can read, with the bytes written and
+/// Creates a new file that only its owner can read, with the bytes written and
 /// synced before the caller renames it into place.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
-        let mut file = options.open(path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        // The mode in `open` is ignored for files that already existed, so set it again.
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
-    #[cfg(not(unix))]
-    {
-        let mut file = options.open(path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    Ok(())
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
-/// Reads the key for a form file. `Ok(None)` means no key has been saved for
-/// this id, which is how a restored copy looks before it is reconnected.
-pub(super) fn load_key(data_dir: &Path, form_file_id: &str) -> Result<Option<Zeroizing<String>>> {
-    let path = key_path(data_dir, form_file_id)?;
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => Zeroizing::new(bytes),
+/// Reads the key saved in `files_dir`. `Ok(None)` means there is no key this
+/// Luna can use: none was saved, or the folder came from another Luna. Either
+/// way the owner connects the key again. A link in place of the file is not
+/// followed.
+pub(super) fn load_key(data_dir: &Path, files_dir: &Path) -> Result<Option<Stored>> {
+    let path = files_dir.join(KEY_FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Ok(None),
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(_) => bail!("Luna couldn't read the Stripe key for this form."),
+    }
+    let sealed = fs::read(&path).context("Luna couldn't read the Stripe key for this form.")?;
+    let Some(opened) = crate::secrets::open(data_dir, PURPOSE, &sealed)
+        .context("Luna couldn't read the Stripe key for this form.")?
+    else {
+        return Ok(None);
     };
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| anyhow::anyhow!("Luna couldn't read the Stripe key for this form."))?;
-    Ok(Some(Zeroizing::new(text.to_owned())))
+    let Ok(text) = std::str::from_utf8(&opened) else {
+        return Ok(None);
+    };
+    let Some((form_tag, key)) = text.split_once('\n') else {
+        return Ok(None);
+    };
+    Ok(Some(Stored {
+        key: Zeroizing::new(key.to_owned()),
+        form_tag: form_tag.to_owned(),
+    }))
 }
 
-/// Removes the key for a form file. Removing a key that is already gone is not an error.
-pub(super) fn delete_key(data_dir: &Path, form_file_id: &str) -> Result<()> {
-    let path = key_path(data_dir, form_file_id)?;
+/// Removes the key saved in `files_dir`. Removing a key that is already gone is
+/// not an error.
+pub(super) fn delete_key(files_dir: &Path) -> Result<()> {
+    let path = files_dir.join(KEY_FILE);
     match fs::remove_file(&path) {
         Ok(()) => {}
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
@@ -207,22 +232,37 @@ mod tests {
 
     #[test]
     fn save_then_load_returns_the_same_key() {
-        let dir = tempfile::tempdir().unwrap();
-        save_key(dir.path(), "form-1", TEST_KEY).unwrap();
-        let loaded = load_key(dir.path(), "form-1").unwrap().unwrap();
-        assert_eq!(loaded.as_str(), TEST_KEY);
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        save_key(data.path(), files.path(), TEST_KEY).unwrap();
+        let loaded = load_key(data.path(), files.path()).unwrap().unwrap();
+        assert_eq!(loaded.key.as_str(), TEST_KEY);
     }
 
     #[test]
-    fn saving_again_replaces_the_old_key_and_leaves_no_temp_file() {
-        let dir = tempfile::tempdir().unwrap();
-        save_key(dir.path(), "form-1", TEST_KEY).unwrap();
-        save_key(dir.path(), "form-1", LIVE_KEY).unwrap();
-        assert_eq!(
-            load_key(dir.path(), "form-1").unwrap().unwrap().as_str(),
-            LIVE_KEY
+    fn the_key_is_not_readable_in_the_file() {
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        save_key(data.path(), files.path(), TEST_KEY).unwrap();
+        let raw = fs::read(files.path().join(KEY_FILE)).unwrap();
+        assert!(
+            !raw.windows(TEST_KEY.len())
+                .any(|w| w == TEST_KEY.as_bytes()),
+            "the saved file must be ciphertext"
         );
-        let leftovers: Vec<_> = fs::read_dir(secrets_dir(dir.path()))
+    }
+
+    #[test]
+    fn saving_again_replaces_the_key_and_keeps_the_form_tag() {
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        save_key(data.path(), files.path(), TEST_KEY).unwrap();
+        let first = load_key(data.path(), files.path()).unwrap().unwrap();
+        save_key(data.path(), files.path(), LIVE_KEY).unwrap();
+        let second = load_key(data.path(), files.path()).unwrap().unwrap();
+        assert_eq!(second.key.as_str(), LIVE_KEY);
+        assert_eq!(second.form_tag, first.form_tag);
+        let leftovers: Vec<_> = fs::read_dir(files.path())
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
@@ -232,70 +272,79 @@ mod tests {
 
     #[test]
     fn a_missing_key_loads_as_none() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(load_key(dir.path(), "never-saved").unwrap().is_none());
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        assert!(load_key(data.path(), files.path()).unwrap().is_none());
+        assert!(
+            load_key(data.path(), &files.path().join("absent"))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn delete_removes_the_key_and_is_idempotent() {
-        let dir = tempfile::tempdir().unwrap();
-        save_key(dir.path(), "form-1", TEST_KEY).unwrap();
-        delete_key(dir.path(), "form-1").unwrap();
-        assert!(load_key(dir.path(), "form-1").unwrap().is_none());
-        delete_key(dir.path(), "form-1").unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        save_key(data.path(), files.path(), TEST_KEY).unwrap();
+        delete_key(files.path()).unwrap();
+        assert!(load_key(data.path(), files.path()).unwrap().is_none());
+        delete_key(files.path()).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn key_files_are_mode_0600() {
-        let dir = tempfile::tempdir().unwrap();
-        save_key(dir.path(), "form-1", TEST_KEY).unwrap();
-        assert_eq!(mode(&secrets_dir(dir.path()).join("form-1.key")), 0o600);
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        save_key(data.path(), files.path(), TEST_KEY).unwrap();
+        assert_eq!(mode(&files.path().join(KEY_FILE)), 0o600);
         // Overwriting must also leave the private mode in place.
-        save_key(dir.path(), "form-1", LIVE_KEY).unwrap();
-        assert_eq!(mode(&secrets_dir(dir.path()).join("form-1.key")), 0o600);
+        save_key(data.path(), files.path(), LIVE_KEY).unwrap();
+        assert_eq!(mode(&files.path().join(KEY_FILE)), 0o600);
     }
 
     #[test]
-    fn a_moved_form_keeps_its_key_because_the_id_is_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("drive");
-        fs::create_dir_all(root.join("Surveys")).unwrap();
-        fs::write(root.join("Surveys/rsvp.luna-form"), b"{}").unwrap();
-        save_key(dir.path(), "form-1", TEST_KEY).unwrap();
-
-        // The form moves to another folder and gets a new name; its id stays.
-        fs::create_dir_all(root.join("Archive")).unwrap();
-        fs::rename(
-            root.join("Surveys/rsvp.luna-form"),
-            root.join("Archive/rsvp-2026.luna-form"),
-        )
-        .unwrap();
-
-        let loaded = load_key(dir.path(), "form-1").unwrap().unwrap();
-        assert_eq!(loaded.as_str(), TEST_KEY);
+    fn a_moved_or_renamed_folder_keeps_its_key() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let before = root.path().join("Surveys/rsvp.files");
+        save_key(data.path(), &before, TEST_KEY).unwrap();
+        let after = root.path().join("Archive/rsvp-2026.files");
+        fs::create_dir_all(after.parent().unwrap()).unwrap();
+        fs::rename(&before, &after).unwrap();
+        let loaded = load_key(data.path(), &after).unwrap().unwrap();
+        assert_eq!(loaded.key.as_str(), TEST_KEY);
     }
 
     #[test]
-    fn a_restored_copy_with_a_new_id_has_no_key_until_reconnected() {
-        let dir = tempfile::tempdir().unwrap();
-        save_key(dir.path(), "form-1", TEST_KEY).unwrap();
-        assert!(load_key(dir.path(), "form-2").unwrap().is_none());
+    fn a_folder_from_another_luna_asks_for_the_key_again() {
+        let mine = tempfile::tempdir().unwrap();
+        let theirs = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        save_key(mine.path(), files.path(), TEST_KEY).unwrap();
+        assert!(load_key(theirs.path(), files.path()).unwrap().is_none());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn ids_cannot_point_outside_the_secrets_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        for id in ["", "../escape", "a/b", "a.b", "a b"] {
-            assert!(save_key(dir.path(), id, TEST_KEY).is_err(), "id {id:?}");
-            assert!(load_key(dir.path(), id).is_err(), "id {id:?}");
-            assert!(delete_key(dir.path(), id).is_err(), "id {id:?}");
-        }
+    fn a_link_in_place_of_the_key_is_replaced_not_followed() {
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let target = elsewhere.path().join("target");
+        fs::write(&target, b"untouched").unwrap();
+        std::os::unix::fs::symlink(&target, files.path().join(KEY_FILE)).unwrap();
+        assert!(load_key(data.path(), files.path()).unwrap().is_none());
+        save_key(data.path(), files.path(), TEST_KEY).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"untouched");
+        assert!(load_key(data.path(), files.path()).unwrap().is_some());
     }
 
     #[test]
     fn invalid_keys_are_refused_before_anything_is_written() {
-        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
         let too_long = format!("rk_test_{}", "a".repeat(MAX_KEY_LEN));
         let cases = [
             "",
@@ -306,23 +355,28 @@ mod tests {
             too_long.as_str(),
         ];
         for key in cases {
-            assert!(save_key(dir.path(), "form-1", key).is_err(), "key {key:?}");
+            assert!(
+                save_key(data.path(), files.path(), key).is_err(),
+                "key {key:?}"
+            );
         }
-        assert!(load_key(dir.path(), "form-1").unwrap().is_none());
+        assert!(load_key(data.path(), files.path()).unwrap().is_none());
     }
 
     #[test]
     fn a_key_at_the_length_limit_is_accepted() {
-        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
         let key = format!("rk_live_{}", "a".repeat(MAX_KEY_LEN - "rk_live_".len()));
         assert_eq!(key.len(), MAX_KEY_LEN);
-        save_key(dir.path(), "form-1", &key).unwrap();
+        save_key(data.path(), files.path(), &key).unwrap();
     }
 
     #[test]
     fn error_messages_never_contain_the_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let err = save_key(dir.path(), "form-1", "pk_test_secretvalue").unwrap_err();
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        let err = save_key(data.path(), files.path(), "pk_test_secretvalue").unwrap_err();
         assert!(!format!("{err:?}").contains("secretvalue"));
     }
 }

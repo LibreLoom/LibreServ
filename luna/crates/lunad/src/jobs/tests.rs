@@ -869,11 +869,7 @@ async fn copied_form_does_not_share_the_originals_stripe_key() {
     std::fs::write(&form, b"{}").unwrap();
     let files = crate::api::forms::files_dir_for(&root_a, &form).unwrap();
     std::fs::create_dir_all(&files).unwrap();
-    std::fs::write(
-        files.join(crate::api::forms::PAYMENT_KEY_ID_FILE),
-        "abc123",
-    )
-    .unwrap();
+    std::fs::write(files.join(crate::api::forms::PAYMENT_KEY_FILE), "abc123").unwrap();
     std::fs::write(files.join("0000000000000001.png"), b"png").unwrap();
 
     let manager = JobManager::new(
@@ -892,11 +888,11 @@ async fn copied_form_does_not_share_the_originals_stripe_key() {
     assert!(copied_files.join("0000000000000001.png").is_file());
     assert!(
         !copied_files
-            .join(crate::api::forms::PAYMENT_KEY_ID_FILE)
+            .join(crate::api::forms::PAYMENT_KEY_FILE)
             .exists(),
         "a copied form must ask for its own Stripe key"
     );
-    assert!(files.join(crate::api::forms::PAYMENT_KEY_ID_FILE).is_file());
+    assert!(files.join(crate::api::forms::PAYMENT_KEY_FILE).is_file());
 }
 
 #[test]

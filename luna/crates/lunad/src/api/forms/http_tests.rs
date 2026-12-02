@@ -2956,11 +2956,11 @@ async fn uploads_without_a_question_are_refused_and_claims_recheck_the_question(
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
 
-/// Deleting a form for good deletes its saved Stripe key too, alone or
-/// inside a folder, so no secret is left with nothing pointing at it.
+/// The sealed Stripe key lives in the form's files folder, so deleting the
+/// form for good deletes the key with it.
 #[test]
 fn permanent_delete_removes_the_saved_stripe_key() {
-    use super::{PAYMENT_KEY_ID_FILE, files_dir_for, forget_form_keys, remove_form_files};
+    use super::{files_dir_for, remove_form_files};
     const KEY: &str = "rk_live_51HsecretLiveValue0123456789";
     let mount = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
@@ -2972,42 +2972,19 @@ fn permanent_delete_removes_the_saved_stripe_key() {
         &luna_core::marker::pick_prefix(mount.path()).unwrap(),
     )
     .unwrap();
-    let setup = |dir: &std::path::Path, name: &str, id: &str| {
-        std::fs::create_dir_all(dir).unwrap();
-        let form = dir.join(name);
-        std::fs::write(&form, FORM_DOC).unwrap();
-        let files = files_dir_for(mount.path(), &form).unwrap();
-        std::fs::create_dir_all(&files).unwrap();
-        std::fs::write(files.join(PAYMENT_KEY_ID_FILE), id).unwrap();
-        super::stripe_key::save_key(data.path(), id, KEY).unwrap();
-        form
-    };
+    let form = mount.path().join("lone.lunaform");
+    std::fs::write(&form, FORM_DOC).unwrap();
+    let files = files_dir_for(mount.path(), &form).unwrap();
+    super::stripe_key::save_key(data.path(), &files, KEY).unwrap();
+    assert!(files.join(super::PAYMENT_KEY_FILE).is_file());
 
-    let lone = setup(mount.path(), "lone.lunaform", "idlone");
-    let id = remove_form_files(mount.path(), &lone);
-    assert_eq!(id.as_deref(), Some("idlone"));
-    forget_form_keys(data.path(), &id.into_iter().collect::<Vec<_>>());
+    remove_form_files(mount.path(), &form);
+    assert!(!files.exists());
     assert!(
-        super::stripe_key::load_key(data.path(), "idlone")
+        super::stripe_key::load_key(data.path(), &files)
             .unwrap()
             .is_none()
     );
-
-    let folder = mount.path().join("folder");
-    setup(&folder, "inner.lunaform", "idinner");
-    let ids = super::form_key_ids_under(mount.path(), &folder);
-    assert_eq!(ids, vec!["idinner".to_string()]);
-    forget_form_keys(data.path(), &ids);
-    assert!(
-        super::stripe_key::load_key(data.path(), "idinner")
-            .unwrap()
-            .is_none()
-    );
-
-    // A form that never had a key has nothing to forget.
-    let bare = mount.path().join("bare.lunaform");
-    std::fs::write(&bare, FORM_DOC).unwrap();
-    assert!(remove_form_files(mount.path(), &bare).is_none());
 }
 
 /// A request that looks like it came to the page over `host`, so the https
@@ -3445,7 +3422,7 @@ fn stripe_stand_in(status: u16, body: String) -> String {
     format!("http://{addr}/v1/payment_intents")
 }
 
-const STUB_KEY_ID: &str = "stubkeyid";
+const STUB_FORM_TAG: &str = "stubformtag";
 const STUB_PAYMENT: &str = "pi_stub_1";
 
 /// An intent body as Stripe would return it for the stub payment.
@@ -3487,9 +3464,8 @@ fn paid_form_with_stripe(stripe_url: &str, max: Option<u64>) -> PaidForm {
     let (dir, app, state) = test_app(mount.path());
     let files = super::files_dir_for(mount.path(), &form).unwrap();
     std::fs::create_dir_all(&files).unwrap();
-    std::fs::write(files.join(super::PAYMENT_KEY_ID_FILE), STUB_KEY_ID).unwrap();
     let key = format!("sk_test_stub{}", Uuid::new_v4().simple());
-    super::stripe_key::save_key(&state.data_dir, STUB_KEY_ID, &key).unwrap();
+    super::stripe_key::save_key_tagged(&state.data_dir, &files, &key, STUB_FORM_TAG).unwrap();
     super::stripe::route_key_to(&key, stripe_url);
     let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
     (mount, dir, app, state, token, form)
@@ -3508,7 +3484,7 @@ async fn submit_paid(app: &axum::Router, token: &str, name: &str) -> axum::respo
 }
 
 fn stub_tag() -> String {
-    super::payment_form_tag(STUB_KEY_ID)
+    super::payment_form_tag(STUB_FORM_TAG)
 }
 
 #[tokio::test]
@@ -3710,9 +3686,8 @@ fn paid_doc_with_stripe(doc: &str, stripe_url: &str) -> PaidForm {
     let (dir, app, state) = test_app(mount.path());
     let files = super::files_dir_for(mount.path(), &form).unwrap();
     std::fs::create_dir_all(&files).unwrap();
-    std::fs::write(files.join(super::PAYMENT_KEY_ID_FILE), STUB_KEY_ID).unwrap();
     let key = format!("sk_test_stub{}", Uuid::new_v4().simple());
-    super::stripe_key::save_key(&state.data_dir, STUB_KEY_ID, &key).unwrap();
+    super::stripe_key::save_key_tagged(&state.data_dir, &files, &key, STUB_FORM_TAG).unwrap();
     super::stripe::route_key_to(&key, stripe_url);
     let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
     (mount, dir, app, state, token, form)
@@ -3908,28 +3883,23 @@ async fn retrying_a_paid_submit_with_an_attachment_gets_the_saved_response_back(
 
 #[cfg(unix)]
 #[test]
-fn a_key_id_file_that_is_a_link_is_replaced_not_written_through() {
+fn a_key_file_that_is_a_link_is_replaced_not_written_through() {
     let mount = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let target = outside.path().join("victim.txt");
     std::fs::write(&target, "keep me").unwrap();
     let files = mount.path().join("files");
     std::fs::create_dir_all(&files).unwrap();
-    std::os::unix::fs::symlink(&target, files.join(super::PAYMENT_KEY_ID_FILE)).unwrap();
-    let form = super::FormLoc {
-        path: mount.path().join("trip.lunaform"),
-        db: mount.path().join("trip.db"),
-        files: files.clone(),
-    };
+    std::os::unix::fs::symlink(&target, files.join(super::PAYMENT_KEY_FILE)).unwrap();
 
-    let id = super::payment_key_id(&form, true).unwrap().unwrap();
+    super::stripe_key::save_key(data.path(), &files, "rk_test_abc123").unwrap();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me");
-    let written = files.join(super::PAYMENT_KEY_ID_FILE);
+    let written = files.join(super::PAYMENT_KEY_FILE);
     assert!(
         !std::fs::symlink_metadata(&written)
             .unwrap()
             .file_type()
             .is_symlink()
     );
-    assert_eq!(std::fs::read_to_string(&written).unwrap(), id);
 }

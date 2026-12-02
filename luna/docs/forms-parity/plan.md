@@ -69,10 +69,11 @@ Search and filters, bulk delete, per-response detail view, XLSX export.
 
 A required payment field guarantees every saved response was paid. Stripe only.
 
-- **Key:** the owner pastes a restricted Stripe key in the form's settings. It is stored with the same mechanism as
-  the email backup credentials (`secrets.rs`, 0600, atomic write, zeroize, keyed by the form file's id; a moved or
-  restored form asks to reconnect). Never in the `.lunaform` file, never sent to a browser. Only people with Write
-  access can set or replace it; the row shows saved or not, and test or live.
+- **Key:** the owner pastes a restricted Stripe key in the form's settings. lunad seals it with this Luna's master
+  key (`secrets::seal`, XChaCha20-Poly1305, master key in a 0600 file) and saves the sealed bytes as `.stripe-key` in
+  the form's files folder, so it moves, renames and restores with the form. Only this Luna can open it; a folder taken
+  to another Luna asks for the key again. A copy made by the copy job skips it. Never in the `.lunaform` file, never
+  sent to a browser. Only people with Write access can set or replace it; the row shows saved or not, and test or live.
 - **Setup help:** a link button to Stripe's restricted-keys docs, then a second "Ask ChatGPT" link button, the same
   pattern as the email backup wizard. The prompt is fixed text with no user or form data and opens only on click.
   The link is `https://chatgpt.com/?prompt=...`. No walkthrough from us.
@@ -86,7 +87,7 @@ A required payment field guarantees every saved response was paid. Stripe only.
 
 ## Known gaps after the first implementation pass
 
-- **Stripe key id on copied forms.** The key id lives in `.stripe-key-id` in the form's files folder and follows the form through moves. A backup restore or a manual copy of that folder can share the id with the original, so deleting the copy deletes the original's key. Binding the id to the form's path would fix it but makes a moved form ask to reconnect, so it was left as a decision for later.
+- **Stripe key storage (resolved).** The key used to live in a separate secrets folder named by a key id kept in the form's files folder, so a copied folder shared the id and deleting the copy deleted the original's key. It is now sealed and saved inside the form's own files folder, so there is nothing to share, orphan or clean up.
 - **Paid submits and the response cap.** A payment that already succeeded is always saved, even if the form filled up while the person was paying.
 - **Not yet checked in a running app:** section routing and the payment field.
 - **Tests not run.** Only `./ci check -r` and `cargo clippy -p lunad --all-targets -- -D warnings` have passed.

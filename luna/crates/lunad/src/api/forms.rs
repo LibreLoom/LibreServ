@@ -408,61 +408,19 @@ pub fn repath_form_files_named(
 
 /// A form file is being deleted for good: remove its files folder, answers
 /// file, and every numbered answers segment so they don't keep using drive
-/// space. No-op for non-forms.
-///
-/// Returns the id of the form's saved Stripe key, if it had one, read before
-/// the folder went. The caller deletes that secret with [`forget_form_keys`]
-/// (this function has no data folder to look in).
-#[must_use]
-pub fn remove_form_files(root: &FsPath, form_path: &FsPath) -> Option<String> {
+/// space. No-op for non-forms. The form's sealed Stripe key sits in the files
+/// folder, so it goes with it.
+pub fn remove_form_files(root: &FsPath, form_path: &FsPath) {
     if !leaf_name(form_path).is_some_and(|n| is_form_path(&n)) {
-        return None;
+        return;
     }
     let lock = form_write_lock(form_path);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-    let mut key_id = None;
     if let Some(dir) = files_dir_for(root, form_path) {
-        key_id = read_key_id_file(&dir.join(PAYMENT_KEY_ID_FILE));
         let _ = std::fs::remove_dir_all(dir);
     }
     if let Some(file) = responses_db_for(root, form_path) {
         store::remove_db_files(&file);
-    }
-    key_id
-}
-
-/// Key ids of every form file at or under `dir`, for a folder about to be
-/// deleted for good. Symlinks are not followed.
-pub fn form_key_ids_under(root: &FsPath, dir: &FsPath) -> Vec<String> {
-    let mut ids = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return ids;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.is_dir() {
-            ids.extend(form_key_ids_under(root, &path));
-        } else if meta.is_file()
-            && leaf_name(&path).is_some_and(|n| is_form_path(&n))
-            && let Some(files) = files_dir_for(root, &path)
-            && let Some(id) = read_key_id_file(&files.join(PAYMENT_KEY_ID_FILE))
-        {
-            ids.push(id);
-        }
-    }
-    ids
-}
-
-/// Delete the saved Stripe keys named by `ids` (from [`remove_form_files`] or
-/// [`form_key_ids_under`]). Best effort: the forms are already gone.
-pub fn forget_form_keys(data_dir: &FsPath, ids: &[String]) {
-    for id in ids {
-        if let Err(e) = stripe_key::delete_key(data_dir, id) {
-            tracing::warn!("could not remove a deleted form's Stripe key: {e}");
-        }
     }
 }
 
@@ -2724,12 +2682,11 @@ async fn verify_new_payment(
     let today = local_ymd(crate::db::now_unix());
     let (amount, currency) = payment_amount(question, doc, &priced, &today)
         .map_err(|message| json_error(StatusCode::BAD_REQUEST, message))?;
-    let key_id = payment_key_id(form, false)?.ok_or_else(no_payment_key)?;
-    let key = stripe_key::load_key(&state.data_dir, &key_id)
-        .map_err(|_| payment_key_unreadable())?
-        .filter(|k| stripe_key::key_mode(k.as_str()) != stripe_key::KeyMode::Invalid)
+    let stored = load_payment_key(state, form)?
+        .filter(|s| stripe_key::key_mode(s.key.as_str()) != stripe_key::KeyMode::Invalid)
         .ok_or_else(no_payment_key)?;
-    let tag = payment_form_tag(&key_id);
+    let tag = payment_form_tag(&stored.form_tag);
+    let key = stored.key;
     let fetch_id = payment_id.clone();
     let fetched =
         tokio::task::spawn_blocking(move || stripe::fetch_intent(key.as_str(), &fetch_id))
@@ -4071,13 +4028,12 @@ async fn guest_form_file(
 const PAYMENT_KEY_BODY_BYTES: usize = 4 * 1024;
 /// Longest key `stripe_key` stores (its own limit, checked here for a plain message).
 const PAYMENT_KEY_MAX_LEN: usize = 200;
-/// Names the form's key in the secret store. It sits in the form's files
-/// folder, which travels with the form on a move or rename, and it is not
-/// an upload name, so clearing answers never removes it. A copy job skips
-/// it, so a copied form asks for its own key. Deleting the form for good
-/// deletes the secret too. The key itself is
-/// never written next to the form.
-pub(crate) const PAYMENT_KEY_ID_FILE: &str = ".stripe-key-id";
+/// The form's sealed Stripe key. It sits in the form's files folder, so it
+/// travels with the form on a move, rename or restore, and deleting the form
+/// deletes it. It is not an upload name, so clearing answers never removes it.
+/// A copy job skips it, so a copy made by hand asks for its own key. The key
+/// is sealed by this Luna and never written in the clear.
+pub(crate) const PAYMENT_KEY_FILE: &str = stripe_key::KEY_FILE;
 
 #[derive(Deserialize)]
 struct PaymentKeyBody {
@@ -4098,74 +4054,22 @@ fn payment_key_unreadable() -> (StatusCode, Json<Value>) {
     )
 }
 
-/// The key id stored in `file`, if it is a regular file holding a plain id.
-fn read_key_id_file(file: &FsPath) -> Option<String> {
-    if !regular_file(file) {
-        return None;
-    }
-    let text = std::fs::read_to_string(file).ok()?;
-    let id = text.trim();
-    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-        .then(|| id.to_string())
-}
-
-/// The id that names this form's key, read from the files folder. With
-/// `create`, a missing id is made first. `Ok(None)` means no key was ever saved.
-fn payment_key_id(
+/// The form's saved Stripe key, if there is one this Luna can open.
+fn load_payment_key(
+    state: &AppState,
     form: &FormLoc,
-    create: bool,
-) -> Result<Option<String>, (StatusCode, Json<Value>)> {
-    let file = form.files.join(PAYMENT_KEY_ID_FILE);
-    if regular_file(&file) {
-        if std::fs::read_to_string(&file).is_err() {
-            return Err(payment_key_unreadable());
-        }
-        if let Some(id) = read_key_id_file(&file) {
-            return Ok(Some(id));
-        }
-    }
-    if !create {
-        return Ok(None);
-    }
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    std::fs::create_dir_all(&form.files).map_err(|_| payment_key_unreadable())?;
-    let failed = || {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't save the Stripe key. Try again.",
-        )
-    };
-    // A link or folder left under this name is replaced, never written
-    // through: the write must not reach a file outside the form's folder.
-    if let Ok(meta) = std::fs::symlink_metadata(&file) {
-        let removed = if meta.is_dir() {
-            std::fs::remove_dir_all(&file)
-        } else {
-            std::fs::remove_file(&file)
-        };
-        removed.map_err(|_| failed())?;
-    }
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&file)
-        .map_err(|_| failed())?;
-    std::io::Write::write_all(&mut out, id.as_bytes()).map_err(|_| failed())?;
-    Ok(Some(id))
+) -> Result<Option<stripe_key::Stored>, (StatusCode, Json<Value>)> {
+    stripe_key::load_key(&state.data_dir, &form.files).map_err(|_| payment_key_unreadable())
 }
 
-/// `{ saved, mode }` for the form's key. The key itself never leaves the store.
+/// `{ saved, mode }` for the form's key. The key itself never leaves Luna.
 fn payment_key_status(
     state: &AppState,
     form: &FormLoc,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let none = || Json(json!({ "saved": false, "mode": null }));
-    let Some(id) = payment_key_id(form, false)? else {
-        return Ok(none());
-    };
-    let key = stripe_key::load_key(&state.data_dir, &id).map_err(|_| payment_key_unreadable())?;
     Ok(
-        match key.as_deref().map(|k| stripe_key::key_mode(k.as_str())) {
+        match load_payment_key(state, form)?.map(|s| stripe_key::key_mode(s.key.as_str())) {
             Some(stripe_key::KeyMode::Test) => Json(json!({ "saved": true, "mode": "test" })),
             Some(stripe_key::KeyMode::Live) => Json(json!({ "saved": true, "mode": "live" })),
             _ => none(),
@@ -4202,9 +4106,8 @@ fn save_payment_key(
         if !form.path.is_file() {
             return Err(form_gone());
         }
-        let id = payment_key_id(form, true)?.ok_or_else(payment_key_unreadable)?;
         // The store's own errors are fixed sentences and never contain the key.
-        stripe_key::save_key(&state.data_dir, &id, key).map_err(|e| {
+        stripe_key::save_key(&state.data_dir, &form.files, key).map_err(|e| {
             tracing::warn!("could not save a form's Stripe key: {e}");
             json_error(
                 StatusCode::BAD_REQUEST,
@@ -4215,20 +4118,15 @@ fn save_payment_key(
     payment_key_status(state, form)
 }
 
-fn delete_payment_key(
-    state: &AppState,
-    form: &FormLoc,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+fn delete_payment_key(form: &FormLoc) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let lock = form_write_lock(&form.path);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(id) = payment_key_id(form, false)? {
-        stripe_key::delete_key(&state.data_dir, &id).map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't remove the Stripe key. Try again.",
-            )
-        })?;
-    }
+    stripe_key::delete_key(&form.files).map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't remove the Stripe key. Try again.",
+        )
+    })?;
     Ok(Json(json!({ "saved": false, "mode": null })))
 }
 
@@ -4262,7 +4160,7 @@ async fn member_delete_payment_key(
     Query(q): Query<MemberResponsesQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let form = member_managed_form(&state, &user, &q.drive_id, &q.path)?;
-    delete_payment_key(&state, &form)
+    delete_payment_key(&form)
 }
 
 /// `GET /s/{token}/payment-key?path=` — the guest side, for a link with Write.
@@ -4323,7 +4221,7 @@ async fn guest_delete_payment_key(
         &headers,
         move |state, link| async move {
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
-            delete_payment_key(&state, &form).map(IntoResponse::into_response)
+            delete_payment_key(&form).map(IntoResponse::into_response)
         },
     )
     .await
@@ -4392,9 +4290,9 @@ fn payment_amount(
 /// The form tag written into a payment's Stripe metadata. It hashes the form's
 /// stable key id (the one its Stripe key is stored under), so a rename, a move
 /// or a new respond link keeps the tag, and the id never reaches Stripe as is.
-/// The submit side recomputes it from `payment_key_id` the same way.
-fn payment_form_tag(key_id: &str) -> String {
-    blake3::hash(format!("payment-form\n{key_id}").as_bytes())
+/// The submit side recomputes it from the saved key's form tag the same way.
+fn payment_form_tag(form_tag: &str) -> String {
+    blake3::hash(format!("payment-form\n{form_tag}").as_bytes())
         .to_hex()
         .to_string()
 }
@@ -4552,11 +4450,10 @@ async fn payment_intent_inner(
         }
     };
     drop_hidden_answers(&doc, &mut answers);
-    let key_id = payment_key_id(&form, false)?.ok_or_else(no_payment_key)?;
-    let key = stripe_key::load_key(&state.data_dir, &key_id)
-        .map_err(|_| payment_key_unreadable())?
-        .filter(|k| stripe_key::key_mode(k.as_str()) != stripe_key::KeyMode::Invalid)
+    let stored = load_payment_key(state, &form)?
+        .filter(|s| stripe_key::key_mode(s.key.as_str()) != stripe_key::KeyMode::Invalid)
         .ok_or_else(no_payment_key)?;
+    let key = stored.key;
     let publishable = question
         .get("config")
         .and_then(|c| c.get("publishableKey"))
@@ -4569,7 +4466,7 @@ async fn payment_intent_inner(
     let (amount, currency) = payment_amount(question, &doc, &answers, &today)
         .map_err(|message| json_error(StatusCode::BAD_REQUEST, message))?;
     let response_currency = currency.clone();
-    let tag = payment_form_tag(&key_id);
+    let tag = payment_form_tag(&stored.form_tag);
     // A payment this browser already started comes back as it is, so a reload
     // or a second try never charges twice. Anything that no longer fits this
     // form and price is left alone and a new payment starts below.

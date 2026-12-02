@@ -869,13 +869,7 @@ fn run_job(
             let trash_result = if files::is_trash_api(&prepared.row.from_path) {
                 // Moving out of trash: the source is already in the trash
                 // dir — re-trashing would nest it, so purge it.
-                files::purge_trash(&conn, &prepared.row.from_drive, &prepared.row.from_path).map(
-                    |key_ids| {
-                        if let Some(dir) = db.data_dir() {
-                            crate::api::forms::forget_form_keys(dir, &key_ids);
-                        }
-                    },
-                )
+                files::purge_trash(&conn, &prepared.row.from_drive, &prepared.row.from_path)
             } else {
                 files::delete_to_trash(&conn, &prepared.row.from_drive, &prepared.row.from_path)
                     .map(|_| ())
@@ -1293,9 +1287,10 @@ fn copy_plain_tree(
     for entry in std::fs::read_dir(src).map_err(JobError::Io)? {
         let entry = entry.map_err(JobError::Io)?;
         let meta = std::fs::symlink_metadata(entry.path()).map_err(JobError::Io)?;
-        // A form's Stripe key id names a secret that belongs to the original
-        // form; a copy must ask for its own key.
-        if entry.file_name() == crate::api::forms::PAYMENT_KEY_ID_FILE {
+        // A form's sealed Stripe key stays with the original form: whoever
+        // can read a form can copy it, and that must not hand them the
+        // owner's payment setup. A copy asks for its own key.
+        if entry.file_name() == crate::api::forms::PAYMENT_KEY_FILE {
             continue;
         }
         let target = dest.join(entry.file_name());

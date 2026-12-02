@@ -1781,13 +1781,12 @@ async fn purge_entry(
         }
         let guard = state.db.drive_lock(&id).lock_owned().await;
         let drive = drive_row(&state, &id).map_err(map_files_err)?;
-        let data_dir = state.data_dir.clone();
         blocking(move || {
             // Held by the delete itself, so a dropped request can't free it early.
             let _guard = guard;
             for rel in &rels {
                 match files::purge_trash_at(&drive, &id, rel) {
-                    Ok(key_ids) => crate::api::forms::forget_form_keys(&data_dir, &key_ids),
+                    Ok(()) => {}
                     // A second "empty trash" got there first.
                     Err(FilesError::Io(ref io)) if io.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(map_files_err(e)),
@@ -1806,7 +1805,7 @@ async fn purge_entry(
         let drive = drive_row(&state, &id).map_err(map_files_err)?;
         blocking(move || {
             let _guard = guard;
-            let key_ids = files::purge_trash_at(&drive, &id, &path).map_err(|e| match e {
+            files::purge_trash_at(&drive, &id, &path).map_err(|e| match e {
                 FilesError::HoldsPrivate(items) => holds_private_response(&state, &user, &items),
                 FilesError::Io(ref io) if io.kind() == std::io::ErrorKind::InvalidInput => {
                     json_error(
@@ -1816,7 +1815,6 @@ async fn purge_entry(
                 }
                 other => map_files_err(other),
             })?;
-            crate::api::forms::forget_form_keys(&state.data_dir, &key_ids);
             Ok(Json(json!({ "ok": true })))
         })
         .await
