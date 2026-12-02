@@ -136,6 +136,7 @@ describe("FormatDriveFlow", () => {
     expect(screen.getByText("Luna protects the drive with your password.")).toBeInTheDocument();
     expect(screen.queryByText(/no way to recover/i)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Erase drive" }));
+    expect(await screen.findByRole("heading", { name: "Encrypting this drive" })).toBeInTheDocument();
     await screen.findByRole("list", { name: "Erase progress" });
     expect(calls.find((c) => c.url.endsWith("/start")).body.password).toBe("correct horse 42");
     expect(calls.every((c) => !c.url.includes("correct"))).toBe(true);
@@ -172,6 +173,25 @@ describe("FormatDriveFlow", () => {
     expect(within(steps).getByText("Preparing the drive").closest("li")).toHaveAttribute("aria-current", "step");
     expect(screen.getByText(/You can close this window/)).toBeInTheDocument();
     expect(calls.some((c) => c.url.endsWith("/preview"))).toBe(false);
+  });
+
+  it("stays neutral about a reopened run until Luna says what it is", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+    show({ device: { name: "sdb", format_id: "fr7" } });
+    expect(screen.getByRole("heading", { name: "Setting up this drive" })).toBeInTheDocument();
+  });
+
+  it("reopens an encrypted run under the encryption's name", async () => {
+    stub({ statusBody: run({ encrypted: true, phase: "encrypting" }) });
+    show({ device: { name: "sdb", format_id: "fr5" } });
+    expect(await screen.findByRole("heading", { name: "Encrypting this drive" })).toBeInTheDocument();
+    expect(screen.queryByText("Erasing this drive")).toBeNull();
+  });
+
+  it("names the encryption when an encrypted run fails", async () => {
+    stub({ statusBody: run({ encrypted: true, failed: true, erased: true, error: "This drive stopped responding, so Luna couldn't finish." }) });
+    show({ device: { name: "sdb", format_id: "fr6" } });
+    expect(await screen.findByRole("heading", { name: "The encryption didn't finish" })).toBeInTheDocument();
   });
 
   it("opens the drive when the erase is done", async () => {

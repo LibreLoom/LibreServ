@@ -153,6 +153,22 @@ describe("AllBackupsModal", () => {
     );
   });
 
+  it("shows a first cloud upload as busy on its Back up now button", async () => {
+    renderModal([
+      backup({
+        id: "c1",
+        kind: "cloud",
+        destination: "Cloud",
+        state: "in_progress",
+        first_done: false,
+        last_ok_at: 0,
+      }),
+    ]);
+    const button = await screen.findByRole("button", { name: /Back up now/ });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("aria-busy", "true");
+  });
+
   it("a private items row per owner with a combined status and no names of items", async () => {
     renderModal(BACKUPS, {
       summary: {

@@ -1,0 +1,132 @@
+// Schedule step: how often Luna checks the account. In Settings it also
+// pauses syncing and starts a check by hand.
+import { useEffect, useRef } from "react";
+import PropTypes from "prop-types";
+import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Card from "@libreloom/ui/components/cards/Card.jsx";
+import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
+import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
+import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
+import { apiErrorMessage } from "../../../../lib/api.js";
+import { useSyncNow } from "../queries.js";
+import InsetRow from "../InsetRow.jsx";
+
+const SCHEDULE_OPTIONS = [
+  { value: "15m", label: "15 minutes" },
+  { value: "1h", label: "Hour" },
+  { value: "6h", label: "6 hours" },
+  { value: "1d", label: "Day" },
+];
+
+/**
+ * @param {{
+ *   value: { schedule?: string, paused?: boolean },
+ *   onChange: (patch: any) => void,
+ *   ctx: {
+ *     file: { driveId: string, path: string },
+ *     canWrite: boolean,
+ *     mode: "wizard" | "settings",
+ *     onValid?: (ok: boolean) => void,
+ *   },
+ * }} props
+ */
+export default function ScheduleStep({ value, onChange, ctx }) {
+  const schedule = value.schedule || "1h";
+  const sync = useSyncNow(ctx.file);
+  const { onValid } = ctx;
+  const reportedValid = useRef(false);
+
+  // The wizard's draft needs a value to send even if nobody touches the control.
+  useEffect(() => {
+    if (ctx.mode !== "wizard" || value.schedule) return;
+    onChange({ schedule: "1h" });
+  }, [ctx.mode, onChange, value.schedule]);
+
+  useEffect(() => {
+    if (reportedValid.current) return;
+    reportedValid.current = true;
+    onValid?.(true);
+  }, [onValid]);
+
+  const control = (
+    <SegmentedControl
+      aria-label="How often Luna checks"
+      options={SCHEDULE_OPTIONS.map((option) => ({ ...option, disabled: !ctx.canWrite }))}
+      value={schedule}
+      onChange={(next) => {
+        if (!ctx.canWrite) return;
+        onChange({ schedule: next });
+      }}
+      surface={ctx.mode === "settings" ? "primary" : "default"}
+    />
+  );
+
+  return (
+    <div className="space-y-3">
+      {ctx.mode === "settings" ? (
+        <Card surface="primary" padding={false}>
+          <div className="px-4 py-3">{control}</div>
+        </Card>
+      ) : (
+        control
+      )}
+
+      {ctx.mode === "wizard" && (
+        <Card surface="primary" padding={false}>
+          <p className="px-4 py-3 text-sm">
+            The first backup of a large mailbox can take hours. You can close this window while it
+            runs.
+          </p>
+        </Card>
+      )}
+
+      {ctx.mode === "settings" && (
+        <>
+          <Card surface="primary" padding={false}>
+            <div className="px-4 py-3 border-b border-secondary/10">
+              <Toggle
+                surface="primary"
+                checked={Boolean(value.paused)}
+                onChange={(paused) => onChange({ paused })}
+                disabled={!ctx.canWrite}
+                label="Pause syncing"
+              />
+            </div>
+            <InsetRow label="Check now" hideDivider>
+              {ctx.canWrite && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  surface="primary"
+                  loading={sync.isPending}
+                  onClick={() => sync.mutate()}
+                >
+                  Sync
+                </Button>
+              )}
+            </InsetRow>
+          </Card>
+          {sync.isError && (
+            <InlineError surface="secondary">
+              {apiErrorMessage(sync.error, "Could not start a sync.")}
+            </InlineError>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+ScheduleStep.propTypes = {
+  value: PropTypes.shape({
+    schedule: PropTypes.string,
+    paused: PropTypes.bool,
+  }).isRequired,
+  onChange: PropTypes.func.isRequired,
+  ctx: PropTypes.shape({
+    file: PropTypes.shape({ driveId: PropTypes.string, path: PropTypes.string }).isRequired,
+    canWrite: PropTypes.bool,
+    mode: PropTypes.oneOf(["wizard", "settings"]),
+    onValid: PropTypes.func,
+  }).isRequired,
+};

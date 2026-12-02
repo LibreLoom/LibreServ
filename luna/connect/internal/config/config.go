@@ -120,11 +120,15 @@ type BackupConfig struct {
 	MaxAccountBytes int64  `mapstructure:"max_account_bytes"`
 }
 
-// MailConfig is server-only transactional mail (billing warnings).
+// MailConfig is server-only transactional mail: verification links and
+// billing notices. Admin -> Connections is the primary source; these are the
+// fallback when no enabled smtp provider exists.
 type MailConfig struct {
-	ResendAPIKey string `mapstructure:"resend_api_key"`
-	From         string `mapstructure:"from"`
-	BaseURL      string `mapstructure:"base_url"`
+	NightmailAPIKey string `mapstructure:"nightmail_api_key"`
+	From            string `mapstructure:"from"`
+	// BaseURL is the Nightmail API origin, e.g. https://nightmail.dev or a
+	// self-hosted installation. Empty uses the hosted default.
+	BaseURL string `mapstructure:"base_url"`
 }
 
 func Load(path string) error {
@@ -152,7 +156,8 @@ func setDefaults() {
 	viper.SetDefault("backup.driver", "auto")
 	viper.SetDefault("server.web_dir", "web/dist")
 	viper.SetDefault("auth.session_ttl_hours", 168)
-	viper.SetDefault("mail.from", "Luna Connect <noreply@connect.luna.libreloom.org>")
+	viper.SetDefault("mail.from", "Luna Connect <noreply@mail.libreloom.org>")
+	viper.SetDefault("mail.base_url", "https://nightmail.dev")
 }
 
 func (c CloudflareConfig) Ready() bool {

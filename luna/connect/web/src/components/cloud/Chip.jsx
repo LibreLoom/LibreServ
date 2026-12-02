@@ -1,7 +1,8 @@
 import { cn } from "../../lib/utils.js";
 
 /**
- * A small pill for one fact ("3 versions", "Latest 18 Oct"). Sits on a row (bg-secondary), so it takes the card fill.
+ * A small pill for one fact ("3 versions", "Latest 18 Oct"). It takes the opposite fill of
+ * the surface behind it; pass className to swap it when that surface is already the card fill.
  * Wraps to card-like corners when the text needs more than one line.
  * @param {{ icon?: import("react").ElementType, children: import("react").ReactNode, className?: string }} props
  */
@@ -19,10 +20,13 @@ export function Chip({ icon: Icon, children, className }) {
   );
 }
 
-/** Round icon badge at the start of a row. */
-export function RowIcon({ icon: Icon }) {
+/**
+ * Round icon badge at the start of a row.
+ * @param {{ icon: import("react").ElementType, className?: string }} props
+ */
+export function RowIcon({ icon: Icon, className }) {
   return (
-    <span className="flex size-10 shrink-0 items-center justify-center rounded-pill bg-card" aria-hidden="true">
+    <span className={cn("flex size-10 shrink-0 items-center justify-center rounded-pill bg-card", className)} aria-hidden="true">
       <Icon className="size-4" />
     </span>
   );

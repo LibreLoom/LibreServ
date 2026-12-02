@@ -7,41 +7,38 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"regexp"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
 
-// Share links let a household Admin send one person's backups, or one backup, to whoever holds
-// that person's recovery phrase. The link page shows only that scope, and the phrase is typed in
-// the browser. A link alone opens nothing: it reaches only data Luna encrypted or signed.
+// Share links let an Admin send one Luna's cloud backups to whoever holds a
+// recovery phrase. There is one live link per Luna; making a new one turns the
+// old one off. The link reaches the Luna's encrypted records and packs, and the
+// phrase decides which of them decrypt. A link alone opens nothing.
 //
-// The token is 32 random bytes, shown once on create. Only its sha256 is stored. The web app puts
-// the token in the URL fragment, so it never reaches server logs or a Referer, and it sends it in
-// the X-Share-Token header. A link lives shareLinkTTL, and it is dead once revoked or expired.
-// Unknown, expired and revoked links all get the same 404, so nobody can probe which tokens exist.
+// The token is 32 random bytes, shown once on create. Only its sha256 is stored.
+// The web app puts the token in the URL fragment, so it never reaches server
+// logs or a Referer, and it sends it in the X-Share-Token header. A link lives
+// shareLinkTTL, and it is dead once revoked, replaced, or expired. Unknown,
+// expired and revoked links all get the same 404, so nobody can probe which
+// tokens exist.
 
 const (
 	shareLinkTTL         = 7 * 24 * time.Hour
-	maxActiveShareLinks  = 20
 	shareTokenHeader     = "X-Share-Token"
 	shareGoneMessage     = "This link has expired, was turned off, or is not complete. Ask the person who sent it for a new one."
 	shareReadErrMessage  = "Cloud storage could not open this link. Try again."
-	shareScopeMessage    = "Choose one person's backups or one backup to share."
+	shareLunaMessage     = "Choose a Luna to share."
 	shareNoLunaMessage   = "That Luna has no cloud backups on this account."
-	shareLimitMessage    = "You have 20 active backup links. Turn one off before making another."
 	shareAlreadyOff      = "That link is already off."
+	shareBusyMessage     = "A link was just made for this Luna. Reload the page and try again."
 	shareCreateBodyLimit = 4096
 	shareEgressMessage   = "This link has reached its download limit. Ask the person who sent it for a new link."
 	// shareEgressFallbackCap is the download limit (2 TB) for a Luna with no stored packs.
 	shareEgressFallbackCap int64 = 2 << 40
-)
-
-var (
-	shareUserValuePattern   = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	shareBackupValuePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 )
 
 // ShareLinkHandler makes, lists and turns off share links, and serves what a link may read.
@@ -61,8 +58,8 @@ func writeShareGone(w http.ResponseWriter) {
 	JSONError(w, http.StatusNotFound, shareGoneMessage)
 }
 
-// resolveShare reads X-Share-Token and returns the live link's scope and id. When the link is
-// unknown, expired or revoked, it writes the 404 and returns false.
+// resolveShare reads X-Share-Token and returns the live link's Luna and id. When
+// the link is unknown, expired or revoked, it writes the 404 and returns false.
 func resolveShare(d Deps, w http.ResponseWriter, r *http.Request, now time.Time) (readScope, string, bool) {
 	token := r.Header.Get(shareTokenHeader)
 	if token == "" || len(token) > 64 {
@@ -71,9 +68,9 @@ func resolveShare(d Deps, w http.ResponseWriter, r *http.Request, now time.Time)
 	}
 	var id string
 	var s readScope
-	err := d.DB.QueryRow(`SELECT id, account_id, luna_id, scope_kind, scope_value FROM share_links
+	err := d.DB.QueryRow(`SELECT id, account_id, luna_id FROM share_links
 WHERE token_hash = ? AND revoked_at = 0 AND expires_at > ?`,
-		security.HashToken(token), now.Unix()).Scan(&id, &s.AccountID, &s.LunaID, &s.Kind, &s.Value)
+		security.HashToken(token), now.Unix()).Scan(&id, &s.AccountID, &s.LunaID)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeShareGone(w)
 		return readScope{}, "", false
@@ -85,46 +82,22 @@ WHERE token_hash = ? AND revoked_at = 0 AND expires_at > ?`,
 	return s, id, true
 }
 
-// Create makes a share link for one user's backups or one backup on a Luna of the signed-in account.
+// Create makes a Luna's one live share link, turning off the previous one.
 func (h ShareLinkHandler) Create(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	accountID, ok := cloudAccountID(w, r)
 	if !ok {
 		return
 	}
 	var req struct {
-		LunaID     string `json:"luna_id"`
-		ScopeKind  string `json:"scope_kind"`
-		ScopeValue string `json:"scope_value"`
+		LunaID string `json:"luna_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, shareCreateBodyLimit)).Decode(&req); err != nil {
-		JSONError(w, http.StatusBadRequest, shareScopeMessage)
+		JSONError(w, http.StatusBadRequest, shareLunaMessage)
 		return
 	}
 	if !cloudLunaOnAccount(h.Deps, accountID, req.LunaID) {
 		JSONError(w, http.StatusNotFound, shareNoLunaMessage)
-		return
-	}
-	valid := false
-	switch req.ScopeKind {
-	case "user":
-		valid = shareUserValuePattern.MatchString(req.ScopeValue)
-	case "backup":
-		valid = shareBackupValuePattern.MatchString(req.ScopeValue)
-	}
-	if !valid {
-		JSONError(w, http.StatusBadRequest, shareScopeMessage)
-		return
-	}
-
-	now := time.Now()
-	var active int
-	if err := h.DB.QueryRow(`SELECT COUNT(*) FROM share_links
-WHERE account_id = ? AND revoked_at = 0 AND expires_at > ?`, accountID, now.Unix()).Scan(&active); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not make a link. Try again.")
-		return
-	}
-	if active >= maxActiveShareLinks {
-		JSONError(w, http.StatusConflict, shareLimitMessage)
 		return
 	}
 
@@ -134,10 +107,35 @@ WHERE account_id = ? AND revoked_at = 0 AND expires_at > ?`, accountID, now.Unix
 		return
 	}
 	id := security.NewID("share")
+	now := time.Now()
 	expiresAt := now.Add(shareLinkTTL).Unix()
-	if _, err := h.DB.Exec(`INSERT INTO share_links (id, account_id, luna_id, token_hash, scope_kind, scope_value, created_at, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, accountID, req.LunaID, security.HashToken(token),
-		req.ScopeKind, req.ScopeValue, now.Unix(), expiresAt); err != nil {
+
+	tx, err := h.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Cloud storage could not make a link. Try again.")
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(r.Context(), `UPDATE share_links SET revoked_at = ?
+WHERE account_id = ? AND luna_id = ? AND revoked_at = 0`, now.Unix(), accountID, req.LunaID); err != nil {
+		JSONError(w, http.StatusInternalServerError, "Cloud storage could not make a link. Try again.")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `INSERT INTO share_links (id, account_id, luna_id, token_hash, created_at, expires_at)
+VALUES (?, ?, ?, ?, ?, ?)`, id, accountID, req.LunaID, security.HashToken(token),
+		now.Unix(), expiresAt); err != nil {
+		if database.IsUniqueViolation(err) {
+			JSONError(w, http.StatusConflict, shareBusyMessage)
+			return
+		}
+		JSONError(w, http.StatusInternalServerError, "Cloud storage could not make a link. Try again.")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		if database.IsUniqueViolation(err) {
+			JSONError(w, http.StatusConflict, shareBusyMessage)
+			return
+		}
 		JSONError(w, http.StatusInternalServerError, "Cloud storage could not make a link. Try again.")
 		return
 	}
@@ -146,11 +144,12 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, accountID, req.LunaID, security.HashToken(
 
 // List answers the signed-in account's active share links, newest first.
 func (h ShareLinkHandler) List(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	accountID, ok := cloudAccountID(w, r)
 	if !ok {
 		return
 	}
-	rows, err := h.DB.Query(`SELECT id, luna_id, scope_kind, scope_value, created_at, expires_at, last_opened_at
+	rows, err := h.DB.Query(`SELECT id, luna_id, created_at, expires_at, last_opened_at
 FROM share_links WHERE account_id = ? AND revoked_at = 0 AND expires_at > ?
 ORDER BY created_at DESC, id DESC`, accountID, time.Now().Unix())
 	if err != nil {
@@ -161,8 +160,6 @@ ORDER BY created_at DESC, id DESC`, accountID, time.Now().Unix())
 	type linkItem struct {
 		ID           string `json:"id"`
 		LunaID       string `json:"luna_id"`
-		ScopeKind    string `json:"scope_kind"`
-		ScopeValue   string `json:"scope_value"`
 		CreatedAt    int64  `json:"created_at"`
 		ExpiresAt    int64  `json:"expires_at"`
 		LastOpenedAt int64  `json:"last_opened_at"`
@@ -170,7 +167,7 @@ ORDER BY created_at DESC, id DESC`, accountID, time.Now().Unix())
 	out := make([]linkItem, 0)
 	for rows.Next() {
 		var it linkItem
-		if err := rows.Scan(&it.ID, &it.LunaID, &it.ScopeKind, &it.ScopeValue, &it.CreatedAt, &it.ExpiresAt, &it.LastOpenedAt); err != nil {
+		if err := rows.Scan(&it.ID, &it.LunaID, &it.CreatedAt, &it.ExpiresAt, &it.LastOpenedAt); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Cloud storage could not list your links. Try again.")
 			return
 		}
@@ -185,6 +182,7 @@ ORDER BY created_at DESC, id DESC`, accountID, time.Now().Unix())
 
 // Revoke turns off one of the signed-in account's share links.
 func (h ShareLinkHandler) Revoke(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	accountID, ok := cloudAccountID(w, r)
 	if !ok {
 		return
@@ -202,7 +200,7 @@ func (h ShareLinkHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// Info tells the link page what the link shares. It counts as opening the link.
+// Info tells the link page which Luna it reaches. It counts as opening the link.
 func (h ShareLinkHandler) Info(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	now := time.Now()
@@ -229,12 +227,11 @@ WHERE s.id = ?`, linkID).Scan(&lunaName, &sentBy, &expiresAt); err != nil {
 		"luna_id":    scope.LunaID,
 		"luna_name":  lunaName,
 		"sent_by":    sentBy,
-		"scope":      map[string]string{"kind": scope.Kind, "value": scope.Value},
 		"expires_at": expiresAt,
 	})
 }
 
-// Records answers one kind of record for the link's scope.
+// Records answers one kind of record for the Luna.
 func (h ShareLinkHandler) Records(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	scope, linkID, ok := resolveShare(h.Deps, w, r, time.Now())
@@ -244,9 +241,10 @@ func (h ShareLinkHandler) Records(w http.ResponseWriter, r *http.Request) {
 	writeRecords(h.Deps, w, scope, chi.URLParam(r, "kind"), linkID, r.Header.Get(privateTokenHeader), r.URL.Query().Get("namespace"))
 }
 
-// Pack streams one pack the link's scope may read. Each link may download up to 3 times the
-// Luna's stored bytes, or 2 TB when the Luna has no packs; after that it answers 429. The pack's
-// size is reserved before it streams, so downloads started together cannot all pass the limit.
+// Pack streams one pack the Luna holds. Each link may download up to 3 times the
+// Luna's stored bytes, or 2 TB when the Luna has no packs; after that it answers
+// 429. The pack's size is reserved before it streams, so downloads started
+// together cannot all pass the limit.
 func (h ShareLinkHandler) Pack(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	scope, linkID, ok := resolveShare(h.Deps, w, r, time.Now())
@@ -260,7 +258,9 @@ func (h ShareLinkHandler) Pack(w http.ResponseWriter, r *http.Request) {
 	n := writePack(h.Deps, w, scope, chi.URLParam(r, "id"), linkID, r.Header.Get(privateTokenHeader))
 	// Swap the reservation for what was actually sent.
 	if delta := n - reserved; delta != 0 {
-		_, _ = h.DB.Exec(`UPDATE share_links SET egress_bytes = MAX(0, egress_bytes + ?) WHERE id = ?`, delta, linkID)
+		_, _ = h.DB.Exec(`UPDATE share_links
+SET egress_bytes = CASE WHEN egress_bytes + ? < 0 THEN 0 ELSE egress_bytes + ? END WHERE id = ?`,
+			delta, delta, linkID)
 	}
 }
 

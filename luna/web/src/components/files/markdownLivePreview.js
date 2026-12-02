@@ -23,7 +23,11 @@ import {
   keymap,
 } from "@codemirror/view";
 import { RangeSet, StateField } from "@codemirror/state";
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { TableWidget, tableControllers } from "./markdownTables.js";
+import MermaidDiagram from "./MermaidDiagram.jsx";
+import { loadMermaid } from "./mermaidSvg.js";
 
 const hide = Decoration.replace({});
 const lineDeco = (cls) => Decoration.line({ attributes: { class: cls } });
@@ -112,6 +116,99 @@ class BulletWidget extends WidgetType {
   ignoreEvent() {
     return true;
   }
+}
+
+/**
+ * Last measured height per chart. A widget re-inserted after its source was
+ * shown starts at the height it had last time, so the document does not
+ * resize twice (estimate, then the real SVG).
+ * @type {Map<string, number>}
+ */
+const widgetHeights = new Map();
+
+/**
+ * A rendered diagram standing in for a ```mermaid fence the cursor is not
+ * inside. Move the cursor in and the source reappears, like every other
+ * live-preview format. Rendered by the same component Read mode uses, so the
+ * loading state, theme and SVG cache are shared.
+ */
+class MermaidWidget extends WidgetType {
+  /**
+   * @param {string} chart
+   * @param {number} from Start of the fence, so a click can reveal it.
+   */
+  constructor(chart, from) {
+    super();
+    this.chart = chart;
+    this.from = from;
+    this.placedHeight = widgetHeights.get(chart) ?? 160;
+  }
+  eq(other) {
+    return (
+      other instanceof MermaidWidget &&
+      other.chart === this.chart &&
+      other.from === this.from
+    );
+  }
+  get estimatedHeight() {
+    return this.placedHeight;
+  }
+  /** @param {EditorView} view */
+  toDOM(view) {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-lp-mermaid";
+    // Clicking the picture is how you get back to its source.
+    wrap.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      view.dispatch({ selection: { anchor: this.from } });
+      view.focus();
+    });
+    const root = createRoot(wrap);
+    queueMicrotask(() => root.render(createElement(MermaidDiagram, { chart: this.chart })));
+    // The spinner and then the SVG arrive after mount. Tell CodeMirror to
+    // measure, and if the picture grew while the caret sits below it, move
+    // the scroll by the same distance so the caret's line stays put.
+    const measure = new MutationObserver(() => {
+      view.requestMeasure();
+      setTimeout(() => {
+        if (!wrap.isConnected) return;
+        const height = wrap.offsetHeight;
+        if (height <= 0) return;
+        widgetHeights.set(this.chart, height);
+        const head = view.state.selection.main.head;
+        if (height !== this.placedHeight && head > this.from) {
+          view.scrollDOM.scrollTop += height - this.placedHeight;
+        }
+        this.placedHeight = height;
+      }, 0);
+    });
+    measure.observe(wrap, { childList: true, subtree: true });
+    Object.assign(wrap, { _mermaidRoot: root, _mermaidMeasure: measure });
+    return wrap;
+  }
+  /** @param {HTMLElement} dom */
+  destroy(dom) {
+    const { _mermaidRoot: root, _mermaidMeasure: measure } = /** @type {any} */ (dom);
+    measure?.disconnect();
+    // React refuses a synchronous unmount during a CM view update — defer.
+    if (root) queueMicrotask(() => root.unmount());
+  }
+}
+
+/**
+ * The chart text when `node` is a ```mermaid fence, else null.
+ * @param {import("@lezer/common").SyntaxNodeRef} node
+ * @param {import("@codemirror/state").EditorState} state
+ */
+function mermaidChartOf(node, state) {
+  const info = node.node.getChild("CodeInfo");
+  if (!info) return null;
+  const lang = state.sliceDoc(info.from, info.to).trim().split(/\s+/)[0];
+  if (lang !== "mermaid") return null;
+  const text = node.node.getChild("CodeText");
+  const chart = text ? state.sliceDoc(text.from, text.to) : "";
+  return chart.trim() ? chart : null;
 }
 
 const MARK_NODES = new Set([
@@ -273,6 +370,11 @@ function buildDecorations(view, resolveImage) {
         }
 
         if (name === "FencedCode") {
+          // A mermaid fence the cursor is away from is the field's block
+          // widget below — don't also style and hide its raw marks.
+          if (mermaidChartOf(node, state) && !rangeActive(state, nFrom, nTo)) {
+            return false;
+          }
           const startLine = state.doc.lineAt(nFrom);
           const endLine = state.doc.lineAt(nTo);
           for (let l = startLine.number; l <= endLine.number; l += 1) {
@@ -379,6 +481,186 @@ const tableGridField = StateField.define({
     EditorView.atomicRanges.of((view) => view.state.field(f)),
   ],
 });
+
+/**
+ * Every ```mermaid fence in the document. Scanned only when the doc or its
+ * parse tree changes; selection moves reuse the list, so moving the cursor
+ * costs one walk over the (rare) diagram fences.
+ * @param {import("@codemirror/state").EditorState} state
+ * @returns {{ from: number, to: number, chart: string }[]}
+ */
+function scanMermaidBlocks(state) {
+  /** @type {{ from: number, to: number, chart: string }[]} */
+  const blocks = [];
+  syntaxTree(state).iterate({
+    enter(node) {
+      if (node.name !== "FencedCode") return;
+      const chart = mermaidChartOf(node, state);
+      if (!chart) return;
+      blocks.push({ from: node.from, to: node.to, chart });
+      return false;
+    },
+  });
+  return blocks;
+}
+
+/**
+ * @param {import("@codemirror/state").EditorState} state
+ * @param {{ from: number, to: number, chart: string }[]} blocks
+ */
+function buildMermaidDecorations(state, blocks) {
+  /** @type {{ from: number, to: number, value: Decoration }[]} */
+  const decos = [];
+  for (const block of blocks) {
+    // The fence under the cursor stays raw so it can be edited.
+    if (rangeActive(state, block.from, block.to)) continue;
+    decos.push({
+      from: block.from,
+      to: block.to,
+      value: Decoration.replace({
+        widget: new MermaidWidget(block.chart, block.from),
+        block: true,
+      }),
+    });
+  }
+  return RangeSet.of(decos, true);
+}
+
+/**
+ * Diagrams. Like tables, a block widget can't come from a ViewPlugin, so a
+ * StateField provides it. Unlike tables, the decoration depends on the
+ * selection (raw while editing), so it rebuilds when the selection moves.
+ */
+const mermaidDiagramField = StateField.define({
+  create: (state) => {
+    const blocks = scanMermaidBlocks(state);
+    return { blocks, decorations: buildMermaidDecorations(state, blocks) };
+  },
+  update: (value, tr) => {
+    const treeChanged = syntaxTree(tr.startState) !== syntaxTree(tr.state);
+    if (tr.docChanged || treeChanged) {
+      const blocks = scanMermaidBlocks(tr.state);
+      return { blocks, decorations: buildMermaidDecorations(tr.state, blocks) };
+    }
+    if (!tr.startState.selection.eq(tr.state.selection)) {
+      return {
+        blocks: value.blocks,
+        decorations: buildMermaidDecorations(tr.state, value.blocks),
+      };
+    }
+    return value;
+  },
+  provide: (f) => [
+    EditorView.decorations.from(f, (value) => value.decorations),
+    // The drawn diagram owns its range: motion steps over it, and the keymap
+    // below plus a click are the deliberate ways in.
+    EditorView.atomicRanges.of((view) => view.state.field(f).decorations),
+  ],
+});
+
+/**
+ * Enter an adjacent drawn diagram from document focus: the caret lands on the
+ * fence so its source appears.
+ * @param {EditorView} view @param {1|-1} dir
+ */
+function enterAdjacentMermaid(view, dir) {
+  const { state } = view;
+  const sel = state.selection.main;
+  if (!sel.empty) return false;
+  const curLine = state.doc.lineAt(sel.head).number;
+  for (const block of state.field(mermaidDiagramField).blocks) {
+    const start = state.doc.lineAt(block.from).number;
+    const end = state.doc.lineAt(block.to).number;
+    if (dir > 0 && curLine === start - 1) {
+      view.dispatch({ selection: { anchor: block.from } });
+      return true;
+    }
+    if (dir < 0 && curLine === end + 1) {
+      view.dispatch({ selection: { anchor: Math.max(block.from, block.to - 1) } });
+      return true;
+    }
+  }
+  return false;
+}
+
+const mermaidEntryKeymap = keymap.of([
+  { key: "ArrowDown", run: (view) => enterAdjacentMermaid(view, 1) },
+  { key: "ArrowUp", run: (view) => enterAdjacentMermaid(view, -1) },
+]);
+
+/** Is this block replaced by a diagram widget in `decorations`? */
+function isDiagramDecorated(decorations, block) {
+  let found = false;
+  decorations.between(block.from, block.to, (from, to) => {
+    if (from === block.from && to === block.to) found = true;
+  });
+  return found;
+}
+
+/**
+ * Swapping a drawn diagram for its source (and back) resizes the block. When
+ * the caret is outside it, that resize drags the line under the pointer away.
+ * Remember where the pointer or caret was just before the change, then scroll
+ * by the distance the caret moved once the new layout is measured.
+ */
+const mermaidScrollGuard = ViewPlugin.fromClass(
+  class {
+    /** @param {EditorView} view */
+    constructor(view) {
+      this.view = view;
+      /** @type {number|null} */
+      this.pointerY = null;
+      /** @type {number|null} */
+      this.caretY = null;
+      /** @param {PointerEvent} event */
+      this.onPointerDown = (event) => {
+        this.pointerY = event.clientY;
+        this.caretY = null;
+      };
+      /** @param {KeyboardEvent} event */
+      this.onKeyDown = (event) => {
+        if (!/^(Arrow|Page|Home|End)/.test(event.key)) return;
+        this.pointerY = null;
+        this.caretY = view.coordsAtPos(view.state.selection.main.head)?.top ?? null;
+      };
+      view.dom.addEventListener("pointerdown", this.onPointerDown, true);
+      view.dom.addEventListener("keydown", this.onKeyDown, true);
+    }
+    destroy() {
+      this.view.dom.removeEventListener("pointerdown", this.onPointerDown, true);
+      this.view.dom.removeEventListener("keydown", this.onKeyDown, true);
+    }
+    /** @param {import("@codemirror/view").ViewUpdate} update */
+    update(update) {
+      if (update.docChanged) return;
+      const before = update.startState.field(mermaidDiagramField, false);
+      const after = update.state.field(mermaidDiagramField, false);
+      if (!before || !after) return;
+      const block = after.blocks.find(
+        (b) =>
+          isDiagramDecorated(before.decorations, b) !==
+          isDiagramDecorated(after.decorations, b),
+      );
+      if (!block) return;
+      // Entering the block keeps its top edge where it was, so the caret does
+      // not move on screen. Only leaving it needs the correction below.
+      if (rangeActive(update.state, block.from, block.to)) return;
+      const expected = this.pointerY ?? this.caretY;
+      this.pointerY = null;
+      this.caretY = null;
+      if (expected == null) return;
+      update.view.requestMeasure({
+        read: () =>
+          update.view.coordsAtPos(update.state.selection.main.head)?.top ?? null,
+        write: (nowTop) => {
+          if (nowTop == null) return;
+          const delta = nowTop - expected;
+          if (Math.abs(delta) > 0.5) update.view.scrollDOM.scrollTop += delta;
+        },
+      });
+    }
+  },
+);
 
 /**
  * Enter an adjacent table from document focus. byLine covers
@@ -499,6 +781,9 @@ const tableEntryPlugin = ViewPlugin.fromClass(
  */
 export function markdownLivePreview(opts = {}) {
   const { resolveImage } = opts;
+  // Start the diagram engine with the editor: the download and parse overlap
+  // with the user reading, instead of blocking the first diagram.
+  loadMermaid().catch(() => {});
   const plugin = ViewPlugin.fromClass(
     class {
       /** @param {EditorView} view */
@@ -519,5 +804,13 @@ export function markdownLivePreview(opts = {}) {
     },
     { decorations: (v) => v.decorations },
   );
-  return [plugin, tableGridField, tableEntryKeymap, tableEntryPlugin];
+  return [
+    mermaidScrollGuard,
+    mermaidEntryKeymap,
+    plugin,
+    mermaidDiagramField,
+    tableGridField,
+    tableEntryKeymap,
+    tableEntryPlugin,
+  ];
 }

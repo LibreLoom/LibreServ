@@ -79,8 +79,8 @@ func CleanupOrphans(ctx context.Context, db *database.DB, st store.Store) (int64
 const attemptRetainSec = 24 * 3600
 
 // PruneExpired deletes rows whose TTL has passed: expired sign-in sessions,
-// expired admin sessions, spent/expired email verification tokens, and
-// rate-limit buckets idle for more than a day. Runs in the daily cleanup loop
+// expired admin sessions, spent/expired email tokens (verification and step-up),
+// and rate-limit buckets idle for more than a day. Runs in the daily cleanup loop
 // so auth tables do not grow without bound.
 func PruneExpired(ctx context.Context, db *database.DB) (int64, error) {
 	if db == nil {
@@ -93,7 +93,7 @@ func PruneExpired(ctx context.Context, db *database.DB) (int64, error) {
 	}{
 		{`DELETE FROM sessions WHERE expires_at < ?`, now},
 		{`DELETE FROM admin_sessions WHERE expires_at < ?`, now},
-		{`DELETE FROM email_verification_tokens WHERE expires_at < ?`, now},
+		{`DELETE FROM email_tokens WHERE expires_at < ?`, now},
 		{`DELETE FROM guess_attempts WHERE last < ?`, now - attemptRetainSec},
 		{`DELETE FROM register_attempts WHERE start < ?`, now - attemptRetainSec},
 	}

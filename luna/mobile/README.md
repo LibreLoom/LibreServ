@@ -1,10 +1,10 @@
 # Luna Mobile (Android)
 
-Photo and video backup for Luna. Sign in with an **access token** (paste, or scan the
-QR code from Luna -> Settings -> Security). Photos then back up
+Media backup for Luna. Sign in with an **access token** (paste, or scan the
+QR code from Luna -> Settings -> Security). Photos and videos then back up
 in the background through Luna's resumable chunked upload API.
 
-This app backs up photos to your Luna. First-time Luna setup uses
+This app backs up media to your Luna. First-time Luna setup uses
 the Ethernet cable and the address on the screen (or luna.local).
 
 ## Sign-in
@@ -20,17 +20,23 @@ where it was taken. That needs the photo-location permission (it comes with the
 photos-and-videos prompt); without it Android blanks the GPS location inside
 each photo it hands over.
 
+Android 14 and newer also offer **Allow limited access** on that prompt, which
+hands over only the photos and videos someone picks. Luna backs up those and
+nothing else, and says so in setup and on the Backup page, where **Allow all
+photos and videos** asks Android again for the rest. New photos are not
+included until that is allowed.
+
 ## Background backup
 
-Android's battery saver pauses apps. That stops photo backup. After sign-in,
+Android's battery saver pauses apps. That stops media backup. After sign-in,
 Luna asks Android to leave this app **Unrestricted** (Don't optimize). If that
-prompt is dismissed, open **Photo upload** and tap **Allow** next to
+prompt is dismissed, open **Backup** and tap **Allow** next to
 **Background upload**.
 
 The backup worker also runs as a short **foreground data-sync** job while
-photos are uploading, so Android does not kill the transfer.
+media is uploading, so Android does not kill the transfer.
 
-When and where photos save (Wi-Fi, charging, drive, folder) is in Settings.
+When and where media saves (Wi-Fi, charging, drive, folder) is in Settings.
 
 
 ## Rapid development

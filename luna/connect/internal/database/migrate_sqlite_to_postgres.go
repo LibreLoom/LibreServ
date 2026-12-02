@@ -49,7 +49,13 @@ func checkMigrateSource(src *DB) error {
 	if err := rejectOldDeviceModel(src); err != nil {
 		return err
 	}
-	return rejectOldLunaIdentities(src)
+	if err := rejectOldLunaIdentities(src); err != nil {
+		return err
+	}
+	if err := rejectOldSessionStepUp(src); err != nil {
+		return err
+	}
+	return rejectOldShareLinks(src)
 }
 
 func copyTableSQLiteToPostgres(src *sql.DB, dst *Tx, table string) (int, error) {

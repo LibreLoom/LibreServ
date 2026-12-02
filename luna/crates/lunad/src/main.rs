@@ -522,6 +522,10 @@ async fn async_main(started: std::time::Instant) -> anyhow::Result<()> {
         }
     }));
 
+    // Email backups: check the schedule every minute and run one due sync at a
+    // time. The tick walks each mounted drive's registry itself.
+    bg_tasks.push(lunad::mailbak::scheduler::spawn(&state));
+
     // luna-boot-ok confirms the boot after lunad is up, so look for it often
     // until a freshly installed OS image has settled. With no image waiting
     // the loop ends: an image installed later records this boot and only

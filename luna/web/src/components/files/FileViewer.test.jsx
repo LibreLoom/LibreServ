@@ -15,6 +15,16 @@ vi.mock("@libreloom/ui/context/ToastContext.jsx", () => ({
   }),
 }));
 
+// FileViewer warms the Mermaid engine when a Markdown file opens. The engine
+// needs a real layout to draw; the frame tests only care that the editor
+// mounts, so keep the renderer out of the test and make warm-up a no-op.
+vi.mock("./mermaidSvg.js", () => ({
+  warmMermaid: vi.fn().mockResolvedValue(true),
+  loadMermaid: vi.fn().mockResolvedValue({}),
+  cachedMermaidSvg: vi.fn(() => ""),
+  renderMermaidSvg: vi.fn().mockResolvedValue('<svg data-testid="mermaid-svg"></svg>'),
+}));
+
 // EuroOfficeHost pulls in auth/theme contexts, sockets, and the DocsAPI
 // script load; the fullscreen chrome tests only need to know the editor
 // subtree exists. The mock also captures props so tests can drive the

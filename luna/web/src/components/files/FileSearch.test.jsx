@@ -678,7 +678,7 @@ describe("FileSearch", () => {
     ]);
   });
 
-  it("keeps searching while Luna is still reading drives, and says so", async () => {
+  it("keeps searching while Luna is still indexing drives, and says so", async () => {
     let calls = 0;
     const { fetchMock } = renderSearch(
       [{ drive_id: "d1", path: "a/found.txt", parent: "a", name: "found.txt", kind: "file", size: 1, modified: 1, match: "name" }],
@@ -698,7 +698,7 @@ describe("FileSearch", () => {
     await waitFor(() => expect(searchCalls(fetchMock).length).toBeGreaterThanOrEqual(3), { timeout: 5000 });
     // The notice waits a moment so quick scans stay silent, then appears.
     await waitFor(
-      () => expect(document.querySelector("[data-slot=file-search-status]")).toHaveTextContent(/reading your drives/i),
+      () => expect(document.querySelector("[data-slot=file-search-status]")).toHaveTextContent(/indexing your drives/i),
       { timeout: 5000 },
     );
     // Once the scan is over it stops asking.
@@ -715,7 +715,25 @@ describe("FileSearch", () => {
     expect(searchCalls(fetchMock).length).toBe(settled);
   }, 15000);
 
-  it("explains an empty search while drives are still being read", async () => {
+  it("puts file indexing progress in the status chip", async () => {
+    renderSearch([], {
+      scan: {
+        scanning: false,
+        drives_total: 1,
+        drives_done: 1,
+        dirs_indexed: 10,
+        contents_reading: true,
+        contents_left: 36,
+      },
+    });
+    await openSearchOverlay();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search for a file" }), { target: { value: "zz" } });
+    const chip = await screen.findByRole("status", { name: /Indexing your files/i });
+    expect(chip).toHaveTextContent("36 left");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("explains an empty search while drives are still being indexed", async () => {
     renderSearch([], { scan: { scanning: true, drives_total: 1, drives_done: 0, dirs_indexed: 5 } });
     await openSearchOverlay();
     fireEvent.change(screen.getByRole("textbox", { name: "Search for a file" }), { target: { value: "zz" } });
@@ -723,7 +741,7 @@ describe("FileSearch", () => {
     expect(empty).toBeInTheDocument();
     // Scope to the empty state: the status pill carries similar words.
     expect(empty.closest('[data-slot="empty-state"]')).toHaveTextContent(
-      /still reading your drives/i,
+      /still indexing your drives/i,
     );
   });
 

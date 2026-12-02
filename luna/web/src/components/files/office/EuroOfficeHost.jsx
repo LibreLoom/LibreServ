@@ -151,7 +151,9 @@ export default function EuroOfficeHost({
   const [peers, setPeers] = useState(/** @type {{ peer_id: number, username: string }[]} */ ([]));
   const [selfPeerId, setSelfPeerId] = useState(/** @type {number | null} */ (null));
   const name = pathBasename(path) || path;
-  const uiTheme = resolvedTheme === "dark" ? "theme-dark" : "theme-light";
+  // The pack's Modern Dark / Modern Light themes are `theme-night` /
+  // `theme-white`; `theme-dark` / `theme-light` are the older editor styles.
+  const uiTheme = resolvedTheme === "dark" ? "theme-night" : "theme-white";
 
   useEffect(() => {
     // No room without a real file — an empty path 404s the upgrade, which

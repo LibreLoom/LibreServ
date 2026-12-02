@@ -26,6 +26,7 @@ function packReply(bytes) {
 
 beforeEach(() => {
   globalThis.fetch = vi.fn();
+  document.cookie = "luna_connect_csrf=csrf123; path=/";
 });
 
 afterEach(() => {
@@ -167,6 +168,7 @@ describe("private session routes", () => {
     expect(challengeUrl).toBe("/api/v1/cloud/lunas/L1/private/challenge");
     expect(challengeOpts.method).toBe("POST");
     expect(challengeOpts.credentials).toBe("include");
+    expect(challengeOpts.headers["X-CSRF-Token"]).toBe("csrf123");
 
     const opened = await source.privateOpen({ scope: "s1", challenge: "ab12", signature: "cd34" });
     expect(opened).toEqual({ token: "tok2", expiresAt: 1700001800 });
@@ -183,12 +185,12 @@ describe("private session routes", () => {
 
     expect(await source.privateChallenge()).toBe("ef56");
     expect(globalThis.fetch.mock.calls[0][0]).toBe("/api/v1/share/private/challenge");
-    expect(globalThis.fetch.mock.calls[0][1].headers).toEqual({ "X-Share-Token": "share-tok" });
+    expect(globalThis.fetch.mock.calls[0][1].headers).toEqual({ "X-Share-Token": "share-tok", "X-CSRF-Token": "csrf123" });
 
     await source.privateOpen({ scope: "s2", challenge: "ef56", signature: "99" });
     const [openUrl, openOpts] = globalThis.fetch.mock.calls[1];
     expect(openUrl).toBe("/api/v1/share/private/open");
-    expect(openOpts.headers).toEqual({ "X-Share-Token": "share-tok", "Content-Type": "application/json" });
+    expect(openOpts.headers).toEqual({ "X-Share-Token": "share-tok", "X-CSRF-Token": "csrf123", "Content-Type": "application/json" });
     expect(JSON.parse(openOpts.body)).toEqual({ scope: "s2", challenge: "ef56", signature: "99" });
   });
 

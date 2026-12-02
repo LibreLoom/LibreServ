@@ -55,6 +55,12 @@ Requires `Authorization: Bearer $CONNECT_ADMIN_TOKEN`.
 - Stripe integration enabled by config
 - Crypto wallet billing deferred (manual reconciliation)
 
+## Email
+
+Device email goes through Connect's SMTP relay, which forwards through Resend.
+A migration to Nightmail is planned but deliberately deferred; see
+[docs/nightmail-migration.md](docs/nightmail-migration.md).
+
 ## Permission / Consent Model
 
 - Secretless configs are visible to support staff by default

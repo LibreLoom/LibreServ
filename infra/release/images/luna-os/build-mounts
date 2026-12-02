@@ -1,0 +1,9 @@
+# Directories attached to every `podman build` of this image, as
+# <dir under the engine's cache dir>:<path in the build container>. podman build
+# can attach a host directory, not a named volume, so these live under
+# ~/.cache/libreserv-release/.
+#
+# The kernel stage compiles Linux from source (luna/os/build/kernel-build.sh).
+# Keeping its source and object tree makes a rebuild after a recipe edit
+# incremental instead of another full compile. Budget a few GB.
+kernel-build:/build

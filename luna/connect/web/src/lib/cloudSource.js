@@ -1,4 +1,4 @@
-import { api } from "../api.js";
+import { api, readCookie } from "../api.js";
 
 /** @typedef {{ name: string, data: Uint8Array }} CloudRecord */
 /**
@@ -91,6 +91,8 @@ async function fetchPack(url, headers) {
 async function postPrivate(url, headers, body) {
   /** @type {Record<string, string>} */
   const sent = { ...headers };
+  const csrf = readCookie("luna_connect_csrf");
+  if (csrf) sent["X-CSRF-Token"] = csrf;
   /** @type {RequestInit} */
   const init = { method: "POST", credentials: "include", headers: sent };
   if (body !== undefined) {
@@ -165,7 +167,7 @@ export function accountSource(lunaId) {
   });
 }
 
-/** GET /api/v1/share with header X-Share-Token -> { luna_id, luna_name, sent_by, scope: { kind, value }, expires_at }. */
+/** GET /api/v1/share with header X-Share-Token -> { luna_id, luna_name, sent_by, expires_at }. */
 export async function getShareInfo(token) {
   return api("/api/v1/share", { headers: { "X-Share-Token": token } });
 }

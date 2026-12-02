@@ -22,25 +22,41 @@ object BackupConfig {
     const val TIMEOUT_MESSAGE =
         "Luna didn't finish checking that folder in time. Check this phone's network connection and the drive on Luna's Files page, then try again."
 
+    fun isGranted(context: Context, permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    /** True when Luna may read photos and videos: all of them, or only the picked ones. */
     fun hasPhotoAccess(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= 33) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ==
-                PackageManager.PERMISSION_GRANTED
+            isGranted(context, Manifest.permission.READ_MEDIA_IMAGES) ||
+                isGranted(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
         } else {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                PackageManager.PERMISSION_GRANTED
+            isGranted(context, Manifest.permission.READ_EXTERNAL_STORAGE)
         }
     }
 
-    /** Photos, videos, and the location Android hides from them, asked together. */
-    fun mediaPermissions(): Array<String> {
+    /** True when Android shows Luna only the photos and videos someone picked. */
+    fun hasSelectedPhotosOnly(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= 34 &&
+            !isGranted(context, Manifest.permission.READ_MEDIA_IMAGES) &&
+            isGranted(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+
+    /** Photos and videos, including the picked-only access Android 14 added. */
+    fun photoPermissions(): Array<String> {
         val list = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 33) {
             list += Manifest.permission.READ_MEDIA_IMAGES
             list += Manifest.permission.READ_MEDIA_VIDEO
+            if (Build.VERSION.SDK_INT >= 34) list += Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
         } else {
             list += Manifest.permission.READ_EXTERNAL_STORAGE
         }
+        return list.toTypedArray()
+    }
+
+    /** Photos, videos, and the location Android hides from them, asked together. */
+    fun mediaPermissions(): Array<String> {
+        val list = photoPermissions().toMutableList()
         if (Build.VERSION.SDK_INT >= 29) list += Manifest.permission.ACCESS_MEDIA_LOCATION
         return list.toTypedArray()
     }
@@ -51,15 +67,29 @@ object BackupConfig {
 
     /** True when photos keep their GPS location when Luna reads them. */
     fun canReadOriginals(context: Context): Boolean =
-        Build.VERSION.SDK_INT >= 29 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_MEDIA_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
+        Build.VERSION.SDK_INT >= 29 && isGranted(context, Manifest.permission.ACCESS_MEDIA_LOCATION)
 
-    /** Media permissions this phone still lacks (videos and location can be missing after an update). */
-    fun missingMediaPermissions(context: Context): List<String> =
-        mediaPermissions().filter {
-            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+    /** Media permissions this phone can still add: videos and locations after an update. */
+    fun missingMediaPermissions(context: Context): List<String> {
+        // A picked-only grant already covers photos and videos; only the
+        // location inside them can still be added on its own. "Allow all" is
+        // offered on the Backup page.
+        if (hasSelectedPhotosOnly(context)) {
+            return if (Build.VERSION.SDK_INT >= 29 && !isGranted(context, Manifest.permission.ACCESS_MEDIA_LOCATION)) {
+                listOf(Manifest.permission.ACCESS_MEDIA_LOCATION)
+            } else {
+                emptyList()
+            }
         }
+        val wanted = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= 33) {
+            wanted += Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            wanted += Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (Build.VERSION.SDK_INT >= 29) wanted += Manifest.permission.ACCESS_MEDIA_LOCATION
+        return wanted.filter { !isGranted(context, it) }
+    }
 
     fun photosDeniedMessage(): String =
         "Luna needs access to the photos and videos on this phone. " +
@@ -78,7 +108,7 @@ object BackupConfig {
         if (driveId.isNullOrBlank()) {
             return Result(
                 false,
-                "No drive is chosen yet. Open Settings and pick the drive and folder where photos should go.",
+                "No drive is chosen yet. Open Settings and pick the drive and folder where media should go.",
             )
         }
         return timed { testBlocking(url, token, driveId, BackupPrefs.folderPrefix(context)) }
@@ -86,10 +116,10 @@ object BackupConfig {
 
     fun testForBackupNow(context: Context): Result {
         if (!BackupPrefs.setupComplete(context)) {
-            return Result(false, "Finish setup first. Luna needs a drive, a folder, and photo access before it can upload.")
+            return Result(false, "Finish setup first. Luna needs a drive, a folder, and access to your photos and videos before it can upload.")
         }
         if (!BackupPrefs.backupEnabled(context)) {
-            return Result(false, "Upload is paused. Turn on Upload automatically on the Photo upload page, then try Upload now.")
+            return Result(false, "Upload is paused. Turn on Upload automatically on the Backup page, then try Upload now.")
         }
         if (!hasPhotoAccess(context)) {
             return Result(false, photosDeniedMessage())
@@ -137,10 +167,11 @@ object BackupConfig {
                     false,
                     "Luna no longer shows the drive you picked. Make sure it is plugged in, or ask an Admin for access to it.",
                 )
+            drive.unavailableHelp?.let { return Result(false, it) }
             LunaApi.listFiles(baseUrl, token, driveId, folder)
             LunaApi.probeWrite(baseUrl, token, driveId, folder)
             val where = if (folder.isEmpty()) "${drive.label} (drive root)" else "${drive.label} / $folder"
-            Result(true, "Luna can save photos to $where.")
+            Result(true, "Luna can save media to $where.")
         } catch (e: Exception) {
             Result(false, LunaApi.describeError(e))
         }

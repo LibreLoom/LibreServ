@@ -487,13 +487,13 @@ pub fn run_all(
     active_states(db, now) != before
 }
 
-/// Turns off the share links of each person whose revocation Luna Connect has not confirmed yet.
-/// A call that fails stays pending, so the next sweep tries it again.
+/// Turns off the Luna's live share link for each person whose revocation Luna Connect has not
+/// confirmed yet. A call that fails stays pending, so the next sweep tries it again.
 pub fn revoke_pending_share_links(db: &crate::Db, store: &dyn CloudStore) {
     let pending = match db::pending_share_revokes(&lock(db)) {
         Ok(pending) => pending,
         Err(err) => {
-            tracing::warn!(error = %err, "could not list share links to turn off");
+            tracing::warn!(error = %err, "could not list the share link to turn off");
             return;
         }
     };

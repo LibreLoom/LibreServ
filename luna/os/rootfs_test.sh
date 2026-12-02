@@ -231,6 +231,34 @@ assert_file_has "$ROOT/os/build/validate-rootfs.sh" 'for _driver in aacraid hpsa
 	"image validation must prove the initramfs carries broad root-storage drivers"
 assert_file_has "$ROOT/os/lib/host-podman.sh" 'refresh=%s' \
 	"a requested package refresh must also invalidate the cached kernel image"
+# The kernel build skips the trees the image throws away, and must never skip a
+# root-disk driver: those ship inside the slot's initramfs.
+KERNEL="$ROOT/os/build/kernel-build.sh"
+PRUNE="$(sed -n '/^PRUNE_DIRS="/,/^"$/p' "$KERNEL")"
+[ -n "$PRUNE" ] || {
+	echo "FAIL: build/kernel-build.sh has no PRUNE_DIRS block" >&2
+	exit 1
+}
+for _d in drivers/gpu drivers/media sound drivers/net/wireless fs/nfs; do
+	case "$PRUNE" in
+	*"$_d"*) ;;
+	*)
+		echo "FAIL: the kernel build must not compile $_d: the image never ships it" >&2
+		exit 1
+		;;
+	esac
+done
+for _d in drivers/scsi drivers/block drivers/ata drivers/nvme drivers/mmc \
+	drivers/usb drivers/virtio drivers/firewire drivers/md; do
+	case "$PRUNE" in
+	*"$_d"*)
+		echo "FAIL: the kernel build must keep $_d: the slot's initramfs boots from it" >&2
+		exit 1
+		;;
+	esac
+done
+assert_file_has "$KERNEL" 'KERNEL_BUILD_DIR' \
+	"the kernel build must keep its source and object tree between builds"
 
 # cloudflared must be checked against its pinned SHA-256, on download and on
 # every cache hit; a bad cache entry is deleted.

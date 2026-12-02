@@ -33,17 +33,9 @@ describe("recentItemFromLocation", () => {
     expect(recentItemFromLocation({ pathname: "/settings" })).toBeNull();
   });
 
-  it("records a bare drive URL as a drive", () => {
-    expect(recentItemFromLocation({ pathname: "/files/d1" })).toEqual({
-      kind: "drive",
-      driveId: "d1",
-      path: "",
-    });
-    expect(recentItemFromLocation({ pathname: "/files/d1/" })).toEqual({
-      kind: "drive",
-      driveId: "d1",
-      path: "",
-    });
+  it("ignores a bare drive URL — drives are not recents", () => {
+    expect(recentItemFromLocation({ pathname: "/files/d1" })).toBeNull();
+    expect(recentItemFromLocation({ pathname: "/files/d1/" })).toBeNull();
   });
 
   it("records a folder when path is set", () => {
@@ -100,13 +92,13 @@ describe("recentItemFromLocation", () => {
     ).toEqual({ kind: "folder", driveId: "d1", path: "Documents" });
     expect(
       recentItemFromLocation({ pathname: "/files/d1", search: "?file=backup.dat" }),
-    ).toEqual({ kind: "drive", driveId: "d1", path: "" });
+    ).toBeNull();
   });
 
   it("ignores the skip-link hash", () => {
     expect(
       recentItemFromLocation({ pathname: "/files/d1", hash: "#main-content" }),
-    ).toEqual({ kind: "drive", driveId: "d1", path: "" });
+    ).toBeNull();
     // Trash browses as the `.luna-trash` folder — still not a recent item.
     expect(
       recentItemFromLocation({ pathname: "/files/d1", search: "?path=.luna-trash" }),
@@ -136,10 +128,10 @@ describe("recordRecentItem / readRecentItems", () => {
   });
 
   it("puts the newest item first and stamps it", () => {
-    recordRecentItem(USER, { kind: "drive", driveId: "d1", path: "" }, 1000);
+    recordRecentItem(USER, { kind: "file", driveId: "d1", path: "a.md" }, 1000);
     recordRecentItem(USER, { kind: "folder", driveId: "d1", path: "Docs" }, 2000);
     const items = readRecentItems(USER);
-    expect(items.map((i) => i.kind)).toEqual(["folder", "drive"]);
+    expect(items.map((i) => i.kind)).toEqual(["folder", "file"]);
     expect(items[0].at).toBe(2000);
   });
 
@@ -173,7 +165,7 @@ describe("recordRecentItem / readRecentItems", () => {
   });
 
   it("keeps separate lists per user", () => {
-    recordRecentItem("max", { kind: "drive", driveId: "d1", path: "" }, 1);
+    recordRecentItem("max", { kind: "file", driveId: "d1", path: "x.md" }, 1);
     recordRecentItem("jamie", { kind: "folder", driveId: "d2", path: "y" }, 1);
     expect(readRecentItems("max")[0].driveId).toBe("d1");
     expect(readRecentItems("jamie")[0].driveId).toBe("d2");
@@ -185,12 +177,24 @@ describe("recordRecentItem / readRecentItems", () => {
 
     seed([
       { kind: "file", driveId: "d1", path: "ok.md", at: 5 },
+      { kind: "drive", driveId: "d1", path: "", at: 4 },
       { kind: "mystery", driveId: "d1", path: "x", at: 5 },
       { kind: "file", driveId: "d1", path: "no-time.md" },
       "garbage",
       null,
     ]);
     expect(readRecentItems(USER)).toEqual([
+      { kind: "file", driveId: "d1", path: "ok.md", at: 5 },
+    ]);
+  });
+
+  it("purges drive rows an older version stored, not just hides them", () => {
+    seed([
+      { kind: "file", driveId: "d1", path: "ok.md", at: 5 },
+      { kind: "drive", driveId: "d1", path: "", at: 4 },
+    ]);
+    expect(readRecentItems(USER)).toHaveLength(1);
+    expect(JSON.parse(window.localStorage.getItem(KEY))).toEqual([
       { kind: "file", driveId: "d1", path: "ok.md", at: 5 },
     ]);
   });
@@ -217,13 +221,10 @@ describe("recentItemHref", () => {
     );
   });
 
-  it("opens folders and drives in the browser", () => {
+  it("opens folders in the browser", () => {
     expect(
       recentItemHref({ kind: "folder", driveId: "d1", path: "Documents" }),
     ).toBe("/files/d1?path=Documents");
-    expect(recentItemHref({ kind: "drive", driveId: "d1", path: "" })).toBe(
-      "/files/d1",
-    );
   });
 });
 
@@ -237,18 +238,6 @@ describe("recentItemName / recentItemLocationLine", () => {
     ).toBe("b");
   });
 
-  it("names a drive by its label", () => {
-    expect(
-      recentItemName({ kind: "drive", driveId: "d1", path: "" }, "Family photos"),
-    ).toBe("Family photos");
-    expect(
-      recentItemName({ kind: "drive", driveId: "d1", path: "", driveLabel: "Stick" }),
-    ).toBe("Stick");
-    expect(recentItemName({ kind: "drive", driveId: "d1", path: "" })).toBe(
-      "Drive",
-    );
-  });
-
   it("shows the drive and containing folder for context", () => {
     expect(
       recentItemLocationLine(
@@ -259,9 +248,6 @@ describe("recentItemName / recentItemLocationLine", () => {
     expect(
       recentItemLocationLine({ kind: "folder", driveId: "d1", path: "Office" }, "Docs"),
     ).toBe("Docs");
-    expect(
-      recentItemLocationLine({ kind: "drive", driveId: "d1", path: "" }),
-    ).toBeNull();
   });
 });
 

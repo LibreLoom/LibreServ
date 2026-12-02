@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Settings } from "lucide-react";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import FullscreenEditorFrame from "./FullscreenEditorFrame.jsx";
 
@@ -240,6 +241,40 @@ describe("FullscreenEditorFrame mobile bar", () => {
     const menu = await openMenu();
     await userEvent.click(within(menu).getByRole("menuitem", { name: /^Share/ }));
     expect(onShare).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the editor's own menu items between Save and Share, and runs the one picked", async () => {
+    stubPhoneViewport();
+    const onSettings = vi.fn();
+    const onSync = vi.fn();
+    render(
+      <ToastProvider>
+        <FullscreenEditorFrame
+          name="Fastmail.lunamailbak"
+          sessionKey="s"
+          onShare={vi.fn()}
+          menuItems={[
+            { value: "settings", label: "Settings", icon: Settings, onSelect: onSettings },
+            { value: "sync", label: "Sync now", onSelect: onSync },
+          ]}
+          onClose={vi.fn()}
+        >
+          {() => <div />}
+        </FullscreenEditorFrame>
+      </ToastProvider>,
+    );
+
+    const menu = await openMenu();
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items[0]).toHaveTextContent(/^Save/);
+    expect(items[1]).toHaveTextContent(/^Settings/);
+    expect(items[2]).toHaveTextContent(/^Sync now/);
+    expect(items[3]).toHaveTextContent(/^Share/);
+    expect(items[4]).toHaveTextContent(/^Close/);
+
+    await userEvent.click(within(menu).getByRole("menuitem", { name: /^Sync now/ }));
+    expect(onSync).toHaveBeenCalledTimes(1);
+    expect(onSettings).not.toHaveBeenCalled();
   });
 
   it("closes through the unsaved-changes guard from the menu's Close", async () => {

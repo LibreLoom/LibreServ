@@ -1,25 +1,28 @@
-//! Luna's secrets: the sign-in signing key, and sealing for secrets that
-//! live inside a user's own file.
+//! Luna's secrets: the sign-in signing key, one sign-in credential per email
+//! backup under `{data_dir}/mail-credentials/<file id>`, and sealing for
+//! secrets that live inside a user's own file.
 //!
 //! A secret that belongs to a file (a form's Stripe key) is sealed with this
 //! Luna's master key and saved next to that file, so it moves, renames and
 //! restores with the file. Only this Luna can open it; anyone who copies the
 //! file elsewhere sees ciphertext. The master key is a 0600 file in the data
-//! folder.
+//! folder. Every secret file Luna writes goes through [`write_private_file`].
 
 use std::fs;
-use std::io::Write;
-use std::path::Path;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{Key, KeyInit, XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::db;
+use crate::mailbak::auth::password::Credential;
 
 const JWT_FILE: &str = "jwt_secret";
 const MASTER_FILE: &str = "master_key";
@@ -27,12 +30,20 @@ const MASTER_FILE: &str = "master_key";
 const SEAL_VERSION: u8 = 1;
 const NONCE_LEN: usize = 24;
 
+/// Folder under the data directory holding one sign-in secret per email
+/// backup, named by the backup file's id.
+const MAIL_CREDENTIALS_DIR: &str = "mail-credentials";
+
+/// A file id longer than this is not one of Luna's; the ones it makes are 26
+/// characters.
+const MAX_FILE_ID_LEN: usize = 64;
+
 /// A private file written to a temp name, waiting to be renamed into place.
 /// Dropping it without [`commit`](Self::commit) or [`discard`](Self::discard)
 /// leaves the temp file behind, so call one of them.
 pub struct StagedFile {
-    path: std::path::PathBuf,
-    temp: std::path::PathBuf,
+    path: PathBuf,
+    temp: PathBuf,
 }
 
 impl StagedFile {
@@ -150,7 +161,7 @@ fn master_key(data_dir: &Path) -> anyhow::Result<Zeroizing<Vec<u8>>> {
     match fs::read(&path) {
         Ok(bytes) if bytes.len() == 32 => return Ok(Zeroizing::new(bytes)),
         Ok(_) => anyhow::bail!("Luna's secrets key is damaged."),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
     let bytes = Zeroizing::new(random_bytes(32));
@@ -216,6 +227,126 @@ pub fn open(
         .map(Zeroizing::new))
 }
 
+/// Save the sign-in secret for one email backup, replacing any earlier one.
+///
+/// The secret is written to a temporary file, synced, and renamed into place,
+/// so a crash leaves either the old credential or the new one, never half of
+/// each. The file is 0600 and sits in an owner-only folder.
+pub fn save_mail_credential(
+    data_dir: &Path,
+    file_id: &str,
+    credential: &Credential,
+) -> anyhow::Result<()> {
+    if credential.secret().is_empty() {
+        anyhow::bail!("refusing to save an empty email backup credential");
+    }
+    let path = mail_credential_path(data_dir, file_id)?;
+    if let Some(dir) = path.parent() {
+        ensure_private_dir(dir)?;
+    }
+    let mut bytes = serde_json::to_vec(&CredentialJson {
+        kind: credential.kind(),
+        secret: credential.secret(),
+    })?;
+    let written = write_secret_file(&path, &bytes);
+    bytes.zeroize();
+    written
+}
+
+/// Load the sign-in secret for one email backup. `None` means this Luna has no
+/// saved credential for the file, which is what a moved or restored backup
+/// looks like; a file that exists but cannot be read is an error.
+pub fn load_mail_credential(data_dir: &Path, file_id: &str) -> anyhow::Result<Option<Credential>> {
+    let path = mail_credential_path(data_dir, file_id)?;
+    let mut bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let stored: StoredCredential = match serde_json::from_slice(&bytes) {
+        Ok(stored) => stored,
+        Err(err) => {
+            bytes.zeroize();
+            return Err(err.into());
+        }
+    };
+    bytes.zeroize();
+    let secret = Zeroizing::new(stored.secret);
+    if secret.is_empty() {
+        anyhow::bail!("the email backup credential for {file_id} has no secret");
+    }
+    let Some(credential) = Credential::from_stored(&stored.kind, secret) else {
+        anyhow::bail!("the email backup credential for {file_id} has an unknown kind");
+    };
+    Ok(Some(credential))
+}
+
+/// Forget the sign-in secret for one email backup. A secret that is already
+/// gone is not an error: the caller is deleting the backup, and the secret
+/// must never outlive it.
+pub fn remove_mail_credential(data_dir: &Path, file_id: &str) -> anyhow::Result<()> {
+    let path = mail_credential_path(data_dir, file_id)?;
+    match fs::remove_file(&path) {
+        Ok(()) => crate::datadir::sync_parent_directory(&path)?,
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    Ok(())
+}
+
+/// The path of one email backup's credential.
+///
+/// The id comes from the backup file's `meta.file_id`, which is data from a
+/// file rather than a name Luna chose here: without the check, a crafted file
+/// could point the path at any other secret in the data directory.
+fn mail_credential_path(data_dir: &Path, file_id: &str) -> anyhow::Result<PathBuf> {
+    let well_formed = !file_id.is_empty()
+        && file_id.len() <= MAX_FILE_ID_LEN
+        && file_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !well_formed {
+        anyhow::bail!("invalid email backup file id");
+    }
+    Ok(data_dir.join(MAIL_CREDENTIALS_DIR).join(file_id))
+}
+
+/// Create the credentials folder owner-only. The credential files are 0600,
+/// but the folder closes the moment between a file being created and its mode
+/// being set.
+fn ensure_private_dir(dir: &Path) -> anyhow::Result<()> {
+    fs::create_dir_all(dir)?;
+    set_private_dir_mode(dir)
+}
+
+#[cfg(unix)]
+fn set_private_dir_mode(dir: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_private_dir_mode(_dir: &Path) -> anyhow::Result<()> {
+    Ok(())
+}
+
+/// A credential file about to be written. It borrows the secret, so saving
+/// does not make another copy that outlives the call.
+#[derive(Serialize)]
+struct CredentialJson<'a> {
+    kind: &'a str,
+    secret: &'a str,
+}
+
+/// A credential file read back. The secret is moved into a zeroizing buffer
+/// as soon as it is out of the JSON.
+#[derive(Deserialize)]
+struct StoredCredential {
+    kind: String,
+    secret: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +364,16 @@ mod tests {
                 Ok(c)
             })
             .unwrap()
+    }
+
+    fn credential_path(dir: &Path, file_id: &str) -> PathBuf {
+        dir.join(MAIL_CREDENTIALS_DIR).join(file_id)
+    }
+
+    fn read_credential(dir: &Path, file_id: &str) -> Credential {
+        load_mail_credential(dir, file_id)
+            .unwrap()
+            .expect("a saved credential")
     }
 
     #[test]
@@ -340,5 +481,146 @@ mod tests {
         *flipped.last_mut().unwrap() ^= 1;
         assert!(open(a.path(), "stripe-key", &flipped).unwrap().is_none());
         assert!(open(a.path(), "stripe-key", b"").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_mail_credential_round_trips_with_its_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        save_mail_credential(
+            dir.path(),
+            "k3j5h2g4m6n7p8q9r2s3t4u5v6",
+            &Credential::app_password("abcd efgh ijkl mnop"),
+        )
+        .unwrap();
+
+        let loaded = read_credential(dir.path(), "k3j5h2g4m6n7p8q9r2s3t4u5v6");
+        assert!(matches!(loaded, Credential::Password(_)));
+        assert_eq!(loaded.kind(), "password");
+        assert_eq!(
+            loaded.secret(),
+            "abcdefghijklmnop",
+            "the display spaces of an app password are not part of the secret"
+        );
+
+        save_mail_credential(
+            dir.path(),
+            "k3j5h2g4m6n7p8q9r2s3t4u5v7",
+            &Credential::microsoft_refresh("refresh-token"),
+        )
+        .unwrap();
+        let token = read_credential(dir.path(), "k3j5h2g4m6n7p8q9r2s3t4u5v7");
+        assert!(matches!(token, Credential::MicrosoftRefresh(_)));
+        assert_eq!(token.kind(), "microsoft_refresh");
+        assert_eq!(token.secret(), "refresh-token");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mail_credential_and_its_folder_are_private() {
+        let dir = tempfile::tempdir().unwrap();
+        save_mail_credential(dir.path(), "abc", &Credential::password("secret")).unwrap();
+        assert_eq!(mode(&credential_path(dir.path(), "abc")), 0o600);
+        assert_eq!(
+            mode(&dir.path().join(MAIL_CREDENTIALS_DIR)),
+            0o700,
+            "the folder must not be readable while a credential is written"
+        );
+    }
+
+    #[test]
+    fn a_second_save_replaces_the_credential_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        save_mail_credential(
+            dir.path(),
+            "abc",
+            &Credential::password("first, much longer secret"),
+        )
+        .unwrap();
+        save_mail_credential(dir.path(), "abc", &Credential::microsoft_refresh("second")).unwrap();
+
+        let raw = fs::read(credential_path(dir.path(), "abc")).unwrap();
+        let text = std::str::from_utf8(&raw).unwrap();
+        assert!(
+            !text.contains("first"),
+            "the old secret must not survive in the file: {text}"
+        );
+        assert_eq!(read_credential(dir.path(), "abc").secret(), "second");
+
+        let leftovers: Vec<_> = fs::read_dir(dir.path().join(MAIL_CREDENTIALS_DIR))
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "the atomic write must rename its temp file away"
+        );
+    }
+
+    #[test]
+    fn a_missing_credential_is_none_and_removing_one_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_mail_credential(dir.path(), "abc").unwrap().is_none());
+        assert!(remove_mail_credential(dir.path(), "abc").is_ok());
+
+        save_mail_credential(dir.path(), "abc", &Credential::password("secret")).unwrap();
+        remove_mail_credential(dir.path(), "abc").unwrap();
+        assert!(load_mail_credential(dir.path(), "abc").unwrap().is_none());
+        assert!(!credential_path(dir.path(), "abc").exists());
+        assert!(remove_mail_credential(dir.path(), "abc").is_ok());
+    }
+
+    #[test]
+    fn a_file_id_cannot_reach_outside_the_credentials_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let too_long = "x".repeat(MAX_FILE_ID_LEN + 1);
+        for file_id in ["", "..", "../jwt_secret", "a/b", "a.xyz", too_long.as_str()] {
+            let credential = Credential::password("secret");
+            assert!(
+                save_mail_credential(dir, file_id, &credential).is_err(),
+                "save must refuse the id {file_id:?}"
+            );
+            assert!(
+                load_mail_credential(dir, file_id).is_err(),
+                "load must refuse the id {file_id:?}"
+            );
+            assert!(
+                remove_mail_credential(dir, file_id).is_err(),
+                "remove must refuse the id {file_id:?}"
+            );
+        }
+        assert!(!dir.join("jwt_secret").exists());
+        assert!(!dir.join(MAIL_CREDENTIALS_DIR).exists());
+    }
+
+    #[test]
+    fn a_corrupt_or_empty_credential_is_an_error_not_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = credential_path(dir.path(), "abc");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        for contents in [
+            &b"not json"[..],
+            br#"{"kind":"cookie","secret":"crumbs"}"#,
+            br#"{"kind":"password","secret":""}"#,
+        ] {
+            fs::write(&path, contents).unwrap();
+            assert!(
+                load_mail_credential(dir.path(), "abc").is_err(),
+                "must refuse the credential {contents:?}"
+            );
+        }
+
+        assert!(
+            save_mail_credential(dir.path(), "abc", &Credential::password("")).is_err(),
+            "an empty secret is never saved"
+        );
+        fs::write(&path, br#"{"kind":"password","secret":"abcd efgh"}"#).unwrap();
+        assert_eq!(
+            read_credential(dir.path(), "abc").secret(),
+            "abcd efgh",
+            "a stored secret is loaded exactly as it was saved"
+        );
     }
 }

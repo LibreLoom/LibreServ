@@ -8,28 +8,29 @@ import (
 	"strings"
 	"testing"
 
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/mail"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/providers"
 )
 
 func seedSMTPProvider(t *testing.T, h AccountHandler) {
 	t.Helper()
-	_, err := providers.NewService(h.DB).Create("smtp", "Resend",
-		map[string]string{"api_key": "re_test"},
-		map[string]string{"from_email": "Luna Connect <noreply@test.example>"},
+	_, err := providers.NewService(h.DB).Create("smtp", "Nightmail",
+		map[string]string{"api_key": "nm_test"},
+		map[string]string{"from_email": "Luna Connect <noreply@mail.libreloom.org>"},
 		true)
 	if err != nil {
 		t.Fatalf("seed smtp: %v", err)
 	}
 }
 
-func withMockResend(t *testing.T, h *AccountHandler) *httptest.Server {
+func withMockNightmail(t *testing.T, h *AccountHandler) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"id":"email_test"}`))
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"id":"email_test","status":"queued"}`))
 	}))
 	t.Cleanup(srv.Close)
-	h.Resend = providers.NewResendClientWithBaseURL(nil, srv.URL)
+	h.Mail = &mail.Client{DB: h.DB, BaseURL: srv.URL, HTTP: srv.Client()}
 	return srv
 }
 
@@ -37,7 +38,7 @@ func TestRegisterCreatesVerificationToken(t *testing.T) {
 	d := testDeps(t)
 	acct := AccountHandler{Deps: d}
 	seedSMTPProvider(t, acct)
-	withMockResend(t, &acct)
+	withMockNightmail(t, &acct)
 
 	cookie := registerUnverifiedAccount(t, acct, "new@example.com")
 	if cookie == nil {
@@ -54,7 +55,7 @@ func TestRegisterCreatesVerificationToken(t *testing.T) {
 
 	var n int
 	if err := acct.DB.QueryRow(
-		`SELECT count(*) FROM email_verification_tokens WHERE account_id = (SELECT id FROM accounts WHERE email = ?)`,
+		`SELECT count(*) FROM email_tokens WHERE account_id = (SELECT id FROM accounts WHERE email = ?)`,
 		"new@example.com",
 	).Scan(&n); err != nil {
 		t.Fatal(err)
@@ -68,27 +69,20 @@ func TestVerifyEmailMarksVerified(t *testing.T) {
 	d := testDeps(t)
 	acct := AccountHandler{Deps: d}
 	seedSMTPProvider(t, acct)
-	withMockResend(t, &acct)
+	withMockNightmail(t, &acct)
 	_ = registerUnverifiedAccount(t, acct, "v@example.com")
 
-	var accountID, tokenHash string
-	if err := acct.DB.QueryRow(
-		`SELECT a.id, t.token_hash FROM accounts a
-		 JOIN email_verification_tokens t ON t.account_id = a.id
-		 WHERE a.email = ?`, "v@example.com",
-	).Scan(&accountID, &tokenHash); err != nil {
+	var accountID string
+	if err := acct.DB.QueryRow(`SELECT id FROM accounts WHERE email = ?`, "v@example.com").Scan(&accountID); err != nil {
 		t.Fatal(err)
 	}
 
-	// Reconstruct is impossible from hash — mint a known token for verify.
-	raw := "known-verify-token"
-	_, _ = acct.DB.Exec(`DELETE FROM email_verification_tokens WHERE account_id = ?`, accountID)
-	tok, err := acct.createEmailVerificationToken(t.Context(), accountID)
+	// The raw token is only in the email; mint a known one for the verify call.
+	_, _ = acct.DB.Exec(`DELETE FROM email_tokens WHERE account_id = ?`, accountID)
+	tok, err := acct.createEmailToken(t.Context(), accountID, emailPurposeVerify, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = raw
-	_ = tokenHash
 
 	req := httptest.NewRequest(http.MethodPost, "/account/verify-email",
 		bytes.NewBufferString(`{"token":"`+tok+`"}`))
@@ -132,7 +126,7 @@ func TestUpdateEmailChangesAddressAndReissuesToken(t *testing.T) {
 	d := testDeps(t)
 	acct := AccountHandler{Deps: d}
 	seedSMTPProvider(t, acct)
-	withMockResend(t, &acct)
+	withMockNightmail(t, &acct)
 	cookie := registerUnverifiedAccount(t, acct, "typo@example.com")
 
 	req := httptest.NewRequest(http.MethodPost, "/account/email",
@@ -152,7 +146,7 @@ func TestUpdateEmailChangesAddressAndReissuesToken(t *testing.T) {
 
 	var n int
 	_ = acct.DB.QueryRow(
-		`SELECT count(*) FROM email_verification_tokens WHERE account_id = (SELECT id FROM accounts WHERE email = ?)`,
+		`SELECT count(*) FROM email_tokens WHERE account_id = (SELECT id FROM accounts WHERE email = ?)`,
 		"fixed@example.com",
 	).Scan(&n)
 	if n != 1 {

@@ -8,6 +8,15 @@ import FileOpsDock from "../components/files/fileOps/FileOpsDock.jsx";
 import { FileOpsProvider } from "../context/FileOpsContext.jsx";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 
+// Opening a .md file warms the Mermaid engine; these page tests only need the
+// editor to mount, so keep the real renderer out.
+vi.mock("mermaid", () => ({
+  default: {
+    initialize: vi.fn(),
+    render: vi.fn().mockResolvedValue({ svg: "<svg></svg>" }),
+  },
+}));
+
 function filesPath(url) {
   try {
     return new URL(String(url), "http://luna.test").searchParams.get("path") || "";
@@ -199,6 +208,20 @@ describe("FilePage", () => {
     expect(screen.getByRole("button", { name: "Back up Photos Drive" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Share this folder/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /Open as a folder on a computer/i })).not.toBeInTheDocument();
+  });
+
+  it("tells an Admin to plug in a protected drive and unlock it", async () => {
+    stubFilesApi({
+      __drives: [{
+        id: "d1", label: "Photos Drive", state: "missing", fs_type: "crypto_LUKS",
+        encrypted: true, locked: true, mounted: false,
+      }],
+    });
+    renderFiles();
+    expect(await screen.findByText("Drive unplugged")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Plug it in, then unlock it with its password\./),
+    ).toBeInTheDocument();
   });
 
   it("shows only the upload surface for an upload-only member grant", async () => {

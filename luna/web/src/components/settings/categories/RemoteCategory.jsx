@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Globe2 } from "lucide-react";
 import { Link } from "react-router-dom";
+import Button from "@libreloom/ui/components/ui/Button.jsx";
+import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import PathTrail from "@libreloom/ui/components/common/PathTrail.jsx";
 import CopyableValue from "@libreloom/ui/components/ui/CopyableValue.jsx";
-import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
@@ -22,6 +23,10 @@ const STATUS = {
   revoked: { label: "Reconnect required", variant: "error" },
 };
 
+/**
+ * The state of this Luna's link to Luna Connect, and the one thing to do about
+ * it: pair, wait, reconnect, or manage the address.
+ */
 export default function RemoteCategory() {
   const status = useQuery({
     queryKey: ["connect-status"],
@@ -44,137 +49,176 @@ export default function RemoteCategory() {
   const tunnelWarn = connected && !hardError ? (s.tunnel_error || "") : "";
   // A saved "bound" state with no working credential is not a connection: never a green pill.
   const shownState = state === "bound" && !connected ? "unbound" : state;
-  const pill = STATUS[shownState];
+  const pill = status.isError
+    ? { label: "Couldn't check", variant: "muted" }
+    : STATUS[shownState];
   const isAdmin = useOptionalAuth()?.user?.role === "admin";
+  const tokenSet = Boolean(s.device_token_set);
 
   return (
-    <div className="space-y-5">
-      <SettingsCard
-        icon={Globe2}
-        title="Luna Connect"
-        headerActions={<Pill variant={pill.variant}>{pill.label}</Pill>}
-      >
-        <div className="space-y-4 px-4 pb-4">
-          <div
-            className="surface-primary rounded-large-element px-4 py-4 space-y-2 pop-in"
-            aria-labelledby="luna-connect-public-address-label"
-          >
-            <p
-              id="luna-connect-public-address-label"
-              className="font-mono text-xs text-secondary"
+    <SettingsCard
+      icon={Globe2}
+      title="Luna Connect"
+      headerActions={<Pill variant={pill.variant}>{pill.label}</Pill>}
+    >
+      <div className="space-y-4 px-4 pb-4">
+        {status.isPending ? (
+          <p className="text-primary text-sm leading-relaxed" role="status">
+            Checking this Luna&apos;s pairing with Luna Connect.
+          </p>
+        ) : status.isError ? (
+          <PageNotice variant="error">
+            <p>Luna couldn&apos;t load the pairing state.</p>
+            <Button
+              variant="outline"
+              surface="primary"
+              size="sm"
+              onClick={() => status.refetch()}
             >
-              Public address
-            </p>
-
-            {hardError ? (
-              <div
-                className="rounded-large-element border-2 border-error/30 bg-error/20 px-3 py-3 space-y-2"
-                role="alert"
+              Try again
+            </Button>
+          </PageNotice>
+        ) : (
+          <>
+            <div
+              className="surface-primary rounded-large-element px-4 py-4 space-y-2 pop-in"
+              aria-labelledby="luna-connect-public-address-label"
+            >
+              <p
+                id="luna-connect-public-address-label"
+                className="font-mono text-xs text-secondary"
               >
-                <p className="text-sm text-secondary leading-relaxed">
-                  {revoked ? (
+                Public address
+              </p>
+
+              {hardError ? (
+                <div
+                  className="rounded-large-element border-2 border-error/30 bg-error/20 px-3 py-3 space-y-2"
+                  role="alert"
+                >
+                  <p className="text-sm text-secondary leading-relaxed">
+                    {revoked ? (
+                      <>
+                        Reconnect this Luna on the{" "}
+                        <a
+                          className="underline"
+                          href={LUNA_CONNECT_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          Luna Connect website
+                        </a>
+                        .
+                      </>
+                    ) : (
+                      hardError
+                    )}
+                  </p>
+                  {isAdmin && connectError && !revoked ? (
+                    <Button variant="outline" surface="primary" asChild>
+                      <Link to="/settings#about">
+                        Open Device token
+                        <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
+                      </Link>
+                    </Button>
+                  ) : null}
+                </div>
+              ) : address ? (
+                <CopyableValue
+                  value={address}
+                  copyLabel="Copy address"
+                  ariaLabel="Luna Connect address"
+                  surface="primary"
+                />
+              ) : (
+                <div className="space-y-1">
+                  <p className="font-mono text-lg leading-snug text-secondary">
+                    No public address yet
+                  </p>
+                  <p className="font-mono text-sm text-secondary break-all">
+                    <TermHint
+                      content="The short name you pick on Luna Connect becomes the first part of this address, for example kitchen in kitchen.luna.servers.libreloom.org."
+                      surface="primary"
+                    >
+                      yourname
+                    </TermHint>
+                    .luna.servers.libreloom.org
+                  </p>
+                </div>
+              )}
+
+              {tunnelWarn ? (
+                <div
+                  className="rounded-large-element border-2 border-warning/30 bg-warning/20 px-3 py-3"
+                  role="status"
+                >
+                  <p className="text-sm text-secondary leading-relaxed">{tunnelWarn}</p>
+                </div>
+              ) : null}
+            </div>
+
+            {!connected && !hardError ? (
+              <p className="text-primary text-sm leading-relaxed">
+                {state === "pairing" ? (
+                  "Luna Connect is waiting for Luna to finish pairing."
+                ) : isAdmin ? (
+                  tokenSet ? (
                     <>
-                      Reconnect this Luna on the{" "}
-                      <a
-                        className="underline"
-                        href={LUNA_CONNECT_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        Luna Connect website
-                      </a>
-                      .
+                      Pair this Luna in Luna Connect with its device token, set in{" "}
+                      <PathTrail
+                        steps={["Settings", "About", "Advanced", "Device token"]}
+                      />
+                      . If your account still lists this Luna, disconnect it there first.
                     </>
                   ) : (
-                    hardError
-                  )}
-                </p>
-                {isAdmin && connectError && !revoked ? (
-                  <Button variant="outline" surface="primary" asChild>
-                    <Link to="/settings#about">
-                      Open Device token
-                      <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
-                    </Link>
-                  </Button>
-                ) : null}
-              </div>
-            ) : address ? (
-              <CopyableValue
-                value={address}
-                copyLabel="Copy address"
-                ariaLabel="Luna Connect address"
-                surface="primary"
-              />
-            ) : (
-              <div className="space-y-1">
-                <p className="font-mono text-lg leading-snug text-secondary">
-                  No public address yet
-                </p>
-                <p className="font-mono text-sm text-secondary break-all">
-                  <TermHint
-                    content="The short name you pick on Luna Connect becomes the first part of this address, for example kitchen in kitchen.luna.servers.libreloom.org."
-                    surface="primary"
-                  >
-                    yourname
-                  </TermHint>
-                  .luna.servers.libreloom.org
-                </p>
-              </div>
-            )}
-
-            {tunnelWarn ? (
-              <div
-                className="rounded-large-element border-2 border-warning/30 bg-warning/20 px-3 py-3"
-                role="status"
-              >
-                <p className="text-sm text-secondary leading-relaxed">{tunnelWarn}</p>
-              </div>
+                    <>
+                      Set the device token in{" "}
+                      <PathTrail steps={["Settings", "About", "Advanced"]} /> first.
+                    </>
+                  )
+                ) : (
+                  "An Admin can pair this Luna from Luna Connect."
+                )}
+              </p>
             ) : null}
-          </div>
 
-          {!connected && !hardError && status.data ? (
-            <p className="text-primary text-sm leading-relaxed">
-              {state === "pairing"
-                ? "Luna Connect is waiting for Luna to finish pairing."
-                : isAdmin
-                  ? <>Pair this Luna in Luna Connect with its device token, set in <PathTrail steps={["Settings", "About", "Advanced", "Device token"]} />.</>
-                  : "An Admin can pair this Luna from Luna Connect."}
-            </p>
-          ) : null}
-
-          {connected ? (
-            <>
-              {address ? (
-                <p className="text-primary text-sm leading-relaxed">
-                  To change this address, open <PathTrail steps={["Luna Connect", "Devices", "Change address"]} />.
-                </p>
-              ) : (
-                <p className="text-primary text-sm leading-relaxed">
-                  Pick a name on Luna Connect. The address shows here when it is ready.
-                </p>
-              )}
-              <Button variant="outline" fullWidth asChild className="justify-between">
+            {connected ? (
+              <>
+                {address ? (
+                  <p className="text-primary text-sm leading-relaxed">
+                    To change this address, open{" "}
+                    <PathTrail steps={["Luna Connect", "Devices", "Change address"]} />.
+                  </p>
+                ) : (
+                  <p className="text-primary text-sm leading-relaxed">
+                    Pick a name on Luna Connect. The address shows here when it is ready.
+                  </p>
+                )}
+                <Button variant="outline" fullWidth asChild className="justify-between">
+                  <a href={LUNA_CONNECT_URL} target="_blank" rel="noopener noreferrer">
+                    <span>Manage on Luna Connect</span>
+                    <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
+                  </a>
+                </Button>
+              </>
+            ) : isAdmin && !tokenSet ? (
+              <Button variant="primary" fullWidth asChild className="justify-between pop-in">
+                <Link to="/settings#about">
+                  <span>Open Device token</span>
+                  <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
+                </Link>
+              </Button>
+            ) : (
+              <Button variant="primary" fullWidth asChild className="justify-between pop-in">
                 <a href={LUNA_CONNECT_URL} target="_blank" rel="noopener noreferrer">
-                  <span>Manage on Luna Connect</span>
+                  <span>Open Luna Connect</span>
                   <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
                 </a>
               </Button>
-            </>
-          ) : (
-            <Button
-              variant="primary"
-              fullWidth
-              asChild
-              className="justify-between pop-in"
-            >
-              <a href={LUNA_CONNECT_URL} target="_blank" rel="noopener noreferrer">
-                <span>Open Luna Connect</span>
-                <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
-              </a>
-            </Button>
-          )}
-        </div>
-      </SettingsCard>
-    </div>
+            )}
+          </>
+        )}
+      </div>
+    </SettingsCard>
   );
 }

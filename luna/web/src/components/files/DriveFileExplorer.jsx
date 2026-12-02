@@ -88,6 +88,7 @@ import {
  *   headerExtra?: import("react").ReactNode,
  *   viewerPath?: string | null,
  *   onViewerPathChange?: (next: string | null) => void,
+ *   initialMessageId?: number | null,
  *   emptyTitle?: string,
  * }} props
  */
@@ -108,6 +109,7 @@ export default function DriveFileExplorer({
   headerExtra = null,
   viewerPath: controlledViewerPath,
   onViewerPathChange,
+  initialMessageId = null,
 }) {
   const source = useFileSource();
   // Link guests run this same explorer over /s/{token} — the source carries
@@ -965,6 +967,7 @@ export default function DriveFileExplorer({
         driveId={driveId}
         path={viewerPath || ""}
         name={viewerPath === "" && source.isFile ? driveLabel : undefined}
+        initialMessageId={initialMessageId}
         canWrite={!inTrash && (guest
           ? (guestCaps & CAP.EDIT) !== 0
           : isAdmin || (capsForPath(viewerPath || "") & CAP.EDIT) !== 0)}

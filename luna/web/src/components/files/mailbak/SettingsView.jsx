@@ -1,0 +1,549 @@
+// Settings for one email backup. Every control saves itself: the steps are the
+// same components the wizard uses, with the settings card as the outer surface,
+// so changing a folder or a switch is one small write, not a second wizard.
+import { useCallback, useEffect, useRef, useState } from "react";
+import PropTypes from "prop-types";
+import { ChevronLeft } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import Button from "@libreloom/ui/components/ui/Button.jsx";
+import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
+import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
+import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
+import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
+import Pill from "@libreloom/ui/components/common/Pill.jsx";
+import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
+import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
+import SettingsRow from "@libreloom/ui/components/settings/SettingsRow.jsx";
+import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
+import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
+import { apiErrorMessage } from "../../../lib/api.js";
+import { putSettings, setCredentials, stopSyncing as stopSync } from "./api.js";
+import { invalidateAll, useCompact, useSettings, useStorage } from "./queries.js";
+import { formatAgo, formatBytes } from "./format.js";
+import FoldersStep from "./steps/FoldersStep.jsx";
+import ScheduleStep from "./steps/ScheduleStep.jsx";
+import SearchStep from "./steps/SearchStep.jsx";
+import SignInStep from "./steps/SignInStep.jsx";
+import TestStep from "./steps/TestStep.jsx";
+
+/** The keys GET and PUT /settings share, in one place for the save body. */
+const SETTING_KEYS = ["folders", "schedule", "paused", "index_search", "index_ocr", "index_photos"];
+
+const SIGNIN_LABELS = {
+  app_password: "App password",
+  microsoft: "Microsoft sign-in",
+  password: "Password",
+};
+
+const SIGNIN_ACTIONS = {
+  app_password: "Change app password",
+  microsoft: "Sign in again",
+  password: "Edit server details",
+};
+
+/** How long a change waits before its write, so two quick toggles are one save. */
+const SAVE_DELAY_MS = 400;
+
+/** The step components run here in settings mode; the const type keeps that literal. */
+const SETTINGS_MODE = /** @type {"settings"} */ ("settings");
+
+/**
+ * The settings body, without the fields a separate route owns.
+ * @param {Record<string, any>} settings
+ */
+function settingsBody(settings) {
+  const body = {};
+  for (const key of SETTING_KEYS) {
+    if (settings[key] !== undefined) body[key] = settings[key];
+  }
+  return body;
+}
+
+/**
+ * The credential body for PUT /setup/credentials. Microsoft's token was saved
+ * by the device-code poll, so its body is empty; a generic server also sends
+ * the fields the person may have edited.
+ * @param {Record<string, any> | null} draft
+ */
+function credentialsBody(draft) {
+  if (!draft) return {};
+  if (draft.signin === "microsoft") return {};
+  if (draft.signin === "password") {
+    return {
+      password: draft.password,
+      host: draft.host,
+      port: draft.port === "" || draft.port == null ? undefined : Number(draft.port),
+      security: draft.security,
+      username: draft.username,
+    };
+  }
+  return { password: draft.password };
+}
+
+/** The back arrow and the page title, shared by every state of the view.
+ * @param {{ onBack?: () => void }} props
+ */
+function SettingsHeader({ onBack }) {
+  return (
+    <div className="flex items-center gap-2">
+      <Button
+        variant="ghost"
+        size="icon"
+        surface="primary"
+        aria-label="Back to mail"
+        onClick={onBack}
+      >
+        <ChevronLeft size={ICON_SIZE.lg} aria-hidden="true" />
+      </Button>
+      <h3 className="font-mono text-lg">Settings</h3>
+    </div>
+  );
+}
+
+SettingsHeader.propTypes = {
+  onBack: PropTypes.func,
+};
+
+/**
+ * @param {{
+ *   file: { driveId: string, path: string },
+ *   canWrite: boolean,
+ *   onBack?: () => void,
+ *   goTo?: (view: string, params?: Record<string, any>) => void,
+ *   status?: Record<string, any>,
+ * }} props
+ */
+export default function SettingsView({ file, canWrite, onBack, goTo, status }) {
+  const settingsQuery = useSettings(file);
+  // Only the file totals are shown here, so ask for the smallest grouping.
+  const storageQuery = useStorage(file, "year");
+
+  const rootClass = "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto";
+
+  if (settingsQuery.isPending || storageQuery.isPending) {
+    return (
+      <div className={rootClass}>
+        <SettingsHeader onBack={onBack} />
+        <div className="flex min-h-[30vh] items-center justify-center">
+          <Spinner size="md" decorative />
+        </div>
+      </div>
+    );
+  }
+
+  const error = settingsQuery.error || storageQuery.error;
+  if (error) {
+    return (
+      <div className={rootClass}>
+        <SettingsHeader onBack={onBack} />
+        <PageNotice variant="error">
+          <p>{apiErrorMessage(error, "Could not load the settings.")}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            surface="primary"
+            onClick={() => {
+              settingsQuery.refetch();
+              storageQuery.refetch();
+            }}
+          >
+            Retry
+          </Button>
+        </PageNotice>
+      </div>
+    );
+  }
+
+  return (
+    <SettingsBody
+      file={file}
+      canWrite={canWrite}
+      onBack={onBack}
+      goTo={goTo}
+      status={status}
+      initialSettings={settingsQuery.data}
+      storage={storageQuery.data}
+    />
+  );
+}
+
+SettingsView.propTypes = {
+  file: PropTypes.shape({ driveId: PropTypes.string, path: PropTypes.string }).isRequired,
+  canWrite: PropTypes.bool,
+  onBack: PropTypes.func,
+  goTo: PropTypes.func,
+  status: PropTypes.object,
+};
+
+/**
+ * @param {{
+ *   file: { driveId: string, path: string },
+ *   canWrite: boolean,
+ *   onBack?: () => void,
+ *   goTo?: (view: string, params?: Record<string, any>) => void,
+ *   status?: Record<string, any>,
+ *   initialSettings: Record<string, any>,
+ *   storage: Record<string, any>,
+ * }} props
+ */
+function SettingsBody({
+  file,
+  canWrite,
+  onBack,
+  goTo,
+  status,
+  initialSettings,
+  storage,
+}) {
+  const queryClient = useQueryClient();
+  const { addToast } = useToast();
+  const compact = useCompact(file);
+  const [draft, setDraft] = useState(initialSettings);
+  const [connectionOpen, setConnectionOpen] = useState(false);
+  const [connectionDraft, setConnectionDraft] = useState(null);
+  const [connectionError, setConnectionError] = useState(null);
+  const [savingConnection, setSavingConnection] = useState(false);
+  const [signInValid, setSignInValid] = useState(false);
+  const [stopOpen, setStopOpen] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState(null);
+
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const timerRef = useRef(null);
+  /** The last body queued or sent, so a flush does not send it twice. */
+  const savedRef = useRef("");
+  const flushRef = useRef(() => {});
+
+  const saveNow = useCallback(
+    (body) => {
+      const serialized = JSON.stringify(body);
+      if (serialized === savedRef.current) return Promise.resolve();
+      savedRef.current = serialized;
+      return putSettings(file, body).then(() => invalidateAll(queryClient, file)).catch((err) => {
+        savedRef.current = "";
+        throw err;
+      });
+    },
+    [file, queryClient],
+  );
+
+  const saveLater = useCallback(
+    (next) => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        saveNow(settingsBody(next)).catch((err) => {
+          addToast({
+            type: "error",
+            message: "Could not save your settings.",
+            description: apiErrorMessage(err, "Change it again to retry."),
+          });
+        });
+      }, SAVE_DELAY_MS);
+    },
+    [addToast, saveNow],
+  );
+
+  const changeSettings = useCallback(
+    (patch) => {
+      const next = { ...draftRef.current, ...patch };
+      draftRef.current = next;
+      setDraft(next);
+      saveLater(next);
+    },
+    [saveLater],
+  );
+
+  // Leaving the view must not drop the last toggle that is still waiting.
+  flushRef.current = () => {
+    if (!timerRef.current) return;
+    clearTimeout(timerRef.current);
+    timerRef.current = null;
+    saveNow(settingsBody(draftRef.current)).catch((err) => {
+      addToast({
+        type: "error",
+        message: "Could not save your settings.",
+        description: apiErrorMessage(err, "Change it again in Settings."),
+      });
+    });
+  };
+  useEffect(() => () => flushRef.current(), []);
+
+  const counts = status?.counts || {};
+  const leftCount = Number(counts.left) || 0;
+  const skippedCount = Number(counts.skipped) || 0;
+  const reclaimable = Number(storage?.reclaimable_bytes) || 0;
+  const isGmail = status?.provider === "gmail";
+  const needsSignIn = status?.state === "reconnect";
+  const signInAction = SIGNIN_ACTIONS[status?.signin] || SIGNIN_ACTIONS.app_password;
+
+  const stepCtx = { file, canWrite, mode: SETTINGS_MODE };
+
+  const openConnection = () => {
+    setConnectionError(null);
+    setSignInValid(false);
+    setConnectionDraft({
+      address: status?.address || "",
+      provider: status?.provider || "",
+      provider_name: status?.provider_name || "",
+      signin: status?.signin || "app_password",
+      password: "",
+      host: status?.host || "",
+      port: status?.port ? String(status.port) : "",
+      security: status?.security || "tls",
+      username: status?.username || status?.address || "",
+    });
+    setConnectionOpen(true);
+  };
+
+  const closeConnection = () => {
+    setConnectionOpen(false);
+    setConnectionError(null);
+  };
+
+  const saveConnection = async () => {
+    if (!connectionDraft) return;
+    setSavingConnection(true);
+    setConnectionError(null);
+    try {
+      await setCredentials(file, credentialsBody(connectionDraft));
+      await invalidateAll(queryClient, file);
+      addToast({ type: "success", message: "Signed in again." });
+      closeConnection();
+    } catch (err) {
+      setConnectionError(apiErrorMessage(err, "Could not save the sign-in."));
+    } finally {
+      setSavingConnection(false);
+    }
+  };
+
+  const freeUp = () => {
+    compact.mutate(undefined, {
+      onSuccess: (answer) => {
+        addToast({
+          type: "success",
+          message: "Free up space finished.",
+          description: `Freed ${formatBytes(answer?.freed_bytes) || "0 B"}.`,
+        });
+      },
+      onError: (err) => {
+        addToast({
+          type: "error",
+          message: "Could not free up space.",
+          description: apiErrorMessage(err, "Try again."),
+        });
+      },
+    });
+  };
+
+  const closeStop = () => {
+    setStopOpen(false);
+    setStopError(null);
+  };
+
+  const stopNow = async () => {
+    setStopping(true);
+    setStopError(null);
+    try {
+      await stopSync(file);
+      await invalidateAll(queryClient, file);
+      addToast({ type: "success", message: "Stopped syncing." });
+      closeStop();
+    } catch (err) {
+      setStopError(apiErrorMessage(err, "Could not stop syncing."));
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+      <SettingsHeader onBack={onBack} />
+
+      <div className="grid gap-3 lg:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-3">
+          <SettingsCard title="Account" index={0}>
+            <SettingsRow label={status?.address || "This backup"}>
+              <Pill
+                variant={needsSignIn ? "error" : status?.state === "paused" ? "muted" : "success"}
+              >
+                {needsSignIn ? "Needs sign-in" : status?.state === "paused" ? "Paused" : "Connected"}
+              </Pill>
+            </SettingsRow>
+            <SettingsRow label="Provider">{status?.provider_name || "Unknown"}</SettingsRow>
+            {status?.provider === "generic" && status?.host ? (
+              <SettingsRow label="Server">
+                <InfoHint
+                  content={`${status.host}${status.port ? `:${status.port}` : ""}`}
+                  label="Server address"
+                />
+              </SettingsRow>
+            ) : null}
+            <SettingsRow label="Sign-in">
+              {SIGNIN_LABELS[status?.signin] || SIGNIN_LABELS.app_password}
+            </SettingsRow>
+            {isGmail && (
+              <div className="px-4 pb-3 text-sm">
+                Google can stop allowing app passwords. If it does, Luna asks you to sign in
+                another way.
+              </div>
+            )}
+            <SettingsRow label="Last checked">
+              {status?.last_sync_at ? formatAgo(status.last_sync_at) : "Not yet"}
+            </SettingsRow>
+            {canWrite && (
+              <div className="flex flex-wrap gap-2 px-4 py-3">
+                <Button variant="outline" size="sm" onClick={openConnection}>
+                  Test connection
+                </Button>
+                <Button variant="outline" size="sm" onClick={openConnection}>
+                  {signInAction}
+                </Button>
+              </div>
+            )}
+          </SettingsCard>
+
+          <SettingsCard title="Folders" index={1}>
+            <FoldersStep value={draft} onChange={changeSettings} ctx={stepCtx} />
+          </SettingsCard>
+
+          <SettingsCard title="Schedule" index={2}>
+            <ScheduleStep value={draft} onChange={changeSettings} ctx={stepCtx} />
+          </SettingsCard>
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-3">
+          <SettingsCard title="Search and Photos" index={3}>
+            <SearchStep value={draft} onChange={changeSettings} ctx={stepCtx} />
+          </SettingsCard>
+
+          <SettingsCard title="Backup file" index={4}>
+            <SettingsRow label="Size">{formatBytes(storage?.file_bytes)}</SettingsRow>
+            <SettingsRow label="Messages">
+              {(Number(counts.messages) || 0).toLocaleString()}
+            </SettingsRow>
+            <SettingsRow label="Attachments">
+              {(Number(counts.attachments) || 0).toLocaleString()}
+            </SettingsRow>
+            <SettingsRow label="Left your folders">
+              {typeof goTo === "function" ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => goTo("left")}
+                >
+                  {leftCount.toLocaleString()}
+                </Button>
+              ) : (
+                leftCount.toLocaleString()
+              )}
+            </SettingsRow>
+            {skippedCount > 0 ? (
+              <SettingsRow label="Too large to back up">
+                <span className="flex items-center gap-2">
+                  <span>{skippedCount.toLocaleString()}</span>
+                  <InfoHint content="Luna skips single messages over 64 MB. They are still in your email account." />
+                </span>
+              </SettingsRow>
+            ) : null}
+            <SettingsRow label="Deleted, not yet freed" hideDivider>
+              <span className="flex items-center gap-3">
+                <span>{formatBytes(reclaimable)}</span>
+                {canWrite && reclaimable > 0 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    loading={compact.isPending}
+                    onClick={freeUp}
+                  >
+                    Free up space
+                  </Button>
+                )}
+              </span>
+            </SettingsRow>
+          </SettingsCard>
+
+          <SettingsCard title="Stop syncing" index={5}>
+            <div className="space-y-3">
+              <p className="text-sm">
+                Luna forgets the password and stops checking. Your backed-up mail stays in the
+                file.
+              </p>
+              {canWrite && (
+                <Button variant="accent" size="sm" onClick={() => setStopOpen(true)}>
+                  Stop syncing
+                </Button>
+              )}
+            </div>
+          </SettingsCard>
+        </div>
+      </div>
+
+      <ModalCard
+        open={connectionOpen}
+        onClose={closeConnection}
+        title="Sign in"
+        overlayClassName={NESTED_OVERLAY_CLASS}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={closeConnection} disabled={savingConnection}>
+              Cancel
+            </Button>
+            <Button
+              onClick={saveConnection}
+              loading={savingConnection}
+              disabled={!signInValid}
+            >
+              Save
+            </Button>
+          </div>
+        }
+      >
+        {connectionDraft && (
+          <div className="space-y-4">
+            <SignInStep
+              value={connectionDraft}
+              onChange={(patch) => setConnectionDraft((current) => ({ ...current, ...patch }))}
+              ctx={{ ...stepCtx, onValid: setSignInValid }}
+            />
+            <TestStep
+              value={connectionDraft}
+              onChange={(patch) => setConnectionDraft((current) => ({ ...current, ...patch }))}
+              ctx={stepCtx}
+            />
+            {connectionError && (
+              <InlineError surface="secondary">{connectionError}</InlineError>
+            )}
+          </div>
+        )}
+      </ModalCard>
+
+      <ConfirmModal
+        open={stopOpen}
+        onClose={closeStop}
+        onConfirm={stopNow}
+        loading={stopping}
+        variant="danger"
+        overlayClassName={NESTED_OVERLAY_CLASS}
+        title="Stop syncing?"
+        confirmLabel="Stop syncing"
+        error={stopError}
+      >
+        Luna forgets the saved password and stops checking this account. Your backed-up mail stays in
+        the file.
+      </ConfirmModal>
+    </div>
+  );
+}
+
+SettingsBody.propTypes = {
+  file: PropTypes.shape({ driveId: PropTypes.string, path: PropTypes.string }).isRequired,
+  canWrite: PropTypes.bool,
+  onBack: PropTypes.func,
+  goTo: PropTypes.func,
+  status: PropTypes.object,
+  initialSettings: PropTypes.object.isRequired,
+  storage: PropTypes.object,
+};

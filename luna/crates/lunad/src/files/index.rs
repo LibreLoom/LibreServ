@@ -9,12 +9,13 @@
 //! leaving files that exist on disk invisible to listings.
 //! Search therefore reads SQLite only, which is the <50ms listing target.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use rusqlite::{Connection, params};
 
 use crate::db;
 
+use crate::files::container;
 use crate::files::{FileEntry, FolderTotals};
 
 /// Directory mtime as nanoseconds since the epoch — the freshness stamp the
@@ -245,7 +246,7 @@ pub fn fresh_entries(
     // A row for the Photos marker can survive from before the listing hid it.
     Some(
         rows.filter_map(|r| r.ok())
-            .filter(|e| !crate::files::is_photos_marker(&e.name))
+            .filter(|e| !crate::files::is_index_marker(&e.name))
             .collect(),
     )
 }
@@ -303,7 +304,7 @@ pub fn folder_totals_indexed(
             let name = row.get_ref(0).ok()?.as_str().ok()?;
             let kind = row.get_ref(1).ok()?.as_str().ok()?;
             if crate::files::is_internal_temp(name)
-                || crate::files::is_photos_marker(name)
+                || crate::files::is_index_marker(name)
                 || (!readable && kind != "dir")
             {
                 continue;
@@ -351,7 +352,13 @@ pub fn sync_dir(
     let read = read_dir_state(conn, drive_id, root, rel, force)?;
     let mut children = Vec::new();
     read.visit_children(|name| children.push(join_child(rel, name)));
+    // A backup file is a file to the drive; its virtual tree is read here so
+    // one folder refresh also refreshes the mail inside it.
+    let containers = read.container_files(conn, drive_id, rel);
     apply_dir(conn, drive_id, rel, read)?;
+    let mut pending = Vec::new();
+    sync_containers(conn, drive_id, root, rel, &containers, &mut pending);
+    apply_batch(conn, drive_id, &mut pending);
     Ok(children)
 }
 
@@ -366,6 +373,9 @@ enum DirRead {
         mtime: i64,
         entries: Vec<FileEntry>,
         before: Vec<String>,
+        /// True for a folder inside an email backup, where a message is a
+        /// file that can still own a subtree (its attachments).
+        nested_files: bool,
     },
 }
 
@@ -388,6 +398,24 @@ impl DirRead {
         match self {
             DirRead::Changed { entries, .. } => entries.len() + 1,
             _ => 1,
+        }
+    }
+
+    /// The email backups directly inside this folder. A fresh folder answers
+    /// from the index; a changed one already has its listing in hand.
+    fn container_files(&self, conn: &Connection, drive_id: &str, rel: &str) -> Vec<String> {
+        match self {
+            DirRead::Fresh(_) => indexed_container_files(conn, drive_id, rel),
+            DirRead::Changed { entries, .. } => entries
+                .iter()
+                .filter(|entry| {
+                    entry.kind == "file"
+                        && !entry.name.starts_with('.')
+                        && container::is_mailbak_name(&entry.name)
+                })
+                .map(|entry| entry.name.clone())
+                .collect(),
+            DirRead::Gone => Vec::new(),
         }
     }
 }
@@ -443,15 +471,19 @@ fn read_dir_state(
     } else {
         Vec::new()
     };
-    let entries = crate::files::read_dir_entries_in(
+    let mut entries = crate::files::read_dir_entries_in(
         &dir,
         &crate::private::children_of(root, rel),
         crate::private::boundary_for(root, rel).is_some(),
     )?;
+    // A backup's SQLite journal sits beside it while it is written; it is
+    // scratch, never mail to index.
+    entries.retain(|entry| !container::is_scratch_name(&entry.name));
     Ok(DirRead::Changed {
         mtime,
         entries,
         before,
+        nested_files: false,
     })
 }
 
@@ -470,12 +502,15 @@ fn apply_dir(conn: &Connection, drive_id: &str, rel: &str, read: DirRead) -> any
             mtime,
             entries,
             before,
+            nested_files,
         } => {
             replace_dir(conn, drive_id, rel, mtime, &entries)?;
+            // A real folder's subtrees belong to its subfolders only; inside
+            // an email backup a message is a file that can own one too.
             let now: HashSet<&str> = entries
                 .iter()
-                .filter(|e| e.kind == "dir")
-                .map(|e| e.name.as_str())
+                .filter(|entry| nested_files || entry.kind == "dir")
+                .map(|entry| entry.name.as_str())
                 .collect();
             for gone in before.iter().filter(|n| !now.contains(&n.as_str())) {
                 forget_dir_tree(conn, drive_id, &join_child(rel, gone))?;
@@ -522,13 +557,21 @@ pub fn scan_tree(
                         queue.push_back(join_child(&rel, name));
                     }
                 });
+                let containers = read.container_files(conn, drive_id, &rel);
+                let empty_before = pending.is_empty();
                 if !matches!(read, DirRead::Fresh(_)) {
-                    if pending.is_empty() {
+                    if empty_before {
                         since = std::time::Instant::now();
                     }
                     rows += read.weight();
-                    pending.push((rel, read));
+                    pending.push((rel.clone(), read));
                 }
+                let virtual_rows =
+                    sync_containers(conn, drive_id, root, &rel, &containers, &mut pending);
+                if empty_before && virtual_rows > 0 {
+                    since = std::time::Instant::now();
+                }
+                rows += virtual_rows;
             }
             // The drive going away is a failed scan; one unreadable folder
             // is just skipped.
@@ -588,6 +631,189 @@ pub fn scan_drive_unlocked(
 ) -> anyhow::Result<u64> {
     let unused = Connection::open_in_memory()?;
     scan_drive(&unused, drive_id, root)
+}
+
+// ── Virtual entries of email backups ───────────────────────────────────────
+//
+// An email backup is one file, but its mail is listed like a folder tree so
+// search and the indexers can read it. The rows below put that tree in the
+// same index a real folder uses: parent `Fastmail.lunamailbak` holds `Inbox`,
+// which holds `981`, which holds its attachments. Every virtual folder is
+// stamped with the backup file's mtime, so a sync that wrote the file makes
+// the next scan re-read it and an untouched one costs a few index reads.
+
+/// Names of the backup files directly inside `rel`, from the index.
+fn indexed_container_files(conn: &Connection, drive_id: &str, rel: &str) -> Vec<String> {
+    let Ok(mut stmt) = conn.prepare_cached(
+        "SELECT name FROM index_entries
+          WHERE drive_id = ?1 AND parent = ?2 AND kind = 'file'
+            AND name LIKE '%.lunamailbak'",
+    ) else {
+        return Vec::new();
+    };
+    stmt.query_map(params![drive_id, rel], |row| row.get::<_, String>(0))
+        .map(|rows| {
+            rows.filter_map(Result::ok)
+                .filter(|name| container::is_mailbak_name(name))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Drive-relative paths of the folders listed directly inside `rel`.
+fn indexed_child_paths(conn: &Connection, drive_id: &str, rel: &str) -> Vec<String> {
+    if rel.is_empty() {
+        let Ok(mut stmt) = conn.prepare_cached("SELECT path FROM indexed_dirs WHERE drive_id = ?1")
+        else {
+            return Vec::new();
+        };
+        return stmt
+            .query_map([drive_id], |row| row.get::<_, String>(0))
+            .map(|rows| {
+                rows.filter_map(Result::ok)
+                    .filter(|path| !path.contains('/'))
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    let (from, to) = subtree_bounds(rel);
+    let Ok(mut stmt) = conn.prepare_cached(
+        "SELECT path FROM indexed_dirs
+          WHERE drive_id = ?1 AND path >= ?2 AND path < ?3",
+    ) else {
+        return Vec::new();
+    };
+    let prefix = format!("{rel}/");
+    stmt.query_map(params![drive_id, from, to], |row| row.get::<_, String>(0))
+        .map(|rows| {
+            rows.filter_map(Result::ok)
+                .filter(|path| {
+                    path.strip_prefix(&prefix)
+                        .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Leaf names of the indexed folders directly inside `rel` — the shape
+/// [`DirRead::Changed`] carries in `before`.
+fn indexed_child_names(conn: &Connection, drive_id: &str, rel: &str) -> Vec<String> {
+    indexed_child_paths(conn, drive_id, rel)
+        .iter()
+        .filter_map(|path| path.rsplit('/').next().map(str::to_string))
+        .collect()
+}
+
+/// Indexed virtual roots (backup files) directly inside `rel`.
+fn indexed_container_roots(conn: &Connection, drive_id: &str, rel: &str) -> Vec<String> {
+    indexed_child_paths(conn, drive_id, rel)
+        .into_iter()
+        .filter(|path| {
+            path.rsplit('/')
+                .next()
+                .is_some_and(container::is_mailbak_name)
+        })
+        .collect()
+}
+
+/// Add every email backup in `rel` to the pending batch and forget the trees
+/// of backups that are gone. Returns the rough row count it queued.
+fn sync_containers(
+    conn: &Connection,
+    drive_id: &str,
+    root: &std::path::Path,
+    rel: &str,
+    present: &[String],
+    pending: &mut Vec<(String, DirRead)>,
+) -> usize {
+    let mut rows = 0;
+    for name in present {
+        if name.starts_with('.') {
+            continue;
+        }
+        rows += read_container(conn, drive_id, root, &join_child(rel, name), pending);
+    }
+    for stale in indexed_container_roots(conn, drive_id, rel) {
+        let name = stale.rsplit('/').next().unwrap_or("");
+        if !present.iter().any(|present| present.as_str() == name) {
+            pending.push((stale, DirRead::Gone));
+            rows += 1;
+        }
+    }
+    rows
+}
+
+/// Read one backup's virtual tree into `pending`.
+fn read_container(
+    conn: &Connection,
+    drive_id: &str,
+    root: &std::path::Path,
+    container_rel: &str,
+    pending: &mut Vec<(String, DirRead)>,
+) -> usize {
+    let disk = root.join(crate::private::disk_rel(root, container_rel));
+    let Ok(meta) = std::fs::metadata(&disk) else {
+        pending.push((container_rel.to_string(), DirRead::Gone));
+        return 1;
+    };
+    if !meta.is_file() {
+        return 0;
+    }
+    let mtime = dir_stamp(&meta);
+    let tree = match container::Container::open_in_drive(root, container_rel) {
+        Ok(tree) => tree,
+        Err(e) => {
+            tracing::debug!(drive_id, path = container_rel, error = %e, "email backup was not read");
+            return 0;
+        }
+    };
+    let mut rows = 0;
+    let mut queue = VecDeque::from([String::new()]);
+    while let Some(inner) = queue.pop_front() {
+        let rel = container::join(container_rel, &inner);
+        let fresh = indexed_mtime(conn, drive_id, &rel) == Some(mtime);
+        if fresh {
+            // Written by this same version of the file: nothing below it
+            // changed either, but a read cut short earlier may still have
+            // left a folder unindexed, so walk the known children.
+            for path in indexed_child_paths(conn, drive_id, &rel) {
+                let child = path
+                    .strip_prefix(container_rel)
+                    .unwrap_or(path.as_str())
+                    .trim_start_matches('/')
+                    .to_string();
+                queue.push_back(child);
+            }
+            continue;
+        }
+        let entries = match tree.list(&inner) {
+            Ok(entries) => entries,
+            Err(e) => {
+                tracing::debug!(drive_id, path = %rel, error = %e, "email backup folder was not read");
+                continue;
+            }
+        };
+        for entry in &entries {
+            if entry.has_children() {
+                queue.push_back(container::child(&inner, &entry.name));
+            }
+        }
+        let before = indexed_child_names(conn, drive_id, &rel);
+        let entries = entries
+            .iter()
+            .map(container::VirtualEntry::to_file_entry)
+            .collect();
+        let read = DirRead::Changed {
+            mtime,
+            entries,
+            before,
+            nested_files: true,
+        };
+        rows += read.weight();
+        pending.push((rel, read));
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -934,5 +1160,129 @@ mod tests {
             )
             .unwrap();
         assert_eq!(files, 250);
+    }
+
+    /// Write a one-message backup with one PDF attachment.
+    fn write_backup(path: &std::path::Path) {
+        use crate::mailbak::mime;
+        use crate::mailbak::store::{NewAttachment, NewEvent, NewMessage, Store};
+
+        let raw = concat!(
+            "From: Maria Chen <maria@chenbuilds.example>\r\n",
+            "To: Sam <sam@example.com>\r\n",
+            "Subject: Kitchen quote\r\n",
+            "Date: Thu, 27 Nov 2025 09:30:00 +0000\r\n",
+            "Message-ID: <quote-1@chenbuilds.example>\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"q\"\r\n",
+            "\r\n",
+            "--q\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "See the quote.\r\n",
+            "--q\r\n",
+            "Content-Type: application/pdf\r\n",
+            "Content-Disposition: attachment; filename=\"quote-v2.pdf\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "JVBERi0xLjQK\r\n",
+            "--q--\r\n",
+        );
+        let parsed = mime::parse(raw.as_bytes());
+        let mut store = Store::open(path).unwrap();
+        let folder = store.upsert_folder("Inbox", "inbox", 1).unwrap();
+        let message = NewMessage {
+            folder_id: folder,
+            uid: 1,
+            message_id: parsed.headers.message_id.clone(),
+            thread_key: parsed.thread_key.clone(),
+            date: 1_764_229_000,
+            from_name: parsed.headers.from_name.clone(),
+            from_addr: parsed.headers.from_addr.clone(),
+            to: Vec::new(),
+            cc: Vec::new(),
+            subject: parsed.headers.subject.clone(),
+            snippet: mime::snippet(&parsed),
+            flags: 0,
+            size: raw.len() as i64,
+            has_attachments: true,
+            list_id: String::new(),
+            list_unsubscribe: String::new(),
+            raw_zstd: mime::compress(raw.as_bytes()),
+            attachments: parsed
+                .attachments
+                .into_iter()
+                .map(|attachment| NewAttachment {
+                    part_path: attachment.part_path,
+                    name: attachment.name,
+                    mime: attachment.mime,
+                    size: attachment.size,
+                    blake3: attachment.blake3,
+                    inline: attachment.inline,
+                })
+                .collect(),
+            events: Vec::<NewEvent>::new(),
+        };
+        store.insert_message(&message).unwrap();
+    }
+
+    #[test]
+    fn email_backups_index_their_mail_as_virtual_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        std::fs::create_dir_all(&root).unwrap();
+        let marker = luna_core::marker::Marker::new("d1", "D");
+        let conn = crate::drives::drive_db::create(
+            &root,
+            &marker,
+            &luna_core::marker::pick_prefix(&root).unwrap(),
+        )
+        .unwrap();
+        write_backup(&root.join("Fastmail.lunamailbak"));
+        // A hot journal is scratch; it must never look like a user file.
+        std::fs::write(root.join("Fastmail.lunamailbak-journal"), b"x").unwrap();
+
+        scan_drive(&conn, "d1", &root).unwrap();
+        let names = |parent: &str| -> Vec<String> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT name FROM index_entries
+                      WHERE drive_id = 'd1' AND parent = ?1 ORDER BY name",
+                )
+                .unwrap();
+            stmt.query_map([parent], |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(names(""), ["Fastmail.lunamailbak"]);
+        assert_eq!(names("Fastmail.lunamailbak"), ["Inbox"]);
+        assert_eq!(names("Fastmail.lunamailbak/Inbox"), ["1"]);
+        assert_eq!(
+            names("Fastmail.lunamailbak/Inbox/1"),
+            ["quote-v2.pdf"],
+            "the attachment is a virtual file under its message"
+        );
+        // Search can find the message and the attachment by name.
+        let found: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM index_fts
+                  JOIN index_entries e ON e.rowid = index_fts.rowid
+                 WHERE index_fts MATCH 'quote' AND e.parent = 'Fastmail.lunamailbak/Inbox/1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, 1);
+
+        // A second scan keeps the tree and stays quiet about it.
+        scan_drive(&conn, "d1", &root).unwrap();
+        assert_eq!(names("Fastmail.lunamailbak/Inbox"), ["1"]);
+
+        // Removing the backup forgets its whole virtual tree on the next scan.
+        std::fs::remove_file(root.join("Fastmail.lunamailbak")).unwrap();
+        scan_drive(&conn, "d1", &root).unwrap();
+        assert!(names("Fastmail.lunamailbak").is_empty());
+        assert!(names("Fastmail.lunamailbak/Inbox").is_empty());
     }
 }

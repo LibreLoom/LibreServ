@@ -353,11 +353,17 @@ function FileRow({
         // may ever paint. Selection and drop-target states own the
         // whole row color, so the stripe is omitted there rather
         // than stacked under them (two bg-* utilities resolve by
-        // stylesheet order, not class order). bg-clip-padding keeps
-        // the fill out of the border box, so the translucent
-        // divider always blends over the card behind it instead of
-        // being tinted by the stripe/selection color.
-        `bg-clip-padding ${isDrop ? "bg-current/10" : isSelected ? selectedBg : striped ? stripeBg : cardSurface} ${fg}`,
+        // stylesheet order, not class order). Middle rows clip to
+        // the padding box so the translucent divider always blends
+        // over the card behind it instead of being tinted by the
+        // stripe/selection color. The last row has no divider — its
+        // border is transparent only to keep every row one height —
+        // so it clips to the border box and keeps the fill through
+        // to the card's rounded edge. Its 1px negative bottom margin
+        // lets that fill overhang the list by the pixel the card's
+        // height rounding can add, so no card-colored sliver shows
+        // under a striped last row.
+        `${isLast ? "bg-clip-border -mb-px" : "bg-clip-padding"} ${isDrop ? "bg-current/10" : isSelected ? selectedBg : striped ? stripeBg : cardSurface} ${fg}`,
         // One outline: the drop ring replaces the row separator
         // (border-b kept transparent so the row height doesn't
         // shift). The last row always rounds to hug the card's

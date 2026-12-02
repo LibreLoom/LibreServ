@@ -39,7 +39,7 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             return Result.failure()
         }
         val notifier = BackupNotifications(context)
-        BackupProgress.set(true, "Copying photos and videos to Luna", "Checking for new photos and videos")
+        BackupProgress.set(true, "Copying media to Luna", "Checking for new media")
         // The foreground promotion (and its notification) waits for the first
         // upload: a check that finds nothing new stays a quiet background job.
         var lastForegroundAt = 0L
@@ -89,7 +89,7 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
                             remaining--
                             continue
                         }
-                        BackupProgress.set(true, "Copying photos and videos to Luna", name)
+                        BackupProgress.set(true, "Copying media to Luna", name)
                         // Rebuilding the notification per item is wasted work on a fast
                         // run of small photos; refresh it at most every couple of seconds.
                         val now = android.os.SystemClock.elapsedRealtime()
@@ -159,10 +159,11 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             )?.let { return it }
 
             notifier.clearProgress()
+            notifier.clearStopped()
             if (refused > 0) {
-                val message = LunaApi.refusedSummary(refused, refusedWhy)
-                BackupProgress.idle(lastError = message)
-                notifier.showFailure(message)
+                // Some files were skipped, but the upload itself finished, so
+                // this is not a stop alert. The Backup page keeps the reason.
+                BackupProgress.idle("Some media wasn't uploaded.", lastError = LunaApi.refusedSummary(refused, refusedWhy))
             } else {
                 BackupProgress.idle()
             }
@@ -172,7 +173,7 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             val message = LunaApi.describeError(e)
             BackupProgress.fail(message)
             notifier.clearProgress()
-            notifier.showFailure(message)
+            notifier.showStopped(message)
             Result.failure()
         } catch (e: LunaApi.ApiException) {
             val message = LunaApi.describeError(e)
@@ -180,12 +181,12 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             if (e.unauthorized) {
                 BackupPrefs.clearSession(context)
                 notifier.clearProgress()
-                notifier.showFailure(message)
+                notifier.showStopped(message)
                 Result.failure()
             } else {
                 notifier.clearProgress()
                 if (runAttemptCount < 3) Result.retry() else {
-                    notifier.showFailure(message)
+                    notifier.showStopped(message)
                     Result.failure()
                 }
             }
@@ -194,7 +195,7 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             BackupProgress.fail(message)
             notifier.clearProgress()
             if (runAttemptCount < 3) Result.retry() else {
-                notifier.showFailure(message)
+                notifier.showStopped(message)
                 Result.failure()
             }
         }
@@ -245,7 +246,7 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
     private fun foregroundInfo(text: String): ForegroundInfo {
         val note = NotificationCompat.Builder(applicationContext, BackupNotifications.PROGRESS_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Uploading photos and videos")
+            .setContentTitle("Uploading media")
             .setContentText(text)
             .setProgress(0, 0, true)
             .setOngoing(true)

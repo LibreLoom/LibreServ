@@ -37,10 +37,11 @@ const (
 )
 
 var (
-	storageLunaIDPattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
-	storageScopePattern  = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
-	storagePackIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	storageNamePattern   = regexp.MustCompile(`^[a-z0-9._-]{1,128}$`)
+	storageLunaIDPattern  = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+	storageScopePattern   = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+	storagePackIDPattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	storageNamePattern    = regexp.MustCompile(`^[a-z0-9._-]{1,128}$`)
+	shareUserValuePattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
 // StorageHandler serves /api/v1/storage: content-addressed packs and small
@@ -1085,11 +1086,11 @@ func (h StorageHandler) SetSigningPublic(w http.ResponseWriter, r *http.Request)
 	JSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// RevokeUserShareLinks turns off this Luna's share links for one person's backups. Lunad calls it
-// when that person is removed or their recovery phrase is replaced. The body's user_id is the
-// person's record part (the 32 hex characters a user link stores as its scope_value), not their
-// raw Luna user id, so Connect never learns clear user ids. Links already off are left alone, so a
-// repeat call answers the same way.
+// RevokeUserShareLinks turns off this Luna's share link when a person is removed or their recovery
+// phrase is replaced. A link is per Luna now, so it cannot be cut down to one person: the whole
+// link is turned off and the owner makes a new one. Links created after the revocation are left on.
+// The body's user_id is still validated so an old Luna's call is understood, but it no longer
+// selects a scope.
 func (h StorageHandler) RevokeUserShareLinks(w http.ResponseWriter, r *http.Request) {
 	accountID, lunaID, _, ok := storageScope(h.Deps, w, r)
 	if !ok {
@@ -1109,9 +1110,9 @@ func (h StorageHandler) RevokeUserShareLinks(w http.ResponseWriter, r *http.Requ
 	if before == 0 {
 		before = math.MaxInt64
 	}
-	if _, err := h.DB.Exec(`UPDATE share_links SET revoked_at = ? WHERE account_id = ? AND luna_id = ? AND scope_kind = 'user' AND scope_value = ? AND revoked_at = 0 AND created_at <= ?`,
-		time.Now().Unix(), accountID, lunaID, req.UserID, before); err != nil {
-		JSONError(w, http.StatusInternalServerError, "Cloud storage could not turn off these links. Try again.")
+	if _, err := h.DB.Exec(`UPDATE share_links SET revoked_at = ? WHERE account_id = ? AND luna_id = ? AND revoked_at = 0 AND created_at <= ?`,
+		time.Now().Unix(), accountID, lunaID, before); err != nil {
+		JSONError(w, http.StatusInternalServerError, "Cloud storage could not turn off this link. Try again.")
 		return
 	}
 	JSON(w, http.StatusOK, map[string]any{"ok": true})

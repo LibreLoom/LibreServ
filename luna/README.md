@@ -41,6 +41,9 @@ office editing. Those assets are never committed to this repo — see
 [THIRD_PARTY_EUROOFFICE.md](docs/THIRD_PARTY_EUROOFFICE.md) for the license notice
 and source offer, and [docs/eurooffice.md](docs/eurooffice.md) for setup.
 
+The email backup links `mail-parser` (Apache-2.0 OR MIT, used under MIT) into the
+daemon — see [THIRD_PARTY_MAIL_PARSER.md](docs/THIRD_PARTY_MAIL_PARSER.md).
+
 ## Luna Connect Mock
 
 For local development and testing without connecting to the real Luna Connect cloud service (`connect.luna.libreloom.org`), Luna includes a complete mock server in `scripts/mocks/mock-connect.py` and `scripts/mocks/mock-connect.sh`.

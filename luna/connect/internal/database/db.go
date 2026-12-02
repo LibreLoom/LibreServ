@@ -17,12 +17,21 @@ func Migrate(db *DB) error {
 	if err := rejectOldDeviceModel(db); err != nil {
 		return err
 	}
+	// Checked before the schema runs: CREATE TABLE IF NOT EXISTS leaves an old
+	// share_links table alone, and creating its new unique index could fail on
+	// old rows before the shape is refused. A missing table counts as current.
+	if err := rejectOldShareLinks(db); err != nil {
+		return err
+	}
 	if _, err := db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate %s schema: %w", name, err)
 	}
 	// Checked after the schema runs: a fresh database now has the columns, while
 	// CREATE TABLE IF NOT EXISTS leaves an older luna_ids table exactly as it was.
 	if err := rejectOldLunaIdentities(db); err != nil {
+		return err
+	}
+	if err := rejectOldSessionStepUp(db); err != nil {
 		return err
 	}
 	return nil
@@ -77,6 +86,47 @@ WHERE table_schema = current_schema() AND table_name = 'device_pairings' AND col
 	}
 	if pairingReopen < 1 {
 		return fmt.Errorf("migrate: this database has an old device_pairings table; start with a fresh database")
+	}
+	return nil
+}
+
+// rejectOldSessionStepUp refuses a sessions table from before step-up. The
+// create-only schema cannot add its column, so every sign-in would fail on the
+// first query that reads it.
+func rejectOldSessionStepUp(db *DB) error {
+	var columns int
+	var err error
+	if db.driver == DriverPostgres {
+		err = db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns
+WHERE table_schema = current_schema() AND table_name = 'sessions' AND column_name = 'stepped_up_at'`).Scan(&columns)
+	} else {
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'stepped_up_at'`).Scan(&columns)
+	}
+	if err != nil {
+		return fmt.Errorf("migrate: check session step-up column: %w", err)
+	}
+	if columns < 1 {
+		return fmt.Errorf("migrate: this database has an old sessions table; start with a fresh database")
+	}
+	return nil
+}
+
+// rejectOldShareLinks refuses a share_links table from before the per-Luna link.
+// Its NOT NULL scope columns would make every new link fail.
+func rejectOldShareLinks(db *DB) error {
+	var columns int
+	var err error
+	if db.driver == DriverPostgres {
+		err = db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns
+WHERE table_schema = current_schema() AND table_name = 'share_links' AND column_name = 'scope_kind'`).Scan(&columns)
+	} else {
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('share_links') WHERE name = 'scope_kind'`).Scan(&columns)
+	}
+	if err != nil {
+		return fmt.Errorf("migrate: check share link columns: %w", err)
+	}
+	if columns > 0 {
+		return fmt.Errorf("migrate: this database has an old share_links table; start with a fresh database")
 	}
 	return nil
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Loader2, MailCheck, X } from "lucide-react";
 import { api } from "../api.js";
@@ -6,13 +6,26 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { Button } from "../components/ui/button.jsx";
 import { notifyEmailVerifiedCrossTab } from "../lib/emailVerifiedSync.js";
 
+/** The token is in the query for verification and in the fragment for step-up. */
+function readToken(searchParams) {
+  const fromQuery = searchParams.get("token");
+  if (fromQuery) return fromQuery;
+  const hash = String(window.location.hash || "").replace(/^#/, "");
+  return new URLSearchParams(hash).get("token") || "";
+}
+
 export default function VerifyEmail() {
   const navigate = useNavigate();
   const { markEmailVerified, refresh } = useAuth();
   const [searchParams] = useSearchParams();
-  const token = searchParams.get("token");
+  // Read the token once: a successful confirmation clears the fragment, and a
+  // later render must not decide the link is missing.
+  const [token] = useState(() => readToken(searchParams));
+  const posted = useRef(false);
   const fromOnboarding = searchParams.get("from") === "onboarding";
+  const fromHash = Boolean(new URLSearchParams(String(window.location.hash).replace(/^#/, "")).get("token"));
   const [status, setStatus] = useState("verifying");
+  const [purpose, setPurpose] = useState(fromHash ? "step_up" : "verify_email");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -21,11 +34,22 @@ export default function VerifyEmail() {
       setError("No verification link found. Open the link from your email again.");
       return;
     }
+    // StrictMode runs effects twice in development; a one-time token must be
+    // posted only once.
+    if (posted.current) return;
+    posted.current = true;
     api("/api/v1/account/verify-email", {
       method: "POST",
       body: JSON.stringify({ token }),
     })
-      .then(async () => {
+      .then(async (result) => {
+        if (result?.purpose === "step_up") {
+          setPurpose("step_up");
+          setStatus("success");
+          // Keep the token out of the address bar once it has been used.
+          window.history.replaceState(window.history.state, "", window.location.pathname);
+          return;
+        }
         markEmailVerified();
         notifyEmailVerifiedCrossTab();
         try {
@@ -37,18 +61,22 @@ export default function VerifyEmail() {
       })
       .catch((err) => {
         setStatus("error");
-        setError(err.message || "This verification link is invalid or has expired.");
+        setError(err.message || "This link is invalid or has expired.");
       });
   }, [token, markEmailVerified, refresh]);
+
+  const stepUp = purpose === "step_up";
 
   return (
     <div className="min-h-screen bg-background text-foreground flex items-center justify-center px-4">
       <div className="w-full max-w-md text-center">
         {status === "verifying" && (
-          <div className="flex flex-col items-center gap-4">
+          <div className="flex flex-col items-center gap-4" role="status">
             <Loader2 className="w-10 h-10 animate-spin text-muted-foreground" />
-            <h1 className="font-mono text-2xl text-foreground">Verifying your email…</h1>
-            <p className="text-muted-foreground text-sm">Just a moment while we confirm your email address.</p>
+            <h1 className="font-mono text-2xl text-foreground">
+              {stepUp ? "Confirming this browser…" : "Verifying your email…"}
+            </h1>
+            <p className="text-muted-foreground text-sm">Just a moment while we check the link.</p>
           </div>
         )}
 
@@ -57,18 +85,22 @@ export default function VerifyEmail() {
             <div className="w-16 h-16 rounded-full bg-success/20 flex items-center justify-center">
               <MailCheck className="w-8 h-8 text-success" />
             </div>
-            <h1 className="font-mono text-2xl text-foreground">Email verified!</h1>
+            <h1 className="font-mono text-2xl text-foreground">
+              {stepUp ? "You're confirmed!" : "Email verified!"}
+            </h1>
             <p className="text-muted-foreground text-sm leading-relaxed max-w-sm">
-              {fromOnboarding
-                ? "Your email address is confirmed. Go back to finish setting up Luna."
-                : "Your email address is confirmed. You can use Luna Connect now."}
+              {stepUp
+                ? "Go back to the page where you asked to view or share backups. It updates on its own."
+                : fromOnboarding
+                  ? "Your email address is confirmed. Go back to finish setting up Luna."
+                  : "Your email address is confirmed. You can use Luna Connect now."}
             </p>
             <Button
               size="lg"
               className="mt-2"
-              onClick={() => navigate(fromOnboarding ? "/onboarding" : "/", { replace: true })}
+              onClick={() => navigate(stepUp ? "/backups" : fromOnboarding ? "/onboarding" : "/", { replace: true })}
             >
-              {fromOnboarding ? "Back to setup" : "Go to Luna Connect"}
+              {stepUp ? "Back to backups" : fromOnboarding ? "Back to setup" : "Go to Luna Connect"}
             </Button>
           </div>
         )}
@@ -78,12 +110,20 @@ export default function VerifyEmail() {
             <div className="w-16 h-16 rounded-full bg-error/20 flex items-center justify-center">
               <X className="w-8 h-8 text-error" />
             </div>
-            <h1 className="font-mono text-2xl text-foreground">Verification failed</h1>
-            <p className="text-muted-foreground text-sm leading-relaxed max-w-sm">{error}</p>
+            <h1 className="font-mono text-2xl text-foreground">
+              {stepUp ? "Confirmation failed" : "Verification failed"}
+            </h1>
+            <p role="alert" className="text-error text-sm leading-relaxed max-w-sm">{error}</p>
             <div className="flex gap-3 mt-2">
-              <Button variant="outline" onClick={() => navigate("/onboarding", { replace: true })}>
-                Back to setup
-              </Button>
+              {stepUp ? (
+                <Button variant="outline" onClick={() => navigate("/backups", { replace: true })}>
+                  Back to backups
+                </Button>
+              ) : (
+                <Button variant="outline" onClick={() => navigate("/onboarding", { replace: true })}>
+                  Back to setup
+                </Button>
+              )}
               <Button onClick={() => navigate("/")}>Go to Luna Connect</Button>
             </div>
           </div>

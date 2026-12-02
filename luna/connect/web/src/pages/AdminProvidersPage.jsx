@@ -13,8 +13,9 @@ import { adminApi } from "../context/AdminAuthContext.jsx";
  * Service catalog for Luna Connect admin connections.
  * Keys must match internal/api/handlers/providers.go allowedService values.
  * Stripe is applied at runtime (ApplyStripeFromDB). B2 keys drive cloud backup
- * object storage (one private bucket per Luna). Resend sends account verification
- * emails when configured. Cloudflare creates tunnels and DNS for remote Luna addresses.
+ * object storage (one private bucket per Luna). Nightmail sends account verification
+ * emails and billing notices when configured. Cloudflare creates tunnels and DNS for
+ * remote Luna addresses.
  */
 const SERVICE_FIELDS = {
   stripe: {
@@ -37,17 +38,17 @@ const SERVICE_FIELDS = {
     ],
   },
   smtp: {
-    label: "Email (Resend)",
+    label: "Email (Nightmail)",
     description: (
       <>
-        Sends the verification email when someone creates a Luna Connect account. Create an API key at <PathTrail steps={["resend.com", "API Keys"]} />{". You can set a From address on a domain you verified in Resend (for example Luna Connect <noreply@yourdomain.com>)."}
+        Sends verification links and billing notices. Create a send-only key at <PathTrail steps={["nightmail.dev", "API keys"]} /> for a domain you verified there, and set the From address to an address on that domain.
       </>
     ),
     credentials: [
-      { key: "api_key", label: "Resend API key", placeholder: "re_…", type: "password" },
+      { key: "api_key", label: "Nightmail API key", placeholder: "nm_…", type: "password" },
     ],
     settings: [
-      { key: "from_email", label: "From address", placeholder: "luna@yourdomain.com" },
+      { key: "from_email", label: "From address", placeholder: "Luna Connect <noreply@mail.libreloom.org>" },
     ],
   },
   backup: {

@@ -10,14 +10,16 @@
     <string name="sign_out">Sign out</string>
 
     <!-- Navigation -->
-    <string name="nav_backup">Photo upload</string>
+    <string name="nav_backup">Backup</string>
     <string name="nav_settings">Settings</string>
 
-    <!-- Photo upload page -->
+    <!-- Backup page -->
     <string name="backup_automatically">Upload automatically</string>
     <string name="backup_now">Upload now</string>
     <string name="last_upload_label">Last upload</string>
     <string name="last_upload_none">None yet</string>
+    <string name="photo_access_title">Only some photos and videos</string>
+    <string name="photo_access_allow">Allow all photos and videos</string>
     <string name="background_label">Background upload</string>
     <string name="background_allowed">Allowed</string>
     <string name="background_allow">Allow</string>
@@ -54,6 +56,7 @@
     <string name="perm_optional">Optional</string>
     <string name="perm_photos_title">Photos and videos</string>
     <string name="perm_photos_body">Luna copies them to the folder you chose.</string>
+    <string name="photos_selected_body">Luna copies just the ones you picked. New photos are not copied until you allow all.</string>
     <string name="perm_location_title">Photo locations</string>
     <string name="perm_location_body">Keeps where each photo was taken.</string>
     <string name="perm_notify_title">Notifications</string>
@@ -63,7 +66,7 @@
     <string name="perm_continue">Allow access</string>
     <string name="asking_permissions">This phone is asking for access…</string>
     <string name="asking_battery">On the next screen, let Luna run in the background. Then come back to Luna.</string>
-    <string name="checking_folder">Checking that Luna can save photos here…</string>
+    <string name="checking_folder">Checking that Luna can save here…</string>
 
     <!-- Location prompt for people who set up before it existed -->
     <string name="location_prompt_title">Keep photo locations</string>
@@ -76,6 +79,9 @@
     <string name="use_this_folder">Use this folder</string>
     <string name="new_folder">New folder</string>
     <string name="new_folder_help">Type only the folder name. You cannot type a path.</string>
+    <string name="new_private_folder">New private folder</string>
+    <string name="new_private_folder_help">Type only the folder name. Only you and the people you share it with can see it.</string>
+    <string name="private_folder_mark">Private</string>
     <string name="folder_name_hint">Folder name</string>
     <string name="folder_name_empty">Enter a folder name, then tap Create.</string>
     <string name="folder_name_invalid">A folder name cannot contain / or \\, and cannot be only a dot (.) or two dots (..).</string>
@@ -85,6 +91,7 @@
     <string name="folder_path_fmt">%1$s · %2$s</string>
     <string name="loading_folders">Loading folders…</string>
     <string name="creating_folder">Creating folder…</string>
+    <string name="creating_private_folder">Creating private folder…</string>
     <string name="open_folder_mark">›</string>
     <string name="tap_a_folder">Tap a folder to open it, or tap Use this folder to choose the folder you are in.</string>
     <string name="folder_empty">No folders here. You can still use this folder, or create a new one.</string>
