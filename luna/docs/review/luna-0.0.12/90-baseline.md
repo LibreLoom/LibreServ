@@ -8,7 +8,9 @@ Run: `RUSTUP_TOOLCHAIN=1.99.0 ./ci run -p luna-fast`, 2026-12-01.
 - Web lane: **failed** after 853 s.
   - 305 test files passed, 1 failed, 1 skipped.
   - 3,966 tests passed, 1 failed, 45 skipped, 18 todo.
-- Rust lane: **did not run** (fail-fast at the web lane).
+- Rust lane: **passed** when run separately with `cargo test --workspace`.
+  - 2,302 lunad tests passed, 4 ignored; all other workspace crates passed;
+    doc-tests empty. No Rust failures.
 
 ## Failure
 
