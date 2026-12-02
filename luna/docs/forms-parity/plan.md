@@ -90,4 +90,4 @@ A required payment field guarantees every saved response was paid. Stripe only.
 - **Stripe key storage (resolved).** The key used to live in a separate secrets folder named by a key id kept in the form's files folder, so a copied folder shared the id and deleting the copy deleted the original's key. It is now sealed and saved inside the form's own files folder, so there is nothing to share, orphan or clean up.
 - **Paid submits and the response cap.** A payment that already succeeded is always saved, even if the form filled up while the person was paying.
 - **Not yet checked in a running app:** section routing and the payment field.
-- **Tests not run.** Only `./ci check -r` and `cargo clippy -p lunad --all-targets -- -D warnings` have passed.
+- **Tests.** The full web suite and `cargo test -p lunad` passed at `df8717d4`. The desktop, Android and browser E2E suites have not been run for this work.
