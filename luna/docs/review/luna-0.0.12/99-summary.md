@@ -98,7 +98,17 @@ are not fixed on this branch.
     the sealed Stripe key stay under the old name; the new form can show the old
     answers and reuse the old payment tag. The files API path already repaths
     forms; WebDAV does not. See `20-forms-responder.md`.
-14. **P1, H8: upgrading a 0.0.12 `luna.db` breaks cloud identity.** The old
+14. **P1, R-forms-3 / R-PAY-6: changing a formula answer after paying can
+    charge twice.** The intent is created once at the first Pay; an answer that
+    changes the formula amount makes submit refuse the old intent and start a
+    new charge, without refunding the first. See `24-forms-ui-ydoc.md` and
+    `21-forms-payments.md`.
+15. **P1, R-forms-7: an offline or 4-second Yjs seed can replace another
+    editor's form.** Forms never report a matching seed, `clear` is a no-op,
+    and a fallback seed broadcasts into a live room; concurrent `questions`
+    keys conflict as whole values. A dropped connection or slow sync can lose
+    one editor's question list. See `24-forms-ui-ydoc.md`.
+16. **P1, H8: upgrading a 0.0.12 `luna.db` breaks cloud identity.** The old
     `cloud_identity.signing_seed` and `backup_keys.key/dedup_key` columns are
     `NOT NULL`, while the new code inserts without them and reads the seed
     from a file. A 0.0.12 box needs a migration or a documented reset. See
@@ -153,10 +163,16 @@ are not fixed on this branch.
   mid-save revision trap; pending uploads count against the quota.
 - **Forms logic/payments:** optional payment differs between client and
   server; redirect payment methods lack `return_url`; `amount_label` contract
-  drift; changing a formula input after paying charges again; a paid unsent
-  intent can be reused by the next person in the browser; key delete/re-save
-  mints a new form tag; key mode is not compared; an incomplete payment setup
-  can be published.
+  drift; a paid unsent intent can be reused by the next person in the browser;
+  key delete/re-save mints a new form tag; key mode is not compared; an
+  incomplete payment setup can be published.
+- **Forms UI/Yjs:** matrix and ranking summaries never render; a required
+  payment blocks the copyable edit link; a non-Latin-1 share password breaks
+  submit/edit/upload/payment; the auto-delete confirmation opens behind the
+  builder; a Read-only manager sees refused attachment links; removing a
+  calculated value silently breaks rules and formulas; filtered Responses do
+  not refresh; a password question can prefill a password into every
+  respondent's page.
 - **Connect:** registration can mail arbitrary addresses with no send budget;
   Nightmail 429/5xx failures are logged and dropped; share record reads are
   uncapped; share links outlive unbind/revoke; the schema rewrite needs a
@@ -182,5 +198,5 @@ are not fixed on this branch.
    `lunad-responses.json` and commit it separately as `test(luna): ...`.
 6. Install `zstd` on the remote host or run the OS lane where it exists.
 
-One forms UI/Yjs unit was still running when this summary was written; its
-report will be `24-forms-ui-ydoc.md` if it lands. Every other unit is in.
+All planned review units are in. The detailed reports are the numbered files in
+this folder; `99-summary.md` is the ranked entry point.
