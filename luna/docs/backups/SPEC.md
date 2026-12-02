@@ -15,7 +15,7 @@ This is the canonical description of what Luna's backup system is, what it does,
 | | Drive backup | Cloud backup |
 |---|---|---|
 | Where | `.luna-<uuid>-backups/<backup id>/` on the backup drive: `current/` mirrors the source as plain files readable on any computer, `versions/<time>/` holds earlier copies (whole files for small ones, small patches for big ones), `manifest.json` describes the backup | Encrypted packs and signed snapshot records on Luna Connect, under this Luna's cloud identity |
-| Runs | Every 30 minutes, and on "Back up now" | Once a day, and on "Back up now". A daily run with no content changes makes no snapshot (ARCHIVE_MODEL.md) |
+| Runs | Every 30 minutes, and on "Back up now" | Every 6 hours, and on "Back up now". A scheduled run with no content changes makes no snapshot (ARCHIVE_MODEL.md) |
 | Needs | Read on the source, Write on the backup drive, a different drive from the source. An encrypted source may only go to an encrypted drive. Both drives connected and unlocked | Read on the source, the starter's own recovery phrase, Luna linked to Luna Connect, a payment card on file. A **shared** backup also needs an Admin with a phrase on its list (section 3) |
 | Checked | A run compares size and modification time. Copies are not read back (**gap** against "Luna proves copies are readable"; see REVIEW F-20) | A random sample of packs is downloaded and verified every day, and on request. The Backups card shows "copies last tested" |
 | Restored from | The Backups folder on the backup drive, inside Luna | The Luna Connect website only |
@@ -60,9 +60,9 @@ A drive backup lives entirely on the backup drive: if the drive moves to another
 
 - The **latest** version of every file is always kept, and is never thinned.
 - Earlier versions: at most three, the oldest copy that is at most 1 day old, the oldest at most 7 days old, and the oldest at most 31 days old ("about 1 day, 1 week and 1 month"). Only files that changed have any. Age is measured from the moment the older copy was replaced.
-- **Drive: deleted files** stay restorable for 30 days after the run that noticed the deletion, then are gone. The 30 days are counted on the backup's own clock, which **stops while the source is missing, unreachable or gone**, so an unplugged drive never ages deleted files out. The cloud does not use this clock. Its history is the newest seven snapshots (ARCHIVE_MODEL.md).
+- **Drive: deleted files** stay restorable for 30 days after the run that noticed the deletion, then are gone. The 30 days are counted on the backup's own clock, which **stops while the source is missing, unreachable or gone**, so an unplugged drive never ages deleted files out. The cloud does not use this clock. Its history is the staggered snapshots in ARCHIVE_MODEL.md.
 - **Drive:** an updated file's old copy is moved (not copied) into `versions/`, except a file of 1 MiB or more: it is updated in place, only the 4 KiB blocks that differ are written, and the old bytes of those blocks are saved as a small reverse patch named like the file plus `.lunapatch`, so a version of a big file costs only what changed. A file that changed in more than half its blocks, or that someone is downloading at that moment, is copied whole instead. A file whose contents did not change, only its date, makes no version. Retention folds patches together so dropping a middle version never breaks an older one. If Luna stops partway through an in-place update, the next run puts the file back from the patch and updates it again. When the backup drive fills up, the oldest versions go first and the run says so in a note; nothing in `current/` is touched. If nothing is left to remove, the backup fails with "<drive> is full".
-- **Cloud:** each run commits a whole-folder snapshot, and Luna keeps staggered versions: the newest of each of the last 7 days, the newest of each of the last 4 ISO weeks, and the newest of each of the last 3 calendar months, plus the newest overall. Manual ones count like any other and take their day's slot. A daily run with no content changes makes none; "Back up now" always makes one. Every run hashes file contents; the size and modification-time shortcut is removed. Chunks are shared between snapshots, so only changed data costs storage. Unused packs wait in Connect's seven-day safety queue before they are deleted (ARCHIVE_MODEL.md).
+- **Cloud:** a scheduled run commits a whole-folder snapshot when content changed, and "Back up now" always makes one. Luna keeps staggered versions: the newest of each of the last 7 days, the newest of each of the last 4 ISO weeks, and the newest of each of the last 3 calendar months, plus the newest overall. Manual ones count like any other and take their day's slot. Every run hashes file contents; the size and modification-time shortcut is removed. Chunks are shared between snapshots, so only changed data costs storage. Unused packs wait in Connect's seven-day safety queue before they are deleted (ARCHIVE_MODEL.md).
 - When cloud storage is full, uploads pause and no old data is removed.
 
 ## 6. Status
@@ -129,7 +129,7 @@ The Backups card, "See all backups" and Needs you read these same records. Probl
 
 ## 10. Schedules and limits
 
-Drive backups run every 30 minutes; cloud backups once a day; cloud checks daily on a small random sample; the phrase check is due every 90 days. Runs of one backup never overlap, and a run, restore, delete or key move holds the backup while it works. A first copy that takes hours or days must not stop other backups (**gap**: REVIEW F-07).
+Drive backups run every 30 minutes; cloud backups every 6 hours; cloud checks daily on a small random sample; the phrase check is due every 90 days. Runs of one backup never overlap, and a run, restore, delete or key move holds the backup while it works. A first copy that takes hours or days must not stop other backups (**gap**: REVIEW F-07).
 
 ## 11. Not supported, by design
 
@@ -168,7 +168,7 @@ The user's fixed decisions are: private items never inherit and are never inside
 12. **Cloud checks.** Protect plan says weekly; the code checks daily. **Daily is adopted.**
 13. **Backup problems on the dashboard.** Protect plan §8 keeps them out of Needs you; the code lists them there too. **The code is adopted**; the UX is settled.
 14. **Factory reset and drive key copies.** Protect plan says the copies go with the marker; multi-Luna §1 says they stay. Moot after Phase 0, which removes the copies.
-15. **Cloud deleted files.** Protect plan §3 promises 30 days for both destinations; the code now keeps them for 30 days on both (section 5). **Superseded by ARCHIVE_MODEL.md:** cloud keeps the newest seven snapshots and has no 30-day deleted-file clock.
+15. **Cloud deleted files.** Protect plan §3 promises 30 days for both destinations; the code now keeps them for 30 days on both (section 5). **Superseded by ARCHIVE_MODEL.md:** cloud keeps the staggered snapshots and has no 30-day deleted-file clock.
 16. **Cloud usage.** Protect plan §5 says Admins see total usage in Luna. **Connect shows it; Luna does not** (section 2).
 17. **Quota wording.** Protect plan says "free space or a bigger plan". There are no plans (metered), so the copy never offers one.
 18. **Cloud lifecycle.** ARCHIVE_MODEL.md supersedes the cloud schedule, retention, reader-change, and deletion rules where they differ. Items 7 and 15 and section 13 are updated to say so.
