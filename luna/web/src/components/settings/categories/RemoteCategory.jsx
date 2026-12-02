@@ -114,7 +114,7 @@ export default function RemoteCategory() {
                       hardError
                     )}
                   </p>
-                  {isAdmin && connectError && !revoked ? (
+                  {isAdmin && tokenSet && connectError && !revoked ? (
                     <Button variant="outline" surface="primary" asChild>
                       <Link to="/settings#about">
                         Open Device token
@@ -201,7 +201,7 @@ export default function RemoteCategory() {
                   </a>
                 </Button>
               </>
-            ) : isAdmin && !tokenSet ? (
+            ) : isAdmin && !tokenSet && !revoked ? (
               <Button variant="primary" fullWidth asChild className="justify-between pop-in">
                 <Link to="/settings#about">
                   <span>Open Device token</span>

@@ -68,6 +68,9 @@ describe("useConversations", () => {
     });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    // React Query only re-renders for the fields a test has read, so read
+    // hasNextPage now to be told when the last page flips it.
+    expect(result.current.hasNextPage).toBe(true);
     expect(mocks.conversations).toHaveBeenNthCalledWith(1, file, {
       folder: "Inbox",
       offset: 0,

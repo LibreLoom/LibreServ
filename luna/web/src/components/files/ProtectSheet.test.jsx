@@ -294,9 +294,10 @@ describe("ProtectSheet", () => {
     });
     renderSheet();
     const section = (await screen.findByRole("heading", { name: /On other drives/i })).closest("section");
+    // The heading shows before the drive list loads, so wait for the button before checking what is absent.
+    expect(await within(section).findByRole("button", { name: "Back up" })).toBeInTheDocument();
     expect(within(section).queryByText(/First backup in progress/)).not.toBeInTheDocument();
     expect(within(section).queryByText("Unnamed drive")).not.toBeInTheDocument();
-    expect(within(section).getByRole("button", { name: "Back up" })).toBeInTheDocument();
   });
 
   it("hides the add form when every other drive already has a backup", async () => {

@@ -146,7 +146,8 @@ describe("MailView", () => {
       await screen.findByRole("heading", { name: "Kitchen quote and timeline" }),
     ).toBeInTheDocument();
     expect(screen.getByText(/to you,/)).toBeInTheDocument();
-    expect(screen.getByText(/Thanks for the call/)).toBeInTheDocument();
+    // The list row also shows the snippet, so pick the message text itself.
+    expect(screen.getByText(/Thanks for the call/, { selector: "pre" })).toBeInTheDocument();
   });
 
   it("starts from a cross-view sender and year filter", async () => {

@@ -81,7 +81,7 @@ describe("PeopleView", () => {
   it("lists people and opens the busiest person", async () => {
     renderView();
 
-    expect(screen.getByText("Most messages")).toBeInTheDocument();
+    expect(await screen.findByText("Most messages")).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "Maria Chen" })).toBeInTheDocument();
     expect(mocks.person).toHaveBeenCalledWith(FILE, "maria@chenbuilds.example");
     expect(screen.getByText("maria@chenbuilds.example")).toBeInTheDocument();

@@ -130,7 +130,12 @@ describe("FormatDriveFlow", () => {
   });
 
   it("sends the password it was given, and leaves the no-recovery warning to the caller", async () => {
-    const calls = stub({ previewBody: preview({ empty: true, partitions: [], ready_at: nowS() }) });
+    // lunad reports a run started with a password as encrypted, and the title follows its record.
+    const calls = stub({
+      previewBody: preview({ empty: true, partitions: [], ready_at: nowS() }),
+      startBody: run({ encrypted: true }),
+      statusBody: run({ encrypted: true }),
+    });
     show({ password: "correct horse 42" });
     await looked();
     expect(screen.getByText("Luna protects the drive with your password.")).toBeInTheDocument();

@@ -69,8 +69,8 @@ function currentTheme() {
 
 /**
  * `amount` of the way from color `a` to color `b` (0..1), or null when either
- * is not a plain hex or rgb() color (the browser resolves the theme's
- * registered custom properties to rgb()).
+ * is not a plain hex or channel-function color (the browser resolves the
+ * theme's registered custom properties to the channel-function form).
  * @param {string} a
  * @param {string} b
  * @param {number} amount

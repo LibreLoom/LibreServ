@@ -44,7 +44,8 @@ describe("MermaidDiagram", () => {
   });
 
   it("re-renders when the app theme flips", async () => {
-    render(<MermaidDiagram chart={"flowchart TD\n  A --> B"} />);
+    // The SVG cache outlives a test, so this one needs a diagram no other test draws.
+    render(<MermaidDiagram chart={"flowchart TD\n  T1 --> T2"} />);
     await screen.findByTestId("mermaid-svg");
     expect(mermaid.render).toHaveBeenCalledTimes(1);
 

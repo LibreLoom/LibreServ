@@ -3,6 +3,7 @@ import { ChevronLeft, Menu } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import ModalCard, { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
+import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useFolders } from "../queries.js";
 import { useIsMdUp } from "../useIsMdUp.js";
@@ -69,6 +70,24 @@ export default function MailView({ file, canWrite = false, search = "", params =
     setDrawerOpen(false);
   };
 
+  // Until the folder list arrives the inbox is unknown, and a list asked for
+  // "no folder" would show every folder and then swap to the inbox.
+  const listPending = folders.isPending && !folder && !searching;
+  const conversationList = listPending ? (
+    <div className="flex min-h-[30vh] items-center justify-center">
+      <Spinner size="md" decorative />
+    </div>
+  ) : (
+    <ConversationList
+      file={file}
+      folder={listFolder}
+      selectedId={selectedId}
+      onSelect={setSelectedId}
+      filters={listFilters}
+      onFilters={mergeFilters}
+    />
+  );
+
   const readingPane = (
     <ReadingPane
       file={file}
@@ -109,14 +128,7 @@ export default function MailView({ file, canWrite = false, search = "", params =
           <h3 className="min-w-0 flex-1 truncate font-mono text-base">{activeFolder}</h3>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <ConversationList
-            file={file}
-            folder={listFolder}
-            selectedId={selectedId}
-            onSelect={setSelectedId}
-            filters={listFilters}
-            onFilters={mergeFilters}
-          />
+          {conversationList}
         </div>
         <ModalCard
           open={drawerOpen}
@@ -145,14 +157,7 @@ export default function MailView({ file, canWrite = false, search = "", params =
         <FolderPane file={file} folder={activeFolder} onPick={pickFolder} />
       </div>
       <div className="min-w-0 flex-[1.2] overflow-y-auto">
-        <ConversationList
-          file={file}
-          folder={listFolder}
-          selectedId={selectedId}
-          onSelect={setSelectedId}
-          filters={listFilters}
-          onFilters={mergeFilters}
-        />
+        {conversationList}
       </div>
       <div className="min-w-0 flex-[1.4] overflow-y-auto">{readingPane}</div>
     </div>

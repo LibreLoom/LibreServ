@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import "./index.js";
 import { installFake } from "../engine.js";
-import { createWorld, notice, user as makeUser } from "../world.js";
+import { DEFAULT_NOW, createWorld, notice, user as makeUser } from "../world.js";
 
+const originalDate = window.Date;
 const originalFetch = window.fetch;
 const originalXhr = window.XMLHttpRequest;
 const originalWebSocket = window.WebSocket;
@@ -12,7 +13,8 @@ const originalFake = fakeWindow.__lunaFake;
 /** @param {(world: any) => void} [seed] */
 function startFake(seed) {
   const world = createWorld(seed);
-  installFake({ world, scenario: {}, now: 0 });
+  // Seeded notices expire relative to the scenario date, so run on that clock.
+  installFake({ world, scenario: {}, now: DEFAULT_NOW });
   return world;
 }
 
@@ -25,6 +27,7 @@ const dismiss = (id) =>
   });
 
 afterEach(() => {
+  window.Date = originalDate;
   window.fetch = originalFetch;
   window.XMLHttpRequest = originalXhr;
   window.WebSocket = originalWebSocket;
@@ -96,6 +99,7 @@ describe("fake POST /api/v1/me/notices/:id/dismiss", () => {
   it("hides the notice for one person and keeps it for everyone else", async () => {
     const world = startFake((w) => {
       w.users.push(makeUser({ id: "u2", username: "sam" }));
+      w.access = [{ id: "a1", user_id: "u2", drive_id: "d1", path: "Photos", caps: "view" }];
       w.notices = [notice({ id: "n1" })];
     });
 

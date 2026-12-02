@@ -142,7 +142,8 @@ describe("CalendarView", () => {
     renderView();
 
     expect(await screen.findByRole("heading", { name: MONTH_LABEL })).toBeInTheDocument();
-    expect(screen.getByText("Mon")).toBeInTheDocument();
+    // The heading shows while the events load, so wait for the grid itself.
+    expect(await screen.findByText("Mon")).toBeInTheDocument();
     expect(screen.getByText("Sun")).toBeInTheDocument();
     expect(screen.getByText("Dentist 9:30")).toBeInTheDocument();
     expect(screen.getByText("Flight to Oslo")).toBeInTheDocument();

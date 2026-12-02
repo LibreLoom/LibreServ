@@ -176,12 +176,12 @@ describe("MailbakEditor", () => {
     await waitFor(() => expect(mocks.onSaveStateChange).toHaveBeenCalledWith(true));
   });
 
-  it("does not register a save for a paused backup", async () => {
+  it("keeps Save for a paused backup, which still stages and commits deletes", async () => {
     mockStatus({ ...READY, state: "paused" });
     renderEditor();
 
     await waitFor(() => expect(mocks.onRegisterSave).toHaveBeenCalled());
-    expect(mocks.onRegisterSave.mock.calls.at(-1)[0]).toBeNull();
+    expect(typeof mocks.onRegisterSave.mock.calls.at(-1)[0]).toBe("function");
   });
 
   it("adds Settings and Sync now to the phone menu", async () => {
