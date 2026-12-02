@@ -152,6 +152,150 @@ pub fn rotate_jwt_secret(data_dir: &Path) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+// ---- Cloud backup secrets ----
+//
+// The signing seed and each backup key version are secrets, so they are files
+// here and not columns in `luna.db`. The database keeps only the rows that
+// describe them (the Luna id, a key's version and age). They sit in the same
+// folder as the database, which is the data folder.
+
+const CLOUD_SEED_FILE: &str = "cloud-signing-seed";
+const BACKUP_KEYS_DIR: &str = "backup-keys";
+
+/// The data folder for the database `conn` is open on: the folder `luna.db`
+/// sits in. An in-memory database has none, so it cannot hold secrets.
+pub fn root_for(conn: &Connection) -> anyhow::Result<PathBuf> {
+    conn.path()
+        .filter(|p| !p.is_empty())
+        .map(Path::new)
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| anyhow::anyhow!("Luna's secrets need a database on disk."))
+}
+
+pub fn save_cloud_seed(root: &Path, seed: &[u8]) -> anyhow::Result<()> {
+    Ok(write_private_file(&root.join(CLOUD_SEED_FILE), seed)?)
+}
+
+/// `None` means no seed has been saved, which is a Luna that never set up cloud backup.
+pub fn load_cloud_seed(root: &Path) -> anyhow::Result<Option<Zeroizing<Vec<u8>>>> {
+    match fs::read(root.join(CLOUD_SEED_FILE)) {
+        Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn remove_cloud_seed(root: &Path) -> anyhow::Result<()> {
+    remove_if_present(&root.join(CLOUD_SEED_FILE))
+}
+
+/// A protection id names a file, so it must be a plain name.
+fn backup_key_path(root: &Path, protection_id: &str, version: i64) -> anyhow::Result<PathBuf> {
+    let plain = !protection_id.is_empty()
+        && protection_id.len() <= 128
+        && protection_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !plain {
+        anyhow::bail!("invalid protection id");
+    }
+    Ok(root
+        .join(BACKUP_KEYS_DIR)
+        .join(format!("{protection_id}.v{version}")))
+}
+
+/// Save one backup key version: the key, then the dedup key, each with a
+/// four-byte length in front.
+pub fn save_backup_key(
+    root: &Path,
+    protection_id: &str,
+    version: i64,
+    key: &[u8],
+    dedup_key: &[u8],
+) -> anyhow::Result<()> {
+    let path = backup_key_path(root, protection_id, version)?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(8 + key.len() + dedup_key.len()));
+    for part in [key, dedup_key] {
+        bytes.extend_from_slice(&u32::try_from(part.len())?.to_be_bytes());
+        bytes.extend_from_slice(part);
+    }
+    Ok(write_private_file(&path, &bytes)?)
+}
+
+/// The key and dedup key saved for a version. A version with a row but no file
+/// is an error, not a quiet empty key.
+pub fn load_backup_key(
+    root: &Path,
+    protection_id: &str,
+    version: i64,
+) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    let path = backup_key_path(root, protection_id, version)?;
+    let bytes = Zeroizing::new(
+        fs::read(&path).map_err(|_| anyhow::anyhow!("Luna could not find a saved backup key."))?,
+    );
+    let mut parts = Vec::with_capacity(2);
+    let mut rest: &[u8] = &bytes;
+    for _ in 0..2 {
+        let (len, tail) = rest
+            .split_first_chunk::<4>()
+            .ok_or_else(|| anyhow::anyhow!("A saved backup key is damaged."))?;
+        let len = u32::from_be_bytes(*len) as usize;
+        if tail.len() < len {
+            anyhow::bail!("A saved backup key is damaged.");
+        }
+        parts.push(tail[..len].to_vec());
+        rest = &tail[len..];
+    }
+    let dedup = parts.pop().expect("two parts");
+    let key = parts.pop().expect("two parts");
+    Ok((key, dedup))
+}
+
+/// Remove one version's key file, or every version of a protection when
+/// `version` is `None`.
+pub fn remove_backup_keys(
+    root: &Path,
+    protection_id: &str,
+    version: Option<i64>,
+) -> anyhow::Result<()> {
+    match version {
+        Some(v) => remove_if_present(&backup_key_path(root, protection_id, v)?),
+        None => {
+            // Checks the id is a plain name before it is used to match files.
+            backup_key_path(root, protection_id, 0)?;
+            let prefix = format!("{protection_id}.v");
+            let Ok(entries) = fs::read_dir(root.join(BACKUP_KEYS_DIR)) else {
+                return Ok(());
+            };
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                    remove_if_present(&entry.path())?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Remove every cloud backup secret (factory reset).
+pub fn remove_all_cloud_secrets(root: &Path) -> anyhow::Result<()> {
+    remove_cloud_seed(root)?;
+    match fs::remove_dir_all(root.join(BACKUP_KEYS_DIR)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn remove_if_present(path: &Path) -> anyhow::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(crate::datadir::sync_parent_directory(path)?),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 static MASTER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Load or create this Luna's master key (32 random bytes, 0600).
@@ -457,6 +601,73 @@ mod tests {
         // see that rather than quietly minting a key that signs everyone out.
         fs::create_dir(dir.path().join("jwt_secret")).unwrap();
         assert!(ensure_jwt_secret(dir.path(), &conn()).is_err());
+    }
+
+    #[test]
+    fn the_cloud_seed_is_a_private_file_and_can_be_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_cloud_seed(dir.path()).unwrap().is_none());
+        save_cloud_seed(dir.path(), &[7; 32]).unwrap();
+        assert_eq!(
+            load_cloud_seed(dir.path()).unwrap().unwrap().as_slice(),
+            &[7; 32]
+        );
+        #[cfg(unix)]
+        assert_eq!(mode(&dir.path().join("cloud-signing-seed")), 0o600);
+        remove_cloud_seed(dir.path()).unwrap();
+        assert!(load_cloud_seed(dir.path()).unwrap().is_none());
+        remove_cloud_seed(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn backup_keys_round_trip_per_version_and_are_removed_by_protection() {
+        let dir = tempfile::tempdir().unwrap();
+        save_backup_key(dir.path(), "p1", 1, &[1; 32], &[2; 32]).unwrap();
+        save_backup_key(dir.path(), "p1", 2, &[3; 32], &[4; 16]).unwrap();
+        save_backup_key(dir.path(), "p10", 1, &[5; 32], &[6; 32]).unwrap();
+        assert_eq!(
+            load_backup_key(dir.path(), "p1", 2).unwrap(),
+            (vec![3; 32], vec![4; 16])
+        );
+        #[cfg(unix)]
+        assert_eq!(mode(&dir.path().join("backup-keys/p1.v1")), 0o600);
+
+        remove_backup_keys(dir.path(), "p1", Some(1)).unwrap();
+        assert!(load_backup_key(dir.path(), "p1", 1).is_err());
+        remove_backup_keys(dir.path(), "p1", None).unwrap();
+        assert!(load_backup_key(dir.path(), "p1", 2).is_err());
+        // Another protection whose id starts the same way is untouched.
+        assert!(load_backup_key(dir.path(), "p10", 1).is_ok());
+        remove_all_cloud_secrets(dir.path()).unwrap();
+        assert!(load_backup_key(dir.path(), "p10", 1).is_err());
+    }
+
+    #[test]
+    fn protection_ids_cannot_point_outside_the_key_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        for id in ["", "../escape", "a/b", "a.b", "a b"] {
+            assert!(
+                save_backup_key(dir.path(), id, 1, &[1], &[2]).is_err(),
+                "{id:?}"
+            );
+            assert!(load_backup_key(dir.path(), id, 1).is_err(), "{id:?}");
+            assert!(remove_backup_keys(dir.path(), id, None).is_err(), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_backup_key_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        write_private_file(&dir.path().join("backup-keys/p1.v1"), &[0, 0, 0, 9, 1]).unwrap();
+        assert!(load_backup_key(dir.path(), "p1", 1).is_err());
+    }
+
+    #[test]
+    fn the_secrets_folder_is_the_databases_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(dir.path().join("luna.db")).unwrap();
+        assert_eq!(root_for(&conn).unwrap(), dir.path());
+        assert!(root_for(&Connection::open_in_memory().unwrap()).is_err());
     }
 
     #[test]

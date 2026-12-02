@@ -934,10 +934,7 @@ pub fn delete(db: &crate::Db, id: &str, store: &dyn CloudStore, now: i64) -> any
     let conn = lock(db);
     db::delete_protection(&conn, id)?;
     db::set_meta(&conn, &deleted_key(id), &now.to_string())?;
-    conn.execute(
-        "DELETE FROM backup_keys WHERE protection_id = ?1",
-        params![id],
-    )?;
+    db::delete_backup_keys(&conn, id)?;
     // Its reader lists and any pending rotation go too; left behind, a re-seal would look for key
     // rows that no longer exist and never finish.
     conn.execute(
