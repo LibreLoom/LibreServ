@@ -307,7 +307,8 @@ fn rebuild_inner(root: &Path, data_dir: &Path, created_by: &str) -> anyhow::Resu
         let Some(rel_path) = clean_rel(&entry.rel_path) else {
             continue;
         };
-        match std::fs::symlink_metadata(root.join(&rel_path)) {
+        let disk = root.join(crate::private::disk_rel(root, &rel_path));
+        match std::fs::symlink_metadata(disk) {
             Ok(_) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 if let Err(err) = delete(&conn, data_dir, &entry.file_id) {

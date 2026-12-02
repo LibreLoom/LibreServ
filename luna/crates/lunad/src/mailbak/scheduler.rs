@@ -201,8 +201,15 @@ struct Due {
 
 impl Due {
     fn path(&self) -> PathBuf {
-        self.root.join(&self.rel_path)
+        backup_path(&self.root, &self.rel_path)
     }
+}
+
+/// The real on-disk path for a registry row. A backup inside a private folder
+/// is stored under that item's `.luna-...` name; the row keeps the path people
+/// see. Every filesystem access must translate it, as the file layer does.
+fn backup_path(root: &Path, rel_path: &str) -> PathBuf {
+    root.join(crate::private::disk_rel(root, rel_path))
 }
 
 /// How a run fetches a backup. The daemon uses [`sync::sync_file`]; the
@@ -271,7 +278,7 @@ pub fn sync_now(
         }
         PathBuf::from(drive.mount_point)
     };
-    let store = Store::open_readonly(&root.join(rel_path))?;
+    let store = Store::open_readonly(&backup_path(&root, rel_path))?;
     match store.state()? {
         "setup" => return Err(MailbakError::NotSetUp),
         "reconnect" => return Err(MailbakError::NeedsReconnect),
@@ -360,11 +367,12 @@ impl Scheduler {
     /// its next run meanwhile.
     fn inspect(&self, drive: &crate::db::DriveRow, entry: &Entry, now: i64) -> Option<Due> {
         let root = PathBuf::from(&drive.mount_point);
-        if !root.join(&entry.rel_path).is_file() {
+        let path = backup_path(&root, &entry.rel_path);
+        if !path.is_file() {
             self.shared.set_plan(&entry.file_id, None);
             return None;
         }
-        let store = match Store::open_readonly(&root.join(&entry.rel_path)) {
+        let store = match Store::open_readonly(&path) {
             Ok(store) => store,
             Err(err) => {
                 debug!(
