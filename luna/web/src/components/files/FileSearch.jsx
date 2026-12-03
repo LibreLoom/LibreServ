@@ -336,7 +336,10 @@ export default function FileSearch({ initialRequest }) {
     const overlay = overlayRef.current;
     overlay?.setAttribute("data-motion-pending", "");
     const id = window.requestAnimationFrame(() => overlay?.removeAttribute("data-motion-pending"));
-    return () => window.cancelAnimationFrame(id);
+    return () => {
+      window.cancelAnimationFrame(id);
+      overlay?.removeAttribute("data-motion-pending");
+    };
   }, [present, isClosing]);
 
   // The search can take keystrokes on its first frame.
