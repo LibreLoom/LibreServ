@@ -184,7 +184,7 @@ export default function FilePage() {
       )}
 
       {drive && locked && (
-        <Card className="mt-4 max-w-lg" icon={Lock} title="This drive is locked">
+        <Card late className="mt-4 max-w-lg" icon={Lock} title="This drive is locked">
           <div className="space-y-3">
             <p className="text-primary text-sm">
               <InlinePill>{drive.label}</InlinePill> is protected with a password. Enter it to open its files.

@@ -893,7 +893,7 @@ function BuilderSession({
         </div>
       </div>
       {connNote ? (
-        <p className="truncate border-b border-secondary/15 px-3 py-1 text-xs" role="status">
+        <p className="m-late truncate border-b border-secondary/15 px-3 py-1 text-xs" role="status">
           {connNote}
         </p>
       ) : null}
@@ -1269,6 +1269,7 @@ function BuilderSession({
 
                     {keyStatus && (
                       <PaymentKeyCard
+                        late
                         status={keyStatus}
                         canWrite={canWrite}
                         saving={keySaving}
@@ -1318,9 +1319,9 @@ function BuilderSession({
         </Suspense>
       )}
 
-      {sharing && !source.guest && (
+      {!source.guest && (
         <ShareSheet
-          open
+          open={Boolean(sharing)}
           startWithNewLink={sharing === "link"}
           subject={{ kind: "path", driveId, path }}
           overlayClassName={NESTED_OVERLAY_CLASS}
@@ -1916,10 +1917,10 @@ function QuestionCard({
       ) : null}
       {typeOptions && canWrite ? (
         // The panel is the page colour: the grid's row and column cards (drawn as cards) sit on it, and so do the field options.
-        <div className="rounded-large-element surface-primary p-3">{typeOptions}</div>
+        <div className="m-late rounded-large-element surface-primary p-3">{typeOptions}</div>
       ) : null}
       {canWrite ? (
-        <div className="rounded-large-element surface-primary p-3">
+        <div className="m-late rounded-large-element surface-primary p-3">
           <GeneralOptions question={question} canWrite={canWrite} onPatch={onPatch} />
         </div>
       ) : null}

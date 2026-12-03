@@ -8,6 +8,7 @@ import { SettingsSearchField, SettingsSearchResults } from "@libreloom/ui/compon
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import { findSettingsTarget } from "@libreloom/ui/lib/settingsSearch.js";
 import SettingsContent from "../components/settings/SettingsContent";
+import SlidePages from "../components/common/SlidePages.jsx";
 import useSettingsSearch from "../components/settings/useSettingsSearch.jsx";
 import { visibleCategories } from "../components/settings/settingsCategories";
 import { useAuth } from "../context/AuthContext";
@@ -75,6 +76,7 @@ export default function SettingsPage() {
     setShowMobileContent(Boolean(hashCategory));
     if (pendingHit?.categoryId !== hashCategory) setPendingHit(null);
   }
+  const activeIndex = Math.max(0, categories.findIndex((c) => c.id === activeCategory));
   const activeLabel = categories.find((c) => c.id === activeCategory)?.label;
   usePageTitle(activeLabel ? `${activeLabel} settings` : "Settings");
 
@@ -96,6 +98,12 @@ export default function SettingsPage() {
   const { results, resultQuery, firstResult, prepare } = useSettingsSearch(categories, query);
   const searchInputRef = useRef(/** @type {HTMLInputElement | null} */ (null));
   const categoryRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  // A deep link opens straight into a category. That first paint is still; a
+  // category opened by a tap slides in.
+  const firstMobilePaint = useRef(true);
+  useEffect(() => {
+    firstMobilePaint.current = false;
+  }, []);
   const scrollRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const focusSearchNextRef = useRef(false);
   const clearHighlight = useRef(() => {});
@@ -207,7 +215,9 @@ export default function SettingsPage() {
           </div>
           <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0 pl-10 pr-4 settings-scroll-clearance">
             <div ref={categoryRef} hidden={searching}>
-              <SettingsContent category={activeCategory} />
+              <SlidePages pageKey={activeCategory} position={activeIndex}>
+                <SettingsContent category={activeCategory} />
+              </SlidePages>
             </div>
             {searchResults}
           </div>
@@ -234,8 +244,8 @@ export default function SettingsPage() {
             </div>
           ) : (
             <div
-              className="m-axis-x px-4 pt-6"
-              style={/** @type {any} */ ({ "--m-axis-from": "16px" })}
+              className={firstMobilePaint.current ? "px-4 pt-6" : "m-axis-x px-4 pt-6"}
+              style={firstMobilePaint.current ? undefined : /** @type {any} */ ({ "--m-axis-from": "16px" })}
             >
               <Button
                 variant="ghost"
@@ -250,7 +260,11 @@ export default function SettingsPage() {
                 <ArrowLeft size={ICON_SIZE.lg} />
                 <span>Back</span>
               </Button>
-              <div ref={categoryRef}><SettingsContent category={activeCategory} /></div>
+              <div ref={categoryRef}>
+                <SlidePages pageKey={activeCategory} position={activeIndex}>
+                  <SettingsContent category={activeCategory} />
+                </SlidePages>
+              </div>
             </div>
           )}
         </div>

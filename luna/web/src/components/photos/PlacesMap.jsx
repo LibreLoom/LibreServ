@@ -411,14 +411,14 @@ export default function PlacesMap({
             aria-label="Draw a custom area"
             title="Draw a custom area"
             onClick={handleStartDraw}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-pill m-state hover:bg-primary hover:text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            className="m-late flex h-10 w-10 shrink-0 items-center justify-center rounded-pill m-state hover:bg-primary hover:text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
           >
             <Pencil size={16} aria-hidden="true" />
           </button>
         ) : !drawnBbox ? (
           <div
             key="draw"
-            className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 text-xs font-mono no-scrollbar"
+            className="m-late flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 text-xs font-mono no-scrollbar"
           >
             <Crop size={15} className="shrink-0" aria-hidden="true" />
             <span>Draw custom area</span>
@@ -443,7 +443,7 @@ export default function PlacesMap({
         ) : (
           <div
             key="drawn"
-            className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 text-xs font-mono no-scrollbar"
+            className="m-late flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 text-xs font-mono no-scrollbar"
           >
             <span
               className="flex h-5 w-5 shrink-0 items-center justify-center rounded-pill surface-primary"

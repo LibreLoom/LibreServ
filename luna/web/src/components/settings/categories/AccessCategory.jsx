@@ -532,7 +532,7 @@ export default function AccessCategory() {
         </p>
 
         {newToken?.token && (
-          <div className="mt-4 rounded-large-element surface-primary p-4 space-y-3">
+          <div className="m-late mt-4 rounded-large-element surface-primary p-4 space-y-3">
             <p className="font-mono text-sm">Token ready</p>
             <p className="text-sm">
               Copy this token now. Luna does not show it again. Paste it into
@@ -591,10 +591,10 @@ export default function AccessCategory() {
           </div>
           {tokenList.length === 0 ? (
             <div className="px-4 pb-4">
-              <Pill>No apps or access tokens are set up yet.</Pill>
+              <Pill className="m-late">No apps or access tokens are set up yet.</Pill>
             </div>
           ) : (
-            <ul className="divide-y divide-secondary/10 border-t border-secondary/10">
+            <ul className="m-late divide-y divide-secondary/10 border-t border-secondary/10">
               {tokenList.map((t) => (
                 <AccessTokenItem
                   key={t.id}

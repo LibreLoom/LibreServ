@@ -305,7 +305,7 @@ export default function PreflightStep({ onPass, advancing = false }) {
       {hasResults && (
         <div
           className={cn(
-            "mt-6 space-y-5 m-fade",
+            "mt-6 space-y-5 m-late",
             rerunning && "opacity-45",
           )}
           aria-busy={rerunning}

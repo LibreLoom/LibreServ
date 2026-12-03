@@ -574,7 +574,7 @@ export default function FormResponses({
   const hasNext = typeof nextPage === "number" && nextPage > shownOffset;
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-4 p-4 sm:p-6">
+    <div className="m-late mx-auto w-full max-w-3xl space-y-4 p-4 sm:p-6">
       {error && <PageNotice variant="error">{error}</PageNotice>}
       {notice && <PageNotice variant="warning">{notice}</PageNotice>}
       {summaryError && <PageNotice variant="warning">{summaryError}</PageNotice>}

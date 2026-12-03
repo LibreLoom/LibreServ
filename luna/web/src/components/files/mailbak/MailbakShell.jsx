@@ -17,9 +17,14 @@ import MailView from "./views/MailView.jsx";
 import PeopleView from "./views/PeopleView.jsx";
 import StorageView from "./views/StorageView.jsx";
 import SubscriptionsView from "./views/SubscriptionsView.jsx";
+import SlidePages from "../../common/SlidePages.jsx";
+import SlideCollapse from "@libreloom/ui/components/common/SlideCollapse.jsx";
 
 /** The bottom bar's three views; everything else is behind More. */
 const BAR_VIEWS = ["mail", "people", "attachments"];
+
+/** Tab order, so a view change slides the way the tab row reads. */
+const VIEW_ORDER = ["mail", "people", "attachments", "subscriptions", "calendar", "storage", "left"];
 
 /**
  * @param {{
@@ -140,10 +145,20 @@ export default function MailbakShell({
         onSettings={() => setSettingsShown(!settingsShown)}
         inputRef={searchInputRef}
       />
-      {isMdUp && !settingsShown ? (
-        <ViewTabs view={view} onPick={pickView} leftCount={leftCount} />
+      {isMdUp ? (
+        <SlideCollapse show={!settingsShown} axis="y" gap="0.75rem">
+          <ViewTabs view={view} onPick={pickView} leftCount={leftCount} />
+        </SlideCollapse>
       ) : null}
-      <div className="flex min-h-0 flex-1">{content}</div>
+      <SlidePages
+        pageKey={settingsShown ? "settings" : view}
+        position={settingsShown ? VIEW_ORDER.length : Math.max(0, VIEW_ORDER.indexOf(view))}
+        className="min-h-0 flex-1 grid-rows-[minmax(0,1fr)]"
+        pageClassName="flex min-h-0 flex-col"
+        innerClassName="flex min-h-0 flex-1 flex-col"
+      >
+        <div className="flex min-h-0 flex-1">{content}</div>
+      </SlidePages>
       {!isMdUp ? (
         <PhoneNav
           view={view}

@@ -349,25 +349,25 @@ export default function EpubReader({ bytes, driveId, path, fill = false }) {
         )}
 
         {phase === "loading" && !error && (
-          <div className="absolute inset-0 flex items-center justify-center gap-3 text-secondary">
+          <div className="m-late absolute inset-0 flex items-center justify-center gap-3 text-secondary">
             <Spinner size="md" decorative />
             <p className="font-mono text-sm">Preparing pages</p>
           </div>
         )}
         {error && (
-          <div className="absolute inset-0 flex items-center justify-center p-6">
+          <div className="m-late absolute inset-0 flex items-center justify-center p-6">
             <p className="text-secondary text-sm">{error}</p>
           </div>
         )}
 
         {tocOpen && (
           <div
-            className="absolute inset-0 z-20 flex justify-end"
+            className="m-late absolute inset-0 z-20 flex justify-end"
             role="presentation"
             onClick={() => setDrawer(false)}
           >
             <div
-              className="flex h-full w-72 max-w-[85%] flex-col rounded-large-element border-2 border-secondary/20 surface-secondary"
+              className="m-late flex h-full w-72 max-w-[85%] flex-col rounded-large-element border-2 border-secondary/20 surface-secondary"
               role="dialog"
               aria-label="Table of contents"
               onClick={(e) => e.stopPropagation()}

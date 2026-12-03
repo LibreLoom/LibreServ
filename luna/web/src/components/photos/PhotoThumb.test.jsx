@@ -4,9 +4,10 @@ import PhotoThumb from "./PhotoThumb.jsx";
 
 const photo = { name: "print.jpg", kind: "image" };
 
-function renderThumb() {
+function renderThumb(extra = {}) {
   const onOpen = vi.fn();
-  const view = render(<PhotoThumb photo={photo} onOpen={onOpen} />);
+  const shown = { ...photo, ...extra };
+  const view = render(<PhotoThumb photo={shown} onOpen={onOpen} />);
   const button = view.getByRole("button", { name: "print.jpg" });
   return { button, onOpen };
 }
@@ -37,10 +38,10 @@ describe("PhotoThumb focus", () => {
 
 describe("PhotoThumb press", () => {
   it("presses like every other button", () => {
-    const { button } = renderThumb();
+    const { button } = renderThumb({ thumb: "blob:test" });
     // The shared press recipe: 95% while held, and the image fades in.
     expect(button.className).toMatch(/m-press/);
-    expect(button.className).toMatch(/m-fade/);
+    expect(button.querySelector("img")?.className).toMatch(/m-fade/);
   });
 });
 

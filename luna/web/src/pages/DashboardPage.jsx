@@ -226,6 +226,7 @@ export default function DashboardPage() {
     !systemHealth.isLoading &&
     !systemHealth.error &&
     pillChecks(systemHealth.data).length > 0;
+  const lateClass = waited ? "m-late" : "";
   const headerPills =
     ready && (updateReady || pillShown) ? (
       <div
@@ -249,9 +250,9 @@ export default function DashboardPage() {
       rightContent={headerPills}
     >
       {ready && (
-      <div className="flex flex-col gap-8">
+      <div className={cn("flex flex-col gap-8", lateClass)}>
         {showConnectPaused && (
-          <div className="px-8">
+          <div className={cn("px-8", lateClass)}>
             <PageNotice>
               {isAdmin
                 ? "Cloud backups are paused because this Luna is not connected to Luna Connect. Reconnect or remove this Luna on the Luna Connect website."
@@ -261,13 +262,13 @@ export default function DashboardPage() {
         )}
 
         {items.length > 0 && (
-          <div className="px-8">
+          <div className={cn("px-8", lateClass)}>
             <NeedsYouCard items={items} onAction={handleAction} />
           </div>
         )}
 
         {notices.data?.length > 0 && (
-          <div className="px-8">
+          <div className={cn("px-8", lateClass)}>
             <DashboardNotices notices={notices.data} onDismiss={handleDismissNotice} />
           </div>
         )}
@@ -275,7 +276,7 @@ export default function DashboardPage() {
         <DevicesCard />
 
         {rows.length > 0 && (
-          <div className="px-8">
+          <div className={cn("px-8", lateClass)}>
             <DashboardBackups rows={rows} />
           </div>
         )}
@@ -317,7 +318,7 @@ export default function DashboardPage() {
                 )}
 
                 {adopted.length > 0 && (
-                  <div className="grid grid-cols-1 gap-6">
+                  <div className={cn("grid grid-cols-1 gap-6", lateClass)}>
                     {adopted.map((drive, index) => (
                       <div key={drive.id}>
                         <DriveHomeCard
@@ -331,11 +332,11 @@ export default function DashboardPage() {
                   </div>
                 )}
 
-                {isAdmin && <DashboardNewDrives drives={pluggedIn} />}
+                {isAdmin && <div className={lateClass}><DashboardNewDrives drives={pluggedIn} /></div>}
 
                 {/* Shared folders with no ready drive card to hang the link on: never a dead end. */}
                 {memberHasGrants && firstReadyIndex === -1 && (
-                  <Card>
+                  <Card className={lateClass}>
                     <Button size="sm" variant="outline" asChild>
                       <Link to="/shared">See all shared items</Link>
                     </Button>
@@ -350,7 +351,7 @@ export default function DashboardPage() {
                   />
                 )}
 
-                {showAlbums && <SharedAlbumsCard albums={albumsShared} />}
+                {showAlbums && <div className={lateClass}><SharedAlbumsCard albums={albumsShared} /></div>}
               </div>
             )}
           </div>

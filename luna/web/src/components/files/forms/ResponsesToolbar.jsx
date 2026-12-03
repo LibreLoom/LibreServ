@@ -4,6 +4,8 @@ import { CalendarRange, Filter, Search, Trash2, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
+import { usePresence } from "@libreloom/ui/motion/usePresence.js";
+import { M3_EXIT } from "@libreloom/ui/motion/index.js";
 
 const FIELD =
   "rounded-pill border border-accent bg-transparent px-3 py-1.5 text-sm outline-none focus:border-accent";
@@ -51,6 +53,7 @@ export default function ResponsesToolbar({
   exportMenu = null,
 }) {
   const [dateOpen, setDateOpen] = useState(false);
+  const dateMenu = usePresence(dateOpen, { exit: M3_EXIT.menu });
   const from = dateRange?.from || "";
   const to = dateRange?.to || "";
   const hasDates = Boolean(from || to);
@@ -78,7 +81,7 @@ export default function ResponsesToolbar({
               type="button"
               aria-label="Clear search"
               onClick={() => onQuery("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-pill p-1 outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
+              className="m-late absolute right-2 top-1/2 -translate-y-1/2 rounded-pill p-1 outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
             >
               <X size={ICON_SIZE.sm} aria-hidden="true" />
             </button>
@@ -102,12 +105,14 @@ export default function ResponsesToolbar({
             <CalendarRange size={ICON_SIZE.sm} aria-hidden="true" />
             {hasDates ? "Dates set" : "Date range"}
           </Button>
-          {dateOpen ? (
+          {dateMenu.present ? (
             <div
               id="responses-date-range"
               role="group"
               aria-label="Date range"
-              className="surface-secondary absolute left-0 top-full z-20 mt-2 flex flex-col gap-3 rounded-large-element border border-accent p-4 shadow-lg"
+              data-state={dateMenu.state}
+              style={/** @type {any} */ ({ "--m-origin": "top left" })}
+              className="m-menu surface-secondary absolute left-0 top-full z-20 mt-2 flex flex-col gap-3 rounded-large-element border border-accent p-4 shadow-lg"
             >
               <label className="flex flex-col gap-1 text-sm">
                 From
@@ -157,7 +162,7 @@ export default function ResponsesToolbar({
       </div>
 
       {filters.length > 0 ? (
-        <ul className="flex flex-col gap-2" aria-label="Filters">
+        <ul className="m-late flex flex-col gap-2" aria-label="Filters">
           {filters.map((f) => (
             <li key={f.id} className="flex flex-wrap items-center gap-2">
               <select
@@ -208,7 +213,7 @@ export default function ResponsesToolbar({
         <div
           role="region"
           aria-label="Selection"
-          className="surface-secondary flex flex-wrap items-center gap-2 rounded-large-element px-4 py-2"
+          className="m-late-down surface-secondary flex flex-wrap items-center gap-2 rounded-large-element px-4 py-2"
         >
           <span className="text-sm">{`${selectedCount} selected`}</span>
           <div className="ml-auto flex flex-wrap items-center gap-2">

@@ -339,7 +339,7 @@ export default function SharedPage() {
       )}
 
       {mine.isSuccess && (
-        <>
+        <div className="m-late">
           <div className="mb-4 flex flex-wrap items-center gap-3">
             <SegmentedControl
               surface="primary"
@@ -377,7 +377,7 @@ export default function SharedPage() {
             onLeave={openLeave}
             onOpen={navigate}
           />
-        </>
+        </div>
       )}
 
       <ShareSheet

@@ -1104,13 +1104,13 @@ function Responder({
               <PageProgress current={progressCurrent} total={progressTotal} />
 
               {shown.length === 0 ? (
-                <p className="text-sm text-secondary">
+                <p className="m-late text-sm text-secondary">
                   This form has no questions yet. Check back later.
                 </p>
               ) : (
                 <>
                   {pageSection && (pageSection.label || pageSection.help) ? (
-                    <div className="rounded-large-element surface-secondary p-5">
+                    <div key={pageSection.id} className="m-late rounded-large-element surface-secondary p-5">
                       <SectionHeader title={fill(pageSection.label)} description={fill(pageSection.help)} />
                     </div>
                   ) : null}

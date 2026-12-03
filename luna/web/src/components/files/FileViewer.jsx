@@ -657,7 +657,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
             {cinema.mediaFailed ? (
               <div
                 role="alert"
-                className="flex max-w-sm flex-col items-center gap-3 rounded-large-element surface-secondary px-8 py-6 text-center"
+                className="m-late flex max-w-sm flex-col items-center gap-3 rounded-large-element surface-secondary px-8 py-6 text-center"
               >
                 {cinema.kind === "video" ? (
                   <VideoOff size={28} aria-hidden="true" />

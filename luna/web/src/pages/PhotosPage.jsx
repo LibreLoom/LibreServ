@@ -53,6 +53,7 @@ import DayJumpModal, {
 import PhotoThumb from "../components/photos/PhotoThumb.jsx";
 import { fetchListingAhead, takeListingPage } from "../components/photos/listingAhead.js";
 import SlidePages from "../components/common/SlidePages.jsx";
+import { useFlipList } from "@libreloom/ui/motion/useFlip.js";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import useMultiSelect, { photoSelectionKey } from "../hooks/useMultiSelect.js";
@@ -1770,41 +1771,48 @@ export default function PhotosPage() {
         pageClassName={placesMapOverview ? "flex min-h-0 flex-col" : ""}
         innerClassName={placesMapOverview ? "flex min-h-0 flex-1 flex-col" : undefined}
       >
-      {filterChips.length > 0 && (
-        <div
-          key={filterChips.map((c) => c.id).join(",")}
-          className="mb-4 flex flex-wrap gap-2"
-          data-slot="photos-filter-chips"
-        >
-          {filterChips.map((chip) => (
-            <button
-              key={chip.id}
+      <div
+        className="m-expand"
+        data-open={filterChips.length > 0 ? "true" : "false"}
+        data-slot="photos-filter-chips"
+        inert={filterChips.length === 0 || undefined}
+      >
+        <div className="min-h-0 overflow-clip">
+          <div
+            key={filterChips.map((c) => c.id).join(",")}
+            className="mb-4 flex flex-wrap gap-2"
+          >
+            {filterChips.map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                className="m-late inline-flex items-center gap-2 rounded-pill surface-secondary border-2 border-primary/20 px-3 py-1.5 text-sm font-mono hover:border-accent m-state"
+                onClick={() => {
+                  haptic("light");
+                  setFilters((prev) => clearFilterChip(prev, chip.id));
+                }}
+                aria-label={`Remove filter ${chip.label}`}
+              >
+                <span className="max-w-[14rem] truncate">{chip.label}</span>
+                <span aria-hidden="true">×</span>
+              </button>
+            ))}
+            <Button
               type="button"
-              className="inline-flex items-center gap-2 rounded-pill surface-secondary border-2 border-primary/20 px-3 py-1.5 text-sm font-mono hover:border-accent m-state"
+              size="sm"
+              variant="outline"
+              surface="primary"
+              className="m-late"
               onClick={() => {
                 haptic("light");
-                setFilters((prev) => clearFilterChip(prev, chip.id));
+                setFilters({ ...EMPTY_FILTERS });
               }}
-              aria-label={`Remove filter ${chip.label}`}
             >
-              <span className="max-w-[14rem] truncate">{chip.label}</span>
-              <span aria-hidden="true">×</span>
-            </button>
-          ))}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            surface="primary"
-            onClick={() => {
-              haptic("light");
-              setFilters({ ...EMPTY_FILTERS });
-            }}
-          >
-            Clear filters
-          </Button>
+              Clear filters
+            </Button>
+          </div>
         </div>
-      )}
+      </div>
       {showPageLevelError(photosLoadError, actionModalOpen) && (
         <PageNotice variant="error" className="mb-4">
           {photosLoadError}
@@ -1830,7 +1838,7 @@ export default function PhotosPage() {
             || "filter"
           }
           data-slot="photos-detail-chrome"
-          className="mb-4 flex flex-wrap items-center justify-between gap-3"
+          className="m-late mb-4 flex flex-wrap items-center justify-between gap-3"
         >
           <div className="flex items-center gap-3 min-w-0">
             <Button
@@ -1877,6 +1885,7 @@ export default function PhotosPage() {
                 variant="secondary"
                 surface="primary"
                 size="sm"
+                className="m-late"
                 onClick={() => {
                   setNewAlbumSeed(photos);
                   setNewAlbumName(detailAlbumName);
@@ -2606,6 +2615,9 @@ function AlbumsPanel({
     return list;
   }, [albums, sort]);
 
+  const albumGridRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  useFlipList(albumGridRef, `${sort}:${sorted.map((a) => `${a.home_drive_id}-${a.id}`).join("|")}`);
+
   if (loading) {
     return <PhotosLoadingStatus label="Loading albums…" />;
   }
@@ -2676,12 +2688,13 @@ function AlbumsPanel({
           }
         />
       ) : (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
+        <div ref={albumGridRef} className="m-late grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
           {sorted.map((album) => {
             const manage = canManageAlbum(album, currentUser);
             return (
             <div
               key={`${album.home_drive_id}-${album.id}`}
+              data-flip-key={`${album.home_drive_id}-${album.id}`}
               className={`rounded-large-element surface-secondary overflow-hidden`}
               data-slot="album-card"
             >

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Cloud } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -7,6 +7,7 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
+import { useFlipList } from "@libreloom/ui/motion/useFlip.js";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -108,6 +109,7 @@ export default function CloudBackupCategory() {
   const { addToast } = useToast();
   const [error, setError] = useState(null);
   const [deleting, setDeleting] = useState(null);
+  const listRef = useRef(/** @type {HTMLDivElement|null} */ (null));
   // Which button on which backup is working: `{ [backupId]: "run" | "check" }`.
   // Keeping it per backup means one click never spins every button in the card.
   const [pending, setPending] = useState(/** @type {Record<string, string>} */ ({}));
@@ -136,6 +138,7 @@ export default function CloudBackupCategory() {
   // Linked is not enough: Luna Connect stores nothing until the account has an active payment card.
   const needsPayment = connected && connect.data?.cloud_backup === "no_payment";
   const backups = cloudQuery.data || [];
+  useFlipList(listRef, backups.map((b) => b.id).join("\u0000"));
 
   const runBackup = useMutation({
     mutationFn: (/** @type {{id: string}} */ { id }) =>
@@ -230,7 +233,7 @@ export default function CloudBackupCategory() {
           {error && <PageNotice variant="error" className="mb-3">{error}</PageNotice>}
 
           {!connected ? (
-            <div className="space-y-2">
+            <div className="m-late space-y-2">
               <p className="text-primary text-sm">
                 {state === "loading"
                   ? "Checking Luna Connect…"
@@ -261,14 +264,14 @@ export default function CloudBackupCategory() {
               )}
             </div>
           ) : cloudQuery.isPending ? (
-            <p role="status">Loading cloud backups…</p>
+            <p className="m-late" role="status">Loading cloud backups…</p>
           ) : cloudQuery.isError ? (
             <PageNotice variant="error">
               <p>Luna couldn't load your cloud backups.</p>
               <Button variant="outline" surface="primary" size="sm" onClick={() => cloudQuery.refetch()}>Try again</Button>
             </PageNotice>
           ) : backups.length === 0 ? (
-            <div className="space-y-3">
+            <div className="m-late space-y-3">
               {needsPayment && (
                 <p className="text-primary text-sm">
                   Add a payment card at Luna Connect: <InlinePill>connect.luna.libreloom.org</InlinePill>. Cloud backup can start after that.
@@ -279,7 +282,7 @@ export default function CloudBackupCategory() {
               </p>
             </div>
           ) : (
-            <div className="space-y-3">
+            <div ref={listRef} className="space-y-3">
               {needsPayment && (
                 <p className="text-primary text-sm">
                   Add a payment card at Luna Connect: <InlinePill>connect.luna.libreloom.org</InlinePill>. Backups wait until then.
@@ -293,6 +296,7 @@ export default function CloudBackupCategory() {
                 return (
                   <CloudBackupRow
                     key={backup.id}
+                    data-flip-key={backup.id}
                     backup={backup}
                     needsPayment={needsPayment}
                     pending={pending[backup.id] ?? null}

@@ -252,14 +252,14 @@ function PhotoThumb({
           <Heart size={12} fill="currentColor" />
         </span>
       )}
-      {selected && (
-        <span
-          className="absolute top-2 left-2 flex h-6 w-6 items-center justify-center rounded-pill surface-secondary ring-2 ring-primary"
-          aria-hidden="true"
-        >
-          <Check size={14} strokeWidth={3} />
-        </span>
-      )}
+      <span
+        data-testid="photo-selected-badge"
+        data-checked={selected ? "true" : "false"}
+        className="m-check pointer-events-none absolute top-2 left-2 flex h-6 w-6 items-center justify-center rounded-pill surface-secondary ring-2 ring-primary"
+        aria-hidden="true"
+      >
+        <Check size={14} strokeWidth={3} />
+      </span>
     </button>
   );
 }

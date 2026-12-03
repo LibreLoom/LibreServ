@@ -70,7 +70,7 @@ export default function SystemChecksCard({ index = 1 }) {
 
   return (
     <SettingsCard icon={Activity} title="System checks" padding={false} index={index}>
-      <div className="px-5 py-4">
+      <div className="m-late px-5 py-4">
         <div className="flex items-center justify-between gap-3 mb-4">
           <p className="text-sm">{summaryText}</p>
           {total > 0 && (

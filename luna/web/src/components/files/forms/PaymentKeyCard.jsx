@@ -34,9 +34,9 @@ function statusLabel(status) {
  * the pasted key stays so it can be sent again. `onSave` may return `false`
  * (or throw) to say it failed. Hiding the form for readers is only a
  * convenience: lunad must refuse the save without Write access.
- * @param {{ status: { saved: boolean, mode: 'test'|'live'|null }, canWrite: boolean, saving?: boolean, error?: string, onSave: (key: string) => any, onRemove: () => any }} props
+ * @param {{ status: { saved: boolean, mode: 'test'|'live'|null }, canWrite: boolean, saving?: boolean, error?: string, late?: boolean, onSave: (key: string) => any, onRemove: () => any }} props
  */
-export default function PaymentKeyCard({ status, canWrite, saving = false, error = "", onSave, onRemove }) {
+export default function PaymentKeyCard({ status, canWrite, saving = false, error = "", late = false, onSave, onRemove }) {
   const [key, setKey] = useState("");
   const [keyError, setKeyError] = useState("");
   const saved = Boolean(status?.saved);
@@ -58,7 +58,7 @@ export default function PaymentKeyCard({ status, canWrite, saving = false, error
   }
 
   return (
-    <SettingsCard icon={CreditCard} title="Stripe payments">
+    <SettingsCard icon={CreditCard} title="Stripe payments" late={late}>
       <SettingsRow label="Stripe key" stack>
         <div className="flex flex-col gap-2">
           <div className="flex items-center gap-2">

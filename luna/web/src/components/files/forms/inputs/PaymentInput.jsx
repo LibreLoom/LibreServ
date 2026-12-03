@@ -192,7 +192,7 @@ export default function PaymentInput({
 
   if (value) {
     return (
-      <Pill variant="success">
+      <Pill variant="success" className="m-late">
         <CheckCircle2 size={14} aria-hidden="true" />
         Paid
       </Pill>
@@ -208,7 +208,7 @@ export default function PaymentInput({
     <div className="flex flex-col gap-3">
       {showForm ? (
         <>
-          <div ref={mountRef} data-testid="payment-element" />
+          <div ref={mountRef} data-testid="payment-element" className="m-late" />
           <div>
             <Button
               type="button"

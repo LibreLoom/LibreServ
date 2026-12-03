@@ -750,6 +750,11 @@ export default function FileBrowser({
 
   const listingKey = fileListKey(source, driveId, path);
   const listingScope = fileSourceScope(source, driveId);
+  // The first folder is part of the page, so it stays still. A folder opened
+  // later fades in as one surface; the rows themselves never animate.
+  const firstListingScope = useRef(listingScope);
+  const listingChanged = firstListingScope.current !== listingScope;
+  if (listingChanged) firstListingScope.current = listingScope;
   /** @param {{ signal: AbortSignal }} context */
   const fetchListing = ({ signal }) => /** @type {Promise<FileEntry[]>} */ (source.listDir(driveId, path, signal));
   // Ask for the folder during the render that opens it. useQuery only starts
@@ -2155,11 +2160,9 @@ export default function FileBrowser({
                           : "m-late",
                         isHereDrop && "border-transparent ring-2 ring-accent",
                       )}
-                      // backwards (not both) while open: drop the transform
-                      // after the slide so no leftover compositing layer.
-                      // The chip fades out in place; the unmount timer below
-                      // unmounts at the end anyway.
-                      style={hereDropClosing ? undefined : { animationFillMode: "backwards" }}
+                      // The chip rises in with m-late and fades out in place
+                      // with m-fade; the unmount timer below removes it at the
+                      // end of the fade.
                       onDragOver={(e) => {
                         if (!hasLunaPaths(e)) return;
                         e.preventDefault();
@@ -2261,8 +2264,7 @@ export default function FileBrowser({
             {showSelectionToolbar ? (
               <div
                 key="selecting"
-                className="m-fade flex flex-nowrap items-center gap-2 flex-1 min-w-0 overflow-x-auto"
-                style={{ animationFillMode: "backwards" }}
+                className="m-late flex flex-nowrap items-center gap-2 flex-1 min-w-0 overflow-x-auto"
               >
                 {/* The count rolls like an odometer: only the digits that
                     change move, the rest of the bar stays put. */}
@@ -2377,8 +2379,7 @@ export default function FileBrowser({
             ) : (
               <div
                 key="browsing"
-                className="m-fade flex min-w-0 flex-1 flex-wrap items-center gap-2"
-                style={{ animationFillMode: "backwards" }}
+                className="m-late-down flex min-w-0 flex-1 flex-wrap items-center gap-2"
               >
                 <div className={`flex min-w-36 flex-1 items-center gap-2 rounded-pill border-2 border-transparent ${wellSurface} px-3 py-1 focus-within:border-accent m-state`}>
                   <label className="flex min-w-0 flex-1 items-center gap-2">
@@ -2467,16 +2468,18 @@ export default function FileBrowser({
         {/* A member's 403 is not an error state — the caller's friendly
             "not shared with you" surface explains it and points at Shared. */}
         {listingForbidden ? (
-          <div className="px-3 py-5">{forbiddenState}</div>
+          <div className="m-late px-3 py-5">{forbiddenState}</div>
         ) : listBusy && entries.length === 0 ? (
           stillWorking || <div className="h-11" aria-hidden="true" />
         ) : (
           <>
           {showingStaleListing ? stillWorking : null}
           <ul
+            key={listingScope}
             ref={listRef}
             className={[
-              "m-0 p-0 list-none flex flex-col m-fade ",
+              "m-0 p-0 list-none flex flex-col ",
+              listingChanged ? "m-late" : "m-fade",
               // The next folder is still loading: dim the old rows after a beat
               // (fast loads never flash) so the click visibly registered.
               showingStaleListing ? "pointer-events-none opacity-60" : "",
@@ -2644,7 +2647,7 @@ export default function FileBrowser({
             ) : listing.isError ? (
               <li
                 data-slot="listing-error"
-                className={`flex flex-col items-center justify-center py-20 px-3 text-center select-none ${fg}`}
+                className={`m-late flex flex-col items-center justify-center py-20 px-3 text-center select-none ${fg}`}
               >
                 <TriangleAlert size={32} className="mb-3 text-error" aria-hidden="true" />
                 <p className="font-mono text-base" role="alert">
@@ -2707,7 +2710,7 @@ export default function FileBrowser({
           ) : (
             <li
               data-slot="empty-state"
-              className={`flex items-center justify-center py-20 px-3 text-center select-none font-mono text-base sm:text-lg ${fg}`}
+              className={`m-late flex items-center justify-center py-20 px-3 text-center select-none font-mono text-base sm:text-lg ${fg}`}
             >
               {emptyTitle || "There's nothing here."}
             </li>

@@ -84,7 +84,7 @@ export default function FileSearchStatus({ scan, className }) {
       <p
         role="status"
         data-slot="file-search-status"
-        className={cn("inline-flex items-center gap-2 rounded-chip surface-primary px-3 py-1 text-xs font-mono", className)}
+        className={cn("m-late inline-flex items-center gap-2 rounded-chip surface-primary px-3 py-1 text-xs font-mono", className)}
       >
         <span aria-hidden="true" className="size-2 shrink-0 rounded-pill border-2 border-accent" />
         {failed === 1

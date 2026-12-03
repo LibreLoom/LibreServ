@@ -10,6 +10,7 @@ import { useIsMdUp } from "../useIsMdUp.js";
 import ConversationList from "./ConversationList.jsx";
 import FolderPane from "./FolderPane.jsx";
 import ReadingPane from "./ReadingPane.jsx";
+import SlidePages from "../../../common/SlidePages.jsx";
 
 /**
  * The Mail view. On a wide screen it is three panes side by side: folders,
@@ -90,6 +91,7 @@ export default function MailView({ file, canWrite = false, search = "", params =
 
   const readingPane = (
     <ReadingPane
+      key={selectedId ?? "none"}
       file={file}
       id={selectedId}
       canWrite={canWrite}
@@ -99,55 +101,62 @@ export default function MailView({ file, canWrite = false, search = "", params =
   );
 
   if (!isMdUp) {
-    if (selectedId != null) {
-      return (
-        <div className="flex min-h-0 flex-1 flex-col gap-2">
-          <div>
-            <Button variant="ghost" surface="primary" size="sm" onClick={() => setSelectedId(null)}>
-              <ChevronLeft size={ICON_SIZE.md} aria-hidden="true" />
-              Back
-            </Button>
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">{readingPane}</div>
-        </div>
-      );
-    }
-
+    const reading = selectedId != null;
     return (
-      <div className="flex min-h-0 flex-1 flex-col gap-2">
-        <div className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            surface="primary"
-            size="icon"
-            tooltip="Folders"
-            onClick={() => setDrawerOpen(true)}
-          >
-            <Menu size={ICON_SIZE.lg} aria-hidden="true" />
-          </Button>
-          <h3 className="min-w-0 flex-1 truncate font-mono text-base">{activeFolder}</h3>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {conversationList}
-        </div>
-        <ModalCard
-          open={drawerOpen}
-          title="Folders"
-          onClose={() => setDrawerOpen(false)}
-          overlayClassName={NESTED_OVERLAY_CLASS}
-        >
-          <Card surface="primary" padding={false}>
-            <div className="p-2">
-              <FolderPane
-                file={file}
-                folder={activeFolder}
-                onPick={pickFolder}
-                className="w-full"
-              />
+      <SlidePages
+        pageKey={reading ? "reading" : "list"}
+        position={reading ? 1 : 0}
+        className="min-h-0 flex-1 grid-rows-[minmax(0,1fr)]"
+        pageClassName="flex min-h-0 flex-col"
+        innerClassName="flex min-h-0 flex-1 flex-col"
+      >
+        {reading ? (
+          <div className="flex min-h-0 flex-1 flex-col gap-2">
+            <div>
+              <Button variant="ghost" surface="primary" size="sm" onClick={() => setSelectedId(null)}>
+                <ChevronLeft size={ICON_SIZE.md} aria-hidden="true" />
+                Back
+              </Button>
             </div>
-          </Card>
-        </ModalCard>
-      </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">{readingPane}</div>
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <Button
+                variant="ghost"
+                surface="primary"
+                size="icon"
+                tooltip="Folders"
+                onClick={() => setDrawerOpen(true)}
+              >
+                <Menu size={ICON_SIZE.lg} aria-hidden="true" />
+              </Button>
+              <h3 className="min-w-0 flex-1 truncate font-mono text-base">{activeFolder}</h3>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {conversationList}
+            </div>
+            <ModalCard
+              open={drawerOpen}
+              title="Folders"
+              onClose={() => setDrawerOpen(false)}
+              overlayClassName={NESTED_OVERLAY_CLASS}
+            >
+              <Card surface="primary" padding={false}>
+                <div className="p-2">
+                  <FolderPane
+                    file={file}
+                    folder={activeFolder}
+                    onPick={pickFolder}
+                    className="w-full"
+                  />
+                </div>
+              </Card>
+            </ModalCard>
+          </div>
+        )}
+      </SlidePages>
     );
   }
 
