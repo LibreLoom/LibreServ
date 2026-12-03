@@ -92,7 +92,7 @@ function SettingsHeader({ onBack }) {
         variant="ghost"
         size="icon"
         surface="primary"
-        aria-label="Back to mail"
+        aria-label="Back"
         onClick={onBack}
       >
         <ChevronLeft size={ICON_SIZE.lg} aria-hidden="true" />
@@ -278,6 +278,8 @@ function SettingsBody({
   const reclaimable = Number(storage?.reclaimable_bytes) || 0;
   const isGmail = status?.provider === "gmail";
   const needsSignIn = status?.state === "reconnect";
+  const needsAttention =
+    !needsSignIn && status?.state !== "paused" && Boolean(status?.problem?.code);
   const signInAction = SIGNIN_ACTIONS[status?.signin] || SIGNIN_ACTIONS.app_password;
 
   const stepCtx = { file, canWrite, mode: SETTINGS_MODE };
@@ -375,11 +377,28 @@ function SettingsBody({
           <SettingsCard title="Account" index={0}>
             <SettingsRow label={status?.address || "This backup"}>
               <Pill
-                variant={needsSignIn ? "error" : status?.state === "paused" ? "muted" : "success"}
+                variant={
+                  needsSignIn
+                    ? "error"
+                    : status?.state === "paused"
+                      ? "muted"
+                      : needsAttention
+                        ? "warning"
+                        : "success"
+                }
               >
-                {needsSignIn ? "Needs sign-in" : status?.state === "paused" ? "Paused" : "Connected"}
+                {needsSignIn
+                  ? "Needs sign-in"
+                  : status?.state === "paused"
+                    ? "Paused"
+                    : needsAttention
+                      ? "Needs attention"
+                      : "Connected"}
               </Pill>
             </SettingsRow>
+            {needsAttention && status?.problem?.message ? (
+              <SettingsRow label="Problem">{status.problem.message}</SettingsRow>
+            ) : null}
             <SettingsRow label="Provider">{status?.provider_name || "Unknown"}</SettingsRow>
             {status?.provider === "generic" && status?.host ? (
               <SettingsRow label="Server">
@@ -398,7 +417,7 @@ function SettingsBody({
                 another way.
               </div>
             )}
-            <SettingsRow label="Last checked">
+            <SettingsRow label="Last successful check">
               {status?.last_sync_at ? formatAgo(status.last_sync_at) : "Not yet"}
             </SettingsRow>
             {canWrite && (

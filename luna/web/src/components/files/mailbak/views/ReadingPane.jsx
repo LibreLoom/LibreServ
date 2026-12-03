@@ -193,6 +193,13 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
     }
   };
 
+  const recipients = [...(message.to || []), ...(message.cc || [])]
+    .map((person) => person?.name || person?.addr)
+    .filter(Boolean);
+  const sentByMe = String(message.folder || "").toLowerCase().includes("sent");
+  const recipientLine =
+    sentByMe && recipients.length ? `to ${recipients.join(", ")}` : "to you";
+
   return (
     <>
       <Card padding={false}>
@@ -228,7 +235,7 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
                   ) : null}
                 </div>
                 <div className="text-sm">
-                  to you, {formatWithTime(message.date)}, {message.folder}
+                  {recipientLine}, {formatWithTime(message.date)}, {message.folder}
                 </div>
                 {message.left_folder ? (
                   <Pill variant="warning">

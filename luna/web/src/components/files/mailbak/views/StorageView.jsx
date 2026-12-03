@@ -129,7 +129,7 @@ export default function StorageView({ file, canWrite = false, goTo }) {
       {(Number(stagedSender.count) || 0).toLocaleString()} message
       {Number(stagedSender.count) === 1 ? "" : "s"} from{" "}
       <InlinePill>{stagedSender.label}</InlinePill> ({formatBytes(stagedSender.bytes)}) will be
-      deleted when you save. The space is freed after that.
+      deleted when you save. The space is reclaimed then, or with Free up space.
     </>
   ) : undefined;
 

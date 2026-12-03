@@ -62,12 +62,40 @@ const YEAR_OPTIONS = [
  * @returns {string}
  */
 function typeLabel(attachment) {
-  if (String(attachment.mime || "").startsWith("image/")) return "IMG";
+  if (String(attachment.mime || "").startsWith("image/")) {
+    const name = String(attachment.name || "");
+    const dot = name.lastIndexOf(".");
+    return dot > 0 && dot < name.length - 1
+      ? name.slice(dot + 1).toUpperCase()
+      : "IMG";
+  }
   const name = String(attachment.name || "");
   const dot = name.lastIndexOf(".");
   if (dot <= 0 || dot === name.length - 1) return "FILE";
   return name.slice(dot + 1).toUpperCase();
 }
+
+/** A thumbnail that falls back to the type mark if the image cannot decode. */
+function AttachmentThumb({ attachment, file }) {
+  const [failed, setFailed] = useState(false);
+  if (attachment.has_thumb && !failed) {
+    return (
+      <img
+        src={thumbUrl(file, attachment.id)}
+        alt=""
+        loading="lazy"
+        className="h-full w-full object-cover"
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return <span className="font-mono text-sm">{typeLabel(attachment)}</span>;
+}
+
+AttachmentThumb.propTypes = {
+  attachment: PropTypes.object.isRequired,
+  file: PropTypes.object.isRequired,
+};
 
 /**
  * @typedef {{
@@ -267,16 +295,7 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
                   )}
                 >
                   <div className="flex aspect-[4/3] items-center justify-center surface-primary">
-                    {attachment.has_thumb ? (
-                      <img
-                        src={thumbUrl(file, attachment.id)}
-                        alt=""
-                        loading="lazy"
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <span className="font-mono text-sm">{typeLabel(attachment)}</span>
-                    )}
+                    <AttachmentThumb attachment={attachment} file={file} />
                   </div>
                   <div className="min-w-0 p-2">
                     <div className="truncate">{attachment.name}</div>

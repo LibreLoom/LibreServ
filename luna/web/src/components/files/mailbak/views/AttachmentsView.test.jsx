@@ -68,6 +68,15 @@ describe("AttachmentsView", () => {
     expect(screen.getByText("Files attached to your mail show up here.")).toBeInTheDocument();
   });
 
+  it("falls back to the type mark when a thumbnail cannot load", async () => {
+    const { container } = renderView();
+    await screen.findByText("layout.png");
+    const image = container.querySelector("img");
+    expect(image).not.toBeNull();
+    fireEvent.error(image);
+    expect(await screen.findByText("PNG")).toBeInTheDocument();
+  });
+
   it("selects a tile and opens its message in Mail", async () => {
     const goTo = vi.fn();
     renderView({ goTo });

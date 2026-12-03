@@ -95,7 +95,7 @@ describe("SettingsView", () => {
     expect(await screen.findByText("maria@chenfamily.example")).toBeTruthy();
     expect(screen.getByText("Connected")).toBeTruthy();
     expect(screen.getByText("Fastmail")).toBeTruthy();
-    expect(screen.getByText("Last checked")).toBeTruthy();
+    expect(screen.getByText("Last successful check")).toBeTruthy();
     expect(screen.getByText("12.4 GB")).toBeTruthy();
     expect(screen.getByText("48,212")).toBeTruthy();
     expect(screen.getByText("214")).toBeTruthy();
@@ -125,6 +125,22 @@ describe("SettingsView", () => {
         index_photos: true,
       }),
     );
+  });
+
+  it("shows a failed check as needs attention, not connected", async () => {
+    renderSettings({
+      status: {
+        ...STATUS,
+        problem: {
+          code: "cannot_reach_server",
+          message: "Could not reach imap.fastmail.example.",
+        },
+      },
+    });
+
+    expect(await screen.findByText("Needs attention")).toBeInTheDocument();
+    expect(screen.getByText("Could not reach imap.fastmail.example.")).toBeInTheDocument();
+    expect(screen.queryByText("Connected")).toBeNull();
   });
 
   it("hides every mutating control from a Read-only person", async () => {

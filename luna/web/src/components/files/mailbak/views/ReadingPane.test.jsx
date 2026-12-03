@@ -84,6 +84,18 @@ describe("ReadingPane", () => {
     expect(screen.getByRole("link", { name: "Export .eml" })).toBeInTheDocument();
   });
 
+  it("names the recipients on a Sent message", async () => {
+    mocks.message.mockResolvedValue({
+      ...MESSAGE,
+      folder: "Sent",
+      to: [{ name: "Dev Patel", addr: "dev@patel.example" }],
+    });
+    renderPane();
+
+    expect(await screen.findByText(/to Dev Patel,/)).toBeInTheDocument();
+    expect(screen.queryByText(/to you,/)).toBeNull();
+  });
+
   it("stages the conversation for deletion", async () => {
     renderPane();
 
