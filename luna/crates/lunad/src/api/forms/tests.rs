@@ -133,12 +133,13 @@ fn email_number_other_and_skip_are_enforced() {
     let answers: Map<String, Value> =
         serde_json::from_value(json!({ "q_1": "No", "q_2": "a@b.co" })).unwrap();
     assert!(validate_answers(&doc, &answers, None).is_ok());
-    // A value sent for that hidden question still has to match its type.
+    // A value sent for that hidden question is dropped, not stored or
+    // type-checked.
     let answers: Map<String, Value> = serde_json::from_value(json!({
         "q_1": "No", "q_2": "a@b.co", "q_4": ["not text"]
     }))
     .unwrap();
-    assert!(validate_answers(&doc, &answers, None).is_err());
+    assert!(validate_answers(&doc, &answers, None).is_ok());
     let answers: Map<String, Value> = serde_json::from_value(json!({
         "q_1": "No", "q_2": "a@b.co", "q_4": "Fish"
     }))
@@ -165,6 +166,39 @@ fn email_number_other_and_skip_are_enforced() {
     assert!(upload_name_ok("0123456789abcdef.pdf"));
     assert!(!upload_name_ok("photo.pdf"));
     assert!(!upload_name_ok("0123456789abcdef.exe"));
+}
+
+#[test]
+fn a_hidden_answer_cannot_hide_a_payment_from_a_variable() {
+    let doc: Map<String, Value> = serde_json::from_value(json!({
+        "questions": [
+            { "id": "q_1", "type": "choice", "label": "Coupon?", "config": { "options": ["Yes", "No"] } },
+            { "id": "q_2", "type": "number", "label": "Discount",
+              "logic": { "actions": ["show"], "conditions": { "type": "group", "operator": "and",
+                "items": [{ "type": "condition", "questionId": "q_1", "op": "equals", "value": "Yes" }] } } },
+            { "id": "q_3", "type": "number", "label": "Price", "required": true },
+            { "id": "q_4", "type": "payment", "label": "Pay",
+              "config": { "amountMinor": 500, "currency": "usd" },
+              "logic": { "actions": ["show"], "conditions": { "type": "group", "operator": "and",
+                "items": [{ "type": "condition", "questionId": "v_total", "op": "greater_than", "value": 0 }] } } }
+        ],
+        "variables": [{ "id": "v_total", "expression": "{q_3} - {q_2}" }]
+    }))
+    .unwrap();
+    // The discount is hidden because the coupon toggle is off. If it still
+    // fed v_total, the payment would be hidden and the response would save
+    // unpaid; dropping it makes the payment visible and required.
+    let answers: Map<String, Value> = serde_json::from_value(json!({
+        "q_1": "No", "q_2": 200, "q_3": 100
+    }))
+    .unwrap();
+    let err = validate_answers(&doc, &answers, None).unwrap_err();
+    assert!(
+        err.1.0["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("\"Pay\" still needs an answer.")),
+        "{err:?}"
+    );
 }
 
 #[test]

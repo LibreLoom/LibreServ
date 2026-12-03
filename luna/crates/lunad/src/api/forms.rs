@@ -2421,21 +2421,63 @@ fn answers_payload_len(answers: &Map<String, Value>) -> usize {
 /// `can_attach` decides whether this respondent may name a file in a file
 /// answer (their own pending upload, or one already on the answer they're
 /// editing). `None` skips that check — shape only.
+/// The flow states for `answers`, after removing answers to questions the
+/// flow hides, disables or never reaches. Variables are recomputed each round,
+/// so an answer that only exists to hide a required question cannot keep doing
+/// it. The set only shrinks, so this settles in at most one round per answer.
+fn visible_answers(
+    doc: &Map<String, Value>,
+    answers: &mut Map<String, Value>,
+    today: &str,
+) -> std::collections::HashMap<String, logic::QuestionState> {
+    let owned = form_questions(doc);
+    let defs = doc
+        .get("variables")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let max_rounds = answers.len().saturating_add(1);
+    let mut rounds = 0;
+    let mut states;
+    loop {
+        let variables = formula::evaluate_variables(defs, answers, today);
+        states = logic::compute_flow(&owned, answers, &variables, today);
+        let before = answers.len();
+        answers.retain(|id, _| {
+            states
+                .get(id.as_str())
+                .is_none_or(|state| state.visible && state.enabled)
+        });
+        rounds += 1;
+        if answers.len() == before || rounds >= max_rounds {
+            break;
+        }
+    }
+    let variables = formula::evaluate_variables(defs, answers, today);
+    logic::compute_flow(&owned, answers, &variables, today)
+}
+
 #[cfg(test)]
 fn validate_answers(
     doc: &Map<String, Value>,
     answers: &Map<String, Value>,
     can_attach: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    check_answers(doc, answers, can_attach, false)
+    let mut answers = answers.clone();
+    check_answers(doc, &mut answers, can_attach, false)
 }
 
 /// [`validate_answers`], with `awaiting_payment` set while the respondent has
 /// not paid yet (the payment intent route). A visible payment question is then
 /// not required, and a payment answer is not checked as paid.
+///
+/// Hidden, unreachable or disabled answers are removed before variables are
+/// evaluated. A crafted submit could otherwise send an answer to a hidden
+/// question, let a variable read it, and hide a required question or a
+/// payment. The client already sends only shown, enabled answers.
 fn check_answers(
     doc: &Map<String, Value>,
-    answers: &Map<String, Value>,
+    answers: &mut Map<String, Value>,
     can_attach: Option<&dyn Fn(&str) -> bool>,
     awaiting_payment: bool,
 ) -> Result<(), (StatusCode, Json<Value>)> {
@@ -2449,17 +2491,9 @@ fn check_answers(
     // cost them everything they typed.
     debug_assert!(answers.keys().all(|k| known.contains_key(k.as_str())));
     let today = local_ymd(crate::db::now_unix());
-    // Variables are computed once from every answer, then read by the
-    // conditions in `compute_flow`, the same way the browser does it.
-    let variable_defs = doc
-        .get("variables")
-        .and_then(|v| v.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let variables = formula::evaluate_variables(variable_defs, answers, &today);
     // `compute_flow` also hides every block on a page the respondent never
     // reaches, so `visible` below already means "reachable".
-    let states = logic::compute_flow(&owned, answers, &variables, &today);
+    let states = visible_answers(doc, answers, &today);
     for question in &owned {
         let Some(id) = question.get("id").and_then(|i| i.as_str()) else {
             continue;
@@ -2962,7 +2996,12 @@ async fn respond_submit_inner(
         |name: &str| pre_previous.contains(name) || regular_file(&pending.join(name));
     // An edit never pays again: its payment answer is set from the saved
     // response above, and a response saved without one has none to ask for.
-    check_answers(&doc, &answers, Some(&pre_can_attach), pre_edit.is_some())?;
+    check_answers(
+        &doc,
+        &mut answers,
+        Some(&pre_can_attach),
+        pre_edit.is_some(),
+    )?;
     let verified_payment = if pre_edit.is_some() {
         None
     } else {
@@ -3045,7 +3084,7 @@ async fn respond_submit_inner(
         }
         let can_attach =
             |name: &str| previous_files.contains(name) || regular_file(&pending.join(name));
-        check_answers(&doc, &answers, Some(&can_attach), editing.is_some())?;
+        check_answers(&doc, &mut answers, Some(&can_attach), editing.is_some())?;
         let new_files = attachments_in(&doc, &answers);
         claims_fit_questions(&doc, &answers, &previous_files, &pending)?;
         check_form_room(&form, answers_payload_len(&answers) as u64)?;
@@ -4449,7 +4488,7 @@ async fn payment_intent_inner(
     keep_known_answers(&doc, &mut answers);
     // The same checks and hidden-answer removal the submit uses, so the price
     // shown here is the one a submit works out from these answers.
-    check_answers(&doc, &answers, None, true)?;
+    check_answers(&doc, &mut answers, None, true)?;
     // Only a payment the respondent's logic shows can be charged: the submit
     // asks for no payment for a hidden one.
     let question = match visible_payments(&doc, &answers).as_slice() {
