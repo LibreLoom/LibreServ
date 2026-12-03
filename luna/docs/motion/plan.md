@@ -1,6 +1,6 @@
 # Motion in the Luna web UI
 
-Status: motion is live. The still pass, the shared system, the primitives, the shells, the surface sweep and the motion scan are in. The remaining work is the reduced-motion pass and the idle-animation check on a real build.
+Status: motion is live. The still pass, the shared system, the primitives, the shells, the surface sweep, the motion scan and the runtime audit are in. The remaining work is the reduced-motion pass and the idle-animation check on a real build.
 
 Motion explains a change. It never decorates an arrival. Every animation in the
 Luna web UI comes from the shared M3 vocabulary in
@@ -37,6 +37,9 @@ a job runs longer than 400ms.
 - Ambient or infinite motion: pulse, ping, comets, blinking, floating. A busy
   indicator is the only exception, and only while it is busy.
 - Hover geometry: no translate, scale or lift on hover.
+- Hover colour transitions: hover answers instantly. `m-state` carries no
+  transition, and `m-press` animates only `scale`, so a control that also
+  changes colour on hover still answers the hover at once.
 - `transition-all`, permanent `will-change`, or a raw `ms` value outside the
   motion module.
 - More than 400ms except deliberate decoration (greetings, the setup loader)
@@ -58,6 +61,7 @@ case that a specific M3 token is needed.
 | `--m3-easing-emphasized-accelerate` | `cubic-bezier(0.3, 0, 0.8, 0.15)` | a surface leaving for good |
 | `--m3-easing-expressive-fast-spatial` | `cubic-bezier(0.42, 1.67, 0.21, 0.9)` | direct manipulation only |
 | `--m3-easing-expressive-fast-effects` | `cubic-bezier(0.31, 0.94, 0.34, 1)` | press and check feedback |
+| `--m3-easing-spring` | `cubic-bezier(0.34, 1.56, 0.64, 1)` | the switch and the page it moves |
 | `--m3-duration-state` | 100ms | hover, focus, selection colour |
 | `--m3-duration-press` | 150ms | press-down and release |
 | `--m3-duration-feedback` | 150ms | late content, menus |
@@ -66,7 +70,8 @@ case that a specific M3 token is needed.
 | `--m3-duration-resize` | 250ms | expand, collapse, toast rows |
 | `--m3-duration-page` | 300ms | route, tab, wizard step |
 | `--m3-duration-large` | 400ms | a large container transform |
-| `--m3-duration-direct` | 350ms | switch and segmented indicators |
+| `--m3-duration-direct` | 350ms | direct manipulation that is not a switch |
+| `--m3-duration-switch` | 240ms | switch, segmented indicator, and their page |
 
 The JS constants in `shared/ui/motion/index.js` mirror these for the places
 that time an unmount or a Web Animation. Keep them in step.
@@ -77,6 +82,7 @@ that time an unmount or a Web Animation. Keep them in step.
 - `m-press`, `m-press-row`, `m-press-card`: shrink in place.
 - `m-indicator`, `m-switch-thumb`: direct manipulation.
 - `m-late`: content that arrives after the page is visible. Never first paint.
+- `m-late-down`: the same, for a bar that drops in from above.
 - `m-expand`, `m-chevron`: a grid row between 0fr and 1fr, plus a rotating
   chevron. The child needs `overflow: clip`.
 - `m-dialog`, `m-scrim`, `m-sheet`, `m-menu`, `m-tooltip`, `m-toast`,
@@ -84,6 +90,9 @@ that time an unmount or a Web Animation. Keep them in step.
   mounted through the exit by `usePresence`.
 - `m-page-enter`, `m-axis-x`: route and segment changes. Gate them on a
   change, never the initial mount.
+- `SlidePages`: a multistate switch's pages. It slides the old page out and
+  the new one in on the same `--m3-easing-spring` and `--m3-duration-switch`
+  the control uses, so the page and the thumb move with one physics.
 - `m-progress-fill`, `m-progress-bar-1`, `m-progress-bar-2`: determinate and
   indeterminate progress.
 - `m-comet`, `m-comet-dot`: the seven-dot Luna spinner. Pause it when idle.
@@ -130,6 +139,19 @@ stays still. Insertions and removals still need `m-late` and `usePresence`.
 6. Enforcement: `scan:motion`, reduced-motion pass, idle-animation performance
    check. The scan is live and runs in the CI static checks; the reduced-motion
    and idle checks still need a real build.
+
+## Verification
+
+- `npm run scan:motion` rejects a legacy transition, an unknown `m-*` recipe,
+  and a motion module that lost the instant-hover rule or the shared switch
+  spring. It runs in the CI static checks as `luna-web-motion`.
+- Open a dev page with `?__motionAudit` to watch for surface-sized elements
+  that appear or disappear without a recipe. The report is
+  `window.__motionAudit.report()` and is also logged. It starts after first
+  paint, ignores busy placeholders, and treats a `SlidePages` cell as one
+  animated surface.
+- Every component that owns motion has a render test for open, closed,
+  reduced motion and the exit unmount.
 
 ## Where the Motion library is still used
 

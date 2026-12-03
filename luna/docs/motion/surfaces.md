@@ -1,0 +1,172 @@
+# Motion surface ledger
+
+This is the map behind the contract in `plan.md`. Every surface that can
+appear, disappear, grow, shrink or move is listed with the recipe it uses. A
+text or icon swap inside a box that keeps its size and place is not movement,
+and stays instant.
+
+The one exclusion by decision: hover. Hover colour, ring and border changes
+answer at once; `m-state` carries no transition and `m-press` animates only
+`scale`.
+
+## Page and segment switches
+
+| Surface | Change | Recipe |
+| --- | --- | --- |
+| Every route (`App.jsx`) | New page after the first paint | `m-page-enter` |
+| Shared tabs (`SharedPage.jsx`) | Shared with you / Manage sharing | `SlidePages` |
+| Photos segments and detail (`PhotosPage.jsx`) | Library / Albums / Places / Favorites / detail | `SlidePages` |
+| Settings categories (`SettingsPage.jsx`) | Desktop and mobile category change | `SlidePages` |
+| Settings mobile list to content | Open a category, Back | `m-axis-x` gated on the change |
+| Form builder tabs (`FormBuilder.jsx`) | Questions / Responses | `SlidePages` |
+| Mailbak views (`MailbakShell.jsx`) | Mail, People, Attachments, Calendar, Storage, Settings | `SlidePages` |
+| Mailbak phone list to reading pane (`MailView.jsx`) | Open a message, Back | `SlidePages` |
+| Form responder stages (`FormResponder.jsx`) | Picking / form / done | Motion `AnimatePresence` + `StageMotion` |
+| Setup steps (`SetupPage.jsx`) | Each wizard step | `m-axis-x`, first step still |
+| Login / recovery substeps | Sign in / register / recover | `m-axis-x` or `m-clamp-fade` |
+
+## Shell and overlays
+
+| Surface | Change | Recipe |
+| --- | --- | --- |
+| Navbar menus (`Navbar.jsx`) | Open/close | `m-menu` + `usePresence` |
+| Mobile navigation sheet | Open/close | `m-sheet` + `m-scrim` |
+| User menu | Open/close | `m-menu` |
+| File search (`FileSearch.jsx`) | Open/close | `m-dialog` + `m-scrim`, first-frame hold |
+| File operations dock and rows | Insert, remove, status swap, progress | Motion (sanctioned file-ops exception) |
+| Toasts (`Toaster.jsx`) | Enter, leave, drag, row fold | `m-toast`, `m-toast-row` |
+| Tooltips | Open/close | `m-tooltip` |
+| Dialogs (`ModalCard.jsx`, `ConfirmModal`) | Open/close | `m-dialog` + `m-scrim` + `usePresence` |
+| Dropdowns and popovers | Open/close | `m-menu` + `usePresence` |
+| Fullscreen viewer, lightbox, cinema | Open/close | `m-layer` |
+| Loading progress | Indeterminate and determinate | `m-progress-bar-*`, `m-progress-fill` |
+
+## Dashboard
+
+| Surface | Change | Recipe |
+| --- | --- | --- |
+| Settled dashboard content | Arrives after the first reveal | `m-late` gated on `waited` |
+| Needs-you card | Expanded list | `m-expand`; inserted rows `m-late` |
+| Notices card | Row arrives | `PageNotice` (`Card late`) |
+| Devices card | Dismiss / fold | `m-expand-margin` |
+| Drive home card | Locked, unplugged, summary or ready body | `m-late` per branch |
+| Recents and Drives grid | First data | Stays still by design (test-pinned) |
+| Header pills | A pill appears after its query | `m-late` |
+| Greeting name | User identity resolves | `m-rise` |
+
+## Files
+
+| Surface | Change | Recipe |
+| --- | --- | --- |
+| Files page drive groups | Loaded, locked, unrecognized | `m-late` per group |
+| Drive card body | Lock, unlock, unplug, ready | `m-late` per branch |
+| Drive explorer branches | Access spinner, upload-only, browser | `m-late` |
+| File browser folder change | New listing | keyed `m-late`; first folder still |
+| Selection bar / browse bar | Flip between modes | `m-late` / `m-late-down` |
+| File browser empty and error states | Listing resolves | `m-late` |
+| Sort and filter reorder | Rows move | `useFlipList` on `Table`; virtualized file rows stay still |
+| Hover actions (share, download) | Appear beside a row | `SlideCollapse` |
+| Upload drop chip | Enter / leave | `m-late` / `m-fade` with a timed unmount |
+| File search results | Each result | `m-late` |
+| File viewer panes | Open/close | `m-layer`, `m-late` |
+| Image preview | Load | `m-late` |
+| Slow-load notice | After 8s | `m-late` |
+| Properties sheet | Late sections | `m-late`, modal height glide |
+| Folder picker | Body resolves | `m-late`, `m-expand` |
+| Mailbak list rows | Insert / reorder | `m-late`, `useFlipList` |
+| Mailbak reading pane | Message loads | `Card late` |
+| SQLite table / result | Switch | `m-handoff` with an exit timer |
+| SQLite panels | Resize | `m-resize-x`, `m-resize-y` |
+| Forms builder question body | Type change | `m-late` on the new option panel |
+| Form responder page header | Page change | `m-late` keyed by page |
+| Payment and signature controls | Async state change | `m-late` |
+| Responses toolbar | Date popover | `m-menu` + `usePresence` |
+| Responses filter list / selection bar | Appear | `m-late`, `m-late-down` |
+| Responses content | Load | `m-late` |
+
+## Photos
+
+| Surface | Change | Recipe |
+| --- | --- | --- |
+| Filter chips | Apply / clear | `m-expand` container, `m-late` chips |
+| Detail chrome | Enter a date, place, album or filter | `m-late` |
+| Timeline day | Collapse / expand | `m-expand` |
+| Timeline results | First page arrives | `m-late` on the results wrapper |
+| Thumbnail image | Load | `m-fade` on the image |
+| Selection badge | Select / deselect | `m-check` with `data-checked` |
+| Toolbar | Search widens, Select appears | `m-flex-resize`, `m-slide` |
+| Rescan label | Status changes | `m-swap-in` / `m-swap-out` |
+| Index status | Background work | `m-late`, busy spinner |
+| Album grid | Sort | `useFlipList`; first load `m-late` |
+| Info panel | Open / close | `m-resize-x`, `m-panel-in` |
+| Lightbox | Open / close, page | `m-layer`, direct-manipulation swipe |
+| Selection action bar | Select mode | WAAPI with the M3 tokens |
+| Places map | Pinned still on first paint | No entrance by design |
+
+## Shared, settings and setup
+
+| Surface | Change | Recipe |
+| --- | --- | --- |
+| Shared page body | Access query resolves | `m-late` |
+| Shared table rows | Sort / filter | `useFlipList` |
+| Share sheet | Sections and rows arrive | `ModalCard` height glide, `m-late` |
+| Settings category content | Switch | `SlidePages` |
+| Settings search results | Query resolves / reorders | `m-late`, `useFlipList` |
+| Settings search clear button | Query appears | `SlideCollapse` |
+| Settings sidebar | Category inserted / removed | `useFlipList` |
+| Settings cards | Row appears, collapsible | `Card late`, `m-expand` |
+| Cloud backup states | Connected / loading / empty / list | `m-late` per branch, `useFlipList` rows |
+| Access token ready panel | Created / dismissed | `m-late` |
+| Users private-folder cards | Query resolves | `Card late` |
+| System checks / storage / licenses | Loading to result | `m-skeleton`, `m-late` |
+| System updates | Status, action block, error | `m-late` |
+| Preflight steps | Results, issues, actions | `m-late` |
+| Setup card | Step change, height, loader | `m-axis-x`, measured height, `m-fade` |
+| Recovery wizard | Selector changes | `Callout` and `InlineError` late; outer card height |
+| Public share | Loading to album / files, locked card | `m-late`, `Card late` |
+| NotFound results | Search resolves | `m-late` on the list/result blocks |
+
+## Shared UI primitives
+
+| Primitive | Motion |
+| --- | --- |
+| `Button` | Press scale, spinner/label crossfade |
+| `Card` | Measured height, optional `m-late` |
+| `PageNotice`, `EmptyState`, `Callout`, `InlineError` | `m-late` |
+| `Table` | Row press, `useFlipList` reorder |
+| `Toggle`, `SegmentedControl`, `AnimatedCheckbox` | Switch spring, `m-indicator`, `m-check` |
+| `CollapsibleSection`, `SlideCollapse` | `m-expand`, `m-slide` |
+| `Spinner`, `LinearProgress`, `LoadingBar` | `m-comet`, `m-progress-*` |
+| `RollingNumber` | `m-indicator` odometer |
+| `SettingsSidebar`, `SettingsSearch`, `SettingsCard` | `useFlipList`, `m-late`, height glide |
+
+## What is intentionally instant
+
+- Hover: colour, ring and border changes. This is the one exclusion by
+  decision.
+- A text, number or icon swap inside a box that keeps its size and position.
+- The first paint of anything already on screen: header, cards, rows, grids,
+  route shell, page title.
+- Responsive reflow caused by a window resize.
+- Virtualized file rows during sort and filter: recycling rows must not
+  animate individually; the container explains the change.
+
+## Verification
+
+```bash
+cd luna/web
+npm run scan:motion      # recipes, hover rule, switch spring
+npm run scan:colors
+npm run typecheck
+```
+
+For a live check, open any dev page with `?__motionAudit`. The audit starts
+after first paint and reports surface-sized elements that appeared or
+disappeared without a recipe. It ignores busy placeholders and treats a
+`SlidePages` cell as one animated surface. Read the report in the console or
+with `window.__motionAudit.report()`.
+
+The component suites cover the open/closed and reduced-motion paths for every
+primitive that owns motion. The exact counts and the latest run are in the
+commit that changed this file; a run is only started when verification is
+authorized.

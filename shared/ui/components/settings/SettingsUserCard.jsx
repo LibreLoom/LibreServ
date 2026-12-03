@@ -62,7 +62,7 @@ export default function SettingsUserCard({ user, href, deviceName = "this device
       {to && (
         <ChevronRight
           size={ICON_SIZE.lg}
-          className="m-fade opacity-0 group-hover:opacity-100 flex-shrink-0"
+          className="opacity-0 group-hover:opacity-100 flex-shrink-0"
         />
       )}
     </>

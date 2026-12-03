@@ -1,4 +1,6 @@
+import { useRef } from "react";
 import { cn } from "../../lib/utils.js";
+import { useFlipList } from "../../motion/useFlip.js";
 import { ChevronRight, Lock } from "lucide-react";
 import Card from "../../components/cards/Card.jsx";
 import SettingsUserCard from "./SettingsUserCard.jsx";
@@ -36,6 +38,8 @@ export default function SettingsSidebar({
   className = "",
 }) {
   const isAdmin = user?.role === "admin";
+  const listRef = useRef(/** @type {HTMLUListElement|null} */ (null));
+  useFlipList(listRef, categories.map((c) => c.id).join("\u0000"));
   return (
     <Card
       as="nav"
@@ -47,12 +51,13 @@ export default function SettingsSidebar({
       <SettingsUserCard user={user} href={userHref} deviceName={deviceName} />
 
       <div className="mt-4 border-t border-primary/10 pt-4">
-        <ul className="space-y-1">
+        <ul ref={listRef} className="space-y-1">
           {categories.map(({ id, label, icon: Icon }, index) => {
             const isActive = activeCategory === id;
             return (
               <li
                 key={id}
+                data-flip-key={id}
               >
                 <CardButton
                   id={id}

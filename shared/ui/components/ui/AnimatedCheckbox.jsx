@@ -50,7 +50,7 @@ export default function AnimatedCheckbox({
         aria-hidden="true"
       >
         <svg
-          className={cn("m-check size-3", tickColor)}
+          className={cn("m-check size-3", tickColor, !checked && "opacity-0")}
           data-checked={checked ? "true" : "false"}
           viewBox="0 0 12 12"
           fill="none"

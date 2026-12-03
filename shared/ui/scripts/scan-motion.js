@@ -31,6 +31,23 @@ const MOTION_FILE = path.resolve(
 );
 
 const IGNORE = /motion-scan:\s*(ignore-next-line|ignore-line|ignore-file)/;
+
+// Recipes defined by the motion module. A class that looks like a recipe but
+// is not defined here is a typo or a one-off; both are rejected.
+const MOTION_SOURCE = fs.readFileSync(MOTION_FILE, "utf8");
+const RECIPES = new Set(
+  [...MOTION_SOURCE.matchAll(/\.(m-[a-z][a-z0-9-]*)/g)].map((match) => match[1]),
+);
+const TAILWIND_MARGIN = new Set(["m-auto", "m-px"]);
+
+// The contract itself, checked in the same pass so a future edit cannot make
+// hover animate again or let the page switch drift off the switch spring.
+const CONTRACT = [
+  ["--m3-easing-spring", /--m3-easing-spring:\s*cubic-bezier\(/, "the shared switch spring"],
+  ["--m3-duration-switch", /--m3-duration-switch:\s*240ms/, "the shared switch duration"],
+  [".m-state transition-none", /\.m-state,[\s\S]{0,120}?transition:\s*none;/, "hover and state colour changes must be instant"],
+  [".m-press scale-only", /\.m-press\s*{\s*transition:\s*scale\s/, "press may only animate scale"],
+];
 const CLASS_TOKEN = /(?:[a-z0-9-]+:)*[a-z0-9[\]().,#%_/-]+/gi;
 
 const BANNED_CLASS_PREFIXES = [
@@ -202,9 +219,26 @@ for (const file of files) {
           console.error(`${here}: legacy motion token "${bad}"; use the M3 recipes`);
           errors += 1;
         }
+        const unknown = tokens.find((token) => {
+          const bare = token.split(":").pop() || "";
+          return /^m-[a-z][a-z0-9-]*$/.test(bare)
+            && !TAILWIND_MARGIN.has(bare)
+            && !RECIPES.has(bare);
+        });
+        if (unknown) {
+          console.error(`${here}: unknown motion recipe "${unknown}"; add it to motion.css or fix the typo`);
+          errors += 1;
+        }
       }
     }
   });
+}
+
+for (const [name, pattern, why] of CONTRACT) {
+  if (!pattern.test(MOTION_SOURCE)) {
+    console.error(`motion.css: lost ${name}; ${why}`);
+    errors += 1;
+  }
 }
 
 if (errors) {

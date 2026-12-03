@@ -39,6 +39,11 @@
   --m3-easing-expressive-default-effects: cubic-bezier(0.34, 0.8, 0.34, 1);
   --m3-easing-expressive-slow-effects: cubic-bezier(0.34, 0.88, 0.34, 1);
 
+  /* The switch spring. Every direct-manipulation control and every page that
+     follows one uses this exact curve and duration, so a page slide and the
+     control that caused it move with the same physics. */
+  --m3-easing-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
   /* Full M3 duration scale. */
   --m3-duration-short1: 50ms;
   --m3-duration-short2: 100ms;
@@ -68,63 +73,40 @@
   --m3-duration-page: var(--m3-duration-medium2);
   --m3-duration-large: var(--m3-duration-medium4);
   --m3-duration-direct: var(--m3-duration-medium3);
+  --m3-duration-switch: 240ms;
 }
 
 @layer components {
   /* ---------------------------------------------------------------------
      State feedback
-     Colour only. A hover never moves, resizes or lifts an element.
+     Hover is instant by decision: no state, hover or selection colour is
+     allowed to transition. The classes stay as markers for the motion scan
+     and for tests; the motion lives in press, layout and surfaces.
      --------------------------------------------------------------------- */
-  .m-state {
-    transition-property: color, background-color, border-color, box-shadow, fill, stroke;
-    transition-duration: var(--m3-duration-state);
-    transition-timing-function: var(--m3-easing-standard);
-  }
-
-  /* Larger surfaces (a whole card changing tone) use the slower effect. */
+  .m-state,
   .m-state-slow {
-    transition-property: color, background-color, border-color, box-shadow;
-    transition-duration: var(--m3-duration-feedback);
-    transition-timing-function: var(--m3-easing-standard);
+    transition: none;
   }
 
-  /* Press feedback: shrink in place, never translate or resize. The colour
-     properties are part of the same transition list, so a control that also
-     changes tone on hover does not lose its colour transition. */
+  /* Press feedback: shrink in place, never translate or resize. Scale is the
+     only transitioned property, so a control that also changes colour on
+     hover still answers a hover instantly. */
   .m-press {
-    transition-property: color, background-color, border-color, box-shadow, opacity, scale;
-    transition-duration: var(--m3-duration-state), var(--m3-duration-state),
-      var(--m3-duration-state), var(--m3-duration-state), var(--m3-duration-state),
-      var(--m3-duration-press);
-    transition-timing-function: var(--m3-easing-standard), var(--m3-easing-standard),
-      var(--m3-easing-standard), var(--m3-easing-standard), var(--m3-easing-standard),
-      var(--m3-easing-expressive-fast-effects);
+    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
   }
   .m-press:active {
     scale: 0.95;
   }
 
   .m-press-row {
-    transition-property: color, background-color, border-color, box-shadow, opacity, scale;
-    transition-duration: var(--m3-duration-state), var(--m3-duration-state),
-      var(--m3-duration-state), var(--m3-duration-state), var(--m3-duration-state),
-      var(--m3-duration-press);
-    transition-timing-function: var(--m3-easing-standard), var(--m3-easing-standard),
-      var(--m3-easing-standard), var(--m3-easing-standard), var(--m3-easing-standard),
-      var(--m3-easing-expressive-fast-effects);
+    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
   }
   .m-press-row:active {
     scale: 0.99;
   }
 
   .m-press-card {
-    transition-property: color, background-color, border-color, box-shadow, opacity, scale;
-    transition-duration: var(--m3-duration-state), var(--m3-duration-state),
-      var(--m3-duration-state), var(--m3-duration-state), var(--m3-duration-state),
-      var(--m3-duration-press);
-    transition-timing-function: var(--m3-easing-standard), var(--m3-easing-standard),
-      var(--m3-easing-standard), var(--m3-easing-standard), var(--m3-easing-standard),
-      var(--m3-easing-expressive-fast-effects);
+    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
   }
   .m-press-card:active {
     scale: 0.97;
@@ -136,14 +118,14 @@
      a decorative bounce.
      --------------------------------------------------------------------- */
   .m-indicator {
-    transition: translate var(--m3-duration-direct) var(--m3-easing-expressive-fast-spatial),
-      scale var(--m3-duration-direct) var(--m3-easing-expressive-fast-spatial),
-      rotate var(--m3-duration-direct) var(--m3-easing-expressive-fast-spatial);
+    transition: translate var(--m3-duration-switch) var(--m3-easing-spring),
+      scale var(--m3-duration-switch) var(--m3-easing-spring),
+      rotate var(--m3-duration-switch) var(--m3-easing-spring);
   }
 
   /* A switch handle stretches while it is held, the way M3's handle does. */
   .m-switch-thumb {
-    transition: translate var(--m3-duration-direct) var(--m3-easing-expressive-fast-spatial),
+    transition: translate var(--m3-duration-switch) var(--m3-easing-spring),
       scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
   }
   .m-switch:active .m-switch-thumb {
@@ -163,6 +145,19 @@
     .m-late {
       opacity: 0;
       translate: 0 4px;
+    }
+  }
+
+  /* Late content that belongs below where it lands: a control bar dropping in
+     from above, a panel replacing one that left upward. */
+  .m-late-down {
+    transition: opacity var(--m3-duration-feedback) var(--m3-easing-standard-decelerate),
+      translate var(--m3-duration-feedback) var(--m3-easing-emphasized-decelerate);
+  }
+  @starting-style {
+    .m-late-down {
+      opacity: 0;
+      translate: 0 -4px;
     }
   }
 
@@ -524,12 +519,17 @@
 
   /* A check or tick arriving. */
   .m-check {
+    visibility: visible;
     transition: scale var(--m3-duration-feedback) var(--m3-easing-expressive-fast-effects),
       opacity var(--m3-duration-feedback) var(--m3-easing-standard);
   }
   .m-check[data-checked="false"] {
     scale: 0.6;
     opacity: 0;
+    visibility: hidden;
+    transition: scale var(--m3-duration-feedback) var(--m3-easing-expressive-fast-effects),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard),
+      visibility 0s linear var(--m3-duration-feedback);
   }
 }
 
@@ -789,6 +789,7 @@
   .m-switch-thumb,
   .m-morph,
   .m-late,
+  .m-late-down,
   .m-expand,
   .m-expand-margin,
   .m-chevron,

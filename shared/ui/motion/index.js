@@ -41,7 +41,12 @@ export const M3_EASING = {
   expressiveFastEffects: "cubic-bezier(0.31, 0.94, 0.34, 1)",
   expressiveDefaultEffects: "cubic-bezier(0.34, 0.8, 0.34, 1)",
   expressiveSlowEffects: "cubic-bezier(0.34, 0.88, 0.34, 1)",
+  spring: "cubic-bezier(0.34, 1.56, 0.64, 1)",
 };
+
+/** The same switch spring as a tuple, for Motion and Web Animations. */
+/** @type {[number, number, number, number]} */
+export const M3_SPRING_CURVE = [0.34, 1.56, 0.64, 1];
 
 /** Semantic durations, matching the `--m3-duration-*` recipe tokens. */
 export const M3_TIME = {
@@ -54,6 +59,7 @@ export const M3_TIME = {
   page: M3_DURATION.medium2,
   large: M3_DURATION.medium4,
   direct: M3_DURATION.medium3,
+  switch: 240,
 };
 
 /**

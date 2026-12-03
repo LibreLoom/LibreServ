@@ -45,7 +45,7 @@ export default function CopyableValue({
   if (!secure) {
     return (
       <div className={cn("space-y-2", className)} data-slot="copyable-value">
-        <p className={cn("text-sm", hintClass)}>
+        <p className={cn("m-late text-sm", hintClass)}>
           Select the text below, then copy it.
         </p>
         {multiline ? (
@@ -118,7 +118,7 @@ export default function CopyableValue({
         {copied ? copiedLabel : copyLabel}
       </Button>
       {failed && (
-        <p className={cn("text-sm", hintClass)}>
+        <p className={cn("m-late text-sm", hintClass)}>
           Copy didn't work in this browser. Select the text and copy it.
         </p>
       )}

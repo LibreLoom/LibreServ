@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { cn } from "../../lib/utils";
 import { haptic } from "../../utils/haptics.js";
+import { useFlipList } from "../../motion/useFlip.js";
 
 const CELL_BASE = "py-2.5 text-primary";
 const CELL_BG = "surface-secondary";
@@ -118,6 +119,9 @@ export default function Table({
   const isMdUp = useIsMdUp();
   const showCards = mobileCards && !isMdUp;
   const wrapperStyle = scrollable ? { maxHeight: maxHeight || "24rem" } : undefined;
+  const listRef = useRef(/** @type {HTMLElement|null} */ (null));
+  const order = data.map((row, index) => (rowKey ? row[rowKey] : index)).join("\u0000");
+  useFlipList(listRef, order);
   const chrome = CARD_CHROME[mobileCardSurface];
   const isDescription = variant === "description";
   const descriptionText = surface === "primary" ? "text-secondary" : "text-primary";
@@ -131,11 +135,11 @@ export default function Table({
 
     return (
       <div className={cn(className)} data-slot="table">
-        <ul className="m-0 list-none space-y-3 p-0" aria-label={ariaLabel || "Rows"}>
+        <ul ref={/** @type {any} */ (listRef)} className="m-0 list-none space-y-3 p-0" aria-label={ariaLabel || "Rows"}>
           {data.map((row, rowIndex) => {
             const key = rowKey ? row[rowKey] : rowIndex;
             return (
-              <li key={key}>
+              <li key={key} data-flip-key={String(key)}>
                 {renderMobileCard ? (
                   <article
                     className={cn(
@@ -255,12 +259,13 @@ export default function Table({
               </tr>
             </thead>
           )}
-          <tbody>
+          <tbody ref={/** @type {any} */ (listRef)}>
             {data.map((row, rowIndex) => {
               const key = rowKey ? row[rowKey] : rowIndex;
               return (
                 <tr
                   key={key}
+                  data-flip-key={String(key)}
                   className={cn(
                     "group",
                     isDescription && cn("border-b last:border-0", descriptionRule),
