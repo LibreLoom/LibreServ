@@ -92,33 +92,39 @@
      properties are part of the same transition list, so a control that also
      changes tone on hover does not lose its colour transition. */
   .m-press {
-    transition-property: color, background-color, border-color, box-shadow, scale;
+    transition-property: color, background-color, border-color, box-shadow, opacity, scale;
     transition-duration: var(--m3-duration-state), var(--m3-duration-state),
-      var(--m3-duration-state), var(--m3-duration-state), var(--m3-duration-press);
+      var(--m3-duration-state), var(--m3-duration-state), var(--m3-duration-state),
+      var(--m3-duration-press);
     transition-timing-function: var(--m3-easing-standard), var(--m3-easing-standard),
-      var(--m3-easing-standard), var(--m3-easing-standard), var(--m3-easing-expressive-fast-effects);
+      var(--m3-easing-standard), var(--m3-easing-standard), var(--m3-easing-standard),
+      var(--m3-easing-expressive-fast-effects);
   }
   .m-press:active {
     scale: 0.95;
   }
 
   .m-press-row {
-    transition-property: color, background-color, border-color, box-shadow, scale;
+    transition-property: color, background-color, border-color, box-shadow, opacity, scale;
     transition-duration: var(--m3-duration-state), var(--m3-duration-state),
-      var(--m3-duration-state), var(--m3-duration-state), var(--m3-duration-press);
+      var(--m3-duration-state), var(--m3-duration-state), var(--m3-duration-state),
+      var(--m3-duration-press);
     transition-timing-function: var(--m3-easing-standard), var(--m3-easing-standard),
-      var(--m3-easing-standard), var(--m3-easing-standard), var(--m3-easing-expressive-fast-effects);
+      var(--m3-easing-standard), var(--m3-easing-standard), var(--m3-easing-standard),
+      var(--m3-easing-expressive-fast-effects);
   }
   .m-press-row:active {
     scale: 0.99;
   }
 
   .m-press-card {
-    transition-property: color, background-color, border-color, box-shadow, scale;
+    transition-property: color, background-color, border-color, box-shadow, opacity, scale;
     transition-duration: var(--m3-duration-state), var(--m3-duration-state),
-      var(--m3-duration-state), var(--m3-duration-state), var(--m3-duration-press);
+      var(--m3-duration-state), var(--m3-duration-state), var(--m3-duration-state),
+      var(--m3-duration-press);
     transition-timing-function: var(--m3-easing-standard), var(--m3-easing-standard),
-      var(--m3-easing-standard), var(--m3-easing-standard), var(--m3-easing-expressive-fast-effects);
+      var(--m3-easing-standard), var(--m3-easing-standard), var(--m3-easing-standard),
+      var(--m3-easing-expressive-fast-effects);
   }
   .m-press-card:active {
     scale: 0.97;
