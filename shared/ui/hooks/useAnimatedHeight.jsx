@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { motionIsInstant } from "../lib/motionPreference.js";
 
 /**
  * Resize timing. Duration grows with the distance travelled so a 30px nudge is
@@ -15,12 +16,6 @@ export const HEIGHT_ANIMATING_ATTR = "data-height-animating";
 /** @param {number} distance */
 export function heightDurationMs(distance) {
   return Math.round(Math.min(HEIGHT_MAX_MS, Math.max(HEIGHT_MIN_MS, 140 + Math.abs(distance) * 0.5)));
-}
-
-function prefersReducedMotion() {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 /**
@@ -104,7 +99,7 @@ export function useAnimatedHeight(enabled = true) {
      * leaves the box at the right size.
      */
     const play = (/** @type {HTMLElement} */ outer, /** @type {number} */ from, /** @type {number} */ to) => {
-      if (prefersReducedMotion() || typeof outer.animate !== "function") return;
+      if (motionIsInstant() || typeof outer.animate !== "function") return;
       const animation = outer.animate(
         [{ height: `${from}px` }, { height: `${to}px` }],
         { duration: heightDurationMs(to - from), easing: HEIGHT_EASING },

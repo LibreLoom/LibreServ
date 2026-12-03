@@ -17,7 +17,7 @@ const SLIDE = {
   leave: (/** @type {number} */ dir) => ({ transform: `translateX(${-100 * dir}%)`, opacity: 0.6 }),
 };
 /** @type {import("motion/react").Transition} */
-const SPRING = { type: "spring", duration: 0.24, bounce: 0.06 };
+const SPRING = { duration: 0 }; // still pass: rebuilt with the M3 recipes
 const INSTANT = { duration: 0 };
 // The entrances a page's own pieces would play on mount (index.css). A page
 // sliding in already moves, so they wait until it lands.

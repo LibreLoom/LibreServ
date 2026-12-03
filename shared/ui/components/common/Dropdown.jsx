@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
 import { cn } from "../../lib/utils.js";
 import { useSmoothResize } from "../../hooks/useSmoothResize.js";
+import { motionIsInstant } from "../../lib/motionPreference.js";
 import { haptic } from "../../utils/haptics.js";
 import { ICON_SIZE } from "../../lib/ui-tokens.js";
 
@@ -172,7 +173,7 @@ export default function Dropdown({
       setActiveValue(null);
       keyboardValue.current = null;
     };
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) finish();
+    if (motionIsInstant()) finish();
     else {
       setIsClosing(true);
       closeTimerRef.current = setTimeout(finish, 160);

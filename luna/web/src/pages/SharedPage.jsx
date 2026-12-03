@@ -324,7 +324,7 @@ export default function SharedPage() {
   }, []);
 
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion="user" transition={{ duration: 0 }}>
     <Page title="Shared" titleId="shared-title">
       {mine.isLoading && (
         <div className="flex items-center justify-center gap-3 py-20 text-secondary" role="status">

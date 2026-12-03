@@ -187,7 +187,7 @@ function ActiveLine({ op, item }) {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0, transition: EXIT }}
-              transition={{ duration: 0.15 }}
+              transition={{ duration: 0 }}
               className="shrink-0"
             >
               <PercentPill value={pct} />

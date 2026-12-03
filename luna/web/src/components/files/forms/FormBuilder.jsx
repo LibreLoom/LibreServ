@@ -16,6 +16,7 @@ import {
   Upload,
 } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { CollabDocSync } from "../collabDocSync.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import CardButton from "@libreloom/ui/components/ui/CardButton.jsx";
@@ -187,13 +188,13 @@ const TEXT_CARRY_KEYS = ["placeholder", "maxLength"];
 
 /** Cards and options spring into place; shared so everything moves alike. */
 /** @type {import("motion/react").Transition} */
-const SPRING = { type: "spring", stiffness: 520, damping: 42, mass: 0.9 };
+const SPRING = { duration: 0 }; // still pass: rebuilt with the M3 recipes
 const CARD_ENTER = { opacity: 0, scale: 0.97 };
 const CARD_SHOWN = { opacity: 1, scale: 1 };
-const CARD_EXIT = { opacity: 0, scale: 0.94, transition: { duration: 0.18 } };
+const CARD_EXIT = { opacity: 0, scale: 0.94, transition: { duration: 0 } };
 const ROW_ENTER = { opacity: 0, height: 0, y: -6 };
 const ROW_SHOWN = { opacity: 1, height: "auto", y: 0 };
-const ROW_EXIT = { opacity: 0, height: 0, transition: { duration: 0.16 } };
+const ROW_EXIT = { opacity: 0, height: 0, transition: { duration: 0 } };
 
 /**
  * Fullscreen WYSIWYG form builder — the `.lunaform` editor. Mounts inside
@@ -216,7 +217,7 @@ const ROW_EXIT = { opacity: 0, height: 0, transition: { duration: 0.16 } };
  */
 export default function FormBuilder(props) {
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion="user" transition={{ duration: 0 }}>
       <BuilderSession key={`${props.driveId}:${props.path}`} {...props} />
     </MotionConfig>
   );
@@ -1566,7 +1567,7 @@ function QuestionCard({
     if (!autoFocus) return;
     const t = setTimeout(() => {
       labelRef.current?.focus({ preventScroll: true });
-      cardRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      cardRef.current?.scrollIntoView?.({ behavior: motionIsInstant() ? "auto" : "smooth", block: "center" });
       onFocused?.();
     }, 60);
     return () => clearTimeout(t);

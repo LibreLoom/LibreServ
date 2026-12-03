@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { cn } from "../../lib/utils";
+import { motionIsInstant } from "../../lib/motionPreference.js";
 
 const DOT_PITCH = 18; // 18px grid: a fine field of dots across the whole viewport
 const DOT_RADIUS = 1.5; // the original delicate 3px dots
@@ -67,16 +68,12 @@ const BAND_OFFSET = `calc(${waveLength(-TRAVEL_SHARE)} - 2px)`;
 const BAND_SIZE = `calc(100% + ${waveLength(2 * TRAVEL_SHARE)} + 4px)`;
 
 function usePrefersReducedMotion() {
-  const [reduced, setReduced] = useState(
-    () =>
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true,
-  );
+  const [reduced, setReduced] = useState(() => motionIsInstant());
 
   useEffect(() => {
     const query = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     if (!query) return undefined;
-    const update = () => setReduced(query.matches);
+    const update = () => setReduced(motionIsInstant());
     update();
     query.addEventListener?.("change", update);
     return () => query.removeEventListener?.("change", update);

@@ -1,4 +1,5 @@
 import { haptic } from "./haptics.js";
+import { motionIsInstant } from "../lib/motionPreference.js";
 
 export const SHAKE_DURATION_MS = 500;
 
@@ -29,6 +30,7 @@ export function shakeElement(el, durationMs = SHAKE_DURATION_MS) {
   if (!el || typeof el.animate !== "function") return undefined;
 
   haptic("error");
+  if (motionIsInstant()) return undefined;
   // Restart only this element's own previous shake. Cancelling every animation
   // on it would also kill entrance animations and colour transitions mid-way.
   running.get(el)?.cancel();

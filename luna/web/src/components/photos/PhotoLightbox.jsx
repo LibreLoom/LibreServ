@@ -27,6 +27,7 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import useDialogFocus from "@libreloom/ui/hooks/useDialogFocus.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 
 const PhotoInfoPanel = lazy(() => import("./PhotoInfoPanel.jsx"));
 
@@ -62,9 +63,7 @@ const AXIS_LOCK_PX = 8;
 const RUBBER_BAND_C = 0.55;
 
 function prefersReducedMotion() {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return motionIsInstant();
 }
 
 /** Full-screen photos lightbox layer. Modals opened from it must stack higher. */

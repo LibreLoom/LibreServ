@@ -1,4 +1,5 @@
 import { useRef, useLayoutEffect, useEffect } from "react";
+import { motionIsInstant } from "../lib/motionPreference.js";
 
 // A page that mounts hundreds of buttons at once (a long form, a big table of
 // actions) used to measure each one on its own: write, read, write — and every
@@ -75,6 +76,7 @@ export function useSmoothResize(ref, options = {}) {
   const layoutControlled = useRef(false);
 
   useLayoutEffect(() => {
+    if (motionIsInstant()) return;
     if ((!animateX && !animateY) || !ref.current) return;
 
     const el = ref.current;

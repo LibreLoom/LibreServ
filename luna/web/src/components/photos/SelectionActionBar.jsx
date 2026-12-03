@@ -16,6 +16,7 @@ import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 
 // One sequence for both directions — the exit is this same animation played
 // in reverse via Animation.reverse(), so interrupting select mode turns the
@@ -73,6 +74,7 @@ export default function SelectionActionBar({
   // Without WAAPI (old browsers, jsdom) there's no motion — mounted just
   // tracks `visible`.
   const canAnimate =
+    !motionIsInstant() &&
     typeof Element !== "undefined" &&
     typeof Element.prototype.animate === "function";
   const [rendered, setRendered] = useState(visible);

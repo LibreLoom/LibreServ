@@ -144,7 +144,7 @@ export default function FileOpsDock() {
   }, [info.title, info.summary, info.parts]);
 
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion="user" transition={{ duration: 0 }}>
       <AnimatePresence>
         {info.visible && (
           <Motion.div

@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import PropTypes from "prop-types";
 import { cn } from "@libreloom/ui/lib/utils.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -128,9 +129,7 @@ const FOLDER_ROW_GAP = 12;
 const FOLDER_UNSPLIT_SLACK = 24;
 
 function prefersReducedMotion() {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return motionIsInstant();
 }
 
 /** CSS.escape polyfill for attribute selectors. */

@@ -5,6 +5,7 @@ import { useToast, useToastList } from "../../context/ToastContext";
 import { useDocumentVisible } from "../../hooks/useDocumentVisible.js";
 import { cn } from "../../lib/utils.js";
 import { ICON_SIZE } from "../../lib/ui-tokens.js";
+import { motionIsInstant } from "../../lib/motionPreference.js";
 import { haptic } from "../../utils/haptics.js";
 
 const TYPE_CONFIG = {
@@ -226,7 +227,7 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
     ...(drag
       ? { opacity: swipedOut ? 0 : Math.max(0.35, 1 - dragDistance / 260) }
       : {}),
-    transition: snapping
+    transition: snapping && !motionIsInstant()
       ? `transform ${SNAP_BACK_MS}ms cubic-bezier(0.2,0,0,1), opacity ${SNAP_BACK_MS}ms ease-out`
       : "none",
   };

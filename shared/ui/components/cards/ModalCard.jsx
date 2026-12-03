@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 import { cn } from "../../lib/utils.js";
 import Card from "../../components/cards/Card.jsx";
 import { useAnimatedHeight } from "../../hooks/useAnimatedHeight.jsx";
+import { motionIsInstant } from "../../lib/motionPreference.js";
 import { haptic } from "../../utils/haptics.js";
 import { lockBodyScroll } from "../../utils/bodyScrollLock.js";
 import { useShortcut } from "../../context/shortcutsRegistry.js";
@@ -38,9 +39,7 @@ export const NESTED_OVERLAY_CLASS = "z-[90]";
 const overlayStack = [];
 
 function prefersReducedMotion() {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return motionIsInstant();
 }
 
 /**

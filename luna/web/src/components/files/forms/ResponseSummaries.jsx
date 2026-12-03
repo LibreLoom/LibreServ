@@ -45,7 +45,7 @@ export function RatingSummary({ summary }) {
                   className="h-full rounded-pill surface-primary"
                   initial={{ width: 0 }}
                   animate={{ width: `${Math.round(share * 100)}%` }}
-                  transition={{ type: "spring", stiffness: 180, damping: 26 }}
+                  transition={{ duration: 0 }}
                 />
               </div>
               <span className="w-20 shrink-0 text-right font-mono text-xs font-normal text-primary">

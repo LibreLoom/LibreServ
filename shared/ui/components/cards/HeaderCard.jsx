@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
+import { motionIsInstant } from "../../lib/motionPreference.js";
 import Card from "./Card";
 
 /** Card `p-5` on each side — content must fit inside the padded area. */
@@ -88,7 +89,7 @@ export default function HeaderCard({
     const origin = container.getBoundingClientRect();
     const resized = Math.abs(origin.width - shiftWidthRef.current) > 0.5;
     shiftWidthRef.current = origin.width;
-    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const reduceMotion = motionIsInstant();
     const movers = [titleRef.current, ...container.querySelectorAll("[data-header-item]")];
     for (const el of movers) {
       if (!el) continue;

@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { cn } from "../../lib/utils.js";
+import { motionIsInstant } from "../../lib/motionPreference.js";
 
 function prefersReducedMotion() {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return motionIsInstant();
 }
 
 /** @param {string} a @param {string} b */
