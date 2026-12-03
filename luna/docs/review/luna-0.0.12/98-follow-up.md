@@ -68,6 +68,51 @@ Consequences applied here:
 | `55c186601` | H8 and the no-backcompat sweep: old sidecars are refused; old cloud tables are reset; old condition groups are gone. |
 | `5888e2500` | R-PAY-6 / R-forms-3: the respondent's form, including its price, is frozen for seven days. An owner edit creates a new version for new respondents; the person already filling the form keeps the price they saw. |
 
+## Clear-benefit P2/P3 batch
+
+Applied because the benefit is clear and there is no product tradeoff:
+
+- Forms UI: matrix and ranking summaries keep their folded data; share
+  passwords use the UTF-8 header on every responder call; the auto-delete
+  confirmation sits above the builder; Read-only members can open a file answer;
+  filtered Responses refresh on a live answer or Reload; password questions no
+  longer offer or publish a starting answer; the bulk-delete toast uses the
+  server count.
+- Forms data: removed-question columns stay in CSV/XLSX; JSONL honors the same
+  filters; auto-delete removes the editor's `.bak`; pending uploads no longer
+  count against the form quota.
+- Payments: the secret key mode must match the publishable key; an incomplete
+  payment setup refuses the public page; an unsent paid intent is scoped to one
+  browser session.
+- Email web: Read-only people can save an attachment; attachment tiles have an
+  Open action; filtered empty states say what they mean; a guest opening a
+  backup gets a sign-in notice; a failed thumbnail falls back to the type mark;
+  Settings reports a failed check as Needs attention; Sent mail names its
+  recipients; the storage and setup copy is true.
+- Mail daemon: read-only and nearly full drives are skipped; a panicking sync is
+  recorded with the normal retry; Stop cancels a running run between folders and
+  batches; an all-digit attachment name no longer resolves to another message.
+
+## Needs a product call
+
+These have a clear benefit but the choice changes behaviour, so they are held:
+
+- Calendar: show a `TZID` event in the event's own wall-clock time, the
+  viewer's local time, or both.
+- Redirect payment methods: what the return page should do (reopen the form and
+  finish, or only say the payment was received).
+- A paid response edited after the form stops collecting: allow the edit, or
+  keep refusing it.
+- An owner action to revoke every seven-day form version for a form, instead of
+  waiting for expiry or deleting the link.
+- Whether an uploaded `.lunamailbak` should be parsed at all, and what entry or
+  work budget it should have.
+- How a share link should behave after the device is unbound or the link is
+  revoked.
+- What send budget Connect registration mail should have.
+- Whether the form tag should stay stable when a Stripe key is deleted and
+  re-saved, or a copied key tag must stay isolated.
+
 ## Verification
 
 - `cargo check -p lunad --all-targets` passes on the branch.
