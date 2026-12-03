@@ -182,6 +182,22 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
             created_at INTEGER NOT NULL,
             PRIMARY KEY (protection_id, version)
         );
+        -- A form's Stripe payment, recorded before the respondent pays so a
+        -- closed, filled or deleted form cannot lose the charge. The intent id
+        -- is Stripe's; the form tag binds it to the form's saved key.
+        CREATE TABLE IF NOT EXISTS form_payments (
+            intent_id TEXT PRIMARY KEY,
+            form_tag TEXT NOT NULL,
+            drive_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            amount INTEGER NOT NULL,
+            currency TEXT NOT NULL,
+            status TEXT NOT NULL,
+            response_id TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS form_payments_form ON form_payments(form_tag);
         CREATE TABLE IF NOT EXISTS cloud_packs (
             id TEXT PRIMARY KEY,
             scope TEXT NOT NULL,
@@ -1893,6 +1909,96 @@ pub fn delete_backup_keys(conn: &Connection, protection_id: &str) -> anyhow::Res
         params![protection_id],
     )?;
     crate::secrets::remove_backup_keys(&crate::secrets::root_for(conn)?, protection_id, None)
+}
+
+/// One Stripe payment a form started, recorded before the respondent pays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormPayment {
+    pub intent_id: String,
+    pub form_tag: String,
+    pub drive_id: String,
+    pub path: String,
+    pub amount: i64,
+    pub currency: String,
+    pub status: String,
+    pub response_id: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Record a form payment. The intent id is the key; a reload or retry updates
+/// the row rather than adding another.
+pub fn save_form_payment(conn: &Connection, payment: &FormPayment) -> anyhow::Result<()> {
+    conn.execute(
+        "INSERT INTO form_payments
+             (intent_id, form_tag, drive_id, path, amount, currency, status,
+              response_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(intent_id) DO UPDATE SET
+             form_tag = excluded.form_tag,
+             drive_id = excluded.drive_id,
+             path = excluded.path,
+             amount = excluded.amount,
+             currency = excluded.currency,
+             status = excluded.status,
+             response_id = COALESCE(excluded.response_id, form_payments.response_id),
+             updated_at = excluded.updated_at",
+        params![
+            payment.intent_id,
+            payment.form_tag,
+            payment.drive_id,
+            payment.path,
+            payment.amount,
+            payment.currency,
+            payment.status,
+            payment.response_id,
+            payment.created_at,
+            payment.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn get_form_payment(conn: &Connection, intent_id: &str) -> anyhow::Result<Option<FormPayment>> {
+    Ok(conn
+        .query_row(
+            "SELECT intent_id, form_tag, drive_id, path, amount, currency, status,
+                    response_id, created_at, updated_at
+               FROM form_payments WHERE intent_id = ?1",
+            params![intent_id],
+            |row| {
+                Ok(FormPayment {
+                    intent_id: row.get(0)?,
+                    form_tag: row.get(1)?,
+                    drive_id: row.get(2)?,
+                    path: row.get(3)?,
+                    amount: row.get(4)?,
+                    currency: row.get(5)?,
+                    status: row.get(6)?,
+                    response_id: row.get(7)?,
+                    created_at: row.get(8)?,
+                    updated_at: row.get(9)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Tie a confirmed payment to the response it saved. The row stays even if
+/// the response is later deleted, so the charge is still accounted for.
+pub fn set_form_payment_response(
+    conn: &Connection,
+    intent_id: &str,
+    response_id: &str,
+    status: &str,
+) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE form_payments
+            SET response_id = ?2, status = ?3, updated_at = ?4
+          WHERE intent_id = ?1",
+        params![intent_id, response_id, status, now_unix()],
+    )?;
+    Ok(())
 }
 
 /// Start a pack upload. It stays `pending` until `set_pack_live` runs at commit.
@@ -4119,5 +4225,30 @@ mod tests {
         delete_private_scope(&conn, "scope-a").unwrap();
         assert!(get_private_scope(&conn, "scope-a").unwrap().is_none());
         assert!(private_snapshot_ids(&conn, "scope-a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn form_payments_round_trip_and_keep_their_response() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(&dir.path().join("luna.db")).unwrap();
+        let payment = FormPayment {
+            intent_id: "pi_1".to_string(),
+            form_tag: "tag-1".to_string(),
+            drive_id: "d1".to_string(),
+            path: "rsvp.lunaform".to_string(),
+            amount: 1250,
+            currency: "usd".to_string(),
+            status: "requires_payment_method".to_string(),
+            response_id: None,
+            created_at: 10,
+            updated_at: 10,
+        };
+        save_form_payment(&conn, &payment).unwrap();
+        assert_eq!(get_form_payment(&conn, "pi_1").unwrap(), Some(payment));
+
+        set_form_payment_response(&conn, "pi_1", "r_1", "succeeded").unwrap();
+        let saved = get_form_payment(&conn, "pi_1").unwrap().unwrap();
+        assert_eq!(saved.response_id.as_deref(), Some("r_1"));
+        assert_eq!(saved.status, "succeeded");
     }
 }

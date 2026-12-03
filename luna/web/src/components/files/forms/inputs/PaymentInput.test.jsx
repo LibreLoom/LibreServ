@@ -77,6 +77,34 @@ describe("PaymentInput", () => {
     expect(onPaid).not.toHaveBeenCalled();
   });
 
+  it("drops a mounted element when the amount changes", async () => {
+    const { element } = mockStripe(vi.fn());
+    const createIntent = vi.fn().mockResolvedValue(intent);
+    const onPaid = vi.fn();
+    const { rerender } = render(
+      <PaymentInput
+        question={{}}
+        amountLabel="$12.50"
+        createIntent={createIntent}
+        onPaid={onPaid}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Pay $12.50" }));
+    await screen.findByRole("button", { name: "Pay now" });
+
+    rerender(
+      <PaymentInput
+        question={{}}
+        amountLabel="$15.00"
+        createIntent={createIntent}
+        onPaid={onPaid}
+      />,
+    );
+
+    expect(await screen.findByRole("button", { name: "Pay $15.00" })).toBeInTheDocument();
+    expect(element.destroy).toHaveBeenCalled();
+  });
+
   it("destroys the element on unmount", async () => {
     const { element } = mockStripe(vi.fn());
     const { unmount } = render(

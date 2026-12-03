@@ -32,10 +32,10 @@ function storedResponses() {
   return JSON.parse(localStorage.getItem(STORE_KEY) || "[]");
 }
 
-function renderResponder(form = FORM, entry = "/s/tok") {
+function renderResponder(form = FORM, entry = "/s/tok", props = {}) {
   return render(
     <MemoryRouter initialEntries={[entry]}>
-      <FormResponder token="tok" form={form} />
+      <FormResponder token="tok" form={form} {...props} />
     </MemoryRouter>,
   );
 }
@@ -1230,6 +1230,42 @@ describe("FormResponder payments", () => {
     expect(screen.queryByText(/0[.,]15/)).toBeNull();
   });
 
+  it("lets a paid answer send after the form closes", async () => {
+    mockStripe();
+    const fetchMock = payFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const first = renderResponder(PAY_FORM);
+    await payNow();
+    first.unmount();
+
+    renderResponder(PAY_FORM, "/s/tok", { accepting: false });
+    expect(
+      await screen.findByText("Your payment went through. Send your answers to finish."),
+    ).toBeInTheDocument();
+    const submit = screen.getByRole("button", { name: /Submit/i });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await screen.findByText(/Response submitted/i);
+  });
+
+  it("lets a paid answer send after the form fills", async () => {
+    mockStripe();
+    const fetchMock = payFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const first = renderResponder(PAY_FORM);
+    await payNow();
+    first.unmount();
+
+    renderResponder(PAY_FORM, "/s/tok", { full: true });
+    expect(
+      await screen.findByText("Your payment went through. Send your answers to finish."),
+    ).toBeInTheDocument();
+    const submit = screen.getByRole("button", { name: /Submit/i });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await screen.findByText(/Response submitted/i);
+  });
+
   it("clears the payment when the price changes after paying", async () => {
     mockStripe();
     vi.stubGlobal("fetch", payFetch());
@@ -1250,12 +1286,12 @@ describe("FormResponder payments", () => {
     await waitFor(() => expect(screen.queryByText("Paid")).toBeNull());
   });
 
-  it("does not hold Submit for an optional payment", async () => {
+  it("holds Submit for a visible payment even when the builder marks it optional", async () => {
     mockStripe();
     vi.stubGlobal("fetch", payFetch());
     renderResponder({ ...FORM, questions: [{ ...PAY, required: false }] });
-    expect(await screen.findByRole("button", { name: /Submit/i })).toBeEnabled();
-    expect(screen.queryByText("Pay above to send.")).toBeNull();
+    expect(await screen.findByText("Pay above to send.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Submit/i })).toBeDisabled();
   });
 
   it("does not ask to pay again when editing a sent response", async () => {

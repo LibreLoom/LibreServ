@@ -618,11 +618,12 @@ function Responder({
   );
   // Send waits on the last page until every payment shown on it has been paid.
   // PageNav only reads its `submitting` prop to disable Submit, so passing payDue there holds Submit too.
-  // Only a payment the person can make and has to make holds it: enabled and required, as validate() counts. An edit never pays again.
+  // A visible, enabled payment is always required, matching the server. The
+  // builder's Required toggle does not make a payment optional. An edit never
+  // pays again.
   const payDue = !isEdit && isLast && pageItems.some((q) => {
     if (q.type !== "payment" || answers[q.id]) return false;
-    const st = stateOf(states, q);
-    return st.enabled && st.required;
+    return stateOf(states, q).enabled;
   });
   const formRef = useRef(/** @type {HTMLFormElement | null} */ (null));
   // A new page starts at its top, not wherever the last page was scrolled to.
@@ -655,6 +656,11 @@ function Responder({
       questions.filter((q) => q.type === "payment").map((q) => [q.id, paymentAmountLabel(q, answers, variableValues)]),
     ),
     [questions, answers, variableValues],
+  );
+  /** A payment that went through and still needs its answers sent. */
+  const paidPending = useMemo(
+    () => !isEdit && [...paymentIds].some((id) => payments[id]?.paid === true),
+    [isEdit, paymentIds, payments],
   );
   /** Forgets that a payment was made here, keeping its id so paying again asks lunad for the same one. */
   const unsettlePayments = useCallback((ids) => {
@@ -870,7 +876,7 @@ function Responder({
       const state = stateOf(states, q);
       if (!state.enabled) continue;
       const value = answerFor(q, answers);
-      if (state.required && !isAnswered(q, value)) {
+      if ((state.required || q.type === "payment") && !isAnswered(q, value)) {
         next[q.id] = "This one needs an answer.";
         continue;
       }
@@ -1017,7 +1023,7 @@ function Responder({
 
   const sendLabel = isEdit ? "Save changes" : submitText || "Submit";
 
-  if (!accepting) {
+  if (!accepting && !paidPending) {
     return (
       <StageCard
         title={form?.title || "This form"}
@@ -1067,7 +1073,7 @@ function Responder({
             onRespondAgain={respondAgain}
           />
         </StageMotion>
-      ) : full && !isEdit ? (
+      ) : full && !isEdit && !paidPending ? (
         <StageMotion key="full">
           <StageCard
             title={form?.title || "This form"}
@@ -1089,6 +1095,11 @@ function Responder({
           >
             <div className="mx-auto w-full max-w-2xl space-y-4 p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:p-6">
               {editNotice && <PageNotice variant="warning">{editNotice}</PageNotice>}
+              {paidPending && (!accepting || full) ? (
+                <PageNotice variant="info">
+                  Your payment went through. Send your answers to finish.
+                </PageNotice>
+              ) : null}
               <div className="rounded-large-element surface-secondary p-5 space-y-2">
                 {isEdit ? (
                   <p className="font-mono text-xs font-normal">
@@ -1157,7 +1168,16 @@ function Responder({
                               amountLabel: paymentLabels[question.id] || "",
                               intentId: payments[question.id]?.intentId || "",
                               onIntent: (intentId) => updatePayments((prev) => (
-                                prev[question.id]?.intentId === intentId ? prev : { ...prev, [question.id]: { intentId, paid: false, amount: "" } }
+                                prev[question.id]?.intentId === intentId
+                                  ? prev
+                                  : {
+                                      ...prev,
+                                      [question.id]: {
+                                        intentId,
+                                        paid: false,
+                                        amount: paymentLabels[question.id] || "",
+                                      },
+                                    }
                               )),
                               onPaid: (intentId) => updatePayments((prev) => ({
                                 ...prev,

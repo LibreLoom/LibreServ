@@ -98,6 +98,20 @@ export default function PaymentInput({
     };
   }, [destroy]);
 
+  // The amount is part of the Stripe element. If an answer changes the price
+  // after Pay was pressed, throw the mounted element away so the old amount
+  // cannot be confirmed; the next Pay asks lunad for an intent at the new one.
+  const amountRef = useRef(amountLabel);
+  useEffect(() => {
+    if (amountRef.current === amountLabel) return;
+    amountRef.current = amountLabel;
+    if (phase === "ready" || phase === "loading") {
+      destroy();
+      setPhase("idle");
+      setServerLabel("");
+    }
+  }, [amountLabel, phase, destroy]);
+
   const start = useCallback(async () => {
     if (busyRef.current) return;
     busyRef.current = true;

@@ -3673,6 +3673,42 @@ async fn payment_intent_hands_back_a_payment_already_made_at_the_same_price() {
 }
 
 #[tokio::test]
+async fn payment_intent_rehydrates_a_paid_payment_after_the_form_closes() {
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, None);
+    let closed = PAID_FORM.replace("\"collecting\": true", "\"collecting\": false");
+    std::fs::write(&form, closed).unwrap();
+
+    let res = intent_request(
+        &app,
+        &token,
+        &format!(r#"{{"answers":{{"q_1":"Ada"}},"intent_id":"{STUB_PAYMENT}"}}"#),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res).await;
+    assert_eq!(v["id"], STUB_PAYMENT);
+    assert_eq!(v["paid"], true);
+}
+
+#[tokio::test]
+async fn payment_intent_rehydrates_a_paid_payment_after_the_form_fills() {
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, _form) = paid_form_with_stripe(&url, Some(1));
+    let filled = submit_paid(&app, &token, "Ada").await;
+    assert_eq!(filled.status(), StatusCode::OK);
+
+    let res = intent_request(
+        &app,
+        &token,
+        &format!(r#"{{"answers":{{"q_1":"Ada"}},"intent_id":"{STUB_PAYMENT}"}}"#),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await["paid"], true);
+}
+
+#[tokio::test]
 async fn payment_intent_hands_back_an_open_payment_instead_of_starting_another() {
     let url = stripe_stand_in(
         200,
