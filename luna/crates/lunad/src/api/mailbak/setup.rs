@@ -278,7 +278,10 @@ async fn test_server(
     let microsoft = match signin {
         SigninMethod::Microsoft => {
             let file_id = opened.file_id().map_err(mailbak_error)?;
-            Some(MicrosoftSignIn::new(state.data_dir.as_path(), file_id))
+            Some(MicrosoftSignIn::new(
+                state.data_dir.as_path(),
+                credential_key(&opened, &file_id),
+            ))
         }
         _ => None,
     };
@@ -449,7 +452,8 @@ fn saved_target(
     else {
         return Ok(None);
     };
-    let Some(credential) = secrets::load_mail_credential(data_dir, &file_id)
+    let key = credential_key(opened, &file_id);
+    let Some(credential) = secrets::load_mail_credential(data_dir, &key)
         .map_err(|error| internal("could not read the saved sign-in", error))?
     else {
         return Ok(None);
@@ -574,12 +578,16 @@ fn host_and_port(
 
 // ── Microsoft device-code sign-in ──────────────────────────────────────────
 
-/// The device codes this process is polling, keyed by the backup's file id.
-/// The long device code itself never leaves this map.
+/// The device codes this process is polling, keyed by the backup's drive and
+/// path. The long device code itself never leaves this map.
 static DEVICE_CODES: OnceLock<Mutex<HashMap<String, DeviceCode>>> = OnceLock::new();
 
 fn device_codes() -> &'static Mutex<HashMap<String, DeviceCode>> {
     DEVICE_CODES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn device_code_key(drive_id: &str, path: &str) -> String {
+    format!("{drive_id}\0{path}")
 }
 
 /// `POST /setup/microsoft/start` — ask Microsoft for a code to show.
@@ -590,7 +598,8 @@ async fn microsoft_start(
 ) -> Result<Json<Value>, ApiError> {
     off_thread(move || {
         let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
-        let file_id = ensure_file_id(&mut opened)?;
+        let _file_id = ensure_file_id(&mut opened)?;
+        let key = device_code_key(&opened.drive_id, &opened.path);
         drop(opened);
         let code = crate::mailbak::auth::microsoft::start().map_err(mailbak_error)?;
         let body = json!({
@@ -604,7 +613,7 @@ async fn microsoft_start(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A code is good for fifteen minutes; anything older is dead weight.
         codes.retain(|_, pending| !pending.expired());
-        codes.insert(file_id, code);
+        codes.insert(key, code);
         Ok(Json(body))
     })
     .await
@@ -622,17 +631,19 @@ async fn microsoft_poll(
     off_thread(move || {
         let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
         let file_id = ensure_file_id(&mut opened)?;
+        let key = credential_key(&opened, &file_id);
+        let code_key = device_code_key(&opened.drive_id, &opened.path);
         drop(opened);
         let pending = device_codes()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&file_id)
+            .get(&code_key)
             .cloned();
         let Some(code) = pending else {
             return Ok(Json(json!({ "status": "expired" })));
         };
 
-        let sign_in = MicrosoftSignIn::new(state.data_dir.as_path(), file_id.clone());
+        let sign_in = MicrosoftSignIn::new(state.data_dir.as_path(), key);
         let result = sign_in.poll(&code).map_err(mailbak_error)?;
         let status = match result {
             PollResult::Waiting => "waiting",
@@ -644,7 +655,7 @@ async fn microsoft_poll(
             device_codes()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&file_id);
+                .remove(&code_key);
         }
         Ok(Json(json!({ "status": status })))
     })
@@ -735,7 +746,7 @@ fn finish_blocking(
         &address,
     );
     let file_id = ensure_file_id(&mut opened)?;
-    save_finish_credential(&state, &file_id, signin, body.password.as_deref())?;
+    save_finish_credential(&state, &opened, &file_id, signin, body.password.as_deref())?;
 
     // `finish` is also how someone re-enters a password after `reconnect`, so a
     // clean save clears the old problem and the pause that came with it.
@@ -791,12 +802,14 @@ fn finish_blocking(
 /// already saved by the poll, so finish only checks that it is there.
 fn save_finish_credential(
     state: &AppState,
+    opened: &OpenedFile,
     file_id: &str,
     signin: SigninMethod,
     password: Option<&str>,
 ) -> Result<(), ApiError> {
+    let key = credential_key(opened, file_id);
     if signin == SigninMethod::Microsoft {
-        return match secrets::load_mail_credential(&state.data_dir, file_id)
+        return match secrets::load_mail_credential(&state.data_dir, &key)
             .map_err(|error| internal("could not read the saved sign-in", error))?
         {
             Some(Credential::MicrosoftRefresh(_)) => Ok(()),
@@ -811,7 +824,7 @@ fn save_finish_credential(
                 _ => "Enter the password for this mailbox.",
             })
         })?;
-    save_credential(state, file_id, &credential_from_password(signin, password))
+    save_credential(state, &key, &credential_from_password(signin, password))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -908,6 +921,7 @@ fn credentials_blocking(
     }
 
     let file_id = ensure_file_id(&mut opened)?;
+    let key = credential_key(&opened, &file_id);
     if let Some(password) = body.password.as_deref().filter(|p| !p.trim().is_empty()) {
         let credential = match signin.as_str() {
             "microsoft" => {
@@ -918,8 +932,8 @@ fn credentials_blocking(
             "app_password" => Credential::app_password(password),
             _ => Credential::password(password),
         };
-        save_credential(&state, &file_id, &credential)?;
-    } else if secrets::load_mail_credential(&state.data_dir, &file_id)
+        save_credential(&state, &key, &credential)?;
+    } else if secrets::load_mail_credential(&state.data_dir, &key)
         .map_err(|error| internal("could not read the saved sign-in", error))?
         .is_none()
     {
@@ -996,10 +1010,10 @@ fn register_backup(
     if let Err(error) = registry::register(&drive, file_id, path, &user.id) {
         tracing::warn!(error = %error, "could not register an email backup");
     }
-    if let Err(error) = registry::set_schedule(&drive, file_id, schedule) {
+    if let Err(error) = registry::set_schedule(&drive, path, schedule) {
         tracing::warn!(error = %error, "could not store an email backup's schedule");
     }
-    let _ = registry::set_paused(&drive, file_id, false);
+    let _ = registry::set_paused(&drive, path, false);
 }
 
 // ── small helpers ──────────────────────────────────────────────────────────
@@ -1037,13 +1051,19 @@ fn credential_from_password(signin: SigninMethod, password: &str) -> Credential 
     }
 }
 
-/// Store a credential, with the file id as the only key.
+/// The credential key for one opened backup. A copy at another path has a
+/// different key, so it cannot use the original's saved sign-in.
+fn credential_key(opened: &OpenedFile, file_id: &str) -> secrets::MailCredentialKey {
+    secrets::MailCredentialKey::new(opened.drive_id.as_str(), opened.path.as_str(), file_id)
+}
+
+/// Store a credential for one backup path.
 fn save_credential(
     state: &AppState,
-    file_id: &str,
+    key: &secrets::MailCredentialKey,
     credential: &Credential,
 ) -> Result<(), ApiError> {
-    secrets::save_mail_credential(&state.data_dir, file_id, credential)
+    secrets::save_mail_credential(&state.data_dir, key, credential)
         .map_err(|error| internal("could not save the sign-in", error))
 }
 
@@ -1368,12 +1388,10 @@ mod tests {
                 ("username", "maria@fastmail.example".to_string()),
             ])
             .unwrap();
-        crate::secrets::save_mail_credential(
-            dir.path(),
-            "c6-saved-file",
-            &Credential::app_password("secret"),
-        )
-        .unwrap();
+        let key =
+            crate::secrets::MailCredentialKey::new("drive-1", "maria.lunamailbak", "c6-saved-file");
+        crate::secrets::save_mail_credential(dir.path(), &key, &Credential::app_password("secret"))
+            .unwrap();
         let opened = OpenedFile {
             abs_path: path.clone(),
             drive_id: "drive-1".to_string(),

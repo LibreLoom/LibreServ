@@ -162,7 +162,7 @@ async fn commit_deletes(
     off_thread(move || {
         let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
         require_started(&opened.store)?;
-        require_idle(&opened.store)?;
+        require_idle(&opened)?;
         let result = commit::commit_pending(&mut opened.store).map_err(mailbak_error)?;
         Ok(Json(json!(result)))
     })
@@ -179,7 +179,7 @@ async fn compact(
     off_thread(move || {
         let mut opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
         require_started(&opened.store)?;
-        require_idle(&opened.store)?;
+        require_idle(&opened)?;
         let freed = commit::compact(&mut opened.store).map_err(mailbak_error)?;
         Ok(Json(json!({ "freed_bytes": freed })))
     })
@@ -199,9 +199,8 @@ fn require_started(store: &Store) -> Result<(), ApiError> {
 /// A sync already holds this backup: the contract's `busy` is truer than
 /// making Save wait behind a long write, and a vacuum must never run beside a
 /// sync that is still writing.
-fn require_idle(store: &Store) -> Result<(), ApiError> {
-    let file_id = store.meta("file_id").map_err(mailbak_error)?;
-    if file_id.as_deref().is_some_and(scheduler::running) {
+fn require_idle(opened: &crate::api::mailbak::OpenedFile) -> Result<(), ApiError> {
+    if scheduler::running(&opened.drive_id, &opened.path) {
         return Err(mailbak_error(MailbakError::Busy));
     }
     Ok(())
@@ -265,8 +264,15 @@ mod tests {
 
     #[test]
     fn an_unregistered_file_is_never_busy() {
-        // No scheduler plan in this process knows the file, and no file id is
-        // saved, so Save and Free up space must not wait.
-        assert!(require_idle(&test_store()).is_ok());
+        // No scheduler plan in this process knows the file, so Save and Free
+        // up space must not wait.
+        let opened = crate::api::mailbak::OpenedFile {
+            abs_path: std::path::PathBuf::from("/tmp/test.lunamailbak"),
+            drive_id: "d1".to_string(),
+            path: "test.lunamailbak".to_string(),
+            store: test_store(),
+            can_edit: true,
+        };
+        assert!(require_idle(&opened).is_ok());
     }
 }

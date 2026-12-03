@@ -75,14 +75,14 @@ async fn status(
         // A file just made by the create kind has no `file_id` yet: the
         // wizard's first status call still has to answer, and `setup` is the
         // right state.
-        let file_id = opened.store.meta("file_id").map_err(mailbak_error)?;
         let state_name = opened.store.state().map_err(mailbak_error)?;
         let settings = opened.store.settings().map_err(mailbak_error)?;
         let last_sync_at = opened.store.last_sync_at().map_err(mailbak_error)?;
-        let running = file_id.as_deref().is_some_and(scheduler::running);
+        let running = scheduler::running(&opened.drive_id, &opened.path);
         let next_run_at = next_run_for(
             state_name,
-            file_id.as_deref(),
+            &opened.drive_id,
+            &opened.path,
             &settings.schedule,
             last_sync_at,
             crate::db::now_unix(),
@@ -148,7 +148,8 @@ fn status_json(
 /// first tick the file's own schedule answers.
 fn next_run_for(
     state: &str,
-    file_id: Option<&str>,
+    drive_id: &str,
+    rel_path: &str,
     schedule: &str,
     last_sync_at: Option<i64>,
     now: i64,
@@ -156,8 +157,7 @@ fn next_run_for(
     if state != "ready" {
         return None;
     }
-    file_id
-        .and_then(scheduler::next_run)
+    scheduler::next_run(drive_id, rel_path)
         .or_else(|| scheduler::next_run_after(last_sync_at, schedule, now))
 }
 
@@ -250,11 +250,16 @@ async fn put_settings(
             .store
             .save_settings(&settings)
             .map_err(mailbak_error)?;
-        if let Some(file_id) = opened.store.meta("file_id").map_err(mailbak_error)? {
+        if opened
+            .store
+            .meta("file_id")
+            .map_err(mailbak_error)?
+            .is_some()
+        {
             mirror_registry(
                 &state,
                 &file.drive_id,
-                &file_id,
+                &file.path,
                 &settings.schedule,
                 settings.paused,
             );
@@ -269,7 +274,7 @@ async fn put_settings(
 /// Best effort: the file is already saved, and the scheduler re-reads the
 /// file's own settings every tick, so a drive that cannot be written is
 /// logged and left for the next open.
-fn mirror_registry(state: &AppState, drive_id: &str, file_id: &str, schedule: &str, paused: bool) {
+fn mirror_registry(state: &AppState, drive_id: &str, rel_path: &str, schedule: &str, paused: bool) {
     let root = {
         let Ok(conn) = state.db.lock() else {
             tracing::warn!(
@@ -299,10 +304,10 @@ fn mirror_registry(state: &AppState, drive_id: &str, file_id: &str, schedule: &s
             return;
         }
     };
-    if let Err(error) = registry::set_schedule(&conn, file_id, schedule) {
+    if let Err(error) = registry::set_schedule(&conn, rel_path, schedule) {
         tracing::warn!(error = %error, "could not store an email backup's schedule");
     }
-    if let Err(error) = registry::set_paused(&conn, file_id, paused) {
+    if let Err(error) = registry::set_paused(&conn, rel_path, paused) {
         tracing::warn!(error = %error, "could not store an email backup's pause");
     }
 }
@@ -363,17 +368,22 @@ async fn sync(
             "reconnect" => return Err(mailbak_error(MailbakError::NeedsReconnect)),
             _ => {}
         }
-        // Only a finished setup has an id, and the credential is keyed by it.
+        // Only a finished setup has an id, and the credential is keyed by the
+        // drive, path and id.
         let file_id = opened.file_id().map_err(mailbak_error)?;
+        let key = secrets::MailCredentialKey::new(
+            opened.drive_id.as_str(),
+            opened.path.as_str(),
+            file_id.as_str(),
+        );
         // A missing credential is a sign-in problem, not a sync that fails
         // later. Microsoft's token lives here too, so this catches a moved
         // file as well.
-        let credential =
-            secrets::load_mail_credential(&state.data_dir, &file_id).map_err(|error| {
-                mailbak_error(MailbakError::Internal(format!(
-                    "could not read the saved sign-in: {error}"
-                )))
-            })?;
+        let credential = secrets::load_mail_credential(&state.data_dir, &key).map_err(|error| {
+            mailbak_error(MailbakError::Internal(format!(
+                "could not read the saved sign-in: {error}"
+            )))
+        })?;
         if credential.is_none() {
             return Err(mailbak_error(MailbakError::NeedsReconnect));
         }
@@ -403,9 +413,14 @@ async fn stop(
         }
         let file_id = opened.file_id().map_err(mailbak_error)?;
         let settings = opened.store.settings().map_err(mailbak_error)?;
+        let key = secrets::MailCredentialKey::new(
+            opened.drive_id.as_str(),
+            opened.path.as_str(),
+            file_id.as_str(),
+        );
         // A password that cannot be removed must not look removed: the person
         // would think the account was disconnected while it still was not.
-        secrets::remove_mail_credential(&state.data_dir, &file_id).map_err(|error| {
+        secrets::remove_mail_credential(&state.data_dir, &key).map_err(|error| {
             mailbak_error(MailbakError::Internal(format!(
                 "could not remove the saved sign-in: {error}"
             )))
@@ -415,7 +430,13 @@ async fn stop(
             .set_setting("paused", "1")
             .map_err(mailbak_error)?;
         opened.store.clear_problem().map_err(mailbak_error)?;
-        mirror_registry(&state, &file.drive_id, &file_id, &settings.schedule, true);
+        mirror_registry(
+            &state,
+            &file.drive_id,
+            &opened.path,
+            &settings.schedule,
+            true,
+        );
         Ok(Json(json!({ "ok": true })))
     })
     .await
@@ -509,25 +530,28 @@ mod tests {
     fn next_run_waits_for_a_ready_backup() {
         let now = 2_000;
         assert_eq!(
-            next_run_for("ready", Some("c6-no-plan"), "1h", Some(1_000), now),
+            next_run_for("ready", "d1", "c6-no-plan", "1h", Some(1_000), now),
             Some(4_600)
         );
         // Never synced: due now.
         assert_eq!(
-            next_run_for("ready", Some("c6-no-plan"), "1h", None, now),
+            next_run_for("ready", "d1", "c6-no-plan", "1h", None, now),
             Some(now)
         );
         assert_eq!(
-            next_run_for("paused", Some("c6-no-plan"), "1h", Some(1_000), now),
+            next_run_for("paused", "d1", "c6-no-plan", "1h", Some(1_000), now),
             None
         );
         assert_eq!(
-            next_run_for("reconnect", Some("c6-no-plan"), "1h", Some(1_000), now),
+            next_run_for("reconnect", "d1", "c6-no-plan", "1h", Some(1_000), now),
             None
         );
-        assert_eq!(next_run_for("setup", None, "1h", None, now), None);
         assert_eq!(
-            next_run_for("ready", Some("c6-no-plan"), "manual", Some(1_000), now),
+            next_run_for("setup", "d1", "c6-no-plan", "1h", None, now),
+            None
+        );
+        assert_eq!(
+            next_run_for("ready", "d1", "c6-no-plan", "manual", Some(1_000), now),
             None
         );
     }

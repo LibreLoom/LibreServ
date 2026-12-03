@@ -152,21 +152,21 @@ impl fmt::Debug for AccessToken {
 
 /// The Microsoft sign-in belonging to one email backup.
 ///
-/// The backup's file id names its credential file under
+/// The backup's drive, path and file id name its credential file under
 /// `{data_dir}/mail-credentials/`, the same place [`crate::secrets`] keeps
 /// every sign-in secret. A `MicrosoftSignIn` holds no token itself: each new
 /// refresh token goes straight to that file and is dropped from memory.
 pub struct MicrosoftSignIn {
     data_dir: PathBuf,
-    file_id: String,
+    key: secrets::MailCredentialKey,
 }
 
 impl MicrosoftSignIn {
     /// Tie the sign-in to one backup file.
-    pub fn new(data_dir: impl Into<PathBuf>, file_id: impl Into<String>) -> Self {
+    pub fn new(data_dir: impl Into<PathBuf>, key: secrets::MailCredentialKey) -> Self {
         Self {
             data_dir: data_dir.into(),
-            file_id: file_id.into(),
+            key,
         }
     }
 
@@ -275,7 +275,7 @@ impl MicrosoftSignIn {
 
     /// Write a new refresh token where the sync engine will find it.
     fn store(&self, credential: &Credential) -> Result<(), MailbakError> {
-        secrets::save_mail_credential(&self.data_dir, &self.file_id, credential).map_err(|err| {
+        secrets::save_mail_credential(&self.data_dir, &self.key, credential).map_err(|err| {
             MailbakError::Internal(format!("could not save the Microsoft sign-in: {err}"))
         })
     }
@@ -723,15 +723,19 @@ mod tests {
         }
     }
 
+    fn key(file_id: &str) -> secrets::MailCredentialKey {
+        secrets::MailCredentialKey::new("drive-1", "Backups/mail.lunamailbak", file_id)
+    }
+
     #[test]
     fn a_poll_that_finishes_saves_the_refresh_token_first() {
         let dir = tempfile::tempdir().unwrap();
         let reply = RecordedReply::ok(TOKEN_BODY);
-        let sign_in = MicrosoftSignIn::new(dir.path(), "k3j5h2g4m6n7p8q9r2s3t4u5v6");
+        let sign_in = MicrosoftSignIn::new(dir.path(), key("k3j5h2g4m6n7p8q9r2s3t4u5v6"));
 
         assert_eq!(sign_in.poll_with(&code(), &reply), Ok(PollResult::Done));
 
-        let saved = secrets::load_mail_credential(dir.path(), "k3j5h2g4m6n7p8q9r2s3t4u5v6")
+        let saved = secrets::load_mail_credential(dir.path(), &key("k3j5h2g4m6n7p8q9r2s3t4u5v6"))
             .unwrap()
             .expect("a saved credential");
         assert!(matches!(saved, Credential::MicrosoftRefresh(_)));
@@ -747,7 +751,7 @@ mod tests {
     fn a_poll_on_an_old_code_never_asks_microsoft() {
         let dir = tempfile::tempdir().unwrap();
         let reply = RecordedReply::ok(TOKEN_BODY);
-        let sign_in = MicrosoftSignIn::new(dir.path(), "abc");
+        let sign_in = MicrosoftSignIn::new(dir.path(), key("abc"));
         let mut old = code();
         old.started_at = Instant::now() - Duration::from_secs(901);
 
@@ -758,7 +762,7 @@ mod tests {
     #[test]
     fn a_poll_reports_waiting_and_refusals_without_saving_anything() {
         let dir = tempfile::tempdir().unwrap();
-        let sign_in = MicrosoftSignIn::new(dir.path(), "abc");
+        let sign_in = MicrosoftSignIn::new(dir.path(), key("abc"));
 
         assert_eq!(
             sign_in.poll_with(&code(), &RecordedReply::error(400, PENDING_BODY)),
@@ -773,7 +777,7 @@ mod tests {
             Ok(PollResult::Expired)
         );
         assert!(
-            secrets::load_mail_credential(dir.path(), "abc")
+            secrets::load_mail_credential(dir.path(), &key("abc"))
                 .unwrap()
                 .is_none()
         );
@@ -783,7 +787,7 @@ mod tests {
     fn a_refresh_saves_the_rotated_token_before_returning() {
         let dir = tempfile::tempdir().unwrap();
         let reply = RecordedReply::ok(ROTATED_TOKEN_BODY);
-        let sign_in = MicrosoftSignIn::new(dir.path(), "abc");
+        let sign_in = MicrosoftSignIn::new(dir.path(), key("abc"));
 
         let access = sign_in.refresh_with("old-refresh-token", &reply).unwrap();
         assert_eq!(
@@ -796,7 +800,7 @@ mod tests {
             "the access token must not appear in the debug text"
         );
 
-        let saved = secrets::load_mail_credential(dir.path(), "abc")
+        let saved = secrets::load_mail_credential(dir.path(), &key("abc"))
             .unwrap()
             .expect("the rotated credential");
         assert_eq!(saved.secret(), "M.C5_BAY.0.U.-Cq5hSecondRefreshToken");
@@ -812,16 +816,16 @@ mod tests {
     fn a_refresh_without_a_new_token_keeps_the_saved_one() {
         let dir = tempfile::tempdir().unwrap();
         let saved = Credential::microsoft_refresh("still-good");
-        secrets::save_mail_credential(dir.path(), "abc", &saved).unwrap();
+        secrets::save_mail_credential(dir.path(), &key("abc"), &saved).unwrap();
         let reply = RecordedReply::ok(
             br#"{"access_token":"access","expires_in":3600,"token_type":"Bearer"}"#,
         );
-        let sign_in = MicrosoftSignIn::new(dir.path(), "abc");
+        let sign_in = MicrosoftSignIn::new(dir.path(), key("abc"));
 
         let access = sign_in.refresh_with("still-good", &reply).unwrap();
         assert_eq!(access.token(), "access");
         assert_eq!(
-            secrets::load_mail_credential(dir.path(), "abc")
+            secrets::load_mail_credential(dir.path(), &key("abc"))
                 .unwrap()
                 .unwrap()
                 .secret(),
@@ -832,7 +836,7 @@ mod tests {
     #[test]
     fn a_revoked_refresh_token_asks_for_a_new_sign_in() {
         let dir = tempfile::tempdir().unwrap();
-        let sign_in = MicrosoftSignIn::new(dir.path(), "abc");
+        let sign_in = MicrosoftSignIn::new(dir.path(), key("abc"));
         let err = sign_in
             .refresh_with("revoked", &RecordedReply::ok(REVOKED_BODY))
             .unwrap_err();
@@ -845,7 +849,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // An empty file id is not one Luna can write a credential for, so the
         // save fails after Microsoft has already answered with a new token.
-        let sign_in = MicrosoftSignIn::new(dir.path(), "");
+        let sign_in = MicrosoftSignIn::new(dir.path(), key(""));
         let err = sign_in
             .refresh_with("old", &RecordedReply::ok(ROTATED_TOKEN_BODY))
             .unwrap_err();

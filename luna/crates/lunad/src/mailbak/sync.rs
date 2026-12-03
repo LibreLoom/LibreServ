@@ -74,12 +74,22 @@ const STORED_FLAGS: u32 = 0b111;
 pub struct SyncContext {
     /// The data directory holding `mail-credentials/`.
     pub data_dir: PathBuf,
+    /// The drive the backup is on, part of its credential key.
+    pub drive_id: String,
+    /// The backup's drive-relative path, part of its credential key.
+    pub rel_path: String,
 }
 
 impl SyncContext {
-    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+    pub fn new(
+        data_dir: impl Into<PathBuf>,
+        drive_id: impl Into<String>,
+        rel_path: impl Into<String>,
+    ) -> Self {
         Self {
             data_dir: data_dir.into(),
+            drive_id: drive_id.into(),
+            rel_path: rel_path.into(),
         }
     }
 }
@@ -106,9 +116,9 @@ pub struct SyncResult {
 /// Bring one backup file up to date.
 ///
 /// `path` is the file on its mounted drive. The credential is read from
-/// `ctx.data_dir` under the id stored in the file's `meta` table, so a restored
-/// file correctly asks to sign in again instead of using another backup's
-/// secret.
+/// `ctx.data_dir` under the drive, path and file id in `ctx`, so a copy or a
+/// restored file correctly asks to sign in again instead of using another
+/// backup's secret.
 pub fn sync_file(ctx: &SyncContext, path: &Path) -> Result<SyncResult, MailbakError> {
     sync_file_with(ctx, path, |host, port, policy| {
         Client::connect(host, port, policy, CONNECT_TIMEOUT)
@@ -242,7 +252,12 @@ fn read_config(
         username.to_string()
     };
 
-    let credential = match secrets::load_mail_credential(&ctx.data_dir, &file_id) {
+    let key = secrets::MailCredentialKey::new(
+        ctx.drive_id.as_str(),
+        ctx.rel_path.as_str(),
+        file_id.as_str(),
+    );
+    let credential = match secrets::load_mail_credential(&ctx.data_dir, &key) {
         Ok(Some(credential)) => credential,
         Ok(None) => return Err(MailbakError::NeedsReconnect),
         Err(err) => {
@@ -346,7 +361,12 @@ fn authenticate<T: Transport>(
             Err(err) => Err(err),
         },
         Credential::MicrosoftRefresh(token) => {
-            let sign_in = MicrosoftSignIn::new(&ctx.data_dir, config.file_id.as_str());
+            let key = secrets::MailCredentialKey::new(
+                ctx.drive_id.as_str(),
+                ctx.rel_path.as_str(),
+                config.file_id.as_str(),
+            );
+            let sign_in = MicrosoftSignIn::new(&ctx.data_dir, key);
             let access = sign_in.refresh(token.as_str())?;
             let sasl = microsoft::xoauth2_string(&config.username, access.token());
             client.authenticate_xoauth2(sasl.as_str())
@@ -1026,11 +1046,12 @@ mod tests {
     }
 
     fn save_credential(dir: &Path) {
-        secrets::save_mail_credential(dir, FILE_ID, &Credential::app_password("secret")).unwrap();
+        let key = secrets::MailCredentialKey::new("d1", "Fastmail.lunamailbak", FILE_ID);
+        secrets::save_mail_credential(dir, &key, &Credential::app_password("secret")).unwrap();
     }
 
     fn context(dir: &Path) -> SyncContext {
-        SyncContext::new(dir)
+        SyncContext::new(dir, "d1", "Fastmail.lunamailbak")
     }
 
     fn open_scripted(server: &FakeServer) -> Result<Client<TcpStream>, MailbakError> {

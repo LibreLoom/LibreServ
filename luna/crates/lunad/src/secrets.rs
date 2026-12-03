@@ -1,6 +1,7 @@
 //! Luna's secrets: the sign-in signing key, one sign-in credential per email
-//! backup under `{data_dir}/mail-credentials/<file id>`, and sealing for
-//! secrets that live inside a user's own file.
+//! backup under `{data_dir}/mail-credentials/`, keyed by the backup's drive,
+//! path and file id, and sealing for secrets that live inside a user's own
+//! file.
 //!
 //! A secret that belongs to a file (a form's Stripe key) is sealed with this
 //! Luna's master key and saved next to that file, so it moves, renames and
@@ -389,6 +390,34 @@ pub fn open(
         .map(Zeroizing::new))
 }
 
+/// The identity a saved email credential belongs to.
+///
+/// A credential is bound to the drive and path where the backup lives, as well
+/// as the id inside the file. A copy has the same file id but a different path,
+/// so it never inherits the original's secret. A rename changes the path; the
+/// registry moves the credential with the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailCredentialKey {
+    pub drive_id: String,
+    pub rel_path: String,
+    pub file_id: String,
+}
+
+impl MailCredentialKey {
+    pub fn new(
+        drive_id: impl Into<String>,
+        rel_path: impl Into<String>,
+        file_id: impl Into<String>,
+    ) -> Self {
+        let rel_path = rel_path.into();
+        Self {
+            drive_id: drive_id.into(),
+            rel_path: crate::access::normalize_subject_path(&rel_path),
+            file_id: file_id.into(),
+        }
+    }
+}
+
 /// Save the sign-in secret for one email backup, replacing any earlier one.
 ///
 /// The secret is written to a temporary file, synced, and renamed into place,
@@ -396,13 +425,13 @@ pub fn open(
 /// each. The file is 0600 and sits in an owner-only folder.
 pub fn save_mail_credential(
     data_dir: &Path,
-    file_id: &str,
+    key: &MailCredentialKey,
     credential: &Credential,
 ) -> anyhow::Result<()> {
     if credential.secret().is_empty() {
         anyhow::bail!("refusing to save an empty email backup credential");
     }
-    let path = mail_credential_path(data_dir, file_id)?;
+    let path = mail_credential_path(data_dir, key)?;
     if let Some(dir) = path.parent() {
         ensure_private_dir(dir)?;
     }
@@ -416,10 +445,13 @@ pub fn save_mail_credential(
 }
 
 /// Load the sign-in secret for one email backup. `None` means this Luna has no
-/// saved credential for the file, which is what a moved or restored backup
-/// looks like; a file that exists but cannot be read is an error.
-pub fn load_mail_credential(data_dir: &Path, file_id: &str) -> anyhow::Result<Option<Credential>> {
-    let path = mail_credential_path(data_dir, file_id)?;
+/// saved credential for the file at this path, which is what a copy or a moved
+/// backup looks like; a file that exists but cannot be read is an error.
+pub fn load_mail_credential(
+    data_dir: &Path,
+    key: &MailCredentialKey,
+) -> anyhow::Result<Option<Credential>> {
+    let path = mail_credential_path(data_dir, key)?;
     let mut bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
@@ -435,10 +467,16 @@ pub fn load_mail_credential(data_dir: &Path, file_id: &str) -> anyhow::Result<Op
     bytes.zeroize();
     let secret = Zeroizing::new(stored.secret);
     if secret.is_empty() {
-        anyhow::bail!("the email backup credential for {file_id} has no secret");
+        anyhow::bail!(
+            "the email backup credential for {} has no secret",
+            key.file_id
+        );
     }
     let Some(credential) = Credential::from_stored(&stored.kind, secret) else {
-        anyhow::bail!("the email backup credential for {file_id} has an unknown kind");
+        anyhow::bail!(
+            "the email backup credential for {} has an unknown kind",
+            key.file_id
+        );
     };
     Ok(Some(credential))
 }
@@ -446,10 +484,33 @@ pub fn load_mail_credential(data_dir: &Path, file_id: &str) -> anyhow::Result<Op
 /// Forget the sign-in secret for one email backup. A secret that is already
 /// gone is not an error: the caller is deleting the backup, and the secret
 /// must never outlive it.
-pub fn remove_mail_credential(data_dir: &Path, file_id: &str) -> anyhow::Result<()> {
-    let path = mail_credential_path(data_dir, file_id)?;
+pub fn remove_mail_credential(data_dir: &Path, key: &MailCredentialKey) -> anyhow::Result<()> {
+    let path = mail_credential_path(data_dir, key)?;
     match fs::remove_file(&path) {
         Ok(()) => crate::datadir::sync_parent_directory(&path)?,
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    Ok(())
+}
+
+/// Move a saved credential with its backup when the file is renamed or moved.
+/// A credential that does not exist is left alone: a copy starts without one.
+pub fn move_mail_credential(
+    data_dir: &Path,
+    from: &MailCredentialKey,
+    to: &MailCredentialKey,
+) -> anyhow::Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    let from_path = mail_credential_path(data_dir, from)?;
+    let to_path = mail_credential_path(data_dir, to)?;
+    if let Some(dir) = to_path.parent() {
+        ensure_private_dir(dir)?;
+    }
+    match fs::rename(&from_path, &to_path) {
+        Ok(()) => crate::datadir::sync_parent_directory(&to_path)?,
         Err(err) if err.kind() == ErrorKind::NotFound => {}
         Err(err) => return Err(err.into()),
     }
@@ -460,8 +521,11 @@ pub fn remove_mail_credential(data_dir: &Path, file_id: &str) -> anyhow::Result<
 ///
 /// The id comes from the backup file's `meta.file_id`, which is data from a
 /// file rather than a name Luna chose here: without the check, a crafted file
-/// could point the path at any other secret in the data directory.
-fn mail_credential_path(data_dir: &Path, file_id: &str) -> anyhow::Result<PathBuf> {
+/// could point the path at any other secret in the data directory. The drive
+/// and path are hashed into the name, so a copy at another path has no
+/// credential even though its file id is the same.
+fn mail_credential_path(data_dir: &Path, key: &MailCredentialKey) -> anyhow::Result<PathBuf> {
+    let file_id = key.file_id.trim();
     let well_formed = !file_id.is_empty()
         && file_id.len() <= MAX_FILE_ID_LEN
         && file_id
@@ -470,7 +534,18 @@ fn mail_credential_path(data_dir: &Path, file_id: &str) -> anyhow::Result<PathBu
     if !well_formed {
         anyhow::bail!("invalid email backup file id");
     }
-    Ok(data_dir.join(MAIL_CREDENTIALS_DIR).join(file_id))
+    if key.drive_id.trim().is_empty() || key.drive_id.len() > 128 {
+        anyhow::bail!("invalid email backup drive id");
+    }
+    let rel_path = crate::access::normalize_subject_path(&key.rel_path);
+    if rel_path.is_empty() {
+        anyhow::bail!("invalid email backup path");
+    }
+    let digest =
+        blake3::hash(format!("{}\0{}\0{}", key.drive_id.trim(), rel_path, file_id).as_bytes());
+    Ok(data_dir
+        .join(MAIL_CREDENTIALS_DIR)
+        .join(digest.to_hex().as_str()))
 }
 
 /// Create the credentials folder owner-only. The credential files are 0600,
@@ -528,12 +603,16 @@ mod tests {
             .unwrap()
     }
 
-    fn credential_path(dir: &Path, file_id: &str) -> PathBuf {
-        dir.join(MAIL_CREDENTIALS_DIR).join(file_id)
+    fn key(file_id: &str) -> MailCredentialKey {
+        MailCredentialKey::new("drive-1", "Backups/mail.lunamailbak", file_id)
     }
 
-    fn read_credential(dir: &Path, file_id: &str) -> Credential {
-        load_mail_credential(dir, file_id)
+    fn credential_path(dir: &Path, key: &MailCredentialKey) -> PathBuf {
+        mail_credential_path(dir, key).unwrap()
+    }
+
+    fn read_credential(dir: &Path, key: &MailCredentialKey) -> Credential {
+        load_mail_credential(dir, key)
             .unwrap()
             .expect("a saved credential")
     }
@@ -665,7 +744,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         save_mail_credential(
             dir.path(),
-            "c6-reset-file",
+            &key("c6-reset-file"),
             &Credential::app_password("secret"),
         )
         .unwrap();
@@ -738,12 +817,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         save_mail_credential(
             dir.path(),
-            "k3j5h2g4m6n7p8q9r2s3t4u5v6",
+            &key("k3j5h2g4m6n7p8q9r2s3t4u5v6"),
             &Credential::app_password("abcd efgh ijkl mnop"),
         )
         .unwrap();
 
-        let loaded = read_credential(dir.path(), "k3j5h2g4m6n7p8q9r2s3t4u5v6");
+        let loaded = read_credential(dir.path(), &key("k3j5h2g4m6n7p8q9r2s3t4u5v6"));
         assert!(matches!(loaded, Credential::Password(_)));
         assert_eq!(loaded.kind(), "password");
         assert_eq!(
@@ -754,11 +833,11 @@ mod tests {
 
         save_mail_credential(
             dir.path(),
-            "k3j5h2g4m6n7p8q9r2s3t4u5v7",
+            &key("k3j5h2g4m6n7p8q9r2s3t4u5v7"),
             &Credential::microsoft_refresh("refresh-token"),
         )
         .unwrap();
-        let token = read_credential(dir.path(), "k3j5h2g4m6n7p8q9r2s3t4u5v7");
+        let token = read_credential(dir.path(), &key("k3j5h2g4m6n7p8q9r2s3t4u5v7"));
         assert!(matches!(token, Credential::MicrosoftRefresh(_)));
         assert_eq!(token.kind(), "microsoft_refresh");
         assert_eq!(token.secret(), "refresh-token");
@@ -768,8 +847,9 @@ mod tests {
     #[test]
     fn a_mail_credential_and_its_folder_are_private() {
         let dir = tempfile::tempdir().unwrap();
-        save_mail_credential(dir.path(), "abc", &Credential::password("secret")).unwrap();
-        assert_eq!(mode(&credential_path(dir.path(), "abc")), 0o600);
+        let k = key("abc");
+        save_mail_credential(dir.path(), &k, &Credential::password("secret")).unwrap();
+        assert_eq!(mode(&credential_path(dir.path(), &k)), 0o600);
         assert_eq!(
             mode(&dir.path().join(MAIL_CREDENTIALS_DIR)),
             0o700,
@@ -780,21 +860,22 @@ mod tests {
     #[test]
     fn a_second_save_replaces_the_credential_whole() {
         let dir = tempfile::tempdir().unwrap();
+        let k = key("abc");
         save_mail_credential(
             dir.path(),
-            "abc",
+            &k,
             &Credential::password("first, much longer secret"),
         )
         .unwrap();
-        save_mail_credential(dir.path(), "abc", &Credential::microsoft_refresh("second")).unwrap();
+        save_mail_credential(dir.path(), &k, &Credential::microsoft_refresh("second")).unwrap();
 
-        let raw = fs::read(credential_path(dir.path(), "abc")).unwrap();
+        let raw = fs::read(credential_path(dir.path(), &k)).unwrap();
         let text = std::str::from_utf8(&raw).unwrap();
         assert!(
             !text.contains("first"),
             "the old secret must not survive in the file: {text}"
         );
-        assert_eq!(read_credential(dir.path(), "abc").secret(), "second");
+        assert_eq!(read_credential(dir.path(), &k).secret(), "second");
 
         let leftovers: Vec<_> = fs::read_dir(dir.path().join(MAIL_CREDENTIALS_DIR))
             .unwrap()
@@ -810,14 +891,49 @@ mod tests {
     #[test]
     fn a_missing_credential_is_none_and_removing_one_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(load_mail_credential(dir.path(), "abc").unwrap().is_none());
-        assert!(remove_mail_credential(dir.path(), "abc").is_ok());
+        let k = key("abc");
+        assert!(load_mail_credential(dir.path(), &k).unwrap().is_none());
+        assert!(remove_mail_credential(dir.path(), &k).is_ok());
 
-        save_mail_credential(dir.path(), "abc", &Credential::password("secret")).unwrap();
-        remove_mail_credential(dir.path(), "abc").unwrap();
-        assert!(load_mail_credential(dir.path(), "abc").unwrap().is_none());
-        assert!(!credential_path(dir.path(), "abc").exists());
-        assert!(remove_mail_credential(dir.path(), "abc").is_ok());
+        save_mail_credential(dir.path(), &k, &Credential::password("secret")).unwrap();
+        remove_mail_credential(dir.path(), &k).unwrap();
+        assert!(load_mail_credential(dir.path(), &k).unwrap().is_none());
+        assert!(!credential_path(dir.path(), &k).exists());
+        assert!(remove_mail_credential(dir.path(), &k).is_ok());
+    }
+
+    #[test]
+    fn a_copy_at_another_path_does_not_share_the_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = MailCredentialKey::new("drive-1", "Backups/mail.lunamailbak", "same-file");
+        let copy = MailCredentialKey::new("drive-1", "Backups/mail copy.lunamailbak", "same-file");
+        save_mail_credential(dir.path(), &original, &Credential::app_password("secret")).unwrap();
+
+        assert!(
+            load_mail_credential(dir.path(), &copy).unwrap().is_none(),
+            "a byte copy must not inherit the original's sign-in"
+        );
+        remove_mail_credential(dir.path(), &copy).unwrap();
+        assert!(
+            load_mail_credential(dir.path(), &original)
+                .unwrap()
+                .is_some(),
+            "deleting the copy must not remove the original's sign-in"
+        );
+
+        move_mail_credential(dir.path(), &original, &copy).unwrap();
+        assert!(
+            load_mail_credential(dir.path(), &original)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            load_mail_credential(dir.path(), &copy)
+                .unwrap()
+                .unwrap()
+                .secret(),
+            "secret"
+        );
     }
 
     #[test]
@@ -827,16 +943,17 @@ mod tests {
         let too_long = "x".repeat(MAX_FILE_ID_LEN + 1);
         for file_id in ["", "..", "../jwt_secret", "a/b", "a.xyz", too_long.as_str()] {
             let credential = Credential::password("secret");
+            let k = key(file_id);
             assert!(
-                save_mail_credential(dir, file_id, &credential).is_err(),
+                save_mail_credential(dir, &k, &credential).is_err(),
                 "save must refuse the id {file_id:?}"
             );
             assert!(
-                load_mail_credential(dir, file_id).is_err(),
+                load_mail_credential(dir, &k).is_err(),
                 "load must refuse the id {file_id:?}"
             );
             assert!(
-                remove_mail_credential(dir, file_id).is_err(),
+                remove_mail_credential(dir, &k).is_err(),
                 "remove must refuse the id {file_id:?}"
             );
         }
@@ -847,7 +964,8 @@ mod tests {
     #[test]
     fn a_corrupt_or_empty_credential_is_an_error_not_an_empty_one() {
         let dir = tempfile::tempdir().unwrap();
-        let path = credential_path(dir.path(), "abc");
+        let k = key("abc");
+        let path = credential_path(dir.path(), &k);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
 
         for contents in [
@@ -857,18 +975,18 @@ mod tests {
         ] {
             fs::write(&path, contents).unwrap();
             assert!(
-                load_mail_credential(dir.path(), "abc").is_err(),
+                load_mail_credential(dir.path(), &k).is_err(),
                 "must refuse the credential {contents:?}"
             );
         }
 
         assert!(
-            save_mail_credential(dir.path(), "abc", &Credential::password("")).is_err(),
+            save_mail_credential(dir.path(), &k, &Credential::password("")).is_err(),
             "an empty secret is never saved"
         );
         fs::write(&path, br#"{"kind":"password","secret":"abcd efgh"}"#).unwrap();
         assert_eq!(
-            read_credential(dir.path(), "abc").secret(),
+            read_credential(dir.path(), &k).secret(),
             "abcd efgh",
             "a stored secret is loaded exactly as it was saved"
         );
