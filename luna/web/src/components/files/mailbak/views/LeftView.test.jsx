@@ -129,6 +129,17 @@ describe("LeftView", () => {
     ).toBeInTheDocument();
   });
 
+  it("uses a filtered empty state", async () => {
+    mocks.left.mockResolvedValue({ total: 0, items: [] });
+    renderView();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Folder" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Archive" }));
+    expect(
+      await screen.findByText("Nothing moved or deleted in this view"),
+    ).toBeInTheDocument();
+  });
+
   it("opens a message and stages it after asking", async () => {
     renderView();
 

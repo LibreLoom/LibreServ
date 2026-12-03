@@ -114,4 +114,14 @@ describe("ConversationList", () => {
     expect(await screen.findByText("Nothing here yet")).toBeInTheDocument();
     expect(screen.getByText("Mail shows up after the first backup finishes.")).toBeInTheDocument();
   });
+
+  it("uses a filtered empty state when a search has no hits", async () => {
+    mocks.conversations.mockResolvedValue({ total: 0, items: [] });
+    renderList({ filters: { q: "zzz" } });
+
+    expect(await screen.findByText("No mail matches")).toBeInTheDocument();
+    expect(
+      screen.getByText("Try a different search, or clear a folder or year filter."),
+    ).toBeInTheDocument();
+  });
 });

@@ -78,6 +78,30 @@ describe("AttachmentsView", () => {
     expect(goTo).toHaveBeenCalledWith("mail", { messageId: 981 });
   });
 
+  it("uses a filter-aware empty state", async () => {
+    vi.mocked(api.attachments)
+      .mockResolvedValueOnce({ total: 0, items: [] })
+      .mockResolvedValueOnce({ total: 0, items: [] });
+    renderView();
+    expect(await screen.findByText("No attachments")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "PDFs" }));
+    expect(await screen.findByText("No attachments match")).toBeInTheDocument();
+  });
+
+  it("opens the selected attachment from the selection bar", async () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: /quote-v2\.pdf/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(open).toHaveBeenCalledWith(
+      "/api/v1/mailbak/attachment?id=55",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    open.mockRestore();
+  });
+
   it("opens a tile in a new tab on double click", async () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     renderView();

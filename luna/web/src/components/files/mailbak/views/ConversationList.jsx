@@ -54,6 +54,7 @@ export default function ConversationList({
 
   const items = (q.data?.pages || []).flatMap((page) => page.items || []);
   const pendingIds = deletes.data?.message_ids || [];
+  const filtered = Boolean(filters.q || filters.from || filters.year || folder);
 
   const undo = () => {
     if (pendingIds.length === 0) return;
@@ -124,8 +125,12 @@ export default function ConversationList({
       ) : items.length === 0 ? (
         <EmptyState
           icon={Mail}
-          title="Nothing here yet"
-          description="Mail shows up after the first backup finishes."
+          title={filtered ? "No mail matches" : "Nothing here yet"}
+          description={
+            filtered
+              ? "Try a different search, or clear a folder or year filter."
+              : "Mail shows up after the first backup finishes."
+          }
         />
       ) : (
         <div className="flex flex-col gap-2">

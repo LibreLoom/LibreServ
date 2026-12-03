@@ -36,7 +36,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::access::{CAP_EDIT, CAP_UPLOAD, CAP_VIEW};
+use crate::access::{CAP_UPLOAD, CAP_VIEW};
 use crate::api::response::json_error;
 use crate::auth::{self, CurrentUser};
 use crate::files::search::KindFilter;
@@ -298,7 +298,9 @@ async fn save_attachment(
     Json(body): Json<SaveAttachmentBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     off_thread(move || {
-        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_EDIT)?;
+        // Saving an attachment is an export, not a change to the backup: Read
+        // access on the backup and Write access on the destination are enough.
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
         ready(&file.store)?;
         let stored = attachment_row(&file.store, body.id)?;
         let data = attachment_data(&file.store, &stored).map_err(|_| missing_attachment())?;

@@ -488,17 +488,29 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
               onSaveStateChange={onSaveStateChange}
             />
           ) : frameView.isMailbak ? (
-            <MailbakEditor
-              driveId={frameView.driveId}
-              path={frameView.path}
-              name={frameView.name}
-              canWrite={canWrite}
-              onSaved={onSaved}
-              onRegisterSave={onRegisterSave}
-              onSaveStateChange={onSaveStateChange}
-              onMenuItems={setEditorMenuItems}
-              initialMessageId={initialMessageId}
-            />
+            guest ? (
+              <div className="p-6">
+                <PageNotice variant="info">
+                  Email backups open only for people signed in to this Luna.{" "}
+                  <a className="underline" href="/login">
+                    Sign in
+                  </a>
+                  , then open the share link again.
+                </PageNotice>
+              </div>
+            ) : (
+              <MailbakEditor
+                driveId={frameView.driveId}
+                path={frameView.path}
+                name={frameView.name}
+                canWrite={canWrite}
+                onSaved={onSaved}
+                onRegisterSave={onRegisterSave}
+                onSaveStateChange={onSaveStateChange}
+                onMenuItems={setEditorMenuItems}
+                initialMessageId={initialMessageId}
+              />
+            )
           ) : (
             <TextFileEditor
               driveId={frameView.driveId}

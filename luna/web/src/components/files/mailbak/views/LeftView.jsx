@@ -181,8 +181,12 @@ export default function LeftView({ file, canWrite = false }) {
       {items.length === 0 ? (
         <EmptyState
           icon={Ghost}
-          title="Nothing moved or deleted"
-          description="Mail you move or delete on the server shows up here."
+          title={folder || year ? "Nothing moved or deleted in this view" : "Nothing moved or deleted"}
+          description={
+            folder || year
+              ? "Try another folder or year."
+              : "Mail you move or delete on the server shows up here."
+          }
         />
       ) : (
         <div className="flex flex-col gap-2">

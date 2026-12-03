@@ -106,6 +106,7 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
   const [saveError, setSaveError] = useState(/** @type {string|null} */ (null));
 
   const query = useAttachments(file, { kind, from, year, sort });
+  const filtered = kind !== "all" || Boolean(from || year);
   const peopleQuery = usePeople(file);
   const drivesQuery = useQuery({
     queryKey: ["drives"],
@@ -233,8 +234,12 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
       ) : items.length === 0 ? (
         <EmptyState
           icon={Paperclip}
-          title="No attachments"
-          description="Files attached to your mail show up here."
+          title={filtered ? "No attachments match" : "No attachments"}
+          description={
+            filtered
+              ? "Try a different type, sender, or year."
+              : "Files attached to your mail show up here."
+          }
         />
       ) : (
         <>
@@ -303,6 +308,15 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
         <div className="sticky bottom-0 z-10 mt-auto">
           <Card noHeightAnim padding={false} className="flex flex-wrap items-center gap-3 px-4 py-2">
             <span className="min-w-0 flex-1">{chosen.length} selected</span>
+            {chosen.length === 1 ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => openAttachment(chosen[0])}
+              >
+                Open
+              </Button>
+            ) : null}
             <Button
               variant="primary"
               size="sm"
