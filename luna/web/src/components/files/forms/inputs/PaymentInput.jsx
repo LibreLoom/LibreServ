@@ -115,6 +115,7 @@ export default function PaymentInput({
   const start = useCallback(async () => {
     if (busyRef.current) return;
     busyRef.current = true;
+    const labelAtStart = amountRef.current;
     try {
       setError("");
       setPhase("loading");
@@ -124,6 +125,12 @@ export default function PaymentInput({
       } catch (err) {
         if (!aliveRef.current) return;
         setError(/** @type {any} */ (err)?.message || "Luna could not start the payment. Try again.");
+        setPhase("idle");
+        return;
+      }
+      // An answer changed the price while the intent was being made. Drop the
+      // answer; the next Pay asks for the new amount.
+      if (!aliveRef.current || amountRef.current !== labelAtStart) {
         setPhase("idle");
         return;
       }
