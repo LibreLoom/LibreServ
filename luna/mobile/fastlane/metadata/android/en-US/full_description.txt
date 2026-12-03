@@ -1,17 +1,22 @@
 Luna is a file box for your home that you own and control. This app backs up
-the media on your phone (photos and videos) to your Luna automatically, in the
-background.
+the media on your phone (photos and videos) and your contacts to your Luna
+automatically, in the background.
 
 How it works:
 
 1. On your Luna, open Settings -> Security and create an access token.
 2. In this app, paste the token. Or tap "Show as QR code" on your Luna and
    scan the code here. The app does not ask for your password.
-3. Your photos and videos upload to your Luna automatically. If an upload stops,
-   the next upload skips the ones it already finished.
+3. Your photos and videos upload to your Luna automatically. Contacts become
+   one file in a private folder. If an upload stops, the next one skips the
+   parts it already finished.
 
-You choose when uploads happen (for example, only on Wi-Fi or only while
+You choose when backups happen (for example, only on Wi-Fi or only while
 charging) and the folder on your Luna that gets them.
+
+Contacts can be put back on a new phone. People already in the address book
+are matched by phone number or email and merged, not duplicated, and nothing
+already on the phone is changed or removed.
 
 The app connects only to the Luna address you enter. It has no ads and no
 analytics. You need a Luna to sign in.

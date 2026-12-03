@@ -34,11 +34,11 @@ class BackupNotificationsTest {
     @Test
     fun aStopNamesMediaAndOnlyAlertsOnce() {
         val notifier = BackupNotifications(context)
-        val message = "This drive is locked. Enter its password in Luna's Files page, then tap Upload now."
+        val message = "The drive Vault is locked. Enter its password in Luna's Files page, then tap Back up now."
         notifier.showStopped(message)
 
         val note = shadowOf(manager).getAllNotifications().single()
-        assertEquals("Media upload stopped", note.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("Media backup stopped", note.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
         assertEquals(message, note.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         assertTrue((note.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
 
@@ -51,7 +51,7 @@ class BackupNotificationsTest {
         BackupNotifications(context).showProgress(2)
 
         val note = shadowOf(manager).getAllNotifications().single()
-        assertEquals("Uploading media", note.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-        assertEquals("Uploading 2 items to Luna…", note.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("Copying media to Luna", note.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("Copying 2 items to Luna…", note.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
     }
 }

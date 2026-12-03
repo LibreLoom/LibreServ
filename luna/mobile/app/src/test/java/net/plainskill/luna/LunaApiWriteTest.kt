@@ -255,7 +255,7 @@ class LunaApiWriteTest {
             200 to "[{\"id\":\"d1\",\"label\":\"Vault\",\"locked\":true,\"mounted\":false}]"
         val e = apiError { LunaApi.resolveDriveId(base, "tok", "d1") }
         assertEquals(409, e.code)
-        assertTrue(e.message!!.contains("This drive is locked"))
+        assertTrue(e.message!!.contains("Vault is locked"))
         assertTrue("an Admin is not told to ask an Admin", !e.message!!.contains("Ask an Admin"))
     }
 
@@ -275,7 +275,7 @@ class LunaApiWriteTest {
         replies["GET /api/v1/drives"] = 200 to "[{\"id\":\"d1\",\"label\":\"Vault\",\"locked\":true,\"mounted\":false}]"
         val result = BackupConfig.testBlocking(base, "tok", "d1", "Photos")
         assertFalse(result.ok)
-        assertTrue(result.message, result.message.contains("This drive is locked"))
+        assertTrue(result.message, result.message.contains("Vault is locked"))
         assertTrue(seen.none { it.path.endsWith("/mkdir") || it.path == "/api/v1/uploads" })
     }
 

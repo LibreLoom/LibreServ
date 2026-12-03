@@ -22,12 +22,14 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
         val context = applicationContext
         val token = BackupPrefs.token(context)
         val baseUrl = BackupPrefs.baseUrl(context)
-        if (token == null || baseUrl == null || !BackupPrefs.backupEnabled(context) || !BackupPrefs.setupComplete(context)) {
+        val manual = inputData.getBoolean(WorkScheduler.KEY_MANUAL, false)
+        if (token == null || baseUrl == null || (!BackupPrefs.backupEnabled(context) && !manual) || !BackupPrefs.configured(context, BackupFeature.MEDIA)) {
             // Say why nothing ran; "up to date" would be a guess.
             BackupProgress.idle(
                 when {
                     token == null || baseUrl == null -> "You are not signed in."
-                    !BackupPrefs.backupEnabled(context) -> "Upload is paused."
+                    !BackupPrefs.configured(context, BackupFeature.MEDIA) -> "Setup is not finished."
+                    !BackupPrefs.backupEnabled(context) && !manual -> "Backup is paused."
                     else -> "Setup is not finished."
                 },
             )
@@ -74,7 +76,7 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
                     var remaining = cursor.count
                     while (cursor.moveToNext()) {
                         if (isStopped) {
-                            BackupProgress.idle("Upload paused. Luna tries again later, or you can tap Upload now.")
+                            BackupProgress.idle("Backup paused. Luna tries again later, or you can tap Back up now.")
                             return Result.retry()
                         }
                         val id = cursor.getLong(cols.id)
@@ -224,7 +226,7 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             }
         }
         return context.contentResolver.openInputStream(uri)
-            ?: throw IllegalStateException("This phone couldn't open a photo or video to upload. Try again.")
+            ?: throw IllegalStateException("This phone couldn't open a photo or video to back up. Try again.")
     }
 
     private fun sourceDigest(context: Context, uri: Uri, digest: java.security.MessageDigest) {
@@ -240,13 +242,13 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
     }
 
     private fun progressText(remaining: Int): String =
-        if (remaining == 1) "Uploading 1 item to Luna…"
-        else "Uploading $remaining items to Luna…"
+        if (remaining == 1) "Copying 1 item to Luna…"
+        else "Copying $remaining items to Luna…"
 
     private fun foregroundInfo(text: String): ForegroundInfo {
         val note = NotificationCompat.Builder(applicationContext, BackupNotifications.PROGRESS_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Uploading media")
+            .setContentTitle("Copying media to Luna")
             .setContentText(text)
             .setProgress(0, 0, true)
             .setOngoing(true)

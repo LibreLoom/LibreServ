@@ -157,4 +157,90 @@ class BackupPrefsTest {
             assertTrue(e.message!!.contains("couldn't store the sign-in safely"))
         }
     }
+
+    @Test
+    fun eachFeatureKeepsItsOwnTargetAndSwitches() {
+        val media = BackupTarget("d1", "Kitchen", "Photos", false)
+        val contacts = BackupTarget("d1", "Kitchen", "Phone/Contacts", true)
+        BackupPrefs.setTarget(context, BackupFeature.MEDIA, media)
+        BackupPrefs.setTarget(context, BackupFeature.CONTACTS, contacts)
+
+        assertEquals(media, BackupPrefs.target(context, BackupFeature.MEDIA))
+        assertEquals(contacts, BackupPrefs.target(context, BackupFeature.CONTACTS))
+        assertTrue(BackupPrefs.configured(context, BackupFeature.MEDIA))
+        assertTrue(BackupPrefs.configured(context, BackupFeature.CONTACTS))
+
+        BackupPrefs.setEnabled(context, BackupFeature.CONTACTS, false)
+        assertTrue(BackupPrefs.enabled(context, BackupFeature.MEDIA))
+        assertFalse(BackupPrefs.enabled(context, BackupFeature.CONTACTS))
+
+        BackupPrefs.setRequireCharging(context, BackupFeature.MEDIA, false)
+        assertFalse(BackupPrefs.requireCharging(context, BackupFeature.MEDIA))
+        // Contacts default to charging off, media to charging on.
+        assertFalse(BackupPrefs.requireCharging(context, BackupFeature.CONTACTS))
+    }
+
+    @Test
+    fun mediaAndContactsHaveDifferentDefaultConstraints() {
+        assertTrue(BackupPrefs.requireUnmetered(context, BackupFeature.MEDIA))
+        assertTrue(BackupPrefs.requireCharging(context, BackupFeature.MEDIA))
+        assertTrue(BackupPrefs.requireUnmetered(context, BackupFeature.CONTACTS))
+        assertFalse(BackupPrefs.requireCharging(context, BackupFeature.CONTACTS))
+    }
+
+    @Test
+    fun theWizardCanFinishWithNeitherFeatureConfigured() {
+        BackupPrefs.setWizardDone(context, true)
+        assertTrue(BackupPrefs.wizardDone(context))
+        assertFalse(BackupPrefs.configured(context, BackupFeature.MEDIA))
+        assertFalse(BackupPrefs.configured(context, BackupFeature.CONTACTS))
+    }
+
+    @Test
+    fun anOldInstallMovesItsFlatKeysUnderMediaOnce() {
+        val legacy = context.getSharedPreferences("legacy_backup", Context.MODE_PRIVATE)
+        legacy.edit()
+            .putBoolean("setup_complete", true)
+            .putBoolean("backup_enabled", false)
+            .putBoolean("require_unmetered", false)
+            .putBoolean("require_charging", false)
+            .putString("drive_id", "d1")
+            .putString("drive_label", "Vault")
+            .putString("folder_prefix", "Photos")
+            .putLong("last_upload_completed_at", 99L)
+            .apply()
+        BackupPrefs.storeFactory = { legacy }
+
+        assertTrue(BackupPrefs.wizardDone(context))
+        assertTrue(BackupPrefs.configured(context, BackupFeature.MEDIA))
+        assertFalse(BackupPrefs.enabled(context, BackupFeature.MEDIA))
+        assertEquals(BackupTarget("d1", "Vault", "Photos", false), BackupPrefs.target(context, BackupFeature.MEDIA))
+        assertFalse(BackupPrefs.requireUnmetered(context, BackupFeature.MEDIA))
+        assertFalse(BackupPrefs.requireCharging(context, BackupFeature.MEDIA))
+        assertEquals(99L, BackupPrefs.lastBackupAt(context, BackupFeature.MEDIA))
+
+        // Later changes survive a second read; the migration ran once.
+        BackupPrefs.setFolderPrefix(context, "Other")
+        assertEquals("Other", BackupPrefs.folderPrefix(context))
+    }
+
+    @Test
+    fun aTargetSurvivesTheJsonUsedForSavedInstanceState() {
+        val target = BackupTarget("d1", "Kitchen", "Phone/Contacts", true)
+        assertEquals(target, BackupTarget.fromJson(target.toJson()))
+        assertEquals(null, BackupTarget.fromJson("{}"))
+    }
+
+    @Test
+    fun contactsRememberTheirUploadStateWithoutTouchingMedia() {
+        BackupPrefs.setTarget(context, BackupFeature.CONTACTS, BackupTarget("d1", "Kitchen", "Phone/Contacts", true))
+        BackupPrefs.markContactsExported(context, "fingerprint", 123L)
+        BackupPrefs.markContactsUploaded(context, "hash", 456L)
+
+        assertEquals("fingerprint", BackupPrefs.contactsFingerprint(context))
+        assertEquals(123L, BackupPrefs.contactsLastExportAt(context))
+        assertEquals("hash", BackupPrefs.contactsUploadHash(context))
+        assertEquals(456L, BackupPrefs.lastBackupAt(context, BackupFeature.CONTACTS))
+        assertEquals(0L, BackupPrefs.lastBackupAt(context, BackupFeature.MEDIA))
+    }
 }

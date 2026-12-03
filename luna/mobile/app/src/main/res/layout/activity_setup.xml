@@ -1,14 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/setupRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/luna_page">
 
+    <!-- Media step: drive -->
     <ScrollView
-        android:id="@+id/driveStep"
+        android:id="@+id/mediaDriveStep"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:fillViewport="true">
+        android:fillViewport="true"
+        android:visibility="gone">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -17,6 +21,7 @@
             android:padding="24dp">
 
             <TextView
+                android:id="@+id/setupAppName"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:fontFamily="monospace"
@@ -26,19 +31,22 @@
                 android:textSize="28sp" />
 
             <TextView
+                android:id="@+id/mediaDriveHeading"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:accessibilityHeading="true"
                 android:fontFamily="monospace"
                 android:paddingBottom="8dp"
-                android:text="@string/setup_drive_title"
+                android:text="@string/setup_media_title"
                 android:textColor="@color/luna_ink"
                 android:textSize="20sp" />
 
             <TextView
+                android:id="@+id/mediaDriveBody"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:paddingBottom="16dp"
-                android:text="@string/setup_drive_help"
+                android:text="@string/setup_media_body"
                 android:textColor="@color/luna_ink"
                 android:textSize="15sp" />
 
@@ -64,20 +72,30 @@
                 android:text="@string/continue_label" />
 
             <TextView
+                android:id="@+id/skipMedia"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackground"
+                android:gravity="center"
+                android:text="@string/setup_skip_media"
+                android:textColor="@color/luna_ink"
+                android:textSize="15sp" />
+
+            <TextView
                 android:id="@+id/setupSignOut"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_height="48dp"
                 android:background="?attr/selectableItemBackground"
-                android:paddingTop="16dp"
-                android:paddingBottom="8dp"
+                android:gravity="center_vertical"
                 android:text="@string/sign_out"
                 android:textColor="@color/luna_ink"
                 android:textSize="15sp" />
         </LinearLayout>
     </ScrollView>
 
+    <!-- Media step: its own permissions -->
     <ScrollView
-        android:id="@+id/permissionStep"
+        android:id="@+id/mediaPermissionStep"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:fillViewport="true"
@@ -92,13 +110,13 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:accessibilityHeading="true"
                 android:fontFamily="monospace"
                 android:paddingBottom="16dp"
                 android:text="@string/setup_perm_title"
                 android:textColor="@color/luna_ink"
                 android:textSize="20sp" />
 
-            <!-- Card on the page: text is luna_ink. -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -107,207 +125,101 @@
                 android:paddingTop="4dp"
                 android:paddingBottom="4dp">
 
-            <LinearLayout
-                android:id="@+id/permPhotosRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:minHeight="72dp"
-                android:orientation="horizontal"
-                android:paddingStart="16dp"
-                android:paddingTop="10dp"
-                android:paddingEnd="16dp"
-                android:paddingBottom="10dp">
-
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:gravity="center_vertical"
+                    android:minHeight="72dp"
+                    android:orientation="horizontal"
+                    android:paddingStart="16dp"
+                    android:paddingTop="10dp"
+                    android:paddingEnd="16dp"
+                    android:paddingBottom="10dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/perm_photos_title"
+                            android:textColor="@color/luna_ink"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:id="@+id/permPhotosBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/perm_photos_body"
+                            android:textColor="@color/luna_ink"
+                            android:textSize="13sp" />
+                    </LinearLayout>
 
                     <TextView
-                        android:layout_width="match_parent"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="@string/perm_photos_title"
-                        android:textColor="@color/luna_ink"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:id="@+id/permPhotosBody"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/perm_photos_body"
-                        android:textColor="@color/luna_ink"
-                        android:textSize="13sp" />
+                        android:layout_marginStart="12dp"
+                        android:background="@drawable/luna_chip_filled"
+                        android:paddingStart="12dp"
+                        android:paddingTop="4dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="4dp"
+                        android:text="@string/perm_required"
+                        android:textColor="@color/luna_page"
+                        android:textSize="12sp" />
                 </LinearLayout>
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:background="@drawable/luna_chip_filled"
-                    android:paddingStart="12dp"
-                    android:paddingTop="4dp"
-                    android:paddingEnd="12dp"
-                    android:paddingBottom="4dp"
-                    android:text="@string/perm_required"
-                    android:textColor="@color/luna_page"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <include
-                android:id="@+id/permPhotosDivider"
-                layout="@layout/view_row_divider" />
-
-            <LinearLayout
-                android:id="@+id/permLocationRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:minHeight="72dp"
-                android:orientation="horizontal"
-                android:paddingStart="16dp"
-                android:paddingTop="10dp"
-                android:paddingEnd="16dp"
-                android:paddingBottom="10dp">
+                <include layout="@layout/view_row_divider" />
 
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:id="@+id/permLocationRow"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:gravity="center_vertical"
+                    android:minHeight="72dp"
+                    android:orientation="horizontal"
+                    android:paddingStart="16dp"
+                    android:paddingTop="10dp"
+                    android:paddingEnd="16dp"
+                    android:paddingBottom="10dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/perm_location_title"
+                            android:textColor="@color/luna_ink"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/perm_location_body"
+                            android:textColor="@color/luna_ink"
+                            android:textSize="13sp" />
+                    </LinearLayout>
 
                     <TextView
-                        android:layout_width="match_parent"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="@string/perm_location_title"
+                        android:layout_marginStart="12dp"
+                        android:background="@drawable/luna_chip"
+                        android:paddingStart="12dp"
+                        android:paddingTop="4dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="4dp"
+                        android:text="@string/perm_optional"
                         android:textColor="@color/luna_ink"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/perm_location_body"
-                        android:textColor="@color/luna_ink"
-                        android:textSize="13sp" />
+                        android:textSize="12sp" />
                 </LinearLayout>
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:background="@drawable/luna_chip"
-                    android:paddingStart="12dp"
-                    android:paddingTop="4dp"
-                    android:paddingEnd="12dp"
-                    android:paddingBottom="4dp"
-                    android:text="@string/perm_optional"
-                    android:textColor="@color/luna_ink"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <include
-                android:id="@+id/permLocationDivider"
-                layout="@layout/view_row_divider" />
-
-            <LinearLayout
-                android:id="@+id/permNotifyRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:minHeight="72dp"
-                android:orientation="horizontal"
-                android:paddingStart="16dp"
-                android:paddingTop="10dp"
-                android:paddingEnd="16dp"
-                android:paddingBottom="10dp">
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/perm_notify_title"
-                        android:textColor="@color/luna_ink"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/perm_notify_body"
-                        android:textColor="@color/luna_ink"
-                        android:textSize="13sp" />
-                </LinearLayout>
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:background="@drawable/luna_chip"
-                    android:paddingStart="12dp"
-                    android:paddingTop="4dp"
-                    android:paddingEnd="12dp"
-                    android:paddingBottom="4dp"
-                    android:text="@string/perm_optional"
-                    android:textColor="@color/luna_ink"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <include
-                android:id="@+id/permNotifyDivider"
-                layout="@layout/view_row_divider" />
-
-            <LinearLayout
-                android:id="@+id/permBatteryRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:minHeight="72dp"
-                android:orientation="horizontal"
-                android:paddingStart="16dp"
-                android:paddingTop="10dp"
-                android:paddingEnd="16dp"
-                android:paddingBottom="10dp">
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/perm_battery_title"
-                        android:textColor="@color/luna_ink"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/perm_battery_body"
-                        android:textColor="@color/luna_ink"
-                        android:textSize="13sp" />
-                </LinearLayout>
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:background="@drawable/luna_chip"
-                    android:paddingStart="12dp"
-                    android:paddingTop="4dp"
-                    android:paddingEnd="12dp"
-                    android:paddingBottom="4dp"
-                    android:text="@string/perm_optional"
-                    android:textColor="@color/luna_ink"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
             </LinearLayout>
 
             <TextView
@@ -315,7 +227,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:paddingTop="12dp"
-                android:paddingBottom="16dp"
+                android:paddingBottom="8dp"
                 android:textColor="@color/luna_ink"
                 android:textSize="14sp" />
 
@@ -326,12 +238,397 @@
                 android:text="@string/perm_continue" />
 
             <TextView
-                android:id="@+id/permSignOut"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:id="@+id/skipMediaPerm"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
                 android:background="?attr/selectableItemBackground"
-                android:paddingTop="16dp"
-                android:text="@string/sign_out"
+                android:gravity="center"
+                android:text="@string/setup_skip_media"
+                android:textColor="@color/luna_ink"
+                android:textSize="15sp" />
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- Contacts fork -->
+    <ScrollView
+        android:id="@+id/contactsForkStep"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fillViewport="true"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="24dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityHeading="true"
+                android:fontFamily="monospace"
+                android:paddingBottom="8dp"
+                android:text="@string/setup_contacts_title"
+                android:textColor="@color/luna_ink"
+                android:textSize="20sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="16dp"
+                android:text="@string/setup_contacts_body"
+                android:textColor="@color/luna_ink"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/contactsLooking"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="12dp"
+                android:text="@string/setup_looking"
+                android:textColor="@color/luna_ink"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/contactsFoundLine"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="12dp"
+                android:textColor="@color/luna_ink"
+                android:textSize="14sp"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:id="@+id/contactsCards"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/contactsNotNow"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackground"
+                android:gravity="center"
+                android:text="@string/setup_not_now"
+                android:textColor="@color/luna_ink"
+                android:textSize="15sp" />
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- Contacts backup folder -->
+    <ScrollView
+        android:id="@+id/contactsFolderStep"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fillViewport="true"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="24dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityHeading="true"
+                android:fontFamily="monospace"
+                android:paddingBottom="16dp"
+                android:text="@string/setup_where_to_save"
+                android:textColor="@color/luna_ink"
+                android:textSize="20sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/luna_card"
+                android:orientation="vertical"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:minHeight="56dp"
+                    android:orientation="horizontal"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/drive_label"
+                        android:textColor="@color/luna_ink"
+                        android:textSize="16sp" />
+
+                    <TextView
+                        android:id="@+id/contactsSetupDrive"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="end"
+                        android:textColor="@color/luna_ink"
+                        android:textSize="15sp" />
+                </LinearLayout>
+
+                <include layout="@layout/view_row_divider" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:minHeight="56dp"
+                    android:orientation="horizontal"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/folder_label"
+                        android:textColor="@color/luna_ink"
+                        android:textSize="16sp" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="end"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/contactsSetupFolder"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:gravity="end"
+                            android:maxLines="1"
+                            android:textColor="@color/luna_ink"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:id="@+id/contactsSetupPrivacy"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="end"
+                            android:layout_marginTop="4dp"
+                            android:background="@drawable/luna_chip"
+                            android:paddingStart="10dp"
+                            android:paddingTop="2dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="2dp"
+                            android:text="@string/contacts_private"
+                            android:textColor="@color/luna_ink"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/contactsChange"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackground"
+                android:gravity="center_vertical"
+                android:text="@string/setup_change"
+                android:textColor="@color/luna_ink"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/contactsFolderNote"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="8dp"
+                android:text="@string/setup_private_folder_note"
+                android:textColor="@color/luna_ink"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/contactsFolderStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
+                android:textColor="@color/luna_ink"
+                android:textSize="14sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/contactsFolderContinue"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/continue_label" />
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- Shared phone grants -->
+    <ScrollView
+        android:id="@+id/thisPhoneStep"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fillViewport="true"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="24dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityHeading="true"
+                android:fontFamily="monospace"
+                android:paddingBottom="8dp"
+                android:text="@string/setup_this_phone_title"
+                android:textColor="@color/luna_ink"
+                android:textSize="20sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="16dp"
+                android:text="@string/setup_this_phone_body"
+                android:textColor="@color/luna_ink"
+                android:textSize="15sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/luna_card"
+                android:orientation="vertical"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:minHeight="72dp"
+                    android:orientation="horizontal"
+                    android:paddingStart="16dp"
+                    android:paddingTop="10dp"
+                    android:paddingEnd="16dp"
+                    android:paddingBottom="10dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_notifications"
+                            android:textColor="@color/luna_ink"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/setup_this_phone_notify_body"
+                            android:textColor="@color/luna_ink"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/setupNotifyValue"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/luna_ink"
+                        android:textSize="15sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/setupNotifyAllow"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/settings_allow"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+                <include layout="@layout/view_row_divider" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:minHeight="72dp"
+                    android:orientation="horizontal"
+                    android:paddingStart="16dp"
+                    android:paddingTop="10dp"
+                    android:paddingEnd="16dp"
+                    android:paddingBottom="10dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_background_use"
+                            android:textColor="@color/luna_ink"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/setup_this_phone_background_body"
+                            android:textColor="@color/luna_ink"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/setupBackgroundValue"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/luna_ink"
+                        android:textSize="15sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/setupBackgroundAllow"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/settings_allow"
+                        android:visibility="gone" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/thisPhoneStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="8dp"
+                android:textColor="@color/luna_ink"
+                android:textSize="14sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/thisPhoneContinue"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/continue_label" />
+
+            <TextView
+                android:id="@+id/thisPhoneNotNow"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackground"
+                android:gravity="center"
+                android:text="@string/setup_not_now"
                 android:textColor="@color/luna_ink"
                 android:textSize="15sp" />
         </LinearLayout>

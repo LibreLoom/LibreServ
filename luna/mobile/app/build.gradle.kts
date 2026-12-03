@@ -61,6 +61,8 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("androidx.security:security-crypto:1.1.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    // vCard 3.0/2.1 reading: folded lines, quoted-printable, base64 photos.
+    implementation("com.googlecode.ez-vcard:ez-vcard:0.12.1")
     testImplementation("junit:junit:4.13.2")
     // Real org.json: the android.jar one is a stub on the JVM.
     testImplementation("org.json:json:20240303")

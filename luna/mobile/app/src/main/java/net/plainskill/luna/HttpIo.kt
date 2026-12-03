@@ -11,7 +11,23 @@ import java.io.InputStream
 internal object HttpIo {
     data class Response(val code: Int, val body: ByteArray, val setCookie: String?)
 
+    /** Response status and headers, before the body is read. */
+    data class Head(val code: Int, val headers: Map<String, String>, val setCookie: String?)
+
     fun readResponse(input: InputStream): Response {
+        val head = readHead(input)
+        val chunked = head.headers["transfer-encoding"]?.contains("chunked") == true
+        val length = head.headers["content-length"]?.toIntOrNull()
+        val body = when {
+            chunked -> readChunked(input)
+            length != null -> if (length <= 0) ByteArray(0) else readExactly(input, length)
+            else -> readLimited(input, 1024 * 1024)
+        }
+        return Response(head.code, body, head.setCookie)
+    }
+
+    /** Reads the status line and headers; the body is still on the stream. */
+    fun readHead(input: InputStream): Head {
         val headerBytes = readHeaders(input)
         val head = String(headerBytes, Charsets.ISO_8859_1)
         val status = head.lineSequence().firstOrNull()
@@ -22,15 +38,46 @@ internal object HttpIo {
             .firstOrNull { it.startsWith("Set-Cookie:", ignoreCase = true) }
             ?.substringAfter(':')
             ?.trim()
-        val headers = headerMap(head)
-        val chunked = headers["transfer-encoding"]?.contains("chunked") == true
-        val length = headers["content-length"]?.toIntOrNull()
-        val body = when {
-            chunked -> readChunked(input)
-            length != null -> if (length <= 0) ByteArray(0) else readExactly(input, length)
-            else -> readLimited(input, 1024 * 1024)
+        return Head(status, headerMap(head), setCookie)
+    }
+
+    /**
+     * Copies the rest of [input] (the body of [head]) to [out], a buffer at a
+     * time, for downloads that are too large to hold in memory.
+     */
+    fun copyBody(input: InputStream, head: Head, out: java.io.OutputStream): Long {
+        val chunked = head.headers["transfer-encoding"]?.contains("chunked") == true
+        val length = head.headers["content-length"]?.toLongOrNull()
+        var total = 0L
+        if (chunked) {
+            while (true) {
+                val line = readLine(input)
+                val size = line.substringBefore(';').trim().toIntOrNull(16)
+                    ?: throw IOException("Luna sent a broken chunked response.")
+                if (size == 0) {
+                    while (true) {
+                        if (readLine(input).isEmpty()) break
+                    }
+                    break
+                }
+                total += copyExactly(input, out, size.toLong())
+                if (readExactly(input, 2).contentEquals(byteArrayOf('\r'.code.toByte(), '\n'.code.toByte())).not()) {
+                    throw IOException("Luna sent a broken chunked response.")
+                }
+            }
+        } else if (length != null) {
+            if (length > 0) total = copyExactly(input, out, length)
+        } else {
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                out.write(buf, 0, read)
+                total += read
+            }
         }
-        return Response(status, body, setCookie)
+        out.flush()
+        return total
     }
 
     internal fun parseComplete(raw: ByteArray): Response {
@@ -75,6 +122,20 @@ internal object HttpIo {
             off += read
         }
         return buf
+    }
+
+    private fun copyExactly(input: InputStream, out: java.io.OutputStream, n: Long): Long {
+        val buf = ByteArray(64 * 1024)
+        var left = n
+        while (left > 0) {
+            val read = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+            if (read < 0) {
+                throw IOException("Luna closed the connection before the response finished.")
+            }
+            out.write(buf, 0, read)
+            left -= read
+        }
+        return n
     }
 
     private fun readChunked(input: InputStream): ByteArray {

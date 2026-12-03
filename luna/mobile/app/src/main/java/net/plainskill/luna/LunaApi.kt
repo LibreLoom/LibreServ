@@ -8,9 +8,9 @@ import java.net.Socket
 import java.net.URL
 
 /**
- * Minimal Luna HTTP client for media backup. Sign-in is a pasted (or scanned)
- * access token, same as Luna Desktop. Uploads use the chunked protocol:
- * create -> PUT ranges -> complete.
+ * Minimal Luna HTTP client for backups and restores. Sign-in is a pasted (or
+ * scanned) access token, same as Luna Desktop. Uploads use the chunked
+ * protocol: create -> PUT ranges -> complete.
  */
 object LunaApi {
     // Luna accepts at least 8 MiB per chunk (lunad's MIN_UPLOAD_CHUNK_BYTES, same as the
@@ -67,15 +67,23 @@ object LunaApi {
          * step that actually fixes it. Null when the drive is usable.
          */
         val unavailableHelp: String? get() = when (unavailable) {
-            "locked" -> "This drive is locked. Enter its password in Luna's Files page, then tap Upload now."
-            "being erased" -> "Luna is erasing this drive. Wait for it to finish, then tap Upload now."
-            "not plugged in" -> "The drive is not plugged in. Plug it in, then tap Upload now."
+            "locked" -> "The drive $label is locked. Enter its password in Luna's Files page, then tap Back up now."
+            "being erased" -> "Luna is erasing the drive $label. Wait for it to finish, then tap Back up now."
+            "not plugged in" -> "$label is not plugged in. Plug it in, then tap Back up now."
             // Luna sets this flag for members only; an Admin can always write.
-            "read only for you" -> "You can't save to this drive. Ask an Admin for Write on it."
+            "read only for you" -> "You can't save to $label. Ask an Admin for Write on it."
             else -> null
         }
     }
-    data class FileEntry(val name: String, val kind: String, val isPrivate: Boolean = false) {
+    data class FileEntry(
+        val name: String,
+        val kind: String,
+        val isPrivate: Boolean = false,
+        /** An ordinary item protected by a private parent folder. */
+        val inPrivate: Boolean = false,
+        val size: Long = 0L,
+        val modified: Long = 0L,
+    ) {
         val isDir: Boolean get() = kind == "dir"
     }
 
@@ -214,6 +222,186 @@ object LunaApi {
         return parseFiles(String(result.body, Charsets.UTF_8))
     }
 
+    /** One name match from `GET /api/v1/search`. [modified] is Unix seconds. */
+    data class SearchHit(
+        val driveId: String,
+        val path: String,
+        val parent: String,
+        val name: String,
+        val kind: String,
+        val size: Long,
+        val modified: Long,
+        val isPrivate: Boolean,
+        val inPrivate: Boolean,
+    )
+
+    /**
+     * Finds files by name across every drive the signed-in person can open.
+     * `quick=1` skips the slower text and meaning passes.
+     */
+    fun search(baseUrl: String, token: String, query: String, limit: Int = 20): List<SearchHit> {
+        val enc = java.net.URLEncoder.encode(query, Charsets.UTF_8.name()).replace("+", "%20")
+        val result = exchange(
+            baseUrl,
+            "/api/v1/search?q=$enc&kind=file&quick=1&limit=$limit",
+            "GET",
+            token,
+            null,
+            null,
+        )
+        if (result.code == 401) throw ApiException(401, badTokenMessage())
+        if (result.code == 404) {
+            throw ApiException(
+                404,
+                "This Luna can't search for copies. Choose the folder with your contacts copy instead.",
+            )
+        }
+        if (result.code !in 200..299) {
+            throw ApiException(
+                result.code,
+                "Luna couldn't search its files. Try again, or choose the folder with your contacts copy.",
+            )
+        }
+        return parseSearchHits(String(result.body, Charsets.UTF_8))
+    }
+
+    fun parseSearchHits(body: String): List<SearchHit> {
+        val out = ArrayList<SearchHit>()
+        val hits = try {
+            JSONObject(body).optJSONArray("hits") ?: return out
+        } catch (_: Exception) {
+            return out
+        }
+        for (i in 0 until hits.length()) {
+            val hit = hits.optJSONObject(i) ?: continue
+            val driveId = hit.optString("drive_id")
+            val name = hit.optString("name")
+            if (driveId.isEmpty() || name.isEmpty()) continue
+            val parent = hit.optString("parent")
+            out.add(
+                SearchHit(
+                    driveId = driveId,
+                    parent = parent,
+                    path = hit.optString("path").ifEmpty { joinPath(parent, name) },
+                    name = name,
+                    kind = hit.optString("kind", "file"),
+                    size = hit.optLong("size"),
+                    modified = hit.optLong("modified"),
+                    isPrivate = hit.optBoolean("private"),
+                    inPrivate = hit.optBoolean("in_private"),
+                ),
+            )
+        }
+        return out
+    }
+
+    /** A file's bytes as text, for small sidecars. Refuses anything above [maxBytes]. */
+    fun contentText(baseUrl: String, token: String, driveId: String, path: String, maxBytes: Int = 64 * 1024): String {
+        val encPath = java.net.URLEncoder.encode(path, Charsets.UTF_8.name()).replace("+", "%20")
+        val encId = java.net.URLEncoder.encode(driveId, Charsets.UTF_8.name()).replace("+", "%20")
+        val result = exchange(
+            baseUrl,
+            "/api/v1/drives/$encId/files/content?path=$encPath",
+            "GET",
+            token,
+            null,
+            null,
+        )
+        if (result.code == 401) throw ApiException(401, badTokenMessage())
+        if (result.code == 404) {
+            throw ApiException(404, "Luna can't find that file anymore.", "not_found")
+        }
+        if (result.code !in 200..299) {
+            throw ApiException(
+                result.code,
+                "Luna couldn't open that file. Try again.",
+            )
+        }
+        if (result.body.size > maxBytes) {
+            throw ApiException(413, "That file is bigger than this app expected.")
+        }
+        return String(result.body, Charsets.UTF_8)
+    }
+
+    /**
+     * Downloads a file straight to [dest], a buffer at a time, so a large
+     * address book never sits in memory. Returns the byte count.
+     */
+    fun downloadContent(baseUrl: String, token: String, driveId: String, path: String, dest: java.io.File): Long {
+        val encPath = java.net.URLEncoder.encode(path, Charsets.UTF_8.name()).replace("+", "%20")
+        val encId = java.net.URLEncoder.encode(driveId, Charsets.UTF_8.name()).replace("+", "%20")
+        val url = URL(baseUrl.trimEnd('/') + "/api/v1/drives/$encId/files/content?path=$encPath")
+        val headers = linkedMapOf(
+            "Accept" to "application/octet-stream",
+            "Authorization" to "Bearer $token",
+        )
+        dest.parentFile?.mkdirs()
+        try {
+            if (url.protocol == "http" && PrivateLan.allowsCleartext(url.host)) {
+                return downloadSocket(url, headers, dest)
+            }
+            val conn = url.openConnection() as HttpURLConnection
+            try {
+                conn.connectTimeout = remainingTimeoutMs(15000)
+                conn.readTimeout = remainingTimeoutMs(120000)
+                conn.requestMethod = "GET"
+                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val text = conn.errorStream?.use { String(it.readBytes(), Charsets.UTF_8) }.orEmpty()
+                    throw ApiException(code, downloadError(code, text))
+                }
+                conn.inputStream.use { input ->
+                    dest.outputStream().use { out -> return input.copyTo(out, 64 * 1024) }
+                }
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: Exception) {
+            dest.delete()
+            throw e
+        }
+    }
+
+    private fun downloadSocket(url: URL, headers: Map<String, String>, dest: java.io.File): Long {
+        val port = if (url.port == -1) 80 else url.port
+        Socket().use { sock ->
+            sock.connect(InetSocketAddress(url.host, port), remainingTimeoutMs(15000))
+            sock.soTimeout = remainingTimeoutMs(120000)
+            val path = if (url.file.isNullOrEmpty()) "/" else url.file
+            val hdr = StringBuilder()
+            headers.forEach { (k, v) -> hdr.append("$k: $v\r\n") }
+            val hostHeader = if (url.port == -1) url.host else "${url.host}:${url.port}"
+            val req = "GET $path HTTP/1.1\r\nHost: $hostHeader\r\nConnection: close\r\n$hdr\r\n"
+            sock.getOutputStream().apply {
+                write(req.toByteArray(Charsets.ISO_8859_1))
+                flush()
+            }
+            val input = java.io.BufferedInputStream(sock.getInputStream())
+            val head = HttpIo.readHead(input)
+            if (head.code !in 200..299) {
+                val text = input.readBytes().toString(Charsets.UTF_8)
+                throw ApiException(head.code, downloadError(head.code, text))
+            }
+            dest.outputStream().use { return HttpIo.copyBody(input, head, it) }
+        }
+    }
+
+    private fun downloadError(code: Int, body: String): String {
+        val text = try {
+            JSONObject(body).optString("error")
+        } catch (_: Exception) {
+            ""
+        }
+        return when {
+            code == 401 -> badTokenMessage()
+            text.isNotBlank() -> text
+            code == 403 -> "Luna won't let you read that file. Choose another copy."
+            code == 404 -> "Luna can't find that file anymore."
+            else -> "Luna couldn't download that file. Try again."
+        }
+    }
+
     /**
      * Create a folder. With [isPrivate], only the person who makes it and the
      * people it is shared with can see it.
@@ -337,7 +525,7 @@ object LunaApi {
             }
         is IllegalStateException ->
             error.message
-                ?: "This phone couldn't store the sign-in safely. Media upload can't start. Try signing in again."
+                ?: "This phone couldn't store the sign-in safely. Media backup can't start. Try signing in again."
         // Other exceptions carry developer text (JSON parse errors and the like),
         // never a sentence for a person.
         else -> "Something unexpected went wrong. Try again."
@@ -349,7 +537,16 @@ object LunaApi {
             val name = JsonFields.string(obj, "name").orEmpty()
             if (name.isEmpty()) continue
             val kind = JsonFields.string(obj, "kind").orEmpty().ifEmpty { "file" }
-            out.add(FileEntry(name, kind, JsonFields.bool(obj, "private") == true))
+            out.add(
+                FileEntry(
+                    name = name,
+                    kind = kind,
+                    isPrivate = JsonFields.bool(obj, "private") == true,
+                    inPrivate = JsonFields.bool(obj, "in_private") == true,
+                    size = JsonFields.long(obj, "size") ?: 0L,
+                    modified = JsonFields.long(obj, "modified") ?: 0L,
+                ),
+            )
         }
         return out
     }
@@ -377,13 +574,13 @@ object LunaApi {
                 else -> ApiException(
                     e.code,
                     e.message?.takeIf { it.isNotBlank() && it != genericError(e.code) }
-                        ?: "Luna couldn't start the upload. Try again.",
+                        ?: "Luna couldn't start the backup. Try again.",
                     e.reason,
                 )
             }
         }
         return json.optString("upload_id").ifEmpty {
-            throw ApiException(500, "Luna started the upload but sent an incomplete answer. Tap Upload now to try again.")
+            throw ApiException(500, "Luna started the backup but sent an incomplete answer. Tap Back up now to try again.")
         }
     }
 

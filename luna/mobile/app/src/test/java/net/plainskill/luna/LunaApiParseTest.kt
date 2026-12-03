@@ -1,6 +1,7 @@
 package net.plainskill.luna
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -74,10 +75,10 @@ class LunaApiParseTest {
                {"id":"e","label":"Photos","mounted":true,"writable":true}]"""
         )
         assertEquals(listOf(
-            "This drive is locked. Enter its password in Luna's Files page, then tap Upload now.",
-            "The drive is not plugged in. Plug it in, then tap Upload now.",
-            "Luna is erasing this drive. Wait for it to finish, then tap Upload now.",
-            "You can't save to this drive. Ask an Admin for Write on it.",
+            "The drive Vault is locked. Enter its password in Luna's Files page, then tap Back up now.",
+            "Spare is not plugged in. Plug it in, then tap Back up now.",
+            "Luna is erasing the drive Wiping. Wait for it to finish, then tap Back up now.",
+            "You can't save to Shared. Ask an Admin for Write on it.",
         ), drives.dropLast(1).map { it.unavailableHelp })
         assertEquals(null, drives.last().unavailableHelp)
     }
@@ -119,6 +120,40 @@ class LunaApiParseTest {
         )
         assertEquals(true, entries[0].isPrivate)
         assertEquals(false, entries[1].isPrivate)
+    }
+
+    @Test
+    fun parseFilesReadsTheSizeAndModificationTime() {
+        val entries = LunaApi.parseFiles(
+            """[{"name":"contacts.vcf","kind":"file","size":25165824,"modified":1764580440}]"""
+        )
+        assertEquals(25_165_824L, entries.single().size)
+        assertEquals(1_764_580_440L, entries.single().modified)
+    }
+
+    @Test
+    fun searchHitsKeepTheDriveParentAndFullPath() {
+        val hits = LunaApi.parseSearchHits(
+            """{"hits":[
+                {"drive_id":"d1","parent":"Phone/Contacts","name":"contacts.vcf",
+                 "path":"Phone/Contacts/contacts.vcf","kind":"file","size":100,"modified":1764580440,"private":true},
+                {"drive_id":"","parent":"x","name":"ignored.vcf"},
+                {"drive_id":"d2","parent":"","name":"at-root.vcf","kind":"file","in_private":true}
+            ]}"""
+        )
+        assertEquals(2, hits.size)
+        assertEquals("Phone/Contacts", hits[0].parent)
+        assertEquals("Phone/Contacts/contacts.vcf", hits[0].path)
+        assertEquals(100L, hits[0].size)
+        assertTrue(hits[0].isPrivate)
+        assertEquals("at-root.vcf", hits[1].path)
+        assertTrue(hits[1].inPrivate)
+    }
+
+    @Test
+    fun aBrokenSearchAnswerIsAnEmptyListNotACrash() {
+        assertEquals(0, LunaApi.parseSearchHits("not json").size)
+        assertEquals(0, LunaApi.parseSearchHits("{}").size)
     }
 
     @Test

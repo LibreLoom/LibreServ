@@ -13,7 +13,7 @@ import java.util.concurrent.TimeoutException
 
 /**
  * Reachability + write check for the chosen drive/folder. Used after the user
- * picks a destination, after setup, and before Backup now.
+ * picks a destination, after setup, and before Back up now.
  */
 object BackupConfig {
     data class Result(val ok: Boolean, val message: String)
@@ -95,40 +95,101 @@ object BackupConfig {
         "Luna needs access to the photos and videos on this phone. " +
             "Allow it in this phone's Settings -> Apps -> Luna -> Permissions."
 
-    fun testSaved(context: Context): Result {
+    fun hasContactsAccess(context: Context): Boolean =
+        isGranted(context, Manifest.permission.READ_CONTACTS)
+
+    fun hasContactsWriteAccess(context: Context): Boolean =
+        isGranted(context, Manifest.permission.WRITE_CONTACTS)
+
+    /** Reading a copy back needs only READ_CONTACTS. */
+    fun contactsPermissions(): Array<String> = arrayOf(Manifest.permission.READ_CONTACTS)
+
+    /** A restore reads the phone's contacts and writes the missing ones. */
+    fun contactsRestorePermissions(): Array<String> =
+        arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS)
+
+    fun contactsDeniedMessage(): String =
+        "Luna needs access to the contacts on this phone. Allow it in this phone's Settings -> Apps -> Luna -> Permissions."
+
+    /**
+     * Whether an existing folder is private, from its parent's listing. Null
+     * when it cannot be checked (the folder is new or Luna is unreachable).
+     */
+    fun folderIsPrivate(baseUrl: String, token: String, driveId: String, folder: String): Boolean? {
+        val path = folder.trim().trim('/')
+        if (path.isEmpty()) return false
+        return try {
+            val parent = LunaApi.parentPath(path)
+            val name = path.substringAfterLast('/')
+            LunaApi.listFiles(baseUrl, token, driveId, parent)
+                .firstOrNull { it.name == name }
+                ?.let { it.isPrivate || it.inPrivate }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Checks the saved folder for one feature. Contacts folders are private by
+     * default: a folder that does not exist yet is created that way first.
+     */
+    fun testSaved(context: Context, feature: BackupFeature = BackupFeature.MEDIA): Result {
         val url = BackupPrefs.baseUrl(context)
         val token = BackupPrefs.token(context)
-        val driveId = BackupPrefs.driveId(context)
+        val target = BackupPrefs.target(context, feature)
         if (url.isNullOrBlank() || token.isNullOrBlank()) {
             return Result(
                 false,
                 "You are not signed in. Tap Sign out, then sign in with an access token from Luna -> Settings -> Security.",
             )
         }
-        if (driveId.isNullOrBlank()) {
+        if (target == null) {
             return Result(
                 false,
-                "No drive is chosen yet. Open Settings and pick the drive and folder where media should go.",
+                if (feature == BackupFeature.CONTACTS) {
+                    "No contacts folder is chosen yet. Open Settings and pick the drive and folder where contacts should go."
+                } else {
+                    "No drive is chosen yet. Open Settings and pick the drive and folder where media should go."
+                },
             )
         }
-        return timed { testBlocking(url, token, driveId, BackupPrefs.folderPrefix(context)) }
+        return timed { testBlocking(url, token, target, feature) }
     }
 
-    fun testForBackupNow(context: Context): Result {
-        if (!BackupPrefs.setupComplete(context)) {
-            return Result(false, "Finish setup first. Luna needs a drive, a folder, and access to your photos and videos before it can upload.")
+    fun testSaved(context: Context): Result = testSaved(context, BackupFeature.MEDIA)
+
+    fun testForBackupNow(context: Context, feature: BackupFeature = BackupFeature.MEDIA): Result {
+        if (!BackupPrefs.configured(context, feature)) {
+            return Result(
+                false,
+                if (feature == BackupFeature.CONTACTS) {
+                    "Set up contacts backup first. Luna needs a folder before it can copy your contacts."
+                } else {
+                    "Finish setup first. Luna needs a drive, a folder, and access to your photos and videos before it can back up."
+                },
+            )
         }
-        if (!BackupPrefs.backupEnabled(context)) {
-            return Result(false, "Upload is paused. Turn on Upload automatically on the Backup page, then try Upload now.")
-        }
-        if (!hasPhotoAccess(context)) {
+        if (feature == BackupFeature.MEDIA && !hasPhotoAccess(context)) {
             return Result(false, photosDeniedMessage())
         }
-        return testSaved(context)
+        if (feature == BackupFeature.CONTACTS && !hasContactsAccess(context)) {
+            return Result(false, contactsDeniedMessage())
+        }
+        return testSaved(context, feature)
     }
 
+    fun testForBackupNow(context: Context): Result = testForBackupNow(context, BackupFeature.MEDIA)
+
     fun test(baseUrl: String, token: String, driveId: String, folder: String): Result {
-        return timed { testBlocking(baseUrl, token, driveId, folder) }
+        return timed {
+            testBlocking(baseUrl, token, BackupTarget(driveId, "", folder, false), BackupFeature.MEDIA)
+        }
+    }
+
+    fun testContacts(baseUrl: String, token: String, driveId: String, folder: String, isPrivate: Boolean = true): Result {
+        return timed {
+            testBlocking(baseUrl, token, BackupTarget(driveId, "", folder, isPrivate), BackupFeature.CONTACTS)
+        }
     }
 
     private fun timed(block: () -> Result): Result {
@@ -151,7 +212,19 @@ object BackupConfig {
         }
     }
 
-    internal fun testBlocking(baseUrl: String, token: String, driveId: String, folder: String): Result {
+    internal fun testBlocking(
+        baseUrl: String,
+        token: String,
+        driveId: String,
+        folder: String,
+    ): Result = testBlocking(baseUrl, token, BackupTarget(driveId, "", folder, false), BackupFeature.MEDIA)
+
+    internal fun testBlocking(
+        baseUrl: String,
+        token: String,
+        target: BackupTarget,
+        feature: BackupFeature,
+    ): Result {
         return try {
             LunaApi.requireCompatible(baseUrl)
             LunaApi.authMe(baseUrl, token)
@@ -162,16 +235,30 @@ object BackupConfig {
                     "No drives found on Luna. Make sure the drive is plugged in, or ask an Admin for access to a drive.",
                 )
             }
-            val drive = drives.firstOrNull { it.id == driveId }
+            val drive = drives.firstOrNull { it.id == target.driveId }
                 ?: return Result(
                     false,
                     "Luna no longer shows the drive you picked. Make sure it is plugged in, or ask an Admin for access to it.",
                 )
             drive.unavailableHelp?.let { return Result(false, it) }
-            LunaApi.listFiles(baseUrl, token, driveId, folder)
-            LunaApi.probeWrite(baseUrl, token, driveId, folder)
-            val where = if (folder.isEmpty()) "${drive.label} (drive root)" else "${drive.label} / $folder"
-            Result(true, "Luna can save media to $where.")
+            LunaApi.listFiles(baseUrl, token, target.driveId, target.folder)
+            if (feature == BackupFeature.CONTACTS && target.folder.isNotEmpty()) {
+                try {
+                    LunaApi.mkdir(baseUrl, token, target.driveId, target.folder, isPrivate = target.isPrivate)
+                } catch (_: LunaApi.ApiException) {
+                    // Already there, or the probe below will say what is wrong.
+                }
+            }
+            LunaApi.probeWrite(baseUrl, token, target.driveId, target.folder)
+            val where = if (target.folder.isEmpty()) "${drive.label} (drive root)" else "${drive.label} / ${target.folder}"
+            Result(
+                true,
+                if (feature == BackupFeature.CONTACTS) {
+                    "Luna can save contacts to $where."
+                } else {
+                    "Luna can save media to $where."
+                },
+            )
         } catch (e: Exception) {
             Result(false, LunaApi.describeError(e))
         }

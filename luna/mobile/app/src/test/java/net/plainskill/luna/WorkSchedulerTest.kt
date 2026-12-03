@@ -9,6 +9,7 @@ import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -41,6 +42,8 @@ class WorkSchedulerTest {
 
     private fun periodic(): List<WorkInfo> = wm.getWorkInfosForUniqueWork("luna-photo-backup").get()
     private fun now(): List<WorkInfo> = wm.getWorkInfosForUniqueWork("luna-photo-backup-now").get()
+    private fun contactsPeriodic(): List<WorkInfo> = wm.getWorkInfosForUniqueWork("luna-contacts-backup").get()
+    private fun contactsNow(): List<WorkInfo> = wm.getWorkInfosForUniqueWork("luna-contacts-backup-now").get()
     private fun live(list: List<WorkInfo>) = list.filter { !it.state.isFinished }
 
     @Test
@@ -116,5 +119,63 @@ class WorkSchedulerTest {
         WorkScheduler.cancel(context)
         assertTrue(live(periodic()).isEmpty())
         assertTrue(live(now()).isEmpty())
+    }
+
+    @Test
+    fun contactsSaveWithoutWaitingForTheCharger() {
+        BackupPrefs.setTarget(
+            context,
+            BackupFeature.CONTACTS,
+            BackupTarget("d1", "Kitchen", "Phone/Contacts", true),
+        )
+        WorkScheduler.schedule(context)
+        val work = live(contactsPeriodic()).single()
+        assertEquals(NetworkType.UNMETERED, work.constraints.requiredNetworkType)
+        assertFalse(work.constraints.requiresCharging())
+    }
+
+    @Test
+    fun theTwoFeaturesAreScheduledIndependently() {
+        BackupPrefs.setSetupComplete(context, true)
+        BackupPrefs.setTarget(
+            context,
+            BackupFeature.CONTACTS,
+            BackupTarget("d1", "Kitchen", "Phone/Contacts", true),
+        )
+        WorkScheduler.schedule(context)
+        assertEquals(1, live(periodic()).size)
+        assertEquals(1, live(contactsPeriodic()).size)
+
+        BackupPrefs.setEnabled(context, BackupFeature.CONTACTS, false)
+        WorkScheduler.schedule(context)
+        assertTrue(live(contactsPeriodic()).isEmpty())
+        assertEquals(1, live(periodic()).size)
+
+        BackupPrefs.setEnabled(context, BackupFeature.CONTACTS, true)
+        BackupPrefs.setEnabled(context, BackupFeature.MEDIA, false)
+        WorkScheduler.schedule(context)
+        assertEquals(1, live(contactsPeriodic()).size)
+        assertTrue(live(periodic()).isEmpty())
+    }
+
+    @Test
+    fun contactsBackupNowIgnoresWiFiAndCharging() {
+        BackupPrefs.setTarget(
+            context,
+            BackupFeature.CONTACTS,
+            BackupTarget("d1", "Kitchen", "Phone/Contacts", true),
+        )
+        WorkScheduler.runSoon(context, BackupFeature.CONTACTS)
+        val work = contactsNow().single()
+        assertEquals(NetworkType.NOT_REQUIRED, work.constraints.requiredNetworkType)
+        assertFalse(work.constraints.requiresCharging())
+        assertEquals(1, live(contactsPeriodic()).size)
+    }
+
+    @Test
+    fun contactsBackupNowDoesNothingBeforeContactsAreSetUp() {
+        WorkScheduler.runSoon(context, BackupFeature.CONTACTS)
+        assertTrue(contactsNow().isEmpty())
+        assertFalse(BackupProgress.snapshot(BackupFeature.CONTACTS).running)
     }
 }
