@@ -9,7 +9,7 @@ const LABELS = [
   "Subscriptions",
   "Calendar",
   "Storage",
-  "Left your folders",
+  "Moved or deleted",
 ];
 
 describe("ViewTabs", () => {
@@ -50,7 +50,7 @@ describe("ViewTabs", () => {
   it("shows the count of messages that left their folders", () => {
     render(<div className="surface-primary"><ViewTabs view="mail" onPick={vi.fn()} leftCount={214} /></div>);
 
-    const left = screen.getByRole("tab", { name: /Left your folders/ });
+    const left = screen.getByRole("tab", { name: /Moved or deleted/ });
     expect(within(left).getByText("214")).toBeInTheDocument();
   });
 });

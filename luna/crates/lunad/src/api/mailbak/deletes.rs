@@ -59,6 +59,11 @@ struct DeleteBody {
     sender: Option<String>,
     #[serde(default)]
     left: Option<bool>,
+    /// Narrow a `left` delete to the folder and year the person is viewing.
+    #[serde(default)]
+    folder: Option<String>,
+    #[serde(default)]
+    year: Option<i64>,
 }
 
 impl DeleteBody {
@@ -77,7 +82,10 @@ impl DeleteBody {
             return Some(DeleteSelector::Sender(sender.to_string()));
         }
         if self.left == Some(true) {
-            return Some(DeleteSelector::Left);
+            return Some(DeleteSelector::Left {
+                folder: self.folder.clone().unwrap_or_default(),
+                year: self.year.unwrap_or(0),
+            });
         }
         None
     }
@@ -235,7 +243,11 @@ mod tests {
         ));
         assert!(matches!(
             parse(r#"{"left":true}"#).selector(),
-            Some(DeleteSelector::Left)
+            Some(DeleteSelector::Left { folder, year }) if folder.is_empty() && year == 0
+        ));
+        assert!(matches!(
+            parse(r#"{"left":true,"folder":"Inbox","year":2025}"#).selector(),
+            Some(DeleteSelector::Left { folder, year }) if folder == "Inbox" && year == 2025
         ));
         // A caller that sends two shapes at once gets the first one.
         assert!(matches!(

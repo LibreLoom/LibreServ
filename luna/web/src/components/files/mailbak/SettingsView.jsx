@@ -435,7 +435,7 @@ function SettingsBody({
             <SettingsRow label="Attachments">
               {(Number(counts.attachments) || 0).toLocaleString()}
             </SettingsRow>
-            <SettingsRow label="Left your folders">
+            <SettingsRow label="Moved or deleted">
               {typeof goTo === "function" ? (
                 <Button
                   variant="ghost"

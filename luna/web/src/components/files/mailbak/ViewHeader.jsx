@@ -2,7 +2,7 @@ import Card from "@libreloom/ui/components/cards/Card.jsx";
 
 /**
  * The summary card at the top of a view: a heading, one short line under it,
- * and actions on the right. Used for Storage and Left your folders, where the
+ * and actions on the right. Used for Storage and Moved or deleted, where the
  * card itself is the total.
  *
  * @param {{

@@ -445,7 +445,12 @@ pub struct RemoveResult {
 pub enum DeleteSelector {
     MessageIds(Vec<i64>),
     Sender(String),
-    Left,
+    /// Messages that left their folder, optionally narrowed to one folder and
+    /// one year so the staged set matches what the person is looking at.
+    Left {
+        folder: String,
+        year: i64,
+    },
 }
 
 /// What [`Store::mark_left`] changed in one folder.
@@ -1872,7 +1877,7 @@ impl Store {
         })
     }
 
-    /// Stage a group of messages. Staging by sender or by left-your-folders
+    /// Stage a group of messages. Staging by sender or by moved-or-deleted
     /// expands to the message ids at this moment, so the pending table always
     /// holds exactly the rows Save will remove.
     pub fn stage_deletes(
@@ -1896,12 +1901,25 @@ impl Store {
                   WHERE lower(m.from_addr) = lower(?1)",
                 params![addr, at],
             )?,
-            DeleteSelector::Left => self.conn.execute(
-                "INSERT OR IGNORE INTO pending_deletes (message_id, staged_at)
-                 SELECT m.id, ?1 FROM messages m
-                  WHERE m.left_folder_at IS NOT NULL",
-                params![at],
-            )?,
+            DeleteSelector::Left { folder, year } => {
+                let mut sql = String::from(
+                    "INSERT OR IGNORE INTO pending_deletes (message_id, staged_at)
+                     SELECT m.id, ? FROM messages m
+                       JOIN folders f ON f.id = m.folder_id
+                      WHERE m.left_folder_at IS NOT NULL",
+                );
+                let mut values = vec![Value::Integer(at)];
+                if !folder.trim().is_empty() {
+                    sql.push_str(" AND f.name = ?");
+                    values.push(Value::Text(folder.trim().to_string()));
+                }
+                if let Some((start, end)) = year_bounds_of(*year) {
+                    sql.push_str(" AND m.left_folder_at >= ? AND m.left_folder_at < ?");
+                    values.push(Value::Integer(start));
+                    values.push(Value::Integer(end));
+                }
+                self.conn.execute(&sql, params_from_iter(values.iter()))?
+            }
         };
         let pending = self.pending_deletes()?;
         Ok(StageResult {
@@ -1934,14 +1952,26 @@ impl Store {
                     params![addr],
                 )?;
             }
-            DeleteSelector::Left => {
-                self.conn.execute(
+            DeleteSelector::Left { folder, year } => {
+                let mut sql = String::from(
                     "DELETE FROM pending_deletes
                       WHERE message_id IN (
-                          SELECT id FROM messages
-                           WHERE left_folder_at IS NOT NULL)",
-                    [],
-                )?;
+                          SELECT m.id FROM messages m
+                            JOIN folders f ON f.id = m.folder_id
+                           WHERE m.left_folder_at IS NOT NULL",
+                );
+                let mut values: Vec<Value> = Vec::new();
+                if !folder.trim().is_empty() {
+                    sql.push_str(" AND f.name = ?");
+                    values.push(Value::Text(folder.trim().to_string()));
+                }
+                if let Some((start, end)) = year_bounds_of(*year) {
+                    sql.push_str(" AND m.left_folder_at >= ? AND m.left_folder_at < ?");
+                    values.push(Value::Integer(start));
+                    values.push(Value::Integer(end));
+                }
+                sql.push(')');
+                self.conn.execute(&sql, params_from_iter(values.iter()))?;
             }
         }
         let pending = self.pending_deletes()?;
@@ -3321,14 +3351,24 @@ mod tests {
         assert_eq!(staged.added, 1, "the other spam message was not staged");
         assert_eq!(staged.count, 2);
 
-        let staged = store.stage_deletes(&DeleteSelector::Left).unwrap();
+        let staged = store
+            .stage_deletes(&DeleteSelector::Left {
+                folder: String::new(),
+                year: 0,
+            })
+            .unwrap();
         assert_eq!(staged.count, 3);
 
         let removed = store
             .unstage_deletes(&DeleteSelector::Sender("spam@example".to_string()))
             .unwrap();
         assert_eq!(removed.count, 1, "only the left message remains staged");
-        let removed = store.unstage_deletes(&DeleteSelector::Left).unwrap();
+        let removed = store
+            .unstage_deletes(&DeleteSelector::Left {
+                folder: String::new(),
+                year: 0,
+            })
+            .unwrap();
         assert_eq!(removed.count, 0);
 
         store
@@ -3412,9 +3452,15 @@ mod tests {
         assert_eq!(by_year.total, 1);
         assert_eq!(by_year.items[0].subject, "Old plan");
 
-        store.stage_deletes(&DeleteSelector::Left).unwrap();
-        let all = store.left(&LeftQuery::default()).unwrap();
-        assert!(all.items.iter().all(|item| item.pending_delete));
+        // A filtered "delete all" stages only what the person is looking at.
+        let staged = store
+            .stage_deletes(&DeleteSelector::Left {
+                folder: "Archive".to_string(),
+                year: 2025,
+            })
+            .unwrap();
+        assert_eq!(staged.added, 1);
+        assert_eq!(store.pending_deletes().unwrap().message_ids, vec![second]);
         store.clear_pending_deletes().unwrap();
         assert_eq!(store.pending_deletes().unwrap().count, 0);
     }

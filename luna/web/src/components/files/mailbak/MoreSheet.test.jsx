@@ -12,7 +12,7 @@ describe("MoreSheet", () => {
     expect(within(sheet).getByText("Subscriptions")).toBeInTheDocument();
     expect(within(sheet).getByText("Calendar")).toBeInTheDocument();
     expect(within(sheet).getByText("Storage")).toBeInTheDocument();
-    expect(within(sheet).getByText("Left your folders")).toBeInTheDocument();
+    expect(within(sheet).getByText("Moved or deleted")).toBeInTheDocument();
     expect(within(sheet).getByText("214")).toBeInTheDocument();
   });
 

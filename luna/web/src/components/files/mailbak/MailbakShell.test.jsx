@@ -6,7 +6,7 @@ vi.mock("./SettingsView.jsx", () => ({
   default: ({ onBack, goTo }) => (
     <div data-testid="settings-view">
       <button type="button" onClick={onBack}>Back to mail</button>
-      <button type="button" onClick={() => goTo("left")}>Left your folders link</button>
+      <button type="button" onClick={() => goTo("left")}>Moved or deleted link</button>
     </div>
   ),
 }));
@@ -132,7 +132,7 @@ describe("MailbakShell", () => {
   it("shows the left-your-folders count on its tab", () => {
     renderShell();
 
-    const left = screen.getByRole("tab", { name: /Left your folders/ });
+    const left = screen.getByRole("tab", { name: /Moved or deleted/ });
     expect(within(left).getByText("214")).toBeInTheDocument();
   });
 
@@ -154,7 +154,7 @@ describe("MailbakShell", () => {
     renderShell();
 
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    fireEvent.click(screen.getByRole("button", { name: "Left your folders link" }));
+    fireEvent.click(screen.getByRole("button", { name: "Moved or deleted link" }));
 
     expect(screen.getByTestId("left-view")).toBeInTheDocument();
     expect(screen.queryByTestId("settings-view")).toBeNull();
