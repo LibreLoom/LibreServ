@@ -248,12 +248,11 @@ pub fn evaluate_group(node: &Value, answers: &Map<String, Value>, today: &str) -
 /// Decides whether a condition may read an answer; see `item_states`.
 type CanRead<'a> = &'a dyn Fn(&str) -> bool;
 
-/// The children of a group. The builder stores them under `items`; `children`
-/// is read too so older stored groups keep working.
+/// The children of a group. The builder and every current form store them
+/// under `items`; there is no older `children` shape to read.
 fn group_children(obj: &Map<String, Value>) -> &[Value] {
     obj.get("items")
-        .and_then(|v| v.as_array())
-        .or_else(|| obj.get("children").and_then(|v| v.as_array()))
+        .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[])
 }
@@ -650,7 +649,7 @@ mod tests {
     }
 
     fn group(operator: &str, children: Vec<Value>) -> Value {
-        json!({ "type": "group", "operator": operator, "children": children })
+        json!({ "type": "group", "operator": operator, "items": children })
     }
 
     fn answers(value: Value) -> Map<String, Value> {

@@ -35,6 +35,7 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "cache_size", -8192i64)?; // 8 MiB
     conn.pragma_update(None, "mmap_size", 32i64 * 1024 * 1024)?;
+    reset_old_cloud_tables(&conn)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS meta (
             key TEXT PRIMARY KEY,
@@ -343,6 +344,30 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
         [],
     )?;
     Ok(conn)
+}
+
+/// No backcompat: the 0.0.12 cloud tables kept the signing seed and backup
+/// keys in NOT NULL columns the current code never writes. Drop the old
+/// tables; the current schema recreates them and cloud setup starts over.
+fn reset_old_cloud_tables(conn: &Connection) -> anyhow::Result<()> {
+    if table_has_column(conn, "cloud_identity", "signing_seed")? {
+        conn.execute("DROP TABLE cloud_identity", [])?;
+    }
+    if table_has_column(conn, "backup_keys", "key")? {
+        conn.execute("DROP TABLE backup_keys", [])?;
+    }
+    Ok(())
+}
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> anyhow::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for name in &mut rows {
+        if name? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Compact the OS-disk DB during idle maintenance (not autovacuum).
@@ -4225,6 +4250,35 @@ mod tests {
         delete_private_scope(&conn, "scope-a").unwrap();
         assert!(get_private_scope(&conn, "scope-a").unwrap().is_none());
         assert!(private_snapshot_ids(&conn, "scope-a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn old_cloud_tables_are_dropped_and_recreated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("luna.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE cloud_identity (
+                    id INTEGER PRIMARY KEY, luna_id TEXT NOT NULL,
+                    signing_seed BLOB NOT NULL, created_at INTEGER NOT NULL);
+                 INSERT INTO cloud_identity VALUES (1, 'old-luna', x'00', 1);
+                 CREATE TABLE backup_keys (
+                    protection_id TEXT NOT NULL, version INTEGER NOT NULL,
+                    key BLOB NOT NULL, dedup_key BLOB NOT NULL,
+                    created_at INTEGER NOT NULL, PRIMARY KEY (protection_id, version));",
+            )
+            .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        assert!(get_cloud_identity(&conn).unwrap().is_none());
+        assert!(latest_backup_key(&conn, "p1").unwrap().is_none());
+        // The current schema still works after the reset.
+        set_cloud_identity(&conn, "new-luna", &[7; 32], 2).unwrap();
+        assert_eq!(
+            get_cloud_identity(&conn).unwrap().unwrap().luna_id,
+            "new-luna"
+        );
     }
 
     #[test]

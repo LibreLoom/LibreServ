@@ -307,7 +307,7 @@ export function evaluateCondition(condition, answer, otherAnswer, now = new Date
  * A group of conditions joined with AND or OR. Children are conditions or
  * nested groups. An empty group is true.
  *
- * @typedef {{ type: "group", operator: "and" | "or", children: Array<Condition | ConditionGroup> }} ConditionGroup
+ * @typedef {{ type: "group", operator: "and" | "or", items: Array<Condition | ConditionGroup> }} ConditionGroup
  */
 
 /** What a matching rule can do to a question or section. */
@@ -328,10 +328,10 @@ const MAX_GROUP_DEPTH = 8;
 export function evaluateGroup(node, answers, now = new Date(), depth = 0) {
   if (!node || typeof node !== "object" || depth > MAX_GROUP_DEPTH) return false;
   if (node.type === "group") {
-    const children = Array.isArray(node.children) ? node.children : [];
-    if (children.length === 0) return true;
+    const items = Array.isArray(node.items) ? node.items : [];
+    if (items.length === 0) return true;
     const test = (child) => evaluateGroup(child, answers, now, depth + 1);
-    return node.operator === "or" ? children.some(test) : children.every(test);
+    return node.operator === "or" ? items.some(test) : items.every(test);
   }
   if (node.type !== "condition") return false;
   const other = node.valueQuestionId ? answers[node.valueQuestionId] : undefined;
@@ -350,10 +350,10 @@ export function evaluateGroup(node, answers, now = new Date(), depth = 0) {
 export function pruneGroup(node, isValid) {
   if (!node || typeof node !== "object") return null;
   if (node.type === "group") {
-    const children = (Array.isArray(node.children) ? node.children : [])
+    const items = (Array.isArray(node.items) ? node.items : [])
       .map((child) => pruneGroup(child, isValid))
       .filter(Boolean);
-    return children.length ? { ...node, children } : null;
+    return items.length ? { ...node, items } : null;
   }
   if (node.type !== "condition") return null;
   if (!isValid(node.questionId)) return null;

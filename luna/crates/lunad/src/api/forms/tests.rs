@@ -123,7 +123,7 @@ fn email_number_other_and_skip_are_enforced() {
               "config": { "min": 1, "max": 8 } },
             { "id": "q_4", "type": "short_text", "label": "Meal", "required": true,
               "logic": { "actions": ["hide"], "conditions": { "type": "group", "operator": "and",
-                "children": [{ "type": "condition", "questionId": "q_1", "op": "equals", "value": "No" }] } } },
+                "items": [{ "type": "condition", "questionId": "q_1", "op": "equals", "value": "No" }] } } },
             { "id": "q_5", "type": "choice", "label": "Dish",
               "config": { "options": ["Salad"], "allowOther": true } }
         ]
@@ -314,7 +314,7 @@ fn a_form_bucket_bounds_submissions_from_every_address() {
 }
 
 fn eq_group(question: &str, value: &str) -> Value {
-    json!({ "type": "group", "operator": "and", "children": [
+    json!({ "type": "group", "operator": "and", "items": [
         { "type": "condition", "questionId": question, "op": "equals", "value": value }
     ] })
 }

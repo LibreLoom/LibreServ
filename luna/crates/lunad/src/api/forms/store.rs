@@ -41,8 +41,8 @@ use crate::drives::layout::Layout;
 
 /// Current schema version; stored in `PRAGMA user_version`. Version 2 added
 /// the `counters` table; version 3 adds `responses.payment_id`; version 4 adds
-/// `spent_payments`. An older sidecar is upgraded in place and keeps every
-/// response and answer.
+/// `spent_payments`. An older sidecar is refused and left untouched: this
+/// build has no backcompat migration.
 const SCHEMA_VERSION: i64 = 4;
 
 /// Largest database the browser editor will load. The API can still read a
@@ -493,23 +493,12 @@ impl FormStore {
         // Only effective before the first table exists; a database created
         // without it still works, and `clear` falls back to a full VACUUM.
         let _ = conn.pragma_update(None, "auto_vacuum", "INCREMENTAL");
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap_or(0);
-        if version > SCHEMA_VERSION {
-            return Err(anyhow!(
-                "form answers database is newer than this Luna (version {version})"
-            ));
-        }
-        if version < SCHEMA_VERSION {
-            bring_current(&conn)?;
-        }
+        ensure_current_or_create(&conn)?;
         Ok(Self { conn })
     }
 
-    /// Open an existing database for reading. A read-only drive still lets
-    /// people see answers; an older sidecar is upgraded in place (never
-    /// dropped) when the drive is writable.
+    /// Open an existing database for reading. An older sidecar is refused and
+    /// left untouched: there is no backcompat migration.
     pub fn open_read(path: &Path) -> Result<Self> {
         if std::fs::symlink_metadata(path)
             .map(|m| m.file_type().is_symlink())
@@ -532,20 +521,7 @@ impl FormStore {
         })
         .with_context(|| format!("open form answers {}", path.display()))?;
         conn.busy_timeout(Duration::from_secs(5))?;
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap_or(0);
-        if version > SCHEMA_VERSION {
-            return Err(anyhow!(
-                "form answers database is newer than this Luna (version {version})"
-            ));
-        }
-        // A sidecar from an older Luna has no `payment_id` column, so every
-        // read of it would fail. Upgrade it in place; a read-only drive
-        // cannot be upgraded, and the open reports that instead of losing rows.
-        if version < SCHEMA_VERSION {
-            bring_current(&conn)?;
-        }
+        ensure_current_or_create(&conn)?;
         let _ = conn.pragma_update(None, "foreign_keys", "ON");
         Ok(Self { conn })
     }
@@ -1205,63 +1181,34 @@ fn spent_payments_of(path: &Path) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// Upgrade an older sidecar in place. There are no data-dropping steps: a
-/// v1 (0.0.12) file gains the columns and tables v2-v4 added, and every
-/// response and answer stays exactly where it was.
-fn bring_current(conn: &Connection) -> Result<()> {
-    conn.execute_batch("BEGIN IMMEDIATE")
-        .context("lock form answers for upgrade")?;
-    let result = (|| -> Result<()> {
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap_or(0);
-        if version >= SCHEMA_VERSION {
-            return Ok(());
-        }
-        if version > 0 && !has_column(conn, "responses", "payment_id")? {
-            conn.execute("ALTER TABLE responses ADD COLUMN payment_id TEXT", [])
-                .context("add the payment column to old form answers")?;
-        }
-        // CREATE IF NOT EXISTS for every table and index the old file lacks.
-        // It never touches an existing `responses` row.
-        init_schema(conn)?;
-        if version > 0 {
-            // v3 wrote payment ids before v4 added the spent-payment ledger.
-            // Carry those forward so a paid answer cannot be replayed.
-            conn.execute(
-                "INSERT OR IGNORE INTO spent_payments (payment_id, response_id)
-                 SELECT payment_id, id FROM responses WHERE payment_id IS NOT NULL",
-                [],
-            )
-            .context("carry old paid answers into the spent-payment ledger")?;
-        }
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        Ok(())
-    })();
-    match result {
-        Ok(()) => conn
-            .execute_batch("COMMIT")
-            .context("commit form answers upgrade"),
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
+/// A fresh sidecar gets the current schema. A sidecar with any other version,
+/// or an unversioned file that already has tables, is refused and left alone.
+fn ensure_current_or_create(conn: &Connection) -> Result<()> {
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap_or(0);
+    if version == SCHEMA_VERSION {
+        return Ok(());
     }
-}
-
-/// Does `table` have a column named `column`? The table name is a fixed
-/// caller-supplied string, never user input.
-fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
-    let mut stmt = conn
-        .prepare(&format!("PRAGMA table_info({table})"))
-        .with_context(|| format!("inspect {table}"))?;
-    let mut rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
-    for name in &mut rows {
-        if name? == column {
-            return Ok(true);
-        }
+    if version != 0 {
+        return Err(anyhow!(
+            "form answers database is from another Luna version ({version}); this Luna only reads version {SCHEMA_VERSION}"
+        ));
     }
-    Ok(false)
+    let tables: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master
+          WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        [],
+        |row| row.get(0),
+    )?;
+    if tables > 0 {
+        return Err(anyhow!(
+            "form answers database has no version and is not empty; this Luna will not guess its shape"
+        ));
+    }
+    init_schema(conn)?;
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
 }
 
 fn init_schema(conn: &Connection) -> Result<()> {
@@ -1946,7 +1893,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_sidecar_is_upgraded_on_open_and_read() {
+    fn an_older_sidecar_is_refused_and_left_untouched() {
         for read in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let form = form_path(dir.path(), "rsvp.lunaform");
@@ -1967,20 +1914,20 @@ mod tests {
             )
             .unwrap();
             drop(conn);
-            let store = if read {
-                FormStore::open_read(&db).unwrap()
+
+            let result = if read {
+                FormStore::open_read(&db)
             } else {
-                FormStore::open(&db).unwrap()
+                FormStore::open(&db)
             };
-            assert_eq!(store.live_count().unwrap(), 1);
-            let old = store.get("old").unwrap().unwrap();
-            assert_eq!(old.answers["q_1"], json!("yes"));
-            drop(store);
-            let mut store = FormStore::open(&db).unwrap();
-            store
-                .insert_paid("r1", "h", 1, &answers(&[]), &[], "pi_1")
+            assert!(result.is_err(), "an old sidecar must be refused");
+
+            // The old rows are still there for an export or a manual look.
+            let conn = Connection::open(&db).unwrap();
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM responses", [], |row| row.get(0))
                 .unwrap();
-            assert_eq!(store.live_count().unwrap(), 2);
+            assert_eq!(count, 1);
         }
     }
 

@@ -3807,7 +3807,7 @@ async fn a_payment_the_logic_hides_gets_no_payment_started() {
     let hidden = PAID_FORM.replace(
         "\"label\": \"Pay\",",
         r#""label": "Pay", "logic": { "actions": ["show"], "conditions": {
-            "type": "group", "operator": "and", "children": [
+            "type": "group", "operator": "and", "items": [
               { "type": "condition", "questionId": "q_1", "op": "equals", "value": "Never" } ] } },"#,
     );
     let url = stripe_stand_in(
