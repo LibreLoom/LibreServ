@@ -763,8 +763,63 @@ export function serializeForm(ydoc) {
 export function seedForm(ydoc, content) {
   const parsed = parseFormDocument(content);
   const doc = parsed.ok ? parsed.doc : { version: 1, title: "", description: "", settings: {}, questions: [] };
-  writeForm(ydoc, doc);
+  if (formMap(ydoc).size === 0) writeForm(ydoc, doc);
+  else mergeForm(ydoc, doc);
   return serializeForm(ydoc);
+}
+
+/**
+ * Fill a form that already has content without replacing another editor's
+ * questions. Questions and variables are matched by id; a seed only adds the
+ * ones the live document does not have. This is what makes a late or offline
+ * seed merge instead of resolving a whole Y.Array key in one direction.
+ * @param {Y.Doc} ydoc
+ * @param {FormDoc} doc
+ */
+function mergeForm(ydoc, doc) {
+  const map = formMap(ydoc);
+  const src = isObject(doc) ? doc : {};
+  ydoc.transact(() => {
+    if (!map.has("version")) {
+      map.set("version", typeof src.version === "number" ? src.version : 1);
+    }
+    if (!(map.get("title") instanceof Y.Text)) {
+      map.set("title", new Y.Text(typeof src.title === "string" ? src.title : ""));
+    }
+    if (!(map.get("description") instanceof Y.Text)) {
+      map.set("description", new Y.Text(typeof src.description === "string" ? src.description : ""));
+    }
+    if (!(map.get("settings") instanceof Y.Map)) {
+      map.set("settings", buildSettings(src.settings));
+    }
+    const questions = questionsArray(ydoc);
+    const known = new Set(
+      questions
+        .toArray()
+        .filter((question) => question instanceof Y.Map)
+        .map((question) => question.get("id")),
+    );
+    const incoming = Array.isArray(src.questions) ? src.questions.filter(isObject) : [];
+    for (const question of incoming) {
+      if (!question.id || known.has(question.id)) continue;
+      questions.push([buildQuestion(question)]);
+      known.add(question.id);
+    }
+    const variables = map.get("variables");
+    const list = variables instanceof Y.Array ? variables : new Y.Array();
+    if (!(variables instanceof Y.Array)) map.set("variables", list);
+    const knownVariables = new Set(
+      list
+        .toArray()
+        .filter((variable) => variable instanceof Y.Map)
+        .map((variable) => variable.get("id")),
+    );
+    for (const variable of cleanVariables(src.variables)) {
+      if (!variable.id || knownVariables.has(variable.id)) continue;
+      list.push([buildVariable(variable)]);
+      knownVariables.add(variable.id);
+    }
+  });
 }
 
 /** @param {Y.Doc} ydoc */
@@ -781,10 +836,17 @@ export function formCollabAdapter() {
     isEmpty: (ydoc) => formIsEmpty(ydoc),
     seed: (ydoc, content) => { seedForm(ydoc, content); },
     serialize: (ydoc) => serializeForm(ydoc),
-    // Forms are keyed by question ID in a Y.Map; concurrent seeds merge
-    // cleanly without duplicating. Never wipe the form on join/reconnect.
-    matchesSeed: () => false,
-    clear: () => {},
+    // A form must not broadcast a fallback seed into a room that already has
+    // editors: the seed's whole question array can win over theirs.
+    seedBesidePeers: false,
+    // The deterministic double-seed check compares the live form with the
+    // exact seed it started from. A form that has not changed can be cleared
+    // and synced from the lowest peer instead of merging two seeds.
+    matchesSeed: (ydoc, seed) => serializeForm(ydoc) === seedFormSnapshot(seed),
+    clear: (ydoc) => {
+      const map = formMap(ydoc);
+      for (const key of [...map.keys()]) map.delete(key);
+    },
   };
 }
 
