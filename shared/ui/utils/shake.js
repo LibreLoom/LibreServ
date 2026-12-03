@@ -1,12 +1,13 @@
 import { haptic } from "./haptics.js";
 import { motionIsInstant } from "../lib/motionPreference.js";
+import { M3_EASING } from "../motion/index.js";
 
-export const SHAKE_DURATION_MS = 500;
+export const SHAKE_DURATION_MS = 320;
 
 /** @type {WeakMap<Element, Animation>} */
 const running = new WeakMap();
 
-const SHAKE_EASING = "cubic-bezier(0.36, 0.07, 0.19, 0.97)";
+const SHAKE_EASING = M3_EASING.standard;
 
 const SHAKE_KEYFRAMES = [
   { transform: "translateX(0)" },

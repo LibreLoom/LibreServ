@@ -9,7 +9,7 @@ import { haptic } from "../../utils/haptics";
 import { ICON_SIZE } from "../../lib/ui-tokens";
 
 const calloutTones = cva(
-  "border p-3 motion-safe:transition-colors animate-alert-enter",
+  "m-state m-late border p-3",
   {
     variants: {
       tone: {
@@ -106,7 +106,7 @@ export default function Callout({
               onDismiss();
             }}
             className={cn(
-              "shrink-0 cursor-pointer hover:bg-primary/20 rounded-pill p-1.5 motion-safe:transition-colors",
+              "m-state m-press shrink-0 cursor-pointer hover:bg-primary/20 rounded-pill p-1.5",
               "focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 no-focus-outline",
               textClass
             )}

@@ -111,7 +111,7 @@ describe("SqliteEditorSession table switching", () => {
 
     expect(
       screen.getByRole("navigation", { name: "Tables" }).className,
-    ).not.toContain("pop-in");
+    ).not.toContain("m-late");
   });
 
   it("explains what SQL is from the SQL header", async () => {

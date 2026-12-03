@@ -67,7 +67,7 @@ export default function SettingsSidebar({
                   trailing={
                     <ChevronRight
                       size={ICON_SIZE.md}
-                      className={cn("shrink-0 transition-transform duration-200", isActive && "translate-x-1")}
+                      className={cn("m-indicator shrink-0", isActive && "translate-x-1")}
                     />
                   }
                 />

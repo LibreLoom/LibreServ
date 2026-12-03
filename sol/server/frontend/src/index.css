@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "../../../../shared/ui/motion/motion.css";
 @import "tw-animate-css";
 /* Repo-root shared/ui. One fewer ../ lands in sol/shared/ui, which does not exist, and Tailwind then drops utilities that only live in the shared package (the button press scale). */
 @source "../../../../shared/ui";

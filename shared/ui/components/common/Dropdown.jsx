@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
 import { cn } from "../../lib/utils.js";
 import { useSmoothResize } from "../../hooks/useSmoothResize.js";
-import { motionIsInstant } from "../../lib/motionPreference.js";
+import { usePresence } from "../../motion/usePresence.js";
+import { M3_EXIT } from "../../motion/index.js";
 import { haptic } from "../../utils/haptics.js";
 import { ICON_SIZE } from "../../lib/ui-tokens.js";
 
@@ -93,8 +94,8 @@ export default function Dropdown({
   "aria-label": ariaLabel,
 }) {
   const [isOpen, setIsOpen] = useState(false);
-  const [isClosing, setIsClosing] = useState(false);
-  const [position, setPosition] = useState({ top: 0, left: 0, width: 0, room: 0 });
+  const { present: menuPresent, state: menuState } = usePresence(isOpen, { exit: M3_EXIT.menu });
+  const [position, setPosition] = useState({ top: 0, left: 0, width: 0, room: 0, origin: "top center" });
   const [activeValue, setActiveValue] = useState(/** @type {string|null} */ (null));
   const containerRef = useRef(null);
   const portalRef = useRef(null);
@@ -138,9 +139,9 @@ export default function Dropdown({
       const flip = below < desiredHeight && above > below;
       const room = Math.max(0, flip ? above : below);
       const top = flip ? rect.top - 4 - Math.min(desiredHeight, room) : rect.bottom + 4;
-      const next = { top: top + window.scrollY, left: left + window.scrollX, width: rect.width, room };
+      const next = { top: top + window.scrollY, left: left + window.scrollX, width: rect.width, room, origin: flip ? "bottom center" : "top center" };
       setPosition((prev) => prev.top === next.top && prev.left === next.left &&
-        prev.width === next.width && prev.room === next.room ? prev : next);
+        prev.width === next.width && prev.room === next.room && prev.origin === next.origin ? prev : next);
     }
   }, [align, menu]);
 
@@ -151,43 +152,20 @@ export default function Dropdown({
     (target || el)?.focus?.({ preventScroll: true });
   }, []);
 
-  const closeTimerRef = useRef(null);
-
-  useEffect(() => {
-    return () => {
-      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    };
-  }, []);
-
   const onOpenChangeRef = useRef(onOpenChange);
   useEffect(() => {
     onOpenChangeRef.current = onOpenChange;
   }, [onOpenChange]);
 
   const close = useCallback(() => {
-    if (closeTimerRef.current !== null) return;
-    const finish = () => {
-      closeTimerRef.current = null;
-      setIsOpen(false);
-      setIsClosing(false);
-      setActiveValue(null);
-      keyboardValue.current = null;
-    };
-    if (motionIsInstant()) finish();
-    else {
-      setIsClosing(true);
-      closeTimerRef.current = setTimeout(finish, 160);
-    }
+    if (!isOpen) return;
+    setIsOpen(false);
+    setActiveValue(null);
+    keyboardValue.current = null;
     onOpenChangeRef.current?.(false);
-  }, []);
+  }, [isOpen]);
 
   const openMenu = useCallback(() => {
-    // Reopening mid-close-animation cancels the pending close.
-    if (closeTimerRef.current) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    setIsClosing(false);
     setIsOpen(true);
     onOpenChangeRef.current?.(true);
   }, []);
@@ -195,14 +173,14 @@ export default function Dropdown({
   // A controlled `open` drives the menu; internal opens report back above.
   useEffect(() => {
     if (openProp === undefined) return;
-    if (openProp && (!isOpen || isClosing)) openMenu();
-    else if (!openProp && isOpen && !isClosing) close();
-    // Only a change of the prop should act; isOpen/isClosing are read, not triggers.
+    if (openProp && !isOpen) openMenu();
+    else if (!openProp && isOpen) close();
+    // Only a change of the prop should act; isOpen is read, not a trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openProp]);
 
   useEffect(() => {
-    if (!isOpen || isClosing) return;
+    if (!isOpen) return;
     function handleClickOutside(event) {
       if (containerRef.current?.contains(event.target) || portalRef.current?.contains(event.target)) return;
       close();
@@ -244,7 +222,7 @@ export default function Dropdown({
       viewport?.removeEventListener("scroll", handleScroll);
       observer?.disconnect();
     };
-  }, [isOpen, isClosing, updatePosition, close, focusTrigger]);
+  }, [isOpen, updatePosition, close, focusTrigger]);
 
   useLayoutEffect(() => {
     if (!isOpen) return;
@@ -252,10 +230,10 @@ export default function Dropdown({
   }, [isOpen, updatePosition, options.length]);
 
   useLayoutEffect(() => {
-    if (!isOpen || isClosing || activeIndex < 0 || keyboardValue.current !== activeValue) return;
+    if (!isOpen || activeIndex < 0 || keyboardValue.current !== activeValue) return;
     keyboardValue.current = null;
     listRef.current?.querySelector(`[data-option-index="${activeIndex}"]`)?.scrollIntoView?.({ block: "nearest" });
-  }, [activeIndex, activeValue, isClosing, isOpen]);
+  }, [activeIndex, activeValue, isOpen]);
 
   const handleSelect = (optionValue) => {
     if (menu && options.find((o) => o.value === optionValue)?.keepOpen) {
@@ -271,7 +249,7 @@ export default function Dropdown({
   const handleToggle = () => {
     if (disabled) return;
     haptic("light");
-    if (isOpen && !isClosing) {
+    if (isOpen) {
       close();
     } else {
       openMenu();
@@ -297,7 +275,7 @@ export default function Dropdown({
   };
 
   const handleKeyDown = (event) => {
-    if (!isOpen || isClosing) {
+    if (!isOpen) {
       // Menus open from the keyboard on the trigger itself.
       if (menu && !disabled && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
         event.preventDefault();
@@ -327,7 +305,7 @@ export default function Dropdown({
     <div className={cn(renderTrigger ? "relative inline-flex" : "relative", fullWidth && "w-full", className)} ref={containerRef}>
       {renderTrigger ? (
         <span ref={buttonRef} className="inline-flex">
-          {renderTrigger({ open: isOpen && !isClosing, toggle: handleToggle, onKeyDown: handleKeyDown })}
+          {renderTrigger({ open: isOpen, toggle: handleToggle, onKeyDown: handleKeyDown })}
         </span>
       ) : (
       <button
@@ -345,10 +323,10 @@ export default function Dropdown({
             : Icon
               ? "justify-center p-1.5"
               : "gap-1.5 min-h-[34px] px-3.5 py-1.5 text-xs",
-          "motion-safe:transition-[background-color,color,border-color,box-shadow,scale,opacity] no-focus-outline",
+          "m-state m-press no-focus-outline",
           "focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1",
           `focus-visible:ring-offset-${pill}`,
-          "active:motion-safe:scale-95 disabled:opacity-50 disabled:cursor-not-allowed",
+          "disabled:opacity-50 disabled:cursor-not-allowed",
           fullWidth ? "w-full inline-flex" : "inline-flex",
           surfaceClass,
           isForm ? "" : Icon ? "" : ghost ? "font-mono" : "font-medium",
@@ -356,7 +334,7 @@ export default function Dropdown({
           hoverClass,
           triggerClassName,
         )}
-        aria-expanded={isOpen && !isClosing}
+        aria-expanded={isOpen}
         aria-haspopup={menu ? "menu" : "listbox"}
         aria-label={ariaLabel || (label ? `${label}: ${selectedOption?.label || "select"}` : undefined)}
       >
@@ -376,10 +354,9 @@ export default function Dropdown({
               <ChevronDown
                 size={isForm ? ICON_SIZE.md : ICON_SIZE.sm}
                 className={cn(
-                  "motion-safe:transition-transform motion-safe:duration-300 shrink-0",
-                  isOpen && !isClosing ? "rotate-180" : "rotate-0",
+                  "m-chevron shrink-0",
                 )}
-                style={{ transitionTimingFunction: "var(--motion-easing-emphasized)" }}
+                data-open={isOpen ? "true" : "false"}
                 aria-hidden="true"
               />
             </span>
@@ -388,23 +365,21 @@ export default function Dropdown({
       </button>
       )}
 
-      {isOpen &&
+      {menuPresent &&
         createPortal(
           <div
             ref={portalRef}
             data-slot="dropdown-menu"
-            inert={isClosing || undefined}
-            style={{
+            data-state={menuState}
+            inert={menuState === "closed" || undefined}
+            style={/** @type {any} */ ({
+              "--m-origin": position.origin,
               position: "absolute",
               top: position.top,
               left: position.left,
               ...(fullWidth && position.width ? { minWidth: `${position.width}px` } : {}),
-            }}
-            className={cn(
-              "z-[100]",
-              isClosing ? "animate-dropdown-close" : "animate-dropdown-open",
-              "motion-reduce:animate-none",
-            )}
+            })}
+            className="m-menu z-[100]"
           >
             <ul
               ref={listRef}
@@ -435,8 +410,6 @@ export default function Dropdown({
                     key={option.value}
                     role="none"
                     data-slot="dropdown-option"
-                    className={isClosing || i >= 8 ? "" : "animate-dropdown-option motion-reduce:animate-none"}
-                    style={isClosing || i >= 8 ? undefined : { animationDelay: `${Math.min(i * (menu ? 45 : 30), 240)}ms` }}
                   >
                     {showGroup ? (
                       <p className="px-4 pt-2.5 pb-1 font-mono text-xs text-primary">{option.group}</p>
@@ -452,7 +425,7 @@ export default function Dropdown({
                       onClick={() => handleSelect(option.value)}
                       {...extraProps}
                       className={cn(
-                        "group w-full text-left px-4 py-2 motion-safe:transition-[background-color,color,translate] motion-safe:duration-150 motion-safe:ease-out",
+                        "m-state m-press-row group w-full text-left px-4 py-2",
                         menu ? "text-sm" : "text-xs",
                         "cursor-pointer rounded-none",
                         option.disabled
@@ -460,15 +433,14 @@ export default function Dropdown({
                           : selected
                             ? "surface-primary font-medium"
                             : i === activeIndex
-                              ? "bg-primary/10 motion-safe:translate-x-0.5"
-                              : "hover:bg-primary/10 hover:motion-safe:translate-x-0.5",
+                              ? "bg-primary/10"
+                              : "hover:bg-primary/10",
                         extraClass,
                       )}
                     >
                       <span
                         className={cn(
-                          "block motion-safe:transition-[scale] motion-safe:duration-150",
-                          !option.disabled && "group-active:motion-safe:scale-95",
+                          "block",
                           (option.icon || menu) && "flex items-center gap-2",
                         )}
                       >

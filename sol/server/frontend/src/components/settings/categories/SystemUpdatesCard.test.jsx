@@ -55,7 +55,7 @@ describe("SystemUpdatesCard", () => {
     const busy = await screen.findByRole("button", { name: /Checking/i });
     expect(busy).toHaveAttribute("aria-busy", "true");
     expect(busy.querySelector('[data-slot="spinner"]')).toBeTruthy();
-    expect(busy.querySelectorAll(".comet-spinner__dot")).toHaveLength(8);
+    expect(busy.querySelectorAll(".m-comet-dot")).toHaveLength(8);
     expect(busy.querySelector(".animate-spin")).toBeNull();
 
     resolveCheck(upToDate);

@@ -11,6 +11,7 @@ This package replaces hand-synced copies — previously `components/ui`,
 Mirrors the app `src/` tree:
 
 - `components/ui|common|cards|setup/` — leaf components (Button, Tooltip, Card…)
+- `motion/` — the M3 motion vocabulary (`motion.css`, durations, `usePresence`, `useFlipList`)
 - `hooks/` — useAnimatedHeight, useTheme, useShakeOnError, useSmoothResize, useLabelErrorState
 - `lib/` — cn (utils.js), ui-tokens, passwordPolicy, iconImage
 - `utils/` — haptics, shake, clipboard

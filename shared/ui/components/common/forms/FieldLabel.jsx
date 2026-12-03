@@ -56,7 +56,7 @@ export default function FieldLabel({
       data-slot="label"
       htmlFor={htmlFor}
       className={cn(
-        "block font-mono text-sm translate-x-5 motion-safe:transition-colors duration-300 mb-2",
+        "block font-mono text-sm translate-x-5 m-state mb-2",
         text,
         className,
       )}

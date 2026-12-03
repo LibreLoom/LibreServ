@@ -21,7 +21,7 @@ export function SettingsSearchField({ value, onChange, onSubmit, inputRef, class
     <div
       data-slot="settings-search"
       className={cn(
-        "flex items-center gap-3 rounded-pill surface-secondary border-2 border-transparent px-4 py-2 focus-within:border-accent motion-safe:transition-colors",
+        "flex items-center gap-3 rounded-pill surface-secondary border-2 border-transparent px-4 py-2 focus-within:border-accent m-state",
         className,
       )}
     >
@@ -106,7 +106,7 @@ export function SettingsSearchResults({ query, results, onPick }) {
                   haptic("selection");
                   onPick(hit);
                 }}
-                className="block w-full rounded-large-element surface-secondary px-4 py-3 text-left hover:ring-2 hover:ring-accent focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-shadow"
+                className="block w-full rounded-large-element surface-secondary px-4 py-3 text-left hover:ring-2 hover:ring-accent focus-visible:ring-2 focus-visible:ring-accent m-state"
               >
                 <span className="block font-mono">{hit.title}</span>
                 <span className="block text-sm">{trail(hit)}</span>

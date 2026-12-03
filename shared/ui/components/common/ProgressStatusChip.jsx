@@ -43,7 +43,7 @@ export default function ProgressStatusChip({
         className={cn(
           "size-2 shrink-0 rounded-pill border-2 border-accent",
           active
-            ? "motion-safe:animate-pulse"
+            ? ""
             : surface === "primary"
               ? "surface-secondary"
               : "surface-primary",

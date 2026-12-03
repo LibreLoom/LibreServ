@@ -613,7 +613,7 @@ describe("PhotosPage", () => {
     expect(await screen.findByText(/Found 4 photos on Family/i)).toBeInTheDocument();
     expect(screen.queryByText(/Previews stay on your drive/i)).not.toBeInTheDocument();
     const card = screen.getByText(/Looking through your drives/i).closest("[data-slot=card-clip]");
-    expect(card?.className).not.toMatch(/pop-in/);
+    expect(card?.className).not.toMatch(/m-late/);
   });
 
   it("moves the photo search reading status into the search bar", async () => {
@@ -643,7 +643,7 @@ describe("PhotosPage", () => {
     const clip = empty?.closest("[data-slot=card-clip]") || empty?.closest("[data-slot=card]");
     // The empty state arrives after the places request, so it takes the shared
     // late-content fade, never a per-cell cascade.
-    expect(clip?.className).toMatch(/\bpop-in\b/);
+    expect(clip?.className).toMatch(/\bm-late\b/);
     expect(clip?.className).not.toMatch(/\banimate-cascade-in\b/);
   });
 

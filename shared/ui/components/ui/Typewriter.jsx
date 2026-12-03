@@ -146,7 +146,7 @@ export default function Typewriter({
       <span aria-hidden="true">
         {shown}
         {cursor && typing && (
-          <span className={cn("ml-px inline-block w-[0.5ch] border-b-2 border-accent align-baseline motion-safe:animate-pulse")}>
+          <span className={cn("ml-px inline-block w-[0.5ch] border-b-2 border-accent align-baseline m-caret")}>
             {" "}
           </span>
         )}

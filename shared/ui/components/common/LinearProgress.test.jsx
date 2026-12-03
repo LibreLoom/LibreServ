@@ -10,8 +10,8 @@ describe("LinearProgress", () => {
     const { container } = render(<LinearProgress label="Updating results" />);
     act(() => vi.advanceTimersByTime(0));
     expect(screen.getByRole("progressbar", { name: "Updating results" })).toBeInTheDocument();
-    expect(container.querySelector(".animate-md-bar-1")).not.toBeNull();
-    expect(container.querySelector(".animate-md-bar-2")).not.toBeNull();
+    expect(container.querySelector(".m-progress-bar-1")).not.toBeNull();
+    expect(container.querySelector(".m-progress-bar-2")).not.toBeNull();
   });
 
   it("tints its track from the text colour of the surface it sits on", () => {
@@ -42,7 +42,7 @@ describe("LinearProgress", () => {
     const { container } = render(<LinearProgress value={40} label="Backing up mail" />);
     const bar = screen.getByRole("progressbar", { name: "Backing up mail" });
     expect(bar).toHaveAttribute("aria-valuenow", "40");
-    expect(bar).not.toHaveClass("md-linear-exit");
+    expect(bar).not.toHaveClass("opacity-0");
     expect(container.querySelector("[data-slot='linear-progress-fill']")).toHaveStyle({
       width: "40%",
     });
@@ -58,7 +58,7 @@ describe("LinearProgress", () => {
   it("stays indeterminate when the value is not a finite number", () => {
     const { container } = render(<LinearProgress value={Number.NaN} />);
     act(() => vi.advanceTimersByTime(0));
-    expect(container.querySelector(".animate-md-bar-1")).not.toBeNull();
+    expect(container.querySelector(".m-progress-bar-1")).not.toBeNull();
     expect(container.querySelector("[data-slot='linear-progress-fill']")).toBeNull();
   });
 
@@ -68,7 +68,8 @@ describe("LinearProgress", () => {
     rerender(<LinearProgress active={false} />);
     const bar = screen.getByRole("progressbar", { hidden: true });
     expect(bar).toHaveAttribute("data-phase", "out");
-    expect(bar).toHaveClass("md-linear-exit");
+    expect(bar).toHaveClass("m-fade");
+    expect(bar).toHaveClass("opacity-0");
     act(() => vi.advanceTimersByTime(300));
     expect(screen.queryByRole("progressbar", { hidden: true })).not.toBeInTheDocument();
   });

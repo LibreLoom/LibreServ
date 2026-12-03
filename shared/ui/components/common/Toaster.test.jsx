@@ -53,7 +53,7 @@ describe("Toaster", () => {
 
     act(() => vi.advanceTimersByTime(300));
     expect(toast()).toBeInTheDocument();
-    expect(toast()).not.toHaveClass("animate-toast-exit");
+    expect(toast()).toHaveAttribute("data-state", "open");
   });
 
   it("pauses while focus is inside the toast", () => {

@@ -1,5 +1,6 @@
 import { useRef, useLayoutEffect, useEffect } from "react";
 import { motionIsInstant } from "../lib/motionPreference.js";
+import { M3_EASING, M3_TIME } from "../motion/index.js";
 
 // A page that mounts hundreds of buttons at once (a long form, a big table of
 // actions) used to measure each one on its own: write, read, write — and every
@@ -30,7 +31,7 @@ function deferFirstProbe(probe) {
  * useSmoothResize — smoothly transitions an element's dimensions when its
  * content changes (e.g. "Copy" -> "Copied", or a dropdown label swap).
  * Measures the natural size via `max-content` / `auto`, then transitions
- * from the previous dimensions to the new ones over 250ms.
+ * from the previous dimensions to the new ones over the M3 resize duration.
  *
  * Fixed dimensions are handled at the call site: pass `{ x: false }` when
  * the element has a fixed width (e.g. `w-full`).
@@ -159,7 +160,7 @@ export function useSmoothResize(ref, options = {}) {
     // `transition: width …` permanently overrides a class like
     // `transition-all`, so hover colors/backgrounds stop animating.
     // Restoring the baseline (not the transition captured on this probe)
-    // matters: when two content changes happen within 260ms of each other,
+    // matters: when two content changes happen within the resize window,
     // the second probe would otherwise capture the FIRST probe's inline
     // transition as the value to "restore", sticking the width-only
     // transition on the element forever.
@@ -175,7 +176,7 @@ export function useSmoothResize(ref, options = {}) {
     const props = [];
     if (wChanged) props.push("width");
     if (hChanged) props.push("height");
-    el.style.transition = `${props.join(", ")} 250ms var(--motion-easing-emphasized-decelerate)`;
+    el.style.transition = `${props.join(", ")} ${M3_TIME.resize}ms ${M3_EASING.emphasizedDecelerate}`;
     if (animateX && !layoutControlled.current) el.style.width = `${nextW}px`;
     if (animateY) el.style.height = `${nextH}px`;
     prevW.current = nextW;
@@ -185,7 +186,7 @@ export function useSmoothResize(ref, options = {}) {
     window.clearTimeout(transitionTimer.current);
     transitionTimer.current = window.setTimeout(() => {
       el.style.transition = baselineTransition.current;
-    }, 260);
+    }, M3_TIME.resize + 10);
   });
 
   useEffect(() => () => window.clearTimeout(transitionTimer.current), []);

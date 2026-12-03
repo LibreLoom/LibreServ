@@ -117,7 +117,7 @@ describe("PlacesMap", () => {
     const clip = empty?.closest("[data-slot=card-clip]") || empty?.closest("[data-slot=card]");
     // The empty state arrives after the places request, so it takes the shared
     // late-content fade, never a per-cell cascade.
-    expect(clip?.className).toMatch(/\bpop-in\b/);
+    expect(clip?.className).toMatch(/\bm-late\b/);
     expect(clip?.className).not.toMatch(/\banimate-cascade-in\b/);
   });
 
@@ -130,7 +130,7 @@ describe("PlacesMap", () => {
     );
     expect(screen.getByTestId("map-container")).toBeInTheDocument();
     const card = document.querySelector("[data-slot=card]");
-    expect(card?.className).not.toMatch(/\bpop-in\b/);
+    expect(card?.className).not.toMatch(/\bm-late\b/);
     // Fills the Photos Places flex parent instead of a capped vh/px height.
     expect(card?.className).toMatch(/\bflex-1\b/);
     expect(card?.className).toMatch(/\bmin-h-0\b/);

@@ -48,13 +48,13 @@ export default function Spinner({
       <span
         key={i}
         aria-hidden="true"
-        className={isCenter ? "comet-spinner__center" : "comet-spinner__dot"}
+        className={isCenter ? "m-comet-center" : "m-comet-dot"}
         style={
           isCenter
             ? undefined
             : paused
-              ? { "--comet-i": ringIndex, animation: "none" }
-              : { "--comet-i": ringIndex }
+              ? { "--m-comet-i": ringIndex, animation: "none" }
+              : { "--m-comet-i": ringIndex }
         }
       />
     );
@@ -65,7 +65,7 @@ export default function Spinner({
       <span
         aria-hidden="true"
         data-slot="spinner"
-        className={cn("comet-spinner shrink-0", className)}
+        className={cn("m-comet shrink-0", className)}
         style={{ width: px, height: px }}
         {...props}
       >
@@ -79,7 +79,7 @@ export default function Spinner({
       role="status"
       aria-label={label}
       data-slot="spinner"
-      className={cn("comet-spinner shrink-0", className)}
+      className={cn("m-comet shrink-0", className)}
       style={{ width: px, height: px }}
       {...props}
     >

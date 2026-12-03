@@ -693,7 +693,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
               <img
                 src={source.contentHref(cinema.driveId, cinema.path)}
                 alt={cinema.name}
-                className="h-full w-full object-contain select-none motion-safe:animate-page-enter"
+                className="h-full w-full object-contain select-none m-late"
                 onError={fullViewActive ? () => setMediaFailed(true) : undefined}
               />
             )}

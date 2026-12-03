@@ -8,9 +8,9 @@ describe("Spinner", () => {
     const { container } = render(<Spinner label="Loading" />);
     const root = container.querySelector('[data-slot="spinner"]');
     expect(root).toBeTruthy();
-    expect(root.className).toMatch(/comet-spinner/);
-    expect(root.querySelectorAll(".comet-spinner__dot")).toHaveLength(8);
-    expect(root.querySelectorAll(".comet-spinner__center")).toHaveLength(1);
+    expect(root.className).toMatch(/m-comet/);
+    expect(root.querySelectorAll(".m-comet-dot")).toHaveLength(8);
+    expect(root.querySelectorAll(".m-comet-center")).toHaveLength(1);
     expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy();
   });
 
@@ -35,7 +35,7 @@ describe("Button loading", () => {
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute("aria-busy", "true");
     expect(button.querySelector('[data-slot="spinner"]')).toBeTruthy();
-    expect(button.querySelectorAll(".comet-spinner__dot")).toHaveLength(8);
+    expect(button.querySelectorAll(".m-comet-dot")).toHaveLength(8);
     expect(screen.getByText("Loading")).toHaveClass("sr-only");
   });
 
@@ -86,7 +86,7 @@ describe("Button loading", () => {
     const button = screen.getByRole("button", { name: "Save" });
     // Idle and never loaded: no spinner layer at all (lists mount hundreds).
     expect(button.querySelector('[data-slot="spinner"]')).toBeNull();
-    // Loading: icon slides up out, spinner rises in from below the clip.
+    // Loading: the icon fades out and the spinner fades in over it.
     rerender(
       <Button size="icon" variant="ghost" surface="secondary" loading aria-label="Save">
         <svg data-testid="save-icon" />
@@ -94,18 +94,17 @@ describe("Button loading", () => {
     );
     const iconWrap = button.querySelector('[data-testid="save-icon"]').parentElement;
     const spinnerWrap = button.querySelector('[data-slot="spinner"]').parentElement;
-    expect(iconWrap.className).toMatch(/-translate-y-full/);
-    expect(spinnerWrap.className).toMatch(/translate-y-0/);
-    expect(spinnerWrap.className).toMatch(/starting:translate-y-full/);
+    expect(iconWrap.className).toMatch(/opacity-0/);
+    expect(spinnerWrap.className).toMatch(/opacity-100/);
     expect(spinnerWrap).toHaveAttribute("aria-hidden", "false");
-    // Done: the spinner stays mounted and slides back below the clip.
+    // Done: the spinner stays mounted, hidden behind the icon again.
     rerender(
       <Button size="icon" variant="ghost" surface="secondary" aria-label="Save">
         <svg data-testid="save-icon" />
       </Button>,
     );
     expect(button.querySelector('[data-slot="spinner"]').parentElement).toBe(spinnerWrap);
-    expect(spinnerWrap.className).toMatch(/(^|\s)translate-y-full/);
+    expect(spinnerWrap.className).toMatch(/opacity-0/);
     expect(spinnerWrap).toHaveAttribute("aria-hidden", "true");
   });
 
@@ -118,19 +117,19 @@ describe("Button loading", () => {
     const button = screen.getByRole("button", { name: "Save" });
     // Preserve the span type for the inline animation style assertions below.
     const dots = () => /** @type {HTMLSpanElement[]} */ (
-      Array.from(button.querySelectorAll("span.comet-spinner__dot"))
+      Array.from(button.querySelectorAll("span.m-comet-dot"))
     );
     expect(dots()).toHaveLength(8);
     dots().forEach((d) => expect(d.style.animation).not.toBe("none"));
     const wrap = button.querySelector('[data-slot="spinner"]').parentElement;
-    expect(wrap.className).toMatch(/will-change-transform/);
+    expect(wrap.className).toMatch(/opacity-100/);
     rerender(
       <Button size="iconSm" variant="ghost" surface="secondary" aria-label="Save">
         <svg />
       </Button>,
     );
     dots().forEach((d) => expect(d.style.animation).toBe("none"));
-    expect(wrap.className).not.toMatch(/will-change-transform/);
+    expect(wrap.className).toMatch(/opacity-0/);
   });
 
   it("forwards ref and autoFocus to the underlying button element", () => {

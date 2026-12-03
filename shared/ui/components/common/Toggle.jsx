@@ -5,7 +5,7 @@ import { haptic } from "../../utils/haptics";
 import { ICON_SIZE } from "../../lib/ui-tokens";
 
 const toggleTrackVariants = cva(
-  "relative inline-flex h-7 w-12 shrink-0 items-center rounded-pill transition-all ease-[var(--motion-easing-emphasized)] focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 active:scale-95",
+  "m-switch m-state relative inline-flex h-7 w-12 shrink-0 items-center rounded-pill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2",
   {
     variants: {
       checked: {
@@ -90,7 +90,7 @@ export default function Toggle({
         }}
         disabled={disabled}
         className={cn(toggleTrackVariants({ checked, disabled }), checked && checkedTrack)}
-        style={{ transitionDuration: "var(--motion-duration-short4)" }}
+        data-no-press-scale=""
         role="switch"
         aria-checked={checked}
         aria-label={label || "Toggle"}
@@ -99,17 +99,12 @@ export default function Toggle({
         <span
           data-slot="switch-thumb"
           className={cn(
-            "inline-flex h-5 w-5 transform items-center justify-center rounded-full",
+            "m-switch-thumb inline-flex h-5 w-5 items-center justify-center rounded-full",
             thumbClass,
-            "transition-transform ease-[var(--motion-easing-spring)] will-change-transform",
             checked ? "translate-x-6" : "translate-x-1"
           )}
-          style={{ transitionDuration: "var(--motion-duration-medium3)" }}
         >
-          <span
-            key={checked ? "on" : "off"}
-            className="flex h-full w-full items-center justify-center animate-toggle-settle"
-          >
+          <span className="flex h-full w-full items-center justify-center">
             {IconOn && checked && <IconOn size={ICON_SIZE.xs} />}
             {IconOff && !checked && <IconOff size={ICON_SIZE.xs} />}
           </span>

@@ -67,7 +67,7 @@ export default function ImagePreviewPanel({ src, alt, expanded = false }) {
           src={src}
           alt={alt}
           className={cn(
-            "max-w-full object-contain motion-safe:animate-page-enter",
+            "max-w-full object-contain m-late",
             imageMaxHeight,
           )}
         />

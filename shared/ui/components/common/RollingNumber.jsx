@@ -7,12 +7,12 @@ function Digit({ digit }) {
   return (
     <span
       aria-hidden="true"
-      className="inline-block overflow-hidden align-bottom animate-in fade-in duration-150"
+      className="inline-block overflow-hidden align-bottom"
       style={{ height: STEP, lineHeight: STEP }}
     >
       <span
-        className="flex flex-col motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-out"
-        style={{ transform: `translateY(calc(${digit} * -${STEP}))` }}
+        className="m-indicator flex flex-col"
+        style={{ translate: `0 calc(${digit} * -${STEP})` }}
       >
         {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => (
           <span key={d} className="block text-center" style={{ height: STEP }}>{d}</span>

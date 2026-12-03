@@ -632,7 +632,7 @@ describe("DashboardPage", () => {
       stubDashboardFetch({ recents: RECENT_NOTE });
       renderDashboard();
       const recents = await screen.findByRole("heading", { name: "Recents" });
-      expect(columnsAround(recents)).not.toHaveClass("pop-in");
+      expect(columnsAround(recents)).not.toHaveClass("m-late");
     });
 
     it("keeps one column when only Drives is there", async () => {

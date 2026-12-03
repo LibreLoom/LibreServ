@@ -100,6 +100,13 @@ function FaviconColor() {
  */
 function PageOutlet() {
   const location = useLocation();
+  // First paint is still: the first route never fades in. Every route after
+  // it fades through, so a page change reads as a change.
+  const [animateRoutes, setAnimateRoutes] = useState(false);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- enable after the first paint
+    setAnimateRoutes(true);
+  }, []);
   // W16 (luna/perf): a route change starts the timer; PageRendered ends it.
   const firstPath = useRef(location.pathname);
   useLayoutEffect(() => {
@@ -108,7 +115,7 @@ function PageOutlet() {
     perfStart("W16", { fromInput: true, keep: true });
   }, [location.pathname]);
   return (
-    <div key={location.pathname} className="grow w-full">
+    <div key={location.pathname} className={animateRoutes ? "m-page-enter grow w-full" : "grow w-full"}>
       <Suspense fallback={<div className="grid min-h-[50dvh] place-items-center"><Spinner /></div>}>
         <Outlet />
         <PageRendered />

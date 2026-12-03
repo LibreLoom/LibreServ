@@ -9,16 +9,8 @@ const PHASE = {
   EXITING: "exiting",
 };
 
-const getClassName = (phase) => {
-  let className =
-    "loading-bar fixed bottom-0 left-0 right-0 z-[9999] h-1 bg-[var(--color-primary)] overflow-hidden";
-  if (phase === PHASE.ENTERING) {
-    className += " loading-bar-enter";
-  } else if (phase === PHASE.EXITING) {
-    className += " loading-bar-exit";
-  }
-  return className;
-};
+const getClassName = () =>
+  "fixed bottom-0 left-0 right-0 z-[9999] h-1 bg-[var(--color-primary)] overflow-hidden";
 
 export default function LoadingBar() {
   const location = useLocation();
@@ -35,7 +27,7 @@ export default function LoadingBar() {
     if (!bar) return;
 
     // Update DOM classes directly based on phase
-    bar.className = getClassName(newPhase);
+    bar.className = getClassName();
     bar.style.display = newPhase === PHASE.HIDDEN ? "none" : "block";
   }, []);
 
@@ -77,11 +69,11 @@ export default function LoadingBar() {
   return (
     <div
       ref={setBarRef}
-      className={getClassName(PHASE.HIDDEN)}
+      className={getClassName()}
       style={{ display: "none" }}
     >
-      <div className="animate-md-bar-1 absolute left-0 top-0 bottom-0 h-full w-full origin-left bg-[var(--color-accent)]" />
-      <div className="animate-md-bar-2 absolute left-0 top-0 bottom-0 h-full w-full origin-left bg-[var(--color-accent)]" />
+      <div className="m-progress-bar m-progress-bar-1 absolute left-0 top-0 bottom-0 h-full bg-[var(--color-accent)]" />
+      <div className="m-progress-bar m-progress-bar-2 absolute left-0 top-0 bottom-0 h-full bg-[var(--color-accent)]" />
     </div>
   );
 }

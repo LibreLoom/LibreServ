@@ -12,7 +12,7 @@ describe("SlowLoadNotice", () => {
     act(() => vi.advanceTimersByTime(1000));
     const card = screen.getByRole("status");
     expect(card.textContent).toContain("opening a spreadsheet for the first time");
-    expect(card.className).toMatch(/\bpop-in\b/);
+    expect(card.className).toMatch(/\bm-late\b/);
   });
 
   it("falls back to 'file' for non-office names", () => {

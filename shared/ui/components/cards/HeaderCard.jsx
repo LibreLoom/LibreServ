@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
 import { motionIsInstant } from "../../lib/motionPreference.js";
+import { M3_EASING, M3_TIME } from "../../motion/index.js";
 import Card from "./Card";
 
 /** Card `p-5` on each side — content must fit inside the padded area. */
@@ -8,8 +9,8 @@ const CARD_PAD_X = 40;
 /** `gap-3` between title / side chrome in the combined row. */
 const ROW_GAP = 12;
 /** How long the title and `data-header-item` elements take to slide to their new place. */
-const SHIFT_MS = 300;
-const SHIFT_EASING = "cubic-bezier(0.2, 0, 0, 1)";
+const SHIFT_MS = M3_TIME.page;
+const SHIFT_EASING = M3_EASING.emphasizedDecelerate;
 
 /** Extra room required before collapsing a split back to one pill (anti-flicker). */
 const UNSPLIT_SLACK = 24;
@@ -181,7 +182,7 @@ export default function HeaderCard({
     titleClassName,
   );
 
-  const baseCardClass = "border border-primary/30 transition-[border-radius] duration-200 ease-in-out";
+  const baseCardClass = "border border-primary/30";
   const titleCardClass = cn(
     baseCardClass,
     dynamicRounding && !isMultiline && "rounded-pill",

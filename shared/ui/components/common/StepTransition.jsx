@@ -27,15 +27,14 @@ export default function StepTransition({ step, order, children, className = "" }
     setPrevStep(step);
   }
 
-  const slideClass =
-    direction > 0
-      ? "animate-in slide-in-from-right-4 duration-150"
-      : direction < 0
-        ? "animate-in slide-in-from-left-4 duration-150"
-        : "";
+  const slideClass = direction === 0 ? "" : "m-axis-x";
+  const slideStyle =
+    direction === 0
+      ? undefined
+      : /** @type {any} */ ({ "--m-axis-from": direction > 0 ? "16px" : "-16px" });
 
   return (
-    <div key={step} className={cn(slideClass, className)}>
+    <div key={step} className={cn(slideClass, className)} style={slideStyle}>
       {children}
     </div>
   );

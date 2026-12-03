@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "../../../shared/ui/motion/motion.css";
 /* Repo-root shared/ui. One fewer ../ lands in luna/shared/ui, which does not exist, and Tailwind then drops utilities that only live in the shared package (the button press scale). */
 @source "../../../shared/ui";
 
@@ -13,15 +14,6 @@
 @utility settings-scroll-clearance {
   padding-bottom: max(--spacing(24), var(--page-bottom-clearance));
   scroll-padding-bottom: var(--page-bottom-clearance);
-}
-
-/* STILL PASS (temporary): every animation and transition is off while the M3
-   motion system is rebuilt. Removed with the first motion recipe. */
-html[data-motion="off"] *,
-html[data-motion="off"] *::before,
-html[data-motion="off"] *::after {
-  animation: none !important;
-  transition: none !important;
 }
 
 
@@ -224,36 +216,6 @@ textarea::placeholder {
 
 .rounded-card {
   border-radius: var(--radius-card);
-}
-
-/* STILL PASS static fallbacks: the loading indicators keep their shape while
-   their motion is off. Removed with the M3 progress and spinner recipes. */
-.animate-md-bar-1,
-.animate-md-bar-2 {
-  width: 100%;
-}
-
-.comet-spinner {
-  display: inline-grid;
-  grid-template-columns: repeat(3, 1fr);
-  grid-template-rows: repeat(3, 1fr);
-  gap: 12.5%;
-  place-content: center;
-  color: inherit;
-}
-
-.comet-spinner__dot,
-.comet-spinner__center {
-  display: block;
-  width: 100%;
-  aspect-ratio: 1;
-  border-radius: 9999px;
-  background-color: currentColor;
-  opacity: 0.4;
-}
-
-.comet-spinner__center {
-  opacity: 0.1;
 }
 /* Long folders: rows far off screen skip layout and paint until scrolled
    near. The intrinsic height keeps the scrollbar steady; `auto` remembers
