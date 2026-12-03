@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { Check, CircleAlert, Download, Ellipsis, LoaderCircle, RotateCw, Save, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -24,16 +25,9 @@ const editorLayers = [];
 // these values: the menu already has them, and a second Save is never wanted.
 const FRAME_MENU_VALUES = new Set(["save", "share", "close"]);
 
-/**
- * The entrance wait below skips the animation under reduced motion, which a
- * `motion-safe:` class can't express for JS-driven timing.
- */
+/** The entrance wait below skips the animation under reduced motion. */
 function prefersReducedMotion() {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
+  return motionIsInstant();
 }
 
 /**

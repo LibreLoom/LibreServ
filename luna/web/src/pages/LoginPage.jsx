@@ -201,7 +201,7 @@ export default function LoginPage() {
                 </Button>
                 <div
                   className={
-                    "text-secondary overflow-hidden m-clamp m-fade " +
+                    "text-secondary overflow-hidden m-clamp-fade " +
                     (errorStatus ? "mt-4 max-h-96 opacity-100" : "max-h-0 opacity-0")
                   }
                   role="alert"

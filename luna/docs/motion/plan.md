@@ -1,6 +1,6 @@
 # Motion in the Luna web UI
 
-Status: motion is live. The still pass, the shared system, the primitives and the first surface sweep are in. The remaining work is the scan, the reduced-motion pass, the idle-animation check and the last surface details.
+Status: motion is live. The still pass, the shared system, the primitives, the shells, the surface sweep and the motion scan are in. The remaining work is the reduced-motion pass and the idle-animation check on a real build.
 
 Motion explains a change. It never decorates an arrival. Every animation in the
 Luna web UI comes from the shared M3 vocabulary in
@@ -128,7 +128,8 @@ stays still. Insertions and removals still need `m-late` and `usePresence`.
    forms and file operations. Mostly done; the scan and the reduced-motion
    pass will catch the rest.
 6. Enforcement: `scan:motion`, reduced-motion pass, idle-animation performance
-   check.
+   check. The scan is live and runs in the CI static checks; the reduced-motion
+   and idle checks still need a real build.
 
 ## Where the Motion library is still used
 

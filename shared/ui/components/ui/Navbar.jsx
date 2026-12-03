@@ -11,7 +11,6 @@ import { M3_EXIT } from "../../motion/index.js";
 
 const TRANSITION = {
   base: "m-state",
-  full: "m-state m-fade",
 };
 
 const navButtonBaseClasses = cn(
@@ -525,7 +524,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
             >
               <button
                 type="button"
-                className={cn("m-indicator font-semibold", "text-sm", "inline-block", "min-w-[6ch]", "max-w-[18ch]", "truncate", "text-right", TRANSITION.full, (user?.display_name || user?.username) ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1", "translate-y-[-0.5px]")}
+                className={cn("m-morph font-semibold", "text-sm", "inline-block", "min-w-[6ch]", "max-w-[18ch]", "truncate", "text-right", (user?.display_name || user?.username) ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1", "translate-y-[-0.5px]")}
                 aria-label="User menu"
                 aria-haspopup="menu"
                 aria-expanded={isUserMenuOpen}
@@ -547,7 +546,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
               <button
                 ref={userTriggerRef}
                 type="button"
-                className={cn("h-8", "w-8", "rounded-full", "surface-primary", "flex", "items-center", "justify-center", TRANSITION.full, "focus-visible:ring-3", "focus-visible:ring-accent")}
+                className={cn("h-8", "w-8", "rounded-full", "surface-primary", "flex", "items-center", "justify-center", TRANSITION.base, "focus-visible:ring-3", "focus-visible:ring-accent")}
                 aria-label="User menu"
                 aria-haspopup="menu"
                 aria-expanded={isUserMenuOpen}
@@ -640,9 +639,9 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
         aria-expanded={isMobileMenuOpen}
         aria-controls={mobileMenuId}
       >
-        <span className={cn("m-indicator absolute", "w-6", "h-[3px]", "surface-primary", "rounded-full", isMobileMenuOpen ? "translate-y-0 rotate-45" : "{y}")} />
-        <span className={cn("m-indicator m-fade absolute", "w-6", "h-[3px]", "surface-primary", "rounded-full", isMobileMenuOpen ? "opacity-0 scale-0" : "opacity-100 scale-100")} />
-        <span className={cn("m-indicator absolute", "w-6", "h-[3px]", "surface-primary", "rounded-full", isMobileMenuOpen ? "translate-y-0 -rotate-45" : "translate-y-2")} />
+        <span className={cn("m-morph absolute", "w-6", "h-[3px]", "surface-primary", "rounded-full", isMobileMenuOpen ? "translate-y-0 rotate-45" : "-translate-y-2")} />
+        <span className={cn("m-morph absolute", "w-6", "h-[3px]", "surface-primary", "rounded-full", isMobileMenuOpen ? "opacity-0 scale-0" : "opacity-100 scale-100")} />
+        <span className={cn("m-morph absolute", "w-6", "h-[3px]", "surface-primary", "rounded-full", isMobileMenuOpen ? "translate-y-0 -rotate-45" : "translate-y-2")} />
       </button>
       )}
 

@@ -88,23 +88,37 @@
     transition-timing-function: var(--m3-easing-standard);
   }
 
-  /* Press feedback: shrink in place, never translate or resize. */
+  /* Press feedback: shrink in place, never translate or resize. The colour
+     properties are part of the same transition list, so a control that also
+     changes tone on hover does not lose its colour transition. */
   .m-press {
-    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
+    transition-property: color, background-color, border-color, box-shadow, scale;
+    transition-duration: var(--m3-duration-state), var(--m3-duration-state),
+      var(--m3-duration-state), var(--m3-duration-state), var(--m3-duration-press);
+    transition-timing-function: var(--m3-easing-standard), var(--m3-easing-standard),
+      var(--m3-easing-standard), var(--m3-easing-standard), var(--m3-easing-expressive-fast-effects);
   }
   .m-press:active {
     scale: 0.95;
   }
 
   .m-press-row {
-    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
+    transition-property: color, background-color, border-color, box-shadow, scale;
+    transition-duration: var(--m3-duration-state), var(--m3-duration-state),
+      var(--m3-duration-state), var(--m3-duration-state), var(--m3-duration-press);
+    transition-timing-function: var(--m3-easing-standard), var(--m3-easing-standard),
+      var(--m3-easing-standard), var(--m3-easing-standard), var(--m3-easing-expressive-fast-effects);
   }
   .m-press-row:active {
     scale: 0.99;
   }
 
   .m-press-card {
-    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
+    transition-property: color, background-color, border-color, box-shadow, scale;
+    transition-duration: var(--m3-duration-state), var(--m3-duration-state),
+      var(--m3-duration-state), var(--m3-duration-state), var(--m3-duration-press);
+    transition-timing-function: var(--m3-easing-standard), var(--m3-easing-standard),
+      var(--m3-easing-standard), var(--m3-easing-standard), var(--m3-easing-expressive-fast-effects);
   }
   .m-press-card:active {
     scale: 0.97;
@@ -266,6 +280,10 @@
   .m-clamp {
     transition: max-height var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate);
   }
+  .m-clamp-fade {
+    transition: max-height var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
 
   /* Opacity only: a label swapping, a spinner appearing. */
   .m-fade {
@@ -345,13 +363,13 @@
 
   /* A status word conveyor: the old words leave and the new ones arrive. */
   .m-swap-in {
-    animation: m3-swap-in var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate) both;
+    animation: m3-swap-in var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate) backwards;
   }
   .m-swap-out {
     animation: m3-swap-out var(--m3-duration-resize) var(--m3-easing-emphasized-accelerate) both;
   }
   .m-swap-in-back {
-    animation: m3-swap-in-back var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate) both;
+    animation: m3-swap-in-back var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate) backwards;
   }
   .m-swap-out-back {
     animation: m3-swap-out-back var(--m3-duration-resize) var(--m3-easing-emphasized-accelerate) both;
@@ -411,13 +429,13 @@
   /* A route opening: fade through. Opacity only on a whole page; scaling a
      full page blurs text and forces a full-surface layer every frame. */
   .m-page-enter {
-    animation: m3-page-enter var(--m3-duration-page) var(--m3-easing-standard-decelerate) both;
+    animation: m3-page-enter var(--m3-duration-page) var(--m3-easing-standard-decelerate) backwards;
   }
 
   /* A segment or drill-down: shared axis X. Set --m-axis-from to 30px for
      forward, -30px for back. The caller animates only the entering page. */
   .m-axis-x {
-    animation: m3-axis-x var(--m3-duration-page) var(--m3-easing-emphasized-decelerate) both;
+    animation: m3-axis-x var(--m3-duration-page) var(--m3-easing-emphasized-decelerate) backwards;
   }
 
   /* ---------------------------------------------------------------------
@@ -479,6 +497,14 @@
       background-color var(--m3-duration-state) var(--m3-easing-standard);
   }
 
+  /* A shape that morphs: the mobile menu's lines, the user's name rising in. */
+  .m-morph {
+    transition: translate var(--m3-duration-direct) var(--m3-easing-expressive-fast-spatial),
+      rotate var(--m3-duration-direct) var(--m3-easing-expressive-fast-spatial),
+      scale var(--m3-duration-direct) var(--m3-easing-expressive-fast-spatial),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+
   /* A typing cursor. Decoration, so it may run longer than a job animation. */
   .m-caret {
     animation: m3-caret 1s step-end infinite;
@@ -517,7 +543,7 @@
   }
   to {
     opacity: 1;
-    translate: 0 0;
+    translate: none;
   }
 }
 
@@ -562,7 +588,7 @@
     translate: 0 175%;
   }
   to {
-    translate: 0 0;
+    translate: none;
   }
 }
 
@@ -580,7 +606,7 @@
     translate: 0 -175%;
   }
   to {
-    translate: 0 0;
+    translate: none;
   }
 }
 
@@ -755,6 +781,7 @@
   .m-press-card,
   .m-indicator,
   .m-switch-thumb,
+  .m-morph,
   .m-late,
   .m-expand,
   .m-expand-margin,
@@ -762,6 +789,7 @@
   .m-dot,
   .m-toast-row,
   .m-clamp,
+  .m-clamp-fade,
   .m-slide,
   .m-resize-y,
   .m-resize-x,
