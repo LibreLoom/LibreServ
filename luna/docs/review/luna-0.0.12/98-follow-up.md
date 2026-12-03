@@ -43,6 +43,13 @@ Consequences applied here:
    returns a paid or open intent the browser already holds before it refuses a
    closed or full form. The responder lets a paid answer send even when the
    closed or full card would otherwise render.
+6. **A respondent's form is frozen for seven days.** Opening a respond link
+   writes a server-owned snapshot of the exact form file and returns a sealed
+   version token bound to the link. Submit and payment-intent validate against
+   that snapshot, so an owner edit does not change the questions, required
+   answers, formulas or price the respondent already saw. The token expires
+   after seven days; a missing, forged, expired or key-changed version fails
+   closed with a reload message. The live form still decides closed/full.
 
 ## Fixes on this branch
 
@@ -59,6 +66,7 @@ Consequences applied here:
 | `8b131bf16` | R-forms-7 (Yjs): seed matching, clearing, per-id merging and no fallback seed beside peers. |
 | `08411a411` | R-FR-1, R-FR-2, R-FR-3, R-PAY-1 remainder, R-forms-2, R-forms-3, R-PAY-6: durable payment record, shared preflight, edit re-verification, paid rehydration, required visible payment, and an amount-change reset. |
 | `55c186601` | H8 and the no-backcompat sweep: old sidecars are refused; old cloud tables are reset; old condition groups are gone. |
+| `5888e2500` | R-PAY-6 / R-forms-3: the respondent's form, including its price, is frozen for seven days. An owner edit creates a new version for new respondents; the person already filling the form keeps the price they saw. |
 
 ## Verification
 
@@ -72,8 +80,9 @@ Consequences applied here:
 
 ## Still open
 
-- The first charge in the "paid, then the price changed" path is recorded in
-  `form_payments` but is not refunded automatically. Refunds remain a Stripe
-  dashboard action, as the forms plan says.
-- The P2/P3 themes in `99-summary.md` are not part of this follow-up except
-  where they shared a root cause with a P1.
+- A seven-day form version has no explicit owner "revoke old versions" action
+  yet. Deleting the link or the form, or changing the Stripe key, invalidates
+  the old version. The token expiry is the automatic limit.
+- The P2/P3 themes in `99-summary.md` are the next batch. Each is taken only
+  where the benefit is clear and the drawback is not; anything that needs a
+  product call comes back to the owner first.
