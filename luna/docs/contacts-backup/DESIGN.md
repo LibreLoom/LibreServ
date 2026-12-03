@@ -6,6 +6,8 @@ It is a second, independent pipeline beside media backup. Media keeps its curren
 
 No daemon work is required. The feature uses existing endpoints only: private folder creation, chunked uploads with overwrite, file content download, and cross-drive search.
 
+The visual structure and interaction details are in [UI.md](UI.md). This doc covers what the feature does.
+
 ## Decisions
 
 - **Contacts is its own feature.** Its own tab, folder, drive, auto toggle, Wi-Fi and charging switches, status, permission and worker. It can be set up, used and turned off without touching media backup, and the reverse is true.
@@ -13,7 +15,7 @@ No daemon work is required. The feature uses existing endpoints only: private fo
 - **Contact photos are included** in the snapshot and restored. The vCard uses the provider's own export, so photos ride along without a separate format.
 - **Restore merges duplicates.** People already on the phone are matched by phone number or email and receive only the values they are missing. Nothing is overwritten or deleted.
 - **The folder is private by default.** Contacts contain other people's names, numbers, addresses and birthdays. The default folder is created private; choosing a shared folder warns once and is allowed (a household address book is a legitimate choice).
-- **One snapshot per folder.** A second phone using the same folder replaces the first phone's copy. The sidecar records the device so the restore sheet can say whose copy it is. Per-device subfolders are future work.
+- **One snapshot per folder.** A second phone using the same folder replaces the first phone's copy. The sidecar records the device so the restore screen can say whose copy it is. Per-device subfolders are future work.
 - **No history in v1.** The snapshot reflects the phone now. A contact deleted on the phone disappears from the next snapshot. History is future work, and would exclude photos to stay small.
 - **Media has no restore.** The app restores contacts only.
 - **The copy is found automatically.** Restore searches Luna for `contacts.vcf`, reads the sidecar beside it, and offers the copies it finds. The folder picker is the fallback, and also accepts a vCard copied into Luna by hand.
@@ -43,19 +45,21 @@ The rename is a copy sweep, not just a tab label: `Upload automatically` becomes
 
 ### Media backup page
 
-Unchanged in shape: status, `Back up automatically`, `Back up now`, last backup, photo-access card. No Restore card.
+Unchanged in shape: status, `Back up automatically`, `Back up now`, last backup, photo-access card. No Restore card. Background use moves to Settings -> This phone; the page shows a notice when it is off (see [UI.md](UI.md)).
 
 ### Contacts backup page
 
 | State | Heading | Detail |
 | --- | --- | --- |
-| Not set up | "Contacts are not backed up yet." | `Set up contacts backup` |
-| On, idle | "Contacts are up to date." | "Last backup: today, 09:14" |
-| Running | "Copying contacts to Luna..." | progress |
-| Off | "Contacts backup is off." | auto toggle |
+| Not set up | "Not backed up yet." | `Set up contacts backup` |
+| On, idle | "Up to date." | "Last backup today, 09:14" |
+| Running | "Copying to Luna..." | progress |
+| Off | "Backup is off." | auto toggle |
 | No contacts | "No contacts on this phone." | Restore card promoted |
-| Denied | "Luna can't see your contacts." | `Allow access` |
-| Error | "Luna couldn't copy your contacts." | the reason and the next step |
+| Denied | "Contacts can't be backed up yet." | `Allow access` |
+| Error | "Last backup failed." | the reason and the next step |
+
+The status card shows the phone's contact count as a display number when access is granted and the count is above zero. Zero is a text state, not a large 0; no count is shown without `READ_CONTACTS`.
 
 Below the status: `Back up automatically`, `Back up now`, the permission card when needed, and a read-only destination line: "Saved to Phone/Contacts - Private". The line is information; changing the folder happens in Settings.
 
@@ -74,14 +78,14 @@ When the destination is set and the folder has no copy: "No copy in this folder 
 ```text
 Settings
 
-Media backup
+Media backup                      [On]
   Wi-Fi only                  [switch]
   Only while charging         [switch]
   Drive                       Kitchen
   Folder                      Photos
   [ Choose drive and folder ]
 
-Contacts backup
+Contacts backup                   [Off]
   Wi-Fi only                  [switch]
   Only while charging         [switch]
   Drive                       Kitchen
@@ -93,7 +97,7 @@ This phone
   Notifications               Allowed / [Allow]
 ```
 
-The rule that keeps the two sections from feeling like two apps: **Settings answers where and how, the feature page answers whether and now.** The auto toggle and `Back up now` are never duplicated in Settings. Both sections use the same rows in the same order.
+The rule that keeps the two sections from feeling like two apps: **Settings answers where and how, the feature page answers whether and now.** The auto toggle and `Back up now` are never duplicated in Settings. Both sections use the same rows in the same order. Section headers carry an `On`, `Off` or `Not set up` chip ([UI.md](UI.md)).
 
 `This phone` owns the shared grants. Each backup page shows a quiet line when background use is off ("Background use is off, so backups stop when Luna is closed") that opens Settings. Sign out stays in the drawer.
 
@@ -196,7 +200,7 @@ Looking for a copy on Luna...
 
 If none turn up: "No copy found. If your copy is on a drive that isn't plugged in, plug it in and try again." plus `Choose a folder`.
 
-The manual picker uses `FolderPickerActivity` with `pickDrive = true` and a title extra ("Choose the folder with your contacts copy"). It accepts a bare `contacts.vcf` without a sidecar: the sheet then shows the file's modified date and no count, and restore runs without a checksum.
+The manual picker uses `FolderPickerActivity` with `pickDrive = true` and a title extra ("Choose the folder with your contacts copy"). It accepts a bare `contacts.vcf` without a sidecar: the screen then shows the file's modified date and no count, and restore runs without a checksum.
 
 Search is access-checked and private-aware, so the finder only sees copies the signed-in person can read. If the search index is still warming up, or the Luna is too old for the route, the picker is the fallback.
 
@@ -241,15 +245,14 @@ A partial run says what landed: "Luna added 300 contacts, then lost the connecti
 
 ### After a restore
 
-If the copy came from a folder Luna can write to, the last screen offers:
+If the copy came from a folder Luna can write to, the result screen carries a switch, on by default:
 
 ```text
-Keep backing up contacts?
+Keep backing up contacts    [switch]
 Luna will copy this phone's contacts to Phone/Contacts.
-[Back up contacts]  [Not now]
 ```
 
-On by default, one tap to accept. If the folder is read-only, the offer is skipped.
+`Done` applies it. If the folder is read-only, the card is absent.
 
 ## Data on the drive
 
@@ -422,7 +425,7 @@ The snapshot lives in a private folder:
 ### Phase 4: restore (5-7 days)
 
 - New `ContactsFinder`, `ContactsRestore` (planner and writer), `ContactsRestoreJob`.
-- Restore sheet, progress, result, keep-backup offer.
+- Restore screens: finder, confirm, progress, result, keep-backup switch.
 - `AndroidManifest.xml`: `READ_CONTACTS`, `WRITE_CONTACTS`.
 - `app/build.gradle.kts` and `gradle/verification-metadata.xml`: ez-vcard.
 
@@ -465,52 +468,11 @@ CI: `./ci check -r` after edits. A full `./ci run -p luna` only when authorized.
 
 ## Copy
 
-| String | Text |
-| --- | --- |
-| `nav_media_backup` | Media backup |
-| `nav_contacts_backup` | Contacts backup |
-| `contacts_not_set_up` | Contacts are not backed up yet. |
-| `contacts_idle` | Contacts are up to date. |
-| `contacts_running` | Copying contacts to Luna... |
-| `contacts_paused` | Contacts backup is off. |
-| `contacts_none` | No contacts on this phone. |
-| `contacts_setup` | Set up contacts backup |
-| `contacts_restore` | Restore contacts |
-| `contacts_restore_none` | No copy on Luna yet. Back up first. |
-| `restore_title` | Restore %1$d contacts? |
-| `restore_from` | Copy from |
-| `restore_size` | Size |
-| `restore_account` | Save new contacts to |
-| `restore_already` | Already on this phone |
-| `restore_already_value` | Kept, and merged, not duplicated |
-| `restore_photos` | Contact photos |
-| `restore_note` | Nothing on this phone is changed or removed. |
-| `restore_progress` | Restoring contacts... %1$d of %2$d |
-| `restore_done` | %1$d contacts restored. |
-| `restore_added` | Added |
-| `restore_merged` | Merged into contacts already here |
-| `restore_left` | Left alone |
-| `restore_left_help` | These matched more than one person on this phone, or the phone wouldn't let Luna change them. |
-| `restore_retry` | Run it again; the rest will be added. |
-| `restore_keep` | Keep backing up contacts? |
-| `restore_keep_body` | Luna will copy this phone's contacts to %1$s. |
-| `finder_searching` | Looking for a copy on Luna... |
-| `finder_none` | No copy found. If your copy is on a drive that isn't plugged in, plug it in and try again. |
-| `finder_choose` | Choose a folder |
-| `setup_contacts_body` | Keep a copy of your address book on Luna, or put back a copy you already have. |
-| `setup_backup_contacts` | Back up contacts |
-| `setup_restore_contacts` | Restore contacts |
-| `setup_not_now` | Not now |
-| `setup_skip_media` | Skip media for now |
-| `settings_media` | Media backup |
-| `settings_contacts` | Contacts backup |
-| `this_phone` | This phone |
-
-Counts use `<plurals>` for `restore_title` and `restore_done`; the table shows the plural form.
+User-facing copy lives in [UI.md](UI.md#new-strings), which lists the page states, the setup and restore screens, and the error strings. Counts use `<plurals>` for the strings that contain a number.
 
 ## Future work
 
-- **History.** Three monthly copies, exported with `no_photo=1`, so "bring back the person I deleted in March" is possible without storing tens of megabytes per month. Needs a copy picker in the restore sheet.
+- **History.** Three monthly copies, exported with `no_photo=1`, so "bring back the person I deleted in March" is possible without storing tens of megabytes per month. Needs a copy picker on the restore screen.
 - **CardDAV.** If contacts should follow people between phones rather than be restored, Luna becomes the address book server. The vCard file remains the import and export path, so this work is not throwaway.
 - **Calendar.** `.ics` has the same shape with less work.
 - **Per-device folders.** `Phone/<device>/` plus a device picker on restore, for households with more than one phone.
