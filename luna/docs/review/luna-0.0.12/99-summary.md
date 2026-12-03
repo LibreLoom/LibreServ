@@ -5,6 +5,11 @@ Scope: `luna/v0.0.12` (5e8119744, 2026-11-29) through `0850cd91b`
 `review/luna-0.0.12`. Detailed reports are beside this file; findings are
 evidence-based, not copied from the design docs.
 
+**Current state:** `98-follow-up.md` records the decisions taken after this
+summary and the fixes that followed. The no-backcompat rule is in force: old
+sidecars are refused, old cloud tables are reset, and old condition groups are
+no longer read.
+
 Baseline: Rust workspace tests passed (2,302 lunad tests before the fixes).
 The fast tier's web lane failed on the stale `lunad-responses.json` fixture;
 `luna/ci.sh` records that fixture in `lane_check`, while `luna-fast` does not.
