@@ -47,7 +47,7 @@ const COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // a year
 /** Types whose option list can be shown in a random order. */
 const SHUFFLED_TYPES = new Set(["choice", "multi_choice", "dropdown", "ranking"]);
 /** Types answered in a one-line text box, which take a prefilled text as is. */
-const PREFILL_TEXT_TYPES = new Set(["short_text", "long_text", "email", "phone", "url", "password"]);
+const PREFILL_TEXT_TYPES = new Set(["short_text", "long_text", "email", "phone", "url"]);
 /** Types answered with a number, which take a prefilled number. */
 const PREFILL_NUMBER_TYPES = new Set(["number", "rating", "scale", "slider"]);
 
@@ -296,6 +296,21 @@ function saveStoredResponse(token, entry) {
 }
 
 /**
+ * Put a share password on a request without assuming it is Latin-1. `fetch`
+ * rejects a raw header value outside that range, so the bytes go through
+ * base64, the same way the file source sends it.
+ * @param {Record<string, string>} headers
+ * @param {string} [password]
+ */
+function setSharePassword(headers, password) {
+  if (!password) return;
+  const bytes = new TextEncoder().encode(password);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  headers["X-Share-Password-Utf8"] = btoa(binary);
+}
+
+/**
  * Starts a Stripe payment for this respond link. The answers go along so lunad
  * can work out a formula amount itself; the amount on screen is only an estimate.
  * @param {string} token
@@ -316,7 +331,7 @@ async function createPaymentIntent(
     "Content-Type": "application/json",
     Accept: "application/json",
   });
-  if (sharePassword) headers["X-Share-Password"] = sharePassword;
+  setSharePassword(headers, sharePassword);
   const body = { answers };
   if (intentId) body.intent_id = intentId;
   if (version) body.form_version = version;
@@ -754,7 +769,7 @@ function Responder({
     const request = new AbortController();
     let cancelled = false;
     const headers = { Accept: "application/json" };
-    if (sharePassword) headers["X-Share-Password"] = sharePassword;
+    setSharePassword(headers, sharePassword);
     fetch(
       `/s/${encodeURIComponent(token)}/respond?edit_token=${encodeURIComponent(editLinkToken)}`,
       { headers, signal: request.signal },
@@ -959,7 +974,7 @@ function Responder({
         "Content-Type": "application/json",
         Accept: "application/json",
       });
-      if (sharePassword) headers["X-Share-Password"] = sharePassword;
+      setSharePassword(headers, sharePassword);
       const payload = { answers: answersToSend() };
       if (version) payload.form_version = version;
       if (allowEdits) {
@@ -2083,7 +2098,7 @@ async function uploadAnswerFile(token, sharePassword, questionId, file) {
   body.append("question_id", questionId);
   body.append("file", file, /** @type {File} */ (file).name || "signature.png");
   const headers = withCsrfHeaders("POST");
-  if (sharePassword) headers["X-Share-Password"] = sharePassword;
+  setSharePassword(headers, sharePassword);
   const res = await fetch(`/s/${encodeURIComponent(token)}/respond-file`, {
     method: "POST",
     headers,

@@ -169,6 +169,20 @@ fn email_number_other_and_skip_are_enforced() {
 }
 
 #[test]
+fn a_password_question_never_publishes_a_prefill() {
+    let mut doc: Map<String, Value> = serde_json::from_value(json!({
+        "questions": [
+            { "id": "q_1", "type": "password", "label": "PIN", "prefill": "1234" },
+            { "id": "q_2", "type": "short_text", "label": "Name", "prefill": "Ada" }
+        ]
+    }))
+    .unwrap();
+    strip_password_prefills(&mut doc);
+    assert!(doc["questions"][0].get("prefill").is_none());
+    assert_eq!(doc["questions"][1]["prefill"], "Ada");
+}
+
+#[test]
 fn a_hidden_answer_cannot_hide_a_payment_from_a_variable() {
     let doc: Map<String, Value> = serde_json::from_value(json!({
         "questions": [

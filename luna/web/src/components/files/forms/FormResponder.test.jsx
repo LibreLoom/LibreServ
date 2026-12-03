@@ -76,6 +76,20 @@ describe("FormResponder", () => {
     expect(lastPost(fetchMock).form_version).toBe("frozen-1");
   });
 
+  it("sends a share password as UTF-8 base64", async () => {
+    const fetchMock = vi.fn(async () => okJson({ ok: true, id: "r_1" }));
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(FORM, "/s/tok", { sharePassword: "tea ☕" });
+
+    await answerFlowAndSend();
+    const options = fetchMock.mock.calls.at(-1)[1];
+    const expected = btoa(
+      String.fromCharCode(...new TextEncoder().encode("tea ☕")),
+    );
+    expect(options.headers["X-Share-Password-Utf8"]).toBe(expected);
+    expect(options.headers["X-Share-Password"]).toBeUndefined();
+  });
+
   it("edit links open every question on one page and save through the respond endpoint", async () => {
     const fetchMock = vi.fn(async (_url, options = {}) => {
       if (options.method === "POST") {

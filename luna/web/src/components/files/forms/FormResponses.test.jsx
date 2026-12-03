@@ -374,26 +374,28 @@ describe("FormResponses", () => {
 describe("FormResponses search and filters", () => {
   const EMPTY_PAGE = { responses: [], total: 0, next_offset: null, notice: "", revision: null };
 
-  function renderWithSource(formAnswers, props = {}) {
+  function tree(formAnswers, props = {}) {
     const source = { ...driveSource, formAnswers };
-    return render(
-      <ToastProvider>
-        <FileSourceProvider source={source}>
-          <FormResponses
-            driveId="d1"
-            formPath="forms/rsvp.lunaform"
-            questions={QUESTIONS}
-            responses={RESPONSES}
-            total={1}
-            offset={0}
-            pageSize={100}
-            nextOffset={null}
-            summary={SUMMARY}
-            {...props}
-          />
-        </FileSourceProvider>
-      </ToastProvider>,
+    return (
+      <FileSourceProvider source={source}>
+        <FormResponses
+          driveId="d1"
+          formPath="forms/rsvp.lunaform"
+          questions={QUESTIONS}
+          responses={RESPONSES}
+          total={1}
+          offset={0}
+          pageSize={100}
+          nextOffset={null}
+          summary={SUMMARY}
+          {...props}
+        />
+      </FileSourceProvider>
     );
+  }
+
+  function renderWithSource(formAnswers, props = {}) {
+    return render(<ToastProvider>{tree(formAnswers, props)}</ToastProvider>);
   }
 
   it("sends a typed search to the server once typing pauses", async () => {
@@ -412,6 +414,17 @@ describe("FormResponses search and filters", () => {
       ),
     );
     expect(await screen.findByText("No answers match.")).toBeInTheDocument();
+  });
+
+  it("refetches a filtered list when the builder bumps its refresh round", async () => {
+    const formAnswers = vi.fn().mockResolvedValue(EMPTY_PAGE);
+    const view = renderWithSource(formAnswers);
+
+    fireEvent.change(screen.getByLabelText("Search answers"), { target: { value: "Ada" } });
+    await waitFor(() => expect(formAnswers).toHaveBeenCalledTimes(1));
+
+    view.rerender(<ToastProvider>{tree(formAnswers, { refreshRound: 1 })}</ToastProvider>);
+    await waitFor(() => expect(formAnswers).toHaveBeenCalledTimes(2));
   });
 
   it("clears the filters from the empty state and shows the table again", async () => {

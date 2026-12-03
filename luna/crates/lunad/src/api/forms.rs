@@ -1040,6 +1040,21 @@ fn strip_unsafe_publishable_keys(body: &mut Map<String, Value>) {
     }
 }
 
+/// A password question's starting answer is never published. The builder no
+/// longer offers one; this also covers a hand-edited form.
+fn strip_password_prefills(body: &mut Map<String, Value>) {
+    let Some(Value::Array(questions)) = body.get_mut("questions") else {
+        return;
+    };
+    for question in questions {
+        if let Some(obj) = question.as_object_mut()
+            && obj.get("type").and_then(Value::as_str) == Some("password")
+        {
+            obj.remove("prefill");
+        }
+    }
+}
+
 /// `GET /s/{token}` for a respond link: hand the SPA the form document as
 /// `kind: "form"`. Never response data, never edit hashes — the form file
 /// doesn't contain them and we whitelist the envelope keys anyway. Call this
@@ -1088,6 +1103,7 @@ pub fn public_form_document(
         }
     }
     strip_unsafe_publishable_keys(&mut body);
+    strip_password_prefills(&mut body);
     let count = open_store_read(&form.db)?
         .map(|store| store.live_count())
         .transpose()
@@ -4417,6 +4433,25 @@ async fn member_form_file(
     };
     let doc = read_form_document(&form.path)?;
     if question_images(&doc).contains(name) {
+        return serve_form_file(&form, name);
+    }
+    // A file answer is part of reading the answers, so Read access is enough.
+    // Only a name that really appears in an answer is served this way; any
+    // other file in the form folder still needs Write.
+    let file_questions: Vec<String> = form_questions(&doc)
+        .into_iter()
+        .filter(|question| {
+            matches!(
+                question.get("type").and_then(Value::as_str),
+                Some("file" | "multi_file" | "signature")
+            )
+        })
+        .filter_map(|question| question.get("id").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    if let Ok(Some(store)) = open_store_read(&form.db)
+        && store.has_attachment(name, &file_questions).unwrap_or(false)
+    {
         return serve_form_file(&form, name);
     }
     let form = member_managed_form(&state, &user, &q.drive_id, &q.path)?;

@@ -269,6 +269,7 @@ function BuilderSession({
   const [tab, setTab] = useState(/** @type {"questions" | "responses"} */ ("questions"));
   /** First response shown on the page; the query key follows it. */
   const [pageOffset, setPageOffset] = useState(0);
+  const [responsesRefresh, setResponsesRefresh] = useState(0);
   const [dbEditor, setDbEditor] = useState(
     /** @type {null | { bytes: Uint8Array, revision: number }} */ (null),
   );
@@ -319,6 +320,9 @@ function BuilderSession({
           queryClient.invalidateQueries({ queryKey: summaryKey });
           queryClient.invalidateQueries({ queryKey: ["form-usage", scope, path] });
           const view = responsesViewRef.current;
+          // The filtered Responses list owns its own fetch, so a round bump
+          // is what makes a live answer appear there too.
+          setResponsesRefresh((round) => round + 1);
           if (!view.open) return;
           queryClient.invalidateQueries({
             queryKey: [...responsesKey, view.offset],
@@ -934,7 +938,9 @@ function BuilderSession({
                   openingDatabase={dbOpening}
                   onOpenDatabase={openDatabase}
                   onPageChange={setPageOffset}
+                  refreshRound={responsesRefresh}
                   onRefresh={() => {
+                    setResponsesRefresh((round) => round + 1);
                     queryClient.invalidateQueries({
                       queryKey: [...responsesKey, pageOffset],
                     });

@@ -2,6 +2,7 @@ import { useState } from "react";
 import PropTypes from "prop-types";
 import { SlidersHorizontal } from "lucide-react";
 import ConfirmModal from "@libreloom/ui/components/cards/ConfirmModal.jsx";
+import { NESTED_OVERLAY_CLASS } from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
 import SettingsCard from "@libreloom/ui/components/settings/SettingsCard.jsx";
@@ -196,6 +197,7 @@ export default function FormBehaviorSettings({ settings, canWrite, onSetting }) 
         />
       </SettingsRow>
       <ConfirmModal
+        overlayClassName={NESTED_OVERLAY_CLASS}
         open={pendingDays !== null}
         onClose={cancelDays}
         onConfirm={confirmDays}

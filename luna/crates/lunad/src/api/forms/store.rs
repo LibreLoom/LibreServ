@@ -567,6 +567,37 @@ impl FormStore {
         spent_payment(&self.conn, payment_id)
     }
 
+    /// Does any answer to one of `question_ids` name this attachment? Used to
+    /// let a Read-only member open a file answer without opening every other
+    /// file in the form's folder.
+    pub fn has_attachment(&self, name: &str, question_ids: &[String]) -> Result<bool> {
+        if question_ids.is_empty() {
+            return Ok(false);
+        }
+        let ids = serde_json::to_string(question_ids)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT value FROM answers
+              WHERE question_id IN (SELECT value FROM json_each(?1))
+                AND value LIKE '%' || ?2 || '%'",
+        )?;
+        let rows = stmt.query_map(params![ids, name], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            let text = row?;
+            let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let found = match value {
+                Value::String(stored) => stored == name,
+                Value::Array(items) => items.iter().any(|item| item.as_str() == Some(name)),
+                _ => false,
+            };
+            if found {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// One live response by id, or `None` when it was deleted.
     pub fn get(&self, id: &str) -> Result<Option<StoredResponse>> {
         let head: Option<(String, String, i64, i64, Option<String>)> = self
@@ -1500,6 +1531,35 @@ mod tests {
 
     fn purged_ids(rows: Vec<StoredResponse>) -> Vec<String> {
         rows.into_iter().map(|r| r.id).collect()
+    }
+
+    #[test]
+    fn an_answer_attachment_is_found_only_under_its_question() {
+        let (_dir, mut store) = number_store();
+        store
+            .insert_with_numbers(
+                "r1",
+                "h",
+                1,
+                &answers(&[("f", json!(["0123456789abcdef.png"]))]),
+                &[],
+            )
+            .unwrap();
+        assert!(
+            store
+                .has_attachment("0123456789abcdef.png", &["f".to_string()])
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_attachment("0123456789abcdef.png", &["other".to_string()])
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_attachment("fedcba9876543210.png", &["f".to_string()])
+                .unwrap()
+        );
     }
 
     #[test]

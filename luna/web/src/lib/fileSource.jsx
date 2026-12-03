@@ -239,6 +239,11 @@ function summaryPayload(data) {
                   .filter((v) => v && typeof v === "object" && "value" in v)
                   .map((v) => ({ value: v.value, count: Number(v.count) || 0 }))
               : [],
+            // Matrix and ranking answers are folded into objects by lunad.
+            // Dropping them made the summary say "No answers yet" next to a
+            // nonzero count.
+            ...(q.matrix && typeof q.matrix === "object" ? { matrix: q.matrix } : {}),
+            ...(q.ranking && typeof q.ranking === "object" ? { ranking: q.ranking } : {}),
           }))
       : [],
   };
