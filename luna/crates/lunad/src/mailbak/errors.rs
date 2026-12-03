@@ -59,6 +59,11 @@ pub enum MailbakError {
     /// A sync or commit already holds the file.
     #[error("Luna is already working on this backup. Try again in a moment.")]
     Busy,
+    /// The server answered one command with more bytes than Luna buffers.
+    /// The run stops, but the caller records the batch as skipped and moves
+    /// the folder's mark past it so the same batch is not retried forever.
+    #[error("the mail server sent an answer larger than Luna accepts")]
+    ReplyTooLarge,
     /// A failure Luna has no plain explanation for. The detail stays in
     /// `Display` for the log; [`MailbakError::message`] answers the person.
     #[error("{0}")]
@@ -80,7 +85,7 @@ impl MailbakError {
             Self::NotSetUp => "not_set_up",
             Self::NeedsReconnect => "needs_reconnect",
             Self::Busy => "busy",
-            Self::Internal(_) => "internal",
+            Self::ReplyTooLarge | Self::Internal(_) => "internal",
         }
     }
 
@@ -98,7 +103,7 @@ impl MailbakError {
             | Self::YahooUseAppPassword
             | Self::TokenExpired => StatusCode::UNAUTHORIZED,
             Self::NotSetUp | Self::NeedsReconnect | Self::Busy => StatusCode::CONFLICT,
-            Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::ReplyTooLarge | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -107,7 +112,7 @@ impl MailbakError {
     /// log and answer with a plain sentence here.
     pub fn message(&self) -> String {
         match self {
-            Self::Internal(_) => INTERNAL_ERROR_MSG.to_string(),
+            Self::ReplyTooLarge | Self::Internal(_) => INTERNAL_ERROR_MSG.to_string(),
             Self::CertificateNotTrusted {
                 can_trust: false, ..
             } => {
@@ -144,7 +149,7 @@ mod tests {
     use super::*;
 
     /// Every variant, with the code and status from the contract.
-    fn samples() -> [(MailbakError, &'static str, u16); 12] {
+    fn samples() -> [(MailbakError, &'static str, u16); 13] {
         [
             (
                 MailbakError::NoMailServers {
@@ -184,6 +189,7 @@ mod tests {
             (MailbakError::NotSetUp, "not_set_up", 409),
             (MailbakError::NeedsReconnect, "needs_reconnect", 409),
             (MailbakError::Busy, "busy", 409),
+            (MailbakError::ReplyTooLarge, "internal", 500),
             (MailbakError::Internal("disk full".into()), "internal", 500),
         ]
     }

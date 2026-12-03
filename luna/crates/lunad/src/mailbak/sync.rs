@@ -42,6 +42,12 @@ use crate::secrets;
 /// cannot hold a huge literal and a killed run only re-reads a little.
 const BATCH: usize = 50;
 
+/// Message bodies to ask for in one `FETCH`. The client refuses a reply above
+/// 256 MiB, so a count-only batch of 50 large messages can wedge a folder. The
+/// size pass splits it by bytes first; this leaves room for the reply's lines
+/// and for a server whose reported size is a little low.
+const FETCH_BYTES: u64 = 128 * 1024 * 1024;
+
 /// Below this much free memory a batch waits instead of starting.
 const MIN_FREE_BYTES: u64 = 320 * 1024 * 1024;
 
@@ -632,35 +638,101 @@ fn fetch_and_store<T: Transport>(
 ) -> Result<(), MailbakError> {
     for batch in uids.chunks(BATCH) {
         pause_between_batches();
-        let report = client.uid_fetch_body_report(batch)?;
-        // Sync moves past these UIDs, so write them down: the file is the only
-        // place that can say these messages are missing from the backup.
-        if !report.too_large.is_empty() {
-            store.record_skipped(folder_id, &report.too_large, unix_now())?;
-            result.too_large += report.too_large.len();
-        }
-        let fetches = report.fetched;
-        let returned: HashSet<u32> = fetches.iter().map(|fetch| fetch.uid).collect();
-        // The client leaves a message above the literal cap out of the answer.
-        result.skipped += batch.iter().filter(|uid| !returned.contains(uid)).count();
-        let mut messages: Vec<NewMessage> = Vec::with_capacity(fetches.len());
-        for fetch in &fetches {
-            let mut message = new_message(folder_id, fetch);
-            if message.date == 0 {
-                // No Date header: the server's INTERNALDATE is the only date
-                // there is. One extra tiny fetch, only for such a message.
-                message.date = internal_date(client, fetch.uid).unwrap_or(0);
+        let sizes = match client.uid_fetch_sizes(batch) {
+            Ok(sizes) => sizes,
+            Err(MailbakError::ReplyTooLarge) => {
+                // The size answer itself was too large. Record the batch as
+                // missing and move past it, so the next run cannot ask for the
+                // same bytes again.
+                let skipped: Vec<(u32, u64)> = batch.iter().map(|uid| (*uid, 0)).collect();
+                store.record_skipped(folder_id, &skipped, unix_now())?;
+                if let Some(last) = batch.iter().copied().max() {
+                    store.set_last_uid(folder_id, last)?;
+                }
+                return Err(MailbakError::ReplyTooLarge);
             }
-            messages.push(message);
+            Err(err) => return Err(err),
+        };
+        // A UID the server did not answer is not fetched; it is missing from
+        // the backup and the count below records it.
+        let known: HashSet<u32> = sizes.iter().map(|(uid, _)| *uid).collect();
+        result.skipped += batch.iter().filter(|uid| !known.contains(uid)).count();
+        for group in byte_batches(&sizes, FETCH_BYTES) {
+            pause_between_batches();
+            let report = match client.uid_fetch_body_report(&group) {
+                Ok(report) => report,
+                Err(MailbakError::ReplyTooLarge) => {
+                    let skipped: Vec<(u32, u64)> = sizes
+                        .iter()
+                        .filter(|(uid, _)| group.contains(uid))
+                        .copied()
+                        .collect();
+                    store.record_skipped(folder_id, &skipped, unix_now())?;
+                    if let Some(last) = group.iter().copied().max() {
+                        store.set_last_uid(folder_id, last)?;
+                    }
+                    return Err(MailbakError::ReplyTooLarge);
+                }
+                Err(err) => return Err(err),
+            };
+            // Sync moves past these UIDs, so write them down: the file is the
+            // only place that can say these messages are missing from the
+            // backup.
+            if !report.too_large.is_empty() {
+                store.record_skipped(folder_id, &report.too_large, unix_now())?;
+                result.too_large += report.too_large.len();
+            }
+            let fetches = report.fetched;
+            let returned: HashSet<u32> = fetches.iter().map(|fetch| fetch.uid).collect();
+            // The client leaves a message above the literal cap out of the
+            // answer.
+            result.skipped += group.iter().filter(|uid| !returned.contains(uid)).count();
+            let mut messages: Vec<NewMessage> = Vec::with_capacity(fetches.len());
+            for fetch in &fetches {
+                let mut message = new_message(folder_id, fetch);
+                if message.date == 0 {
+                    // No Date header: the server's INTERNALDATE is the only
+                    // date there is. One extra tiny fetch, only for such a
+                    // message.
+                    message.date = internal_date(client, fetch.uid).unwrap_or(0);
+                }
+                messages.push(message);
+            }
+            let ids = store.insert_messages(&messages)?;
+            let inserted = ids.iter().filter(|id| id.is_some()).count();
+            // `None` means the message is tombstoned: the person deleted it
+            // from this backup, so it must not come back.
+            result.skipped += messages.len() - inserted;
+            result.fetched += inserted;
         }
-        let ids = store.insert_messages(&messages)?;
-        let inserted = ids.iter().filter(|id| id.is_some()).count();
-        // `None` means the message is tombstoned: the person deleted it from
-        // this backup, so it must not come back.
-        result.skipped += messages.len() - inserted;
-        result.fetched += inserted;
     }
     Ok(())
+}
+
+/// Split one count-sized batch into groups whose reported body bytes fit in
+/// `budget`. An unknown size is fetched alone, so a server that omits
+/// `RFC822.SIZE` cannot recreate the aggregate overrun.
+fn byte_batches(sizes: &[(u32, u64)], budget: u64) -> Vec<Vec<u32>> {
+    let mut groups = Vec::new();
+    let mut current = Vec::new();
+    let mut bytes = 0u64;
+    for (uid, size) in sizes {
+        let size = if *size == 0 {
+            budget.saturating_add(1)
+        } else {
+            *size
+        };
+        if !current.is_empty() && bytes.saturating_add(size) > budget {
+            groups.push(std::mem::take(&mut current));
+            bytes = 0;
+        }
+        current.push(*uid);
+        bytes = bytes.saturating_add(size);
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
 }
 
 /// Ask the server when it received one message, for mail with no Date header.
@@ -1056,6 +1128,19 @@ mod tests {
 
     fn open_scripted(server: &FakeServer) -> Result<Client<TcpStream>, MailbakError> {
         Ok(server.client())
+    }
+
+    #[test]
+    fn body_fetches_are_split_by_reported_bytes() {
+        let sizes = [(1, 60), (2, 60), (3, 60), (4, 200)];
+        assert_eq!(
+            byte_batches(&sizes, 128),
+            vec![vec![1, 2], vec![3], vec![4]]
+        );
+
+        // An unknown size is fetched alone, so it cannot hide an overrun.
+        let sizes = [(1, 0), (2, 60), (3, 60)];
+        assert_eq!(byte_batches(&sizes, 128), vec![vec![1], vec![2, 3]]);
     }
 
     #[test]
