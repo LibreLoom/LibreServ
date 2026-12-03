@@ -138,6 +138,64 @@ async fn respond_get_serves_the_form_not_the_bytes() {
 }
 
 #[tokio::test]
+async fn a_frozen_form_answers_against_the_version_the_person_loaded() {
+    let mount = tempfile::tempdir().unwrap();
+    let path = mount.path().join("rsvp.lunaform");
+    let base = FORM_DOC.replace("\"responseLimit\": \"one\", ", "");
+    std::fs::write(&path, &base).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "rsvp.lunaform", crate::access::CAP_RESPOND);
+
+    let res = call(&app, req(Method::GET, &format!("/s/{token}"), "")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let loaded = body_json(res).await;
+    let version = loaded["form_version"].as_str().unwrap().to_string();
+    assert!(!version.is_empty());
+
+    // The owner adds a required question after the person loaded the form.
+    let changed = base.replace(
+        "\"questions\": [",
+        "\"questions\": [ { \"id\": \"q_new\", \"type\": \"short_text\", \"label\": \"New required\", \"required\": true },",
+    );
+    std::fs::write(&path, changed).unwrap();
+
+    // The frozen version still accepts the answers the person saw.
+    let body = format!(r#"{{"answers":{{"q_1":"Yes"}},"form_version":"{version}"}}"#);
+    let res = call(
+        &app,
+        req(Method::POST, &format!("/s/{token}/respond"), &body),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "{:?}", body_json(res).await);
+
+    // A tampered version token is refused, not silently replaced.
+    let mut bad = version.into_bytes();
+    if let Some(first) = bad.first_mut() {
+        *first = if *first == b'A' { b'B' } else { b'A' };
+    }
+    let bad = String::from_utf8(bad).unwrap();
+    let body = format!(r#"{{"answers":{{"q_1":"Yes"}},"form_version":"{bad}"}}"#);
+    let res = call(
+        &app,
+        req(Method::POST, &format!("/s/{token}/respond"), &body),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    // Without the version, the current form requires the new question.
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{token}/respond"),
+            r#"{"answers":{"q_1":"Yes"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn respond_stores_sqlite_and_edits_reuse_the_id() {
     let mount = tempfile::tempdir().unwrap();
     std::fs::write(mount.path().join("rsvp.lunaform"), FORM_DOC).unwrap();

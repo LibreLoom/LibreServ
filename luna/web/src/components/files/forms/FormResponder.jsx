@@ -302,18 +302,28 @@ function saveStoredResponse(token, entry) {
  * @param {Record<string, unknown>} answers
  * @param {string} [sharePassword]
  * @param {string} [intentId] a payment this browser already started; lunad hands it back when it still fits
+ * @param {string} [version] the frozen form this browser loaded
  * @returns {Promise<{ id?: string, paid?: boolean, client_secret: string, publishable_key: string, amount_label?: string }>}
  */
-async function createPaymentIntent(token, answers, sharePassword = "", intentId = "") {
+async function createPaymentIntent(
+  token,
+  answers,
+  sharePassword = "",
+  intentId = "",
+  version = "",
+) {
   const headers = withCsrfHeaders("POST", {
     "Content-Type": "application/json",
     Accept: "application/json",
   });
   if (sharePassword) headers["X-Share-Password"] = sharePassword;
+  const body = { answers };
+  if (intentId) body.intent_id = intentId;
+  if (version) body.form_version = version;
   const res = await fetch(`/s/${encodeURIComponent(token)}/payment-intent`, {
     method: "POST",
     headers,
-    body: JSON.stringify(intentId ? { answers, intent_id: intentId } : { answers }),
+    body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.client_secret) {
@@ -448,6 +458,7 @@ function responsePreview(entry, questions) {
  *   token: string,
  *   form: { title?: string, description?: string, questions?: object[], settings?: object },
  *   sharePassword?: string,
+ *   version?: string,
  *   accepting?: boolean,
  *   full?: boolean,
  *   closedMessage?: string,
@@ -465,6 +476,7 @@ FormResponder.propTypes = {
   token: PropTypes.string.isRequired,
   form: PropTypes.object.isRequired,
   sharePassword: PropTypes.string,
+  version: PropTypes.string,
   accepting: PropTypes.bool,
   full: PropTypes.bool,
   closedMessage: PropTypes.string,
@@ -474,6 +486,7 @@ function Responder({
   token,
   form,
   sharePassword = "",
+  version = "",
   accepting = true,
   full = false,
   closedMessage = "",
@@ -948,6 +961,7 @@ function Responder({
       });
       if (sharePassword) headers["X-Share-Password"] = sharePassword;
       const payload = { answers: answersToSend() };
+      if (version) payload.form_version = version;
       if (allowEdits) {
         payload.edit_token = tokenToUse;
         if (responseId) payload.response_id = responseId;
@@ -1164,7 +1178,7 @@ function Responder({
                             onAnswer={setAnswer}
                             onUploadBusy={onUploadBusy}
                             payment={question.type === "payment" ? {
-                              createIntent: ({ intentId } = { intentId: "" }) => createPaymentIntent(token, answersToSend(), sharePassword, intentId),
+                              createIntent: ({ intentId } = { intentId: "" }) => createPaymentIntent(token, answersToSend(), sharePassword, intentId, version),
                               amountLabel: paymentLabels[question.id] || "",
                               intentId: payments[question.id]?.intentId || "",
                               onIntent: (intentId) => updatePayments((prev) => (

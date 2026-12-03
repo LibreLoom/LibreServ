@@ -29,7 +29,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use serde::Deserialize;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::io::Write;
 use std::net::SocketAddr;
@@ -77,6 +78,23 @@ const FORM_DOC_VERSION: i64 = 4;
 
 /// A form is a hand-editable JSON file — refuse absurdly large ones.
 const MAX_FORM_BYTES: u64 = 1024 * 1024;
+
+/// A respondent gets the exact form they loaded for this long. The token is
+/// sealed to this Luna and bound to the link, so a version is not a reusable
+/// capability for another form.
+const FORM_VERSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
+/// Small clock allowance when checking a token's issue time.
+const FORM_VERSION_SKEW_SECS: i64 = 5 * 60;
+/// Snapshots live twice the token window, so a token issued near the end of
+/// the window still finds the file it names. The token itself still expires
+/// after [`FORM_VERSION_TTL_SECS`].
+const FORM_VERSION_SNAPSHOT_TTL_SECS: i64 = FORM_VERSION_TTL_SECS * 2;
+/// Folder inside the form's own files folder holding frozen versions.
+const FORM_VERSION_DIR: &str = ".versions";
+/// Cap the snapshots per form even if a form is edited very often.
+const FORM_VERSION_MAX_FILES: usize = 500;
+/// Seal purpose for a frozen form version.
+const FORM_VERSION_PURPOSE: &str = "form-version";
 /// Answer payloads are small — a long-text essay is still kilobytes.
 const RESPOND_BODY_BYTES: usize = 256 * 1024;
 /// One text answer, in bytes. Far past any real essay; a submission is not a
@@ -469,13 +487,25 @@ fn read_form_document(path: &FsPath) -> Result<Map<String, Value>, (StatusCode, 
             "This form file is too large for Luna to open.",
         ));
     }
-    let text = std::fs::read_to_string(path).map_err(|_| {
+    let bytes = std::fs::read(path).map_err(|_| {
         json_error(
             StatusCode::NOT_FOUND,
             "This form isn't available right now.",
         )
     })?;
-    let doc: Value = serde_json::from_str(&text).map_err(|_| {
+    parse_form_bytes(&bytes)
+}
+
+/// Parse and validate one form document, whether it came from the live file
+/// or from a frozen version snapshot.
+fn parse_form_bytes(bytes: &[u8]) -> Result<Map<String, Value>, (StatusCode, Json<Value>)> {
+    if bytes.len() > MAX_FORM_BYTES as usize {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "This form file is too large for Luna to open.",
+        ));
+    }
+    let doc: Value = serde_json::from_slice(bytes).map_err(|_| {
         json_error(
             StatusCode::BAD_REQUEST,
             "This form file is damaged. Ask the person who shared it to check it.",
@@ -497,6 +527,205 @@ fn read_form_document(path: &FsPath) -> Result<Map<String, Value>, (StatusCode, 
         ));
     }
     Ok(obj)
+}
+
+/// A signed reference to one frozen form document.
+#[derive(Debug, Serialize, Deserialize)]
+struct FormVersion {
+    link_id: String,
+    hash: String,
+    /// The form's payment tag at issue time. Empty when it had no key. A
+    /// payment route refuses an old version after the key changes.
+    form_tag: String,
+    issued_at: i64,
+}
+
+fn form_version_dir(form: &FormLoc) -> PathBuf {
+    form.files.join(FORM_VERSION_DIR)
+}
+
+fn form_version_gone() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::CONFLICT,
+        "This form changed. Reload it and try again.",
+    )
+}
+
+fn form_payment_changed() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::CONFLICT,
+        "This form's payment setup changed. Reload it and try again.",
+    )
+}
+
+fn internal_form_error() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Luna could not open this form right now. Try again.",
+    )
+}
+
+/// Freeze one form document. The file is addressed by its own hash and is
+/// never overwritten; a missing or corrupt snapshot fails closed.
+fn save_form_version(
+    form: &FormLoc,
+    hash: &str,
+    bytes: &[u8],
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let dir = form_version_dir(form);
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        tracing::warn!(error = %e, path = %dir.display(), "could not create the form version folder");
+        internal_form_error()
+    })?;
+    let path = dir.join(format!("{hash}.json"));
+    if let Ok(meta) = std::fs::symlink_metadata(&path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(internal_form_error());
+    }
+    // Refresh an unchanged snapshot at most hourly, so a form that stays the
+    // same for a long time does not get pruned out from under a fresh token.
+    let fresh = std::fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age < std::time::Duration::from_secs(60 * 60));
+    if !fresh {
+        crate::secrets::write_private_file(&path, bytes).map_err(|e| {
+            tracing::warn!(error = %e, path = %path.display(), "could not write a form version");
+            internal_form_error()
+        })?;
+    }
+    prune_form_versions(&dir);
+    Ok(())
+}
+
+/// Best effort: drop snapshots past the seven-day window, then the oldest
+/// files above the per-form cap. The live version is re-saved on the next load.
+fn prune_form_versions(dir: &FsPath) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let cutoff = std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(
+        FORM_VERSION_SNAPSHOT_TTL_SECS as u64,
+    ));
+    let mut kept: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if cutoff.is_some_and(|cutoff| modified < cutoff) {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        kept.push((modified, path));
+    }
+    if kept.len() <= FORM_VERSION_MAX_FILES {
+        return;
+    }
+    kept.sort_by_key(|(modified, _)| *modified);
+    for (_, path) in kept.iter().take(kept.len() - FORM_VERSION_MAX_FILES) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// A sealed token naming one frozen form version for one respond link.
+fn form_version_token(
+    state: &AppState,
+    link: &db::AccessLinkRow,
+    hash: &str,
+    form_tag: &str,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let payload = FormVersion {
+        link_id: link.id.clone(),
+        hash: hash.to_string(),
+        form_tag: form_tag.to_string(),
+        issued_at: crate::db::now_unix(),
+    };
+    let bytes = serde_json::to_vec(&payload).map_err(|_| internal_form_error())?;
+    let sealed =
+        crate::secrets::seal(&state.data_dir, FORM_VERSION_PURPOSE, &bytes).map_err(|e| {
+            tracing::warn!(error = %e, "could not seal a form version");
+            internal_form_error()
+        })?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sealed))
+}
+
+/// Open a token and check it belongs to this link and is still inside the
+/// seven-day window. A forged, expired or foreign token is `None`.
+fn open_form_version(
+    state: &AppState,
+    link: &db::AccessLinkRow,
+    token: &str,
+) -> Result<Option<FormVersion>, (StatusCode, Json<Value>)> {
+    let Ok(sealed) =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token.trim().as_bytes())
+    else {
+        return Ok(None);
+    };
+    let opened =
+        crate::secrets::open(&state.data_dir, FORM_VERSION_PURPOSE, &sealed).map_err(|e| {
+            tracing::warn!(error = %e, "could not open a form version token");
+            internal_form_error()
+        })?;
+    let Some(opened) = opened else {
+        return Ok(None);
+    };
+    let Ok(version) = serde_json::from_slice::<FormVersion>(&opened) else {
+        return Ok(None);
+    };
+    if version.link_id != link.id {
+        return Ok(None);
+    }
+    let now = crate::db::now_unix();
+    if version.issued_at > now.saturating_add(FORM_VERSION_SKEW_SECS)
+        || version.issued_at < now.saturating_sub(FORM_VERSION_TTL_SECS)
+    {
+        return Ok(None);
+    }
+    Ok(Some(version))
+}
+
+/// Load the frozen document a token names. The hash is checked against the
+/// bytes, so a changed snapshot is refused rather than trusted.
+fn load_form_version(
+    form: &FormLoc,
+    version: &FormVersion,
+) -> Result<Map<String, Value>, (StatusCode, Json<Value>)> {
+    let well_formed =
+        version.hash.len() == 64 && version.hash.bytes().all(|b| b.is_ascii_hexdigit());
+    if !well_formed {
+        return Err(form_version_gone());
+    }
+    let path = form_version_dir(form).join(format!("{}.json", version.hash));
+    let meta = std::fs::symlink_metadata(&path).map_err(|_| form_version_gone())?;
+    if meta.file_type().is_symlink() {
+        return Err(form_version_gone());
+    }
+    let bytes = std::fs::read(&path).map_err(|_| form_version_gone())?;
+    let actual = blake3::hash(&bytes).to_hex().to_string();
+    if actual != version.hash {
+        return Err(form_version_gone());
+    }
+    parse_form_bytes(&bytes)
+}
+
+/// The current form's payment tag, or empty when it has no usable key.
+fn current_form_payment_tag(state: &AppState, form: &FormLoc) -> String {
+    match load_payment_key(state, form) {
+        Ok(Some(stored))
+            if stripe_key::key_mode(stored.key.as_str()) != stripe_key::KeyMode::Invalid =>
+        {
+            payment_form_tag(&stored.form_tag)
+        }
+        Ok(_) => String::new(),
+        Err(error) => {
+            tracing::warn!(error = ?error, "could not read a form's payment key while freezing its version");
+            String::new()
+        }
+    }
 }
 
 /// Whether the form is still accepting answers. Missing `settings.collecting`
@@ -818,8 +1047,7 @@ fn strip_unsafe_publishable_keys(body: &mut Map<String, Value>) {
 pub fn public_form_document(
     state: &AppState,
     ip: &str,
-    drive_id: &str,
-    path: &str,
+    link: &db::AccessLinkRow,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     // Every open re-reads the answers to count them, so a page-refresh loop is
     // bounded per address like the answer routes themselves.
@@ -833,9 +1061,19 @@ pub fn public_form_document(
                 "Luna couldn't open this form right now. Try again.",
             )
         })?;
-        resolve_form(&conn, drive_id, path)?
+        resolve_form(&conn, &link.drive_id, &link.path)?
     };
-    let doc = read_form_document(&form.path)?;
+    let bytes = std::fs::read(&form.path).map_err(|_| {
+        json_error(
+            StatusCode::NOT_FOUND,
+            "This form isn't available right now.",
+        )
+    })?;
+    let doc = parse_form_bytes(&bytes)?;
+    let hash = blake3::hash(&bytes).to_hex().to_string();
+    save_form_version(&form, &hash, &bytes)?;
+    let form_tag = current_form_payment_tag(state, &form);
+    let form_version = form_version_token(state, link, &hash, &form_tag)?;
     let mut body = Map::new();
     for key in [
         "version",
@@ -861,6 +1099,7 @@ pub fn public_form_document(
         "kind": "form",
         "permission": PERMISSION_RESPOND,
         "form": Value::Object(body),
+        "form_version": form_version,
         "accepting": closed.is_none(),
         "full": full,
         "closed_message": closed.unwrap_or_else(|| {
@@ -2946,6 +3185,10 @@ struct RespondSubmit {
     edit_token: Option<String>,
     /// Present when the respondent is re-editing a known response.
     response_id: Option<String>,
+    /// The frozen form the browser loaded. When present, answers are checked
+    /// against this version, not the current file.
+    #[serde(default)]
+    form_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2999,7 +3242,28 @@ async fn respond_submit_inner(
         resolve_form(&conn, &link.drive_id, &link.path)?
     };
     let form_path = form.path.clone();
-    let doc = read_form_document(&form_path)?;
+    let current_doc = read_form_document(&form_path)?;
+    let version = match body
+        .form_version
+        .as_deref()
+        .filter(|token| !token.trim().is_empty())
+    {
+        Some(token) => match open_form_version(state, link, token)? {
+            Some(version) => Some(version),
+            None => return Err(form_version_gone()),
+        },
+        None => None,
+    };
+    let doc = match &version {
+        Some(version) => load_form_version(&form, version)?,
+        None => current_doc.clone(),
+    };
+    if let Some(version) = &version
+        && !version.form_tag.is_empty()
+        && current_form_payment_tag(state, &form) != version.form_tag
+    {
+        return Err(form_payment_changed());
+    }
     let allow_edits = form_allows_edits(&doc);
     // When the form disallows changes, anything that smells like an edit —
     // a presented edit secret or a target response id — is refused before
@@ -3109,7 +3373,7 @@ async fn respond_submit_inner(
     // the money has already moved, and refusing here leaves the respondent
     // with nothing. A free response still obeys the closed form.
     if verified_payment.is_none()
-        && let Some(message) = hard_closed_message(&doc)
+        && let Some(message) = hard_closed_message(&current_doc)
     {
         return Err(json_error(StatusCode::FORBIDDEN, message));
     }
@@ -3149,11 +3413,11 @@ async fn respond_submit_inner(
         // the form is full, so only a payment started earlier gets past it.
         if is_new
             && verified_payment.is_none()
-            && let Some(max) = form_max_responses(&doc)
+            && let Some(max) = form_max_responses(&current_doc)
         {
             let live = store.live_count().map_err(|_| save_err())?;
             if live >= max {
-                return Err(json_error(StatusCode::FORBIDDEN, full_text(&doc)));
+                return Err(json_error(StatusCode::FORBIDDEN, full_text(&current_doc)));
             }
         }
         let (response_id, edit_hash, edit_token) = match editing_id.clone() {
@@ -4548,6 +4812,9 @@ struct PaymentIntentBody {
     /// open at the same price, it is handed back instead of starting a second.
     #[serde(default)]
     intent_id: Option<String>,
+    /// The frozen form the browser loaded, so the price is the one it showed.
+    #[serde(default)]
+    form_version: Option<String>,
 }
 
 /// `POST /s/{token}/payment-intent` — start a Stripe payment for this respond
@@ -4566,10 +4833,17 @@ async fn respond_payment_intent(
         Ok((link, proof)) => {
             let ip = respondent_ip(&addr, &headers);
             let secure = payment_link_is_secure(&headers);
-            let res =
-                payment_intent_inner(&state, &ip, &link, secure, body.answers, body.intent_id)
-                    .await
-                    .map(IntoResponse::into_response);
+            let res = payment_intent_inner(
+                &state,
+                &ip,
+                &link,
+                secure,
+                body.answers,
+                body.intent_id,
+                body.form_version,
+            )
+            .await
+            .map(IntoResponse::into_response);
             (link.id.clone(), proof, res)
         }
     };
@@ -4579,21 +4853,22 @@ async fn respond_payment_intent(
 /// A fresh payment is only started while the form is collecting and has room.
 /// An intent the browser already holds is rehydrated before this check.
 fn check_new_payment_allowed(
-    doc: &Map<String, Value>,
+    current_doc: &Map<String, Value>,
+    content_doc: &Map<String, Value>,
     form: &FormLoc,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    if let Some(message) = hard_closed_message(doc) {
+    if let Some(message) = hard_closed_message(current_doc) {
         return Err(json_error(StatusCode::FORBIDDEN, message));
     }
-    // A form with no payment question has nothing to charge, whatever the
-    // answers are, so say that before anything about the answers.
-    if question_ids_of_type(doc, "payment").is_empty() {
+    // The frozen version decides whether it has a payment question; the live
+    // form only decides whether it is still collecting and has room.
+    if question_ids_of_type(content_doc, "payment").is_empty() {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "This form has no payment.",
         ));
     }
-    if let Some(max) = form_max_responses(doc) {
+    if let Some(max) = form_max_responses(current_doc) {
         let count = open_store_read(&form.db)?
             .map(|store| store.live_count())
             .transpose()
@@ -4602,7 +4877,7 @@ fn check_new_payment_allowed(
         // Nobody has paid yet, so a full form refuses here. A payment started
         // before the form filled is still saved by the submit (see there).
         if count >= max {
-            return Err(json_error(StatusCode::FORBIDDEN, full_text(doc)));
+            return Err(json_error(StatusCode::FORBIDDEN, full_text(current_doc)));
         }
     }
     Ok(())
@@ -4673,6 +4948,7 @@ async fn payment_intent_inner(
     secure: bool,
     answers: Value,
     intent_id: Option<String>,
+    form_version: Option<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if !state
         .form_respond_limiter
@@ -4714,12 +4990,32 @@ async fn payment_intent_inner(
             }
         }
     };
-    let doc = read_form_document(&form.path)?;
+    let current_doc = read_form_document(&form.path)?;
+    let version = match form_version
+        .as_deref()
+        .filter(|token| !token.trim().is_empty())
+    {
+        Some(token) => match open_form_version(state, link, token)? {
+            Some(version) => Some(version),
+            None => return Err(form_version_gone()),
+        },
+        None => None,
+    };
+    let doc = match &version {
+        Some(version) => load_form_version(&form, version)?,
+        None => current_doc.clone(),
+    };
+    if let Some(version) = &version
+        && !version.form_tag.is_empty()
+        && current_form_payment_tag(state, &form) != version.form_tag
+    {
+        return Err(form_payment_changed());
+    }
     let has_earlier = intent_id.as_deref().is_some_and(is_payment_id);
     // A payment this browser already started may be rehydrated even after the
     // form closes or fills. Only a fresh payment is refused here.
     if !has_earlier {
-        check_new_payment_allowed(&doc, &form)?;
+        check_new_payment_allowed(&current_doc, &doc, &form)?;
     }
     let mut answers = match answers {
         Value::Object(map) => map,
@@ -4831,7 +5127,7 @@ async fn payment_intent_inner(
     }
     // The earlier intent did not fit (or was not usable). A new one needs the
     // form to still be collecting and have room.
-    check_new_payment_allowed(&doc, &form)?;
+    check_new_payment_allowed(&current_doc, &doc, &form)?;
     let idempotency = new_uuid();
     let create_tag = tag.clone();
     let intent = tokio::task::spawn_blocking(move || {

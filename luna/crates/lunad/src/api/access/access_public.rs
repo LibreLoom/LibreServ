@@ -306,7 +306,7 @@ pub(super) async fn public_root_inner(
     ip: &str,
 ) -> Result<Response, ApiError> {
     if link.caps & CAP_RESPOND != 0 {
-        return crate::api::forms::public_form_document(state, ip, &link.drive_id, &link.path);
+        return crate::api::forms::public_form_document(state, ip, link);
     }
     if link.subject_kind == KIND_ALBUM {
         let conn = state.db.lock().map_err(|_| busy())?;

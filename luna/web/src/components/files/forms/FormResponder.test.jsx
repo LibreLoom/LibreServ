@@ -67,6 +67,15 @@ beforeEach(() => {
 });
 
 describe("FormResponder", () => {
+  it("sends the frozen form version with a submission", async () => {
+    const fetchMock = vi.fn(async () => okJson({ ok: true, id: "r_1" }));
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(FORM, "/s/tok", { version: "frozen-1" });
+
+    await answerFlowAndSend();
+    expect(lastPost(fetchMock).form_version).toBe("frozen-1");
+  });
+
   it("edit links open every question on one page and save through the respond endpoint", async () => {
     const fetchMock = vi.fn(async (_url, options = {}) => {
       if (options.method === "POST") {
@@ -1192,6 +1201,19 @@ describe("FormResponder payments", () => {
     fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);
     expect(respondPost(fetchMock).answers).toEqual({ q_pay: "pi_123" });
+  });
+
+  it("sends the frozen form version when starting a payment", async () => {
+    mockStripe();
+    const fetchMock = payFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(PAY_FORM, "/s/tok", { version: "frozen-pay" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Pay $12.50" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pay now" }));
+    await screen.findByText("Paid");
+
+    expect(JSON.parse(intentCalls(fetchMock)[0][1].body).form_version).toBe("frozen-pay");
   });
 
   it("remembers a payment across a reload and does not ask to pay again", async () => {
