@@ -1208,6 +1208,28 @@ describe("FormResponder payments", () => {
     expect(intentCalls(fetchMock)).toHaveLength(1);
   });
 
+  it("shows a formula price in whole currency units", async () => {
+    const form = {
+      ...FORM,
+      questions: [
+        { id: "q_n", type: "number", label: "Tickets" },
+        {
+          ...PAY,
+          config: {
+            ...PAY.config,
+            amountMode: "formula",
+            amountFormula: "{q_n} * 5",
+          },
+        },
+      ],
+    };
+    renderResponder(form);
+    fireEvent.change(screen.getByLabelText("Tickets"), { target: { value: "3" } });
+
+    expect(await screen.findByText(/15[.,]00/)).toBeInTheDocument();
+    expect(screen.queryByText(/0[.,]15/)).toBeNull();
+  });
+
   it("clears the payment when the price changes after paying", async () => {
     mockStripe();
     vi.stubGlobal("fetch", payFetch());

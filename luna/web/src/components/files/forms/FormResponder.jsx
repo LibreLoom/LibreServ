@@ -335,21 +335,29 @@ function paymentAmountLabel(question, answers, variableValues) {
   const config = question.config || {};
   const code = typeof config.currency === "string" ? config.currency.trim() : "";
   if (!code) return "";
+  const formula = config.amountMode === "formula";
   /** @type {unknown} */
-  let minor = null;
-  if (config.amountMode === "formula") {
+  let value = null;
+  if (formula) {
     const src = typeof config.amountFormula === "string" ? config.amountFormula.trim().replace(/^=/, "") : "";
     const parsed = src ? parseFormula(src) : null;
     if (!parsed?.ok) return "";
-    minor = evaluateFormula(parsed.ast, { answers, variables: variableValues, today: localToday() });
+    value = evaluateFormula(parsed.ast, { answers, variables: variableValues, today: localToday() });
   } else {
-    minor = config.amountMinor;
+    value = config.amountMinor;
   }
-  if (typeof minor !== "number" || !isValidAmountMinor(minor)) return "";
+  if (typeof value !== "number" || !Number.isFinite(value)) return "";
   try {
     const format = new Intl.NumberFormat(undefined, { style: "currency", currency: code });
     const digits = format.resolvedOptions().maximumFractionDigits ?? 2;
-    return format.format(minor / 10 ** digits);
+    if (formula) {
+      // The server reads a formula result as whole currency units and scales
+      // it to minor units for Stripe. The button must show the same whole
+      // amount, not divide it a second time.
+      const minor = Math.round(value * 10 ** digits);
+      return isValidAmountMinor(minor) ? format.format(value) : "";
+    }
+    return isValidAmountMinor(value) ? format.format(value / 10 ** digits) : "";
   } catch {
     return "";
   }
