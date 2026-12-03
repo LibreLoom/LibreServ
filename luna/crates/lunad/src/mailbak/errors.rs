@@ -24,11 +24,16 @@ pub enum MailbakError {
     )]
     CannotReachServer { host: String },
     /// The server presented a chain Luna does not trust. The fingerprint lets
-    /// the person trust this one certificate for this file.
+    /// the person trust this one certificate for this file, when the server is
+    /// one they run themselves. A known provider's server never offers that
+    /// bypass.
     #[error(
         "This server's certificate isn't from a company Luna trusts. If it is your own server, you can trust it."
     )]
-    CertificateNotTrusted { fingerprint: String },
+    CertificateNotTrusted {
+        fingerprint: String,
+        can_trust: bool,
+    },
     /// The server said NO to LOGIN.
     #[error(
         "The server said no. Check the password, and that it is an app password, not your usual one."
@@ -103,6 +108,12 @@ impl MailbakError {
     pub fn message(&self) -> String {
         match self {
             Self::Internal(_) => INTERNAL_ERROR_MSG.to_string(),
+            Self::CertificateNotTrusted {
+                can_trust: false, ..
+            } => {
+                "Luna could not verify this server. Check that this Luna is online and its date is right."
+                    .to_string()
+            }
             _ => self.to_string(),
         }
     }
@@ -157,6 +168,7 @@ mod tests {
             (
                 MailbakError::CertificateNotTrusted {
                     fingerprint: "4F:A1".into(),
+                    can_trust: true,
                 },
                 "certificate_not_trusted",
                 502,

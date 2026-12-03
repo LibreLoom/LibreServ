@@ -189,7 +189,10 @@ fn handshake_error(host: &str, err: &io::Error, recorded: &Mutex<Option<String>>
             error = %err,
             "IMAP server certificate was not trusted"
         );
-        return MailbakError::CertificateNotTrusted { fingerprint };
+        return MailbakError::CertificateNotTrusted {
+            fingerprint,
+            can_trust: true,
+        };
     }
     unreachable(host, err)
 }

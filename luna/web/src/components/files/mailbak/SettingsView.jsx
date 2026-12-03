@@ -76,6 +76,7 @@ function credentialsBody(draft) {
       port: draft.port === "" || draft.port == null ? undefined : Number(draft.port),
       security: draft.security,
       username: draft.username,
+      trust_fingerprint: draft.trust_fingerprint ?? undefined,
     };
   }
   return { password: draft.password };
@@ -294,6 +295,7 @@ function SettingsBody({
       port: status?.port ? String(status.port) : "",
       security: status?.security || "tls",
       username: status?.username || status?.address || "",
+      trust_fingerprint: status?.cert_fingerprint || "",
     });
     setConnectionOpen(true);
   };
@@ -310,7 +312,13 @@ function SettingsBody({
     try {
       await setCredentials(file, credentialsBody(connectionDraft));
       await invalidateAll(queryClient, file);
-      addToast({ type: "success", message: "Signed in again." });
+      addToast({
+        type: "success",
+        message:
+          status?.cert_fingerprint && connectionDraft.trust_fingerprint === ""
+            ? "Certificate forgotten."
+            : "Signed in again.",
+      });
       closeConnection();
     } catch (err) {
       setConnectionError(apiErrorMessage(err, "Could not save the sign-in."));
@@ -494,7 +502,10 @@ function SettingsBody({
             <Button
               onClick={saveConnection}
               loading={savingConnection}
-              disabled={!signInValid}
+              disabled={
+                !signInValid &&
+                !(status?.cert_fingerprint && connectionDraft?.trust_fingerprint === "")
+              }
             >
               Save
             </Button>
@@ -513,6 +524,21 @@ function SettingsBody({
               onChange={(patch) => setConnectionDraft((current) => ({ ...current, ...patch }))}
               ctx={stepCtx}
             />
+            {connectionDraft.trust_fingerprint && (
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-sm">This backup trusts one saved certificate.</p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  surface="secondary"
+                  onClick={() =>
+                    setConnectionDraft((current) => ({ ...current, trust_fingerprint: "" }))
+                  }
+                >
+                  Forget certificate
+                </Button>
+              </div>
+            )}
             {connectionError && (
               <InlineError surface="secondary">{connectionError}</InlineError>
             )}

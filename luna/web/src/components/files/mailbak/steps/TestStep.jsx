@@ -77,6 +77,7 @@ export default function TestStep({ value, onChange, ctx }) {
         code: err?.code || "",
         message: apiErrorMessage(err, "The test didn't pass."),
         fingerprint: typeof data.fingerprint === "string" ? data.fingerprint : null,
+        canTrust: data.can_trust !== false,
       });
       onValidRef.current?.(false);
     } finally {
@@ -89,9 +90,9 @@ export default function TestStep({ value, onChange, ctx }) {
     setRunning(true);
     setFailure(null);
     setSteps([]);
-    // Keep the trusted pin in the draft so /setup/finish saves it; otherwise
-    // the first sync refuses the same certificate again.
-    if (trustFingerprint && modeRef.current === "wizard") {
+    // Keep the trusted pin in the draft so the save that follows stores it;
+    // otherwise the first sync refuses the same certificate again.
+    if (trustFingerprint) {
       onChangeRef.current?.({ trust_fingerprint: trustFingerprint });
     }
     perform(trustFingerprint);
@@ -149,16 +150,18 @@ export default function TestStep({ value, onChange, ctx }) {
       {failure && !running && <SignInFailure error={failure.message} />}
 
       <div className="flex flex-wrap gap-2">
-        {failure?.code === "certificate_not_trusted" && fingerprint && (
-          <Button
-            variant="outline"
-            size="sm"
-            surface="secondary"
-            onClick={() => run(fingerprint)}
-          >
-            Trust this certificate
-          </Button>
-        )}
+        {failure?.code === "certificate_not_trusted" &&
+          fingerprint &&
+          failure.canTrust !== false && (
+            <Button
+              variant="outline"
+              size="sm"
+              surface="secondary"
+              onClick={() => run(fingerprint)}
+            >
+              Trust this certificate
+            </Button>
+          )}
         {failure && (
           <Button variant="outline" size="sm" surface="secondary" onClick={() => run()}>
             Try again

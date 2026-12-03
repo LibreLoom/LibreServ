@@ -139,6 +139,9 @@ fn status_json(
     if let Some(security) = non_empty(store.meta("security")?) {
         body["security"] = json!(security);
     }
+    if let Some(fingerprint) = non_empty(store.meta("cert_fingerprint")?) {
+        body["cert_fingerprint"] = json!(fingerprint);
+    }
     Ok(body)
 }
 

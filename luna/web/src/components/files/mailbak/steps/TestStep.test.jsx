@@ -96,4 +96,53 @@ describe("TestStep", () => {
     fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
     await waitFor(() => expect(mocks.setupTest).toHaveBeenCalledWith(file, expect.any(Object)));
   });
+
+  it("does not offer to trust a known provider's certificate", async () => {
+    const refusal = Object.assign(
+      new Error(
+        "Luna could not verify this server. Check that this Luna is online and its date is right.",
+      ),
+      {
+        code: "certificate_not_trusted",
+        status: 502,
+        data: {
+          steps: [{ label: "Certificate not trusted", ok: false }],
+          fingerprint: "4F:A1:9C:E2",
+          can_trust: false,
+        },
+      },
+    );
+    mocks.setupTest.mockRejectedValueOnce(refusal);
+    renderStep();
+
+    expect(await screen.findByText("Certificate not trusted")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Trust this certificate" }),
+    ).toBeNull();
+  });
+
+  it("keeps the trusted pin in a Settings draft", async () => {
+    const refusal = Object.assign(
+      new Error("This server's certificate isn't from a company Luna trusts."),
+      {
+        code: "certificate_not_trusted",
+        status: 502,
+        data: {
+          steps: [{ label: "Certificate not trusted", ok: false }],
+          fingerprint: "4F:A1:9C:E2",
+          can_trust: true,
+        },
+      },
+    );
+    mocks.setupTest.mockRejectedValueOnce(refusal).mockResolvedValueOnce(answer);
+    const { onChange } = renderStep({ mode: "settings" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    expect(await screen.findByText("Certificate not trusted")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Trust this certificate" }));
+
+    await waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith({ trust_fingerprint: "4F:A1:9C:E2" }),
+    );
+  });
 });

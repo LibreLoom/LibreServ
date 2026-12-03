@@ -206,6 +206,9 @@ struct TestPlan {
     /// Names the provider's refusal sentence (Fastmail, Yahoo).
     provider_id: &'static str,
     trust_fingerprint: Option<String>,
+    /// Only a self-hosted server may pin a certificate. A known provider's
+    /// server must pass the normal name check.
+    pin_allowed: bool,
     microsoft: Option<MicrosoftSignIn>,
 }
 
@@ -285,6 +288,16 @@ async fn test_server(
         }
         _ => None,
     };
+    let pin_allowed = pin_allowed(chosen.id, &host);
+    if trust_fingerprint
+        .as_deref()
+        .is_some_and(|fingerprint| !fingerprint.trim().is_empty())
+        && !pin_allowed
+    {
+        return Err(bad_request(
+            "Luna can't trust a certificate for this mail server. Check that this Luna is online and its date is right.",
+        ));
+    }
 
     let plan = TestPlan {
         host,
@@ -294,6 +307,7 @@ async fn test_server(
         signin,
         provider_id: chosen.id,
         trust_fingerprint,
+        pin_allowed,
         microsoft,
     };
     // The file is not touched while the server is tested, so its connection
@@ -337,8 +351,13 @@ impl TestFailure {
             "code": self.error.code(),
             "steps": self.steps,
         });
-        if let MailbakError::CertificateNotTrusted { fingerprint } = &self.error {
+        if let MailbakError::CertificateNotTrusted {
+            fingerprint,
+            can_trust,
+        } = &self.error
+        {
             body["fingerprint"] = json!(fingerprint);
+            body["can_trust"] = json!(can_trust);
         }
         (self.error.status(), Json(body))
     }
@@ -356,6 +375,15 @@ fn run_test(plan: TestPlan) -> Result<TestOutcome, TestFailure> {
     let mut steps = Vec::new();
     let mut client = match Client::connect(&plan.host, plan.port, &policy, IMAP_CONNECT_TIMEOUT) {
         Ok(client) => client,
+        Err(MailbakError::CertificateNotTrusted { fingerprint, .. }) => {
+            return Err(TestFailure {
+                error: MailbakError::CertificateNotTrusted {
+                    fingerprint,
+                    can_trust: plan.pin_allowed,
+                },
+                steps: vec![step("Reached the server", false)],
+            });
+        }
         Err(error) => {
             return Err(TestFailure {
                 error,
@@ -535,6 +563,15 @@ fn typed_credential(signin: SigninMethod, password: Option<&str>) -> Result<Cred
         return Err(bad_request("Enter the password to test the connection."));
     };
     Ok(credential_from_password(signin, password))
+}
+
+/// Pinning a certificate is only for a server the owner runs. A known
+/// provider's server must pass the normal name check; a failure there is a
+/// network or clock problem, not a certificate to trust.
+fn pin_allowed(provider_id: &str, host: &str) -> bool {
+    let provider_id = provider_id.trim();
+    (provider_id.is_empty() || provider_id.eq_ignore_ascii_case("generic"))
+        && provider::known_host(host).is_none()
 }
 
 /// The provider a test is aimed at. A known server host wins; otherwise the
@@ -740,6 +777,16 @@ fn finish_blocking(
     }
 
     let (host, port) = host_and_port(body.host.as_deref(), body.port, &chosen, &domain);
+    if body
+        .trust_fingerprint
+        .as_deref()
+        .is_some_and(|fingerprint| !fingerprint.trim().is_empty())
+        && !pin_allowed(&body.provider, &host)
+    {
+        return Err(bad_request(
+            "Luna can't trust a certificate for this mail server. Check that this Luna is online and its date is right.",
+        ));
+    }
     let username = saved_username(
         body.username.as_deref(),
         opened.store.meta("username").ok().flatten(),
@@ -910,6 +957,25 @@ fn credentials_blocking(
         return Err(mailbak_error(MailbakError::NotSetUp));
     }
     check_security(body.security.as_deref())?;
+    if body
+        .trust_fingerprint
+        .as_deref()
+        .is_some_and(|fingerprint| !fingerprint.trim().is_empty())
+    {
+        let provider_id = opened
+            .store
+            .meta("provider")
+            .map_err(mailbak_error)?
+            .unwrap_or_default();
+        let host = clean(body.host.clone())
+            .or(opened.store.meta("host").map_err(mailbak_error)?)
+            .unwrap_or_default();
+        if !pin_allowed(&provider_id, &host) {
+            return Err(bad_request(
+                "Luna can't trust a certificate for this mail server. Check that this Luna is online and its date is right.",
+            ));
+        }
+    }
     let typed_password = body
         .password
         .as_deref()
@@ -1359,10 +1425,21 @@ mod tests {
     }
 
     #[test]
+    fn only_a_custom_server_may_pin_a_certificate() {
+        assert!(pin_allowed("generic", "mail.example.com"));
+        assert!(pin_allowed("", "mail.example.com"));
+        assert!(!pin_allowed("gmail", "imap.gmail.com"));
+        assert!(!pin_allowed("generic", "imap.gmail.com"));
+        assert!(!pin_allowed("fastmail", "imap.fastmail.com"));
+        assert!(!pin_allowed("outlook", "outlook.office365.com"));
+    }
+
+    #[test]
     fn an_untrusted_certificate_carries_its_fingerprint() {
         let failure = TestFailure {
             error: MailbakError::CertificateNotTrusted {
                 fingerprint: "4F:A1:9C:E2".to_string(),
+                can_trust: true,
             },
             steps: vec![step("Reached the server", false)],
         };
@@ -1370,6 +1447,7 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert_eq!(body.0["code"], "certificate_not_trusted");
         assert_eq!(body.0["fingerprint"], "4F:A1:9C:E2");
+        assert_eq!(body.0["can_trust"], true);
     }
 
     #[test]
