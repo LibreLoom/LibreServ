@@ -50,6 +50,18 @@ pub(super) fn key_mode(key: &str) -> KeyMode {
     }
 }
 
+/// The mode of a publishable key. Separate from [`key_mode`] so a secret-key
+/// check never starts accepting a `pk_` value.
+pub(super) fn publishable_mode(key: &str) -> KeyMode {
+    if key.starts_with("pk_test_") {
+        KeyMode::Test
+    } else if key.starts_with("pk_live_") {
+        KeyMode::Live
+    } else {
+        KeyMode::Invalid
+    }
+}
+
 /// Whether `key` is a publishable Stripe key (`pk_test_` or `pk_live_`, then
 /// letters and digits). Publishable keys are meant for browsers; a secret or
 /// restricted key (`sk_`, `rk_`) is never one, so it must never be sent to a
@@ -185,6 +197,14 @@ mod tests {
         assert_eq!(key_mode("pk_test_abc"), KeyMode::Invalid);
         assert_eq!(key_mode(" rk_test_abc"), KeyMode::Invalid);
         assert_eq!(key_mode(""), KeyMode::Invalid);
+    }
+
+    #[test]
+    fn publishable_keys_carry_their_mode() {
+        assert_eq!(publishable_mode("pk_test_abc"), KeyMode::Test);
+        assert_eq!(publishable_mode("pk_live_abc"), KeyMode::Live);
+        assert_eq!(publishable_mode("rk_test_abc"), KeyMode::Invalid);
+        assert_eq!(publishable_mode(""), KeyMode::Invalid);
     }
 
     #[test]

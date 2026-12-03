@@ -213,21 +213,56 @@ function paymentStorageName(token) {
   return `lunaform_payments_${token}`;
 }
 
+const PAYMENT_SESSION_KEY = "lunaform_payment_session";
+let fallbackPaymentSession = "";
+
+/** One tab's payment session. A reload keeps it; a new tab does not. */
+function paymentSession() {
+  try {
+    let id = sessionStorage.getItem(PAYMENT_SESSION_KEY);
+    if (!id) {
+      id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+      sessionStorage.setItem(PAYMENT_SESSION_KEY, id);
+    }
+    return id;
+  } catch {
+    if (!fallbackPaymentSession) {
+      fallbackPaymentSession =
+        globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+    }
+    return fallbackPaymentSession;
+  }
+}
+
 /**
  * The payments this browser started on one form, by question id.
  * `paid` is true once Stripe said it went through; `amount` is the price shown at that moment.
+ * Entries from another tab or another person are ignored: an unsent paid
+ * intent must not become the next person's answer.
  * @param {string} token
- * @returns {Record<string, { intentId: string, paid: boolean, amount: string }>}
+ * @returns {Record<string, { intentId: string, paid: boolean, amount: string, session: string }>}
  */
 function readPayments(token) {
   try {
     const parsed = JSON.parse(localStorage.getItem(paymentStorageName(token)) || "null");
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    /** @type {Record<string, { intentId: string, paid: boolean, amount: string }>} */
+    const session = paymentSession();
+    /** @type {Record<string, { intentId: string, paid: boolean, amount: string, session: string }>} */
     const out = {};
     for (const [id, v] of Object.entries(parsed)) {
-      if (v && typeof v === "object" && typeof v.intentId === "string" && v.intentId) {
-        out[id] = { intentId: v.intentId, paid: v.paid === true, amount: typeof v.amount === "string" ? v.amount : "" };
+      if (
+        v &&
+        typeof v === "object" &&
+        typeof v.intentId === "string" &&
+        v.intentId &&
+        v.session === session
+      ) {
+        out[id] = {
+          intentId: v.intentId,
+          paid: v.paid === true,
+          amount: typeof v.amount === "string" ? v.amount : "",
+          session,
+        };
       }
     }
     return out;
@@ -1205,12 +1240,18 @@ function Responder({
                                         intentId,
                                         paid: false,
                                         amount: paymentLabels[question.id] || "",
+                                        session: paymentSession(),
                                       },
                                     }
                               )),
                               onPaid: (intentId) => updatePayments((prev) => ({
                                 ...prev,
-                                [question.id]: { intentId, paid: true, amount: paymentLabels[question.id] || "" },
+                                [question.id]: {
+                                  intentId,
+                                  paid: true,
+                                  amount: paymentLabels[question.id] || "",
+                                  session: paymentSession(),
+                                },
                               })),
                             } : undefined}
                           />

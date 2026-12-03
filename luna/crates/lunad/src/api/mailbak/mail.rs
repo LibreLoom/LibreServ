@@ -482,21 +482,25 @@ fn indexed_message_ids(
     ids
 }
 
-/// The message an indexed path belongs to. D1 names every virtual entry under
-/// the backup's path and puts the message's numeric id in a path segment; an
-/// attachment sits one level below its message. Taking the last numeric
-/// segment works for both shapes and for a plain message entry.
+/// The message an indexed path belongs to. Every virtual entry sits under the
+/// backup path as `<backup>/<folder>/<id>` or `<backup>/<folder>/<id>/<file>`.
+/// Only the second inner segment is the message id: an attachment called
+/// `123` must not turn the path into message 123.
 fn message_id_under(parent: &str, name: &str, file_path: &str) -> Option<i64> {
-    let prefix = file_path.trim_end_matches('/');
-    let rest = parent.strip_prefix(prefix)?;
-    if !rest.is_empty() && !rest.starts_with('/') {
+    let rel = if parent.is_empty() {
+        name.to_string()
+    } else {
+        format!("{parent}/{name}")
+    };
+    let (container, inner) = crate::files::container::split_ref(&rel)?;
+    if container != file_path.trim_matches('/') {
         return None;
     }
-    parent
-        .split('/')
-        .chain(std::iter::once(name))
-        .filter_map(|part| part.parse::<i64>().ok())
-        .next_back()
+    let parts: Vec<&str> = inner.trim_matches('/').split('/').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    parts.get(1)?.parse().ok()
 }
 
 /// Whether an indexed message still answers the list's filters. `q` is the
@@ -924,6 +928,15 @@ mod tests {
         );
         assert_eq!(
             message_id_under("Fastmail.lunamailbak/Inbox", "981", "Fastmail.lunamailbak"),
+            Some(981)
+        );
+        // An attachment named like a message still belongs to its message.
+        assert_eq!(
+            message_id_under(
+                "Fastmail.lunamailbak/Inbox/981",
+                "123",
+                "Fastmail.lunamailbak"
+            ),
             Some(981)
         );
         // Another backup, or a path with no message id at all, is not ours.

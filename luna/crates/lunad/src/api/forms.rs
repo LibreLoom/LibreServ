@@ -913,7 +913,12 @@ fn apply_auto_delete(form: &FormLoc, now: std::time::SystemTime) -> usize {
     let mut removed_count = 0;
     loop {
         match store.purge_older_than(cutoff, AUTO_DELETE_BATCH) {
-            Ok(removed) if removed.is_empty() => return removed_count,
+            Ok(removed) if removed.is_empty() => {
+                if removed_count > 0 {
+                    store::remove_db_backup(&form.db);
+                }
+                return removed_count;
+            }
             Ok(removed) => {
                 removed_count += removed.len();
                 for record in &removed {
@@ -921,6 +926,7 @@ fn apply_auto_delete(form: &FormLoc, now: std::time::SystemTime) -> usize {
                     remove_attachments(&doc, &form.files, names.iter());
                 }
                 if removed.len() < AUTO_DELETE_BATCH {
+                    store::remove_db_backup(&form.db);
                     return removed_count;
                 }
             }
@@ -1055,6 +1061,30 @@ fn strip_password_prefills(body: &mut Map<String, Value>) {
     }
 }
 
+/// Can every payment question actually take money? It needs the saved secret
+/// key and the matching publishable key in the form document.
+fn payment_setup_ready(body: &Map<String, Value>, form_tag: &str) -> bool {
+    if form_tag.is_empty() {
+        return false;
+    }
+    let Some(Value::Array(questions)) = body.get("questions") else {
+        return false;
+    };
+    let mut payments = questions
+        .iter()
+        .filter(|question| question.get("type").and_then(Value::as_str) == Some("payment"))
+        .peekable();
+    if payments.peek().is_none() {
+        return false;
+    }
+    payments.all(|question| {
+        question
+            .pointer("/config/publishableKey")
+            .and_then(Value::as_str)
+            .is_some_and(stripe_key::publishable_key_ok)
+    })
+}
+
 /// `GET /s/{token}` for a respond link: hand the SPA the form document as
 /// `kind: "form"`. Never response data, never edit hashes — the form file
 /// doesn't contain them and we whitelist the envelope keys anyway. Call this
@@ -1111,6 +1141,13 @@ pub fn public_form_document(
         .unwrap_or(0);
     let closed = hard_closed_message(&doc);
     let full = form_max_responses(&doc).is_some_and(|max| count >= max);
+    let has_payment = !question_ids_of_type(&doc, "payment").is_empty();
+    if closed.is_none() && has_payment && !payment_setup_ready(&body, &form_tag) {
+        return Err(json_error(
+            StatusCode::CONFLICT,
+            "This form isn't ready to take payments. Ask the person who shared it to finish the Stripe setup.",
+        ));
+    }
     Ok(Json(json!({
         "kind": "form",
         "permission": PERMISSION_RESPOND,
@@ -2177,13 +2214,27 @@ fn export_response(
     };
     let jsonl = format.is_some_and(|f| f.eq_ignore_ascii_case("jsonl"));
     if jsonl {
+        let total = store.live_count().map_err(|_| answers_io_err())? as usize;
+        let today = local_ymd(crate::db::now_unix());
         let mut out = Vec::new();
-        store.export_jsonl(&mut out).map_err(|_| answers_io_err())?;
-        if out.len() > MAX_EXPORT_BYTES {
-            return Err(json_error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "This form is too large for one download. Delete some answers and try again.",
-            ));
+        let mut offset = 0usize;
+        while offset < total {
+            let page = store.page(offset, 500).map_err(|_| answers_io_err())?;
+            if page.is_empty() {
+                break;
+            }
+            offset += page.len();
+            for rec in query.retain(page, &today) {
+                serde_json::to_writer(&mut out, &response_json(&rec))
+                    .map_err(|_| answers_io_err())?;
+                out.push(b'\n');
+            }
+            if out.len() > MAX_EXPORT_BYTES {
+                return Err(json_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "This form is too large for one download. Delete some answers and try again.",
+                ));
+            }
         }
         let mut res = axum::response::Response::new(axum::body::Body::from(out));
         res.headers_mut().insert(
@@ -2198,7 +2249,7 @@ fn export_response(
     }
 
     let doc = read_form_document(form_path)?;
-    let questions: Vec<(String, String, Value)> = form_questions(&doc)
+    let mut questions: Vec<(String, String, Value)> = form_questions(&doc)
         .into_iter()
         .filter(|q| is_input_item(q))
         .filter_map(|q| {
@@ -2211,6 +2262,15 @@ fn export_response(
             Some((id, label, q.clone()))
         })
         .collect();
+    // A question removed from the form still has answers in old responses.
+    // Keep its column instead of dropping it from every export.
+    let known: Vec<String> = questions.iter().map(|(id, _, _)| id.clone()).collect();
+    for id in store
+        .unknown_question_ids(&known)
+        .map_err(|_| answers_io_err())?
+    {
+        questions.push((id.clone(), format!("Removed question ({id})"), Value::Null));
+    }
     let total = store.live_count().map_err(|_| answers_io_err())? as usize;
     let today = local_ymd(crate::db::now_unix());
     // The table, header first, holding only the rows the query keeps.
@@ -4213,10 +4273,13 @@ type PickedUpload = (String, Vec<u8>);
 /// and unsent uploads — stays under the form quota, and the drive keeps a
 /// reserve.
 fn check_form_room(form: &FormLoc, incoming: u64) -> Result<(), (StatusCode, Json<Value>)> {
+    // Pending uploads are anonymous and expire; counting them here let one
+    // visitor's half-finished attempt close the form for everyone. The pending
+    // folder has its own byte cap, and a claimed attachment is counted once it
+    // lands in the form's files folder.
     let used = store::live_bytes(&form.db)
         .saturating_add(store::backup_bytes(&form.db))
-        .saturating_add(dir_file_bytes(&form.files))
-        .saturating_add(dir_file_bytes(&form.files.join(PENDING_DIR)));
+        .saturating_add(dir_file_bytes(&form.files));
     check_quota(form, used, incoming)
 }
 
@@ -4564,6 +4627,23 @@ fn save_payment_key(
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "That does not look like a Stripe key. It should start with rk_live_ or rk_test_.",
+        ));
+    }
+    // The browser key on the payment question must be the same mode as the
+    // secret key, or the card widget cannot confirm the intent this Luna makes.
+    let doc = read_form_document(&form.path)?;
+    if let Some(publishable) = form_questions(&doc)
+        .into_iter()
+        .find(|question| question.get("type").and_then(Value::as_str) == Some("payment"))
+        .and_then(|question| question.pointer("/config/publishableKey"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|key| stripe_key::publishable_key_ok(key))
+        && stripe_key::publishable_mode(publishable) != stripe_key::key_mode(key)
+    {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "That Stripe key is for a different mode than the publishable key on this form. Use the matching test or live key.",
         ));
     }
     {

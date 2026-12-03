@@ -415,6 +415,8 @@ async fn stop(
             return Err(mailbak_error(MailbakError::NotSetUp));
         }
         let file_id = opened.file_id().map_err(mailbak_error)?;
+        // Stop must stop a run that is already fetching, not just the next one.
+        state.job_manager.cancel_mailbak_sync(&file_id);
         let settings = opened.store.settings().map_err(mailbak_error)?;
         let key = secrets::MailCredentialKey::new(
             opened.drive_id.as_str(),

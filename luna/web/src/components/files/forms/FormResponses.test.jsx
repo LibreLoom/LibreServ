@@ -611,6 +611,18 @@ describe("FormResponses selection, bulk delete and detail", () => {
     expect(await screen.findByText("2 responses deleted")).toBeInTheDocument();
   });
 
+  it("uses the server's deleted count when some ids were already gone", async () => {
+    const deleteMany = vi.fn().mockResolvedValue({ deleted: 1 });
+    renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: deleteMany, withToaster: true });
+
+    fireEvent.click(screen.getByLabelText(SELECT_ALL));
+    fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    expect(await screen.findByText("1 response deleted")).toBeInTheDocument();
+  });
+
   it("opens the detail when a row is clicked and walks previous and next across the loaded rows", async () => {
     renderResponses({ responses: TWO, total: 2 });
 

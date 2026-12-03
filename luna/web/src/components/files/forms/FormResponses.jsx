@@ -531,12 +531,16 @@ export default function FormResponses({
     setBulkError("");
     const ids = bulkIds;
     try {
-      await onDeleteResponses(ids);
+      const result = await onDeleteResponses(ids);
+      const deleted = Number(result?.deleted ?? ids.length);
       setConfirmBulk(false);
       setBulkIds([]);
       markRemoved(ids);
       if (searchActive) setSearchRound((n) => n + 1);
-      addToast({ type: "success", message: ids.length === 1 ? "Response deleted" : `${ids.length} responses deleted` });
+      addToast({
+        type: "success",
+        message: deleted === 1 ? "Response deleted" : `${deleted} responses deleted`,
+      });
     } catch (err) {
       setBulkError(apiErrorMessage(err, "Luna couldn't delete those responses. Try again."));
     } finally {

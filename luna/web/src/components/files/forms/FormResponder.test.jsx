@@ -1230,6 +1230,26 @@ describe("FormResponder payments", () => {
     expect(JSON.parse(intentCalls(fetchMock)[0][1].body).form_version).toBe("frozen-pay");
   });
 
+  it("ignores a paid intent left by another browser session", async () => {
+    localStorage.setItem(
+      "lunaform_payments_tok",
+      JSON.stringify({
+        q_pay: {
+          intentId: "pi_other",
+          paid: true,
+          amount: "$12.50",
+          session: "another-tab",
+        },
+      }),
+    );
+    mockStripe();
+    vi.stubGlobal("fetch", payFetch());
+    renderResponder(PAY_FORM);
+
+    expect(await screen.findByRole("button", { name: "Pay $12.50" })).toBeInTheDocument();
+    expect(screen.queryByText("Paid")).toBeNull();
+  });
+
   it("remembers a payment across a reload and does not ask to pay again", async () => {
     mockStripe();
     const fetchMock = payFetch();

@@ -958,13 +958,14 @@ function BuilderSession({
                   onDeleteResponses={
                     source.deleteFormResponses
                       ? async (ids) => {
-                          await source.deleteFormResponses(driveId, path, ids);
+                          const result = await source.deleteFormResponses(driveId, path, ids);
                           queryClient.invalidateQueries({ queryKey: ["form-response-count", scope, path] });
                           queryClient.invalidateQueries({ queryKey: ["form-usage", scope, path] });
                           await Promise.all([
                             queryClient.invalidateQueries({ queryKey: responsesKey }),
                             queryClient.invalidateQueries({ queryKey: summaryKey }),
                           ]);
+                          return result;
                         }
                       : null
                   }

@@ -113,6 +113,14 @@ pub fn remove_db_files(path: &Path) {
     let _ = std::fs::remove_file(PathBuf::from(backup));
 }
 
+/// Remove the editor's `<db>.bak` restore copy. Used after auto-delete has
+/// purged old answers, so the retention setting cannot leave a full copy.
+pub fn remove_db_backup(path: &Path) {
+    let mut backup = path.as_os_str().to_os_string();
+    backup.push(".bak");
+    let _ = std::fs::remove_file(PathBuf::from(backup));
+}
+
 /// The live database and its journal files, leaving the editor's `.bak`
 /// restore point alone.
 fn remove_live_db_files(path: &Path) {
@@ -598,6 +606,19 @@ impl FormStore {
         Ok(false)
     }
 
+    /// Question ids that still have answers but are no longer in the form.
+    /// Kept in exports so a removed question's column is not silently lost.
+    pub fn unknown_question_ids(&self, known: &[String]) -> Result<Vec<String>> {
+        let ids = serde_json::to_string(known)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT question_id FROM answers
+              WHERE question_id NOT IN (SELECT value FROM json_each(?1))
+              ORDER BY question_id",
+        )?;
+        let rows = stmt.query_map(params![ids], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// One live response by id, or `None` when it was deleted.
     pub fn get(&self, id: &str) -> Result<Option<StoredResponse>> {
         let head: Option<(String, String, i64, i64, Option<String>)> = self
@@ -1050,6 +1071,7 @@ impl FormStore {
 
     /// Write every live response as JSONL, for a backup or an export. The
     /// writer is not buffered here so the caller can stream it.
+    #[cfg(test)]
     pub fn export_jsonl(&self, mut out: impl Write) -> Result<()> {
         let mut stmt = self
             .conn
@@ -1559,6 +1581,24 @@ mod tests {
             !store
                 .has_attachment("fedcba9876543210.png", &["f".to_string()])
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn removed_questions_still_have_export_columns() {
+        let (_dir, mut store) = number_store();
+        store
+            .insert_with_numbers("r1", "h", 1, &answers(&[("gone", json!("yes"))]), &[])
+            .unwrap();
+        assert_eq!(
+            store.unknown_question_ids(&["kept".to_string()]).unwrap(),
+            vec!["gone".to_string()]
+        );
+        assert!(
+            store
+                .unknown_question_ids(&["gone".to_string()])
+                .unwrap()
+                .is_empty()
         );
     }
 

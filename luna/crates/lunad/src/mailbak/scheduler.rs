@@ -21,6 +21,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -220,7 +221,9 @@ fn backup_path(root: &Path, rel_path: &str) -> PathBuf {
 
 /// How a run fetches a backup. The daemon uses [`sync::sync_file`]; the
 /// tests replace it so a tick can be checked without a mail server.
-type RunFn = Arc<dyn Fn(&Path, &str, &str) -> Result<SyncResult, MailbakError> + Send + Sync>;
+type RunFn = Arc<
+    dyn Fn(&Path, &str, &str, &Arc<AtomicBool>) -> Result<SyncResult, MailbakError> + Send + Sync,
+>;
 
 #[derive(Clone)]
 struct Scheduler {
@@ -321,8 +324,9 @@ pub fn sync_now(
 impl Scheduler {
     fn new(db: Arc<crate::Db>, data_dir: PathBuf, jobs: Arc<JobManager>) -> Self {
         let runner_data_dir = data_dir.clone();
-        let runner: RunFn = Arc::new(move |path, drive_id, rel_path| {
-            let context = SyncContext::new(runner_data_dir.clone(), drive_id, rel_path);
+        let runner: RunFn = Arc::new(move |path, drive_id, rel_path, cancel| {
+            let context =
+                SyncContext::new(runner_data_dir.clone(), drive_id, rel_path, cancel.clone());
             sync::sync_file(&context, path)
         });
         Self {
@@ -455,17 +459,32 @@ impl Scheduler {
         let file_id = due.file_id.clone();
         let created_by = due.created_by.clone();
         let scheduler = self.clone();
-        let outcome =
-            self.jobs
-                .spawn_mailbak_sync(&drive_id, &rel_path, &file_id, &created_by, move || {
-                    let _slot = SlotGuard {
-                        shared: scheduler.shared.clone(),
-                        key: run_key(&due.drive_id, &due.rel_path),
-                    };
-                    let runner = scheduler.runner.clone();
-                    let result = (*runner)(&due.path(), &due.drive_id, &due.rel_path);
-                    scheduler.finish(&due, &result)
+        let outcome = self.jobs.spawn_mailbak_sync(
+            &drive_id,
+            &rel_path,
+            &file_id,
+            &created_by,
+            move |cancel| {
+                let _slot = SlotGuard {
+                    shared: scheduler.shared.clone(),
+                    key: run_key(&due.drive_id, &due.rel_path),
+                };
+                let runner = scheduler.runner.clone();
+                // A panic must still record a result. Otherwise the file's
+                // last sync never moves and the next tick retries every
+                // minute instead of waiting for the normal retry window.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    (*runner)(&due.path(), &due.drive_id, &due.rel_path, &cancel)
+                }))
+                .unwrap_or_else(|_| {
+                    warn!(drive = %due.drive_id, "email backup sync panicked");
+                    Err(MailbakError::Internal(
+                        "the email backup sync stopped unexpectedly".into(),
+                    ))
                 });
+                scheduler.finish(&due, &result)
+            },
+        );
         match outcome {
             Ok(_) => Ok(()),
             Err(JobError::Busy) => {
@@ -486,6 +505,7 @@ impl Scheduler {
         let (result, error) = match outcome {
             Ok(result) if result.paused => ("paused", None),
             Ok(_) => ("ok", None),
+            Err(MailbakError::Cancelled) => ("paused", None),
             Err(MailbakError::NeedsReconnect) => {
                 ("reconnect", Some(MailbakError::NeedsReconnect.message()))
             }
@@ -571,6 +591,9 @@ impl Scheduler {
 /// The drives whose files this Luna can read right now, in the order the
 /// drive list gives them.
 fn usable_drives(db: &crate::Db) -> Vec<crate::db::DriveRow> {
+    /// A sync writes as it fetches. Starting one on a drive with almost no
+    /// room only logs in and then fails on the first commit.
+    const MIN_FREE_BYTES: u64 = 64 * 1024 * 1024;
     let Ok(conn) = db.lock() else {
         return Vec::new();
     };
@@ -580,7 +603,9 @@ fn usable_drives(db: &crate::Db) -> Vec<crate::db::DriveRow> {
         .filter(|drive| {
             !drive.locked
                 && !drive.mount_point.is_empty()
-                && (drive.state == "as_is" || drive.state == "readonly")
+                && drive.state == "as_is"
+                && crate::drives::summary::disk_space(Path::new(&drive.mount_point))
+                    .is_none_or(|space| space.free_bytes > MIN_FREE_BYTES)
         })
         .collect()
 }
@@ -658,7 +683,7 @@ mod tests {
         let runs = Arc::new(AtomicUsize::new(0));
         let counter = runs.clone();
         let runner: RunFn = Arc::new(
-            move |_path, _drive_id, _rel_path| -> Result<SyncResult, MailbakError> {
+            move |_path, _drive_id, _rel_path, _cancel| -> Result<SyncResult, MailbakError> {
                 counter.fetch_add(1, Ordering::SeqCst);
                 Ok(SyncResult::default())
             },
@@ -690,6 +715,18 @@ mod tests {
             .unwrap()
             .iter()
             .all(|job| job.kind != crate::jobs::MAILBAK_SYNC || job.state != "running")
+    }
+
+    #[test]
+    fn a_read_only_drive_is_not_scheduled() {
+        let env = env();
+        assert_eq!(usable_drives(&env.db).len(), 1);
+        env.db
+            .lock()
+            .unwrap()
+            .execute("UPDATE drives SET state = 'readonly' WHERE id = 'd1'", [])
+            .unwrap();
+        assert!(usable_drives(&env.db).is_empty());
     }
 
     #[test]
@@ -797,7 +834,7 @@ mod tests {
         let runs = Arc::new(AtomicUsize::new(0));
         let counter = runs.clone();
         let runner: RunFn = Arc::new(
-            move |path, _drive_id, _rel_path| -> Result<SyncResult, MailbakError> {
+            move |path, _drive_id, _rel_path, _cancel| -> Result<SyncResult, MailbakError> {
                 counter.fetch_add(1, Ordering::SeqCst);
                 // What `sync_file` does when the credential is refused: the file
                 // itself records why the scheduler must wait for the person.
@@ -858,7 +895,7 @@ mod tests {
         let runs = Arc::new(AtomicUsize::new(0));
         let counter = runs.clone();
         let runner: RunFn = Arc::new(
-            move |_path, _drive_id, _rel_path| -> Result<SyncResult, MailbakError> {
+            move |_path, _drive_id, _rel_path, _cancel| -> Result<SyncResult, MailbakError> {
                 counter.fetch_add(1, Ordering::SeqCst);
                 Err(MailbakError::CannotReachServer {
                     host: "imap.fastmail.com".to_string(),

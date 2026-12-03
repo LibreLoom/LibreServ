@@ -23,6 +23,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tracing::{debug, info, warn};
@@ -84,6 +86,9 @@ pub struct SyncContext {
     pub drive_id: String,
     /// The backup's drive-relative path, part of its credential key.
     pub rel_path: String,
+    /// Set by Stop. Checked between folders and batches, so a run gives the
+    /// slot back promptly instead of finishing the whole mailbox.
+    pub cancel: Arc<AtomicBool>,
 }
 
 impl SyncContext {
@@ -91,12 +96,18 @@ impl SyncContext {
         data_dir: impl Into<PathBuf>,
         drive_id: impl Into<String>,
         rel_path: impl Into<String>,
+        cancel: Arc<AtomicBool>,
     ) -> Self {
         Self {
             data_dir: data_dir.into(),
             drive_id: drive_id.into(),
             rel_path: rel_path.into(),
+            cancel,
         }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
     }
 }
 
@@ -161,6 +172,9 @@ where
     T: Transport,
     C: FnOnce(&str, u16, &TlsPolicy) -> Result<Client<T>, MailbakError>,
 {
+    if ctx.cancelled() {
+        return Err(MailbakError::Cancelled);
+    }
     // A file that vanished (a drive pulled out, a file trashed) must not be
     // recreated as a fresh empty backup: that would sync the whole account
     // again into a new file while the real backup is somewhere else.
@@ -324,6 +338,9 @@ fn sync_session<T: Transport>(
     let mut result = SyncResult::default();
     let mut first_error: Option<MailbakError> = None;
     for name in &config.folders {
+        if ctx.cancelled() {
+            return Err(MailbakError::Cancelled);
+        }
         let Some(folder) = folders.get(name) else {
             debug!(folder = %name, "a selected folder is no longer on the account");
             continue;
@@ -332,7 +349,15 @@ fn sync_session<T: Transport>(
             debug!(folder = %name, "a selected folder cannot be opened");
             continue;
         }
-        match sync_folder(store, client, folder.id, name, folder.role, &mut result) {
+        match sync_folder(
+            store,
+            client,
+            ctx,
+            folder.id,
+            name,
+            folder.role,
+            &mut result,
+        ) {
             Ok(()) => result.folders += 1,
             Err(err) if is_credential_error(&err) => return Err(err),
             Err(err) => {
@@ -388,11 +413,15 @@ fn authenticate<T: Transport>(
 fn sync_folder<T: Transport>(
     store: &mut Store,
     client: &mut Client<T>,
+    ctx: &SyncContext,
     folder_id: i64,
     name: &str,
     role: &str,
     result: &mut SyncResult,
 ) -> Result<(), MailbakError> {
+    if ctx.cancelled() {
+        return Err(MailbakError::Cancelled);
+    }
     let previous = store
         .folder(name)?
         .ok_or_else(|| MailbakError::Internal(format!("folder row for {name} is missing")))?;
@@ -433,14 +462,14 @@ fn sync_folder<T: Transport>(
         .into_iter()
         .filter(|uid| !rematched.contains(uid))
         .collect();
-    fetch_and_store(store, client, folder_id, &new_uids, result)?;
+    fetch_and_store(store, client, ctx, folder_id, &new_uids, result)?;
 
     // A flag fetch also answers which of the held messages the server still
     // has: a UID it no longer knows gets no FETCH line. That is the list
     // mark_left compares against, without a SEARCH whose line could grow past
     // the wire cap on a large folder.
     let checked = held_uids(store, name)?;
-    let present = refresh_flags(store, client, folder_id, &checked)?;
+    let present = refresh_flags(store, client, ctx, folder_id, &checked)?;
     let left = store.mark_left(folder_id, &present, unix_now())?;
     result.left += left.marked as i64;
 
@@ -632,11 +661,15 @@ fn rebase_by_message_id<T: Transport>(
 fn fetch_and_store<T: Transport>(
     store: &mut Store,
     client: &mut Client<T>,
+    ctx: &SyncContext,
     folder_id: i64,
     uids: &[u32],
     result: &mut SyncResult,
 ) -> Result<(), MailbakError> {
     for batch in uids.chunks(BATCH) {
+        if ctx.cancelled() {
+            return Err(MailbakError::Cancelled);
+        }
         pause_between_batches();
         let sizes = match client.uid_fetch_sizes(batch) {
             Ok(sizes) => sizes,
@@ -658,6 +691,9 @@ fn fetch_and_store<T: Transport>(
         let known: HashSet<u32> = sizes.iter().map(|(uid, _)| *uid).collect();
         result.skipped += batch.iter().filter(|uid| !known.contains(uid)).count();
         for group in byte_batches(&sizes, FETCH_BYTES) {
+            if ctx.cancelled() {
+                return Err(MailbakError::Cancelled);
+            }
             pause_between_batches();
             let report = match client.uid_fetch_body_report(&group) {
                 Ok(report) => report,
@@ -757,11 +793,15 @@ fn internal_date<T: Transport>(client: &mut Client<T>, uid: u32) -> Option<i64> 
 fn refresh_flags<T: Transport>(
     store: &mut Store,
     client: &mut Client<T>,
+    ctx: &SyncContext,
     folder_id: i64,
     uids: &[u32],
 ) -> Result<Vec<u32>, MailbakError> {
     let mut present = Vec::with_capacity(uids.len());
     for batch in uids.chunks(BATCH) {
+        if ctx.cancelled() {
+            return Err(MailbakError::Cancelled);
+        }
         pause_between_batches();
         let fetches = client.uid_fetch_flags(batch)?;
         let updates: Vec<(i64, u32, u8)> = fetches
@@ -1123,11 +1163,33 @@ mod tests {
     }
 
     fn context(dir: &Path) -> SyncContext {
-        SyncContext::new(dir, "d1", "Fastmail.lunamailbak")
+        SyncContext::new(
+            dir,
+            "d1",
+            "Fastmail.lunamailbak",
+            Arc::new(AtomicBool::new(false)),
+        )
     }
 
     fn open_scripted(server: &FakeServer) -> Result<Client<TcpStream>, MailbakError> {
         Ok(server.client())
+    }
+
+    #[test]
+    fn a_cancelled_run_stops_before_opening_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Fastmail.lunamailbak");
+        std::fs::write(&path, b"").unwrap();
+        let ctx = SyncContext::new(
+            dir.path(),
+            "d1",
+            "Fastmail.lunamailbak",
+            Arc::new(AtomicBool::new(true)),
+        );
+        assert!(matches!(
+            sync_file(&ctx, &path),
+            Err(MailbakError::Cancelled)
+        ));
     }
 
     #[test]

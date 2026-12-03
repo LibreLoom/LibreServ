@@ -2131,6 +2131,23 @@ async fn answers_can_be_filtered_exported_and_deleted_in_bulk() {
     assert_eq!(csv.lines().count(), 2, "{csv}");
     assert!(csv.contains(",No"), "{csv}");
 
+    // JSONL honors the same filter instead of exporting every response.
+    let res = call(
+        &app,
+        req(
+            Method::GET,
+            &format!("/s/{manage}/export?filter=q_1%3Aequals%3Ano&format=jsonl"),
+            "",
+        ),
+    )
+    .await;
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let jsonl = String::from_utf8(bytes.to_vec()).unwrap();
+    assert_eq!(jsonl.lines().count(), 1, "{jsonl}");
+    assert!(jsonl.contains("No"), "{jsonl}");
+
     let res = call(
         &app,
         req(Method::GET, &format!("/s/{manage}/export?format=xlsx"), ""),
