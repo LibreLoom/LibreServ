@@ -17,6 +17,7 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { M3_EASING, M3_TIME } from "@libreloom/ui/motion/index.js";
 
 // One sequence for both directions — the exit is this same animation played
 // in reverse via Animation.reverse(), so interrupting select mode turns the
@@ -29,9 +30,9 @@ const BAR_KEYFRAMES = [
 ];
 // Reduced motion keeps the fade, drops the travel.
 const BAR_KEYFRAMES_REDUCED = [{ opacity: 0 }, { opacity: 1 }];
-const BAR_EASING = "cubic-bezier(0.05, 0.7, 0.1, 1)"; // --motion-easing-emphasized-decelerate
-const BAR_DURATION_MS = 250; // --motion-duration-medium1
-const BAR_DURATION_REDUCED_MS = 150; // --motion-duration-short3
+const BAR_EASING = M3_EASING.emphasizedDecelerate;
+const BAR_DURATION_MS = M3_TIME.resize;
+const BAR_DURATION_REDUCED_MS = M3_TIME.feedback;
 
 /**
  * Floating pill of bulk actions for selected photos (Files-style chrome).
@@ -239,7 +240,7 @@ export default function SelectionActionBar({
               <span>Actions</span>
               <ChevronUp
                 size={16}
-                className={`motion-safe:transition-transform motion-safe:duration-200 ${actionsOpen ? "" : "rotate-180"}`}
+                className={`m-indicator ${actionsOpen ? "" : "rotate-180"}`}
                 aria-hidden="true"
               />
             </Button>
@@ -248,10 +249,10 @@ export default function SelectionActionBar({
 
         {/* Mobile: collapsible action sheet with icon + label rows */}
         <div
-          className={`grid sm:hidden motion-safe:transition-[grid-template-rows,opacity] motion-safe:duration-300 motion-safe:ease-[var(--motion-easing-emphasized)] ${
-            actionsOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0 pointer-events-none"
-          }`}
+          className={`m-expand sm:hidden ${actionsOpen ? "" : "pointer-events-none"}`}
+          data-open={actionsOpen ? "true" : "false"}
           aria-hidden={!actionsOpen}
+          inert={!actionsOpen || undefined}
         >
           <div className="min-h-0 max-h-[max(0px,calc(100dvh-var(--file-ops-clearance,0px)-5rem))] overflow-y-auto">
             <div className="flex flex-col gap-0.5 py-1">
@@ -261,7 +262,7 @@ export default function SelectionActionBar({
                   type="button"
                   disabled={busy || a.loading || (a.needsSelection && noneSelected)}
                   tabIndex={actionsOpen ? 0 : -1}
-                  className="flex w-full items-center gap-3 rounded-pill px-3 py-2.5 text-left font-mono text-sm transition-colors hover:bg-primary/10 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="flex w-full items-center gap-3 rounded-pill px-3 py-2.5 text-left font-mono text-sm m-state m-press-row hover:bg-primary/10 disabled:opacity-50 disabled:cursor-not-allowed"
                   onClick={() => {
                     haptic("selection");
                     setActionsOpen(false);
@@ -283,7 +284,7 @@ export default function SelectionActionBar({
                     type="button"
                     disabled={busy || noneSelected}
                     tabIndex={actionsOpen ? 0 : -1}
-                    className="flex w-full items-center gap-3 rounded-pill px-3 py-2.5 text-left font-mono text-sm transition-colors hover:bg-primary/10 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="flex w-full items-center gap-3 rounded-pill px-3 py-2.5 text-left font-mono text-sm m-state m-press-row hover:bg-primary/10 disabled:opacity-50 disabled:cursor-not-allowed"
                     onClick={() => {
                       haptic("light");
                       setActionsOpen(false);

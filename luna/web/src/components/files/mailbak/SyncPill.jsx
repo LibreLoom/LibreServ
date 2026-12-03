@@ -50,7 +50,7 @@ export default function SyncPill({ status }) {
   if (status.running) {
     return (
       <Pill variant="info">
-        <RefreshCw size={ICON_SIZE.xs} className="motion-safe:animate-spin" aria-hidden="true" />
+        <RefreshCw size={ICON_SIZE.xs} className="m-spin" aria-hidden="true" />
         Syncing...
       </Pill>
     );

@@ -17,7 +17,7 @@ export default function SystemChecksCard({ index = 1 }) {
   if (isLoading && !data) {
     return (
       <SettingsCard icon={Activity} title="System checks" padding={false} index={index}>
-        <div className="px-5 py-4 space-y-3 animate-pulse">
+        <div className="px-5 py-4 space-y-3 m-skeleton">
           {[0, 1, 2, 3].map((i) => (
             <div key={i} className="flex items-center gap-3">
               <div className="w-4 h-4 rounded-full bg-primary/20" />
@@ -76,7 +76,7 @@ export default function SystemChecksCard({ index = 1 }) {
           {total > 0 && (
             <span
               className={cn(
-                "text-xs px-3 py-1 rounded-chip font-medium shrink-0 border-2 text-primary motion-safe:transition-colors motion-safe:duration-300",
+                "text-xs px-3 py-1 rounded-chip font-medium shrink-0 border-2 text-primary m-state",
                 badge.tone,
               )}
             >

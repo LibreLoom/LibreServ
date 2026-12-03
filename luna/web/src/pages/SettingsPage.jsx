@@ -233,7 +233,10 @@ export default function SettingsPage() {
               )}
             </div>
           ) : (
-            <div className="px-4 pt-6 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-right-2 duration-150">
+            <div
+              className="m-axis-x px-4 pt-6"
+              style={/** @type {any} */ ({ "--m-axis-from": "16px" })}
+            >
               <Button
                 variant="ghost"
                 surface="primary"

@@ -135,7 +135,7 @@ export default function DashboardPage() {
       <span>{showUsername ? `${greetingBase},` : greetingBase}</span>
       <span
         className={cn(
-          "motion-safe:transition-[opacity,translate] duration-150 ease-out",
+          "m-rise",
           showUsername ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1",
         )}
         aria-hidden={!showUsername}
@@ -230,7 +230,7 @@ export default function DashboardPage() {
     ready && (updateReady || pillShown) ? (
       <div
         data-slot="header-pills"
-        className={cn("flex items-center gap-2 flex-wrap justify-end", waited && "pop-in")}
+        className={cn("flex items-center gap-2 flex-wrap justify-end", waited && "m-late")}
       >
         <SoftwareUpdatePill />
         <SystemHealthPill />

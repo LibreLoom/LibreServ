@@ -101,7 +101,7 @@ export default function FileSearchStatus({ scan, className }) {
         data-slot="file-search-status"
         className={cn(
           "inline-flex items-center gap-2 rounded-chip surface-primary px-3 py-1 text-xs font-mono",
-          "file-search-row-enter",
+          "m-late",
           className,
         )}
       >
@@ -118,7 +118,7 @@ export default function FileSearchStatus({ scan, className }) {
       detail={parts.detail}
       ariaLabel={parts.summary}
       surface="primary"
-      className={cn("file-search-row-enter", className)}
+      className={cn("m-late", className)}
       dataSlot="file-search-status"
     />
   );

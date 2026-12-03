@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { M3_TIME } from "../../motion/index.js";
 
 /** Matches the m-slide resize below, with slack for a missed transitionend. */
-export const SLIDE_COLLAPSE_MS = 200;
+export const SLIDE_COLLAPSE_MS = M3_TIME.resize + 40;
 
 /**
  * SlideCollapse — an item that grows in and shrinks out, so its neighbours

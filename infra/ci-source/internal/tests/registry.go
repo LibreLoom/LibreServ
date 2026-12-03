@@ -353,6 +353,17 @@ func addConnectWebTests() {
 		Timeout: 10 * time.Minute,
 	})
 
+	DefaultRegistry.Add(&Test{
+		ID:          "luna-web-motion",
+		Name:        "Luna Web Motion Scan",
+		Description: "Scan Luna web for legacy motion tokens outside the M3 recipes",
+		Type:        TestTypeUnit,
+		Container:   "node:26-alpine",
+		Command:     "node ../../shared/ui/scripts/scan-motion.js src ../../shared/ui/components ../../shared/ui/hooks ../../shared/ui/lib ../../shared/ui/utils",
+		WorkDir:     "/repo/luna/web",
+		Timeout:     10 * time.Minute,
+	})
+
 	// Luna web is the largest web app in the repo and had no lint or typecheck in
 	// CI at all: only its colour scan and two test files ran. Both are fast
 	// (24s and 15s) and both currently pass.

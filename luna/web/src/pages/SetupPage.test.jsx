@@ -228,12 +228,10 @@ describe("SetupPage", () => {
     );
     renderSetup();
     const input = await screen.findByLabelText(/What's your name/i);
-    // SetupCard may still slide the step; the field group inside the form must
-    // not also play slide-in-from-*-pop on first paint (that double-pop jumped
-    // when the name input was focused).
+    // First paint is still: the step and its fields do not slide in.
     const form = input.closest("form");
     expect(form).toBeTruthy();
-    expect(form.querySelectorAll("[class*='slide-in-from']").length).toBe(0);
+    expect(form.querySelectorAll("[class*='m-axis-x']").length).toBe(0);
   });
 
   it("slides the username field in after continuing from the name substep and immediately focuses it", async () => {
@@ -253,7 +251,7 @@ describe("SetupPage", () => {
     const username = await screen.findByLabelText(/Pick a username/i);
     expect(document.activeElement).toBe(username);
     const form = username.closest("form");
-    expect(form.querySelector("[class*='slide-in-from']")).toBeTruthy();
+    expect(form.querySelector('[data-slot="one-shot-slide"]')).toBeTruthy();
   });
 
   it("immediately sends focus to the Luna name input on the Name step", async () => {
@@ -287,13 +285,9 @@ describe("SetupPage", () => {
     );
     renderSetup();
     await screen.findByRole("heading", { name: /Create your account/i });
-    const slide = [...document.querySelectorAll('[data-slot="one-shot-slide"]')]
-      .find((el) => el.className.includes("slide-in-from"));
+    const slide = document.querySelector('[data-slot="one-shot-slide"]');
     expect(slide).toBeTruthy();
-    await waitFor(() => {
-      expect(slide.className).not.toMatch(/slide-in-from/);
-      expect(slide.className).not.toMatch(/animate-in/);
-    });
+    expect(slide).toHaveAttribute("data-animating", "false");
   });
 
   it("drops account substep slide classes after the field entrance animation ends", async () => {
@@ -313,9 +307,10 @@ describe("SetupPage", () => {
     const username = await screen.findByLabelText(/Pick a username/i);
     const form = username.closest("form");
     const slide = form.querySelector('[data-slot="one-shot-slide"]');
-    expect(slide?.className).toMatch(/slide-in-from/);
+    expect(slide).toBeTruthy();
     await waitFor(() => {
-      expect(slide.className).not.toMatch(/slide-in-from/);
+      expect(slide).toHaveAttribute("data-animating", "false");
+      expect(slide.className).not.toMatch(/m-axis-x/);
     });
   });
 

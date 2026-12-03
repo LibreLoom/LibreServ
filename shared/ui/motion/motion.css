@@ -272,6 +272,117 @@
     transition: opacity var(--m3-duration-feedback) var(--m3-easing-standard);
   }
 
+  /* A fullscreen layer: fade only, never a scale (scaling a viewport-sized
+     layer stutters while the page is busy). */
+  .m-layer {
+    opacity: 1;
+    transition: opacity var(--m3-duration-surface-enter) var(--m3-easing-standard-decelerate);
+  }
+  @starting-style {
+    .m-layer {
+      opacity: 0;
+    }
+  }
+  .m-layer[data-state="closed"] {
+    opacity: 0;
+    transition-duration: var(--m3-duration-surface-exit);
+    transition-timing-function: var(--m3-easing-standard-accelerate);
+  }
+
+  /* A transform-driven progress fill (scaleX), for a bar redrawn per tick. */
+  .m-progress-scale {
+    transition: transform var(--m3-duration-state) var(--m3-easing-standard);
+  }
+
+  /* A chip that collapses its own width and margin out of a row. */
+  .m-collapse-x {
+    transition: max-width var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      margin var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+
+  /* A panel hand-off: one view leaves while the next arrives. */
+  .m-handoff {
+    transition: opacity var(--m3-duration-feedback) var(--m3-easing-standard),
+      translate var(--m3-duration-feedback) var(--m3-easing-emphasized-decelerate);
+  }
+
+  /* Late text that rises a few pixels as it fades in. */
+  .m-rise {
+    transition: opacity var(--m3-duration-feedback) var(--m3-easing-standard-decelerate),
+      translate var(--m3-duration-feedback) var(--m3-easing-emphasized-decelerate);
+  }
+
+  /* A decoration that is allowed to take its time (the not-found moon line). */
+  .m-slow-fade {
+    transition: opacity var(--m3-duration-long4) var(--m3-easing-standard),
+      transform var(--m3-duration-long4) var(--m3-easing-standard);
+  }
+
+  /* A dock that lifts above another bar. */
+  .m-position-y {
+    transition: bottom var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate);
+  }
+
+  /* A side panel's own width, with its visibility flipping after the glide. */
+  .m-resize-x {
+    transition: width var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      visibility 0s linear var(--m3-duration-resize);
+  }
+
+  /* A side panel's contents entering on the shared axis X. */
+  .m-panel-in {
+    transition: translate var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      scale var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+
+  /* A search field that widens when it is in use. */
+  .m-flex-resize {
+    transition: flex-grow var(--m3-duration-page) var(--m3-easing-emphasized-decelerate),
+      width var(--m3-duration-page) var(--m3-easing-emphasized-decelerate);
+  }
+
+  /* A status word conveyor: the old words leave and the new ones arrive. */
+  .m-swap-in {
+    animation: m3-swap-in var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate) both;
+  }
+  .m-swap-out {
+    animation: m3-swap-out var(--m3-duration-resize) var(--m3-easing-emphasized-accelerate) both;
+  }
+  .m-swap-in-back {
+    animation: m3-swap-in-back var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate) both;
+  }
+  .m-swap-out-back {
+    animation: m3-swap-out-back var(--m3-duration-resize) var(--m3-easing-emphasized-accelerate) both;
+  }
+
+  /* A measured height change, for a results list that grows and shrinks. */
+  .m-resize-y {
+    transition: height var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate);
+  }
+
+  /* A folding section that also pulls its bottom margin in (the page column
+     gap). Set --m-expand-margin to the gap being closed. */
+  .m-expand-margin {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    margin-bottom: var(--m-expand-margin, 0);
+    transition: grid-template-rows var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard),
+      margin-bottom var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate);
+  }
+  .m-expand-margin[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    margin-bottom: 0;
+  }
+  .m-expand-margin > * {
+    overflow: clip;
+    min-height: 0;
+  }
+
   /* A one-axis collapse inside a flex row or column. The caller sets the
      grid template and the negative gap margin inline. */
   .m-slide {
@@ -279,6 +390,11 @@
       grid-template-columns var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
       margin var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
       opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+
+  /* A rotating busy glyph, for a refresh or sync icon that is working. */
+  .m-spin {
+    animation: m3-spin 1s linear infinite;
   }
 
   /* The time ring around a toast's icon. Its duration is set inline from the
@@ -356,9 +472,22 @@
     animation: m3-skeleton 1.6s var(--m3-easing-standard) infinite;
   }
 
+  /* Step dots: the active dot stretches into a pill while the others shrink. */
+  .m-dot {
+    transition: width var(--m3-duration-page) var(--m3-easing-emphasized-decelerate),
+      height var(--m3-duration-page) var(--m3-easing-emphasized-decelerate),
+      background-color var(--m3-duration-state) var(--m3-easing-standard);
+  }
+
   /* A typing cursor. Decoration, so it may run longer than a job animation. */
   .m-caret {
     animation: m3-caret 1s step-end infinite;
+  }
+
+  /* A tick or dot appearing inside a choice control. */
+  .m-tick {
+    transition: scale var(--m3-duration-feedback) var(--m3-easing-expressive-fast-effects),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard);
   }
 
   /* A check or tick arriving. */
@@ -425,6 +554,48 @@
   }
   36% {
     opacity: 0.22;
+  }
+}
+
+@keyframes m3-swap-in {
+  from {
+    translate: 0 175%;
+  }
+  to {
+    translate: 0 0;
+  }
+}
+
+@keyframes m3-swap-out {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: 0 -175%;
+  }
+}
+
+@keyframes m3-swap-in-back {
+  from {
+    translate: 0 -175%;
+  }
+  to {
+    translate: 0 0;
+  }
+}
+
+@keyframes m3-swap-out-back {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: 0 175%;
+  }
+}
+
+@keyframes m3-spin {
+  to {
+    rotate: 360deg;
   }
 }
 
@@ -569,6 +740,13 @@
   }
 }
 
+/* A large surface can hold its entrance until the first frame has painted.
+   The component sets data-motion-pending on an ancestor for one frame. */
+[data-motion-pending] .m-dialog,
+[data-motion-pending] .m-scrim {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .m-state,
   .m-state-slow,
@@ -579,12 +757,26 @@
   .m-switch-thumb,
   .m-late,
   .m-expand,
+  .m-expand-margin,
   .m-chevron,
+  .m-dot,
   .m-toast-row,
   .m-clamp,
   .m-slide,
+  .m-resize-y,
+  .m-resize-x,
+  .m-layer,
+  .m-progress-scale,
+  .m-collapse-x,
+  .m-handoff,
+  .m-rise,
+  .m-slow-fade,
+  .m-position-y,
+  .m-panel-in,
+  .m-flex-resize,
   .m-fade,
   .m-progress-fill,
+  .m-tick,
   .m-check {
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
@@ -601,6 +793,11 @@
   .m-progress-bar-1,
   .m-progress-bar-2,
   .m-comet-dot,
+  .m-swap-in,
+  .m-swap-out,
+  .m-swap-in-back,
+  .m-swap-out-back,
+  .m-spin,
   .m-toast-ring,
   .m-caret,
   .m-skeleton {

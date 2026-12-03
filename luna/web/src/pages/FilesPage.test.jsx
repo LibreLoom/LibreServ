@@ -281,7 +281,7 @@ describe("FilesPage", () => {
     await user.click(await screen.findByRole("button", { name: /Add this drive/i }));
     await waitFor(() => {
       expect(screen.getByRole("dialog").closest("[data-slot=dialog-overlay]").querySelector("[data-slot=dialog-scrim]"))
-        .toHaveClass("animate-out");
+        .toHaveAttribute("data-state", "closed");
     });
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();

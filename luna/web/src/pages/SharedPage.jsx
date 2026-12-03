@@ -324,7 +324,7 @@ export default function SharedPage() {
   }, []);
 
   return (
-    <MotionConfig reducedMotion="user" transition={{ duration: 0 }}>
+    <MotionConfig reducedMotion="user" transition={{ duration: 0.3, ease: [0.2, 0, 0, 1] }}>
     <Page title="Shared" titleId="shared-title">
       {mine.isLoading && (
         <div className="flex items-center justify-center gap-3 py-20 text-secondary" role="status">
@@ -351,7 +351,7 @@ export default function SharedPage() {
                 { value: "manage", label: "Manage sharing" },
               ]}
             />
-            <label className="flex min-w-48 flex-1 items-center gap-2 rounded-pill border-2 border-transparent surface-secondary px-3 py-1 focus-within:border-accent motion-safe:transition-colors">
+            <label className="flex min-w-48 flex-1 items-center gap-2 rounded-pill border-2 border-transparent surface-secondary px-3 py-1 focus-within:border-accent m-state">
               <Search size={14} className="shrink-0" aria-hidden="true" />
               <input
                 ref={searchRef}

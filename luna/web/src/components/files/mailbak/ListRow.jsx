@@ -46,7 +46,7 @@ export default function ListRow({
         onClick?.(event);
       }}
       className={cn(
-        "flex w-full items-center gap-3 rounded-large-element border-2 border-transparent px-3 py-2 text-left motion-safe:transition-colors active:scale-[0.99]",
+        "flex w-full items-center gap-3 rounded-large-element border-2 border-transparent px-3 py-2 text-left m-state m-press-row",
         selected ? cn(SELECTED_BG, "text-primary") : "surface-secondary",
         className,
       )}

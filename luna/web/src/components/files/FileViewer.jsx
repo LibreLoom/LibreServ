@@ -20,7 +20,6 @@ import lazyWithPreload from "../../lib/lazyWithPreload.js";
 import { TextFileEditor } from "./editorWarm.js";
 import { warmMermaid } from "./mermaidSvg.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
-import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 
@@ -55,8 +54,8 @@ function ViewerFallback() {
   );
 }
 
-/** Match `file-viewer-out` duration in index.css (the fade the editor shell uses). */
-const FULLSCREEN_EXIT_MS = 250;
+/** Matches the m-layer exit (the fade the editor shell uses). */
+const FULLSCREEN_EXIT_MS = 200;
 
 function prefersReducedMotion() {
   return typeof window !== "undefined"
@@ -636,19 +635,15 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
           aria-label={cinema.name}
           inert={fullViewOverlay.isClosing || undefined}
           data-slot="file-viewer-fullview"
-          className={cn(
-            /* color-scan: ignore-next-line cinema full-screen backdrop */
-            "fixed inset-0 z-[80] flex items-center justify-center bg-black",
-            fullViewOverlay.isClosing
-              ? "file-viewer-exit"
-              : "file-viewer-enter",
-          )}
+          /* color-scan: ignore-next-line cinema full-screen backdrop */
+          className="m-layer fixed inset-0 z-[80] flex items-center justify-center bg-black"
+          data-state={fullViewOverlay.isClosing ? "closed" : "open"}
         >
           <button
             ref={exitButtonRef}
             type="button"
             /* color-scan: ignore-next-line cinema ghost exit button */
-            className="absolute top-4 right-4 md:top-6 md:right-6 z-10 flex h-10 w-10 items-center justify-center rounded-pill bg-white/10 text-white hover:bg-white/20 active:bg-white/30 motion-safe:transition-[background-color,scale] focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black no-focus-outline"
+            className="m-state m-press absolute top-4 right-4 md:top-6 md:right-6 z-10 flex h-10 w-10 items-center justify-center rounded-pill bg-white/10 text-white hover:bg-white/20 active:bg-white/30 focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black no-focus-outline"
             onClick={() => {
               haptic("light");
               setExpanded(false);

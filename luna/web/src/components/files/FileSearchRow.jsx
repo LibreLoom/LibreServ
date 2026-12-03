@@ -21,8 +21,8 @@ import { capsOnPath, memberFileHref, memberSearchHref } from "../../lib/shareTre
 import { CAP, canSeeLinks } from "../../lib/access.js";
 
 // Worked out once, not per row: every result carries these.
-const ROW_CLASS = "file-search-row-enter min-w-0 group relative rounded-large-element surface-primary px-3 py-2 "
-  + "motion-safe:transition-shadow hover:ring-2 hover:ring-accent "
+const ROW_CLASS = "m-late min-w-0 group relative rounded-large-element surface-primary px-3 py-2 "
+  + "m-state hover:ring-2 hover:ring-accent "
   + "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent";
 const HIT_CLASS = "underline decoration-accent decoration-2 underline-offset-4";
 /** The action buttons' spacing (`gap-1` on IconActions below), for the still picture of them. */
@@ -60,7 +60,6 @@ function detailLine(item, driveLabel, isDir) {
  *   driveLabel: string,
  *   isAdmin: boolean,
  *   memberAccess: any,
- *   index: number,
  *   isSmUp: boolean,
  *   iconColor: string | null,
  *   actionsLive: boolean,
@@ -76,7 +75,6 @@ function FileSearchRow({
   driveLabel,
   isAdmin,
   memberAccess,
-  index,
   isSmUp,
   iconColor,
   actionsLive,
@@ -215,7 +213,6 @@ function FileSearchRow({
     <li
       data-slot="file-search-item"
       className={ROW_CLASS}
-      style={{ animationDelay: `${Math.min(index, 8) * 8}ms` }}
       onPointerEnter={live ? undefined : (event) => {
         if (event.pointerType === "mouse") setLive(true);
       }}

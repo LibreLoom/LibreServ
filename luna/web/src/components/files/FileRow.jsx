@@ -378,7 +378,7 @@ function FileRow({
         // `last:` can't see the real last row while the list window has a
         // spacer after it, so the flag says it explicitly.
         isLast ? "rounded-b-large-element" : "",
-        "motion-safe:transition-colors",
+        "m-state",
         canDragRow ? "cursor-grab active:cursor-grabbing select-none" : "",
       ].filter(Boolean).join(" ")}
       draggable={canDragRow}

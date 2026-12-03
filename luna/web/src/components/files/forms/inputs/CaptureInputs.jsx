@@ -406,7 +406,7 @@ export function MultiFileInput({ question, value, onChange, disabled = false, id
       <div
         data-testid="multi-file-drop"
         className={cn(
-          "flex flex-col items-center gap-2 rounded-large-element border-2 border-dashed px-4 py-5 text-center transition-colors",
+          "flex flex-col items-center gap-2 rounded-large-element border-2 border-dashed px-4 py-5 text-center m-state",
           dragging ? "border-accent" : "border-secondary/30",
         )}
         onDragOver={(e) => {

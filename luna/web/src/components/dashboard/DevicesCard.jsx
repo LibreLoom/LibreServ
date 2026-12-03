@@ -4,13 +4,12 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Laptop, Smartphone } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
-import { cn } from "@libreloom/ui/lib/utils.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { getJson } from "../../lib/api.js";
 import { DESKTOP_APP_DOWNLOAD_URL, MOBILE_APP_DOWNLOAD_URL } from "../../lib/appDownloads.js";
 
-/** How long the card takes to fold away, in ms. Matches duration-300 below. */
+/** How long the card takes to fold away, in ms. Matches m-expand-margin. */
 const FOLD_MS = 300;
 
 export const DEVICES_CARD_DISMISS_KEY = "luna-devices-card-dismissed";
@@ -73,12 +72,10 @@ export default function DevicesCard() {
   return (
     <section
       aria-label="Luna apps"
+      style={/** @type {any} */ ({ "--m-expand-margin": "-2rem" })}
       inert={!open || undefined}
-      className={cn(
-        "grid motion-safe:transition-[grid-template-rows,opacity,margin] motion-safe:duration-300 motion-safe:ease-[var(--motion-easing-emphasized)]",
-        // The page's column gap sits between sections; a folded card pulls it in with it.
-        open ? "grid-rows-[1fr] opacity-100 mb-0" : "grid-rows-[0fr] opacity-0 -mb-8",
-      )}
+      className="m-expand-margin"
+      data-open={open ? "true" : "false"}
     >
       <div className="min-h-0 overflow-hidden px-8">
       <Card icon={Smartphone} title="Luna apps">

@@ -115,7 +115,7 @@ function PaletteChip({ label, dots, selected, onSelect, ariaLabel }) {
       aria-pressed={selected}
       className={cn(
         "inline-flex items-center rounded-pill border-2 py-1.5 pl-2 pr-3 text-sm",
-        "gap-2 motion-safe:transition-[color,border-color,scale] motion-safe:duration-200 active:motion-safe:scale-95",
+        "gap-2 m-state m-press",
         "no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2",
         selected
           ? "border-accent"
@@ -126,7 +126,7 @@ function PaletteChip({ label, dots, selected, onSelect, ariaLabel }) {
         {dots.map((color, i) => (
           <span
             key={i}
-            className="h-5 w-5 rounded-full border border-secondary/30 motion-safe:transition-colors motion-safe:duration-300"
+            className="h-5 w-5 rounded-full border border-secondary/30 m-state"
             style={{ backgroundColor: color }}
           />
         ))}

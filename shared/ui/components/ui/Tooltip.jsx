@@ -341,7 +341,7 @@ function HintShell({
     }, 120);
   }, [clearTimers]);
 
-  const position = usePopupPosition({ open, triggerRef, popupRef, content, onLost: hide });
+  const position = usePopupPosition({ open: open && popupPresent, triggerRef, popupRef, content, onLost: hide });
   useExclusiveOpen(open, tooltipId, hide);
 
   // Hover-opened popups close when the pointer is anywhere else, even if
@@ -988,7 +988,7 @@ function TooltipController({ content, delayMs, popupClassName, triggerRef, handl
     }, 120);
   }, [clearTimers, hideNow, isActivelyArmed]);
 
-  const position = usePopupPosition({ open, triggerRef, popupRef, content, onLost: hideNow });
+  const position = usePopupPosition({ open: open && popupPresent, triggerRef, popupRef, content, onLost: hideNow });
   useExclusiveOpen(open, tooltipId, hideNow);
 
   // pointerleave can be skipped (re-render, modal opens over the button, the

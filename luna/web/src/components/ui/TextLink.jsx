@@ -35,7 +35,7 @@ export default function TextLink({
   const text = surface === "secondary" ? "text-primary" : "text-secondary";
   const classes = cn(
     text,
-    "underline decoration-accent underline-offset-2 hover:decoration-current motion-safe:transition-colors",
+    "underline decoration-accent underline-offset-2 hover:decoration-current m-state",
     className,
   );
 

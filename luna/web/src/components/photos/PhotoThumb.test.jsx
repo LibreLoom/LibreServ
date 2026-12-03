@@ -38,10 +38,9 @@ describe("PhotoThumb focus", () => {
 describe("PhotoThumb press", () => {
   it("presses like every other button", () => {
     const { button } = renderThumb();
-    // Button's press: transition-all at the default ease, 95% while held.
-    expect(button.className).toMatch(/motion-safe:transition-all/);
-    expect(button.className).toMatch(/active:motion-safe:scale-95/);
-    expect(button.className).not.toMatch(/transition-opacity/);
+    // The shared press recipe: 95% while held, and the image fades in.
+    expect(button.className).toMatch(/m-press/);
+    expect(button.className).toMatch(/m-fade/);
   });
 });
 

@@ -11,7 +11,6 @@ import { apiErrorMessage } from "../../lib/api.js";
 import { downloadBlob } from "../../lib/downloadBlob.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { TooltipTargets } from "@libreloom/ui/components/ui/Tooltip.jsx";
-import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { lockBodyScroll } from "@libreloom/ui/utils/bodyScrollLock.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
@@ -584,12 +583,8 @@ export default function FullscreenEditorFrame({
           aria-label={name}
           data-slot="file-viewer-overlay"
           inert={isClosing || undefined}
-          className={cn(
-            "fixed inset-0 z-[80] flex flex-col surface-primary",
-            isClosing
-              ? "file-viewer-exit"
-              : "file-viewer-enter",
-          )}
+          className="m-layer fixed inset-0 z-[80] flex flex-col surface-primary"
+          data-state={isClosing ? "closed" : "open"}
         >
           <div className="flex min-h-0 flex-1">
             <div

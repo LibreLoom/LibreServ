@@ -77,7 +77,7 @@ var (
 		"fuzz-config-main", "fuzz-config-smtp", "fuzz-config-runtime", "fuzz-config-caddy", "fuzz-config-acme",
 	}
 
-	lunaWebTests     = []string{"luna-web-recovery-login-test", "luna-shared-ui-recovery-test", "luna-web-colors", "luna-web-lint", "luna-web-typecheck", "luna-web-e2e"}
+	lunaWebTests     = []string{"luna-web-recovery-login-test", "luna-shared-ui-recovery-test", "luna-web-colors", "luna-web-motion", "luna-web-lint", "luna-web-typecheck", "luna-web-e2e"}
 	lunaOSTests      = slices.Concat(lunaWebTests, []string{"luna-os-ci"})
 	lunaDesktopTests = []string{"luna-desktop-ci"}
 	lunaAndroidTests = []string{"luna-android-ci"}

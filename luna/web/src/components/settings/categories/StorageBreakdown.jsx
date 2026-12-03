@@ -56,7 +56,7 @@ export default function StorageBreakdown({ enabled = true }) {
 
   if (storage.isLoading && !storage.data) {
     return (
-      <div className="mt-3 space-y-2 animate-pulse" aria-hidden="true">
+      <div className="mt-3 space-y-2 m-skeleton" aria-hidden="true">
         {[0, 1, 2].map((i) => (
           <div key={i} className="h-3 rounded-pill bg-primary/10" />
         ))}

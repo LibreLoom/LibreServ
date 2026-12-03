@@ -1853,7 +1853,7 @@ export default function FileBrowser({
                     size={14}
                     aria-hidden="true"
                     className={cn(
-                      "motion-safe:transition-transform motion-safe:duration-300",
+                      "m-indicator ",
                       isOpen ? "rotate-180" : "rotate-0",
                     )}
                   />
@@ -2151,13 +2151,13 @@ export default function FileBrowser({
                       className={cn(
                         "border-dotted border-accent",
                         hereDropClosing
-                          ? "slide-out-to-left-pop animate-out"
-                          : "slide-in-from-left-pop animate-in duration-150",
+                          ? "m-fade opacity-0"
+                          : "m-late",
                         isHereDrop && "border-transparent ring-2 ring-accent",
                       )}
                       // backwards (not both) while open: drop the transform
                       // after the slide so no leftover compositing layer.
-                      // animate-out's `both` is fine for the exit — the chip
+                      // The chip fades out in place; the unmount timer below
                       // unmounts at the end anyway.
                       style={hereDropClosing ? undefined : { animationFillMode: "backwards" }}
                       onDragOver={(e) => {
@@ -2224,7 +2224,7 @@ export default function FileBrowser({
             data-slot="file-browser-column-header"
             ref={headerRef}
             style={showSelectionToolbar && browseHeaderHeight ? { minHeight: browseHeaderHeight } : undefined}
-            className={`min-h-11 flex flex-wrap items-center gap-2 px-3 py-1 border-b ${hairline}/20 motion-safe:transition-colors ${
+            className={`min-h-11 flex flex-wrap items-center gap-2 px-3 py-1 border-b ${hairline}/20 m-state ${
               showSelectionToolbar ? "bg-current/10" : ""
             }`}
             // The column header is not a drop target: swallow dragovers before
@@ -2261,7 +2261,7 @@ export default function FileBrowser({
             {showSelectionToolbar ? (
               <div
                 key="selecting"
-                className="flex flex-nowrap items-center gap-2 flex-1 min-w-0 overflow-x-auto animate-in slide-in-from-bottom-2"
+                className="m-fade flex flex-nowrap items-center gap-2 flex-1 min-w-0 overflow-x-auto"
                 style={{ animationFillMode: "backwards" }}
               >
                 {/* The count rolls like an odometer: only the digits that
@@ -2377,10 +2377,10 @@ export default function FileBrowser({
             ) : (
               <div
                 key="browsing"
-                className="flex min-w-0 flex-1 flex-wrap items-center gap-2 animate-in slide-in-from-top-2"
+                className="m-fade flex min-w-0 flex-1 flex-wrap items-center gap-2"
                 style={{ animationFillMode: "backwards" }}
               >
-                <div className={`flex min-w-36 flex-1 items-center gap-2 rounded-pill border-2 border-transparent ${wellSurface} px-3 py-1 focus-within:border-accent motion-safe:transition-colors`}>
+                <div className={`flex min-w-36 flex-1 items-center gap-2 rounded-pill border-2 border-transparent ${wellSurface} px-3 py-1 focus-within:border-accent m-state`}>
                   <label className="flex min-w-0 flex-1 items-center gap-2">
                     <Search size={14} className="shrink-0" aria-hidden="true" />
                     <input
@@ -2405,7 +2405,7 @@ export default function FileBrowser({
                   {/* Always rendered so the bar keeps its height: the button is
                       taller than the text row. Hidden until there's text, and
                       zero-width then so the counter sits at the pill's edge. */}
-                  <div className={`overflow-hidden motion-safe:transition-[max-width,margin,opacity] ${filterText ? "max-w-10 ml-0 opacity-100" : "pointer-events-none max-w-0 -ml-2 opacity-0"}`}>
+                  <div className={`overflow-hidden m-collapse-x ${filterText ? "max-w-10 ml-0 opacity-100" : "pointer-events-none max-w-0 -ml-2 opacity-0"}`}>
                     <Button
                       variant="ghost"
                       surface={well}
@@ -2476,10 +2476,10 @@ export default function FileBrowser({
           <ul
             ref={listRef}
             className={[
-              "m-0 p-0 list-none flex flex-col motion-safe:transition-opacity motion-safe:duration-200",
+              "m-0 p-0 list-none flex flex-col m-fade ",
               // The next folder is still loading: dim the old rows after a beat
               // (fast loads never flash) so the click visibly registered.
-              showingStaleListing ? "pointer-events-none opacity-60 motion-safe:delay-150" : "",
+              showingStaleListing ? "pointer-events-none opacity-60" : "",
             ]
               .filter(Boolean)
               .join(" ")}
@@ -2512,7 +2512,7 @@ export default function FileBrowser({
                           ? "ring-2 ring-accent ring-inset border-b border-transparent"
                           : "border-b border-primary/15",
                         entries.length > 0 ? "last:border-b-0 last:rounded-b-large-element" : "",
-                        "motion-safe:transition-colors",
+                        "m-state",
                       ].filter(Boolean).join(" ")}
                   onDragOver={(e) => {
                     if (!onDelete || !hasLunaPaths(e)) return;

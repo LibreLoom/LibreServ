@@ -18,7 +18,7 @@ function asHttpUrl(hostOrIp) {
 }
 
 const addressLinkClass =
-  "font-mono text-xs text-secondary break-all underline hover:no-underline motion-safe:transition-colors";
+  "font-mono text-xs text-secondary break-all underline hover:no-underline m-state";
 
 /**
  * Where to find Luna after install — remote (when configured) + local network.

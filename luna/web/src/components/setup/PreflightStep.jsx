@@ -72,7 +72,7 @@ function Summary({ verdict, title, detail, categories, busy }) {
   return (
     <div
       className={cn(
-        "rounded-large-element border p-5 motion-safe:transition-colors motion-safe:duration-500",
+        "rounded-large-element border p-5 m-state",
         VERDICT_TONE[verdict],
       )}
       aria-live="polite"
@@ -82,12 +82,12 @@ function Summary({ verdict, title, detail, categories, busy }) {
         <div className="min-w-0">
           <p
             key={title}
-            className="font-mono text-lg text-primary pop-in"
+            className="font-mono text-lg text-primary m-late"
           >
             {title}
           </p>
           {detail && (
-            <p key={detail} className="text-sm text-primary mt-0.5 pop-in">
+            <p key={detail} className="text-sm text-primary mt-0.5 m-late">
               {detail}
             </p>
           )}
@@ -95,11 +95,10 @@ function Summary({ verdict, title, detail, categories, busy }) {
       </div>
 
       <ul className="flex flex-wrap gap-2 mt-4" aria-label="Areas checked">
-        {categories.map(({ id, status }, i) => (
+        {categories.map(({ id, status }) => (
           <li
             key={id}
-            className="flex items-center gap-1.5 pl-1 pr-3 py-1 rounded-chip border border-primary/15 text-xs text-primary pop-in"
-            style={{ animationDelay: `${i * 50}ms`, animationFillMode: "backwards" }}
+            className="flex items-center gap-1.5 pl-1 pr-3 py-1 rounded-chip border border-primary/15 text-xs text-primary m-late"
           >
             <CheckStatusIcon status={busy ? "pending" : status} size="sm" />
             {CATEGORY_LABELS[id] || id}
@@ -121,11 +120,10 @@ Summary.propTypes = {
 };
 
 // ─── A check that failed or warned: its message and the fix one step in ─────
-function IssueRow({ name, check, delay }) {
+function IssueRow({ name, check }) {
   return (
     <li
-      className="flex items-start gap-3.5 p-4 rounded-large-element border border-primary/15 pop-in"
-      style={{ animationDelay: `${delay}ms`, animationFillMode: "backwards" }}
+      className="flex items-start gap-3.5 p-4 rounded-large-element border border-primary/15 m-late"
     >
       <CheckStatusIcon status={check.status} />
       <div className="flex-1 min-w-0 pt-0.5">
@@ -145,7 +143,6 @@ function IssueRow({ name, check, delay }) {
 IssueRow.propTypes = {
   name: PropTypes.string.isRequired,
   check: PropTypes.object.isRequired,
-  delay: PropTypes.number.isRequired,
 };
 
 // ─── Passed checks, grouped by area, folded away by default ─────────────────
@@ -308,7 +305,7 @@ export default function PreflightStep({ onPass, advancing = false }) {
       {hasResults && (
         <div
           className={cn(
-            "mt-6 space-y-5 motion-safe:transition-opacity motion-safe:duration-300",
+            "mt-6 space-y-5 m-fade",
             rerunning && "opacity-45",
           )}
           aria-busy={rerunning}
@@ -317,8 +314,8 @@ export default function PreflightStep({ onPass, advancing = false }) {
             <section>
               <h3 className="font-mono text-[11px] text-primary mb-2">Needs attention</h3>
               <ul className="space-y-2">
-                {issues.map(([name, check], i) => (
-                  <IssueRow key={name} name={name} check={check} delay={i * 70} />
+                {issues.map(([name, check]) => (
+                  <IssueRow key={name} name={name} check={check} />
                 ))}
               </ul>
             </section>
@@ -335,10 +332,10 @@ export default function PreflightStep({ onPass, advancing = false }) {
             fullWidth
             onClick={onPass}
             loading={advancing}
-            className="group py-4 font-mono hover:scale-[1.02] pop-in"
+            className="group py-4 font-mono m-late"
           >
             Continue
-            <ArrowRight className="w-4 h-4 motion-safe:transition-transform motion-safe:duration-200 group-hover:translate-x-0.5" aria-hidden="true" />
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
           </Button>
         )}
         {showRerun && (
@@ -349,7 +346,7 @@ export default function PreflightStep({ onPass, advancing = false }) {
             onClick={rerun}
             loading={running}
             disabled={advancing}
-            className="py-3.5 font-mono pop-in"
+            className="py-3.5 font-mono m-late"
           >
             Re-run checks
           </Button>

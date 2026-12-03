@@ -342,12 +342,12 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
 
   // A keyboard open waits for the menu to stop being inert, then lands on an item.
   useEffect(() => {
-    if (!isUserMenuOpen || !focusMenuItemRef.current) return;
+    if (!isUserMenuOpen || !userMenu.present || !focusMenuItemRef.current) return;
     const which = focusMenuItemRef.current;
     focusMenuItemRef.current = null;
     const items = userMenuItems();
     (which === "last" ? items[items.length - 1] : items[0])?.focus();
-  }, [isUserMenuOpen]);
+  }, [isUserMenuOpen, userMenu.present]);
 
   /** The user menu's items, in order. */
   function userMenuItems() {
@@ -422,7 +422,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
   };
 
   useEffect(() => {
-    if (!isMobileMenuOpen) return;
+    if (!isMobileMenuOpen || !mobileMenu.present) return;
 
     firstNavLinkRef.current?.focus({ preventScroll: true });
     const unlockScroll = lockBodyScroll();
@@ -456,7 +456,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
       unlockScroll();
       globalThis.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isMobileMenuOpen]);
+  }, [isMobileMenuOpen, mobileMenu.present]);
 
   const closeMobileMenu = () => {
     haptic("light");

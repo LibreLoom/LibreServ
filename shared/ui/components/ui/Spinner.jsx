@@ -53,6 +53,7 @@ export default function Spinner({
           isCenter
             ? undefined
             : paused
+              // motion-scan: ignore-next-line -- paused means no animation on an idle button
               ? { "--m-comet-i": ringIndex, animation: "none" }
               : { "--m-comet-i": ringIndex }
         }

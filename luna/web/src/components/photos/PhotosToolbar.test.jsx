@@ -223,7 +223,7 @@ describe("PhotosToolbar", () => {
     rerender(<PhotosToolbar {...props} rescanPending={true} />);
     expect(screen.getByRole("menuitem", { name: /Rescanning drives/i })).toBeDisabled();
     // The menu is portaled to document.body — query there, not `container`
-    expect(document.querySelector(".animate-rescan-swap-out")).toBeTruthy();
+    expect(document.querySelector(".m-swap-out")).toBeTruthy();
 
     // Resolved: "Scan started" shows but the row stays locked
     resolveRescan?.();
@@ -237,7 +237,7 @@ describe("PhotosToolbar", () => {
     await waitFor(
       () => {
         expect(screen.getByRole("menuitem", { name: /Rescan drives/i })).toBeEnabled();
-        expect(document.querySelector(".animate-rescan-swap-out-back")).toBeTruthy();
+        expect(document.querySelector(".m-swap-out-back")).toBeTruthy();
       },
       { timeout: 3000 }
     );

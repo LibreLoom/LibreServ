@@ -1143,7 +1143,7 @@ function BarRows({ rows, answered }) {
                 className="h-full rounded-pill surface-primary"
                 initial={{ width: 0 }}
                 animate={{ width: `${Math.round(share * 100)}%` }}
-                transition={{ duration: 0 }}
+                transition={{ duration: 0.3, ease: [0.2, 0, 0, 1] }}
               />
             </div>
             <span className="w-20 shrink-0 text-right font-mono text-xs font-normal text-primary">

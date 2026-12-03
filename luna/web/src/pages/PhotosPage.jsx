@@ -1780,7 +1780,7 @@ export default function PhotosPage() {
             <button
               key={chip.id}
               type="button"
-              className="inline-flex items-center gap-2 rounded-pill surface-secondary border-2 border-primary/20 px-3 py-1.5 text-sm font-mono hover:border-accent transition-colors"
+              className="inline-flex items-center gap-2 rounded-pill surface-secondary border-2 border-primary/20 px-3 py-1.5 text-sm font-mono hover:border-accent m-state"
               onClick={() => {
                 haptic("light");
                 setFilters((prev) => clearFilterChip(prev, chip.id));
@@ -1946,7 +1946,7 @@ export default function PhotosPage() {
 
       {showOnThisDayPeek && memoriesCount > 0 && (
         <div className="mb-4" data-slot="memories-pill">
-          <div className="inline-flex items-center rounded-pill border-2 border-primary/20 surface-secondary transition-colors hover:border-accent">
+          <div className="inline-flex items-center rounded-pill border-2 border-primary/20 surface-secondary m-state hover:border-accent">
             <button
               type="button"
               className="inline-flex items-center gap-2 py-1.5 pl-1.5 pr-3 font-mono text-sm"
@@ -1973,7 +1973,7 @@ export default function PhotosPage() {
             <button
               type="button"
               aria-label="Dismiss On this day"
-              className="mr-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-primary hover:text-secondary"
+              className="mr-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full m-state hover:bg-primary hover:text-secondary"
               onClick={() => {
                 haptic("light");
                 try {

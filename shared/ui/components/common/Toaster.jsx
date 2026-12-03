@@ -213,6 +213,7 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
     ...(drag
       ? { opacity: swipedOut ? 0 : Math.max(0.35, 1 - dragDistance / 260) }
       : {}),
+    // motion-scan: ignore-next-line -- the drag snap-back uses the M3 JS constants
     transition: snapping && !motionIsInstant()
       ? `transform ${SNAP_BACK_MS}ms ${M3_EASING.emphasizedDecelerate}, opacity ${SNAP_BACK_MS}ms ${M3_EASING.standard}`
       : "none",
@@ -286,6 +287,7 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
             strokeDasharray={RING_CIRC}
             style={
               hasTimer
+                // motion-scan: ignore-next-line -- the time ring's duration is the toast's lifetime
                 ? { animationDuration: `${toast.duration}ms`, animationPlayState: paused ? "paused" : "running" }
                 : undefined
             }

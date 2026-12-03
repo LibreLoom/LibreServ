@@ -34,7 +34,6 @@ import { isImageFile } from "../../lib/fileKinds.js";
 import { perfEndAfterPaint, perfStart } from "../../lib/perf.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useFileOps } from "../../context/FileOpsContext.jsx";
-import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { lockBodyScroll } from "@libreloom/ui/utils/bodyScrollLock.js";
 
@@ -69,7 +68,7 @@ function usualTextSize() {
   return usualTextSizeSeen;
 }
 
-/** Panel exit + backdrop fade (`--motion-duration-short3`), with a frame to spare. */
+/** Panel exit + backdrop fade (`--m3-duration-surface-exit`), with a frame to spare. */
 const OVERLAY_EXIT_MS = 170;
 
 const KIND_OPTIONS = [
@@ -335,8 +334,8 @@ export default function FileSearch({ initialRequest }) {
   useLayoutEffect(() => {
     if (!present || isClosing) return undefined;
     const overlay = overlayRef.current;
-    overlay?.classList.remove("file-search-live");
-    const id = window.requestAnimationFrame(() => overlay?.classList.add("file-search-live"));
+    overlay?.setAttribute("data-motion-pending", "");
+    const id = window.requestAnimationFrame(() => overlay?.removeAttribute("data-motion-pending"));
     return () => window.cancelAnimationFrame(id);
   }, [present, isClosing]);
 
@@ -504,18 +503,14 @@ export default function FileSearch({ initialRequest }) {
           <div
             aria-hidden="true"
             data-slot="file-search-blur"
-            className={cn(
-              "absolute inset-0 -z-10 backdrop-blur-sm",
-              isClosing ? "file-search-backdrop-exit" : "file-search-backdrop-enter",
-            )}
+            className="m-scrim absolute inset-0 -z-10 backdrop-blur-sm"
+            data-state={isClosing ? "closed" : "open"}
           />
           <div
             aria-hidden="true"
             data-slot="file-search-scrim"
-            className={cn(
-              "absolute inset-0 -z-10 bg-primary/60",
-              isClosing ? "file-search-backdrop-exit" : "file-search-backdrop-enter",
-            )}
+            className="m-scrim absolute inset-0 -z-10 bg-primary/60"
+            data-state={isClosing ? "closed" : "open"}
           />
           <div
             ref={panelRef}
@@ -523,13 +518,8 @@ export default function FileSearch({ initialRequest }) {
             role="dialog"
             aria-modal="true"
             aria-label="Search for a file"
-            className={cn(
-              "w-full max-w-2xl max-h-[min(80dvh,40rem)] flex flex-col",
-              "rounded-large-element surface-secondary",
-              "border border-primary/30 shadow-lg",
-              "overflow-hidden",
-              isClosing ? "file-search-panel-exit" : "file-search-panel-enter",
-            )}
+            className="m-dialog flex w-full max-w-2xl max-h-[min(80dvh,40rem)] flex-col overflow-hidden rounded-large-element surface-secondary border border-primary/30 shadow-lg"
+            data-state={isClosing ? "closed" : "open"}
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-center gap-2 px-4 pt-4 pb-3 shrink-0 border-b border-primary/20">
@@ -539,7 +529,7 @@ export default function FileSearch({ initialRequest }) {
               >
                 <label className="block min-w-0">
                   <span className="sr-only">Search for a file</span>
-                  <span className="flex items-center gap-3 rounded-pill surface-primary border-2 border-transparent px-4 py-2.5 focus-within:border-accent motion-safe:transition-colors">
+                  <span className="flex items-center gap-3 rounded-pill surface-primary border-2 border-transparent px-4 py-2.5 focus-within:border-accent m-state">
                     <Search size={18} className="shrink-0" aria-hidden="true" />
                     <span className="flex-1 min-w-0">
                       <input
@@ -600,7 +590,7 @@ export default function FileSearch({ initialRequest }) {
 
             <div
               ref={bodyScrollRef}
-              className="flex-[0_1_auto] min-h-0 overflow-y-auto overscroll-contain motion-safe:transition-[height] motion-safe:duration-150 motion-safe:ease-[var(--motion-easing-emphasized)]"
+              className="flex-[0_1_auto] min-h-0 overflow-y-auto overscroll-contain m-resize-y"
             >
              <div ref={bodyInnerRef} className="px-4 py-3">
               {showPageLevelError(actionError, actionModalOpen) && (
@@ -681,7 +671,7 @@ export default function FileSearch({ initialRequest }) {
                             {!(search.closeOnly && item.match === "close")
                               && MATCH_DIVIDERS[item.match]
                               && group.hits[index - 1]?.match !== item.match && (
-                              <li role="presentation" className="file-search-row-enter px-1 pt-2 text-xs font-mono text-primary">
+                              <li role="presentation" className="m-late px-1 pt-2 text-xs font-mono text-primary">
                                 {MATCH_DIVIDERS[item.match]}
                               </li>
                             )}
@@ -691,7 +681,6 @@ export default function FileSearch({ initialRequest }) {
                               driveLabel={labels[item.drive_id] || "A drive"}
                               isAdmin={user?.role === "admin"}
                               memberAccess={memberAccess.data}
-                              index={index}
                               isSmUp={isSmUp}
                               iconColor={rowIconColor}
                               // A fresh long answer paints its first rows with
@@ -827,8 +816,7 @@ function SearchSkeleton() {
         <div
           key={i}
           aria-hidden="true"
-          className="h-12 rounded-large-element surface-primary motion-safe:animate-pulse"
-          style={{ animationDelay: `${i * 120}ms` }}
+          className="h-12 rounded-large-element surface-primary m-skeleton"
         />
       ))}
     </div>

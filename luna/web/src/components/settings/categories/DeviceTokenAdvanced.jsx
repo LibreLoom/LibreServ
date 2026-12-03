@@ -202,7 +202,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
               href={LUNA_CONNECT_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="underline decoration-accent underline-offset-4 hover:decoration-current motion-safe:transition-colors"
+              className="underline decoration-accent underline-offset-4 hover:decoration-current m-state"
             >
               Luna Connect
             </a>

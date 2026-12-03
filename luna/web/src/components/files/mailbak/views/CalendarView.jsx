@@ -382,7 +382,7 @@ function MonthGrid({ month, byDay, todayKey, selectedKey, isMdUp, onPickDay }) {
                 onPickDay(cell);
               }}
               className={cn(
-                "flex cursor-pointer flex-col gap-1 rounded-chip border-2 p-1 text-left motion-safe:transition-colors active:scale-[0.99]",
+                "flex cursor-pointer flex-col gap-1 rounded-chip border-2 p-1 text-left m-state m-press-row",
                 height,
                 isToday ? "border-primary" : "border-primary/10",
                 isSelected && cn(SELECTED_BG, "text-primary"),

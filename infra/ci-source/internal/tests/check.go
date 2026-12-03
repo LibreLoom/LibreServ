@@ -32,6 +32,7 @@ var checkIDs = map[string]bool{
 	"luna-connect-web-typecheck":     true,
 	"luna-connect-web-colors":        true,
 	"luna-web-colors":                true,
+	"luna-web-motion":                true,
 	"luna-web-lint":                  true,
 	"luna-web-typecheck":             true,
 	"staticcheck":                    true,
@@ -82,7 +83,7 @@ var pathOverrides = map[string][]string{
 	// break either one's build, colours and tests.
 	"shared/ui": {
 		"frontend-lint", "frontend-typecheck", "frontend-colors", "frontend-test", "frontend-build",
-		"luna-web-colors", "luna-web-recovery-login-test", "luna-web-e2e",
+		"luna-web-colors", "luna-web-motion", "luna-web-recovery-login-test", "luna-web-e2e",
 	},
 	// The release keys are embedded into Sol and lunad at build time.
 	"keys": {"go-build", "luna-ci"},

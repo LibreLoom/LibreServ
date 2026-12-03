@@ -1,6 +1,6 @@
 # Motion in the Luna web UI
 
-Status: still pass landed; the M3 system is being rebuilt surface by surface.
+Status: motion is live. The still pass, the shared system, the primitives and the first surface sweep are in. The remaining work is the scan, the reduced-motion pass, the idle-animation check and the last surface details.
 
 Motion explains a change. It never decorates an arrival. Every animation in the
 Luna web UI comes from the shared M3 vocabulary in
@@ -122,18 +122,22 @@ stays still. Insertions and removals still need `m-late` and `usePresence`.
 1. Still pass: delete the legacy CSS, WAAPI and Motion timings. Done.
 2. Foundation: tokens, recipes, `usePresence`, `useFlipList`. Done.
 3. Shared primitives: Dialog, Menu, Toast, Tooltip, Toggle, Segmented,
-   Collapsible, Table, Button, Spinner, Progress, Navbar.
-4. Shells: route transition, settings, navbar indicator, theme.
-5. Surfaces: files, photos and lightbox, forms and builder, setup, dashboard,
-   file operations.
+   Collapsible, Table, Button, Spinner, Progress, Navbar. Done.
+4. Shells: route transition and settings category changes. Done.
+5. Surfaces: setup, dashboard, files, photos and lightbox, file search, SQLite,
+   forms and file operations. Mostly done; the scan and the reduced-motion
+   pass will catch the rest.
 6. Enforcement: `scan:motion`, reduced-motion pass, idle-animation performance
-   check, docs.
+   check.
 
-## The still-pass switch
+## Where the Motion library is still used
 
-`luna/web/index.html` carries `data-motion="off"`. The switch in
-`luna/web/src/index.css` turns off every CSS animation and transition, and
-`motionIsInstant()` makes the shared hooks and Web Animations land instantly.
-It is temporary: remove the attribute and the switch when the primitives and
-shells have moved to the M3 recipes. Sol never sets the attribute, so it keeps
-its current motion until its own pass.
+CSS and Web Animations carry the system. Three surfaces need real layout and
+gesture choreography, and Motion is the browser-side tool for them:
+
+- `SlidePages` (the Photos, Settings and Shared page shared-axis slide);
+- the file-operations dock and its rows (height, reorder, status swaps);
+- the form builder and responder (drag reorder, question layout, stage swaps).
+
+Those use the same M3 curves and durations through their own constants. Any
+other surface adds CSS recipes, not a new Motion call.

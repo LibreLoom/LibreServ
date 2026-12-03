@@ -57,7 +57,7 @@ export default function PhotoIndexStatus({ status, className }) {
       detail={detail}
       ariaLabel={summary.join(". ")}
       surface="primary"
-      className={cn("pop-in", className)}
+      className={cn("m-late", className)}
       dataSlot="photos-index-status"
     />
   );

@@ -144,7 +144,7 @@ export default function FileOpsDock() {
   }, [info.title, info.summary, info.parts]);
 
   return (
-    <MotionConfig reducedMotion="user" transition={{ duration: 0 }}>
+    <MotionConfig reducedMotion="user" transition={SPRING}>
       <AnimatePresence>
         {info.visible && (
           <Motion.div
@@ -157,7 +157,7 @@ export default function FileOpsDock() {
             animate={DOCK_SHOWN}
             exit={DOCK_EXIT}
             transition={DOCK_SPRING}
-            className="fixed inset-x-3 bottom-[calc(var(--file-ops-bottom)+var(--file-ops-lift,0px))] transition-[bottom] duration-(--motion-duration-medium1) ease-(--motion-easing-emphasized) motion-reduce:transition-none z-40 [--file-ops-bottom:6rem] xl:inset-x-auto xl:right-6 xl:w-[400px] xl:[--file-ops-bottom:7rem]"
+            className="fixed inset-x-3 bottom-[calc(var(--file-ops-bottom)+var(--file-ops-lift,0px))] m-position-y z-40 [--file-ops-bottom:6rem] xl:inset-x-auto xl:right-6 xl:w-[400px] xl:[--file-ops-bottom:7rem]"
           >
             <Card padding={false} noHeightAnim className="border-2 border-accent">
               <div className="flex items-center gap-2 p-3">

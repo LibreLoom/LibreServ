@@ -139,7 +139,7 @@ export default function SystemHealthPill() {
         type="button"
         onClick={handleToggle}
         className={cn(
-          "cursor-pointer motion-safe:transition-[scale] active:motion-safe:scale-95",
+          "m-press cursor-pointer",
           "no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2",
           "rounded-pill",
         )}
@@ -152,10 +152,8 @@ export default function SystemHealthPill() {
           <span className="font-medium">{countText}</span>
           <ChevronDown
             size={ICON_SIZE.xs}
-            className={cn(
-              "motion-safe:transition-transform motion-safe:duration-300",
-              isOpen && !isClosing ? "rotate-180" : "rotate-0",
-            )}
+            className="m-chevron"
+            data-open={isOpen && !isClosing ? "true" : "false"}
             aria-hidden="true"
           />
         </Pill>
@@ -169,13 +167,9 @@ export default function SystemHealthPill() {
             role="dialog"
             aria-label="System health problems"
             inert={isClosing || undefined}
+            data-state={isClosing ? "closed" : "open"}
             style={{ position: "absolute", top: position.top, left: position.left }}
-            className={cn(
-              "surface-secondary ring-inset ring-2 ring-accent",
-              "rounded-large-element py-0 z-50 overflow-hidden min-w-[16rem] max-w-[20rem]",
-              isClosing ? "animate-dropdown-close" : "animate-dropdown-open",
-              "motion-reduce:animate-none",
-            )}
+            className="m-menu surface-secondary ring-inset ring-2 ring-accent rounded-large-element py-0 z-50 overflow-hidden min-w-[16rem] max-w-[20rem]"
           >
             <div className="px-4 py-3 border-b border-primary/10">
               <div className="flex items-center gap-2">
@@ -184,12 +178,8 @@ export default function SystemHealthPill() {
               </div>
             </div>
             <ul className="py-2">
-              {issues.map((check, i) => (
-                <li
-                  key={check.name}
-                  className={isClosing ? "" : "animate-dropdown-option motion-reduce:animate-none"}
-                  style={isClosing ? undefined : { animationDelay: `${i * 45}ms` }}
-                >
+              {issues.map((check) => (
+                <li key={check.name}>
                   <div className="px-4 py-2 flex items-start gap-2">
                     <CheckStatusIcon status={check.status} size="sm" className="mt-0.5" />
                     <div className="min-w-0">

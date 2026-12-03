@@ -9,7 +9,7 @@ import Card from "@libreloom/ui/components/cards/Card.jsx";
  * anchor, or a <button> (when `onClick` is given instead of `action`).
  *
  * Composes the Card primitive via its `as` prop, so it inherits Card's
- * surface contract, pop-in animation, and rounded-large-element radius
+ * surface contract, late-content fade, and rounded-large-element radius
  * rather than duplicating those classes.
  *
  * Use this when a whole block of content should be a single clickable surface
@@ -35,7 +35,7 @@ export default function ClickableCard({
   children,
 }) {
   // Interactive behavior layered on top of Card's surface/animation/radius.
-  const interactiveClasses = "block w-full text-left cursor-pointer motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-in-out hover:scale-[1.02] focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2";
+  const interactiveClasses = "block w-full text-left cursor-pointer m-state m-press-card focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2";
 
   const cardClassName = `${interactiveClasses} ${className}`;
 

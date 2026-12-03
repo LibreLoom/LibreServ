@@ -120,7 +120,7 @@ export function PageProgress({ current, total }) {
         className="h-1.5 w-full overflow-hidden rounded-pill border border-accent"
       >
         <div
-          className="h-full rounded-pill surface-secondary transition-all duration-300"
+          className="h-full rounded-pill surface-secondary m-state"
           style={{ width: `${pct}%` }}
         />
       </div>

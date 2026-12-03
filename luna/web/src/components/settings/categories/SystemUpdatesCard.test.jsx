@@ -65,7 +65,7 @@ describe("SystemUpdatesCard", () => {
     expect(busy).toHaveAttribute("aria-busy", "true");
     expect(busy.querySelector('[data-slot="spinner"]')).toBeTruthy();
     expect(busy.querySelectorAll(".m-comet-dot")).toHaveLength(8);
-    expect(busy.querySelector(".animate-spin")).toBeNull();
+    expect(busy.querySelector(".m-spin")).toBeNull();
     expect(busy.querySelector(".lucide-loader-circle, .lucide-loader-2")).toBeNull();
 
     finishCheck();

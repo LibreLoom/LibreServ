@@ -81,7 +81,7 @@ export default function RemoteCategory() {
         ) : (
           <>
             <div
-              className="surface-primary rounded-large-element px-4 py-4 space-y-2 pop-in"
+              className="surface-primary rounded-large-element px-4 py-4 space-y-2 m-late"
               aria-labelledby="luna-connect-public-address-label"
             >
               <p
@@ -202,14 +202,14 @@ export default function RemoteCategory() {
                 </Button>
               </>
             ) : isAdmin && !tokenSet && !revoked ? (
-              <Button variant="primary" fullWidth asChild className="justify-between pop-in">
+              <Button variant="primary" fullWidth asChild className="justify-between m-late">
                 <Link to="/settings#about">
                   <span>Open Device token</span>
                   <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
                 </Link>
               </Button>
             ) : (
-              <Button variant="primary" fullWidth asChild className="justify-between pop-in">
+              <Button variant="primary" fullWidth asChild className="justify-between m-late">
                 <a href={LUNA_CONNECT_URL} target="_blank" rel="noopener noreferrer">
                   <span>Open Luna Connect</span>
                   <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />

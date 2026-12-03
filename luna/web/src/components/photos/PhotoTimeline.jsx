@@ -96,7 +96,7 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
       <div className="sticky top-0 z-10 mb-3 flex flex-wrap items-center gap-2 surface-primary -mx-1 px-1 py-2">
         <button
           type="button"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-pill hover:bg-secondary hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent motion-safe:transition-colors"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-pill hover:bg-secondary hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent m-state"
           aria-expanded={!isCollapsed}
           aria-controls={`day-grid-${group.key}`}
           aria-label={isCollapsed ? `Expand ${group.label}` : `Collapse ${group.label}`}
@@ -104,7 +104,7 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
         >
           <ChevronDown
             size={16}
-            className={`motion-safe:transition-transform duration-200 ${isCollapsed ? "-rotate-90" : ""}`}
+            className={`m-indicator ${isCollapsed ? "-rotate-90" : ""}`}
             aria-hidden="true"
           />
         </button>
@@ -137,7 +137,7 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
             variant={allSelected ? "secondary" : "outline"}
             // outline has border-2, secondary doesn't — without this
             // the button changes height when toggling state.
-            className={`motion-safe:animate-in motion-safe:fade-in motion-safe:duration-150 ${allSelected ? "border-2 border-transparent" : ""}`}
+            className={`m-late ${allSelected ? "border-2 border-transparent" : ""}`}
             surface="primary"
             aria-pressed={allSelected}
             onClick={() => {
@@ -155,9 +155,8 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
         id={`day-grid-${group.key}`}
         aria-hidden={isCollapsed}
         inert={isCollapsed}
-        className={`grid motion-safe:transition-[grid-template-rows,opacity] motion-safe:duration-300 motion-safe:ease-[var(--motion-easing-emphasized)] ${
-          isCollapsed ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr] opacity-100"
-        }`}
+        className="m-expand"
+        data-open={isCollapsed ? "false" : "true"}
       >
         <div
           data-thumb-group

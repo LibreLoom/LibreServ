@@ -72,9 +72,9 @@ function LicenseModal({ entry, onClose }) {
           {entry.licenseFile ? (
             text.isLoading ? (
               <div className="space-y-2 py-2" aria-hidden="true">
-                <div className="h-3 w-full rounded-pill bg-primary/20 animate-pulse" />
-                <div className="h-3 w-5/6 rounded-pill bg-primary/20 animate-pulse" />
-                <div className="h-3 w-2/3 rounded-pill bg-primary/20 animate-pulse" />
+                <div className="h-3 w-full rounded-pill bg-primary/20 m-skeleton" />
+                <div className="h-3 w-5/6 rounded-pill bg-primary/20 m-skeleton" />
+                <div className="h-3 w-2/3 rounded-pill bg-primary/20 m-skeleton" />
               </div>
             ) : text.isError ? (
               <p className="text-sm text-error">

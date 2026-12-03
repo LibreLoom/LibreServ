@@ -230,10 +230,10 @@ export default function Dropdown({
   }, [isOpen, updatePosition, options.length]);
 
   useLayoutEffect(() => {
-    if (!isOpen || activeIndex < 0 || keyboardValue.current !== activeValue) return;
+    if (!menuPresent || activeIndex < 0 || keyboardValue.current !== activeValue) return;
     keyboardValue.current = null;
     listRef.current?.querySelector(`[data-option-index="${activeIndex}"]`)?.scrollIntoView?.({ block: "nearest" });
-  }, [activeIndex, activeValue, isOpen]);
+  }, [activeIndex, activeValue, menuPresent]);
 
   const handleSelect = (optionValue) => {
     if (menu && options.find((o) => o.value === optionValue)?.keepOpen) {

@@ -429,7 +429,7 @@ export default function EpubReader({ bytes, driveId, path, fill = false }) {
             aria-label="Reading progress"
           >
             <div
-              className="h-full origin-left rounded-pill bg-current motion-safe:transition-transform duration-300"
+              className="h-full origin-left rounded-pill bg-current m-progress-scale"
               style={{ transform: `scaleX(${progress.percent / 100})` }}
             />
           </div>

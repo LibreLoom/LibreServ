@@ -11,11 +11,8 @@ import PropTypes from "prop-types";
 import { cn } from "@libreloom/ui/lib/utils.js";
 
 // Hand-off, not a cross-fade: the outgoing view clears quickly and the
-// incoming one starts just before it is gone, so the two never show through
+// incoming one arrives just before it is gone, so the two never show through
 // each other and the white table header never ghosts over the result.
-const BASE = "motion-reduce:transition-none motion-reduce:delay-0";
-const LEAVE = `${BASE} pointer-events-none opacity-0 transition-[opacity,translate] duration-[120ms] ease-[var(--motion-easing-emphasized-accelerate)]`;
-const ENTER = `${BASE} translate-x-0 opacity-100 transition-[opacity,translate] delay-[90ms] duration-[var(--motion-duration-medium1)] ease-[var(--motion-easing-emphasized-decelerate)]`;
 
 const EXIT_MS = 150;
 
@@ -57,8 +54,8 @@ export default function SqliteDataViewStack({
         aria-hidden={showingResult || undefined}
         inert={showingResult || undefined}
         className={cn(
-          "col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col surface-primary",
-          showingResult ? `${LEAVE} -translate-x-3` : ENTER,
+          "m-handoff col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col surface-primary",
+          showingResult ? "pointer-events-none opacity-0 -translate-x-3" : "opacity-100",
         )}
       >
         {table}
@@ -74,8 +71,8 @@ export default function SqliteDataViewStack({
             }
           }}
           className={cn(
-            "col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col surface-primary",
-            showingResult ? ENTER : `${LEAVE} translate-x-3`,
+            "m-handoff col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col surface-primary",
+            showingResult ? "opacity-100" : "pointer-events-none opacity-0 translate-x-3",
           )}
         >
           {hasResult ? result : lastVisibleResult.current}

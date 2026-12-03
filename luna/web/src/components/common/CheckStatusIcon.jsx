@@ -24,14 +24,14 @@ export default function CheckStatusIcon({ status, size = "md", className = "" })
   return (
     <span
       className={cn(
-        "inline-flex items-center justify-center shrink-0 rounded-full border text-primary motion-safe:transition-colors motion-safe:duration-300",
+        "inline-flex items-center justify-center shrink-0 rounded-full border text-primary m-state",
         s.disc,
         tone,
         className,
       )}
       aria-hidden="true"
     >
-      <Icon className={cn(s.icon, status === "pending" && "animate-spin will-change-transform")} strokeWidth={2.5} />
+      <Icon className={cn(s.icon, status === "pending" && "m-spin")} strokeWidth={2.5} />
     </span>
   );
 }

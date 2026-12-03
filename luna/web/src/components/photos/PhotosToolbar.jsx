@@ -37,10 +37,10 @@ function useIsDesktop() {
 }
 
 const pillShell =
-  "@container flex items-center gap-1 surface-secondary rounded-pill p-1 border-2 border-primary/20 focus-within:border-accent transition-colors";
+  "@container flex items-center gap-1 surface-secondary rounded-pill p-1 border-2 border-primary/20 focus-within:border-accent m-state";
 
 const searchFieldShell =
-  "relative flex-1 min-w-0 surface-primary rounded-pill motion-safe:transition-[flex-grow,width] motion-safe:duration-300 motion-safe:ease-[var(--motion-easing-emphasized)]";
+  "m-flex-resize relative flex-1 min-w-0 surface-primary rounded-pill";
 
 const searchInputClass =
   "w-full pl-11 pr-9 py-2 bg-transparent text-secondary focus:outline-none no-focus-outline text-sm [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-cancel-button]:hidden";
@@ -91,7 +91,7 @@ function PhotosSearchInput({
         <button
           type="button"
           aria-label="Clear search"
-          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 hover:text-secondary rounded-pill transition-colors"
+          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 hover:text-secondary rounded-pill m-state"
           onClick={() => {
             haptic("light");
             if (onClear) onClear();
@@ -245,7 +245,7 @@ function PhotosToolbar({
       data-slot="photos-select-wrapper"
       className={cn(
         "grid shrink-0 min-w-0",
-        "motion-safe:transition-[grid-template-columns,opacity] motion-safe:duration-300 motion-safe:ease-[var(--motion-easing-emphasized)]",
+        "m-slide",
         hasSelect
           ? "grid-cols-[1fr] opacity-100"
           : "grid-cols-[0fr] opacity-0 pointer-events-none"
@@ -281,7 +281,7 @@ function PhotosToolbar({
       ) : (
         <RefreshCw
           size={15}
-          className={cn("shrink-0", phase === "pending" && "animate-spin")}
+          className={cn("shrink-0", phase === "pending" && "m-spin")}
           aria-hidden="true"
         />
       )}
@@ -330,7 +330,7 @@ function PhotosToolbar({
         className={cn(
           "flex items-center gap-2.5",
           rescanLeaving &&
-            (rescanReturning ? "animate-rescan-swap-in-back" : "animate-rescan-swap-in")
+            (rescanReturning ? "m-swap-in-back" : "m-swap-in")
         )}
       >
         {rescanContent(rescanPhase)}
@@ -343,7 +343,7 @@ function PhotosToolbar({
           <span
             className={cn(
               "flex items-center gap-2.5",
-              rescanReturning ? "animate-rescan-swap-out-back" : "animate-rescan-swap-out"
+              rescanReturning ? "m-swap-out-back" : "m-swap-out"
             )}
           >
             {rescanContent(rescanLeaving)}
@@ -398,7 +398,7 @@ function PhotosToolbar({
           <Filter size={16} />
           {filterActiveCount > 0 && (
             <span
-              className="inline-flex min-w-[1.125rem] h-[1.125rem] px-1 items-center justify-center rounded-pill surface-secondary group-hover:bg-primary group-hover:text-secondary text-[10px] font-mono leading-none transition-colors"
+              className="inline-flex min-w-[1.125rem] h-[1.125rem] px-1 items-center justify-center rounded-pill surface-secondary group-hover:bg-primary group-hover:text-secondary text-[10px] font-mono leading-none m-state"
               aria-hidden="true"
             >
               {filterActiveCount > 9 ? "9+" : filterActiveCount}

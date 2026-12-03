@@ -10,7 +10,8 @@ describe("PhotoThumb animation", () => {
 
     const button = screen.getByRole("button", { name: "beach.jpg" });
     expect(button.className).not.toContain("animate-cascade-in");
-    expect(button.className).toContain("motion-reduce:transition-none");
+    expect(button.className).toContain("m-press");
+    expect(button.className).toContain("m-fade");
   });
 
   it("keeps every thumbnail still instead of staggering an animation delay", () => {
@@ -40,7 +41,7 @@ describe("PhotoThumb animation", () => {
 
     const img = container.querySelector("img");
     expect(img).toBeInTheDocument();
-    expect(img?.className).toContain("motion-safe:transition-[opacity,scale]");
+    expect(img?.className).toContain("m-fade");
     expect(img?.className).toContain("opacity-0");
     expect(img?.dataset.thumbLoaded).toBeUndefined();
 

@@ -16,7 +16,7 @@ const ITEMS = [
 /** The one item shape, active or not, so the bar never jumps between views. */
 function itemClass(active) {
   return cn(
-    "mx-1 my-1 flex flex-1 flex-col items-center justify-center gap-1 rounded-pill py-2 text-xs motion-safe:transition-colors",
+    "mx-1 my-1 flex flex-1 flex-col items-center justify-center gap-1 rounded-pill py-2 text-xs m-state",
     active && "surface-secondary",
   );
 }

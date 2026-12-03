@@ -2,26 +2,31 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import PropTypes from "prop-types";
 import { AnimatePresence, motion as Motion, useIsPresent, useReducedMotion } from "motion/react";
 
-// Pages move like a carousel, the way their selector reads: going to a page
-// further along pushes the old one out to the left and the new one follows in
-// from the right. A short spring lets the new page settle quickly.
+// Pages move on the M3 shared axis X: the old page leaves 30px to the left
+// while the new one arrives from 30px to the right, both fading. The travel is
+// deliberately small; this is a segment change, not a carousel.
 //
 // `transform` itself is animated, not Motion's `x` shorthand: Motion hands a
 // `transform` animation to the browser (WAAPI), which runs it on the
 // compositor, so the slide stays smooth while the new page renders on the main
 // thread. At rest the page returns to `transform: none`; a held transform would
 // make it the containing block for any fixed-position piece inside it.
+/** @type {[number, number, number, number]} */
+const ENTER_EASE = [0.2, 0, 0, 1];
+/** @type {[number, number, number, number]} */
+const LEAVE_EASE = [0.3, 0, 0.8, 0.15];
 const SLIDE = {
-  enter: (/** @type {number} */ dir) => ({ transform: `translateX(${100 * dir}%)`, opacity: 0.6 }),
-  shown: { transform: "translateX(0%)", opacity: 1, transitionEnd: { transform: "none" } },
-  leave: (/** @type {number} */ dir) => ({ transform: `translateX(${-100 * dir}%)`, opacity: 0.6 }),
+  enter: (/** @type {number} */ dir) => ({ transform: `translateX(${30 * dir}px)`, opacity: 0 }),
+  shown: { transform: "translateX(0px)", opacity: 1, transitionEnd: { transform: "none" } },
+  leave: (/** @type {number} */ dir) => ({
+    transform: `translateX(${-30 * dir}px)`,
+    opacity: 0,
+    transition: { duration: 0.2, ease: LEAVE_EASE },
+  }),
 };
 /** @type {import("motion/react").Transition} */
-const SPRING = { duration: 0 }; // still pass: rebuilt with the M3 recipes
+const TWEEN = { duration: 0.3, ease: ENTER_EASE };
 const INSTANT = { duration: 0 };
-// The entrances a page's own pieces would play on mount (index.css). A page
-// sliding in already moves, so they wait until it lands.
-const ENTRANCES = ".pop-in";
 
 /** @param {import("react").ComponentProps<typeof Motion.div>} props */
 function SlideCell(props) {
@@ -160,20 +165,8 @@ export default function SlidePages({
     latest.current.onSettled?.();
   }, []);
 
-  // A page that slid in already showed its pieces; switch their entrance off
-  // for good before lifting the hold, or each would play it again as the page
-  // lands. Pieces that mount later (the next batch of photos) keep theirs.
-  const handleShown = useCallback((/** @type {string} */ key, /** @type {number} */ revision) => {
+  const handleShown = useCallback((/** @type {string} */ _key, /** @type {number} */ revision) => {
     if (activeTransition.current.revision !== revision) return;
-    const page = /** @type {HTMLElement[]} */ ([...(boxRef.current?.children || [])]).find(
-      (el) => el.dataset.slidePage === key,
-    );
-    if (page?.hasAttribute("data-entering")) {
-      for (const el of page.querySelectorAll(ENTRANCES)) {
-        /** @type {HTMLElement} */ (el).style.animation = "none";
-      }
-      page.removeAttribute("data-entering");
-    }
     activeTransition.current.entered = true;
     settleIfReady();
   }, [settleIfReady]);
@@ -192,13 +185,12 @@ export default function SlidePages({
         <SlideCell
           key={pageKey}
           data-slide-page={pageKey}
-          data-entering={shown.revision > 0 && !reduceMotion ? "" : undefined}
           custom={dir}
           variants={SLIDE}
           initial={reduceMotion ? false : "enter"}
           animate="shown"
           exit="leave"
-          transition={reduceMotion ? INSTANT : SPRING}
+          transition={reduceMotion ? INSTANT : TWEEN}
           onAnimationComplete={(name) => {
             if (name === "shown") handleShown(pageKey, shown.revision);
           }}

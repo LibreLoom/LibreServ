@@ -18,7 +18,7 @@ describe("SystemChecksCard", () => {
   it("shows a placeholder while the first check runs", () => {
     health.mockReturnValue({ data: undefined, isLoading: true, error: null });
     const { container } = render(<SystemChecksCard />);
-    expect(container.querySelector(".animate-pulse")).toBeTruthy();
+    expect(container.querySelector(".m-skeleton")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "System checks" })).toBeInTheDocument();
   });
 

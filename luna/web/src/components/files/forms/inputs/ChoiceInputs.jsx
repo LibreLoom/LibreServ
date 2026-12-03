@@ -47,7 +47,7 @@ export function ToggleInput({ question, value, onChange, disabled = false, id })
 const arrowButton =
   "flex size-9 shrink-0 items-center justify-center rounded-pill border-2 border-secondary/30 surface-primary " +
   "hover:border-secondary focus-visible:ring-2 focus-visible:ring-accent no-focus-outline " +
-  "motion-safe:transition-colors active:scale-95 disabled:cursor-not-allowed disabled:opacity-50";
+  "m-state m-press disabled:cursor-not-allowed disabled:opacity-50";
 
 /**
  * Put the options in order with Up and Down buttons. The value is the full
@@ -180,14 +180,14 @@ export function MatrixInput({ question, value, onChange, disabled = false, id })
                   <span
                     aria-hidden="true"
                     className={cn(
-                      "flex size-5 shrink-0 items-center justify-center rounded-full border-2 motion-safe:transition-colors",
+                      "flex size-5 shrink-0 items-center justify-center rounded-full border-2 m-state",
                       "peer-focus-visible:ring-2 peer-focus-visible:ring-accent",
                       checked ? "border-secondary surface-secondary" : "border-secondary/50",
                     )}
                   >
                     <span
                       className={cn(
-                        "size-2 rounded-full surface-primary motion-safe:transition-transform",
+                        "size-2 rounded-full surface-primary m-indicator",
                         checked ? "scale-100" : "scale-0",
                       )}
                     />
