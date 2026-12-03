@@ -642,6 +642,12 @@ fn hard_closed_message(doc: &Map<String, Value>) -> Option<String> {
 /// restart cannot lose or restart the wait.
 const AUTO_DELETE_SETTLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
+/// Answers removed per purge transaction. A form may hold the whole 512 MiB
+/// quota; loading every old answer at once can abort the daemon on a thin
+/// client. A batch keeps the peak to one small group and lets the next sweep
+/// finish the rest.
+const AUTO_DELETE_BATCH: usize = 50;
+
 /// Has this form file been left alone for at least [`AUTO_DELETE_SETTLE`]?
 fn auto_delete_settled(path: &FsPath, now: std::time::SystemTime) -> bool {
     std::fs::metadata(path)
@@ -675,17 +681,24 @@ fn apply_auto_delete(form: &FormLoc, now: std::time::SystemTime) -> usize {
     let Ok(Some(mut store)) = open_store(&form.db) else {
         return 0;
     };
-    match store.purge_older_than(cutoff) {
-        Ok(removed) => {
-            for record in &removed {
-                let names = record_attachments(&doc, &response_json(record));
-                remove_attachments(&doc, &form.files, names.iter());
+    let mut removed_count = 0;
+    loop {
+        match store.purge_older_than(cutoff, AUTO_DELETE_BATCH) {
+            Ok(removed) if removed.is_empty() => return removed_count,
+            Ok(removed) => {
+                removed_count += removed.len();
+                for record in &removed {
+                    let names = record_attachments(&doc, &response_json(record));
+                    remove_attachments(&doc, &form.files, names.iter());
+                }
+                if removed.len() < AUTO_DELETE_BATCH {
+                    return removed_count;
+                }
             }
-            removed.len()
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, path = %form.path.display(), "could not remove old form answers");
-            0
+            Err(e) => {
+                tracing::warn!(error = %e, path = %form.path.display(), "could not remove old form answers");
+                return removed_count;
+            }
         }
     }
 }

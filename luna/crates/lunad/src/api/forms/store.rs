@@ -953,26 +953,33 @@ impl FormStore {
         Ok(removed)
     }
 
-    /// Remove every response sent before `cutoff_unix` and its answers,
-    /// soft-deleted rows included, in one transaction with a single revision
-    /// bump. Returns the removed records so the caller can delete their
-    /// attachments. Auto-number counters are kept, so later responses never
-    /// reuse a number. Paid responses (those with a payment id) are never
-    /// purged: the owner keeps the proof that each respondent paid.
+    /// Remove up to `limit` responses sent before `cutoff_unix` and their
+    /// answers, soft-deleted rows included, in one transaction with a single
+    /// revision bump. Returns the removed records so the caller can delete
+    /// their attachments and call again for the next batch. Auto-number
+    /// counters are kept, so later responses never reuse a number. Paid
+    /// responses (those with a payment id) are never purged: the owner keeps
+    /// the proof that each respondent paid.
     /// Does nothing and leaves the revision alone when no response is old
     /// enough.
-    pub fn purge_older_than(&mut self, cutoff_unix: i64) -> Result<Vec<StoredResponse>> {
+    pub fn purge_older_than(
+        &mut self,
+        cutoff_unix: i64,
+        limit: usize,
+    ) -> Result<Vec<StoredResponse>> {
+        let limit = limit.min(i64::MAX as usize) as i64;
         let tx = self.conn.unchecked_transaction()?;
         let heads: Vec<(String, String, i64, i64, Option<String>)> = {
             let mut stmt = tx
                 .prepare(
                     "SELECT id, edit_hash, sent_at, changed_at, payment_id FROM responses
                      WHERE sent_at < ?1 AND payment_id IS NULL
-                     ORDER BY sent_at, id",
+                     ORDER BY sent_at, id
+                     LIMIT ?2",
                 )
                 .context("prepare form purge")?;
             let rows = stmt
-                .query_map(params![cutoff_unix], |row| {
+                .query_map(params![cutoff_unix, limit], |row| {
                     Ok((
                         row.get(0)?,
                         row.get(1)?,
@@ -1563,7 +1570,7 @@ mod tests {
             .unwrap();
 
         // The cutoff is strict: a response sent exactly at it stays.
-        let purged = purged_ids(store.purge_older_than(20).unwrap());
+        let purged = purged_ids(store.purge_older_than(20, 10_000).unwrap());
         assert_eq!(purged, vec!["r1".to_string()]);
         assert!(store.get("r1").unwrap().is_none());
         assert_eq!(answer_rows(&store, "r1"), 0);
@@ -1571,11 +1578,29 @@ mod tests {
         assert!(store.get("r3").unwrap().is_some());
         assert_eq!(store.live_count().unwrap(), 2);
 
-        let purged = purged_ids(store.purge_older_than(25).unwrap());
+        let purged = purged_ids(store.purge_older_than(25, 10_000).unwrap());
         assert_eq!(purged, vec!["r2".to_string()]);
         assert_eq!(answer_rows(&store, "r2"), 0);
         assert_eq!(answer_rows(&store, "r3"), 2);
         assert_eq!(store.live_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn purge_removes_one_bounded_batch_at_a_time() {
+        let (_dir, mut store) = number_store();
+        let q = vec!["num".to_string()];
+        for (i, id) in ["r1", "r2", "r3"].iter().enumerate() {
+            store
+                .insert_with_numbers(id, "h", i as i64, &answers(&[("a", json!(1))]), &q)
+                .unwrap();
+        }
+
+        let first = store.purge_older_than(100, 2).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(store.live_count().unwrap(), 1);
+        let second = store.purge_older_than(100, 2).unwrap();
+        assert_eq!(second.len(), 1);
+        assert!(store.purge_older_than(100, 2).unwrap().is_empty());
     }
 
     #[test]
@@ -1590,18 +1615,18 @@ mod tests {
             .unwrap();
 
         let before = store.revision().unwrap();
-        assert!(store.purge_older_than(5).unwrap().is_empty());
+        assert!(store.purge_older_than(5, 10_000).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), before);
         assert_eq!(store.live_count().unwrap(), 2);
 
         assert_eq!(
-            purged_ids(store.purge_older_than(20).unwrap()),
+            purged_ids(store.purge_older_than(20, 10_000).unwrap()),
             vec!["r1".to_string()]
         );
         let after = store.revision().unwrap();
         assert_eq!(after, before + 1, "one bump for the whole purge");
 
-        assert!(store.purge_older_than(20).unwrap().is_empty());
+        assert!(store.purge_older_than(20, 10_000).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), after);
         assert_eq!(store.live_count().unwrap(), 1);
     }
@@ -1616,7 +1641,7 @@ mod tests {
                 .unwrap();
         }
         let before = store.revision().unwrap();
-        let purged = store.purge_older_than(100).unwrap();
+        let purged = store.purge_older_than(100, 10_000).unwrap();
         assert_eq!(purged.len(), 3);
         assert_eq!(store.revision().unwrap(), before + 1);
         assert_eq!(store.live_count().unwrap(), 0);
@@ -1697,7 +1722,7 @@ mod tests {
             .conn
             .execute("UPDATE responses SET deleted = 1 WHERE id = 'r1'", [])
             .unwrap();
-        let purged = store.purge_older_than(20).unwrap();
+        let purged = store.purge_older_than(20, 10_000).unwrap();
         assert_eq!(purged.len(), 1);
         assert_eq!(purged[0].answers.get("name"), Some(&json!("Ada")));
         assert_eq!(answer_rows(&store, "r1"), 0);
@@ -1725,7 +1750,7 @@ mod tests {
             .insert_with_numbers("r2", "h2", 2, &answers(&[]), &["num".to_string()])
             .unwrap();
         assert_eq!(
-            purged_ids(store.purge_older_than(100).unwrap()),
+            purged_ids(store.purge_older_than(100, 10_000).unwrap()),
             vec!["r2".to_string()]
         );
         assert!(store.get("r1").unwrap().is_some());
@@ -1741,7 +1766,7 @@ mod tests {
         store
             .insert_with_numbers("r2", "h2", 2, &answers(&[]), &q)
             .unwrap();
-        assert_eq!(store.purge_older_than(10).unwrap().len(), 2);
+        assert_eq!(store.purge_older_than(10, 10_000).unwrap().len(), 2);
         assert_eq!(store.live_count().unwrap(), 0);
 
         let next = store
