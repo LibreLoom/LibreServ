@@ -1474,6 +1474,7 @@ mod tests {
             abs_path: path.clone(),
             drive_id: "drive-1".to_string(),
             path: "maria.lunamailbak".to_string(),
+            rel: "maria.lunamailbak".to_string(),
             store,
             can_edit: true,
         };

@@ -2151,6 +2151,7 @@ mod tests {
             thread: "t".into(),
             message_id: "m@example.com".into(),
             subject: subject.into(),
+            snippet: String::new(),
             from: crate::mailbak::store::Person {
                 name: from_name.into(),
                 addr: from_addr.into(),

@@ -545,7 +545,7 @@ fn conversation_item(
             id: hit.id,
             thread: hit.thread.clone(),
             subject: hit.subject.clone(),
-            snippet: snippet_of(store, hit.id),
+            snippet: hit.snippet.clone(),
             people: people_of(hit, owner),
             count: 1,
             date: hit.date,
@@ -565,7 +565,7 @@ fn conversation_item(
         id: newest.id,
         thread: newest.thread.clone(),
         subject: newest.subject.clone(),
-        snippet: snippet_of(store, newest.id),
+        snippet: newest.snippet.clone(),
         people: people_of(newest, owner),
         count: hit.thread_ids.len().max(1) as i64,
         date: newest.date,
@@ -592,14 +592,6 @@ fn people_of(message: &StoredMessage, owner: &str) -> Vec<Person> {
         }
     }
     people
-}
-
-/// The clean opening text of one stored message, for a list row.
-fn snippet_of(store: &Store, id: i64) -> String {
-    let Ok(Some(raw)) = store.raw_message(id) else {
-        return String::new();
-    };
-    mime::snippet(&mime::parse(&mime::export_eml(&raw)))
 }
 
 /// The UTC year of a unix timestamp, matching the store's `strftime(..., 'unixepoch')`

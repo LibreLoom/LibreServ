@@ -67,6 +67,10 @@ pub enum MailbakError {
     /// the folder's mark past it so the same batch is not retried forever.
     #[error("the mail server sent an answer larger than Luna accepts")]
     ReplyTooLarge,
+    /// The backup asked for more entries or bytes in one pass than Luna
+    /// reads. The work is deferred and picked up on a later pass.
+    #[error("This email backup is larger than Luna reads in one pass.")]
+    OverBudget,
     /// A failure Luna has no plain explanation for. The detail stays in
     /// `Display` for the log; [`MailbakError::message`] answers the person.
     #[error("{0}")]
@@ -89,7 +93,7 @@ impl MailbakError {
             Self::NeedsReconnect => "needs_reconnect",
             Self::Busy => "busy",
             Self::Cancelled => "cancelled",
-            Self::ReplyTooLarge | Self::Internal(_) => "internal",
+            Self::ReplyTooLarge | Self::OverBudget | Self::Internal(_) => "internal",
         }
     }
 
@@ -109,7 +113,9 @@ impl MailbakError {
             Self::NotSetUp | Self::NeedsReconnect | Self::Busy | Self::Cancelled => {
                 StatusCode::CONFLICT
             }
-            Self::ReplyTooLarge | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::ReplyTooLarge | Self::OverBudget | Self::Internal(_) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
         }
     }
 
@@ -118,7 +124,9 @@ impl MailbakError {
     /// log and answer with a plain sentence here.
     pub fn message(&self) -> String {
         match self {
-            Self::ReplyTooLarge | Self::Internal(_) => INTERNAL_ERROR_MSG.to_string(),
+            Self::ReplyTooLarge | Self::OverBudget | Self::Internal(_) => {
+                INTERNAL_ERROR_MSG.to_string()
+            }
             Self::CertificateNotTrusted {
                 can_trust: false, ..
             } => {
@@ -155,7 +163,7 @@ mod tests {
     use super::*;
 
     /// Every variant, with the code and status from the contract.
-    fn samples() -> [(MailbakError, &'static str, u16); 14] {
+    fn samples() -> [(MailbakError, &'static str, u16); 15] {
         [
             (
                 MailbakError::NoMailServers {
@@ -197,6 +205,7 @@ mod tests {
             (MailbakError::Busy, "busy", 409),
             (MailbakError::Cancelled, "cancelled", 409),
             (MailbakError::ReplyTooLarge, "internal", 500),
+            (MailbakError::OverBudget, "internal", 500),
             (MailbakError::Internal("disk full".into()), "internal", 500),
         ]
     }

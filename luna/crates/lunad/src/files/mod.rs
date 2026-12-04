@@ -721,21 +721,23 @@ fn virtual_stat(root: &Path, container_rel: &str, inner: &str) -> Result<FileSta
                 "not a virtual file",
             ))
         })?;
+    // A backup's root holds mail folders; a mail folder holds messages. The
+    // container's own count is enough, so a stat never builds the message
+    // list just to throw it away.
     let children = if entry.kind.is_dir() {
-        let listing = container.list(inner).map_err(mailbak_files_err)?;
-        let mut counts = ChildCounts {
-            dirs: 0,
-            files: 0,
-            other: 0,
-        };
-        for child in listing {
-            if child.kind == container::VirtualKind::Folder {
-                counts.dirs += 1;
-            } else {
-                counts.files += 1;
-            }
+        if inner.trim_matches('/').is_empty() {
+            Some(ChildCounts {
+                dirs: entry.children as u64,
+                files: 0,
+                other: 0,
+            })
+        } else {
+            Some(ChildCounts {
+                dirs: 0,
+                files: entry.children as u64,
+                other: 0,
+            })
         }
-        Some(counts)
     } else {
         None
     };

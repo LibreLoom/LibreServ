@@ -208,7 +208,7 @@ fn require_started(store: &Store) -> Result<(), ApiError> {
 /// making Save wait behind a long write, and a vacuum must never run beside a
 /// sync that is still writing.
 fn require_idle(opened: &crate::api::mailbak::OpenedFile) -> Result<(), ApiError> {
-    if scheduler::running(&opened.drive_id, &opened.path) {
+    if scheduler::running(&opened.drive_id, &opened.rel) {
         return Err(mailbak_error(MailbakError::Busy));
     }
     Ok(())
@@ -282,6 +282,7 @@ mod tests {
             abs_path: std::path::PathBuf::from("/tmp/test.lunamailbak"),
             drive_id: "d1".to_string(),
             path: "test.lunamailbak".to_string(),
+            rel: "test.lunamailbak".to_string(),
             store: test_store(),
             can_edit: true,
         };

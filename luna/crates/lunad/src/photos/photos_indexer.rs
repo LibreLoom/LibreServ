@@ -582,6 +582,14 @@ impl Pass {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         for (inner, entry) in attachments {
             if let Err(e) = self.attachment(&tree, &store, container_rel, &inner, &entry) {
+                if matches!(
+                    e.downcast_ref::<crate::mailbak::errors::MailbakError>(),
+                    Some(crate::mailbak::errors::MailbakError::OverBudget)
+                ) {
+                    // The rest of the backup waits for a later pass with a
+                    // fresh budget.
+                    break;
+                }
                 tracing::debug!(
                     container = container_rel,
                     inner,

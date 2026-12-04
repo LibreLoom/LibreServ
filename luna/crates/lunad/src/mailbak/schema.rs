@@ -164,7 +164,14 @@ pub fn open_readonly(path: &Path) -> Result<Connection, MailbakError> {
     conn.busy_timeout(BUSY_TIMEOUT)?;
     // Cascade rules are only needed by writers, but keeping the setting the
     // same on every connection means a query plan never depends on it.
-    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    // `query_only` makes the read path unable to write even by accident, and
+    // `trusted_schema` stops a crafted view or trigger from calling into the
+    // daemon through an application-defined SQL function.
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA query_only = ON;
+         PRAGMA trusted_schema = OFF;",
+    )?;
     let version = version_of(&conn)?;
     if version != SCHEMA_VERSION {
         return Err(version_error(path, version));

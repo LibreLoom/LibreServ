@@ -78,11 +78,11 @@ async fn status(
         let state_name = opened.store.state().map_err(mailbak_error)?;
         let settings = opened.store.settings().map_err(mailbak_error)?;
         let last_sync_at = opened.store.last_sync_at().map_err(mailbak_error)?;
-        let running = scheduler::running(&opened.drive_id, &opened.path);
+        let running = scheduler::running(&opened.drive_id, &opened.rel);
         let next_run_at = next_run_for(
             state_name,
             &opened.drive_id,
-            &opened.path,
+            &opened.rel,
             &settings.schedule,
             last_sync_at,
             crate::db::now_unix(),
@@ -391,8 +391,9 @@ async fn sync(
             return Err(mailbak_error(MailbakError::NeedsReconnect));
         }
         // The check runs on its own connection and may wait for this one.
+        let rel = opened.rel.clone();
         drop(opened);
-        scheduler::sync_now(&state, &file.drive_id, &file.path, &file_id, &user.id)
+        scheduler::sync_now(&state, &file.drive_id, &rel, &file_id, &user.id)
             .map_err(mailbak_error)?;
         Ok((StatusCode::ACCEPTED, Json(json!({}))))
     })
@@ -438,7 +439,7 @@ async fn stop(
         mirror_registry(
             &state,
             &file.drive_id,
-            &opened.path,
+            &opened.rel,
             &settings.schedule,
             true,
         );

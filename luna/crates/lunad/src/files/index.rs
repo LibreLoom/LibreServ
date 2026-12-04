@@ -789,6 +789,14 @@ fn read_container(
         }
         let entries = match tree.list(&inner) {
             Ok(entries) => entries,
+            Err(crate::mailbak::errors::MailbakError::OverBudget) => {
+                tracing::debug!(
+                    drive_id,
+                    path = container_rel,
+                    "email backup reached its read budget; the rest waits for a later pass"
+                );
+                break;
+            }
             Err(e) => {
                 tracing::debug!(drive_id, path = %rel, error = %e, "email backup folder was not read");
                 continue;

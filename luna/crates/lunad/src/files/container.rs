@@ -21,12 +21,23 @@
 //! through the file layer. [`VirtualTree`] is the interface the indexers use;
 //! [`Container`] is its only implementation, opened from one file.
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::Path;
+use std::rc::Rc;
 
 use crate::mailbak::errors::MailbakError;
 use crate::mailbak::mime;
-use crate::mailbak::store::{Folder, Store, StoredAttachment, StoredMessage};
+use crate::mailbak::store::{self, Folder, Store, StoredAttachment, StoredMessage};
+
+/// Decompressed message bytes one open may hand to an indexer or the API.
+/// The content reader records each message it finishes, so the next pass
+/// continues after this ceiling instead of reading the same mail forever.
+const MAX_READ_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Virtual entries one open may list. A finished folder is skipped by its
+/// recorded mtime on the next pass, so a very large real backup still makes
+/// progress; a crafted tree that names millions of children stops here.
+const MAX_LIST_ENTRIES: usize = 1_000_000;
 
 /// File extension of an email backup, without the leading dot.
 pub const EXTENSION: &str = "lunamailbak";
@@ -132,6 +143,13 @@ pub struct Container {
     modified: i64,
     /// The backup file's size, bytes.
     size: u64,
+    /// Decompressed message bytes handed out by this open.
+    read_bytes: Cell<u64>,
+    /// Virtual entries listed by this open.
+    listed_entries: Cell<usize>,
+    /// The last decompressed message, so reading several attachments does not
+    /// decompress and parse the whole message again for each one.
+    eml_cache: RefCell<Option<(i64, Rc<Vec<u8>>)>>,
 }
 
 impl Container {
@@ -156,6 +174,9 @@ impl Container {
             store,
             modified,
             size,
+            read_bytes: Cell::new(0),
+            listed_entries: Cell::new(0),
+            eml_cache: RefCell::new(None),
         })
     }
 
@@ -210,6 +231,47 @@ impl Container {
         self.store.as_ref().ok_or_else(|| not_found(inner))
     }
 
+    /// Charge decompressed bytes against this open's budget.
+    fn charge_read(&self, bytes: usize) -> Result<(), MailbakError> {
+        let used = self.read_bytes.get().saturating_add(bytes as u64);
+        if used > MAX_READ_BYTES {
+            return Err(over_budget("bytes"));
+        }
+        self.read_bytes.set(used);
+        Ok(())
+    }
+
+    /// Charge listed entries against this open's budget.
+    fn charge_entries(&self, count: usize) -> Result<(), MailbakError> {
+        let used = self.listed_entries.get().saturating_add(count);
+        if used > MAX_LIST_ENTRIES {
+            return Err(over_budget("entries"));
+        }
+        self.listed_entries.set(used);
+        Ok(())
+    }
+
+    /// One message as its original `.eml` bytes, decompressed once per open.
+    fn eml(
+        &self,
+        store: &Store,
+        message_id: i64,
+        inner: &str,
+    ) -> Result<Rc<Vec<u8>>, MailbakError> {
+        if let Some((cached_id, bytes)) = self.eml_cache.borrow().as_ref()
+            && *cached_id == message_id
+        {
+            return Ok(Rc::clone(bytes));
+        }
+        let raw = store
+            .raw_message(message_id)?
+            .ok_or_else(|| not_found(inner))?;
+        let eml = Rc::new(mime::export_eml(&raw));
+        self.charge_read(eml.len())?;
+        *self.eml_cache.borrow_mut() = Some((message_id, Rc::clone(&eml)));
+        Ok(eml)
+    }
+
     fn list_folders(&self, store: &Store) -> Result<Vec<VirtualEntry>, MailbakError> {
         let mut entries = Vec::new();
         for (name, folder) in folder_entries(store)? {
@@ -235,8 +297,12 @@ impl Container {
         store: &Store,
         folder: &Folder,
     ) -> Result<Vec<VirtualEntry>, MailbakError> {
-        Ok(store
-            .folder_messages(&folder.name)?
+        let messages =
+            store.folder_messages_capped(&folder.name, store::MAX_FOLDER_MESSAGES + 1)?;
+        if messages.len() > store::MAX_FOLDER_MESSAGES {
+            return Err(over_budget("folder"));
+        }
+        Ok(messages
             .into_iter()
             .map(|message| VirtualEntry {
                 name: message.id.to_string(),
@@ -324,7 +390,7 @@ impl VirtualTree for Container {
             return Ok(Vec::new());
         }
         let store = self.store(inner)?;
-        match parts.as_slice() {
+        let entries = match parts.as_slice() {
             [] => self.list_folders(store),
             [folder] => {
                 let folder = self.find_folder(store, folder)?;
@@ -336,7 +402,9 @@ impl VirtualTree for Container {
                 self.list_attachments(&message)
             }
             _ => Err(not_found(inner)),
-        }
+        }?;
+        self.charge_entries(entries.len())?;
+        Ok(entries)
     }
 
     fn stat(&self, inner: &str) -> Result<Option<VirtualEntry>, MailbakError> {
@@ -363,12 +431,16 @@ impl VirtualTree for Container {
                     Ok(folder) => folder,
                     Err(_) => return Ok(None),
                 };
+                let children = store.folder_message_count(&folder.name)?;
+                if children > store::MAX_FOLDER_MESSAGES {
+                    return Err(over_budget("folder"));
+                }
                 Ok(Some(VirtualEntry {
                     name: segment.to_string(),
                     kind: VirtualKind::Folder,
                     size: 0,
                     modified: self.modified,
-                    children: store.folder_messages(&folder.name)?.len(),
+                    children,
                     message_id: None,
                     attachment_id: None,
                     folder: String::new(),
@@ -439,23 +511,20 @@ impl VirtualTree for Container {
             [folder, message] => {
                 let folder = self.find_folder(store, folder)?;
                 let message = self.find_message(store, &folder.name, message)?;
-                let raw = store
-                    .raw_message(message.id)?
-                    .ok_or_else(|| not_found(inner))?;
-                Ok(mime::export_eml(&raw))
+                Ok(self.eml(store, message.id, inner)?.as_ref().clone())
             }
             [folder, message, name] => {
                 let folder = self.find_folder(store, folder)?;
                 let message = self.find_message(store, &folder.name, message)?;
                 let attachment = self.find_attachment(&message, name)?;
-                let raw = store
-                    .raw_message(message.id)?
-                    .ok_or_else(|| not_found(inner))?;
                 // The column holds the zstd frame, not the message, so the
                 // parser gets the decompressed `.eml` exactly as the message
-                // and API paths do.
-                mime::attachment_bytes(&mime::export_eml(&raw), &attachment.part_path)
-                    .ok_or_else(|| not_found(inner))
+                // and API paths do. The open caches it for the next attachment.
+                let eml = self.eml(store, message.id, inner)?;
+                let bytes = mime::attachment_bytes(eml.as_slice(), &attachment.part_path)
+                    .ok_or_else(|| not_found(inner))?;
+                self.charge_read(bytes.len())?;
+                Ok(bytes)
             }
             _ => Err(not_found(inner)),
         }
@@ -646,6 +715,13 @@ fn not_found(inner: &str) -> MailbakError {
 
 fn internal(path: &Path, error: std::io::Error) -> MailbakError {
     MailbakError::Internal(format!("Could not read {}: {error}", path.display()))
+}
+
+/// A crafted or enormous backup stopped at one of the read limits. The file
+/// stays openable, and the indexers defer the rest to a later pass.
+fn over_budget(what: &str) -> MailbakError {
+    tracing::debug!(what, "email backup reached a read budget");
+    MailbakError::OverBudget
 }
 
 #[cfg(test)]
