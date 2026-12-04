@@ -6,10 +6,19 @@ import org.junit.Test
 
 class LunaApiParseTest {
     @Test
-    fun parseUserReadsUsername() {
-        val user = LunaApi.parseUser("""{"id":"u1","username":"max","role":"admin"}""")
+    fun parseUserReadsUsernameAndDisplayName() {
+        val user = LunaApi.parseUser(
+            """{"id":"u1","username":"max","display_name":"Max Mustermann","role":"admin"}"""
+        )
         assertEquals("u1", user.id)
         assertEquals("max", user.username)
+        assertEquals("Max Mustermann", user.displayName)
+    }
+
+    @Test
+    fun parseUserFallsBackToTheUsernameWithoutADisplayName() {
+        val user = LunaApi.parseUser("""{"id":"u1","username":"max","display_name":"  "}""")
+        assertEquals("max", user.displayName)
     }
 
     @Test
@@ -56,6 +65,24 @@ class LunaApiParseTest {
     }
 
     @Test
+    fun anUnavailableDriveSaysWhatActuallyFixesIt() {
+        val drives = LunaApi.parseDrives(
+            """[{"id":"a","label":"Vault","locked":true},
+               {"id":"b","label":"Spare","mounted":false},
+               {"id":"c","label":"Wiping","formatting":true,"mounted":true},
+               {"id":"d","label":"Shared","writable":false},
+               {"id":"e","label":"Photos","mounted":true,"writable":true}]"""
+        )
+        assertEquals(listOf(
+            "This drive is locked. Enter its password in Luna's Files page, then tap Upload now.",
+            "The drive is not plugged in. Plug it in, then tap Upload now.",
+            "Luna is erasing this drive. Wait for it to finish, then tap Upload now.",
+            "You can't save to this drive. Ask an Admin for Write on it.",
+        ), drives.dropLast(1).map { it.unavailableHelp })
+        assertEquals(null, drives.last().unavailableHelp)
+    }
+
+    @Test
     fun namePartsLoseOnlyTheCharactersADriveRefuses() {
         assertEquals("a_b_c_d_e_f_g_h_i", LunaApi.safeNamePart("a:b*c?d\"e<f>g|h\\i"))
         assertEquals("IMG_2024 (1)-é.x", LunaApi.safeNamePart("IMG_2024 (1)-é.x"))
@@ -83,6 +110,15 @@ class LunaApiParseTest {
         assertEquals(true, entries[0].isDir)
         assertEquals("pic.jpg", entries[1].name)
         assertEquals(false, entries[1].isDir)
+    }
+
+    @Test
+    fun parseFilesMarksPrivateFolders() {
+        val entries = LunaApi.parseFiles(
+            """[{"name":"Letters","kind":"dir","private":true},{"name":"Family","kind":"dir"}]"""
+        )
+        assertEquals(true, entries[0].isPrivate)
+        assertEquals(false, entries[1].isPrivate)
     }
 
     @Test

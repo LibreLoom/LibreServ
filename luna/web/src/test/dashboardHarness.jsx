@@ -34,6 +34,7 @@ import { readRecentItems } from "../lib/recentItems.js";
  * @property {Array<Record<string, any>>} [albums] Answer for /api/v1/photos/albums.
  * @property {Array<Record<string, any>>} [recents] Answer for /api/v1/me/recents. When
  *   omitted, the stub reads the user's saved recents from localStorage at request time.
+ * @property {Array<Record<string, any>>} [notices] Answer for /api/v1/me/notices.
  * @property {boolean} [connectActive] Answer for /api/v1/auth/status connect_active.
  */
 
@@ -109,6 +110,7 @@ export function stubDashboardFetch(opts = {}) {
     access = [],
     albums = [],
     recents,
+    notices = [],
     connectActive = false,
   } = opts;
 
@@ -118,6 +120,10 @@ export function stubDashboardFetch(opts = {}) {
 
     if (path === "/api/v1/me/recents") {
       return jsonResponse(recents !== undefined ? recents : readRecentItems(username));
+    }
+    if (path === "/api/v1/me/notices") return jsonResponse(notices);
+    if (/^\/api\/v1\/me\/notices\/[^/]+\/dismiss$/.test(path)) {
+      return jsonResponse({ ok: true });
     }
     if (path === "/api/v1/auth/me") {
       return jsonResponse({ id: userId, username, role });

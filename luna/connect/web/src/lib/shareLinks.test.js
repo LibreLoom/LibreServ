@@ -36,14 +36,14 @@ describe("shareUrl", () => {
 });
 
 describe("share link requests", () => {
-  it("creates a link with a POST and the scope fields", async () => {
+  it("creates a link with a POST and the Luna id", async () => {
     fetch.mockResolvedValue(jsonReply({ id: "s1", token: TOKEN, expires_at: 1 }));
-    const res = await createShareLink("l1", { kind: "user", value: "abc" });
+    const res = await createShareLink("l1");
     expect(res.token).toBe(TOKEN);
     const [path, opts] = fetch.mock.calls[0];
     expect(path).toBe("/api/v1/cloud/share-links");
     expect(opts.method).toBe("POST");
-    expect(JSON.parse(opts.body)).toEqual({ luna_id: "l1", scope_kind: "user", scope_value: "abc" });
+    expect(JSON.parse(opts.body)).toEqual({ luna_id: "l1" });
   });
 
   it("lists links and returns the links array", async () => {

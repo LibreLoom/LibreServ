@@ -19,6 +19,7 @@ pub mod font_aliases;
 pub mod form_limits;
 pub mod forms;
 pub mod health;
+pub mod mailbak;
 pub mod network;
 pub mod private_backups;
 pub mod public_limits;
@@ -35,6 +36,7 @@ use crate::AppState;
 pub mod collab;
 pub mod files;
 pub mod jobs;
+pub mod notices;
 pub mod office;
 pub mod office_ws;
 pub mod photos;
@@ -55,6 +57,7 @@ pub fn router() -> Router<AppState> {
         .merge(search::router())
         .merge(access::router())
         .merge(forms::router())
+        .merge(mailbak::router())
         .merge(network::router())
         .merge(setup::router())
         .merge(drives::router())
@@ -65,6 +68,7 @@ pub fn router() -> Router<AppState> {
         .merge(photos::router())
         .merge(uploads::router())
         .merge(jobs::router())
+        .merge(notices::router())
         .merge(updates::router())
         .merge(office::router())
 }

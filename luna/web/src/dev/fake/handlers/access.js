@@ -20,6 +20,7 @@
 // (my_caps has view, or the share bit) sees them all; Write (view plus upload or edit, or the
 // share bit) makes them and manages any link within its own caps, whoever made it.
 import { del, fail, get, json, patch, post, put } from "../engine.js";
+import { raw as rawFile } from "../router.js";
 import { nextId } from "../world.js";
 import { photoKey } from "../photos.js";
 import { CAP, CAP_MANAGE, canMakeLinks, canSeeLinks, capsBits, capsCover } from "../../../lib/access.js";
@@ -322,15 +323,65 @@ get("/api/v1/me/access", ({ world, user }) => [
 // ── Forms (signed-in side) ──────────────────────────────────────────────────
 const formsOf = (w) => (w.forms ||= {});
 const formKey = (q) => `${q.drive_id}\0${q.path}`;
+// The answer search, filters and date range, as lunad applies them to the list and the export.
+// Ops match the ones the Responses toolbar sends. `filter` arrives as "questionId:op:text".
+const answerText = (value) => {
+  if (value == null) return "";
+  if (Array.isArray(value)) return value.map(answerText).join(" ");
+  if (typeof value === "object") return Object.values(value).map(answerText).join(" ");
+  return String(value);
+};
+const isBlankAnswer = (value) => answerText(value).trim() === "";
+function parseFilters(raw) {
+  const pairs = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  return pairs.flatMap((pair) => {
+    const first = pair.indexOf(":");
+    const second = first < 0 ? -1 : pair.indexOf(":", first + 1);
+    if (first < 0 || second < 0) return [];
+    return [{ questionId: pair.slice(0, first), op: pair.slice(first + 1, second), text: pair.slice(second + 1) }];
+  });
+}
+function matchesFilter(r, f) {
+  const value = r.answers?.[f.questionId];
+  const text = answerText(value).toLowerCase();
+  const want = f.text.trim().toLowerCase();
+  switch (f.op) {
+    case "contains": return text.includes(want);
+    case "not_contains": return !text.includes(want);
+    case "equals": return text === want;
+    case "not_equals": return text !== want;
+    case "is_empty": return isBlankAnswer(value);
+    case "is_not_empty": return !isBlankAnswer(value);
+    default: return true;
+  }
+}
+const dayOf = (sec) => new Date((Number(sec) || 0) * 1000).toISOString().slice(0, 10);
+/** The responses that pass the search, filters and date range. `list` is never changed. */
+function matchingResponses(list, query = {}) {
+  const q = String(query.q ?? "").trim().toLowerCase();
+  const filters = parseFilters(query.filter);
+  const from = query.from || "";
+  const to = query.to || "";
+  return list.filter((r) => {
+    if (q && !Object.values(r.answers || {}).some((v) => answerText(v).toLowerCase().includes(q))) return false;
+    if (!filters.every((f) => matchesFilter(r, f))) return false;
+    const day = dayOf(r.at);
+    if (from && day < from) return false;
+    if (to && day > to) return false;
+    return true;
+  });
+}
 function formPage(list, query) {
+  const matching = matchingResponses(list, query);
   const offset = Math.max(0, Number(query.offset) || 0);
   const limit = Math.min(500, Math.max(1, Number(query.limit) || 100));
-  const responses = list.slice(offset, offset + limit);
+  const responses = matching.slice(offset, offset + limit);
   const next = offset + responses.length;
   return {
     responses,
-    total: list.length,
-    next_offset: next < list.length ? next : null,
+    total: matching.length,
+    unfiltered_total: list.length,
+    next_offset: next < matching.length ? next : null,
     revision: 0,
   };
 }
@@ -376,6 +427,20 @@ get("/api/v1/forms/summary", ({ world, query }) => {
   return formSummary(list);
 });
 get("/api/v1/forms/usage", () => ({ used_bytes: 0, quota_bytes: 512 * 1024 * 1024, free_bytes: 0 }));
+// The export takes the same search, filters and date range as the list. The xlsx is a stub:
+// the zip signature and a line of text, enough for a download to carry the right type.
+const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+get("/api/v1/forms/export", ({ world, query }) => {
+  const rows = matchingResponses(formsOf(world)[formKey(query)] || [], query);
+  if (query.format === "xlsx") {
+    const bytes = new TextEncoder().encode("PK\u0003\u0004 fake xlsx export");
+    return rawFile(bytes, XLSX_TYPE, 200, { "Content-Disposition": 'attachment; filename="responses.xlsx"' });
+  }
+  const ids = [...new Set(rows.flatMap((r) => Object.keys(r.answers || {})))];
+  const cell = (v) => `"${answerText(v).replace(/"/g, '""')}"`;
+  const lines = [["id", ...ids].map(cell).join(","), ...rows.map((r) => [r.id, ...ids.map((id) => r.answers?.[id])].map(cell).join(","))];
+  return rawFile(new TextEncoder().encode(lines.join("\n")), "text/csv", 200, { "Content-Disposition": 'attachment; filename="responses.csv"' });
+});
 del("/api/v1/forms/responses", ({ world, query }) => {
   const k = formKey(query);
   if (query.clear) {
@@ -385,10 +450,41 @@ del("/api/v1/forms/responses", ({ world, query }) => {
   formsOf(world)[k] = (formsOf(world)[k] || []).filter((x) => x.id !== query.id);
   return {};
 });
+// Several answers at once. A stale id is skipped, like lunad.
+post("/api/v1/forms/responses/delete", ({ world, body }) => {
+  const k = formKey(body);
+  const ids = new Set(body.ids || []);
+  const before = formsOf(world)[k] || [];
+  formsOf(world)[k] = before.filter((x) => !ids.has(x.id));
+  return { ok: true, deleted: before.length - formsOf(world)[k].length, revision: 0 };
+});
 get("/api/v1/forms/file", () => json({}));
 post("/api/v1/forms/picture", ({ body }) => ({ name: pathName(body.source) || "picture.png" }));
 post("/api/v1/forms/picture-upload", ({ body }) => ({ name: body.file?.name || "picture.png" }));
 put("/api/v1/forms/picture", () => ({}));
+
+// Stripe key for a form's payments. Kept in memory per form, like the answers, and never echoed back:
+// the status only says whether a key is saved and which mode it is for.
+const paymentKeysOf = (w) => (w.paymentKeys ||= {});
+const PAYMENT_KEY_MAX_LEN = 200;
+const paymentKeyMode = (key) => /^rk_(test|live)_/.exec(key)?.[1] ?? null;
+const paymentKeyStatus = (w, q) => {
+  const mode = paymentKeyMode(paymentKeysOf(w)[formKey(q)] || "");
+  return { saved: Boolean(mode), mode };
+};
+get("/api/v1/forms/payment-key", ({ world, query }) => paymentKeyStatus(world, query));
+put("/api/v1/forms/payment-key", ({ world, query, body }) => {
+  if (!body.key) return fail(400, "Paste your Stripe key before saving.");
+  if (body.key.length > PAYMENT_KEY_MAX_LEN || !paymentKeyMode(body.key)) {
+    return fail(400, "That does not look like a Stripe key. It should start with rk_live_ or rk_test_.");
+  }
+  paymentKeysOf(world)[formKey(query)] = body.key;
+  return paymentKeyStatus(world, query);
+});
+del("/api/v1/forms/payment-key", ({ world, query }) => {
+  delete paymentKeysOf(world)[formKey(query)];
+  return { saved: false, mode: null };
+});
 
 // ── Public /s/:token ────────────────────────────────────────────────────────
 function lookup(w, token) {
@@ -525,6 +621,17 @@ post("/s/:token/respond", ({ world, params, headers, body }) => {
   return { id, edit_token: body.edit_token };
 }, { public: true });
 post("/s/:token/respond-file", () => ({ name: "attachment.png" }), { public: true });
+// Stand-in for Stripe so the dev app can run a payment without a real key.
+post("/s/:token/payment-intent", ({ world, params, headers, body }) => {
+  const r = open(world, params.token, headers);
+  if (r.err) return r.err;
+  return {
+    client_secret: "pi_fake_secret_x",
+    amount: Number(body.amount) || 500,
+    currency: body.currency || "usd",
+    publishable_key: "pk_test_fake",
+  };
+}, { public: true });
 get("/s/:token/form-image", () => json({}), { public: true });
 get("/s/:token/file", () => json({}), { public: true });
 

@@ -5,9 +5,27 @@
  * fields are preserved on round-trip (the builder edits the parsed object
  * and serializes the whole thing back), and question/response records carry
  * their own `v` fields.
+ *
+ * Version 3 adds the form behavior settings: the submit button text, a
+ * redirect after submit, sending another response, prefilling from the link,
+ * auto-delete of old responses, the closed and full messages, and autosave.
+ * `canonicalSettings` is the one place these get their defaults and coercion;
+ * the Rust side (`crates/lunad/src/api/forms.rs`) must read the same shape.
+ * Section routing (`afterSection`, choice `routes`) is not part of the settings
+ * and is carried through untouched by this module.
+ *
+ * Version 4 (the current version) carries `variables`: named formulas, each
+ * `{ id, name, expression }`, that questions and other formulas read by id.
+ * Entries whose id does not start with `v_`, or whose name or formula is not
+ * text, are dropped (see `cleanVariables`). The version was not bumped because
+ * no released build wrote the earlier shape.
  */
 
-export const FORM_DOC_VERSION = 1;
+/**
+ * The envelope version this build writes. Readers accept any version up to
+ * and including this one and refuse anything newer.
+ */
+export const FORM_DOC_VERSION = 4;
 export const FORM_FILE_SUFFIX = ".lunaform";
 export const RESPONSES_SUFFIX = ".lunaform.responses.sqlite";
 
@@ -23,7 +41,7 @@ export function responsesSiblingPath(formPath) {
   return `${dir}.${stem}${RESPONSES_SUFFIX}`;
 }
 
-/** A fresh, valid v1 form document. */
+/** A fresh, valid form document at `FORM_DOC_VERSION`. */
 export function blankFormDocument(title = "Untitled form") {
   return {
     version: FORM_DOC_VERSION,
@@ -36,7 +54,17 @@ export function blankFormDocument(title = "Untitled form") {
       thankYou: "",
       closeOn: "",
       maxResponses: null,
+      submitText: "",
+      redirectUrl: "",
+      allowRefill: false,
+      refillText: "",
+      prefillFromUrl: false,
+      autoDeleteDays: 0,
+      closedMessage: "",
+      fullMessage: "",
+      autoSave: true,
     },
+    variables: [],
     questions: [],
   };
 }
@@ -72,7 +100,48 @@ const SETTING_DEFAULTS = {
   thankYou: "",
   closeOn: "",
   maxResponses: null,
+  submitText: "",
+  redirectUrl: "",
+  allowRefill: false,
+  refillText: "",
+  prefillFromUrl: false,
+  autoDeleteDays: 0,
+  closedMessage: "",
+  fullMessage: "",
+  autoSave: true,
 };
+
+/** Auto-delete never reaches past ten years. */
+export const AUTO_DELETE_MAX_DAYS = 3650;
+
+/**
+ * Keeps a redirect only when it parses as an http or https address. Anything
+ * else (a bare word, `javascript:`, a stray space) becomes "" so the form
+ * simply shows its thank-you message.
+ * @param {unknown} value
+ */
+export function cleanRedirectUrl(value) {
+  if (typeof value !== "string") return "";
+  const text = value.trim();
+  if (!text) return "";
+  try {
+    const { protocol } = new URL(text);
+    return protocol === "http:" || protocol === "https:" ? text : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Whole days, 0 meaning never, capped at `AUTO_DELETE_MAX_DAYS`. Numbers and
+ * numeric strings count; anything else is 0.
+ * @param {unknown} value
+ */
+function cleanAutoDeleteDays(value) {
+  const days = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+  if (!Number.isFinite(days) || days <= 0) return 0;
+  return Math.min(Math.floor(days), AUTO_DELETE_MAX_DAYS);
+}
 
 /**
  * Settings in a stable shape. Missing keys get the defaults (old forms
@@ -97,14 +166,73 @@ export function canonicalSettings(raw) {
     thankYou: typeof src.thankYou === "string" ? src.thankYou : "",
     closeOn: typeof src.closeOn === "string" ? src.closeOn : "",
     maxResponses: typeof max === "number" && Number.isFinite(max) && max > 0 ? Math.floor(max) : null,
+    submitText: typeof src.submitText === "string" ? src.submitText : "",
+    redirectUrl: cleanRedirectUrl(src.redirectUrl),
+    allowRefill: src.allowRefill === true,
+    refillText: typeof src.refillText === "string" ? src.refillText : "",
+    prefillFromUrl: src.prefillFromUrl === true,
+    autoDeleteDays: cleanAutoDeleteDays(src.autoDeleteDays),
+    closedMessage: typeof src.closedMessage === "string" ? src.closedMessage : "",
+    fullMessage: typeof src.fullMessage === "string" ? src.fullMessage : "",
+    autoSave: src.autoSave !== false,
   };
+}
+
+/**
+ * A variable entry that can be kept: an object whose `id` starts with `v_`
+ * (formulas can only refer to `{v_...}`) and whose `name` and `expression`
+ * are both text.
+ * @param {any} item
+ * @returns {boolean}
+ */
+function isWellFormedVariable(item) {
+  return isObject(item)
+    && typeof item.id === "string"
+    && /^v_.+/.test(item.id)
+    && typeof item.name === "string"
+    && typeof item.expression === "string";
+}
+
+/**
+ * Named formulas worked out from answers, in a stable shape. Only well-formed
+ * entries are kept (see `isWellFormedVariable`); a repeat of an id is dropped.
+ * Order is kept.
+ * @param {unknown} raw
+ * @returns {{ id: string, name: string, expression: string }[]}
+ */
+export function cleanVariables(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  /** @type {{ id: string, name: string, expression: string }[]} */
+  const out = [];
+  for (const item of raw) {
+    if (!isWellFormedVariable(item) || seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push({
+      id: item.id,
+      name: typeof item.name === "string" ? item.name : "",
+      expression: typeof item.expression === "string" ? item.expression : "",
+    });
+  }
+  return out;
+}
+
+/**
+ * A question's `logic` written before section routing: a bare `questionId`
+ * on the logic object with no `conditions` list. Old forms are not migrated,
+ * so these are dropped on parse.
+ * @param {unknown} logic
+ */
+function isLegacyLogic(logic) {
+  return isObject(logic) && typeof logic.questionId === "string" && logic.conditions === undefined;
 }
 
 /**
  * Parse a `.lunaform` file. Empty files count as a brand-new form (the New
  * menu writes real content, but a user can also create an empty file by
- * hand). Unknown versions refuse to open with a plain-language error rather
- * than risk mangling a newer format.
+ * hand). Versions up to `FORM_DOC_VERSION` open; anything newer refuses with
+ * a plain-language error rather than risk mangling a newer format. Questions
+ * carrying the legacy logic shape lose their `logic` key.
  *
  * @param {string} text
  * @returns {{ ok: boolean, doc?: any, error?: string }}
@@ -140,8 +268,14 @@ export function parseFormDocument(text) {
   if (typeof doc.title !== "string") doc.title = "";
   if (typeof doc.description !== "string") doc.description = "";
   doc.settings = canonicalSettings(raw.settings);
+  doc.variables = cleanVariables(raw.variables);
   doc.questions = Array.isArray(raw.questions)
-    ? raw.questions.filter(isObject)
+    ? raw.questions.filter(isObject).map((question) => {
+        if (!isLegacyLogic(question.logic)) return question;
+        const next = { ...question };
+        delete next.logic;
+        return next;
+      })
     : [];
   return { ok: true, doc };
 }
@@ -183,6 +317,11 @@ function randomHex(bytes) {
 /** Stable per-question id — answers key on this, never on position/label. */
 export function newQuestionId() {
   return `q_${randomHex(3)}`;
+}
+
+/** Stable per-variable id — formulas refer to a variable as `{v_...}`. */
+export function newVariableId() {
+  return `v_${randomHex(3)}`;
 }
 
 /**

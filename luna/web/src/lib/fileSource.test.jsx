@@ -114,6 +114,62 @@ describe("shareSource", () => {
     expect(String(calls[0])).toBe("/s/abc/responses");
     vi.unstubAllGlobals();
   });
+
+  it("sends search, filters and dates to the link list and keeps the password header", async () => {
+    const calls = /** @type {any[]} */ ([]);
+    vi.stubGlobal("fetch", vi.fn(async (url, opts) => {
+      calls.push([String(url), opts]);
+      return json({ responses: [], total: 0, next_offset: null });
+    }));
+    const source = shareSource({ token: "abc", password: "pw", kind: "folder", caps: "full" });
+    await source.formAnswers("ignored", "docs/rsvp.lunaform", {
+      q: "pizza",
+      filters: [
+        { questionId: "q1", op: "eq", text: "Yes" },
+        { questionId: "q2", op: "contains", text: "a:b" },
+      ],
+      from: "2026-01-01",
+      to: "2026-02-01",
+    });
+    const [url, opts] = calls[0];
+    expect(url).toBe(
+      "/s/abc/responses?path=docs%2Frsvp.lunaform&q=pizza"
+        + "&filter=q1%3Aeq%3AYes&filter=q2%3Acontains%3Aa%3Ab"
+        + "&from=2026-01-01&to=2026-02-01",
+    );
+    expect(opts.headers["X-Share-Password-Utf8"]).toBe(btoa("pw"));
+    vi.unstubAllGlobals();
+  });
+
+  it("builds a filtered xlsx export URL for a link, falling back to csv for unknown formats", () => {
+    const source = shareSource({ token: "abc", kind: "folder", caps: "full" });
+    expect(source.formExportUrl("ignored", "docs/rsvp.lunaform", {
+      format: "xlsx",
+      q: "pizza",
+      filters: [{ questionId: "q1", op: "eq", text: "Yes" }],
+    })).toBe(
+      "/s/abc/export?path=docs%2Frsvp.lunaform&q=pizza&filter=q1%3Aeq%3AYes&format=xlsx",
+    );
+    expect(source.formExportUrl("ignored", "docs/rsvp.lunaform", { format: /** @type {any} */ ("pdf") })).toBe(
+      "/s/abc/export?path=docs%2Frsvp.lunaform&format=csv",
+    );
+  });
+
+  it("deletes many answers with one POST that carries the ids in the body", async () => {
+    const calls = /** @type {any[]} */ ([]);
+    vi.stubGlobal("fetch", vi.fn(async (url, opts) => {
+      calls.push([String(url), opts]);
+      return json({ deleted: 2 });
+    }));
+    const source = shareSource({ token: "abc", password: "pw", kind: "folder", caps: "full" });
+    await source.deleteFormResponses("ignored", "docs/rsvp.lunaform", ["r1", "r2"]);
+    const [url, opts] = calls[0];
+    expect(url).toBe("/s/abc/responses/delete");
+    expect(opts.method).toBe("POST");
+    expect(JSON.parse(opts.body)).toEqual({ path: "docs/rsvp.lunaform", ids: ["r1", "r2"] });
+    expect(opts.headers["X-Share-Password-Utf8"]).toBe(btoa("pw"));
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("driveSource", () => {
@@ -206,6 +262,84 @@ describe("driveSource", () => {
     expect(driveSource.formExportUrl("d1", "a/b.lunaform")).toBe(
       "/api/v1/forms/export?drive_id=d1&path=a%2Fb.lunaform&format=csv",
     );
+  });
+
+  it("sends search, filters and dates to the member list", async () => {
+    const calls = /** @type {any[]} */ ([]);
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      calls.push(String(url));
+      return json({ responses: [], total: 0, next_offset: null });
+    }));
+    await driveSource.formAnswers("d1", "a/b.lunaform", {
+      q: "pizza",
+      filters: [
+        { questionId: "q1", op: "eq", text: "Yes" },
+        { questionId: "q2", op: "", text: "dropped: no operator" },
+        { questionId: "", op: "eq", text: "dropped: no question" },
+      ],
+      from: "2026-01-01",
+      to: "2026-02-01",
+    });
+    expect(calls[0]).toBe(
+      "/api/v1/forms/responses?drive_id=d1&path=a%2Fb.lunaform&q=pizza"
+        + "&filter=q1%3Aeq%3AYes&from=2026-01-01&to=2026-02-01",
+    );
+    vi.unstubAllGlobals();
+  });
+
+  it("omits a blank search and sends no filter params when none are set", async () => {
+    const calls = /** @type {any[]} */ ([]);
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      calls.push(String(url));
+      return json({ responses: [] });
+    }));
+    await driveSource.formAnswers("d1", "a/b.lunaform", { q: "   ", filters: [] });
+    expect(calls[0]).toBe("/api/v1/forms/responses?drive_id=d1&path=a%2Fb.lunaform");
+    vi.unstubAllGlobals();
+  });
+
+  it("builds a filtered xlsx export URL with format last", () => {
+    expect(driveSource.formExportUrl("d1", "a/b.lunaform", {
+      format: "xlsx",
+      q: "pizza",
+      filters: [{ questionId: "q1", op: "eq", text: "Yes" }],
+      from: "2026-01-01",
+      to: "2026-02-01",
+    })).toBe(
+      "/api/v1/forms/export?drive_id=d1&path=a%2Fb.lunaform&q=pizza"
+        + "&filter=q1%3Aeq%3AYes&from=2026-01-01&to=2026-02-01&format=xlsx",
+    );
+  });
+
+  it("encodes the question id in a filter and names the is operator equals", () => {
+    const url = driveSource.formExportUrl("d1", "a/b.lunaform", {
+      filters: [
+        { questionId: "a:b", op: "is", text: "10:30" },
+        { questionId: "q2", op: "contains", text: "x" },
+      ],
+    });
+    const params = new URL(url, "http://luna.test").searchParams;
+    // lunad splits on the first two colons, so the id's own colon is escaped
+    // and the text keeps its colons.
+    expect(params.getAll("filter")).toEqual(["a%3Ab:equals:10:30", "q2:contains:x"]);
+  });
+
+  it("deletes many answers with one POST to the member route", async () => {
+    const calls = /** @type {any[]} */ ([]);
+    vi.stubGlobal("fetch", vi.fn(async (url, opts) => {
+      calls.push([String(url), opts]);
+      return json({ deleted: 3 });
+    }));
+    await driveSource.deleteFormResponses("d1", "a/b.lunaform", ["r1", "r2", "r3"]);
+    const [url, opts] = calls[0];
+    expect(url).toBe("/api/v1/forms/responses/delete");
+    expect(opts.method).toBe("POST");
+    expect(JSON.parse(opts.body)).toEqual({
+      drive_id: "d1",
+      path: "a/b.lunaform",
+      ids: ["r1", "r2", "r3"],
+    });
+    vi.unstubAllGlobals();
   });
 
   it("fetches text content for a file", async () => {

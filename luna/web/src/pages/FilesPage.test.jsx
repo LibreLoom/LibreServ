@@ -357,6 +357,57 @@ describe("FilesPage", () => {
     expect(screen.queryByText(/Nothing new plugged in/i)).not.toBeInTheDocument();
   });
 
+  it("puts locked drives in their own section above the unrecognized drives", async () => {
+    stubDrivesApi({
+      fetch: (u) => {
+        if (u.endsWith("/drives")) {
+          return new Response(JSON.stringify([
+            D1,
+            {
+              id: "d2", label: "SanDisk Cruzer", state: "as_is", fs_type: "crypto_LUKS",
+              device: "sdc", mounted: false, encrypted: true, locked: true,
+            },
+          ]), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (u.endsWith("/drives/detected")) {
+          return new Response(JSON.stringify([{
+            name: "sdd", model: "Lexar USB Flash Drive", size_bytes: 8000000000,
+            removable: true, usb: true, mount_point: null, fs_type: "vfat",
+          }]), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (u.includes("/health")) {
+          return new Response(JSON.stringify(OK_HEALTH), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return null;
+      },
+    });
+    renderPage();
+    const locked = await screen.findByRole("region", { name: "Locked drives" });
+    const unrecognized = await screen.findByRole("region", { name: "Unrecognized drives" });
+    expect(locked.compareDocumentPosition(unrecognized) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(locked).getByText("SanDisk Cruzer")).toBeInTheDocument();
+    expect(within(locked).getByRole("heading", { name: "Unlock this drive" })).toBeInTheDocument();
+    expect(within(locked).queryByText(D1.label)).not.toBeInTheDocument();
+  });
+
+  it("keeps an unplugged locked drive in Locked drives without asking for a password", async () => {
+    stubDrivesApi({
+      fetch: (u) => {
+        if (u.endsWith("/drives")) {
+          return new Response(JSON.stringify([{
+            id: "d2", label: "SanDisk Cruzer", state: "missing", fs_type: "crypto_LUKS",
+            device: "sdc", mounted: false, encrypted: true, locked: true,
+          }]), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return null;
+      },
+    });
+    renderPage();
+    const locked = await screen.findByRole("region", { name: "Locked drives" });
+    expect(within(locked).getByText(/Unplugged\. Plug it back in, then unlock it with its password\./i)).toBeInTheDocument();
+    expect(within(locked).queryByRole("heading", { name: "Unlock this drive" })).not.toBeInTheDocument();
+  });
+
   it("shows useful drive details and Add drive without an Ignore action", async () => {
     stubDrivesApi({
       fetch: (u) => {

@@ -189,7 +189,8 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
       ),
     enabled: open,
   });
-  const matchingBackups = backups.data || [];
+  // Only drive backups belong here; a cloud backup keeps its own row and state below.
+  const matchingBackups = (backups.data || []).filter((b) => b.kind !== "cloud");
   const driveList = drives.data || [];
   const covers = coveredQuery.data || [];
   const driveCovers = covers.filter((c) => c.kind === "drive");
@@ -426,7 +427,11 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
         }
         onClose={onClose}
       >
-        {error && <InlineError className="mb-3">{error}</InlineError>}
+        {error && (
+          <div className="mb-3 rounded-large-element surface-primary p-4">
+            <InlineError surface="primary">{error}</InlineError>
+          </div>
+        )}
 
         <div className="mb-5 space-y-1">
           {isOthersPrivate ? (
@@ -527,7 +532,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                           size="sm"
                           variant="outline"
                           surface="secondary"
-                          loading={isRunning(b.id, false)}
+                          loading={isRunning(b.id, false) || b.running}
                           onClick={() => runBackup.mutate({ id: b.id, allowMassDelete: false })}
                         >
                           Back up now
@@ -539,7 +544,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                             size="sm"
                             variant="accent"
                             surface="secondary"
-                            loading={isRunning(b.id, true)}
+                            loading={isRunning(b.id, true) || b.running}
                             onClick={() => runBackup.mutate({ id: b.id, allowMassDelete: true })}
                           >
                             Back up anyway
@@ -615,7 +620,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                   <InfoHint
                     surface="primary"
                     label="What cloud backup means"
-                    content="Luna Connect keeps the latest copy and about one older copy from each of the last day, week, and month. Cloud backup costs $8 per terabyte each month."
+                    content="Luna Connect keeps older copies from the last 7 days, 4 weeks, and 3 months. Cloud backup costs $8 per terabyte each month."
                   />
                 }
               >
@@ -627,8 +632,8 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                   <>
                     <p className="text-sm">
                       {cloudBackup
-                        ? `Luna copies this ${thingLabel} to the cloud every 6 hours.`
-                        : `Copy the latest files from this ${thingLabel} off-site. Luna copies them every 6 hours.`}
+                        ? `Luna copies changes from this ${thingLabel} to the cloud every 6 hours.`
+                        : `Copy the latest files from this ${thingLabel} off-site. After that, Luna copies changes every 6 hours.`}
                     </p>
                     {needsPayment && (
                       <p className="text-sm">
@@ -658,7 +663,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
                           state={cloudBackup.state}
                           lastError={cloudBackup.last_error}
                           lastOkAt={cloudBackup.last_ok_at}
-                          staleText="Luna copies files to the cloud every 6 hours."
+                          staleText="Luna tries again every 6 hours."
                         />
                       )}
                     </>

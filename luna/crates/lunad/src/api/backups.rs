@@ -109,6 +109,9 @@ async fn list(
     let now = db::now_unix();
     let backups: Vec<Value> = rows
         .iter()
+        // Cloud backups share this table but their state lives in the cloud list;
+        // showing one here would dress it up as a drive backup.
+        .filter(|row| row.kind == db::PROTECTION_DRIVE)
         .filter(|row| drive_backup::visible_to(row, &user))
         .filter(|row| query.drive.as_deref().is_none_or(|d| row.source_drive == d))
         .filter(|row| {
@@ -699,6 +702,18 @@ mod tests {
         )
         .await;
         assert!(ids(&json).is_empty());
+    }
+
+    #[tokio::test]
+    async fn list_leaves_cloud_backups_to_the_cloud_list() {
+        let f = fixture();
+        let everyone = r#"{"users":[],"admins":true}"#;
+        seed(&f.state, "drive-one", "photos", everyone, &f.admin_id);
+        seed_cloud(&f.state, "cloud-one", everyone, &f.admin_id);
+
+        let (status, json) = send(&f.router, "GET", "/api/v1/backups", &f.admin_token, None).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(ids(&json), vec!["drive-one"]);
     }
 
     #[tokio::test]

@@ -10,6 +10,7 @@ import androidx.core.view.GravityCompat
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.fragment.app.Fragment
 import com.google.android.material.appbar.MaterialToolbar
+import kotlin.concurrent.thread
 
 class ShellActivity : AppCompatActivity() {
 
@@ -17,7 +18,7 @@ class ShellActivity : AppCompatActivity() {
     private lateinit var toolbar: MaterialToolbar
     private lateinit var navBackup: TextView
     private lateinit var navSettings: TextView
-    private lateinit var usernameLabel: TextView
+    private lateinit var accountLabel: TextView
 
     private val requestMedia = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
@@ -43,10 +44,11 @@ class ShellActivity : AppCompatActivity() {
         toolbar = findViewById(R.id.toolbar)
         navBackup = findViewById(R.id.navBackup)
         navSettings = findViewById(R.id.navSettings)
-        usernameLabel = findViewById(R.id.usernameLabel)
+        accountLabel = findViewById(R.id.accountLabel)
 
         toolbar.setNavigationOnClickListener { drawer.openDrawer(GravityCompat.START) }
-        usernameLabel.text = BackupPrefs.username(this) ?: ""
+        accountLabel.text = BackupPrefs.displayName(this) ?: ""
+        refreshDisplayName()
 
         navBackup.setOnClickListener { requestPage(PAGE_BACKUP) }
         navSettings.setOnClickListener { requestPage(PAGE_SETTINGS) }
@@ -65,6 +67,23 @@ class ShellActivity : AppCompatActivity() {
         highlight(currentPage)
         toolbar.title = titleFor(currentPage)
         WorkScheduler.schedule(this)
+    }
+
+    /**
+     * Sessions saved before the app stored a display name show the username.
+     * Ask Luna once in the background so the drawer catches up without a new sign-in.
+     */
+    private fun refreshDisplayName() {
+        val url = BackupPrefs.baseUrl(this) ?: return
+        val token = BackupPrefs.token(this) ?: return
+        val ctx = applicationContext
+        thread {
+            val name = runCatching { LunaApi.authMe(url, token).displayName }.getOrNull() ?: return@thread
+            BackupPrefs.setDisplayName(ctx, name)
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) accountLabel.text = name
+            }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

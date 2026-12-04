@@ -4,7 +4,6 @@ import { render, screen } from "@testing-library/react";
 vi.mock("./categories/AppearanceCategory.jsx", () => ({ default: () => <section aria-label="appearance" /> }));
 vi.mock("./categories/CloudBackupCategory.jsx", () => ({ default: () => <section aria-label="cloud backup" /> }));
 vi.mock("./categories/RemoteCategory.jsx", () => ({ default: () => <section aria-label="luna connect" /> }));
-vi.mock("./categories/PairingCard.jsx", () => ({ default: () => <section aria-label="pairing" /> }));
 vi.mock("./categories/DevicesCategory.jsx", () => ({ default: () => <section aria-label="devices" /> }));
 vi.mock("./categories/AccessCategory.jsx", () => ({ default: () => <section aria-label="security" /> }));
 vi.mock("./categories/UsersCategory.jsx", () => ({ default: () => <section aria-label="users" /> }));
@@ -16,16 +15,14 @@ describe("SettingsContent", () => {
   it("sends the retired Cloud backup id to the merged Luna Connect entry", async () => {
     render(<SettingsContent category="cloud_backup" />);
     expect(screen.getByRole("heading", { level: 1, name: "Luna Connect" })).toBeTruthy();
-    expect(await screen.findByRole("region", { name: "pairing" })).toBeTruthy();
-    expect(screen.getByRole("region", { name: "luna connect" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "luna connect" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "cloud backup" })).toBeTruthy();
   });
 
   it("titles and draws the Luna Connect category with cloud backup inside", async () => {
     render(<SettingsContent category="luna_connect" />);
     expect(screen.getByRole("heading", { level: 1, name: "Luna Connect" })).toBeTruthy();
-    expect(await screen.findByRole("region", { name: "pairing" })).toBeTruthy();
-    expect(screen.getByRole("region", { name: "luna connect" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "luna connect" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "cloud backup" })).toBeTruthy();
   });
 
@@ -33,7 +30,6 @@ describe("SettingsContent", () => {
     render(<SettingsContent category="external_services" />);
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "appearance" })).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "pairing" })).toBeNull();
     expect(screen.queryByRole("region", { name: "cloud backup" })).toBeNull();
     expect(screen.queryByRole("region", { name: "luna connect" })).toBeNull();
   });

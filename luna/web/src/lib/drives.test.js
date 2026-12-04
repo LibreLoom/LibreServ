@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MOCK_UNKNOWN_PSSD_NAME } from "./devMockDrives.js";
-import { isLocked, isPresentDrive, isUnopenable, isWritableDrive, releaseInspectedDrive } from "./drives.js";
+import {
+  isLocked,
+  isPresentDrive,
+  isUnopenable,
+  isWaitingForPassword,
+  isWritableDrive,
+  releaseInspectedDrive,
+} from "./drives.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -32,6 +39,12 @@ describe("locked drives", () => {
   it("is not a drive Luna can't open, even though its mount is gone on purpose", () => {
     expect(isUnopenable(locked)).toBe(false);
     expect(isUnopenable({ state: "as_is", mounted: false })).toBe(true);
+  });
+
+  it("asks for a password only while the drive is plugged in", () => {
+    expect(isWaitingForPassword(locked)).toBe(true);
+    expect(isWaitingForPassword({ ...locked, state: "missing" })).toBe(false);
+    expect(isWaitingForPassword({ ...locked, state: "ejected" })).toBe(false);
   });
 });
 

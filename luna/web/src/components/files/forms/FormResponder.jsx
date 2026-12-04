@@ -10,24 +10,170 @@ import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { apiErrorMessage, withCsrfHeaders } from "../../../lib/api.js";
-import { newEditToken } from "../../../lib/formDocument.js";
+import { cleanRedirectUrl, newEditToken } from "../../../lib/formDocument.js";
+import { clearDraft, draftKey, formFingerprint, loadDraft, saveDraft } from "../../../lib/formDraft.js";
+import { computeFlow, isLayoutType } from "../../../lib/formFlow.js";
+import { prefillFromSearch } from "../../../lib/formPrefill.js";
+import { evaluateFormula, evaluateVariables, interpolate, parseFormula } from "../../../lib/formFormula.js";
+import { buildPages, nextPageIndex, reachablePages } from "../../../lib/formRouting.js";
+import { checkAnswer } from "../../../lib/formAnswerShape.js";
+import { isValidAmountMinor } from "../../../lib/formCurrency.js";
+import { LayoutBlock, PageNav, PageProgress, SectionHeader } from "./ResponderBlocks.jsx";
+import PaymentInput from "./inputs/PaymentInput.jsx";
+import { allowedFileKinds } from "./inputs/fileKinds.js";
 import {
-  FILE_ACCEPT,
   MAX_UPLOAD_BYTES,
   answerOptions,
   formatAnswer,
   isAllowedUploadName,
+  incompleteAnswerMessage,
   isAnswered,
   isEmailAddress,
-  buildQuestionVisibility,
+  isGeneratedType,
   DEFAULT_THANK_YOU,
 } from "./questionTypes.js";
+import { AgreeInput, MatrixInput, RankingInput, ToggleInput } from "./inputs/ChoiceInputs.jsx";
+import { BarcodeInput, MultiFileInput, SignatureInput } from "./inputs/CaptureInputs.jsx";
+import { RatingInput, ScaleInput, SliderInput } from "./inputs/ScaleInputs.jsx";
+import { LongTextAnswer, TextAnswer } from "./inputs/TextInputs.jsx";
+import { DateAnswer, DateRangeAnswer, TimeAnswer } from "./inputs/WhenInputs.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { shakeElement } from "@libreloom/ui/utils/shake.js";
 
 const COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // a year
+
+/** Types whose option list can be shown in a random order. */
+const SHUFFLED_TYPES = new Set(["choice", "multi_choice", "dropdown", "ranking"]);
+/** Types answered in a one-line text box, which take a prefilled text as is. */
+const PREFILL_TEXT_TYPES = new Set(["short_text", "long_text", "email", "phone", "url", "password"]);
+/** Types answered with a number, which take a prefilled number. */
+const PREFILL_NUMBER_TYPES = new Set(["number", "rating", "scale", "slider"]);
+
+/**
+ * Today's date in the browser's own time zone, as a date input stores it.
+ * @param {Date} [now]
+ */
+function localToday(now = new Date()) {
+  const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+/**
+ * A prefill written as a formula (it starts with =) is run once, against no
+ * answers, when a fresh response starts. A broken formula or a blank result
+ * starts the question empty.
+ * @param {string} src the formula after the leading =
+ * @param {Record<string, number | string | boolean>} variableValues
+ * @returns {unknown}
+ */
+function formulaPrefill(src, variableValues) {
+  const parsed = parseFormula(src);
+  if (!parsed.ok) return undefined;
+  const value = evaluateFormula(parsed.ast, { answers: {}, variables: variableValues, today: localToday() });
+  return value === "" ? undefined : value;
+}
+
+/**
+ * The answer a question starts with, from its own prefill setting, or
+ * `undefined` when it sets none. A choice prefill must name one of the
+ * question's options, or it is ignored. Layout blocks, uuid and auto number
+ * questions never start with an answer.
+ * @param {FormQuestion} question
+ * @param {Record<string, number | string | boolean>} [variableValues] the variables as a fresh response sees them
+ * @returns {unknown}
+ */
+function questionPrefill(question, variableValues = {}) {
+  if (!question || typeof question !== "object") return undefined;
+  if (isGeneratedType(question.type) || isLayoutType(question.type)) return undefined;
+  const config = question.config || {};
+  let text = typeof question.prefill === "string" ? question.prefill.trim() : "";
+  const type = question.type ?? "";
+  // A formula result is turned into text and then held to the same rules as a typed prefill,
+  // so a number on a text question, or a value that is not one of the options, never leaks through.
+  const fromFormula = text.startsWith("=");
+  if (fromFormula) {
+    const value = formulaPrefill(text.slice(1), variableValues);
+    text = value === undefined || value === null ? "" : String(value).trim();
+  }
+  if (type === "date") {
+    if (!fromFormula && config.prefillToday === true) {
+      if (config.includeTime === true) {
+        const now = new Date();
+        const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+        return `${localToday(now)}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      }
+      return localToday();
+    }
+    return /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/.test(text) ? text : undefined;
+  }
+  if (type === "time") return /^\d{2}:\d{2}$/.test(text) ? text : undefined;
+  if (PREFILL_TEXT_TYPES.has(type)) return text === "" ? undefined : text;
+  if (PREFILL_NUMBER_TYPES.has(type)) {
+    if (text === "") return undefined;
+    const number = Number(text);
+    return Number.isFinite(number) ? number : undefined;
+  }
+  if (type === "choice" || type === "dropdown" || type === "multi_choice" || type === "yes_no") {
+    const option = answerOptions(question).find((o) => o === text);
+    if (option === undefined) return undefined;
+    if (type === "yes_no") return option === "Yes" ? "yes" : "no";
+    return type === "multi_choice" ? [option] : option;
+  }
+  return undefined;
+}
+
+/**
+ * Every starting answer the questions' own prefill settings give, keyed by question id.
+ * @param {FormQuestion[]} list
+ * @param {Record<string, number | string | boolean>} [variableValues]
+ * @returns {Record<string, unknown>}
+ */
+function questionPrefills(list, variableValues = {}) {
+  /** @type {Record<string, unknown>} */
+  const answers = {};
+  for (const question of list) {
+    const value = questionPrefill(question, variableValues);
+    if (value !== undefined && question.id) answers[question.id] = value;
+  }
+  return answers;
+}
+
+/**
+ * A new array holding the items in random order (Fisher-Yates).
+ * @template T
+ * @param {T[]} items
+ * @returns {T[]}
+ */
+function shuffledCopy(items) {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+/**
+ * Copies of the shuffled questions with their options in a random order, keyed
+ * by question id. Only the order changes: an answer still stores the option text.
+ * @param {FormQuestion[]} list
+ * @returns {Map<string, FormQuestion>}
+ */
+function shuffledQuestions(list) {
+  /** @type {Map<string, FormQuestion>} */
+  const map = new Map();
+  for (const question of list) {
+    if (!question || !SHUFFLED_TYPES.has(question.type ?? "") || question.config?.shuffle !== true) continue;
+    if (!question.id) continue;
+    map.set(question.id, {
+      ...question,
+      config: { ...question.config, options: shuffledCopy(answerOptions(question)) },
+    });
+  }
+  return map;
+}
 
 /** @typedef {import("./questionTypes.js").FormQuestion} FormQuestion */
 
@@ -60,6 +206,43 @@ function writeCookie(name, value) {
 
 function storageName(token) {
   return `lunaform_responses_${token}`;
+}
+
+/** Where this browser remembers the payment it started for a form, so a reload never asks for a second charge. */
+function paymentStorageName(token) {
+  return `lunaform_payments_${token}`;
+}
+
+/**
+ * The payments this browser started on one form, by question id.
+ * `paid` is true once Stripe said it went through; `amount` is the price shown at that moment.
+ * @param {string} token
+ * @returns {Record<string, { intentId: string, paid: boolean, amount: string }>}
+ */
+function readPayments(token) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(paymentStorageName(token)) || "null");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    /** @type {Record<string, { intentId: string, paid: boolean, amount: string }>} */
+    const out = {};
+    for (const [id, v] of Object.entries(parsed)) {
+      if (v && typeof v === "object" && typeof v.intentId === "string" && v.intentId) {
+        out[id] = { intentId: v.intentId, paid: v.paid === true, amount: typeof v.amount === "string" ? v.amount : "" };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writePayments(token, payments) {
+  try {
+    if (Object.keys(payments).length === 0) localStorage.removeItem(paymentStorageName(token));
+    else localStorage.setItem(paymentStorageName(token), JSON.stringify(payments));
+  } catch {
+    // private browsing etc: a reload then asks for the payment again, and lunad hands the same one back
+  }
 }
 
 /** Kept responses per form — the list also feeds the edit picker, not a log. */
@@ -112,12 +295,123 @@ function saveStoredResponse(token, entry) {
   }
 }
 
+/**
+ * Starts a Stripe payment for this respond link. The answers go along so lunad
+ * can work out a formula amount itself; the amount on screen is only an estimate.
+ * @param {string} token
+ * @param {Record<string, unknown>} answers
+ * @param {string} [sharePassword]
+ * @param {string} [intentId] a payment this browser already started; lunad hands it back when it still fits
+ * @returns {Promise<{ id?: string, paid?: boolean, client_secret: string, publishable_key: string, amount_label?: string }>}
+ */
+async function createPaymentIntent(token, answers, sharePassword = "", intentId = "") {
+  const headers = withCsrfHeaders("POST", {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  });
+  if (sharePassword) headers["X-Share-Password"] = sharePassword;
+  const res = await fetch(`/s/${encodeURIComponent(token)}/payment-intent`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(intentId ? { answers, intent_id: intentId } : { answers }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.client_secret) {
+    throw new Error((data && data.error) || "Luna could not start the payment. Try again.");
+  }
+  return data;
+}
+
+/**
+ * The amount a payment question shows before Stripe is opened, formatted in the
+ * question's currency. A formula is worked out here from the answers as they
+ * stand; "" when no amount can be shown.
+ * @param {FormQuestion} question
+ * @param {Record<string, unknown>} answers
+ * @param {Record<string, number | string | boolean>} variableValues
+ * @returns {string}
+ */
+function paymentAmountLabel(question, answers, variableValues) {
+  const config = question.config || {};
+  const code = typeof config.currency === "string" ? config.currency.trim() : "";
+  if (!code) return "";
+  /** @type {unknown} */
+  let minor = null;
+  if (config.amountMode === "formula") {
+    const src = typeof config.amountFormula === "string" ? config.amountFormula.trim().replace(/^=/, "") : "";
+    const parsed = src ? parseFormula(src) : null;
+    if (!parsed?.ok) return "";
+    minor = evaluateFormula(parsed.ast, { answers, variables: variableValues, today: localToday() });
+  } else {
+    minor = config.amountMinor;
+  }
+  if (typeof minor !== "number" || !isValidAmountMinor(minor)) return "";
+  try {
+    const format = new Intl.NumberFormat(undefined, { style: "currency", currency: code });
+    const digits = format.resolvedOptions().maximumFractionDigits ?? 2;
+    return format.format(minor / 10 ** digits);
+  } catch {
+    return "";
+  }
+}
+
 /** "Mar 3, 7:41 PM" for the picker, or a plain fallback for old records. */
 function formatSentAt(at) {
   const when = new Date(at);
   return at && !Number.isNaN(when.getTime())
     ? when.toLocaleString()
     : "earlier";
+}
+
+/**
+ * The logic state of one item for this render. An item the logic did not
+ * reach keeps its own required flag and stays visible and enabled.
+ * @param {Map<string, { visible: boolean, required: boolean, enabled: boolean }>} states
+ * @param {FormQuestion} item
+ */
+function stateOf(states, item) {
+  return states.get(item.id) ?? { visible: true, required: item.required === true, enabled: true };
+}
+
+/**
+ * The answer a question counts as right now. A switch always sits on or off,
+ * so until the person touches it, it is off (false) and is sent that way.
+ * @param {FormQuestion} question
+ * @param {Record<string, unknown>} answers
+ */
+function answerFor(question, answers) {
+  const value = answers[question.id];
+  if (question.type === "toggle") return typeof value === "boolean" ? value : false;
+  return value;
+}
+
+/** A trimmed text setting, or "" when it is missing or not text. */
+function settingText(settings, key) {
+  const value = settings?.[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** How long the thank-you shows before a redirect, so it can be read. */
+const REDIRECT_DELAY_MS = 1500;
+
+/** How long typing pauses before a draft is written to this browser. */
+const DRAFT_DELAY_MS = 600;
+
+/** How long the "Draft saved on this device" pill stays after each save. */
+const DRAFT_SAVED_NOTICE_MS = 2000;
+
+/**
+ * True when the person has entered at least one real answer: a prefilled or
+ * restored answer counts too, but an empty text box, an empty list or a blank
+ * date range does not.
+ * @param {Record<string, unknown>} answers
+ */
+function hasEnteredAnswer(answers) {
+  return Object.values(answers).some((value) => {
+    if (value === "" || value == null) return false;
+    if (Array.isArray(value)) return value.length > 0;
+    return true;
+  });
 }
 
 /**
@@ -177,16 +471,39 @@ function Responder({
   closedMessage = "",
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
+  // An auto number or unique ID is made up by Luna when the response is saved, so the form never shows it.
   const questions = useMemo(
-    () => (Array.isArray(form?.questions) ? form.questions : []),
+    () => (Array.isArray(form?.questions) ? form.questions.filter((q) => !isGeneratedType(q?.type)) : []),
     [form],
   );
+  // Entries that are not objects with a string id (a hand-edited or old file) are dropped, as lunad does.
+  const variables = useMemo(
+    () =>
+      Array.isArray(form?.variables)
+        ? form.variables.filter((v) => v && typeof v === "object" && typeof v.id === "string")
+        : [],
+    [form],
+  );
+  // The option order each shuffled question shows, drawn once when the page mounts and kept for the whole visit.
+  const displayRef = useRef(/** @type {Map<string, FormQuestion> | null} */ (null));
+  if (displayRef.current === null) displayRef.current = shuffledQuestions(questions);
+  const displayFor = (/** @type {FormQuestion} */ question) => displayRef.current?.get(question.id) ?? question;
   const settings = form?.settings || {};
   const allowEdits = settings.allowEdits !== false;
   const limitOne = settings.responseLimit === "one";
   const thankYou = typeof settings.thankYou === "string" && settings.thankYou.trim()
     ? settings.thankYou.trim()
     : DEFAULT_THANK_YOU;
+  const submitText = settingText(settings, "submitText");
+  const redirectUrl = cleanRedirectUrl(settings.redirectUrl);
+  const allowRefill = settings.allowRefill === true;
+  const refillText = settingText(settings, "refillText");
+  const prefillFromUrl = settings.prefillFromUrl === true;
+  const autoSave = settings.autoSave !== false;
+  const draftStorageKey = useMemo(
+    () => draftKey(token, formFingerprint(questions)),
+    [token, questions],
+  );
 
   const urlEdit = (searchParams.get("edit") || searchParams.get("edit_token") || "").trim();
   // Captured before the scrub effect strips it — the token is a secret and
@@ -196,7 +513,44 @@ function Responder({
   const [remembered] = useState(
     () => readCookie(cookieName("done", token)) === "1" || storedResponses.length > 0,
   );
-  const [answers, setAnswers] = useState(/** @type {Record<string, unknown>} */ ({}));
+  /** The answers a fresh response starts with: each question's own prefill, then link prefill on top when the form allows it. */
+  function freshAnswers() {
+    const first = questionPrefills(questions, evaluateVariables(variables, {}, localToday()));
+    if (prefillFromUrl) {
+      const fromLink = prefillFromSearch(searchParams.toString(), questions);
+      for (const [id, value] of Object.entries(fromLink)) {
+        if (value !== "" && value != null) first[id] = value;
+      }
+    }
+    return first;
+  }
+  // Where a fresh visit starts: the fresh answers above, then this browser's own
+  // saved draft on top (only when autosave is on). The draft wins because it is
+  // the person's own typing. A restored draft keeps its answers but starts on
+  // the first page: Back has no trail of earlier pages to follow after a reload.
+  const [startState] = useState(() => {
+    if (editLinkToken) return { answers: /** @type {Record<string, unknown>} */ ({}), restored: false };
+    let first = freshAnswers();
+    let restored = false;
+    if (autoSave) {
+      const draft = loadDraft(draftStorageKey);
+      if (draft) {
+        first = { ...first, ...draft.answers };
+        restored = Object.keys(draft.answers).length > 0;
+      }
+    }
+    return { answers: first, restored };
+  });
+  const [answers, setAnswers] = useState(startState.answers);
+  /** True when this visit began from a restored draft, so Start over is offered. */
+  const [draftRestored, setDraftRestored] = useState(startState.restored);
+  /** Counts the person's own answer changes this visit; a draft is written only after one. */
+  const [draftEdits, setDraftEdits] = useState(0);
+  /** Counts each draft save; 0 hides the "Draft saved on this device" pill. */
+  const [draftSaved, setDraftSaved] = useState(0);
+  /** The page the person is on, and the pages they came from, so Back returns to the page they actually saw. */
+  const [pageIndex, setPageIndex] = useState(0);
+  const [history, setHistory] = useState(/** @type {number[]} */ ([]));
   const [editToken, setEditToken] = useState("");
   const [responseId, setResponseId] = useState("");
   const [isEdit, setIsEdit] = useState(false);
@@ -214,12 +568,150 @@ function Responder({
   );
   /** True only for the screen right after a send — a return visit uses the older headings. */
   const [justSent, setJustSent] = useState(false);
+  /** Where the done screen sends the person next. Set only by a fresh send, never by an edit. */
+  const [redirectTarget, setRedirectTarget] = useState("");
 
-  const getVisibleQuestions = useMemo(() => buildQuestionVisibility(questions), [questions]);
-  const shown = useMemo(() => getVisibleQuestions(answers), [getVisibleQuestions, answers]);
+  // Variables are formulas over the answers. Their values fill {{name}} in text, and they are never sent as answers.
+  const variableValues = useMemo(() => evaluateVariables(variables, answers, localToday()), [variables, answers]);
+  const textValues = useMemo(() => ({ ...answers, ...variableValues }), [answers, variableValues]);
+  const nameToId = useMemo(() => {
+    /** @type {Record<string, string>} */
+    const map = {};
+    for (const v of variables) {
+      const name = typeof v?.name === "string" ? v.name.trim() : "";
+      if (name && typeof v.id === "string") map[name] = v.id;
+    }
+    return map;
+  }, [variables]);
+  /** Fills each {{name}} in a piece of text with the answers and variables as they stand now. */
+  const fill = (/** @type {unknown} */ text) => interpolate(typeof text === "string" ? text : "", textValues, nameToId);
+  /** A layout block with its label and help text filled in. */
+  const blockFor = (/** @type {FormQuestion} */ question) => ({ ...question, label: fill(question.label), help: fill(question.help) });
+  // Every item's state for these answers: its own logic plus section routing. An item that is hidden, or on a page the answers route past, is left out of `shown`.
+  const states = useMemo(() => computeFlow(questions, answers, undefined, variables), [questions, answers, variables]);
+  const shown = useMemo(() => questions.filter((q) => stateOf(states, q).visible), [questions, states]);
   const order = useMemo(() => JSON.stringify(shown.map((question) => question.id)), [shown]);
   const errorOrder = useMemo(() => JSON.stringify(Object.keys(errors)), [errors]);
   const layoutRevision = `${order}:${errorOrder}`;
+  // Every page of the form, one per section, in order (a hidden page stays in the list).
+  const pages = useMemo(() => buildPages(questions), [questions]);
+  // The pages these answers let the person reach. Page 0 can be empty when a form opens with a section, so the person starts on the first reachable page.
+  const reachable = useMemo(() => reachablePages(pages, answers, states), [pages, answers, states]);
+  const reachableList = useMemo(() => [...reachable].sort((a, b) => a - b), [reachable]);
+  const page = (reachable.has(pageIndex) || reachableList.length === 0) ? pageIndex : reachableList[0];
+  const nextTarget = nextPageIndex(pages, page, answers, states);
+  const isLast = nextTarget === "submit";
+  const progressCurrent = Math.max(1, reachableList.filter((i) => i <= page).length);
+  const progressTotal = Math.max(1, reachableList.length);
+  const pageSection = pages[page]?.section ?? null;
+  const pageItems = useMemo(
+    () => (pages[page]?.items ?? []).filter((q) => stateOf(states, q).visible),
+    [pages, page, states],
+  );
+  // Send waits on the last page until every payment shown on it has been paid.
+  // PageNav only reads its `submitting` prop to disable Submit, so passing payDue there holds Submit too.
+  // Only a payment the person can make and has to make holds it: enabled and required, as validate() counts. An edit never pays again.
+  const payDue = !isEdit && isLast && pageItems.some((q) => {
+    if (q.type !== "payment" || answers[q.id]) return false;
+    const st = stateOf(states, q);
+    return st.enabled && st.required;
+  });
+  const formRef = useRef(/** @type {HTMLFormElement | null} */ (null));
+  // A new page starts at its top, not wherever the last page was scrolled to.
+  useEffect(() => {
+    formRef.current?.scrollTo?.({ top: 0 });
+  }, [page]);
+  const numbering = useMemo(() => {
+    const inputs = shown.filter((q) => !isLayoutType(q.type));
+    return { positions: new Map(inputs.map((q, i) => [q.id, i + 1])), count: inputs.length };
+  }, [shown]);
+
+  /** The ids of the payment questions, whose answers are never kept in a draft. */
+  const paymentIds = useMemo(
+    () => new Set(questions.filter((q) => q.type === "payment").map((q) => q.id)),
+    [questions],
+  );
+
+  /** The payments this browser started, kept in storage so a reload or a second try asks for the same one. */
+  const [payments, setPayments] = useState(() => (editLinkToken ? {} : readPayments(token)));
+  const updatePayments = useCallback((change) => {
+    setPayments((prev) => {
+      const next = change(prev);
+      writePayments(token, next);
+      return next;
+    });
+  }, [token]);
+  /** What each payment question shows as its price right now. */
+  const paymentLabels = useMemo(
+    () => Object.fromEntries(
+      questions.filter((q) => q.type === "payment").map((q) => [q.id, paymentAmountLabel(q, answers, variableValues)]),
+    ),
+    [questions, answers, variableValues],
+  );
+  /** Forgets that a payment was made here, keeping its id so paying again asks lunad for the same one. */
+  const unsettlePayments = useCallback((ids) => {
+    setAnswers((prev) => {
+      if (!ids.some((id) => prev[id])) return prev;
+      const next = { ...prev };
+      for (const id of ids) delete next[id];
+      return next;
+    });
+    updatePayments((prev) => {
+      const next = { ...prev };
+      for (const id of ids) if (next[id]) next[id] = { ...next[id], paid: false };
+      return next;
+    });
+  }, [updatePayments]);
+  // A payment made on an earlier visit counts again, until the price it was made at changes.
+  useEffect(() => {
+    if (isEdit || checkingEdit) return;
+    const stale = [];
+    const fill = {};
+    for (const id of paymentIds) {
+      const saved = payments[id];
+      if (!saved?.paid) continue;
+      const label = paymentLabels[id] || "";
+      if (saved.amount && label && saved.amount !== label) stale.push(id);
+      else if (answers[id] !== saved.intentId) fill[id] = saved.intentId;
+    }
+    // The saved payment lives in browser storage, an outside system, so this effect brings the answers in line with it.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (stale.length) unsettlePayments(stale);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    else if (Object.keys(fill).length) setAnswers((prev) => ({ ...prev, ...fill }));
+  }, [isEdit, checkingEdit, paymentIds, payments, paymentLabels, answers, unsettlePayments]);
+
+  // Autosave a draft in this browser while someone fills the form in. Not for
+  // edits of a sent response, and nothing is written until the person changes
+  // an answer and at least one real answer is in.
+  useEffect(() => {
+    if (!autoSave || stage !== "form" || isEdit || checkingEdit) return undefined;
+    if (draftEdits === 0 || !hasEnteredAnswer(answers)) return undefined;
+    const timer = setTimeout(() => {
+      // A payment answer is a paid intent id, never something to keep in this browser's draft.
+      const draftAnswers = Object.fromEntries(
+        Object.entries(answers).filter(([id]) => !paymentIds.has(id)),
+      );
+      if (saveDraft(draftStorageKey, { answers: draftAnswers, pageIndex: page, questions })) {
+        setDraftSaved((n) => n + 1);
+      }
+    }, DRAFT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [autoSave, stage, isEdit, checkingEdit, answers, page, questions, draftStorageKey, draftEdits, paymentIds]);
+
+  // The "Draft saved on this device" pill goes away two seconds after the last save.
+  useEffect(() => {
+    if (draftSaved === 0) return undefined;
+    const timer = setTimeout(() => setDraftSaved(0), DRAFT_SAVED_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [draftSaved]);
+
+  // After a fresh send, show the thank-you for a moment, then go where the form says.
+  useEffect(() => {
+    if (!redirectTarget) return undefined;
+    const timer = setTimeout(() => window.location.assign(redirectTarget), REDIRECT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [redirectTarget]);
 
   // Scrub ?edit=/?edit_token= once read — replace, so Back doesn't land on it.
   useEffect(() => {
@@ -254,6 +746,8 @@ function Responder({
         setEditToken(editLinkToken);
         setResponseId(typeof data?.id === "string" ? data.id : "");
         setAnswers(data && typeof data.answers === "object" && data.answers ? data.answers : {});
+        setPageIndex(0);
+        setHistory([]);
         setIsEdit(true);
         setSession((n) => n + 1);
         setStage("form");
@@ -283,6 +777,7 @@ function Responder({
     : "";
 
   const setAnswer = useCallback((questionId, value) => {
+    setDraftEdits((n) => n + 1);
     setAnswers((prev) => Object.hasOwn(prev, questionId) && Object.is(prev[questionId], value)
       ? prev : { ...prev, [questionId]: value });
     setErrors((prev) => {
@@ -300,21 +795,43 @@ function Responder({
     setEditToken(typeof entry.edit_token === "string" ? entry.edit_token : "");
     setResponseId(entry.id);
     setAnswers(entry.answers && typeof entry.answers === "object" ? entry.answers : {});
+    setPageIndex(0);
+    setHistory([]);
     setIsEdit(true);
     setErrors({});
     setSubmitError("");
+    setRedirectTarget("");
     setSession((n) => n + 1);
     setStage("form");
   }
 
+  /** Clear this browser's draft and go back to the answers a fresh response starts with. */
+  function startOver() {
+    clearDraft(draftStorageKey);
+    setAnswers(freshAnswers());
+    setDraftRestored(false);
+    setDraftEdits(0);
+    setDraftSaved(0);
+    setPageIndex(0);
+    setHistory([]);
+    setErrors({});
+    setSubmitError("");
+    setSession((n) => n + 1);
+  }
+
   function respondAgain() {
-    setAnswers({});
+    setAnswers(freshAnswers());
+    setDraftRestored(false);
+    setDraftEdits(0);
+    setPageIndex(0);
+    setHistory([]);
     setEditToken("");
     setResponseId("");
     setIsEdit(false);
     setErrors({});
     setSubmitError("");
     setJustSent(false);
+    setRedirectTarget("");
     setSession((n) => n + 1);
     setStage("form");
   }
@@ -324,22 +841,48 @@ function Responder({
     else setStage("picking");
   }
 
+  /** Only the answers of items on a page the person reaches, visible and enabled, as the server counts them. A skipped answer stays in `answers` for later. */
   function answersToSend() {
     /** @type {Record<string, unknown>} */
     const body = {};
     for (const q of shown) {
-      if (q.id in answers) body[q.id] = answers[q.id];
+      if (!isLayoutType(q.type) && stateOf(states, q).enabled && (q.id in answers || q.type === "toggle")) {
+        body[q.id] = answerFor(q, answers);
+      }
     }
     return body;
   }
 
-  function validate() {
+  function validate(items = shown) {
     /** @type {Record<string, string>} */
     const next = {};
-    for (const q of shown) {
-      const value = answers[q.id];
-      if (q.required && !isAnswered(q, value)) {
+    for (const q of items) {
+      // Layout blocks take no answer. A disabled item is read-only, so the person cannot fix it and nothing is checked.
+      if (isLayoutType(q.type)) continue;
+      const state = stateOf(states, q);
+      if (!state.enabled) continue;
+      const value = answerFor(q, answers);
+      if (state.required && !isAnswered(q, value)) {
         next[q.id] = "This one needs an answer.";
+        continue;
+      }
+      const incomplete = incompleteAnswerMessage(q, value);
+      if (incomplete) {
+        next[q.id] = incomplete;
+        continue;
+      }
+      // A date range that was cleared back to two blank dates is an empty answer, not a half-filled one.
+      const range = /** @type {{ start?: unknown, end?: unknown } | null | undefined} */ (value);
+      const cleared = q.type === "date_range" && range?.start === "" && range?.end === "";
+      // A date question with a time sends YYYY-MM-DDTHH:MM; the shared date rule knows only the day, so check the day and the time on their own.
+      const stamp = q.type === "date" && q.config?.includeTime && typeof value === "string" ? /^(.{10})T(.{5})$/.exec(value) : null;
+      const rejected = cleared
+        ? null
+        : stamp
+          ? checkAnswer(q, stamp[1]) || checkAnswer({ type: "time", config: {} }, stamp[2])
+          : checkAnswer(q, value);
+      if (rejected) {
+        next[q.id] = rejected;
         continue;
       }
       if (q.type === "email" && isAnswered(q, value) && !isEmailAddress(value)) {
@@ -357,24 +900,28 @@ function Responder({
     return next;
   }
 
+  /** Show the errors on this page, then scroll to and shake the first one. */
+  function showPageErrors(items, found) {
+    setErrors(found);
+    const first = items.find((q) => found[q.id]);
+    const el = first ? document.getElementById(`q-${first.id}`) : null;
+    el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    const field = el?.querySelector?.("input, textarea, select, button");
+    if (field instanceof HTMLElement) field.focus();
+    // shakeElement fires the error haptic with the shake.
+    if (el) shakeElement(el);
+  }
+
   async function submit() {
-    if (submitting) return;
+    if (submitting || payDue) return;
     if (uploadsInFlight > 0) {
       setSubmitError("Wait for the file to finish attaching, then send.");
       return;
     }
-    const found = validate();
+    // Earlier pages were checked when the person pressed Next, so only this page is checked here.
+    const found = validate(pageItems);
     if (Object.keys(found).length) {
-      setErrors(found);
-      const first = shown.find((q) => found[q.id]);
-      if (first) {
-        const el = document.getElementById(`q-${first.id}`);
-        el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-        const field = el?.querySelector?.("input, textarea, select, button");
-        if (field instanceof HTMLElement) field.focus();
-        // shakeElement fires the error haptic with the shake.
-        shakeElement(el);
-      }
+      showPageErrors(pageItems, found);
       return;
     }
     setSubmitting(true);
@@ -398,6 +945,12 @@ function Responder({
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
+        if (res.status === 402) {
+          // The payment did not check out: ask for it again. lunad hands back the same one if it did go through.
+          // An edit never takes a new payment: the saved one stays.
+          if (!isEdit) unsettlePayments([...paymentIds]);
+          throw new Error("Luna could not confirm your payment. Press Pay again; you will not be charged twice if it already went through.");
+        }
         throw new Error(
           (data && data.error) || "Luna couldn't save your answers. Send them again.",
         );
@@ -405,6 +958,10 @@ function Responder({
       const id = typeof data?.id === "string" ? data.id : responseId;
       const issued = allowEdits && data && typeof data.edit_token === "string" ? data.edit_token : "";
       writeCookie(cookieName("done", token), "1");
+      // The payment now belongs to the saved response, so the next response starts clean.
+      updatePayments(() => ({}));
+      // The answers are sent, so the draft has done its job.
+      clearDraft(draftStorageKey);
       if (id) {
         const entry = allowEdits
           ? { id, edit_token: issued || tokenToUse, at: Date.now(), answers: answersToSend() }
@@ -414,6 +971,8 @@ function Responder({
       }
       setEditToken(allowEdits ? issued || tokenToUse : "");
       if (id) setResponseId(id);
+      // Only a fresh send goes on to the form's redirect address; saving an edit stays on the done screen.
+      setRedirectTarget(!isEdit && redirectUrl ? redirectUrl : "");
       setIsEdit(true);
       setJustSent(true);
       setStage("done");
@@ -426,11 +985,35 @@ function Responder({
     }
   }
 
+  /** Check this page, then move to the page the answers route to. */
+  function goNext() {
+    if (isLast) return;
+    const found = validate(pageItems);
+    if (Object.keys(found).length) {
+      showPageErrors(pageItems, found);
+      return;
+    }
+    setErrors({});
+    setHistory((trail) => [...trail, page]);
+    setPageIndex(nextTarget);
+  }
+
+  /** Go back to the page the person came from, which routing may not make the one before it. */
+  function goBack() {
+    const previous = history[history.length - 1];
+    if (previous === undefined) return;
+    setErrors({});
+    setHistory((trail) => trail.slice(0, -1));
+    setPageIndex(previous);
+  }
+
+  const sendLabel = isEdit ? "Save changes" : submitText || "Submit";
+
   if (!accepting) {
     return (
       <StageCard
         title={form?.title || "This form"}
-        subtitle={closedMessage || "This form isn't collecting answers anymore."}
+        subtitle={closedMessage || settingText(settings, "closedMessage") || "This form isn't collecting answers anymore."}
       />
     );
   }
@@ -468,7 +1051,9 @@ function Responder({
             editLink={editLink}
             canEdit={editableResponses.length > 0}
             editCount={editableResponses.length}
-            canRespondAgain={!limitOne && !full}
+            canRespondAgain={!limitOne && !full && allowRefill}
+            refillText={refillText}
+            redirecting={redirectTarget !== ""}
             limitOne={limitOne}
             onEdit={startEditing}
             onRespondAgain={respondAgain}
@@ -478,17 +1063,20 @@ function Responder({
         <StageMotion key="full">
           <StageCard
             title={form?.title || "This form"}
-            subtitle={closedMessage || "This form has all the answers it can take."}
+            subtitle={closedMessage || settingText(settings, "fullMessage") || "This form has all the answers it can take."}
           />
         </StageMotion>
       ) : (
         <StageMotion key={`form-${session}`} className="flex min-h-0 flex-1 flex-col">
           <form
+            ref={formRef}
             className="flex min-h-0 flex-1 flex-col overflow-y-auto"
             noValidate
             onSubmit={(e) => {
               e.preventDefault();
-              submit();
+              // Enter in a field moves to the next page; only the last page sends.
+              if (!isLast) goNext();
+              else submit();
             }}
           >
             <div className="mx-auto w-full max-w-2xl space-y-4 p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:p-6">
@@ -512,51 +1100,128 @@ function Responder({
                 )}
               </div>
 
+              <PageProgress current={progressCurrent} total={progressTotal} />
+
               {shown.length === 0 ? (
                 <p className="text-sm text-secondary">
                   This form has no questions yet. Check back later.
                 </p>
               ) : (
-                <AnimatePresence initial={false}>
-                  {shown.map((question, index) => (
-                    <ResponseQuestion
-                      key={question.id}
-                      question={question}
-                      index={index}
-                      count={shown.length}
-                      layoutRevision={layoutRevision}
-                      session={session}
-                      value={answers[question.id]}
-                      error={errors[question.id] || ""}
-                      token={token}
-                      sharePassword={sharePassword}
-                      onAnswer={setAnswer}
-                      onUploadBusy={onUploadBusy}
-                    />
-                  ))}
-                </AnimatePresence>
+                <>
+                  {pageSection && (pageSection.label || pageSection.help) ? (
+                    <div className="rounded-large-element surface-secondary p-5">
+                      <SectionHeader title={fill(pageSection.label)} description={fill(pageSection.help)} />
+                    </div>
+                  ) : null}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <AnimatePresence initial={false}>
+                      {pageItems.map((question) => {
+                        // A half-width item shares a row with its neighbour on wide screens.
+                        const span = question.width === "half" ? "col-span-1" : "col-span-full";
+                        return isLayoutType(question.type) ? (
+                          <LayoutItem
+                            key={question.id}
+                            question={blockFor(question)}
+                            token={token}
+                            layoutRevision={layoutRevision}
+                            className={span}
+                          />
+                        ) : (
+                          <ResponseQuestion
+                            key={question.id}
+                            className={span}
+                            question={displayFor(question)}
+                            helpText={fill(question.help)}
+                            index={(numbering.positions.get(question.id) ?? 1) - 1}
+                            count={numbering.count}
+                            layoutRevision={layoutRevision}
+                            session={session}
+                            value={answerFor(question, answers)}
+                            error={errors[question.id] || ""}
+                            required={stateOf(states, question).required}
+                            disabled={!stateOf(states, question).enabled || (isEdit && question.type === "payment")}
+                            token={token}
+                            sharePassword={sharePassword}
+                            onAnswer={setAnswer}
+                            onUploadBusy={onUploadBusy}
+                            payment={question.type === "payment" ? {
+                              createIntent: ({ intentId } = { intentId: "" }) => createPaymentIntent(token, answersToSend(), sharePassword, intentId),
+                              amountLabel: paymentLabels[question.id] || "",
+                              intentId: payments[question.id]?.intentId || "",
+                              onIntent: (intentId) => updatePayments((prev) => (
+                                prev[question.id]?.intentId === intentId ? prev : { ...prev, [question.id]: { intentId, paid: false, amount: "" } }
+                              )),
+                              onPaid: (intentId) => updatePayments((prev) => ({
+                                ...prev,
+                                [question.id]: { intentId, paid: true, amount: paymentLabels[question.id] || "" },
+                              })),
+                            } : undefined}
+                          />
+                        );
+                      })}
+                    </AnimatePresence>
+                  </div>
+                </>
               )}
 
               {submitError && <InlineError surface="primary">{submitError}</InlineError>}
 
-              {shown.length > 0 && (
+              {shown.length > 0 && pages.length > 1 && (
+                <PageNav
+                  canBack={history.length > 0}
+                  isLast={isLast}
+                  submitText={uploadsInFlight > 0 ? "Attaching…" : submitting ? "Sending…" : sendLabel}
+                  submitting={submitting || uploadsInFlight > 0 || payDue}
+                  onBack={goBack}
+                  onNext={goNext}
+                  onSubmit={submit}
+                />
+              )}
+
+              {shown.length > 0 && pages.length === 1 && (
                 <Motion.div layout="position" layoutDependency={layoutRevision} transition={SPRING} className="flex justify-end">
                   <Button
                     variant="secondary"
                     surface="primary"
                     type="submit"
-                    disabled={submitting || uploadsInFlight > 0}
+                    disabled={submitting || uploadsInFlight > 0 || payDue}
                   >
                     {uploadsInFlight > 0
                       ? "Attaching…"
                       : submitting
                         ? "Sending…"
-                        : isEdit
-                          ? "Save changes"
-                          : "Send answers"}
+                        : sendLabel}
                     <Send size={ICON_SIZE.sm} aria-hidden="true" />
                   </Button>
                 </Motion.div>
+              )}
+
+              {payDue && (
+                <p className="text-sm text-secondary" role="status">
+                  Pay above to send.
+                </p>
+              )}
+
+              {autoSave && !isEdit && shown.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span role="status" aria-live="polite">
+                    {draftSaved > 0 && (
+                      <Motion.span
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        transition={{ duration: 0.15 }}
+                        className="inline-flex rounded-pill surface-secondary px-3 py-1 text-xs text-primary"
+                      >
+                        Draft saved on this device
+                      </Motion.span>
+                    )}
+                  </span>
+                  {draftRestored && (
+                    <Button type="button" variant="ghost" surface="primary" onClick={startOver}>
+                      Start over
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
           </form>
@@ -568,23 +1233,13 @@ function Responder({
 
 Responder.propTypes = FormResponder.propTypes;
 
-const ResponseQuestion = memo(/**
- * @param {{
- *   question: FormQuestion,
- *   index: number,
- *   count: number,
- *   layoutRevision: string,
- *   session: number,
- *   value: unknown,
- *   error: string,
- *   token: string,
- *   sharePassword: string,
- *   onAnswer: (id: string, value: unknown) => void,
- *   onUploadBusy: (busy: boolean) => void,
- * }} props
- */ function ResponseQuestion({
-  question, index, count, layoutRevision, session, value, error, token, sharePassword, onAnswer, onUploadBusy,
-}) {
+/**
+ * A block that shows something and takes no answer: a section title, text, a
+ * heading, a divider, a picture or a video. It sits on a card so its text has
+ * the card's contrast.
+ * @param {{ question: FormQuestion, token: string, layoutRevision: string, className?: string }} props
+ */
+function LayoutItem({ question, token, layoutRevision, className = "" }) {
   return (
     <Motion.section
       layout="position"
@@ -594,19 +1249,87 @@ const ResponseQuestion = memo(/**
       animate={{ opacity: 1, height: "auto", y: 0 }}
       exit={{ opacity: 0, height: 0, transition: { duration: 0.18 } }}
       transition={SPRING}
-      className="overflow-hidden"
+      className={cn("overflow-hidden", className)}
+    >
+      <div className="rounded-large-element surface-secondary p-5">
+        {question.type === "section" ? (
+          <SectionHeader title={question.label || ""} description={question.help || ""} />
+        ) : (
+          <LayoutBlock
+            block={/** @type {any} */ (question)}
+            renderImage={(name) => (
+              <img
+                loading="lazy"
+                decoding="async"
+                src={`/s/${encodeURIComponent(token)}/form-image?name=${encodeURIComponent(name)}`}
+                alt={question.imageAlt || ""}
+                className="max-h-64 w-full object-contain"
+              />
+            )}
+          />
+        )}
+      </div>
+    </Motion.section>
+  );
+}
+
+LayoutItem.propTypes = {
+  question: PropTypes.object.isRequired,
+  token: PropTypes.string.isRequired,
+  layoutRevision: PropTypes.string.isRequired,
+  className: PropTypes.string,
+};
+
+const ResponseQuestion = memo(/**
+ * @param {{
+ *   question: FormQuestion,
+ *   helpText: string,
+ *   index: number,
+ *   count: number,
+ *   layoutRevision: string,
+ *   session: number,
+ *   value: unknown,
+ *   error: string,
+ *   required: boolean,
+ *   disabled: boolean,
+ *   token: string,
+ *   sharePassword: string,
+ *   onAnswer: (id: string, value: unknown) => void,
+ *   onUploadBusy: (busy: boolean) => void,
+ *   className?: string,
+ *   payment?: { createIntent: (opts: { intentId: string }) => Promise<any>, amountLabel: string, intentId: string, onIntent: (id: string) => void, onPaid: (id: string) => void },
+ * }} props
+ */ function ResponseQuestion({
+  question, helpText, index, count, layoutRevision, session, value, error, required, disabled, token, sharePassword, onAnswer, onUploadBusy, className, payment,
+}) {
+  const helpAbove = question.helpPosition === "above";
+  // The help text has {{name}} filled in with the latest answers and variables.
+  const help = helpText ? <p className="text-sm text-primary">{helpText}</p> : null;
+  return (
+    <Motion.section
+      layout="position"
+      layoutDependency={layoutRevision}
+      id={`q-${question.id}`}
+      initial={{ opacity: 0, height: 0, y: -8 }}
+      animate={{ opacity: 1, height: "auto", y: 0 }}
+      exit={{ opacity: 0, height: 0, transition: { duration: 0.18 } }}
+      transition={SPRING}
+      className={cn("overflow-hidden", className)}
     >
       <div className="rounded-large-element surface-secondary p-5 space-y-3">
         <p className="font-mono text-xs font-normal">
           {index + 1} of {count}
-          {question.required ? " · required" : ""}
+          {required && !disabled ? " · required" : ""}
         </p>
-        <h2 className="text-base text-primary" id={`q-${question.id}-label`}>
+        {/* A hidden label stays in the page for screen readers, which still name the field from it. */}
+        <h2
+          className={cn("text-base text-primary", question.hideLabel === true && "sr-only")}
+          id={`q-${question.id}-label`}
+        >
           {question.label || "Untitled question"}
         </h2>
-        {question.help ? (
-          <p className="text-sm text-primary">{question.help}</p>
-        ) : null}
+        {/* Help sits below the answer unless the question asks for it between the label and the answer. */}
+        {helpAbove && help}
         {question.image ? (
           <img
             loading={index === 0 ? "eager" : "lazy"}
@@ -630,7 +1353,10 @@ const ResponseQuestion = memo(/**
           sharePassword={sharePassword}
           onAnswer={(next) => onAnswer(question.id, next)}
           onUploadBusy={onUploadBusy}
+          disabled={disabled}
+          payment={payment}
         />
+        {!helpAbove && help}
       </div>
     </Motion.section>
   );
@@ -667,12 +1393,25 @@ StageMotion.propTypes = {
  *   canEdit: boolean,
  *   editCount: number,
  *   canRespondAgain: boolean,
+ *   refillText?: string,
+ *   redirecting?: boolean,
  *   limitOne: boolean,
  *   onEdit: () => void,
  *   onRespondAgain: () => void,
  * }} props
  */
-function DoneScreen({ title, editLink, canEdit, editCount, canRespondAgain, limitOne, onEdit, onRespondAgain }) {
+function DoneScreen({
+  title,
+  editLink,
+  canEdit,
+  editCount,
+  canRespondAgain,
+  refillText = "",
+  redirecting = false,
+  limitOne,
+  onEdit,
+  onRespondAgain,
+}) {
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-4">
       <div className="w-full max-w-xl space-y-4 text-center">
@@ -701,10 +1440,15 @@ function DoneScreen({ title, editLink, canEdit, editCount, canRespondAgain, limi
           )}
           {canRespondAgain && (
             <Button variant="ghost" surface="primary" size="lg" onClick={onRespondAgain}>
-              Send another response
+              {refillText || "Send another response"}
             </Button>
           )}
         </div>
+        {redirecting && (
+          <p className="text-sm text-secondary" role="status">
+            Taking you to the next page.
+          </p>
+        )}
         {limitOne && (
           <p className="text-xs text-secondary">
             This form takes one response per browser.
@@ -721,6 +1465,8 @@ DoneScreen.propTypes = {
   canEdit: PropTypes.bool,
   editCount: PropTypes.number,
   canRespondAgain: PropTypes.bool,
+  refillText: PropTypes.string,
+  redirecting: PropTypes.bool,
   limitOne: PropTypes.bool,
   onEdit: PropTypes.func.isRequired,
   onRespondAgain: PropTypes.func.isRequired,
@@ -734,7 +1480,7 @@ function StageCard({ title, subtitle, action }) {
     <div className="flex min-h-0 flex-1 items-center justify-center p-4">
       <div className="w-full max-w-xl space-y-3 text-center">
         <h1 className="font-mono text-2xl text-secondary">{title}</h1>
-        <p className="text-sm text-secondary">{subtitle}</p>
+        {subtitle && <p className="text-sm text-secondary">{subtitle}</p>}
         {action}
       </div>
     </div>
@@ -743,7 +1489,7 @@ function StageCard({ title, subtitle, action }) {
 
 StageCard.propTypes = {
   title: PropTypes.string.isRequired,
-  subtitle: PropTypes.string.isRequired,
+  subtitle: PropTypes.string,
   action: PropTypes.node,
 };
 
@@ -756,6 +1502,7 @@ StageCard.propTypes = {
  * }} props
  */
 function ResponsePicker({ responses, questions, onPick, onBack }) {
+  const inputs = questions.filter((q) => !isLayoutType(q.type));
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
@@ -778,7 +1525,7 @@ function ResponsePicker({ responses, questions, onPick, onBack }) {
               >
                 <span className="font-mono text-xs font-normal">Sent {formatSentAt(entry.at)}</span>
                 <span className="truncate text-sm text-primary">
-                  {responsePreview(entry, questions)}
+                  {responsePreview(entry, inputs)}
                 </span>
               </Motion.button>
             ))}
@@ -894,6 +1641,8 @@ ChoicePill.propTypes = {
  *   sharePassword?: string,
  *   onAnswer: (value: unknown) => void,
  *   onUploadBusy?: (busy: boolean) => void,
+ *   disabled?: boolean,
+ *   payment?: { createIntent: (opts: { intentId: string }) => Promise<any>, amountLabel: string, intentId: string, onIntent: (id: string) => void, onPaid: (id: string) => void },
  * }} props
  */
 function QuestionField({
@@ -904,6 +1653,8 @@ function QuestionField({
   sharePassword,
   onAnswer,
   onUploadBusy,
+  disabled,
+  payment,
 }) {
   const options = answerOptions(question);
   const allowOther = question?.config?.allowOther === true;
@@ -914,11 +1665,31 @@ function QuestionField({
   const [otherText, setOtherText] = useState(initialOther);
   const [otherOn, setOtherOn] = useState(initialOther !== "");
   const [uploading, setUploading] = useState(false);
+  const fileKinds = allowedFileKinds(question?.config?.allowedFiles);
+  const configuredMb = Number(question?.config?.maxFileMb);
+  const fileMaxMb = configuredMb > 0 ? Math.min(configuredMb, MAX_UPLOAD_BYTES / 1048576) : MAX_UPLOAD_BYTES / 1048576;
+  const fileMaxBytes = fileMaxMb * 1048576;
   const [uploadError, setUploadError] = useState("");
   const [fileLabel, setFileLabel] = useState("");
   const fileRef = useRef(/** @type {HTMLInputElement | null} */ (null));
   const otherRef = useRef(/** @type {HTMLInputElement | null} */ (null));
   const labelId = `q-${question.id}-label`;
+  const fieldId = `q-${question.id}-field`;
+
+  /**
+   * Upload for the signature and several-files questions; keeps the Send button
+   * waiting while it runs. The name lunad returns is the answer, unchanged.
+   * @param {File | Blob} file
+   * @param {string} [questionId]
+   */
+  async function upload(file, questionId = question.id) {
+    onUploadBusy?.(true);
+    try {
+      return await uploadAnswerFile(token, sharePassword, questionId, file);
+    } finally {
+      onUploadBusy?.(false);
+    }
+  }
 
   function focusField(e) {
     e.currentTarget.scrollIntoView?.({ block: "center", behavior: "smooth" });
@@ -926,35 +1697,24 @@ function QuestionField({
 
   async function onFile(file) {
     if (!file) return;
-    if (!isAllowedUploadName(file.name)) {
+    const ext = (file.name.split(".").pop() || "").toLowerCase();
+    if (!isAllowedUploadName(file.name) || !fileKinds.exts.includes(ext)) {
       haptic("error");
-      setUploadError("Attach a photo (JPG, PNG, GIF, or WebP) or a PDF.");
+      setUploadError(`Attach ${fileKinds.label}.`);
       return;
     }
-    if (file.size > MAX_UPLOAD_BYTES) {
+    if (file.size > fileMaxBytes) {
       haptic("error");
-      setUploadError("That file is over 10 MB. Choose a smaller photo or PDF.");
+      setUploadError(`That file is over ${fileMaxMb} MB. Choose a smaller file.`);
       return;
     }
     setUploading(true);
     onUploadBusy?.(true);
     setUploadError("");
     try {
-      const body = new FormData();
-      body.append("file", file);
-      const headers = withCsrfHeaders("POST");
-      if (sharePassword) headers["X-Share-Password"] = sharePassword;
-      const res = await fetch(`/s/${encodeURIComponent(token)}/respond-file`, {
-        method: "POST",
-        headers,
-        body,
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data?.name) {
-        throw new Error((data && data.error) || "Luna couldn't attach that file. Try again.");
-      }
+      const name = await uploadAnswerFile(token, sharePassword, question.id, file);
       setFileLabel(file.name);
-      onAnswer(data.name);
+      onAnswer(name);
       haptic("success");
     } catch (err) {
       haptic("error");
@@ -991,8 +1751,9 @@ function QuestionField({
   const single = question.type === "choice" || question.type === "yes_no";
   const multi = question.type === "multi_choice";
 
+  // A disabled fieldset makes every control inside it read-only: pills, the dropdown, buttons and inputs.
   return (
-    <div className="space-y-3">
+    <fieldset disabled={Boolean(disabled)} className="min-w-0 space-y-3">
       {single || multi ? (
         <div
           className="flex flex-col gap-2"
@@ -1042,6 +1803,8 @@ function QuestionField({
                       onChange={(e) => typeOther(e.target.value, multi)}
                       placeholder="Type your answer"
                       aria-label="Other answer"
+                      disabled={disabled}
+                      aria-disabled={disabled || undefined}
                     />
                   </Motion.div>
                 ) : null}
@@ -1089,25 +1852,60 @@ function QuestionField({
                   onChange={(e) => typeOther(e.target.value, false)}
                   placeholder="Type your answer"
                   aria-label="Other answer"
+                  disabled={disabled}
+                  aria-disabled={disabled || undefined}
                 />
               </Motion.div>
             ) : null}
           </AnimatePresence>
         </div>
-      ) : question.type === "date" ? (
-        <input
-          type="date"
-          className={inputClass}
+      ) : question.type === "agree" ? (
+        <AgreeInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "toggle" ? (
+        <ToggleInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "rating" ? (
+        <RatingInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "scale" ? (
+        <ScaleInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "slider" ? (
+        <SliderInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "ranking" ? (
+        <RankingInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "matrix" ? (
+        <MatrixInput id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "time" ? (
+        <TimeAnswer id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "date_range" ? (
+        <DateRangeAnswer id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "barcode" ? (
+        <BarcodeInput id={fieldId} question={/** @type {any} */ (question)} value={typeof value === "string" ? value : ""} onChange={onAnswer} disabled={disabled} />
+      ) : question.type === "signature" ? (
+        <SignatureInput
+          id={fieldId}
+          question={/** @type {any} */ (question)}
           value={typeof value === "string" ? value : ""}
-          onFocus={focusField}
-          onChange={(e) => onAnswer(e.target.value)}
-          aria-labelledby={labelId}
+          onChange={onAnswer}
+          disabled={disabled}
+          upload={upload}
         />
+      ) : question.type === "multi_file" ? (
+        <MultiFileInput
+          id={fieldId}
+          question={/** @type {any} */ (question)}
+          value={Array.isArray(value) ? value : []}
+          onChange={onAnswer}
+          disabled={disabled}
+          upload={upload}
+        />
+      ) : question.type === "date" ? (
+        <DateAnswer id={fieldId} question={question} value={value} onChange={onAnswer} disabled={disabled} />
       ) : question.type === "number" ? (
         <input
           type="number"
           inputMode="decimal"
           className={inputClass}
+          disabled={disabled}
+          aria-disabled={disabled || undefined}
           value={value == null ? "" : String(value)}
           min={typeof question.config?.min === "number" ? question.config.min : undefined}
           max={typeof question.config?.max === "number" ? question.config.max : undefined}
@@ -1116,16 +1914,28 @@ function QuestionField({
           placeholder="0"
           aria-labelledby={labelId}
         />
-      ) : question.type === "email" ? (
-        <input
-          type="email"
-          className={inputClass}
+      ) : TEXT_TYPES.has(question.type) ? (
+        // The question's own placeholder, length limit, format and several lines apply here.
+        <TextAnswer
+          id={fieldId}
+          labelledBy={labelId}
+          question={question}
+          value={value}
+          onChange={onAnswer}
+          disabled={disabled}
+        />
+      ) : question.type === "payment" ? (
+        <PaymentInput
           value={typeof value === "string" ? value : ""}
-          onFocus={focusField}
-          onChange={(e) => onAnswer(e.target.value)}
-          placeholder="name@example.com"
-          aria-labelledby={labelId}
-          autoComplete="email"
+          amountLabel={payment?.amountLabel ?? ""}
+          intentId={payment?.intentId ?? ""}
+          createIntent={payment.createIntent}
+          onIntent={payment?.onIntent}
+          onPaid={(intentId) => {
+            onAnswer(intentId);
+            payment?.onPaid?.(intentId);
+          }}
+          disabled={disabled}
         />
       ) : question.type === "file" ? (
         <div className="space-y-2">
@@ -1139,7 +1949,7 @@ function QuestionField({
               onClick={() => fileRef.current?.click()}
             >
               <Upload size={ICON_SIZE.sm} aria-hidden="true" />
-              {uploading ? "Attaching…" : typeof value === "string" && value ? "Attach a different file" : "Attach a photo or PDF"}
+              {uploading ? "Attaching…" : typeof value === "string" && value ? "Attach a different file" : `Attach ${fileKinds.label}`}
             </Button>
             {typeof value === "string" && value && !uploading ? (
               <Button
@@ -1159,7 +1969,7 @@ function QuestionField({
           <input
             ref={fileRef}
             type="file"
-            accept={FILE_ACCEPT}
+            accept={fileKinds.accept}
             className="sr-only"
             tabIndex={-1}
             aria-hidden="true"
@@ -1177,18 +1987,20 @@ function QuestionField({
           {uploadError && <InlineError>{uploadError}</InlineError>}
         </div>
       ) : question.type === "long_text" ? (
-        <textarea
-          className={cn(inputClass, "rounded-large-element min-h-32 resize-y")}
-          value={typeof value === "string" ? value : ""}
-          onFocus={focusField}
-          onChange={(e) => onAnswer(e.target.value)}
-          placeholder="Type your answer"
-          aria-labelledby={labelId}
+        <LongTextAnswer
+          id={fieldId}
+          labelledBy={labelId}
+          question={question}
+          value={value}
+          onChange={onAnswer}
+          disabled={disabled}
         />
       ) : (
         <input
           type="text"
           className={inputClass}
+          disabled={disabled}
+          aria-disabled={disabled || undefined}
           value={typeof value === "string" ? value : ""}
           onFocus={focusField}
           onChange={(e) => onAnswer(e.target.value)}
@@ -1208,8 +2020,38 @@ function QuestionField({
           </Motion.div>
         ) : null}
       </AnimatePresence>
-    </div>
+    </fieldset>
   );
+}
+
+/** Question types answered in a one-line text box (or a few lines, when the owner turns that on). */
+const TEXT_TYPES = new Set(["short_text", "email", "phone", "url", "password"]);
+
+/**
+ * Send one file or drawn image to lunad and return the name it stored it
+ * under, which is what the answer holds.
+ * @param {string} token
+ * @param {string | undefined} sharePassword
+ * @param {string} questionId  The question this file answers; lunad checks its rules.
+ * @param {File | Blob} file
+ * @returns {Promise<string>}
+ */
+async function uploadAnswerFile(token, sharePassword, questionId, file) {
+  const body = new FormData();
+  body.append("question_id", questionId);
+  body.append("file", file, /** @type {File} */ (file).name || "signature.png");
+  const headers = withCsrfHeaders("POST");
+  if (sharePassword) headers["X-Share-Password"] = sharePassword;
+  const res = await fetch(`/s/${encodeURIComponent(token)}/respond-file`, {
+    method: "POST",
+    headers,
+    body,
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.name) {
+    throw new Error((data && data.error) || "Luna couldn't attach that file. Try again.");
+  }
+  return data.name;
 }
 
 /** Dropdown value for the Other entry — never stored as an answer. */
@@ -1223,4 +2065,6 @@ QuestionField.propTypes = {
   sharePassword: PropTypes.string,
   onAnswer: PropTypes.func.isRequired,
   onUploadBusy: PropTypes.func,
+  disabled: PropTypes.bool,
+  payment: PropTypes.object,
 };

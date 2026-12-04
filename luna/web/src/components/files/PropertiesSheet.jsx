@@ -22,6 +22,7 @@ import {
   Image,
   Info,
   Link2,
+  Mail,
   Map,
   NotebookPen,
   Images,
@@ -81,6 +82,7 @@ const TYPE_LABELS = {
   diagram: "Diagram",
   form: "Form",
   whiteboard: "Whiteboard",
+  mailbak: "Email backup",
 };
 
 const KIND_ICONS = {
@@ -104,6 +106,7 @@ const KIND_ICONS = {
   diagram: Shapes,
   form: FileText,
   whiteboard: Pencil,
+  mailbak: Mail,
 };
 
 /** The hero icon matching this entry — folder, link, or a file-type glyph. */

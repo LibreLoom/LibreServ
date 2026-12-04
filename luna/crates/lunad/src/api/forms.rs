@@ -41,8 +41,15 @@ use crate::api::response::{json_error, json_error_code};
 use crate::auth::{self, CurrentUser};
 use crate::db;
 
+mod formula;
+mod logic;
+mod query;
+mod shape;
 pub(crate) mod store;
-use store::{FormStore, response_json};
+mod stripe;
+mod stripe_key;
+mod xlsx;
+use store::{FormStore, InsertPaid, response_json};
 
 /// Share permission for answer links: the public page renders the form and
 /// `POST /s/{token}/respond` inserts one answer. Respondents may
@@ -63,8 +70,10 @@ pub const FORM_FILE_SUFFIX: &str = ".lunaform";
 /// `.name.lunaform.responses.sqlite`. See [`store`] for the schema and the
 /// snapshot rules. The old JSONL family is not read.
 ///
-/// Highest `.lunaform` envelope version this build understands.
-const FORM_DOC_VERSION: i64 = 1;
+/// Highest `.lunaform` envelope version this build understands. The browser
+/// (`FORM_DOC_VERSION` in `web/src/lib/formDocument.js`) writes the same number;
+/// the two move together.
+const FORM_DOC_VERSION: i64 = 4;
 
 /// A form is a hand-editable JSON file — refuse absurdly large ones.
 const MAX_FORM_BYTES: u64 = 1024 * 1024;
@@ -155,6 +164,28 @@ pub fn router() -> Router<AppState> {
             "/api/v1/forms/responses",
             get(member_form_responses).delete(member_delete_response),
         )
+        .route(
+            "/api/v1/forms/responses/delete",
+            post(member_delete_responses).layer(DefaultBodyLimit::max(RESPOND_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/forms/payment-key",
+            get(member_payment_key)
+                .put(member_save_payment_key)
+                .delete(member_delete_payment_key)
+                .layer(DefaultBodyLimit::max(PAYMENT_KEY_BODY_BYTES)),
+        )
+        .route(
+            "/s/{token}/payment-key",
+            get(guest_payment_key)
+                .put(guest_save_payment_key)
+                .delete(guest_delete_payment_key)
+                .layer(DefaultBodyLimit::max(PAYMENT_KEY_BODY_BYTES)),
+        )
+        .route(
+            "/s/{token}/payment-intent",
+            post(respond_payment_intent).layer(DefaultBodyLimit::max(RESPOND_BODY_BYTES)),
+        )
         .route("/api/v1/forms/summary", get(member_form_summary))
         .route("/api/v1/forms/export", get(member_form_export))
         .route("/api/v1/forms/usage", get(member_form_usage))
@@ -169,6 +200,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/s/{token}/responses",
             get(guest_form_responses).delete(guest_delete_response),
+        )
+        .route(
+            "/s/{token}/responses/delete",
+            post(guest_delete_responses).layer(DefaultBodyLimit::max(RESPOND_BODY_BYTES)),
         )
         .route("/s/{token}/summary", get(guest_form_summary))
         .route("/s/{token}/export", get(guest_form_export))
@@ -373,7 +408,8 @@ pub fn repath_form_files_named(
 
 /// A form file is being deleted for good: remove its files folder, answers
 /// file, and every numbered answers segment so they don't keep using drive
-/// space. No-op for non-forms.
+/// space. No-op for non-forms. The form's sealed Stripe key sits in the files
+/// folder, so it goes with it.
 pub fn remove_form_files(root: &FsPath, form_path: &FsPath) {
     if !leaf_name(form_path).is_some_and(|n| is_form_path(&n)) {
         return;
@@ -515,19 +551,218 @@ fn local_ymd(unix: i64) -> String {
     )
 }
 
-/// Collecting switched off, or the close date has passed. The answer cap is
-/// separate — someone with an edit link can still change an answer.
+/// Longest owner-typed message Luna will show, in characters. Longer text is
+/// cut here so a pasted essay cannot fill the respondent's screen.
+const MAX_SETTING_TEXT_CHARS: usize = 500;
+
+/// A text setting the owner typed (a message), trimmed and capped at 500
+/// characters. Empty, missing, or not text means "use Luna's own wording".
+fn form_str_setting<'a>(doc: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    let text = form_setting(doc, key)?.as_str()?.trim();
+    let end = text
+        .char_indices()
+        .nth(MAX_SETTING_TEXT_CHARS)
+        .map_or(text.len(), |(index, _)| index);
+    let capped = text[..end].trim_end();
+    if capped.is_empty() {
+        None
+    } else {
+        Some(capped)
+    }
+}
+
+/// What a respondent reads when the form is not collecting. The owner's
+/// `closedMessage` wins over Luna's wording for both ways of being closed.
+fn closed_text(doc: &Map<String, Value>, fallback: String) -> String {
+    form_str_setting(doc, "closedMessage")
+        .map(str::to_string)
+        .unwrap_or(fallback)
+}
+
+/// What a respondent reads when the form has taken all the answers it can.
+/// The owner's `fullMessage` wins over Luna's wording.
+fn full_text(doc: &Map<String, Value>) -> String {
+    form_str_setting(doc, "fullMessage")
+        .map(str::to_string)
+        .unwrap_or_else(|| "This form has all the answers it can take.".to_string())
+}
+
+/// Auto-delete never reaches past ten years. Mirrors `AUTO_DELETE_MAX_DAYS`
+/// in `web/src/lib/formDocument.js`.
+const AUTO_DELETE_MAX_DAYS: u32 = 3650;
+
+/// Whole days after which an answer is removed. Missing, zero, negative or
+/// junk means never. Numbers and numeric strings count, like the browser's
+/// `canonicalSettings`.
+fn form_auto_delete_days(doc: &Map<String, Value>) -> Option<u32> {
+    let raw = form_setting(doc, "autoDeleteDays")?;
+    let days = match raw {
+        Value::Number(n) => n.as_f64()?,
+        Value::String(text) => text.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    if !days.is_finite() || days <= 0.0 {
+        return None;
+    }
+    let whole = days.floor().min(f64::from(AUTO_DELETE_MAX_DAYS)) as u32;
+    (whole > 0).then_some(whole)
+}
+
+/// Answers sent before this unix time are past their keep-for window.
+fn auto_delete_cutoff(now_unix: i64, days: u32) -> i64 {
+    now_unix.saturating_sub(i64::from(days).saturating_mul(86_400))
+}
+
+/// Collecting switched off, or the close date has passed.
+/// The answer cap is separate — someone with an edit link can still change
+/// an answer.
 fn hard_closed_message(doc: &Map<String, Value>) -> Option<String> {
     if !form_is_collecting(doc) {
-        return Some("This form isn't collecting answers anymore.".into());
+        return Some(closed_text(
+            doc,
+            "This form isn't collecting answers anymore.".into(),
+        ));
     }
     if let Some(date) = form_close_on(doc) {
         let today = local_ymd(crate::db::now_unix());
         if today.as_str() > date {
-            return Some(format!("This form stopped taking answers after {date}."));
+            return Some(closed_text(
+                doc,
+                format!("This form stopped taking answers after {date}."),
+            ));
         }
     }
     None
+}
+
+/// How long a form file must go unedited before auto-delete acts on it. The
+/// builder saves its settings as the owner types, so a half-typed number (the
+/// `7` on the way to `730`) must never act. Every settings change rewrites the
+/// form file, so its modified time is the proof: no memory is kept, and a
+/// restart cannot lose or restart the wait.
+const AUTO_DELETE_SETTLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Has this form file been left alone for at least [`AUTO_DELETE_SETTLE`]?
+fn auto_delete_settled(path: &FsPath, now: std::time::SystemTime) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|modified| {
+            now.duration_since(modified)
+                .is_ok_and(|age| age >= AUTO_DELETE_SETTLE)
+        })
+}
+
+/// Remove answers older than the form's `autoDeleteDays`, with their
+/// attachments, and return how many answers went. It runs under the form's
+/// write lock, like every other change, and only once the form has stayed
+/// unedited for [`AUTO_DELETE_SETTLE`]. Only [`sweep_auto_delete`] calls it:
+/// reading a form, or answering it, never deletes anything.
+/// Best effort: a failure is logged and the caller carries on.
+fn apply_auto_delete(form: &FormLoc, now: std::time::SystemTime) -> usize {
+    if !auto_delete_settled(&form.path, now) {
+        return 0;
+    }
+    let lock = form_write_lock(&form.path);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    // Read under the lock, so the setting acted on is the one on disk now.
+    let Ok(doc) = read_form_document(&form.path) else {
+        return 0;
+    };
+    let Some(days) = form_auto_delete_days(&doc) else {
+        return 0;
+    };
+    let cutoff = auto_delete_cutoff(crate::db::now_unix(), days);
+    let Ok(Some(mut store)) = open_store(&form.db) else {
+        return 0;
+    };
+    match store.purge_older_than(cutoff) {
+        Ok(removed) => {
+            for record in &removed {
+                let names = record_attachments(&doc, &response_json(record));
+                remove_attachments(&doc, &form.files, names.iter());
+            }
+            removed.len()
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, path = %form.path.display(), "could not remove old form answers");
+            0
+        }
+    }
+}
+
+/// Every form file under `dir`, skipping the trash, symlinks and hidden
+/// folders. A private form's file has a hidden `.luna-` name but is still a
+/// form, so hidden files are tested like any other.
+fn collect_form_files(dir: &FsPath, trash: &str, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 32 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if kind.is_dir() {
+            if name != trash && !name.starts_with('.') {
+                collect_form_files(&path, trash, depth + 1, out);
+            }
+        } else if kind.is_file() && is_form_file(&path) {
+            out.push(path);
+        }
+    }
+}
+
+/// Auto-delete for every form on every mounted drive: the background sweep
+/// behind "Delete old answers automatically". A form is swept only if it
+/// already has answers and its file has been unedited for
+/// [`AUTO_DELETE_SETTLE`]. Returns how many answers were removed.
+pub fn sweep_auto_delete(state: &AppState, now: std::time::SystemTime) -> usize {
+    let drives = {
+        let Ok(conn) = state.db.lock() else {
+            return 0;
+        };
+        crate::db::list_drives(&conn).unwrap_or_default()
+    };
+    let mut removed = 0;
+    for drive in drives {
+        // A locked, erasing or missing drive has no readable mount.
+        let root = {
+            let Ok(conn) = state.db.lock() else {
+                return removed;
+            };
+            match crate::files::drive_root(&conn, &drive.id) {
+                Ok(d) => PathBuf::from(d.mount_point),
+                Err(_) => continue,
+            }
+        };
+        let Some(layout) = crate::drives::layout::Layout::detect(&root) else {
+            continue;
+        };
+        let mut forms = Vec::new();
+        collect_form_files(&root, &layout.trash_name(), 0, &mut forms);
+        for path in forms {
+            let (Some(files), Some(db)) = (
+                files_dir_for(&root, &path),
+                store::db_path_for_root(&root, &path),
+            ) else {
+                continue;
+            };
+            if !db.is_file() {
+                continue;
+            }
+            let form = FormLoc { path, files, db };
+            removed += apply_auto_delete(&form, now);
+        }
+    }
+    if removed > 0 {
+        state.touch_io_activity();
+    }
+    removed
 }
 
 fn form_questions(doc: &Map<String, Value>) -> Vec<&Value> {
@@ -537,38 +772,29 @@ fn form_questions(doc: &Map<String, Value>) -> Vec<&Value> {
         .unwrap_or_default()
 }
 
-fn question_skipped(question: &Value, questions: &[&Value], answers: &Map<String, Value>) -> bool {
-    let Some(logic) = question.get("logic").and_then(|l| l.as_object()) else {
-        return false;
+/// Is this form item an answer slot? Headings, section breaks, text blocks,
+/// dividers, pictures and videos are layout: they take no answer, so they
+/// never become a column in a summary or an export.
+fn is_input_item(q: &Value) -> bool {
+    let qtype = q.get("type").and_then(Value::as_str).unwrap_or("");
+    !logic::is_layout_type(qtype)
+}
+
+/// Removes a payment question's `publishableKey` unless it is a real `pk_`
+/// key. The whole question list goes to every respondent, so a secret or
+/// restricted key pasted into that field must never travel with it.
+fn strip_unsafe_publishable_keys(body: &mut Map<String, Value>) {
+    let Some(Value::Array(questions)) = body.get_mut("questions") else {
+        return;
     };
-    let Some(trigger_id) = logic.get("questionId").and_then(|v| v.as_str()) else {
-        return false;
-    };
-    if trigger_id.is_empty() {
-        return false;
-    }
-    let id = question.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let idx = questions
-        .iter()
-        .position(|q| q.get("id").and_then(|v| v.as_str()) == Some(id));
-    let trigger_idx = questions
-        .iter()
-        .position(|q| q.get("id").and_then(|v| v.as_str()) == Some(trigger_id));
-    let (Some(idx), Some(trigger_idx)) = (idx, trigger_idx) else {
-        return false;
-    };
-    if trigger_idx >= idx {
-        return false;
-    }
-    if question_skipped(questions[trigger_idx], questions, answers) {
-        return false;
-    }
-    let expect = logic.get("equals").and_then(|v| v.as_str()).unwrap_or("");
-    match answers.get(trigger_id) {
-        Some(Value::Array(items)) => items.iter().any(|i| i.as_str() == Some(expect)),
-        Some(Value::String(s)) => s == expect,
-        Some(other) => other == expect,
-        None => expect.is_empty(),
+    for question in questions {
+        if let Some(Value::Object(config)) = question.get_mut("config")
+            && config
+                .get("publishableKey")
+                .is_some_and(|k| !k.as_str().is_some_and(stripe_key::publishable_key_ok))
+        {
+            config.remove("publishableKey");
+        }
     }
 }
 
@@ -598,11 +824,19 @@ pub fn public_form_document(
     };
     let doc = read_form_document(&form.path)?;
     let mut body = Map::new();
-    for key in ["version", "title", "description", "settings", "questions"] {
+    for key in [
+        "version",
+        "title",
+        "description",
+        "settings",
+        "variables",
+        "questions",
+    ] {
         if let Some(v) = doc.get(key) {
             body.insert(key.to_string(), v.clone());
         }
     }
+    strip_unsafe_publishable_keys(&mut body);
     let count = open_store_read(&form.db)?
         .map(|store| store.live_count())
         .transpose()
@@ -617,11 +851,7 @@ pub fn public_form_document(
         "accepting": closed.is_none(),
         "full": full,
         "closed_message": closed.unwrap_or_else(|| {
-            if full {
-                "This form has all the answers it can take.".into()
-            } else {
-                String::new()
-            }
+            if full { full_text(&doc) } else { String::new() }
         }),
     }))
     .into_response())
@@ -662,6 +892,83 @@ struct GuestResponsesQuery {
     format: Option<String>,
     #[serde(default)]
     id: Option<String>,
+}
+
+/// Most `filter=` entries one request may carry.
+const MAX_REQUEST_FILTERS: usize = 10;
+
+/// The search, filters and date range of one responses request. Wraps
+/// [`query::AnswerQuery`] (which the web client's day-based dates and
+/// operators use) and adds `from`/`to` given as unix seconds.
+#[derive(Debug, Default)]
+struct ResponseParams {
+    query: query::AnswerQuery,
+    from_ts: Option<i64>,
+    to_ts: Option<i64>,
+}
+
+impl ResponseParams {
+    /// Read and check the request's `q`, `filter`, `from` and `to`. A
+    /// malformed filter or date is a 400, never silently ignored.
+    fn from_pairs(pairs: &[(String, String)]) -> Result<Self, (StatusCode, Json<Value>)> {
+        let bad = || json_error(StatusCode::BAD_REQUEST, "Check the filter and try again.");
+        let mut kept: Vec<(String, String)> = Vec::new();
+        let mut out = ResponseParams::default();
+        let mut filters = 0usize;
+        for (key, value) in pairs {
+            match key.as_str() {
+                "filter" => {
+                    filters += 1;
+                    let mut parts = value.splitn(3, ':');
+                    let id = parts.next().unwrap_or("");
+                    let op = parts.next().unwrap_or("");
+                    if filters > MAX_REQUEST_FILTERS || id.is_empty() || op.is_empty() {
+                        return Err(bad());
+                    }
+                    kept.push((key.clone(), value.clone()));
+                }
+                "from" | "to" => {
+                    let v = value.trim();
+                    if v.is_empty() {
+                        continue;
+                    }
+                    if v.bytes().all(|b| b.is_ascii_digit()) {
+                        let secs: i64 = v.parse().map_err(|_| bad())?;
+                        if key == "from" {
+                            out.from_ts = Some(secs);
+                        } else {
+                            out.to_ts = Some(secs);
+                        }
+                    } else if query::AnswerQuery::from_pairs(&[(key.clone(), v.to_string())])
+                        .is_empty()
+                    {
+                        return Err(bad());
+                    } else {
+                        kept.push((key.clone(), v.to_string()));
+                    }
+                }
+                _ => kept.push((key.clone(), value.clone())),
+            }
+        }
+        out.query = query::AnswerQuery::from_pairs(&kept);
+        Ok(out)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.query.is_empty() && self.from_ts.is_none() && self.to_ts.is_none()
+    }
+
+    /// Keep the responses that pass every part, in order.
+    fn retain(&self, rows: Vec<store::StoredResponse>, today: &str) -> Vec<store::StoredResponse> {
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|r| {
+                self.from_ts.is_none_or(|f| r.sent_at >= f)
+                    && self.to_ts.is_none_or(|t| r.sent_at <= t)
+            })
+            .collect();
+        query::retain_matching(rows, &self.query, today)
+    }
 }
 
 fn wants_count(raw: &Option<String>) -> bool {
@@ -763,6 +1070,7 @@ async fn member_form_responses(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
     Query(q): Query<MemberResponsesQuery>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     if !state
         .form_read_limiter
@@ -772,7 +1080,8 @@ async fn member_form_responses(
     }
     let form = member_managed_form_view(&state, &user, &q.drive_id, &q.path)?;
     let (offset, limit) = page_params(&q.offset, &q.limit);
-    responses_response(&form.db, wants_count(&q.count), offset, limit)
+    let query = ResponseParams::from_pairs(&pairs)?;
+    responses_response(&form.db, wants_count(&q.count), offset, limit, &query)
 }
 
 /// `DELETE /api/v1/forms/responses?drive_id=&path=&id=` — remove one
@@ -787,7 +1096,8 @@ async fn member_delete_response(
     if q.clear.as_deref() == Some("1") {
         return clear_responses(&state, &form);
     }
-    delete_response(&state, &q.drive_id, &form, q.id.as_deref())
+    let done = delete_response(&state, &q.drive_id, &form, q.id.as_deref())?;
+    Ok(done)
 }
 
 /// The Responses tab's summary query: per-question counts without shipping
@@ -850,6 +1160,7 @@ async fn member_form_export(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
     Query(q): Query<MemberExportQuery>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     if !state
         .form_read_limiter
@@ -858,7 +1169,8 @@ async fn member_form_export(
         return Err(too_many_tries());
     }
     let form = member_managed_form_view(&state, &user, &q.drive_id, &q.path)?;
-    export_response(&form.db, &form.path, q.format.as_deref())
+    let query = ResponseParams::from_pairs(&pairs)?;
+    export_response(&form.db, &form.path, q.format.as_deref(), &query)
 }
 
 /// `GET /api/v1/forms/sqlite` — a consistent copy of the answers database
@@ -1042,6 +1354,7 @@ async fn guest_form_responses(
     Path(token): Path<String>,
     headers: HeaderMap,
     Query(q): Query<GuestResponsesQuery>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let ip = respondent_ip(&addr, &headers);
     crate::api::access::run_public(
@@ -1058,7 +1371,8 @@ async fn guest_form_responses(
             }
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
             let (offset, limit) = page_params(&q.offset, &q.limit);
-            responses_response(&form.db, wants_count(&q.count), offset, limit)
+            let query = ResponseParams::from_pairs(&pairs)?;
+            responses_response(&form.db, wants_count(&q.count), offset, limit, &query)
         },
     )
     .await
@@ -1088,6 +1402,57 @@ async fn guest_delete_response(
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
             delete_response(&state, &link.drive_id, &form, q.id.as_deref())
                 .map(IntoResponse::into_response)
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct BulkDeleteBody {
+    #[serde(default)]
+    drive_id: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    ids: Vec<String>,
+}
+
+/// `POST /api/v1/forms/responses/delete` — remove several responses (and
+/// their attachments) in one step. The ids travel in the body so a long
+/// selection never runs into URL limits.
+async fn member_delete_responses(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Json(body): Json<BulkDeleteBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let form = member_managed_form(&state, &user, &body.drive_id, &body.path)?;
+    let done = delete_responses(&state, &form, &body.ids)?;
+    Ok(done)
+}
+
+/// `POST /s/{token}/responses/delete` — the guest side of the bulk delete.
+async fn guest_delete_responses(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<BulkDeleteBody>,
+) -> Response {
+    let ip = respondent_ip(&addr, &headers);
+    crate::api::access::run_public(
+        &state,
+        &addr,
+        &token,
+        &headers,
+        move |state, link| async move {
+            if !state
+                .form_respond_limiter
+                .allow(&respond_key("responses_delete", &ip))
+            {
+                return Err(too_many_tries());
+            }
+            let (_, form) = guest_managed_form(&state, &link, &body.path)?;
+            delete_responses(&state, &form, &body.ids).map(IntoResponse::into_response)
         },
     )
     .await
@@ -1129,6 +1494,7 @@ async fn guest_form_export(
     Path(token): Path<String>,
     headers: HeaderMap,
     Query(q): Query<GuestResponsesQuery>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let ip = respondent_ip(&addr, &headers);
     crate::api::access::run_public(
@@ -1144,7 +1510,8 @@ async fn guest_form_export(
                 return Err(too_many_tries());
             }
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
-            export_response(&form.db, &form.path, q.format.as_deref())
+            let query = ResponseParams::from_pairs(&pairs)?;
+            export_response(&form.db, &form.path, q.format.as_deref(), &query)
         },
     )
     .await
@@ -1197,6 +1564,58 @@ fn delete_response(
     state.touch_io_activity();
     Ok(Json(json!({
         "ok": true,
+        "revision": store.revision().unwrap_or(0),
+    })))
+}
+
+/// Remove the named responses and their attachments under one lock. Ids that
+/// are already gone are skipped, so deleting a stale selection still works;
+/// `deleted` says how many were really removed. Each answer's attachments
+/// come back from the store with the rows it removed, so only the files of
+/// answers that were really removed are deleted.
+fn delete_responses(
+    state: &AppState,
+    form: &FormLoc,
+    ids: &[String],
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let ids: Vec<String> = ids
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
+    if ids.is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Luna didn't get which responses to delete. Reload the page and try again.",
+        ));
+    }
+    if ids.len() > store::MAX_DELETE_MANY {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            format!("Pick up to {} answers at a time.", store::MAX_DELETE_MANY),
+        ));
+    }
+    let lock = form_write_lock(&form.path);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    if !form.path.is_file() {
+        return Err(form_gone());
+    }
+    let Some(mut store) = open_store(&form.db)? else {
+        return Ok(Json(json!({ "ok": true, "deleted": 0, "revision": 0 })));
+    };
+    // The document says which files are answer attachments and which are
+    // question pictures, so read it before anything is deleted.
+    let doc = read_form_document(&form.path)?;
+    let removed = store.delete_many(&ids).map_err(|_| answers_io_err())?;
+    for record in &removed {
+        let names = record_attachments(&doc, &response_json(record));
+        remove_attachments(&doc, &form.files, names.iter());
+    }
+    state.touch_io_activity();
+    Ok(Json(json!({
+        "ok": true,
+        "deleted": removed.len(),
         "revision": store.revision().unwrap_or(0),
     })))
 }
@@ -1259,22 +1678,49 @@ fn responses_response(
     count_only: bool,
     offset: usize,
     limit: usize,
+    query: &ResponseParams,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let Some(store) = open_store_read(db)? else {
         let body = if count_only {
             json!({ "count": 0 })
         } else {
-            json!({ "responses": [], "total": 0, "next_offset": Value::Null, "revision": 0 })
+            json!({ "responses": [], "total": 0, "unfiltered_total": 0, "next_offset": Value::Null, "revision": 0 })
         };
         return Ok(no_store_headers(Json(body).into_response()));
     };
-    let total = store.live_count().map_err(|_| answers_io_err())?;
     let revision = store.revision().map_err(|_| answers_io_err())?;
+    let limit = limit.clamp(1, MAX_RESPONSE_PAGE);
+    // With nothing to narrow, the database pages and counts. With a search or
+    // filter, walk the answers in order and keep the matches: a form's size
+    // is bounded by its storage quota, so one pass stays cheap.
+    let unfiltered_total = store.live_count().map_err(|_| answers_io_err())?;
+    let (total, rows) = if query.is_empty() {
+        let total = unfiltered_total;
+        let rows = if count_only {
+            Vec::new()
+        } else {
+            store.page(offset, limit).map_err(|_| answers_io_err())?
+        };
+        (total, rows)
+    } else {
+        let today = local_ymd(crate::db::now_unix());
+        let mut matching = Vec::new();
+        let mut at = 0usize;
+        loop {
+            let page = store.page(at, 500).map_err(|_| answers_io_err())?;
+            if page.is_empty() {
+                break;
+            }
+            at += page.len();
+            matching.extend(query.retain(page, &today));
+        }
+        let total = matching.len() as u64;
+        let rows: Vec<_> = matching.into_iter().skip(offset).take(limit).collect();
+        (total, rows)
+    };
     let body = if count_only {
         json!({ "count": total })
     } else {
-        let limit = limit.clamp(1, MAX_RESPONSE_PAGE);
-        let rows = store.page(offset, limit).map_err(|_| answers_io_err())?;
         let next = offset.saturating_add(rows.len());
         let next_offset = if next < total as usize {
             Value::from(next)
@@ -1284,6 +1730,7 @@ fn responses_response(
         json!({
             "responses": rows.iter().map(response_json).collect::<Vec<_>>(),
             "total": total,
+            "unfiltered_total": unfiltered_total,
             "next_offset": next_offset,
             "revision": revision,
         })
@@ -1303,24 +1750,90 @@ fn summary_response(
         ));
     };
     let total = store.live_count().map_err(|_| answers_io_err())?;
-    // Only choice and number summaries need every distinct value. A form
-    // with tens of thousands of free-text answers must not ship all of them
-    // just to draw an "answered" count.
-    let summarizable: std::collections::HashSet<String> = read_form_document(form_path)
-        .ok()
+    // Only choice-like questions (choice, dropdown, yes/no, number, checkbox,
+    // switch, rating, scale and slider) need every distinct value. Free-text
+    // questions must not ship tens of thousands of answers just to draw an
+    // "answered" count. A matrix or ranking has far too many distinct answers
+    // (n! orders, columns^rows picks), so the server folds those into totals
+    // that are as large as the question, never as large as the response count.
+    let doc = read_form_document(form_path).ok();
+    let input_questions: Vec<&Value> = doc
+        .as_ref()
         .map(|doc| {
-            form_questions(&doc)
+            form_questions(doc)
                 .into_iter()
-                .filter(|q| {
-                    matches!(
-                        q.get("type").and_then(Value::as_str),
-                        Some("choice" | "multi_choice" | "dropdown" | "yes_no" | "number")
-                    )
-                })
-                .filter_map(|q| q.get("id").and_then(Value::as_str).map(str::to_string))
+                .filter(|q| is_input_item(q))
                 .collect()
         })
         .unwrap_or_default();
+    let mut summarizable: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut folded: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    for q in input_questions {
+        let Some(id) = q.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        match q.get("type").and_then(Value::as_str) {
+            Some(
+                "choice" | "multi_choice" | "dropdown" | "yes_no" | "number" | "agree" | "toggle"
+                | "rating" | "scale" | "slider",
+            ) => {
+                summarizable.insert(id.to_string());
+            }
+            Some("matrix") => {
+                let rows = config_labels(q, "rows", false);
+                let columns = config_labels(q, "columns", false);
+                let mut counts = vec![vec![0u64; columns.len()]; rows.len()];
+                store
+                    .for_each_answer(id, |value| {
+                        let Some(picks) = value.as_object() else {
+                            return;
+                        };
+                        for (r, row) in rows.iter().enumerate() {
+                            let Some(pick) = picks.get(row).and_then(Value::as_str) else {
+                                continue;
+                            };
+                            for (c, column) in columns.iter().enumerate() {
+                                if column == pick {
+                                    counts[r][c] += 1;
+                                }
+                            }
+                        }
+                    })
+                    .map_err(|_| answers_io_err())?;
+                folded.insert(
+                    id.to_string(),
+                    json!({ "matrix": { "rows": rows, "columns": columns, "counts": counts } }),
+                );
+            }
+            Some("ranking") => {
+                let options = config_labels(q, "options", true);
+                let mut totals = vec![(0u64, 0u64); options.len()];
+                store
+                    .for_each_answer(id, |value| {
+                        let Some(picks) = value.as_array() else {
+                            return;
+                        };
+                        for (index, pick) in picks.iter().enumerate() {
+                            let pick = csv_scalar(pick);
+                            if let Some(at) = options.iter().position(|o| *o == pick) {
+                                totals[at].0 += index as u64 + 1;
+                                totals[at].1 += 1;
+                            }
+                        }
+                    })
+                    .map_err(|_| answers_io_err())?;
+                let rows: Vec<Value> = options
+                    .iter()
+                    .zip(totals)
+                    .map(|(label, (total, count))| {
+                        json!({ "label": label, "total": total, "count": count })
+                    })
+                    .collect();
+                folded.insert(id.to_string(), json!({ "ranking": { "rows": rows } }));
+            }
+            _ => {}
+        }
+    }
     let questions = store.summary(&summarizable).map_err(|_| answers_io_err())?;
     let questions: Vec<Value> = questions
         .into_iter()
@@ -1333,16 +1846,40 @@ fn summary_response(
             } else {
                 Vec::new()
             };
-            json!({
+            let mut entry = json!({
                 "id": q.question_id,
                 "answered": q.answered,
                 "values": values,
-            })
+            });
+            if let Some(Value::Object(extra)) = folded.remove(&q.question_id) {
+                entry.as_object_mut().unwrap().extend(extra);
+            }
+            entry
         })
         .collect();
     Ok(no_store_headers(
         Json(json!({ "total": total, "questions": questions })).into_response(),
     ))
+}
+
+/// The non-blank text entries of a question's `config` list (`rows`,
+/// `columns` or `options`), like `matrixRows` and `answerOptions` in
+/// `questionTypes.js`. `unique` drops repeats, as `answerOptions` does.
+fn config_labels(question: &Value, key: &str, unique: bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Some(list) = question
+        .pointer(&format!("/config/{key}"))
+        .and_then(Value::as_array)
+    else {
+        return out;
+    };
+    for label in list.iter().filter_map(Value::as_str) {
+        if label.trim().is_empty() || (unique && out.iter().any(|seen| seen == label)) {
+            continue;
+        }
+        out.push(label.to_string());
+    }
+    out
 }
 
 fn no_store_headers(mut res: Response) -> Response {
@@ -1362,6 +1899,7 @@ fn export_response(
     db: &FsPath,
     form_path: &FsPath,
     format: Option<&str>,
+    query: &ResponseParams,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let Some(store) = open_store_read(db)? else {
         return Err(json_error(
@@ -1392,8 +1930,9 @@ fn export_response(
     }
 
     let doc = read_form_document(form_path)?;
-    let questions: Vec<(String, String)> = form_questions(&doc)
+    let questions: Vec<(String, String, Value)> = form_questions(&doc)
         .into_iter()
+        .filter(|q| is_input_item(q))
         .filter_map(|q| {
             let id = q.get("id").and_then(Value::as_str)?.to_string();
             let label = q
@@ -1401,40 +1940,83 @@ fn export_response(
                 .and_then(Value::as_str)
                 .unwrap_or("Untitled question")
                 .to_string();
-            Some((id, label))
+            Some((id, label, q.clone()))
         })
         .collect();
     let total = store.live_count().map_err(|_| answers_io_err())? as usize;
-    let mut out = String::new();
-    out.push_str("id,sent_at");
-    for (_, label) in &questions {
-        out.push(',');
-        out.push_str(&csv_cell(label));
-    }
-    out.push_str("\r\n");
+    let today = local_ymd(crate::db::now_unix());
+    // The table, header first, holding only the rows the query keeps.
+    let mut table: Vec<Vec<String>> = Vec::new();
+    let mut header_row = vec!["id".to_string(), "sent_at".to_string()];
+    header_row.extend(questions.iter().map(|(_, label, _)| label.clone()));
+    table.push(header_row);
+    let mut size = 0usize;
     let mut offset = 0usize;
     while offset < total {
         let page = store.page(offset, 500).map_err(|_| answers_io_err())?;
         if page.is_empty() {
             break;
         }
-        for rec in &page {
-            out.push_str(&csv_cell(&rec.id));
-            out.push(',');
-            out.push_str(&rec.sent_at.to_string());
-            for (id, _) in &questions {
-                out.push(',');
-                out.push_str(&csv_cell(&csv_value(rec.answers.get(id))));
-            }
-            out.push_str("\r\n");
-            if out.len() > MAX_EXPORT_BYTES {
+        offset += page.len();
+        for rec in query.retain(page, &today) {
+            let mut row = vec![rec.id.clone(), rec.sent_at.to_string()];
+            row.extend(
+                questions
+                    .iter()
+                    .map(|(id, _, question)| csv_value(question, rec.answers.get(id))),
+            );
+            size += row.iter().map(|cell| cell.len() + 1).sum::<usize>();
+            if size > MAX_EXPORT_BYTES {
                 return Err(json_error(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "This form is too large for one download. Delete some answers and try again.",
                 ));
             }
+            table.push(row);
         }
-        offset += page.len();
+    }
+    let xlsx = format.is_some_and(|f| f.eq_ignore_ascii_case("xlsx"));
+    if xlsx {
+        // The header row is always pushed first, so the table is never empty.
+        debug_assert!(!table.is_empty());
+        // Columns after id and sent_at line up with `questions`.
+        let rows: Vec<Vec<xlsx::XlsxCell>> = table[1..]
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .enumerate()
+                    .map(|(col, cell)| {
+                        let numeric = col
+                            .checked_sub(2)
+                            .and_then(|i| questions.get(i))
+                            .is_some_and(|(_, _, q)| is_numeric_question(q));
+                        xlsx_cell(cell, numeric)
+                    })
+                    .collect()
+            })
+            .collect();
+        let bytes = xlsx::build_xlsx(&table[0], &rows).map_err(|e| {
+            tracing::warn!(error = %e, "could not build the answers spreadsheet");
+            answers_io_err()
+        })?;
+        let mut res = axum::response::Response::new(axum::body::Body::from(bytes));
+        res.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ),
+        );
+        res.headers_mut().insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment; filename=\"answers.xlsx\""),
+        );
+        return Ok(no_store_headers(res));
+    }
+    let mut out = String::new();
+    for row in &table {
+        let cells: Vec<String> = row.iter().map(|cell| csv_cell(cell)).collect();
+        out.push_str(&cells.join(","));
+        out.push_str("\r\n");
     }
     let mut res = axum::response::Response::new(axum::body::Body::from(out));
     res.headers_mut().insert(
@@ -1446,6 +2028,33 @@ fn export_response(
         HeaderValue::from_static("attachment; filename=\"answers.csv\""),
     );
     Ok(no_store_headers(res))
+}
+
+/// Number-picking questions, whose answers the spreadsheet stores as numbers
+/// so they can be summed (the same kinds the results page totals), plus
+/// automatic numbers.
+fn is_numeric_question(question: &Value) -> bool {
+    matches!(
+        question.get("type").and_then(Value::as_str),
+        Some("number" | "rating" | "scale" | "slider" | "auto_id")
+    )
+}
+
+/// One spreadsheet cell from the CSV text. A numeric column keeps a number
+/// only when it prints back to exactly the same text, so the spreadsheet and
+/// the CSV always show the same value.
+fn xlsx_cell(text: &str, numeric: bool) -> xlsx::XlsxCell {
+    if text.is_empty() {
+        return xlsx::XlsxCell::Empty;
+    }
+    if numeric
+        && let Ok(n) = text.parse::<f64>()
+        && n.is_finite()
+        && n.to_string() == text
+    {
+        return xlsx::XlsxCell::Number(n);
+    }
+    xlsx::XlsxCell::Text(text.to_string())
 }
 
 /// One CSV cell, with formula injection neutralized the way the client does
@@ -1466,20 +2075,81 @@ fn csv_cell(value: &str) -> String {
     }
 }
 
-fn csv_value(value: Option<&Value>) -> String {
+/// One CSV cell for an answer. It mirrors `formatAnswer` in
+/// `web/src/components/files/forms/questionTypes.js` with a line break as the
+/// separator, so the two stay in step:
+///
+/// - `ranking` writes "1. A" per line, in the order the respondent chose.
+/// - `yes_no` writes "Yes" or "No" for the stored "yes" or "no".
+/// - `agree` and `toggle` write "Yes" or "No" for a boolean.
+/// - `date_range` writes "start to end", leaving out an empty side.
+/// - `matrix` writes "Row: Column" per line, in the question's row order.
+/// - Any other list writes one item per line. Text, such as a password, is
+///   written exactly as stored.
+fn csv_value(question: &Value, value: Option<&Value>) -> String {
+    let kind = question.get("type").and_then(Value::as_str);
     match value {
         None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(items)) => items
+        Some(Value::String(s)) => match (kind, s.as_str()) {
+            (Some("yes_no"), "yes") => "Yes".to_string(),
+            (Some("yes_no"), "no") => "No".to_string(),
+            _ => s.clone(),
+        },
+        Some(Value::Bool(b)) if matches!(kind, Some("agree" | "toggle")) => {
+            yes_or_no(*b).to_string()
+        }
+        Some(Value::Array(items)) if kind == Some("ranking") => items
             .iter()
-            .map(|item| match item {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            })
+            .enumerate()
+            .map(|(i, item)| format!("{}. {}", i + 1, csv_scalar(item)))
             .collect::<Vec<_>>()
-            .join("; "),
+            .join("\n"),
+        Some(Value::Array(items)) => items.iter().map(csv_scalar).collect::<Vec<_>>().join("\n"),
+        Some(Value::Object(map)) if kind == Some("date_range") => ["start", "end"]
+            .iter()
+            .filter_map(|key| map.get(*key))
+            .map(csv_scalar)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" to "),
+        Some(Value::Object(map)) => {
+            // Rows follow the question's own order; any key it no longer lists
+            // (a removed row) comes after, in stored order.
+            let mut keys: Vec<&String> = Vec::new();
+            if let Some(rows) = question.pointer("/config/rows").and_then(Value::as_array) {
+                for row in rows.iter().filter_map(Value::as_str) {
+                    if let Some(key) = map.keys().find(|key| key.as_str() == row)
+                        && !keys.contains(&key)
+                    {
+                        keys.push(key);
+                    }
+                }
+            }
+            for key in map.keys() {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            keys.into_iter()
+                .map(|row| format!("{row}: {}", csv_scalar(&map[row.as_str()])))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
         Some(other) => other.to_string(),
     }
+}
+
+/// A single item inside a list or object answer, written as plain text.
+fn csv_scalar(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn yes_or_no(value: bool) -> &'static str {
+    if value { "Yes" } else { "No" }
 }
 
 /// Values Luna will store as an answer: strings, numbers, booleans, null, or
@@ -1494,15 +2164,83 @@ fn answer_value_ok(value: &Value) -> bool {
     }
 }
 
-/// An answer counts as filled in when it's a non-empty string, a non-empty
-/// list, or any scalar.
-fn is_answered(value: Option<&Value>) -> bool {
+/// A matrix or date-range answer: one level of named text values. Only a
+/// type's own shape rule ([`shape::shape_ok`]) accepts it as an answer; a type
+/// that takes no objects still refuses it in `validate_answers`.
+fn answer_object_ok(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|map| map.len() <= 100 && map.values().all(|v| v.is_string()))
+}
+
+/// Does this value count as filled in for this question? A non-empty string,
+/// a non-empty list, a non-empty object (matrix or date range), or any scalar
+/// counts. A single checkbox (`agree`) is answered only once it is ticked, so
+/// a required terms box cannot be bypassed with `false`; the web form's
+/// `isAnswered` says the same.
+fn is_answered(question: &Value, value: Option<&Value>) -> bool {
+    let blank = |v: Option<&Value>| {
+        v.and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty())
+    };
+    match question.get("type").and_then(Value::as_str) {
+        // A required checkbox or switch means it must be on. Mirrors
+        // `isAnswered` in `questionTypes.js`.
+        Some("agree" | "toggle") => return value == Some(&Value::Bool(true)),
+        // A range needs both ends.
+        Some("date_range") => {
+            return value
+                .and_then(Value::as_object)
+                .is_some_and(|range| !blank(range.get("start")) && !blank(range.get("end")));
+        }
+        // A ranking needs every option placed.
+        Some("ranking") => {
+            return value.and_then(Value::as_array).is_some_and(|items| {
+                !items.is_empty() && items.len() == shape::config_list(question, "options").len()
+            });
+        }
+        // A grid needs a pick in every row (or at least one, with no rows yet).
+        Some("matrix") => {
+            return value.and_then(Value::as_object).is_some_and(|picks| {
+                let rows = shape::config_list(question, "rows");
+                if rows.is_empty() {
+                    !picks.is_empty()
+                } else {
+                    rows.iter().all(|row| !blank(picks.get(*row)))
+                }
+            });
+        }
+        _ => {}
+    }
     match value {
         Some(Value::String(s)) => !s.trim().is_empty(),
         Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(map)) => !object_is_blank(map),
         Some(Value::Null) | None => false,
         Some(_) => true,
     }
+}
+
+/// Whether a value was sent at all, so it must pass its type's check. Blank
+/// text, an empty list, an empty object and null mean "no answer" and are
+/// skipped when the question is optional. An unticked checkbox is a value:
+/// it is checked as a boolean, so `"yes"` cannot slip past an optional `agree`.
+fn has_value(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(s) => !s.trim().is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !object_is_blank(map),
+        _ => true,
+    }
+}
+
+/// An object with no entries, or whose entries are all blank text, holds no
+/// answer: a cleared date range is `{start: "", end: ""}`. The web form's
+/// `isAnswered` says the same.
+fn object_is_blank(map: &serde_json::Map<String, Value>) -> bool {
+    map.values()
+        .all(|v| v.as_str().is_some_and(|s| s.trim().is_empty()))
 }
 
 /// Check a submission against the form's questions: unknown ids mean the
@@ -1572,15 +2310,57 @@ fn number_in_range(question: &Value, n: f64) -> bool {
     min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m)
 }
 
+/// Question types whose answer names files Luna stored beside the form: a
+/// file, several files, or a drawn signature (a PNG the browser uploads).
+const FILE_TYPES: [&str; 3] = ["file", "multi_file", "signature"];
+
+/// Question types whose value Luna makes up itself, never the respondent.
+const GENERATED_TYPES: [&str; 2] = ["auto_id", "uuid"];
+
 /// Drop answers to questions the form no longer has (the owner removed one
-/// while someone was filling it in).
+/// while someone was filling it in) and to numbered or ID questions, whose
+/// value only Luna writes. Headings, pictures and section breaks take no
+/// answer either: if the owner turned a question into one while someone was
+/// filling the form in, or an edit link replays stored answers, the stale
+/// value is dropped rather than failing the whole submit.
 fn keep_known_answers(doc: &Map<String, Value>, answers: &mut Map<String, Value>) {
     let known: std::collections::HashSet<&str> = form_questions(doc)
         .into_iter()
+        .filter(|q| {
+            let qtype = q.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            !GENERATED_TYPES.contains(&qtype) && !logic::is_layout_type(qtype)
+        })
         .filter_map(|q| q.get("id").and_then(|id| id.as_str()))
         .filter(|id| !id.is_empty())
         .collect();
     answers.retain(|key, _| known.contains(key.as_str()));
+}
+
+/// Remove answers to questions the respondent's logic hides or never reaches,
+/// so a price never reads a value the form would not have shown. Submit must
+/// run this same pass over its answers before it recomputes the amount.
+fn drop_hidden_answers(doc: &Map<String, Value>, answers: &mut Map<String, Value>) {
+    let owned = form_questions(doc);
+    let today = local_ymd(crate::db::now_unix());
+    let defs = doc
+        .get("variables")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let variables = formula::evaluate_variables(defs, answers, &today);
+    let states = logic::compute_flow(&owned, answers, &variables, &today);
+    answers.retain(|id, _| states.get(id.as_str()).is_none_or(|state| state.visible));
+}
+
+/// Ids of the questions of one type, in form order.
+fn question_ids_of_type(doc: &Map<String, Value>, wanted: &str) -> Vec<String> {
+    form_questions(doc)
+        .into_iter()
+        .filter(|q| q.get("type").and_then(|t| t.as_str()) == Some(wanted))
+        .filter_map(|q| q.get("id").and_then(|id| id.as_str()))
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// A question's own `config.maxLength`, when the form sets one. Only a
@@ -1628,10 +2408,23 @@ fn answers_payload_len(answers: &Map<String, Value>) -> usize {
 /// `can_attach` decides whether this respondent may name a file in a file
 /// answer (their own pending upload, or one already on the answer they're
 /// editing). `None` skips that check — shape only.
+#[cfg(test)]
 fn validate_answers(
     doc: &Map<String, Value>,
     answers: &Map<String, Value>,
     can_attach: Option<&dyn Fn(&str) -> bool>,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    check_answers(doc, answers, can_attach, false)
+}
+
+/// [`validate_answers`], with `awaiting_payment` set while the respondent has
+/// not paid yet (the payment intent route). A visible payment question is then
+/// not required, and a payment answer is not checked as paid.
+fn check_answers(
+    doc: &Map<String, Value>,
+    answers: &Map<String, Value>,
+    can_attach: Option<&dyn Fn(&str) -> bool>,
+    awaiting_payment: bool,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     let owned = form_questions(doc);
     let known: std::collections::HashMap<&str, &Value> = owned
@@ -1642,31 +2435,60 @@ fn validate_answers(
     // get here — a question removed while someone was answering must not
     // cost them everything they typed.
     debug_assert!(answers.keys().all(|k| known.contains_key(k.as_str())));
+    let today = local_ymd(crate::db::now_unix());
+    // Variables are computed once from every answer, then read by the
+    // conditions in `compute_flow`, the same way the browser does it.
+    let variable_defs = doc
+        .get("variables")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let variables = formula::evaluate_variables(variable_defs, answers, &today);
+    // `compute_flow` also hides every block on a page the respondent never
+    // reaches, so `visible` below already means "reachable".
+    let states = logic::compute_flow(&owned, answers, &variables, &today);
     for question in &owned {
         let Some(id) = question.get("id").and_then(|i| i.as_str()) else {
             continue;
         };
-        // A hidden question is not required. A value that was sent anyway
-        // still has to be a real answer — skip does not turn off type checks.
-        let skipped = question_skipped(question, &owned, answers);
+        let qtype = question.get("type").and_then(|t| t.as_str()).unwrap_or("");
         let label = question
             .get("label")
             .and_then(|l| l.as_str())
             .filter(|l| !l.trim().is_empty())
             .unwrap_or("A question");
-        let required = question
-            .get("required")
-            .and_then(|r| r.as_bool())
-            .unwrap_or(false);
+        // Headings, pictures and section breaks take no answer;
+        // `keep_known_answers` already dropped any sent for one.
+        if logic::is_layout_type(qtype) {
+            continue;
+        }
+        if GENERATED_TYPES.contains(&qtype) {
+            continue;
+        }
+        let state = states.get(id).copied().unwrap_or(logic::QuestionState {
+            visible: true,
+            required: false,
+            enabled: true,
+        });
+        // A hidden, unreachable or disabled question is never required. A
+        // value that was sent anyway still has to be a real answer: hiding
+        // does not turn off type checks.
+        // A payment is required whenever it is shown, whatever the form's
+        // required flag says, unless the respondent is still on the way to paying.
+        let payment_due = qtype == "payment" && !awaiting_payment;
+        // While the respondent is on the way to paying, the payment itself
+        // is never what is missing, even when the form marks it required.
+        let required = state.required && !(qtype == "payment" && awaiting_payment);
+        let enforced = state.visible && state.enabled && (required || payment_due);
         let value = answers.get(id);
-        let answered = is_answered(value);
-        if required && !skipped && !answered {
+        let answered = is_answered(question, value);
+        if enforced && !answered {
             return Err(json_error(
                 StatusCode::BAD_REQUEST,
                 format!("\"{label}\" still needs an answer."),
             ));
         }
-        let Some(value) = value.filter(|_| answered) else {
+        let Some(value) = value.filter(|value| has_value(value)) else {
             continue;
         };
         // Text is bounded before the shape checks so a multi-megabyte string
@@ -1683,39 +2505,62 @@ fn validate_answers(
         if too_long {
             return Err(too_long_answer(question));
         }
-        let qtype = question.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        let options = question_options(question);
-        let other = allows_other(question);
-        let ok = match qtype {
-            "multi_choice" => value.as_array().is_some_and(|items| {
-                items.iter().all(|i| i.is_string())
-                    && (other
-                        || options.is_empty()
-                        || items
-                            .iter()
-                            .all(|i| i.as_str().is_some_and(|s| options.contains(&s))))
-            }),
-            "choice" | "dropdown" => {
-                value.is_string()
-                    && (other
-                        || options.is_empty()
-                        || value.as_str().is_some_and(|s| options.contains(&s)))
+        // A payment answer is only a Stripe payment id here. Whether that
+        // payment is paid, for this amount and this form, is checked with
+        // Stripe in `respond_submit_inner` before anything is saved.
+        if qtype == "payment" {
+            if state.visible && !awaiting_payment && !value.as_str().is_some_and(is_payment_id) {
+                return Err(json_error(
+                    StatusCode::BAD_REQUEST,
+                    format!("Check \"{label}\". Pay again before sending."),
+                ));
             }
-            "yes_no" => matches!(value.as_str(), Some("yes") | Some("no")),
-            "date" | "short_text" | "long_text" => value.is_string(),
-            "email" => value.as_str().is_some_and(email_ok),
-            "number" => value.as_f64().is_some_and(|n| number_in_range(question, n)),
-            "file" => value
-                .as_str()
-                .is_some_and(|name| upload_name_ok(name) && can_attach.is_none_or(|ok| ok(name))),
-            // A type from a newer Luna — store whatever flat value came in.
-            _ => answer_value_ok(value),
+            continue;
+        }
+        let name_ok = |name: &str| upload_name_ok(name) && can_attach.is_none_or(|ok| ok(name));
+        // The type's own shape rule decides first, then the date window.
+        // `None` means this build has no shape rule for the type, so the match
+        // below checks it instead. `problem` is the sentence to show.
+        let mut problem: Option<String> = None;
+        let ok = match shape::check(question, qtype, value, &today, can_attach) {
+            Some(result) => {
+                problem = result;
+                problem.is_none()
+            }
+            None => {
+                let options = question_options(question);
+                let other = allows_other(question);
+                match qtype {
+                    "multi_choice" => value.as_array().is_some_and(|items| {
+                        items.iter().all(|i| i.is_string())
+                            && (other
+                                || options.is_empty()
+                                || items
+                                    .iter()
+                                    .all(|i| i.as_str().is_some_and(|s| options.contains(&s))))
+                    }),
+                    "choice" | "dropdown" => {
+                        value.is_string()
+                            && (other
+                                || options.is_empty()
+                                || value.as_str().is_some_and(|s| options.contains(&s)))
+                    }
+                    "yes_no" => matches!(value.as_str(), Some("yes") | Some("no")),
+                    "email" => value.as_str().is_some_and(email_ok),
+                    "number" => value.as_f64().is_some_and(|n| number_in_range(question, n)),
+                    "file" => value.as_str().is_some_and(name_ok),
+                    // A type from a newer Luna — store whatever flat value came in.
+                    _ => answer_value_ok(value),
+                }
+            }
         };
         if !ok {
             // An unsent attachment expires after an hour, so a file answer
             // that no longer matches needs the file again, not a new value.
-            let message = if qtype == "file" {
+            let message = if FILE_TYPES.contains(&qtype) {
                 format!("Attach the file for \"{label}\" again.")
+            } else if let Some(sentence) = problem {
+                format!("Check \"{label}\". {sentence}")
             } else {
                 format!("Check the answer for \"{label}\" and try again.")
             };
@@ -1723,6 +2568,212 @@ fn validate_answers(
         }
     }
     Ok(())
+}
+
+/// A Stripe payment id as Stripe writes it: `pi_` then letters, digits or
+/// underscores (`^pi_[A-Za-z0-9_]+$`).
+fn is_payment_id(text: &str) -> bool {
+    shape::payment_id_ok(text)
+}
+
+/// The payment questions the respondent's logic shows (visible and enabled).
+fn visible_payments<'a>(
+    doc: &'a Map<String, Value>,
+    answers: &Map<String, Value>,
+) -> Vec<&'a Value> {
+    let owned = form_questions(doc);
+    let today = local_ymd(crate::db::now_unix());
+    let defs = doc
+        .get("variables")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let variables = formula::evaluate_variables(defs, answers, &today);
+    let states = logic::compute_flow(&owned, answers, &variables, &today);
+    owned
+        .iter()
+        .copied()
+        .filter(|q| q.get("type").and_then(Value::as_str) == Some("payment"))
+        .filter(|q| {
+            q.get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| states.get(id))
+                .is_some_and(|state| state.visible && state.enabled)
+        })
+        .collect()
+}
+
+/// The payment id a new response carries for the one payment its logic shows.
+fn submitted_payment_id(doc: &Map<String, Value>, answers: &Map<String, Value>) -> Option<String> {
+    let shown = visible_payments(doc, answers);
+    let [only] = shown.as_slice() else {
+        return None;
+    };
+    let id = only.get("id").and_then(Value::as_str)?;
+    answers
+        .get(id)
+        .and_then(Value::as_str)
+        .filter(|payment| is_payment_id(payment))
+        .map(str::to_string)
+}
+
+/// Sets every payment answer to the payment a saved response was made with,
+/// or removes it when that response has none. A paid answer can't change in
+/// edit mode, so whatever the respondent sent for it is replaced here.
+fn keep_saved_payment(
+    doc: &Map<String, Value>,
+    answers: &mut Map<String, Value>,
+    saved: Option<&str>,
+) {
+    for id in question_ids_of_type(doc, "payment") {
+        match saved {
+            Some(payment) => {
+                answers.insert(id, Value::String(payment.to_string()));
+            }
+            None => {
+                answers.remove(&id);
+            }
+        }
+    }
+}
+
+/// The one message for every way a payment can fail to check out. The reason
+/// is logged, never shown, so Stripe's details stay on the server.
+fn could_not_confirm() -> (StatusCode, Json<Value>) {
+    // 402, so the page knows the payment is what to start again, not the answers.
+    json_error(
+        StatusCode::PAYMENT_REQUIRED,
+        "Luna could not confirm this payment. If you were charged, try sending again.",
+    )
+}
+
+/// Checks the payment a new response carries with Stripe, before anything is
+/// saved: it must be paid, at this form's price and currency, for this form.
+/// `Ok(None)` means the form shows no payment to this respondent. Only Stripe
+/// is asked. Luna never creates a charge here.
+async fn verify_new_payment(
+    state: &AppState,
+    form: &FormLoc,
+    doc: &Map<String, Value>,
+    answers: &Map<String, Value>,
+) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    let shown = visible_payments(doc, answers);
+    let question = match shown.as_slice() {
+        [] => return Ok(None),
+        [only] => *only,
+        _ => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "This form has more than one payment. Luna can take one payment per response.",
+            ));
+        }
+    };
+    let question_id = question.get("id").and_then(Value::as_str).unwrap_or("");
+    let payment_id = answers
+        .get(question_id)
+        .and_then(Value::as_str)
+        .filter(|id| is_payment_id(id))
+        .ok_or_else(could_not_confirm)?
+        .to_string();
+    // The price comes from the answers that are shown, as the intent route
+    // works it out. Hidden answers are kept on the response but never priced.
+    let mut priced = answers.clone();
+    drop_hidden_answers(doc, &mut priced);
+    let today = local_ymd(crate::db::now_unix());
+    let (amount, currency) = payment_amount(question, doc, &priced, &today)
+        .map_err(|message| json_error(StatusCode::BAD_REQUEST, message))?;
+    let stored = load_payment_key(state, form)?
+        .filter(|s| stripe_key::key_mode(s.key.as_str()) != stripe_key::KeyMode::Invalid)
+        .ok_or_else(no_payment_key)?;
+    let tag = payment_form_tag(&stored.form_tag);
+    let key = stored.key;
+    let fetch_id = payment_id.clone();
+    let fetched =
+        tokio::task::spawn_blocking(move || stripe::fetch_intent(key.as_str(), &fetch_id))
+            .await
+            .map_err(|_| could_not_confirm())?;
+    let intent = fetched.map_err(|err| {
+        tracing::warn!(error = ?err, "could not fetch a form payment");
+        could_not_confirm()
+    })?;
+    stripe::check_intent(&intent, amount, &currency, &tag).map_err(|why| {
+        tracing::warn!(reason = ?why, "a form payment did not match its form");
+        could_not_confirm()
+    })?;
+    Ok(Some(payment_id))
+}
+
+/// The answer to a paid submit whose payment a response already holds. Only
+/// the same answers count as a retry: success is returned with the saved
+/// response's id and no new edit secret (the first attempt's was never
+/// returned again). Anything else is a different response trying to reuse the
+/// payment, and is refused without revealing the saved response.
+fn replay_response(
+    store: &FormStore,
+    doc: &Map<String, Value>,
+    existing_id: &str,
+    answers: &Map<String, Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut luna_filled = question_ids_of_type(doc, "auto_id");
+    luna_filled.extend(question_ids_of_type(doc, "uuid"));
+    let own = |map: &Map<String, Value>| -> Map<String, Value> {
+        map.iter()
+            .filter(|(id, _)| !luna_filled.contains(id))
+            .map(|(id, value)| (id.clone(), value.clone()))
+            .collect()
+    };
+    let saved = store.get(existing_id).map_err(|_| save_err())?;
+    match saved {
+        Some(rec) if own(&rec.answers) == own(answers) => Ok(Json(json!({
+            "ok": true,
+            "id": rec.id,
+            "edit_token": Value::Null,
+            "revision": store.revision().unwrap_or(0),
+            "generated": {},
+        }))),
+        _ => Err(json_error(
+            StatusCode::CONFLICT,
+            "This payment already went with a different response. Ask the form's owner for help if you were charged.",
+        )),
+    }
+}
+
+/// The edit secret or response id does not match a saved answer on this form.
+/// Shared by the read before the lock and the write under it.
+fn edit_mismatch() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::FORBIDDEN,
+        "This edit link doesn't match a saved answer on this form.",
+    )
+}
+
+fn save_err() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Luna couldn't save the answers. Try again.",
+    )
+}
+
+/// The saved answer a submit amends, if the respondent presented its edit
+/// secret. A target id without its matching secret is refused.
+fn edit_target(
+    store: &FormStore,
+    response_id: Option<&str>,
+    presented_hash: Option<&str>,
+) -> Result<Option<store::StoredResponse>, (StatusCode, Json<Value>)> {
+    let wanted = response_id.map(str::trim).filter(|id| !id.is_empty());
+    match (presented_hash, wanted) {
+        (Some(hash), Some(id)) => match store.get(id).map_err(|_| save_err())? {
+            Some(rec) if rec.edit_hash == hash => Ok(Some(rec)),
+            _ => Err(edit_mismatch()),
+        },
+        (Some(hash), None) => match store.find_by_edit_hash(hash).map_err(|_| save_err())? {
+            Some(id) => store.get(&id).map_err(|_| save_err()),
+            None => Ok(None),
+        },
+        (None, Some(_)) => Err(edit_mismatch()),
+        (None, None) => Ok(None),
+    }
 }
 
 fn new_response_id() -> String {
@@ -1838,7 +2889,11 @@ async fn respond_submit_inner(
             ));
         }
     };
-    if answers.len() > MAX_ANSWER_KEYS || !answers.values().all(answer_value_ok) {
+    if answers.len() > MAX_ANSWER_KEYS
+        || !answers
+            .values()
+            .all(|v| answer_value_ok(v) || answer_object_ok(v))
+    {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "Some answers are in a shape Luna can't store. Try again.",
@@ -1865,62 +2920,85 @@ async fn respond_submit_inner(
 
     let pending = form.files.join(PENDING_DIR);
     sweep_pending(&pending);
-    let save_err = || {
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Luna couldn't save the answers. Try again.",
-        )
+    // Before the lock: which saved answer this submit amends, the answers as
+    // the lock will check them, and the Stripe check a new paid response
+    // needs. Nothing is charged or saved until that check has passed.
+    let pre_edit = match open_store_read(&form.db)? {
+        Some(store) => edit_target(
+            &store,
+            body.response_id.as_deref(),
+            presented_hash.as_deref(),
+        )?,
+        None => None,
     };
-    let edit_mismatch = || {
-        json_error(
-            StatusCode::FORBIDDEN,
-            "This edit link doesn't match a saved answer on this form.",
-        )
+    if let Some(rec) = &pre_edit {
+        keep_saved_payment(&doc, &mut answers, rec.payment_id.as_deref());
+    }
+    // A paid response that is already saved answers a retry before anything
+    // else: its attachments moved out of the pending folder the first time,
+    // so checking them again would refuse a respondent who only needs a reply.
+    if pre_edit.is_none()
+        && let Some(payment) = submitted_payment_id(&doc, &answers)
+        && let Some(store) = open_store_read(&form.db)?
+        && let Some(existing) = store.find_by_payment(&payment).map_err(|_| save_err())?
+    {
+        return replay_response(&store, &doc, &existing, &answers);
+    }
+    let pre_previous = pre_edit
+        .as_ref()
+        .map(|rec| record_attachments(&doc, &response_json(rec)))
+        .unwrap_or_default();
+    let pre_can_attach =
+        |name: &str| pre_previous.contains(name) || regular_file(&pending.join(name));
+    // An edit never pays again: its payment answer is set from the saved
+    // response above, and a response saved without one has none to ask for.
+    check_answers(&doc, &answers, Some(&pre_can_attach), pre_edit.is_some())?;
+    let verified_payment = if pre_edit.is_some() {
+        None
+    } else {
+        verify_new_payment(state, &form, &doc, &answers).await?
     };
     // Cap check, secret match, attachment claim and write are one step under
     // this form's lock. Other forms never wait on it.
-    let (response_id, edit_token, is_new, revision) = {
+    let (response_id, edit_token, is_new, revision, generated) = {
         let lock = form_write_lock(&form_path);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         if !form_path.is_file() {
             return Err(form_gone());
         }
         let mut store = open_store_or_create(&form.db)?;
-        let editing_id = match presented_hash.as_deref() {
-            Some(hash) => {
-                if let Some(id) = body
-                    .response_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                {
-                    match store.get(id).map_err(|_| save_err())? {
-                        Some(rec) if rec.edit_hash == hash => Some(id.to_string()),
-                        _ => return Err(edit_mismatch()),
-                    }
-                } else {
-                    store.find_by_edit_hash(hash).map_err(|_| save_err())?
-                }
-            }
-            // A target id without its secret is an edit attempt too — refuse
-            // it with the same message as a mismatched secret.
-            None if body
-                .response_id
-                .as_deref()
-                .is_some_and(|id| !id.trim().is_empty()) =>
-            {
-                return Err(edit_mismatch());
-            }
-            None => None,
-        };
+        let editing = edit_target(
+            &store,
+            body.response_id.as_deref(),
+            presented_hash.as_deref(),
+        )?;
+        let editing_id = editing.as_ref().map(|rec| rec.id.clone());
         let is_new = editing_id.is_none();
-        if is_new && let Some(max) = form_max_responses(&doc) {
+        // A new response with a shown payment is only saved with the payment
+        // Stripe confirmed before the lock.
+        if is_new && verified_payment.is_none() && !visible_payments(&doc, &answers).is_empty() {
+            return Err(could_not_confirm());
+        }
+        // A payment Stripe confirmed that a response already holds is a retry
+        // (a double send or a reload). It is answered before the cap, so a
+        // form that filled with this very response still reports success.
+        if is_new
+            && let Some(payment) = verified_payment.as_deref()
+            && let Some(existing) = store.find_by_payment(payment).map_err(|_| save_err())?
+        {
+            return replay_response(&store, &doc, &existing, &answers);
+        }
+        // The cap does not apply to a response whose payment is already
+        // confirmed: the respondent has paid, so refusing now would take
+        // their money for nothing. The intent route stops new payments once
+        // the form is full, so only a payment started earlier gets past it.
+        if is_new
+            && verified_payment.is_none()
+            && let Some(max) = form_max_responses(&doc)
+        {
             let live = store.live_count().map_err(|_| save_err())?;
             if live >= max {
-                return Err(json_error(
-                    StatusCode::FORBIDDEN,
-                    "This form has all the answers it can take.",
-                ));
+                return Err(json_error(StatusCode::FORBIDDEN, full_text(&doc)));
             }
         }
         let (response_id, edit_hash, edit_token) = match editing_id.clone() {
@@ -1944,10 +3022,14 @@ async fn respond_submit_inner(
             .and_then(|id| store.get(id).ok().flatten())
             .map(|rec| record_attachments(&doc, &response_json(&rec)))
             .unwrap_or_default();
+        if let Some(rec) = &editing {
+            keep_saved_payment(&doc, &mut answers, rec.payment_id.as_deref());
+        }
         let can_attach =
             |name: &str| previous_files.contains(name) || regular_file(&pending.join(name));
-        validate_answers(&doc, &answers, Some(&can_attach))?;
+        check_answers(&doc, &answers, Some(&can_attach), editing.is_some())?;
         let new_files = attachments_in(&doc, &answers);
+        claims_fit_questions(&doc, &answers, &previous_files, &pending)?;
         check_form_room(&form, answers_payload_len(&answers) as u64)?;
         // Claim the pending uploads before the answer is written, so a
         // stored answer never names a file the sweep could still remove.
@@ -1969,15 +3051,63 @@ async fn respond_submit_inner(
             claimed.push(name);
         }
         let at = crate::db::now_unix();
+        // Numbered and ID questions are Luna's to fill: a new response gets
+        // the next number and a fresh ID, and an edit keeps what it had.
+        let mut generated: Map<String, Value> = Map::new();
+        // Set when an earlier attempt already saved this payment.
+        let mut replayed: Option<String> = None;
+        let number_ids = question_ids_of_type(&doc, "auto_id");
+        let uuid_ids = question_ids_of_type(&doc, "uuid");
         let written = if is_new {
-            store.insert(&response_id, &edit_hash, at, &answers)
+            for id in &uuid_ids {
+                answers.insert(id.clone(), Value::String(new_uuid()));
+            }
+            match verified_payment.as_deref() {
+                Some(payment) => store
+                    .insert_paid(&response_id, &edit_hash, at, &answers, &number_ids, payment)
+                    .and_then(|outcome| {
+                        match outcome {
+                            InsertPaid::Inserted => {
+                                generated = store
+                                    .get(&response_id)?
+                                    .map(|rec| {
+                                        generated_values(&rec.answers, &number_ids, &uuid_ids)
+                                    })
+                                    .unwrap_or_default();
+                            }
+                            InsertPaid::AlreadySaved(existing) => replayed = Some(existing),
+                        }
+                        Ok(())
+                    }),
+                None => store
+                    .insert_with_numbers(&response_id, &edit_hash, at, &answers, &number_ids)
+                    .map(|stored| {
+                        generated = generated_values(&stored, &number_ids, &uuid_ids);
+                    }),
+            }
         } else {
+            let before = editing_id
+                .as_deref()
+                .and_then(|id| store.get(id).ok().flatten())
+                .map(|rec| response_json(&rec))
+                .and_then(|rec| rec.get("answers").and_then(|a| a.as_object()).cloned())
+                .unwrap_or_default();
+            generated = generated_values(&before, &number_ids, &uuid_ids);
+            for (id, value) in &generated {
+                answers.insert(id.clone(), value.clone());
+            }
             store.update(&response_id, at, &answers)
         };
         if let Err(e) = written {
             release(&claimed);
             tracing::warn!(error = %e, path = %form_path.display(), "could not save form answer");
             return Err(save_err());
+        }
+        if let Some(existing) = replayed {
+            // The attachments this retry claimed belong to no saved answer,
+            // so they go back to waiting and expire with the rest.
+            release(&claimed);
+            return replay_response(&store, &doc, &existing, &answers);
         }
         // An edit that swapped or removed a file drops the old one.
         let dropped: Vec<String> = previous_files.difference(&new_files).cloned().collect();
@@ -1988,6 +3118,7 @@ async fn respond_submit_inner(
             edit_token,
             is_new,
             store.revision().unwrap_or(0),
+            generated,
         )
     };
     if is_new {
@@ -2005,7 +3136,43 @@ async fn respond_submit_inner(
         // client may have omitted the secret, so hand back the one in use.
         "edit_token": if allow_edits { Value::String(edit_token) } else { Value::Null },
         "revision": revision,
+        // The numbers and IDs Luna filled in, by question id, so the thank-you
+        // page can show them.
+        "generated": Value::Object(generated),
     })))
+}
+
+/// A fresh random ID for a `uuid` question: a version 4 UUID in the usual
+/// 8-4-4-4-12 hex form, drawn from the OS random source.
+fn new_uuid() -> String {
+    let mut bytes = [0u8; 16];
+    argon2::password_hash::rand_core::OsRng.fill_bytes(&mut bytes);
+    // Version 4 (random) and the RFC 4122 variant bits.
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/// The values Luna wrote for the numbered and ID questions, read from a
+/// stored answer set.
+fn generated_values(
+    answers: &Map<String, Value>,
+    number_ids: &[String],
+    uuid_ids: &[String],
+) -> Map<String, Value> {
+    number_ids
+        .iter()
+        .chain(uuid_ids)
+        .filter_map(|id| answers.get(id).map(|v| (id.clone(), v.clone())))
+        .collect()
 }
 
 /// `GET /s/{token}/respond?edit_token=…` — a returning respondent re-fetches
@@ -2086,10 +3253,15 @@ fn respond_lookup_inner(
             "Luna can't find answers for that edit link.",
         ));
     };
+    let mut answers = record.answers;
+    // A payment answer is a Stripe payment id. Guests never get it back.
+    for id in question_ids_of_type(&doc, "payment") {
+        answers.remove(&id);
+    }
     Ok(Json(json!({
         "ok": true,
         "id": id,
-        "answers": Value::Object(record.answers),
+        "answers": Value::Object(answers),
     })))
 }
 
@@ -2164,12 +3336,61 @@ fn attachments_in(
 ) -> std::collections::HashSet<String> {
     form_questions(doc)
         .into_iter()
-        .filter(|q| q.get("type").and_then(|t| t.as_str()) == Some("file"))
+        .filter(|q| {
+            q.get("type")
+                .and_then(|t| t.as_str())
+                .is_some_and(|t| FILE_TYPES.contains(&t))
+        })
         .filter_map(|q| q.get("id").and_then(|id| id.as_str()))
-        .filter_map(|id| answers.get(id).and_then(|v| v.as_str()))
+        .filter_map(|id| answers.get(id))
+        .flat_map(|value| match value {
+            // A multiple-file answer names several uploads.
+            Value::Array(items) => items.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
+            other => other.as_str().into_iter().collect(),
+        })
         .filter(|name| upload_name_ok(name))
         .map(str::to_string)
         .collect()
+}
+
+/// A newly claimed upload must still suit the question that names it: its
+/// kind and size are checked against that question's rules, so a file sent
+/// for one question can't be used as another question's answer.
+fn claims_fit_questions(
+    doc: &Map<String, Value>,
+    answers: &Map<String, Value>,
+    previous: &std::collections::HashSet<String>,
+    pending: &FsPath,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    for q in form_questions(doc) {
+        let Some(kinds) = FileKinds::for_question(q) else {
+            continue;
+        };
+        let Some(value) = q
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| answers.get(id))
+        else {
+            continue;
+        };
+        let names: Vec<&str> = match value {
+            Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
+            other => other.as_str().into_iter().collect(),
+        };
+        for name in names {
+            if previous.contains(name) || !upload_name_ok(name) {
+                continue;
+            }
+            if kinds.ext_of(name).is_none() {
+                return Err(json_error(StatusCode::BAD_REQUEST, kinds.refusal()));
+            }
+            let size = std::fs::metadata(pending.join(name)).map_or(0, |m| m.len());
+            if size > upload_limit(q) as u64 {
+                return Err(too_large_for(upload_limit(q)));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// [`attachments_in`] for a stored record.
@@ -2285,17 +3506,50 @@ async fn respond_upload_inner(
     }
     // Attachments only exist to answer a file question — a form without one
     // takes no uploads, so the link can't be used as free storage.
-    let has_file_question = form_questions(&doc)
-        .iter()
-        .any(|q| q.get("type").and_then(|t| t.as_str()) == Some("file"));
+    let has_file_question = form_questions(&doc).iter().any(|q| {
+        q.get("type")
+            .and_then(|t| t.as_str())
+            .is_some_and(|t| FILE_TYPES.contains(&t))
+    });
     if !has_file_question {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "This form doesn't ask for files.",
         ));
     }
-    let (ext, bytes) =
-        read_multipart_file(multipart, MAX_UPLOAD_BYTES, upload_ext, ATTACH_KIND_MESSAGE).await?;
+    let (question_id, picked) = read_upload_parts(multipart, MAX_UPLOAD_BYTES).await?;
+    let (filename, bytes) =
+        picked.ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "Choose a file to attach."))?;
+    // Every upload is bound to one question and must suit that question's own
+    // rules. Submitting re-checks the same rules (see `claims_fit_questions`).
+    let id = question_id.as_deref().ok_or_else(|| {
+        json_error(
+            StatusCode::BAD_REQUEST,
+            "Choose which question this file answers.",
+        )
+    })?;
+    let question = form_questions(&doc)
+        .into_iter()
+        .find(|q| q.get("id").and_then(Value::as_str) == Some(id))
+        .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "That question isn't on this form."))?;
+    let kinds = FileKinds::for_question(question)
+        .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "This question doesn't take files."))?;
+    let ext = kinds
+        .ext_of(&filename)
+        .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, kinds.refusal()))?;
+    let (limit, refusal) = (upload_limit(question), kinds.refusal());
+    if bytes.len() > limit {
+        return Err(too_large_for(limit));
+    }
+    if bytes.is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "That file was empty. Choose another one and try again.",
+        ));
+    }
+    if !content_matches(ext, &bytes) {
+        return Err(json_error(StatusCode::BAD_REQUEST, refusal));
+    }
     // The quota check and the write are one step, so two uploads cannot both
     // squeeze into the last few bytes of a form's allowance.
     let lock = form_write_lock(&form.path);
@@ -2323,7 +3577,6 @@ async fn respond_upload_inner(
 /// A checked file: its minted extension and its bytes.
 type PickedFile = (&'static str, Vec<u8>);
 
-const ATTACH_KIND_MESSAGE: &str = "Attach a photo (JPG, PNG, GIF, or WebP) or a PDF.";
 const PICTURE_KIND_MESSAGE: &str = "Choose a photo: JPG, PNG, GIF, or WebP.";
 
 fn picture_ext(filename: &str) -> Option<&'static str> {
@@ -2396,6 +3649,118 @@ async fn read_multipart_file(
         "Choose a file to attach.",
     ))
 }
+
+/// The files one question takes, from its type and `config.allowedFiles`.
+#[derive(Clone, Copy)]
+enum FileKinds {
+    Images,
+    Pdf,
+    Both,
+    PngOnly,
+}
+
+impl FileKinds {
+    /// The rule for an attachment-owning question, or `None` for any other type.
+    fn for_question(question: &Value) -> Option<Self> {
+        let config = question.get("config");
+        match question.get("type").and_then(Value::as_str)? {
+            "signature" => Some(Self::PngOnly),
+            "file" | "multi_file" => Some(
+                match config
+                    .and_then(|c| c.get("allowedFiles"))
+                    .and_then(Value::as_str)
+                {
+                    Some("images") => Self::Images,
+                    Some("pdf") => Self::Pdf,
+                    _ => Self::Both,
+                },
+            ),
+            _ => None,
+        }
+    }
+
+    /// The extension a file name may carry under this rule.
+    fn ext_of(self, filename: &str) -> Option<&'static str> {
+        upload_ext(filename).filter(|ext| match self {
+            Self::Images => *ext != "pdf",
+            Self::Pdf => *ext == "pdf",
+            Self::Both => true,
+            Self::PngOnly => *ext == "png",
+        })
+    }
+
+    /// The plain sentence a refused file gets.
+    fn refusal(self) -> &'static str {
+        match self {
+            Self::Images => "This question only takes images.",
+            Self::Pdf => "This question only takes PDF files.",
+            Self::Both => "This question only takes images or PDF files.",
+            Self::PngOnly => "This question only takes PNG images.",
+        }
+    }
+}
+
+/// The largest file a question takes: its `config.maxFileMb` when that is a
+/// positive number, never more than the [`MAX_UPLOAD_BYTES`] cap.
+fn upload_limit(question: &Value) -> usize {
+    question
+        .get("config")
+        .and_then(|c| c.get("maxFileMb"))
+        .and_then(Value::as_f64)
+        .filter(|mb| mb.is_finite() && *mb > 0.0)
+        .map_or(MAX_UPLOAD_BYTES, |mb| {
+            ((mb * 1024.0 * 1024.0) as usize).min(MAX_UPLOAD_BYTES)
+        })
+}
+
+fn too_large_for(limit: usize) -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!(
+            "That file is over {} MB. Choose a smaller one.",
+            limit as f64 / (1024.0 * 1024.0)
+        ),
+    )
+}
+
+/// Every part of an upload body: the optional `question_id` text part (in any
+/// position) and the first `file` part, each capped at `max` bytes.
+async fn read_upload_parts(
+    multipart: &mut Multipart,
+    max: usize,
+) -> Result<(Option<String>, Option<PickedUpload>), (StatusCode, Json<Value>)> {
+    let torn = || {
+        json_error(
+            StatusCode::BAD_REQUEST,
+            "That file didn't come through whole. Try choosing it again.",
+        )
+    };
+    let mut question_id = None;
+    let mut picked = None;
+    while let Some(mut field) = multipart.next_field().await.map_err(|_| torn())? {
+        let name = field.name().map(str::to_string);
+        let filename = field.file_name().unwrap_or("").to_string();
+        if name.as_deref() == Some("question_id") {
+            let text = field.text().await.map_err(|_| torn())?;
+            question_id = Some(text.trim().to_string()).filter(|id| !id.is_empty());
+            continue;
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = field.chunk().await.map_err(|_| torn())? {
+            if bytes.len().saturating_add(chunk.len()) > max {
+                return Err(too_large_for(max));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if name.as_deref() == Some("file") && picked.is_none() {
+            picked = Some((filename, bytes));
+        }
+    }
+    Ok((question_id, picked))
+}
+
+/// A file as the browser named it, and its bytes.
+type PickedUpload = (String, Vec<u8>);
 
 /// Everything on one form — answers database, sent attachments, pictures,
 /// and unsent uploads — stays under the form quota, and the drive keeps a
@@ -2659,6 +4024,518 @@ async fn guest_form_file(
     .await
 }
 
+/// A Stripe key is under 200 bytes; the body only needs room for the JSON around it.
+const PAYMENT_KEY_BODY_BYTES: usize = 4 * 1024;
+/// Longest key `stripe_key` stores (its own limit, checked here for a plain message).
+const PAYMENT_KEY_MAX_LEN: usize = 200;
+/// The form's sealed Stripe key. It sits in the form's files folder, so it
+/// travels with the form on a move, rename or restore, and deleting the form
+/// deletes it. It is not an upload name, so clearing answers never removes it.
+/// A copy job skips it, so a copy made by hand asks for its own key. The key
+/// is sealed by this Luna and never written in the clear.
+pub(crate) const PAYMENT_KEY_FILE: &str = stripe_key::KEY_FILE;
+
+#[derive(Deserialize)]
+struct PaymentKeyBody {
+    #[serde(default)]
+    key: String,
+}
+
+#[derive(Deserialize)]
+struct PaymentKeyQuery {
+    #[serde(default)]
+    path: String,
+}
+
+fn payment_key_unreadable() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Luna couldn't read the Stripe key setup for this form. Try again.",
+    )
+}
+
+/// The form's saved Stripe key, if there is one this Luna can open.
+fn load_payment_key(
+    state: &AppState,
+    form: &FormLoc,
+) -> Result<Option<stripe_key::Stored>, (StatusCode, Json<Value>)> {
+    stripe_key::load_key(&state.data_dir, &form.files).map_err(|_| payment_key_unreadable())
+}
+
+/// `{ saved, mode }` for the form's key. The key itself never leaves Luna.
+fn payment_key_status(
+    state: &AppState,
+    form: &FormLoc,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let none = || Json(json!({ "saved": false, "mode": null }));
+    Ok(
+        match load_payment_key(state, form)?.map(|s| stripe_key::key_mode(s.key.as_str())) {
+            Some(stripe_key::KeyMode::Test) => Json(json!({ "saved": true, "mode": "test" })),
+            Some(stripe_key::KeyMode::Live) => Json(json!({ "saved": true, "mode": "live" })),
+            _ => none(),
+        },
+    )
+}
+
+fn save_payment_key(
+    state: &AppState,
+    form: &FormLoc,
+    key: &str,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if key.is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Paste your Stripe key before saving.",
+        ));
+    }
+    let plausible = key.len() <= PAYMENT_KEY_MAX_LEN
+        && key.starts_with("rk_")
+        && matches!(
+            stripe_key::key_mode(key),
+            stripe_key::KeyMode::Test | stripe_key::KeyMode::Live
+        );
+    if !plausible {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "That does not look like a Stripe key. It should start with rk_live_ or rk_test_.",
+        ));
+    }
+    {
+        let lock = form_write_lock(&form.path);
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        if !form.path.is_file() {
+            return Err(form_gone());
+        }
+        // The store's own errors are fixed sentences and never contain the key.
+        stripe_key::save_key(&state.data_dir, &form.files, key).map_err(|e| {
+            tracing::warn!("could not save a form's Stripe key: {e}");
+            json_error(
+                StatusCode::BAD_REQUEST,
+                "That Stripe key could not be saved. Copy it again from Stripe and try again.",
+            )
+        })?;
+    }
+    payment_key_status(state, form)
+}
+
+fn delete_payment_key(form: &FormLoc) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let lock = form_write_lock(&form.path);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    stripe_key::delete_key(&form.files).map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna couldn't remove the Stripe key. Try again.",
+        )
+    })?;
+    Ok(Json(json!({ "saved": false, "mode": null })))
+}
+
+/// `GET /api/v1/forms/payment-key?drive_id=&path=` — whether a Stripe key is
+/// saved and for which mode. Payment setup is an owner matter, so this needs
+/// Write access even to look.
+async fn member_payment_key(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(q): Query<MemberResponsesQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let form = member_managed_form(&state, &user, &q.drive_id, &q.path)?;
+    payment_key_status(&state, &form)
+}
+
+/// `PUT /api/v1/forms/payment-key?drive_id=&path=` with `{ key }`.
+async fn member_save_payment_key(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(q): Query<MemberResponsesQuery>,
+    Json(body): Json<PaymentKeyBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let form = member_managed_form(&state, &user, &q.drive_id, &q.path)?;
+    save_payment_key(&state, &form, &body.key)
+}
+
+/// `DELETE /api/v1/forms/payment-key?drive_id=&path=`.
+async fn member_delete_payment_key(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(q): Query<MemberResponsesQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let form = member_managed_form(&state, &user, &q.drive_id, &q.path)?;
+    delete_payment_key(&form)
+}
+
+/// `GET /s/{token}/payment-key?path=` — the guest side, for a link with Write.
+async fn guest_payment_key(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<PaymentKeyQuery>,
+) -> Response {
+    crate::api::access::run_public(
+        &state,
+        &addr,
+        &token,
+        &headers,
+        move |state, link| async move {
+            let (_, form) = guest_managed_form(&state, &link, &q.path)?;
+            payment_key_status(&state, &form).map(IntoResponse::into_response)
+        },
+    )
+    .await
+}
+
+/// `PUT /s/{token}/payment-key?path=` with `{ key }`.
+async fn guest_save_payment_key(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<PaymentKeyQuery>,
+    Json(body): Json<PaymentKeyBody>,
+) -> Response {
+    crate::api::access::run_public(
+        &state,
+        &addr,
+        &token,
+        &headers,
+        move |state, link| async move {
+            let (_, form) = guest_managed_form(&state, &link, &q.path)?;
+            save_payment_key(&state, &form, &body.key).map(IntoResponse::into_response)
+        },
+    )
+    .await
+}
+
+/// `DELETE /s/{token}/payment-key?path=`.
+async fn guest_delete_payment_key(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<PaymentKeyQuery>,
+) -> Response {
+    crate::api::access::run_public(
+        &state,
+        &addr,
+        &token,
+        &headers,
+        move |state, link| async move {
+            let (_, form) = guest_managed_form(&state, &link, &q.path)?;
+            delete_payment_key(&form).map(IntoResponse::into_response)
+        },
+    )
+    .await
+}
+
+/// What the respondent is shown when the amount cannot be worked out.
+const AMOUNT_REFUSED: &str = "Luna could not work out the amount to pay.";
+
+/// The amount to charge, in the currency's smallest unit, and the lowercase
+/// currency code. A fixed price is the stored `config.amountMinor`. A formula
+/// runs here over the answers the server kept, and its result is read as
+/// whole currency units (scaled by the exponent from
+/// `shape::currency_exponent`). The client never sends the amount, so nothing it sends can change
+/// the price beyond the answers a formula reads.
+fn payment_amount(
+    question: &Value,
+    doc: &Map<String, Value>,
+    answers: &Map<String, Value>,
+    today: &str,
+) -> Result<(i64, String), &'static str> {
+    let config = question.get("config");
+    let text = |key: &str| {
+        config
+            .and_then(|c| c.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+    };
+    let currency = text("currency")
+        .filter(|c| !c.is_empty())
+        .map(str::to_ascii_lowercase)
+        .ok_or(AMOUNT_REFUSED)?;
+    // Only currencies Luna supports have an exponent; the same table the
+    // browser mirrors decides how a formula result scales.
+    let exponent = shape::currency_exponent(&currency).ok_or(AMOUNT_REFUSED)?;
+    let minor = if text("amountMode") == Some("formula") {
+        let source = text("amountFormula").unwrap_or("");
+        let defs = doc
+            .get("variables")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let variables = formula::evaluate_variables(defs, answers, today);
+        let Value::Number(n) = formula::evaluate_expression(source, answers, &variables, today)
+            .map_err(|_| AMOUNT_REFUSED)?
+        else {
+            return Err(AMOUNT_REFUSED);
+        };
+        let major = n.as_f64().filter(|f| f.is_finite()).ok_or(AMOUNT_REFUSED)?;
+        let scaled = (major * 10f64.powi(exponent as i32)).round();
+        if !(1.0..=shape::MAX_AMOUNT_MINOR as f64).contains(&scaled) {
+            return Err(AMOUNT_REFUSED);
+        }
+        scaled as i64
+    } else {
+        config
+            .and_then(|c| c.get("amountMinor"))
+            .and_then(Value::as_i64)
+            .ok_or(AMOUNT_REFUSED)?
+    };
+    if !shape::amount_minor_ok(minor) {
+        return Err(AMOUNT_REFUSED);
+    }
+    Ok((minor, currency))
+}
+
+/// The form tag written into a payment's Stripe metadata. It hashes the form's
+/// stable key id (the one its Stripe key is stored under), so a rename, a move
+/// or a new respond link keeps the tag, and the id never reaches Stripe as is.
+/// The submit side recomputes it from the saved key's form tag the same way.
+fn payment_form_tag(form_tag: &str) -> String {
+    blake3::hash(format!("payment-form\n{form_tag}").as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+/// True when the request reached Luna over https, or the page was opened on
+/// this machine (`localhost`), where a secure page is not needed to try a payment.
+fn payment_link_is_secure(headers: &HeaderMap) -> bool {
+    if auth::request_is_https(headers) {
+        return true;
+    }
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1"
+    )
+}
+
+fn no_payment_key() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::BAD_REQUEST,
+        "This form needs a Stripe key before it can take payments.",
+    )
+}
+
+fn stripe_error(err: stripe::StripeError) -> (StatusCode, Json<Value>) {
+    let status = match err {
+        stripe::StripeError::BadAmount => StatusCode::BAD_REQUEST,
+        _ => StatusCode::BAD_GATEWAY,
+    };
+    json_error(status, err.message())
+}
+
+#[derive(Deserialize)]
+struct PaymentIntentBody {
+    /// The answers so far. Only a formula price reads them, and the server
+    /// keeps only the form's own questions before it does.
+    #[serde(default)]
+    answers: Value,
+    /// A payment this browser already started for this form. When it is still
+    /// open at the same price, it is handed back instead of starting a second.
+    #[serde(default)]
+    intent_id: Option<String>,
+}
+
+/// `POST /s/{token}/payment-intent` — start a Stripe payment for this respond
+/// link. The amount is worked out here from the form. The response carries the
+/// client secret the page confirms the card with, and the publishable key.
+async fn respond_payment_intent(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<PaymentIntentBody>,
+) -> Response {
+    let resolved = resolve_respond_link(&state, &addr, &token, &headers);
+    let (link_id, proof, res) = match resolved {
+        Err(e) => (String::new(), None, Err(e)),
+        Ok((link, proof)) => {
+            let ip = respondent_ip(&addr, &headers);
+            let secure = payment_link_is_secure(&headers);
+            let res =
+                payment_intent_inner(&state, &ip, &link, secure, body.answers, body.intent_id)
+                    .await
+                    .map(IntoResponse::into_response);
+            (link.id.clone(), proof, res)
+        }
+    };
+    crate::api::access::finish_public(res, &link_id, proof, &headers)
+}
+
+async fn payment_intent_inner(
+    state: &AppState,
+    ip: &str,
+    link: &db::AccessLinkRow,
+    secure: bool,
+    answers: Value,
+    intent_id: Option<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !state
+        .form_respond_limiter
+        .allow(&respond_key("payment", ip))
+    {
+        return Err(too_many_tries());
+    }
+    // Every intent is a charge attempt, so it spends the form's shared budget too.
+    if !state
+        .form_submit_limiter
+        .allow(&form_key(&link.drive_id, &link.path))
+    {
+        return Err(form_busy());
+    }
+    if !secure {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Payments only work on secure (https) links.",
+        ));
+    }
+    let form = {
+        let conn = state.db.lock().map_err(|_| index_busy())?;
+        resolve_form(&conn, &link.drive_id, &link.path)?
+    };
+    let doc = read_form_document(&form.path)?;
+    if let Some(message) = hard_closed_message(&doc) {
+        return Err(json_error(StatusCode::FORBIDDEN, message));
+    }
+    // A form with no payment question has nothing to charge, whatever the
+    // answers are, so say that before anything about the answers.
+    if question_ids_of_type(&doc, "payment").is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "This form has no payment.",
+        ));
+    }
+    if let Some(max) = form_max_responses(&doc) {
+        let count = open_store_read(&form.db)?
+            .map(|store| store.live_count())
+            .transpose()
+            .map_err(|_| answers_io_err())?
+            .unwrap_or(0);
+        // Nobody has paid yet, so a full form refuses here. A payment started
+        // before the form filled is still saved by the submit (see there).
+        if count >= max {
+            return Err(json_error(StatusCode::FORBIDDEN, full_text(&doc)));
+        }
+    }
+    let mut answers = match answers {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    keep_known_answers(&doc, &mut answers);
+    // The same checks and hidden-answer removal the submit uses, so the price
+    // shown here is the one a submit works out from these answers.
+    check_answers(&doc, &answers, None, true)?;
+    // Only a payment the respondent's logic shows can be charged: the submit
+    // asks for no payment for a hidden one.
+    let question = match visible_payments(&doc, &answers).as_slice() {
+        [] => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "This form takes no payment for these answers.",
+            ));
+        }
+        [only] => *only,
+        _ => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "This form has more than one payment. Luna can take one payment per response.",
+            ));
+        }
+    };
+    drop_hidden_answers(&doc, &mut answers);
+    let stored = load_payment_key(state, &form)?
+        .filter(|s| stripe_key::key_mode(s.key.as_str()) != stripe_key::KeyMode::Invalid)
+        .ok_or_else(no_payment_key)?;
+    let key = stored.key;
+    let publishable = question
+        .get("config")
+        .and_then(|c| c.get("publishableKey"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|k| stripe_key::publishable_key_ok(k))
+        .ok_or_else(no_payment_key)?
+        .to_string();
+    let today = local_ymd(crate::db::now_unix());
+    let (amount, currency) = payment_amount(question, &doc, &answers, &today)
+        .map_err(|message| json_error(StatusCode::BAD_REQUEST, message))?;
+    let response_currency = currency.clone();
+    let tag = payment_form_tag(&stored.form_tag);
+    // A payment this browser already started comes back as it is, so a reload
+    // or a second try never charges twice. Anything that no longer fits this
+    // form and price is left alone and a new payment starts below.
+    if let Some(earlier) = intent_id.as_deref().filter(|id| is_payment_id(id)) {
+        let fetch_key = key.clone();
+        let fetch_id = earlier.to_string();
+        let fetched = tokio::task::spawn_blocking(move || {
+            stripe::fetch_intent(fetch_key.as_str(), &fetch_id)
+        })
+        .await
+        .map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Luna could not start the payment. Try again.",
+            )
+        })?;
+        // Only an answer from Stripe that this payment is not usable starts a
+        // new one. A timeout or an outage must not hand a respondent who may
+        // already have paid a second payment.
+        let found = match fetched {
+            Ok(found) => Some(found),
+            Err(stripe::StripeError::Unexpected | stripe::StripeError::BadPaymentId) => None,
+            Err(err) => return Err(stripe_error(err)),
+        };
+        if let Some(found) = found {
+            let fits = found.amount == amount
+                && found.currency.eq_ignore_ascii_case(&currency)
+                && found.form.as_deref() == Some(tag.as_str());
+            if fits {
+                let paid = found.status == "succeeded";
+                let open = matches!(
+                    found.status.as_str(),
+                    "requires_payment_method" | "requires_confirmation" | "requires_action"
+                );
+                if paid || open {
+                    return Ok(Json(json!({
+                        "id": found.id,
+                        "paid": paid,
+                        "client_secret": found.client_secret,
+                        "amount": amount,
+                        "currency": response_currency,
+                        "publishable_key": publishable,
+                    })));
+                }
+            }
+        }
+    }
+    let idempotency = new_uuid();
+    let intent = tokio::task::spawn_blocking(move || {
+        stripe::create_intent(key.as_str(), amount, &currency, &tag, &idempotency)
+    })
+    .await
+    .map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Luna could not start the payment. Try again.",
+        )
+    })?
+    .map_err(stripe_error)?;
+    Ok(Json(json!({
+        "id": intent.id,
+        "paid": false,
+        "client_secret": intent.client_secret,
+        "amount": amount,
+        "currency": response_currency,
+        "publishable_key": publishable,
+    })))
+}
+
 #[derive(Deserialize)]
 struct MemberPictureCopy {
     drive_id: String,
@@ -2838,3 +4715,167 @@ mod tests;
 
 #[cfg(test)]
 mod http_tests;
+
+#[cfg(test)]
+mod payment_amount_tests {
+    use super::payment_amount;
+    use serde_json::{Map, Value, json};
+
+    const TODAY: &str = "2026-11-30";
+
+    fn form(variables: Value) -> Map<String, Value> {
+        json!({ "variables": variables })
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+
+    fn answers(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    fn fixed(currency: &str, minor: i64) -> Value {
+        json!({
+            "id": "p",
+            "type": "payment",
+            "config": {
+                "amountMode": "fixed",
+                "amountMinor": minor,
+                "currency": currency,
+                "publishableKey": "pk_test_example",
+            },
+        })
+    }
+
+    fn formula(currency: &str, source: &str) -> Value {
+        json!({
+            "id": "p",
+            "type": "payment",
+            "config": {
+                "amountMode": "formula",
+                "amountFormula": source,
+                "currency": currency,
+                "publishableKey": "pk_test_example",
+            },
+        })
+    }
+
+    #[test]
+    fn a_fixed_price_is_taken_as_stored() {
+        let none = form(json!([]));
+        assert_eq!(
+            payment_amount(&fixed("usd", 1250), &none, &answers(json!({})), TODAY),
+            Ok((1250, "usd".to_string()))
+        );
+        assert_eq!(
+            payment_amount(&fixed("JPY", 500), &none, &answers(json!({})), TODAY),
+            Ok((500, "jpy".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_client_sent_amount_cannot_change_a_fixed_price() {
+        let none = form(json!([]));
+        let sent = answers(json!({ "amount": 1, "amountMinor": 1, "q_1": 999 }));
+        assert_eq!(
+            payment_amount(&fixed("usd", 1250), &none, &sent, TODAY),
+            Ok((1250, "usd".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_fixed_price_out_of_range_is_refused() {
+        let none = form(json!([]));
+        let empty = answers(json!({}));
+        for minor in [0, -5, 100_000_000] {
+            assert_eq!(
+                payment_amount(&fixed("usd", minor), &none, &empty, TODAY),
+                Err("Luna could not work out the amount to pay.")
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_currency_is_refused() {
+        let question = json!({
+            "id": "p",
+            "type": "payment",
+            "config": { "amountMode": "fixed", "amountMinor": 1250 },
+        });
+        assert_eq!(
+            payment_amount(&question, &form(json!([])), &answers(json!({})), TODAY),
+            Err("Luna could not work out the amount to pay.")
+        );
+    }
+
+    #[test]
+    fn a_formula_is_worked_out_from_the_answers_in_cents() {
+        let none = form(json!([]));
+        let sent = answers(json!({ "q_1": 3 }));
+        assert_eq!(
+            payment_amount(&formula("usd", "{q_1} * 5"), &none, &sent, TODAY),
+            Ok((1500, "usd".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_zero_decimal_currency_uses_the_formula_result_as_is() {
+        let none = form(json!([]));
+        let sent = answers(json!({ "q_1": 3 }));
+        assert_eq!(
+            payment_amount(&formula("jpy", "{q_1} * 5"), &none, &sent, TODAY),
+            Ok((15, "jpy".to_string()))
+        );
+        assert_eq!(
+            payment_amount(&formula("JPY", "{q_1} * 5"), &none, &sent, TODAY),
+            Ok((15, "jpy".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_formula_can_read_a_variable() {
+        let with_fee = form(json!([{ "id": "v_fee", "expression": "2" }]));
+        let sent = answers(json!({ "q_1": 3 }));
+        assert_eq!(
+            payment_amount(
+                &formula("usd", "{q_1} * 5 + {v_fee}"),
+                &with_fee,
+                &sent,
+                TODAY
+            ),
+            Ok((1700, "usd".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_formula_result_is_rounded_to_the_nearest_minor_unit() {
+        let none = form(json!([]));
+        let sent = answers(json!({ "q_1": 1 }));
+        assert_eq!(
+            payment_amount(&formula("usd", "{q_1} / 3"), &none, &sent, TODAY),
+            Ok((33, "usd".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_formula_that_cannot_be_paid_is_refused() {
+        let none = form(json!([]));
+        let sent = answers(json!({ "q_1": 3 }));
+        let refused = Err("Luna could not work out the amount to pay.");
+        // A parse error, a zero or negative result, a missing answer (read as nothing),
+        // and a result above the largest payment.
+        for source in [
+            "{q_1} *",
+            "{q_1} * 0",
+            "{q_1} * -5",
+            "{q_2} * 5",
+            "{q_1} * 100000000",
+        ] {
+            assert_eq!(
+                payment_amount(&formula("usd", source), &none, &sent, TODAY),
+                refused,
+                "formula {source}"
+            );
+        }
+    }
+}

@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import SharePage from "./SharePage.jsx";
 import { getShareInfo } from "../lib/cloudSource.js";
-import { groupByStarter, unlockBackups } from "../lib/cloudUnlock.js";
-import { userRecordPart } from "@libreloom/ui/lib/cloud/cloudKeys.js";
+import { unlockBackups } from "../lib/cloudUnlock.js";
 
 vi.mock("../lib/cloudSource.js", async (importOriginal) => ({
   ...(await importOriginal()),
@@ -11,14 +10,10 @@ vi.mock("../lib/cloudSource.js", async (importOriginal) => ({
   shareSource: vi.fn(() => ({ lunaId: "l1", listRecords: vi.fn(), getPack: vi.fn() })),
 }));
 
-vi.mock("../lib/cloudUnlock.js", async (importOriginal) => {
-  const actual = await importOriginal();
-  return {
-    ...actual,
-    unlockBackups: vi.fn(),
-    groupByStarter: vi.fn(actual.groupByStarter),
-  };
-});
+vi.mock("../lib/cloudUnlock.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  unlockBackups: vi.fn(),
+}));
 
 const TOKEN = "c".repeat(43);
 const NOW = 1_800_000_000;
@@ -28,12 +23,11 @@ function setHash(value) {
   window.history.replaceState(null, "", `/share${value}`);
 }
 
-function userInfo(overrides = {}) {
+function info(overrides = {}) {
   return {
     luna_id: "l1",
     luna_name: "Home",
     sent_by: "max@example.com",
-    scope: { kind: "user", value: userRecordPart(OWNER_ID) },
     expires_at: NOW + 7 * 86400,
     ...overrides,
   };
@@ -66,61 +60,24 @@ describe("SharePage", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("This link has expired or was turned off.");
   });
 
-  it("shows the info line and the phishing line", async () => {
-    getShareInfo.mockResolvedValue(userInfo());
+  it("shows the info line and the approved phrase sentence", async () => {
+    getShareInfo.mockResolvedValue(info());
     render(<SharePage />);
     expect(await screen.findByText(/max@example.com shared backups from Home/)).toBeTruthy();
-    expect(screen.getByText("Type the recovery phrase of the person whose backups these are.")).toBeTruthy();
+    expect(
+      screen.getByText("Type your recovery phrase. It opens the backups you have access to, and your own private backups."),
+    ).toBeTruthy();
     expect(screen.getByText(/connect\.luna\.libreloom\.org/)).toBeTruthy();
   });
 
-  it("rejects a recovery phrase that belongs to someone else", async () => {
-    getShareInfo.mockResolvedValue(userInfo());
-    unlockBackups.mockResolvedValue({ userIds: ["someone-else"], backups: [] });
-    render(<SharePage />);
-    fireEvent.change(await screen.findByLabelText("Recovery phrase"), { target: { value: "one two three" } });
-    fireEvent.click(screen.getByRole("button", { name: "Unlock backups" }));
-    expect(
-      await screen.findByText(
-        "This recovery phrase belongs to someone else. Use the phrase of the person these backups were shared for.",
-      ),
-    ).toBeTruthy();
-  });
-
-  it("shows the browser after a successful unlock and Lock goes back", async () => {
-    getShareInfo.mockResolvedValue(userInfo());
-    unlockBackups.mockResolvedValue({ userIds: [OWNER_ID], backups: [] });
-    render(<SharePage />);
-    fireEvent.change(await screen.findByLabelText("Recovery phrase"), { target: { value: "one two three" } });
-    fireEvent.click(screen.getByRole("button", { name: "Unlock backups" }));
-    expect(await screen.findByText("Viewing shared backups.")).toBeTruthy();
-    expect(unlockBackups).toHaveBeenCalledWith(expect.anything(), "one two three", { requireLatest: true });
-    fireEvent.click(screen.getByRole("button", { name: "Lock" }));
-    expect(await screen.findByLabelText("Recovery phrase")).toBeTruthy();
-  });
-
-  it("keeps only the shared backup for a backup link", async () => {
-    getShareInfo.mockResolvedValue(
-      userInfo({ scope: { kind: "backup", value: "p1" }, sent_by: "Sam" }),
-    );
-    unlockBackups.mockResolvedValue({
-      userIds: [OWNER_ID],
-      backups: [{ protectionId: "p1", name: "Photos", startedBy: OWNER_ID, startedByName: "Alex", versions: [{ createdAt: NOW }] }],
-    });
-    render(<SharePage />);
-    expect(await screen.findByText("Type your recovery phrase.")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Recovery phrase"), { target: { value: "one two three" } });
-    fireEvent.click(screen.getByRole("button", { name: "Unlock backups" }));
-    await waitFor(() => expect(screen.getByText("Viewing shared backups.")).toBeTruthy());
-  });
-
-  it("drops a private backup that matches the link's scope, so no Private backups area shows", async () => {
-    getShareInfo.mockResolvedValue(userInfo({ scope: { kind: "backup", value: "p1" }, sent_by: "Sam" }));
+  it("shows everything the phrase opens, including private backups, after unlock", async () => {
+    getShareInfo.mockResolvedValue(info());
     unlockBackups.mockResolvedValue({
       userIds: [OWNER_ID],
       backups: [
+        { protectionId: "p1", name: "Photos", startedBy: OWNER_ID, startedByName: "Alex", versions: [{ createdAt: NOW }] },
         {
-          protectionId: "p1",
+          protectionId: "p2",
           name: "Private photos",
           startedBy: OWNER_ID,
           startedByName: "Alex",
@@ -132,10 +89,19 @@ describe("SharePage", () => {
     render(<SharePage />);
     fireEvent.change(await screen.findByLabelText("Recovery phrase"), { target: { value: "one two three" } });
     fireEvent.click(screen.getByRole("button", { name: "Unlock backups" }));
-    await waitFor(() => expect(screen.getByText("Viewing shared backups.")).toBeTruthy());
-    expect(groupByStarter).toHaveBeenLastCalledWith([]);
-    expect(screen.queryByRole("region", { name: "Private backups" })).toBeNull();
-    expect(screen.queryByText("Private backups")).toBeNull();
-    expect(screen.queryByText("Private photos")).toBeNull();
+    expect(await screen.findByText("Viewing shared backups.")).toBeTruthy();
+    expect(unlockBackups).toHaveBeenCalledWith(expect.anything(), "one two three", { requireLatest: true });
+    expect(screen.getByRole("region", { name: "Private backups" })).toBeTruthy();
+  });
+
+  it("Lock goes back to the phrase prompt", async () => {
+    getShareInfo.mockResolvedValue(info());
+    unlockBackups.mockResolvedValue({ userIds: [OWNER_ID], backups: [] });
+    render(<SharePage />);
+    fireEvent.change(await screen.findByLabelText("Recovery phrase"), { target: { value: "one two three" } });
+    fireEvent.click(screen.getByRole("button", { name: "Unlock backups" }));
+    expect(await screen.findByText("Viewing shared backups.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Lock" }));
+    expect(await screen.findByLabelText("Recovery phrase")).toBeTruthy();
   });
 });

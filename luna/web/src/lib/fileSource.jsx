@@ -56,6 +56,34 @@ export async function requireOk(res, fallback) {
 }
 
 /**
+ * @typedef {{ questionId: string, op: string, text?: string }} FormAnswerFilter
+ * @typedef {{ q?: string, filters?: FormAnswerFilter[], from?: string, to?: string }} FormAnswerQuery
+ */
+
+/**
+ * Put the search, filter and date-range params on a URL. Each filter goes out
+ * as one `filter=questionId:op:text` pair (the question id percent-encoded, the
+ * text raw, so lunad can split on the first two colons), so the list and the export apply
+ * the same conditions. Filters without a question or an operator are dropped.
+ * @param {URLSearchParams} params
+ * @param {FormAnswerQuery} [query]
+ * @returns {URLSearchParams}
+ */
+function applyAnswerQuery(params, query = {}) {
+  const q = String(query.q ?? "").trim();
+  if (q) params.set("q", q);
+  for (const f of query.filters ?? []) {
+    if (!f?.questionId || !f?.op) continue;
+    // The toolbar says "is"; lunad names that operator "equals".
+    const op = f.op === "is" ? "equals" : f.op;
+    params.append("filter", `${encodeURIComponent(f.questionId)}:${op}:${f.text ?? ""}`);
+  }
+  if (query.from) params.set("from", query.from);
+  if (query.to) params.set("to", query.to);
+  return params;
+}
+
+/**
  * One page of form answers. `total` counts live responses (edits don't add
  * one); `next_offset` is null on the last page. `revision` identifies the
  * answers file snapshot the page came from, when Luna sends one.
@@ -72,10 +100,19 @@ export async function requireOk(res, fallback) {
 /**
  * Per-question totals for the Responses tab. `values` holds one stored answer
  * value with how many responses carry it; text-ish questions only need
- * `answered`, so their values may be empty.
+ * `answered`, so their values may be empty. A grid sends `matrix` totals and a
+ * ranking sends `ranking` position totals instead of values.
  *
  * @typedef {{ value: unknown, count: number }} FormSummaryValue
- * @typedef {{ id: string, answered: number, values: FormSummaryValue[] }} FormSummaryQuestion
+ * @typedef {{ rows: string[], columns: string[], counts: number[][] }} FormSummaryMatrix
+ * @typedef {{ rows: Array<{ label: string, total: number, count: number }> }} FormSummaryRanking
+ * @typedef {{
+ *   id: string,
+ *   answered: number,
+ *   values: FormSummaryValue[],
+ *   matrix?: FormSummaryMatrix,
+ *   ranking?: FormSummaryRanking,
+ * }} FormSummaryQuestion
  * @typedef {{ total: number, questions: FormSummaryQuestion[] }} FormSummary
  */
 
@@ -107,15 +144,16 @@ export async function requireOk(res, fallback) {
  *   cancelUpload: (driveId: string, uploadId: string) => Promise<unknown>,
  *   cancelUploadUrl?: (uploadId: string) => { url: string, headers: Record<string, string> },
  *   officeSession: (driveId: string, path: string) => Promise<any>,
- *   formAnswers: (driveId: string, path: string, opts?: { offset?: number, limit?: number }) => Promise<FormAnswersPage>,
+ *   formAnswers: (driveId: string, path: string, opts?: FormAnswerQuery & { offset?: number, limit?: number }) => Promise<FormAnswersPage>,
  *   formResponses: (driveId: string, path: string) => Promise<object[]>,
  *   formResponseCount: (driveId: string, path: string) => Promise<number>,
  *   formSummary: (driveId: string, path: string) => Promise<FormSummary>,
  *   formUsage?: (driveId: string, path: string) => Promise<{ used_bytes: number, quota_bytes: number, free_bytes: number }>,
- *   formExportUrl?: (driveId: string, path: string) => string,
+ *   formExportUrl?: (driveId: string, path: string, opts?: FormAnswerQuery & { format?: "csv" | "xlsx" }) => string,
  *   formSqlite?: (driveId: string, path: string) => Promise<{ bytes: Uint8Array, revision: number }>,
  *   saveFormSqlite?: (driveId: string, path: string, bytes: Uint8Array, revision: number) => Promise<{ revision: number }>,
  *   deleteFormResponse: (driveId: string, path: string, id: string) => Promise<unknown>,
+ *   deleteFormResponses: (driveId: string, path: string, ids: string[]) => Promise<unknown>,
  *   clearFormResponses?: (driveId: string, path: string) => Promise<unknown>,
  *   copyFormPicture: (driveId: string, formPath: string, source: string) => Promise<string>,
  *   uploadFormPicture: (driveId: string, formPath: string, file: File) => Promise<string>,
@@ -352,10 +390,12 @@ export const driveSource = {
   cancelUpload: (_driveId, uploadId) => deleteJson(`/api/v1/uploads/${uploadId}`),
   officeSession: (driveId, path) =>
     postJson("/api/v1/office/session", { drive_id: driveId, path }),
-  formAnswers: async (driveId, path, { offset = null, limit = null } = {}) => {
+  /** @type {(driveId: string, path: string, opts?: FormAnswerQuery & { offset?: number, limit?: number }) => Promise<FormAnswersPage>} */
+  formAnswers: async (driveId, path, { offset = null, limit = null, ...query } = {}) => {
     const params = new URLSearchParams({ drive_id: driveId, path });
     if (Number.isFinite(offset)) params.set("offset", String(Math.max(0, Math.trunc(offset))));
     if (Number.isFinite(limit)) params.set("limit", String(Math.max(1, Math.trunc(limit))));
+    applyAnswerQuery(params, query);
     return answersPayload(
       await getJson(`/api/v1/forms/responses?${params.toString()}`),
     );
@@ -380,8 +420,13 @@ export const driveSource = {
     getJson(
       `/api/v1/forms/usage?drive_id=${encodeURIComponent(driveId)}&path=${encodeURIComponent(path)}`,
     ),
-  formExportUrl: (driveId, path) =>
-    `/api/v1/forms/export?drive_id=${encodeURIComponent(driveId)}&path=${encodeURIComponent(path)}&format=csv`,
+  /** @type {(driveId: string, path: string, opts?: FormAnswerQuery & { format?: "csv" | "xlsx" }) => string} */
+  formExportUrl: (driveId, path, { format = "csv", ...query } = {}) => {
+    const params = new URLSearchParams({ drive_id: driveId, path });
+    applyAnswerQuery(params, query);
+    params.set("format", format === "xlsx" ? "xlsx" : "csv");
+    return `/api/v1/forms/export?${params.toString()}`;
+  },
   formSqlite: async (driveId, path) => {
     const params = new URLSearchParams({ drive_id: driveId, path });
     const res = await apiFetch(`/api/v1/forms/sqlite?${params.toString()}`);
@@ -409,6 +454,14 @@ export const driveSource = {
     deleteJson(
       `/api/v1/forms/responses?drive_id=${encodeURIComponent(driveId)}&path=${encodeURIComponent(path)}&id=${encodeURIComponent(id)}`,
     ),
+  // One request for many answers. Ids go in the body, not the URL, so a long
+  // selection never runs into URL length limits.
+  deleteFormResponses: (driveId, path, ids) =>
+    postJson("/api/v1/forms/responses/delete", {
+      drive_id: driveId,
+      path,
+      ids: Array.from(ids, String),
+    }),
   clearFormResponses: (driveId, path) =>
     deleteJson(
       `/api/v1/forms/responses?drive_id=${encodeURIComponent(driveId)}&path=${encodeURIComponent(path)}&clear=1`,
@@ -560,14 +613,15 @@ export function shareSource({ token, password = "", kind = "folder", fileName = 
   /**
    * @param {string} _driveId
    * @param {string} path
-   * @param {{ offset?: number, limit?: number }} [opts]
+   * @param {FormAnswerQuery & { offset?: number, limit?: number }} [opts]
    */
-  async function fetchAnswers(_driveId, path, { offset = null, limit = null } = {}) {
+  async function fetchAnswers(_driveId, path, { offset = null, limit = null, ...query } = {}) {
     const params = new URLSearchParams();
     const p = rel(path);
     if (p) params.set("path", p);
     if (Number.isFinite(offset)) params.set("offset", String(Math.max(0, Math.trunc(offset))));
     if (Number.isFinite(limit)) params.set("limit", String(Math.max(1, Math.trunc(limit))));
+    applyAnswerQuery(params, query);
     const q = params.toString();
     return answersPayload(
       await getJson(`/s/${token}/responses${q ? `?${q}` : ""}`, { headers: headers() }),
@@ -681,11 +735,13 @@ export function shareSource({ token, password = "", kind = "folder", fileName = 
     formAnswers: fetchAnswers,
     formResponses: async (driveId, path) => (await fetchAnswers(driveId, path)).responses,
     formSummary: fetchSummary,
-    formExportUrl: (_driveId, path) => {
+    /** @type {(driveId: string, path: string, opts?: FormAnswerQuery & { format?: "csv" | "xlsx" }) => string} */
+    formExportUrl: (_driveId, path, { format = "csv", ...query } = {}) => {
       const params = new URLSearchParams();
       const p = rel(path);
       if (p) params.set("path", p);
-      params.set("format", "csv");
+      applyAnswerQuery(params, query);
+      params.set("format", format === "xlsx" ? "xlsx" : "csv");
       return `/s/${token}/export?${params.toString()}`;
     },
     formResponseCount: async (_driveId, path) => {
@@ -703,6 +759,12 @@ export function shareSource({ token, password = "", kind = "folder", fileName = 
       params.set("id", id);
       return deleteJson(`/s/${token}/responses?${params}`, { headers: headers() });
     },
+    deleteFormResponses: (_driveId, path, ids) =>
+      postJson(
+        `/s/${token}/responses/delete`,
+        { path: rel(path), ids: Array.from(ids, String) },
+        { headers: headers() },
+      ),
     copyFormPicture: async (_driveId, formPath, sourcePath) => {
       const data = await postJson(
         `/s/${token}/form-picture`,

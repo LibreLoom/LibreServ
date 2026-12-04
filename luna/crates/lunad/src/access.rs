@@ -359,6 +359,8 @@ pub fn repath_subjects_move(
     }
     // Backups follow the folder too, whether or not any grant moved.
     crate::backup::drive_backup::on_moved(conn, old_drive, &old_path, new_drive, &new_path);
+    // An email backup's sync row follows its file the same way.
+    crate::mailbak::registry::on_moved(conn, old_drive, &old_path, new_drive, &new_path);
     Ok(moved)
 }
 

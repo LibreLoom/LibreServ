@@ -75,6 +75,8 @@ function BackupRow({ backup, onOpen, onRun, running, onResume, resuming, member 
   // Paused (came back from a drive): its copies are fine, it waits for a Resume.
   const paused = backup.status === "paused";
   const ended = !active && !paused;
+  // A first cloud upload holds the backup; pressing Back up now would only be told it is busy.
+  const busy = running || backup.running || backup.state === "in_progress";
   return (
     <li>
       <BackupItem
@@ -112,8 +114,8 @@ function BackupRow({ backup, onOpen, onRun, running, onResume, resuming, member 
             variant="outline"
             surface="primary"
             size="sm"
-            loading={running}
-            disabled={running}
+            loading={busy}
+            disabled={busy}
             onClick={() => onRun(backup)}
           >
             Back up now

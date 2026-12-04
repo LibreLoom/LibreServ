@@ -221,8 +221,74 @@ pub fn unlock_drive(
     Ok(target)
 }
 
+/// What one look at a mounted encrypted drive found. The variants stay apart
+/// because each has a different thing to tell the person.
+enum IdentityLook {
+    Found(luna_core::marker::Marker),
+    /// The drive could not be mounted at all.
+    MountFailed(anyhow::Error),
+    /// Marker files are there, but none could be read.
+    MarkerFailed(anyhow::Error),
+    /// The drive is readable and is not Luna's: no marker, several, or a bad id.
+    NotLuna,
+}
+
+impl IdentityLook {
+    /// A failed read-only look is worth one attempt read-write: an ext4 or
+    /// SQLite journal from a drive that was pulled without ejecting can only
+    /// be replayed with write access.
+    fn needs_a_write(&self) -> bool {
+        matches!(
+            self,
+            IdentityLook::MountFailed(_) | IdentityLook::MarkerFailed(_)
+        )
+    }
+}
+
+/// Mount an already-opened container and read the drive identity inside it.
+fn read_identity(
+    manager: &DriveManager,
+    source: &Path,
+    target: &Path,
+    read_only: bool,
+) -> IdentityLook {
+    let mounted =
+        manager
+            .mounter()
+            .mount_typed(&source.to_string_lossy(), target, read_only, Some("ext4"));
+    if let Err(e) = mounted {
+        return IdentityLook::MountFailed(e);
+    }
+    if !manager.mounter().is_mounted(target) {
+        return IdentityLook::MountFailed(anyhow::anyhow!("not mounted"));
+    }
+    let markers = match luna_core::marker::read_markers(target) {
+        Ok(markers) => markers,
+        Err(e) => return IdentityLook::MarkerFailed(e.into()),
+    };
+    if markers.len() != 1 {
+        // read_markers skips a marker file it cannot open. A marker-shaped file
+        // with no readable identity is a read failure, not a foreign drive; a
+        // read-write mount may be able to recover its journal.
+        if markers.is_empty() && !luna_core::marker::find_markers(target).is_empty() {
+            return IdentityLook::MarkerFailed(anyhow::anyhow!("no readable drive identity"));
+        }
+        return IdentityLook::NotLuna;
+    }
+    let marker = markers.into_iter().next().unwrap().1;
+    if uuid::Uuid::parse_str(&marker.id).is_err() {
+        return IdentityLook::NotLuna;
+    }
+    IdentityLook::Found(marker)
+}
+
 /// Read an encrypted Luna drive's identity without registering it. A
-/// temporary read-only mount and mapper are always cleaned up first.
+/// temporary mount and mapper are always cleaned up first.
+///
+/// The first look is read-only. If that cannot read the identity, the drive is
+/// mounted once read-write, the way adding it will: a drive pulled without
+/// ejecting can need its journal replayed, and the person has already asked to
+/// add this drive.
 pub fn inspect_identity(
     manager: &DriveManager,
     partition: &str,
@@ -232,23 +298,13 @@ pub fn inspect_identity(
     let target = manager.foreign_mount_point(&temporary_id);
     manager.luks().open(partition, &temporary_id, password)?;
     let source = mapper_path(&temporary_id);
-    let result = (|| -> anyhow::Result<luna_core::marker::Marker> {
-        manager
-            .mounter()
-            .mount_typed(&source.to_string_lossy(), &target, true, Some("ext4"))?;
-        if !manager.mounter().is_mounted(&target) {
-            anyhow::bail!("not mounted");
+    let mut look = read_identity(manager, &source, &target, true);
+    if look.needs_a_write() {
+        if manager.mounter().is_mounted(&target) {
+            let _ = manager.mounter().unmount(&target);
         }
-        let markers = luna_core::marker::read_markers(&target)?;
-        if markers.len() != 1 {
-            anyhow::bail!("not exactly one drive identity");
-        }
-        let marker = markers.into_iter().next().unwrap().1;
-        if uuid::Uuid::parse_str(&marker.id).is_err() {
-            anyhow::bail!("invalid drive identity");
-        }
-        Ok(marker)
-    })();
+        look = read_identity(manager, &source, &target, false);
+    }
     let cleanup =
         || UnlockError::Other("Luna couldn't close the drive after checking it. Try again.".into());
     if manager.mounter().is_mounted(&target) && manager.mounter().unmount(&target).is_err() {
@@ -258,12 +314,24 @@ pub fn inspect_identity(
         return Err(cleanup());
     }
     let _ = std::fs::remove_dir(&target);
-    result.map_err(|e| {
-        tracing::warn!(error = %e, "could not read an encrypted drive's identity");
-        UnlockError::Other(
+    match look {
+        IdentityLook::Found(marker) => Ok(marker),
+        IdentityLook::MountFailed(e) => {
+            tracing::warn!(error = %e, "could not mount an encrypted drive to check it");
+            Err(UnlockError::Other(
+                "Luna couldn't open this drive to check it. Unplug it, plug it back in, and try again.".into(),
+            ))
+        }
+        IdentityLook::MarkerFailed(e) => {
+            tracing::warn!(error = %e, "could not read an encrypted drive's identity");
+            Err(UnlockError::Other(
+                "Luna found its files on this drive but couldn't read them. Unplug it, plug it back in, and try again.".into(),
+            ))
+        }
+        IdentityLook::NotLuna => Err(UnlockError::Other(
             "This doesn't look like a drive set up by Luna, so Luna can't add it.".into(),
-        )
-    })
+        )),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -645,6 +713,72 @@ mod tests {
             UnlockError::WrongPassword
         ));
         assert!(rig.luks.open.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_read_only_look_that_cannot_mount_is_tried_once_read_write() {
+        struct DirtyMounter(MockMounter);
+        impl Mounter for DirtyMounter {
+            fn mount(&self, source: &str, target: &Path, read_only: bool) -> anyhow::Result<()> {
+                if read_only {
+                    anyhow::bail!("cannot mount read-only");
+                }
+                self.0.mount(source, target, read_only)?;
+                let prefix = luna_core::marker::pick_prefix(target)?;
+                luna_core::marker::write_marker(
+                    target,
+                    &luna_core::marker::Marker::new(ID, "Photos"),
+                    &prefix,
+                )?;
+                Ok(())
+            }
+            fn is_mounted(&self, target: &Path) -> bool {
+                self.0.is_mounted(target)
+            }
+            fn unmount(&self, target: &Path) -> anyhow::Result<()> {
+                self.0.unmount(target)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let luks = Arc::new(MockLuks::default());
+        let manager = DriveManager::new(Arc::new(DirtyMounter(MockMounter::default())), dir.path())
+            .with_luks(luks.clone());
+        let marker = inspect_identity(&manager, "/dev/sdb1", "pw").unwrap();
+        assert_eq!(marker.id, ID);
+        assert_eq!(marker.label, "Photos");
+        assert_eq!(luks.count("open"), 1);
+        assert_eq!(luks.count("close"), 1);
+        assert!(luks.open.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_drive_that_does_not_mount_is_not_called_a_non_luna_drive() {
+        struct BrokenMounter(MockMounter);
+        impl Mounter for BrokenMounter {
+            fn mount(&self, _source: &str, _target: &Path, _read_only: bool) -> anyhow::Result<()> {
+                anyhow::bail!("mount failed")
+            }
+            fn is_mounted(&self, _target: &Path) -> bool {
+                false
+            }
+            fn unmount(&self, target: &Path) -> anyhow::Result<()> {
+                self.0.unmount(target)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let luks = Arc::new(MockLuks::default());
+        let manager =
+            DriveManager::new(Arc::new(BrokenMounter(MockMounter::default())), dir.path())
+                .with_luks(luks.clone());
+        let err = inspect_identity(&manager, "/dev/sdb1", "pw").unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains("couldn't open this drive to check it"),
+            "{text}"
+        );
+        assert!(!text.contains("doesn't look like"), "{text}");
+        assert_eq!(luks.count("close"), 1);
+        assert!(luks.open.lock().unwrap().is_empty());
     }
 
     #[test]

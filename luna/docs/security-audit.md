@@ -205,7 +205,7 @@ B2 stores both re-validate keys and confine to account/device namespaces; admin
 login is rate-limited, staff sessions are HttpOnly cookies (refused as Bearer)
 and hashed at rest, and `/admin/seed` is loopback-only without an explicit seed
 token; device tokens are hash-only and there is no reveal route;
-outbound HTTP clients (Resend, HIBP, providers) refuse redirects so credentials
+outbound HTTP clients (Nightmail, HIBP, providers) refuse redirects so credentials
 can't leak to a redirect target.
 
 **Frontends.** No `dangerouslySetInnerHTML`/`innerHTML`/`eval` sinks in shipped

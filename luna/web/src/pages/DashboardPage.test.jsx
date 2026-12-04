@@ -913,7 +913,7 @@ describe("DashboardPage", () => {
   });
 
   describe("Recents", () => {
-    it("lists recent files, folders and drives as one link each, with no kind labels", async () => {
+    it("lists recent files and folders, ignoring and purging drives", async () => {
       const now = Date.now();
       window.localStorage.setItem(
         "luna.recentItems.max",
@@ -934,21 +934,23 @@ describe("DashboardPage", () => {
       expect(within(card).getByText("Office")).toBeInTheDocument();
       expect(within(card).getByText("5 min ago")).toBeInTheDocument();
       expect(within(card).getByText("3 h ago")).toBeInTheDocument();
-      expect(within(card).getByText("2 days ago")).toBeInTheDocument();
+      expect(within(card).queryByText("2 days ago")).not.toBeInTheDocument();
 
       const links = within(card).getAllByRole("link");
       expect(links.map((a) => a.getAttribute("href"))).toEqual([
         "/files/d1?path=Documents&file=note.md",
         "/files/d1?path=Office",
-        "/files/d1",
       ]);
       expect(within(card).queryByRole("link", { name: /^Open$/i })).not.toBeInTheDocument();
-      expect(within(card).queryByText(/^(File|Folder)$/)).not.toBeInTheDocument();
+      expect(within(card).queryByText(/^(File|Folder|Drive)$/)).not.toBeInTheDocument();
+      expect(
+        JSON.parse(window.localStorage.getItem("luna.recentItems.max")).map((i) => i.kind),
+      ).toEqual(["file", "folder"]);
     });
 
-    it("shows at most six recent items", async () => {
+    it("shows at most 15 recent items", async () => {
       const now = Date.now();
-      const recents = Array.from({ length: 8 }, (_, i) => ({
+      const recents = Array.from({ length: 16 }, (_, i) => ({
         kind: "file",
         driveId: "d1",
         path: `Docs/file${i + 1}.txt`,
@@ -958,10 +960,9 @@ describe("DashboardPage", () => {
       renderDashboard();
       expect(await screen.findByText("file1.txt")).toBeInTheDocument();
       const card = recentsCard();
-      expect(within(card).getAllByRole("link")).toHaveLength(6);
-      expect(within(card).getByText("file6.txt")).toBeInTheDocument();
-      expect(within(card).queryByText("file7.txt")).not.toBeInTheDocument();
-      expect(within(card).queryByText("file8.txt")).not.toBeInTheDocument();
+      expect(within(card).getAllByRole("link")).toHaveLength(15);
+      expect(within(card).getByText("file15.txt")).toBeInTheDocument();
+      expect(within(card).queryByText("file16.txt")).not.toBeInTheDocument();
     });
 
     it("hides the Recents card when there is nothing to resume", async () => {

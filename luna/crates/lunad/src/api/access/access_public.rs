@@ -289,7 +289,7 @@ pub(super) async fn public_root(
     headers: HeaderMap,
 ) -> Response {
     if prefers_html(&headers) && query.download.unwrap_or(0) == 0 && query.meta.unwrap_or(0) == 0 {
-        return crate::system::staticweb::handle("");
+        return crate::system::staticweb::handle_share_page();
     }
     let ip = crate::api::auth::client_ip(&addr, &headers).to_string();
     run_public(&state, &addr, &token, &headers, async |state, link| {

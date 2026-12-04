@@ -487,13 +487,13 @@ pub fn run_all(
     active_states(db, now) != before
 }
 
-/// Turns off the share links of each person whose revocation Luna Connect has not confirmed yet.
-/// A call that fails stays pending, so the next sweep tries it again.
+/// Turns off the Luna's live share link for each person whose revocation Luna Connect has not
+/// confirmed yet. A call that fails stays pending, so the next sweep tries it again.
 pub fn revoke_pending_share_links(db: &crate::Db, store: &dyn CloudStore) {
     let pending = match db::pending_share_revokes(&lock(db)) {
         Ok(pending) => pending,
         Err(err) => {
-            tracing::warn!(error = %err, "could not list share links to turn off");
+            tracing::warn!(error = %err, "could not list the share link to turn off");
             return;
         }
     };
@@ -934,10 +934,7 @@ pub fn delete(db: &crate::Db, id: &str, store: &dyn CloudStore, now: i64) -> any
     let conn = lock(db);
     db::delete_protection(&conn, id)?;
     db::set_meta(&conn, &deleted_key(id), &now.to_string())?;
-    conn.execute(
-        "DELETE FROM backup_keys WHERE protection_id = ?1",
-        params![id],
-    )?;
+    db::delete_backup_keys(&conn, id)?;
     // Its reader lists and any pending rotation go too; left behind, a re-seal would look for key
     // rows that no longer exist and never finish.
     conn.execute(

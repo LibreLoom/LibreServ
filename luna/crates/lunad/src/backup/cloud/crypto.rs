@@ -387,7 +387,7 @@ fn mldsa_seed(seed: &[u8; 32]) -> [u8; 32] {
 }
 
 /// A signing key: an Ed25519 key and an ML-DSA-65 key, both made from one 32-byte seed. Its secret is
-/// never shown to a person; it lives in Luna's database and drives. A signature carries both
+/// never shown to a person; it lives in Luna's secrets store and drives. A signature carries both
 /// halves and is valid only if both verify, so a forger must break Ed25519 and ML-DSA.
 pub struct Signer {
     key: SigningKey,

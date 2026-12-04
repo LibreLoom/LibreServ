@@ -7,16 +7,32 @@
  * are the only translation.
  *
  *   form (Y.Map)
- *     passthrough  JSON of unknown top-level keys
  *     version
  *     title, description   Y.Text
- *     settings     Y.Map of primitives + a passthrough string
+ *     settings     Y.Map of primitives
  *     questions    Y.Array of Y.Map
- *       v, id, type, required, image, passthrough
+ *       v, id, type, required, image
  *       label, help, imageAlt   Y.Text
- *       config        Y.Map: allowOther, min, max, passthrough,
- *                     options -> Y.Array of Y.Map { id, label: Y.Text }
- *       logic         Y.Map: questionId, equals
+ *       config        Y.Map: the scalar options (CONFIG_SCALARS: allowOther, min, max,
+ *                     placeholder, mask, maxLength, step ... text options are Y.Text),
+ *                     options, rows, columns -> Y.Array of Y.Map { id, label: Y.Text }
+ *                     (rows and columns are the matrix question's two lists)
+ *       logic         Y.Map: conditions (the rule's Group as one JSON string, so
+ *                     two people editing one rule last-writer-wins on the whole
+ *                     rule), actions (Y.Array of strings, so toggles merge)
+ *     variables    Y.Array of Y.Map { id, name: Y.Text, expression: Y.Text },
+ *                  so two people editing different variables never clobber
+ *                  each other and two people typing in one formula merge
+ *       width        "half" only; a full-width question has no key
+ *       afterSection string only; "continue" (the default) has no key
+ *       config.routes  Y.Map<string, string>: option label -> section id or "submit"
+ *       config.url     string: the video link of a video question
+ *       hideLabel      true only; helpPosition "above" only (default "below");
+ *       prefill        Y.Text: the typed starting answer
+ *     any other key (config.rows ...)
+ *       is its own entry on the map that owns it. Objects become Y.Map and
+ *       lists become Y.Array, so two people changing different keys, or
+ *       different entries of one list, never overwrite each other.
  *
  * Every piece of text people type is a Y.Text, so two people typing in the
  * same field merge instead of overwriting each other. Option ids only live
@@ -29,8 +45,10 @@
  */
 
 import * as Y from "yjs";
+import { sanitizeLogic } from "./formLogic.js";
 import {
   canonicalSettings,
+  cleanVariables,
   parseFormDocument,
   serializeFormDocument,
 } from "./formDocument.js";
@@ -53,7 +71,7 @@ import {
 /**
  * A `.lunaform` document. Every field is optional because it comes off the
  * drive: `parseFormDocument` fills the gaps, and unknown top-level keys ride
- * along in `passthrough` so a newer Luna's fields survive a save here.
+ * along as their own map entries so a newer Luna's fields survive a save here.
  *
  * @typedef {{
  *   version?: number,
@@ -70,24 +88,111 @@ import {
  * option list when a type change stops taking choices; `logic: null` clears
  * skip logic. Every field is optional — only what is present gets written.
  *
+ * `width` is "full" or "half"; `afterSection` is "continue", "submit" or a
+ * section id. `config.routes` replaces the whole option-to-section map, and
+ * null clears it.
+ *
  * @typedef {{
  *   label?: string,
  *   help?: string,
  *   imageAlt?: string,
+ *   hideLabel?: boolean | null,
+ *   helpPosition?: "above" | "below" | null,
+ *   prefill?: string | null,
  *   type?: string,
  *   required?: boolean,
  *   image?: string,
- *   config?: QuestionConfig | null,
+ *   width?: "full" | "half" | null,
+ *   afterSection?: string | null,
+ *   config?: (QuestionConfig & { routes?: Record<string, string> | null, url?: string | null, [key: string]: unknown }) | null,
  *   logic?: QuestionLogic | null,
+ *   [key: string]: unknown,
  * }} QuestionPatch
  */
 
-/** The config fields `patchFormQuestion` copies straight onto the map. */
-const CONFIG_PATCH_KEYS = /** @type {const} */ (["allowOther", "min", "max"]);
+/**
+ * One row per scalar config option. `text` is a Y.Text, so typed words merge.
+ * `bool` is stored only when true. `number` is stored when finite, and above
+ * zero when `positive`. `enum` is stored only when it is one of `values` and
+ * not `fallback`, the default that has no key. `string` is a plain string
+ * (a code or a key, not typed prose, so it is not a Y.Text). A patch with null,
+ * "" or false removes the key. A new scalar option is a new row here.
+ * @typedef {{
+ *   key: string,
+ *   kind: "text" | "string" | "bool" | "number" | "enum",
+ *   positive?: boolean,
+ *   integer?: boolean,
+ *   values?: string[],
+ *   fallback?: string,
+ * }} ScalarRow
+ */
+/** @type {ScalarRow[]} */
+const CONFIG_SCALARS = [
+  { key: "allowOther", kind: "bool" },
+  { key: "min", kind: "number" },
+  { key: "max", kind: "number" },
+  { key: "placeholder", kind: "text" },
+  { key: "mask", kind: "text" },
+  { key: "minLabel", kind: "text" },
+  { key: "maxLabel", kind: "text" },
+  { key: "maxLength", kind: "number", positive: true },
+  { key: "step", kind: "number", positive: true },
+  { key: "multiline", kind: "bool" },
+  { key: "includeTime", kind: "bool" },
+  { key: "noPast", kind: "bool" },
+  { key: "noFuture", kind: "bool" },
+  { key: "prefillToday", kind: "bool" },
+  { key: "shuffle", kind: "bool" },
+  { key: "maxFiles", kind: "number", positive: true },
+  { key: "maxFileMb", kind: "number", positive: true },
+  { key: "allowedFiles", kind: "enum", values: ["images", "pdf", "both"], fallback: "both" },
+  // Payment question. amountMinor is whole smallest units (1250 is 12.50 dollars, 500 is 500 yen),
+  // never a float, and above zero. The builder and lunad both read this one field.
+  { key: "amountMode", kind: "enum", values: ["fixed", "formula"], fallback: "fixed" },
+  { key: "amountMinor", kind: "number", positive: true, integer: true },
+  { key: "amountFormula", kind: "text" },
+  { key: "currency", kind: "string" },
+  { key: "publishableKey", kind: "string" },
+];
 
-const QUESTION_KEYS = ["v", "id", "type", "label", "help", "required", "image", "imageAlt", "config", "logic"];
-const CONFIG_KEYS = ["options", "allowOther", "min", "max"];
-const SETTING_KEYS = ["responseLimit", "allowEdits", "collecting", "thankYou", "closeOn", "maxResponses"];
+const QUESTION_KEYS = [
+  "v", "id", "type", "label", "help", "required", "image", "imageAlt", "width", "afterSection", "config", "logic",
+  "hideLabel", "helpPosition", "prefill",
+];
+/** Config lists of plain labels. Each is a Y.Array of Y.Map { id, label: Y.Text }. */
+const LIST_KEYS = ["options", "rows", "columns"];
+/** The id list that goes with each list key. It only exists on a read for the builder; it is never stored. */
+const LIST_ID_KEYS = { options: "optionIds", rows: "rowIds", columns: "columnIds" };
+const CONFIG_KEYS = [
+  ...LIST_KEYS,
+  ...Object.values(LIST_ID_KEYS),
+  "routes",
+  "url",
+  ...CONFIG_SCALARS.map((row) => row.key),
+];
+/** The only section-routing target that is not a section id. */
+const SUBMIT = "submit";
+/** The default `afterSection`; stored as no key at all. */
+const CONTINUE = "continue";
+const SETTING_KEYS = [
+  "responseLimit",
+  "allowEdits",
+  "collecting",
+  "thankYou",
+  "closeOn",
+  "maxResponses",
+  "submitText",
+  "redirectUrl",
+  "allowRefill",
+  "refillText",
+  "prefillFromUrl",
+  "autoDeleteDays",
+  "closedMessage",
+  "fullMessage",
+  "autoSave",
+];
+const FORM_KEYS = ["version", "title", "description", "settings", "variables", "questions"];
+const VARIABLE_KEYS = ["id", "name", "expression"];
 
 function isObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -148,29 +253,122 @@ function setTextField(map, key, text) {
 }
 
 /**
+ * A plain JSON value as Yjs types: objects become Y.Map and lists become
+ * Y.Array, so concurrent edits to different keys or entries merge.
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function toY(value) {
+  if (Array.isArray(value)) {
+    const list = new Y.Array();
+    const items = value.filter((item) => item !== undefined).map(toY);
+    if (items.length) list.push(items);
+    return list;
+  }
+  if (isObject(value)) {
+    const map = new Y.Map();
+    for (const [key, item] of Object.entries(value)) {
+      if (item !== undefined) map.set(key, toY(item));
+    }
+    return map;
+  }
+  return value;
+}
+
+/**
+ * The plain JSON a value written with `toY` stands for.
+ * @param {unknown} value
+ * @returns {any}
+ */
+function fromY(value) {
+  if (value instanceof Y.Array) return value.toArray().map(fromY);
+  if (value instanceof Y.Map) {
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    value.forEach((item, key) => {
+      out[key] = fromY(item);
+    });
+    return out;
+  }
+  if (value instanceof Y.Text) return value.toString();
+  return value;
+}
+
+/**
+ * Write every key of `obj` that is not in `known` onto `map`, each as its
+ * own entry. A key that was on the map but is no longer in `obj` is removed.
+ * @param {Y.Map<unknown>} map
  * @param {Record<string, unknown>} obj
  * @param {string[]} known
  */
-function extrasOf(obj, known) {
-  const skip = new Set([...known, "passthrough"]);
-  /** @type {Record<string, unknown>} */
-  const extras = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (!skip.has(key)) extras[key] = value;
+function writeExtras(map, obj, known) {
+  const skip = new Set(known);
+  for (const key of [...map.keys()]) {
+    if (!skip.has(key) && !(key in obj)) map.delete(key);
   }
-  return Object.keys(extras).length ? JSON.stringify(extras) : "";
+  for (const [key, value] of Object.entries(obj)) {
+    if (!skip.has(key) && value !== undefined) map.set(key, toY(value));
+  }
 }
 
-/** @param {Y.Map<unknown>} map */
-function readPassthrough(map) {
-  const raw = map.get("passthrough");
-  if (typeof raw !== "string" || !raw) return {};
+/**
+ * Every entry of `map` that is not in `known`, as plain JSON.
+ * @param {Y.Map<unknown>} map
+ * @param {string[]} known
+ * @returns {Record<string, any>}
+ */
+function readExtras(map, known) {
+  const skip = new Set(known);
+  /** @type {Record<string, any>} */
+  const out = {};
+  map.forEach((value, key) => {
+    if (!skip.has(key)) out[key] = fromY(value);
+  });
+  return out;
+}
+
+/**
+ * Is this a logic group (`{ type: "group", items: [...] }`)?
+ * @param {any} value
+ */
+function isGroup(value) {
+  return isObject(value) && value.type === "group" && Array.isArray(value.items);
+}
+
+/**
+ * A question's `logic` as Yjs, or null when it holds no rule. The conditions
+ * are stored as one JSON string; the actions as a Y.Array of strings.
+ * @param {any} logic
+ */
+function buildLogic(logic) {
+  if (!isObject(logic) || !isGroup(logic.conditions) || !Array.isArray(logic.actions)) return null;
+  const map = new Y.Map();
+  map.set("conditions", JSON.stringify(logic.conditions));
+  const actions = new Y.Array();
+  const list = logic.actions.filter((action) => typeof action === "string");
+  if (list.length) actions.push(list);
+  map.set("actions", actions);
+  return map;
+}
+
+/**
+ * The plain `{ conditions, actions }` a logic map stands for, or null when the
+ * conditions are not valid JSON for a group or the actions are not a list.
+ * @param {Y.Map<unknown>} map
+ * @returns {{ conditions: any, actions: string[] } | null}
+ */
+function readLogic(map) {
+  const text = map.get("conditions");
+  const actions = map.get("actions");
+  if (typeof text !== "string" || !(actions instanceof Y.Array)) return null;
+  let conditions;
   try {
-    const parsed = JSON.parse(raw);
-    return isObject(parsed) ? parsed : {};
+    conditions = JSON.parse(text);
   } catch {
-    return {};
+    return null;
   }
+  if (!isGroup(conditions)) return null;
+  return { conditions, actions: actions.toArray().filter((action) => typeof action === "string") };
 }
 
 /** @param {{ id?: string, label: string }} option */
@@ -200,21 +398,97 @@ function optionEntries(raw) {
     .filter(Boolean);
 }
 
+/**
+ * Option label -> target as a Y.Map, or null when there is no route to keep.
+ * Blank labels and targets are dropped.
+ * @param {unknown} raw
+ */
+function buildRoutes(raw) {
+  if (!isObject(raw)) return null;
+  const entries = Object.entries(raw).filter(
+    ([option, target]) => option && typeof target === "string" && target,
+  );
+  if (!entries.length) return null;
+  const map = new Y.Map();
+  for (const [option, target] of entries) map.set(option, target);
+  return map;
+}
+
+/** @param {Y.Map<unknown>} routes */
+function readRoutes(routes) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  routes.forEach((target, option) => {
+    if (typeof target === "string") out[option] = target;
+  });
+  return out;
+}
+
+/**
+ * The labels of a question's options, read from its config map.
+ * @param {Y.Map<unknown>} config
+ * @returns {string[]}
+ */
+function optionLabels(config) {
+  const list = config.get("options");
+  if (!(list instanceof Y.Array)) return [];
+  return list.toArray().filter((o) => o instanceof Y.Map).map((o) => textOf(o.get("label")));
+}
+
+/**
+ * Does `value` belong in the doc for this row? Anything else is not stored.
+ * @param {ScalarRow} row
+ * @param {unknown} value
+ */
+function scalarStored(row, value) {
+  if (row.kind === "text" || row.kind === "string") return typeof value === "string" && value !== "";
+  if (row.kind === "bool") return value === true;
+  if (row.kind === "number") {
+    return typeof value === "number" && Number.isFinite(value) && (!row.positive || value > 0) && (!row.integer || Number.isInteger(value));
+  }
+  return typeof value === "string" && (row.values ?? []).includes(value) && value !== row.fallback;
+}
+
+/**
+ * Write one scalar config option, or remove its key when the value is not stored.
+ * @param {Y.Map<unknown>} config
+ * @param {ScalarRow} row
+ * @param {unknown} value
+ */
+function setConfigScalar(config, row, value) {
+  if (!scalarStored(row, value)) config.delete(row.key);
+  else if (row.kind === "text") setTextField(config, row.key, String(value));
+  else config.set(row.key, value);
+}
+
+/**
+ * Read every stored scalar config option into `out` as a plain value.
+ * @param {Y.Map<unknown>} config
+ * @param {Record<string, unknown>} out
+ */
+function readConfigScalars(config, out) {
+  for (const row of CONFIG_SCALARS) {
+    const value = row.kind === "text" ? textOf(config.get(row.key)) : config.get(row.key);
+    if (scalarStored(row, value)) out[row.key] = value;
+  }
+}
+
 /** A fresh config map — writes only, safe before integration. */
 function buildConfig(src) {
   const raw = isObject(src) ? src : {};
   const config = new Y.Map();
-  const extras = extrasOf(raw, CONFIG_KEYS);
-  if (extras) config.set("passthrough", extras);
-  if (Array.isArray(raw.options)) {
+  writeExtras(config, raw, CONFIG_KEYS);
+  for (const key of LIST_KEYS) {
+    if (!Array.isArray(raw[key])) continue;
     const list = new Y.Array();
-    const entries = optionEntries(raw.options);
+    const entries = optionEntries(raw[key]);
     if (entries.length) list.push(entries.map(buildOption));
-    config.set("options", list);
+    config.set(key, list);
   }
-  if (raw.allowOther === true) config.set("allowOther", true);
-  if (typeof raw.min === "number" && Number.isFinite(raw.min)) config.set("min", raw.min);
-  if (typeof raw.max === "number" && Number.isFinite(raw.max)) config.set("max", raw.max);
+  for (const row of CONFIG_SCALARS) setConfigScalar(config, row, raw[row.key]);
+  if (typeof raw.url === "string" && raw.url) config.set("url", raw.url);
+  const routes = buildRoutes(raw.routes);
+  if (routes) config.set("routes", routes);
   return config;
 }
 
@@ -226,8 +500,7 @@ function buildConfig(src) {
 export function buildQuestion(question) {
   const src = isObject(question) ? question : {};
   const map = new Y.Map();
-  const extras = extrasOf(src, QUESTION_KEYS);
-  if (extras) map.set("passthrough", extras);
+  writeExtras(map, src, QUESTION_KEYS);
   map.set("v", typeof src.v === "number" ? src.v : 1);
   map.set("id", typeof src.id === "string" ? src.id : "");
   map.set("type", typeof src.type === "string" ? src.type : "short_text");
@@ -235,16 +508,19 @@ export function buildQuestion(question) {
   map.set("help", new Y.Text(typeof src.help === "string" ? src.help : ""));
   if (src.required === true) map.set("required", true);
   if (typeof src.image === "string" && src.image) map.set("image", src.image);
+  if (src.width === "half") map.set("width", "half");
+  if (typeof src.afterSection === "string" && src.afterSection && src.afterSection !== CONTINUE) {
+    map.set("afterSection", src.afterSection);
+  }
   if (typeof src.imageAlt === "string" && src.imageAlt) {
     map.set("imageAlt", new Y.Text(src.imageAlt));
   }
+  if (src.hideLabel === true) map.set("hideLabel", true);
+  if (src.helpPosition === "above") map.set("helpPosition", "above");
+  if (typeof src.prefill === "string" && src.prefill) map.set("prefill", new Y.Text(src.prefill));
   map.set("config", buildConfig(src.config));
-  if (isObject(src.logic) && typeof src.logic.questionId === "string" && src.logic.questionId) {
-    const logic = new Y.Map();
-    logic.set("questionId", src.logic.questionId);
-    logic.set("equals", src.logic.equals == null ? "" : String(src.logic.equals));
-    map.set("logic", logic);
-  }
+  const logic = buildLogic(src.logic);
+  if (logic) map.set("logic", logic);
   return map;
 }
 
@@ -254,18 +530,22 @@ export function buildQuestion(question) {
  */
 function readConfig(config, withIds) {
   /** @type {Record<string, unknown>} */
-  const out = { ...readPassthrough(config) };
-  const options = config.get("options");
-  if (options instanceof Y.Array) {
-    const list = options.toArray().filter((o) => o instanceof Y.Map);
-    out.options = list.map((o) => textOf(o.get("label")));
-    if (withIds) out.optionIds = list.map((o) => String(o.get("id") || ""));
+  const out = readExtras(config, CONFIG_KEYS);
+  for (const key of LIST_KEYS) {
+    const list = config.get(key);
+    if (!(list instanceof Y.Array)) continue;
+    const items = list.toArray().filter((o) => o instanceof Y.Map);
+    out[key] = items.map((o) => textOf(o.get("label")));
+    if (withIds) out[LIST_ID_KEYS[key]] = items.map((o) => String(o.get("id") || ""));
   }
-  if (config.get("allowOther") === true) out.allowOther = true;
-  const min = config.get("min");
-  const max = config.get("max");
-  if (typeof min === "number") out.min = min;
-  if (typeof max === "number") out.max = max;
+  readConfigScalars(config, out);
+  const url = config.get("url");
+  if (typeof url === "string" && url) out.url = url;
+  const routes = config.get("routes");
+  if (routes instanceof Y.Map) {
+    const plain = readRoutes(routes);
+    if (Object.keys(plain).length) out.routes = plain;
+  }
   return out;
 }
 
@@ -276,7 +556,7 @@ function readConfig(config, withIds) {
 function readQuestion(map, withIds) {
   /** @type {Record<string, unknown>} */
   const out = {
-    ...readPassthrough(map),
+    ...readExtras(map, QUESTION_KEYS),
     v: typeof map.get("v") === "number" ? map.get("v") : 1,
     id: typeof map.get("id") === "string" ? map.get("id") : "",
     type: typeof map.get("type") === "string" ? map.get("type") : "short_text",
@@ -287,16 +567,21 @@ function readQuestion(map, withIds) {
   if (help) out.help = help;
   const image = map.get("image");
   if (typeof image === "string" && image) out.image = image;
+  if (map.get("width") === "half") out.width = "half";
+  if (map.get("hideLabel") === true) out.hideLabel = true;
+  if (map.get("helpPosition") === "above") out.helpPosition = "above";
+  const prefill = textOf(map.get("prefill"));
+  if (prefill) out.prefill = prefill;
+  const afterSection = map.get("afterSection");
+  if (typeof afterSection === "string" && afterSection) out.afterSection = afterSection;
   const imageAlt = textOf(map.get("imageAlt"));
   if (imageAlt) out.imageAlt = imageAlt;
   const config = map.get("config");
   out.config = config instanceof Y.Map ? readConfig(config, withIds) : {};
   const logic = map.get("logic");
-  if (logic instanceof Y.Map && typeof logic.get("questionId") === "string") {
-    out.logic = {
-      questionId: logic.get("questionId"),
-      equals: logic.get("equals") == null ? "" : String(logic.get("equals")),
-    };
+  if (logic instanceof Y.Map) {
+    const plain = readLogic(logic);
+    if (plain) out.logic = plain;
   }
   return out;
 }
@@ -305,8 +590,7 @@ function readQuestion(map, withIds) {
 function buildSettings(src) {
   const canon = canonicalSettings(src);
   const settings = new Y.Map();
-  const extras = extrasOf(canon, SETTING_KEYS);
-  if (extras) settings.set("passthrough", extras);
+  writeExtras(settings, canon, SETTING_KEYS);
   for (const key of SETTING_KEYS) {
     // Empty string and null are real defaults — keep them so a re-read
     // canonicalizes the same way parseFormDocument does. maxResponses
@@ -317,12 +601,42 @@ function buildSettings(src) {
   return settings;
 }
 
+/**
+ * A fresh variable map. Writes only, so it is safe before insertion; every
+ * piece of text is a Y.Text.
+ * @param {{ id: string, name?: string, expression?: string }} variable
+ */
+function buildVariable(variable) {
+  const map = new Y.Map();
+  writeExtras(map, variable, VARIABLE_KEYS);
+  map.set("id", variable.id);
+  map.set("name", new Y.Text(variable.name ?? ""));
+  map.set("expression", new Y.Text(variable.expression ?? ""));
+  return map;
+}
+
+/** @param {unknown} list */
+function readVariables(list) {
+  if (!(list instanceof Y.Array)) return [];
+  return cleanVariables(
+    list
+      .toArray()
+      .filter((item) => item instanceof Y.Map)
+      .map((item) => ({
+        ...readExtras(item, VARIABLE_KEYS),
+        id: item.get("id"),
+        name: textOf(item.get("name")),
+        expression: textOf(item.get("expression")),
+      })),
+  );
+}
+
 /** @param {Y.Map<unknown>} settings */
 function readSettings(settings) {
   /** @type {Record<string, unknown>} */
-  const raw = { ...readPassthrough(settings) };
+  const raw = {};
   settings.forEach((value, key) => {
-    if (key !== "passthrough") raw[key] = value;
+    raw[key] = fromY(value);
   });
   if (raw.maxResponses === 0) raw.maxResponses = null;
   return canonicalSettings(raw);
@@ -337,13 +651,15 @@ export function writeForm(ydoc, doc) {
   const map = formMap(ydoc);
   const src = isObject(doc) ? doc : {};
   ydoc.transact(() => {
-    const extras = extrasOf(src, ["version", "title", "description", "settings", "questions"]);
-    if (extras) map.set("passthrough", extras);
-    else map.delete("passthrough");
+    writeExtras(map, src, FORM_KEYS);
     map.set("version", typeof src.version === "number" ? src.version : 1);
     map.set("title", new Y.Text(typeof src.title === "string" ? src.title : ""));
     map.set("description", new Y.Text(typeof src.description === "string" ? src.description : ""));
     map.set("settings", buildSettings(src.settings));
+    const variables = new Y.Array();
+    const vars = cleanVariables(src.variables);
+    if (vars.length) variables.push(vars.map(buildVariable));
+    map.set("variables", variables);
     const questions = new Y.Array();
     const list = Array.isArray(src.questions) ? src.questions.filter(isObject) : [];
     if (list.length) questions.push(list.map(buildQuestion));
@@ -356,23 +672,29 @@ export function writeForm(ydoc, doc) {
  * `withIds` adds `config.optionIds` for the builder; never serialize that.
  * @param {Y.Doc} ydoc
  * @param {{ withIds?: boolean }} [opts]
+ * @returns {Record<string, any> | null}
  */
 export function readForm(ydoc, { withIds = false } = {}) {
   return readFormWith(ydoc, (question) => readQuestion(question, withIds));
 }
 
-/** @param {Y.Doc} ydoc @param {(question: Y.Map<unknown>) => Record<string, unknown>} read */
+/**
+ * @param {Y.Doc} ydoc
+ * @param {(question: Y.Map<unknown>) => Record<string, unknown>} read
+ * @returns {Record<string, any> | null}
+ */
 function readFormWith(ydoc, read) {
   const map = formMap(ydoc);
   if (map.size === 0) return null;
   const settings = map.get("settings");
   const questions = map.get("questions");
   return {
-    ...readPassthrough(map),
+    ...readExtras(map, FORM_KEYS),
     version: typeof map.get("version") === "number" ? map.get("version") : 1,
     title: textOf(map.get("title")),
     description: textOf(map.get("description")),
     settings: settings instanceof Y.Map ? readSettings(settings) : canonicalSettings(null),
+    variables: readVariables(map.get("variables")),
     questions: questions instanceof Y.Array
       ? questions
         .toArray()
@@ -502,19 +824,63 @@ function questionMap(ydoc, id) {
 }
 
 /**
- * Drop skip rules that can no longer fire: the question they depend on is
- * gone or no longer comes before them.
+ * Is `target` a place a section can send people: "submit", or the id of a
+ * section that is still in the form? Backward jumps are fine.
+ * @param {ReadonlySet<unknown>} sections
+ * @param {unknown} target
+ */
+function isSectionTarget(sections, target) {
+  return target === SUBMIT || (typeof target === "string" && sections.has(target));
+}
+
+/**
+ * Drop section routing that can no longer be followed. A question's
+ * `afterSection` resets to "continue" when its section is gone, and an option
+ * route is deleted when its section is gone or when its option label is no
+ * longer in `config.options`. Items on a removed section stay where they are.
  * @param {Y.Doc} ydoc
  */
-function pruneLogic(ydoc) {
+function pruneSectionReferences(ydoc) {
   const list = questionsArray(ydoc).toArray();
-  const position = new Map(list.map((item, i) => [item.get("id"), i]));
+  const sections = new Set(list.filter((item) => item.get("type") === "section").map((item) => item.get("id")));
+  for (const item of list) {
+    if (item.has("afterSection") && !isSectionTarget(sections, item.get("afterSection"))) {
+      item.delete("afterSection");
+    }
+    const config = item.get("config");
+    if (!(config instanceof Y.Map)) continue;
+    const routes = config.get("routes");
+    if (!(routes instanceof Y.Map)) continue;
+    const labels = new Set(optionLabels(config));
+    for (const [option, target] of [...routes.entries()]) {
+      if (!labels.has(option) || !isSectionTarget(sections, target)) routes.delete(option);
+    }
+    if (routes.size === 0) config.delete("routes");
+  }
+}
+
+/**
+ * Drop rules that can no longer fire: conditions on a question that is gone
+ * or no longer comes before the rule's owner (`sanitizeLogic`), then the
+ * section routing that points at a section that is gone (see
+ * `pruneSectionReferences`). A logic rule is rewritten only when the cleaned
+ * value differs from the stored one, and is removed when nothing is left of it.
+ * @param {Y.Doc} ydoc
+ */
+function pruneReferences(ydoc) {
+  const list = questionsArray(ydoc).toArray();
+  const items = list.map((item) => ({ id: item.get("id"), type: item.get("type") }));
+  const variables = readVariables(formMap(ydoc).get("variables"));
   list.forEach((item, i) => {
     const logic = item.get("logic");
-    if (!(logic instanceof Y.Map)) return;
-    const trigger = position.get(logic.get("questionId"));
-    if (trigger == null || trigger >= i) item.delete("logic");
+    if (logic instanceof Y.Map) {
+      const current = readLogic(logic);
+      const next = sanitizeLogic(current, items, i, variables);
+      if (!next) item.delete("logic");
+      else if (JSON.stringify(next) !== JSON.stringify(current)) item.set("logic", buildLogic(next));
+    }
   });
+  pruneSectionReferences(ydoc);
 }
 
 /** @param {Y.Doc} ydoc @param {string} title */
@@ -525,6 +891,80 @@ export function setFormTitle(ydoc, title) {
 /** @param {Y.Doc} ydoc @param {string} description */
 export function setFormDescription(ydoc, description) {
   setTextField(formMap(ydoc), "description", description);
+}
+
+/** @param {Y.Doc} ydoc */
+function variablesArray(ydoc) {
+  let list = formMap(ydoc).get("variables");
+  if (!(list instanceof Y.Array)) {
+    list = new Y.Array();
+    formMap(ydoc).set("variables", list);
+  }
+  return /** @type {Y.Array<Y.Map<unknown>>} */ (list);
+}
+
+/** @param {Y.Doc} ydoc @param {string} id */
+function variableIndex(ydoc, id) {
+  return variablesArray(ydoc)
+    .toArray()
+    .findIndex((item) => item instanceof Y.Map && item.get("id") === id);
+}
+
+/**
+ * Add a variable at the end. An id that already exists is ignored, so a
+ * replayed add changes nothing. An id that does not start with `v_` is
+ * ignored too, because `cleanVariables` would drop it on the next read.
+ * @param {Y.Doc} ydoc
+ * @param {{ id: string, name?: string, expression?: string }} variable
+ */
+export function addFormVariable(ydoc, variable) {
+  if (!isObject(variable) || typeof variable.id !== "string" || !variable.id.startsWith("v_")) return;
+  if (variableIndex(ydoc, variable.id) >= 0) return;
+  variablesArray(ydoc).push([buildVariable(variable)]);
+}
+
+/**
+ * Change a variable's name or formula in place, as a text edit so two people
+ * typing in the same formula merge.
+ * @param {Y.Doc} ydoc
+ * @param {string} id
+ * @param {{ name?: string, expression?: string }} patch
+ */
+export function patchFormVariable(ydoc, id, patch) {
+  const idx = variableIndex(ydoc, id);
+  if (idx < 0) return;
+  const map = variablesArray(ydoc).get(idx);
+  ydoc.transact(() => {
+    if (typeof patch?.name === "string") setTextField(map, "name", patch.name);
+    if (typeof patch?.expression === "string") setTextField(map, "expression", patch.expression);
+  });
+}
+
+/**
+ * Remove a variable. Returns what was removed so the caller can offer Undo.
+ * @param {Y.Doc} ydoc
+ * @param {string} id
+ */
+export function removeFormVariable(ydoc, id) {
+  const idx = variableIndex(ydoc, id);
+  if (idx < 0) return null;
+  const list = variablesArray(ydoc);
+  const removed = readVariables(list).find((v) => v.id === id) ?? null;
+  list.delete(idx, 1);
+  return removed;
+}
+
+/**
+ * Set a top-level form key that has no setter of its own. null or undefined
+ * removes it. Keys the doc models itself
+ * (title, settings, variables, questions ...) are ignored.
+ * @param {Y.Doc} ydoc @param {string} key @param {unknown} value
+ */
+export function setFormField(ydoc, key, value) {
+  if (FORM_KEYS.includes(key)) return;
+  const map = formMap(ydoc);
+  if (value === null || value === undefined) map.delete(key);
+  else map.set(key, toY(value));
 }
 
 /** @param {Y.Doc} ydoc @param {string} key @param {unknown} value */
@@ -540,7 +980,14 @@ export function setFormSetting(ydoc, key, value) {
     map.set("maxResponses", n);
     return;
   }
-  if (value == null) map.delete(key);
+  if (value == null) {
+    map.delete(key);
+    return;
+  }
+  // Known settings are stored in their canonical form, so a bad value (a
+  // javascript: redirect, a fractional or text day count) never reaches the
+  // shared map. Unknown keys are stored as given, the way extras are kept.
+  if (SETTING_KEYS.includes(key)) map.set(key, canonicalSettings({ [key]: value })[key]);
   else map.set(key, value);
 }
 
@@ -553,7 +1000,10 @@ export function setFormSetting(ydoc, key, value) {
 export function addFormQuestion(ydoc, question, index) {
   const questions = questionsArray(ydoc);
   const at = typeof index === "number" ? Math.max(0, Math.min(index, questions.length)) : questions.length;
-  questions.insert(at, [buildQuestion(question)]);
+  ydoc.transact(() => {
+    questions.insert(at, [buildQuestion(question)]);
+    pruneReferences(ydoc);
+  });
 }
 
 /**
@@ -570,23 +1020,25 @@ export function removeFormQuestion(ydoc, id) {
   const removed = readQuestion(questions.get(idx), true);
   ydoc.transact(() => {
     questions.delete(idx, 1);
-    pruneLogic(ydoc);
+    pruneReferences(ydoc);
   });
   return { question: withOptionEntries(removed), index: idx };
 }
 
 /**
- * Turn `config.options` + `config.optionIds` back into `{id, label}`
- * entries so a copy keeps its option ids.
+ * Turn each config list and its id list back into `{id, label}` entries
+ * (`optionIds` for options, `rowIds`, `columnIds`) so a copy keeps its ids.
  * @param {Record<string, any>} question
  */
 function withOptionEntries(question) {
   const config = { ...(question.config || {}) };
-  if (Array.isArray(config.options)) {
-    const ids = Array.isArray(config.optionIds) ? config.optionIds : [];
-    config.options = config.options.map((label, i) => ({ id: ids[i], label }));
+  for (const key of LIST_KEYS) {
+    if (!Array.isArray(config[key])) continue;
+    const idKey = LIST_ID_KEYS[key];
+    const ids = Array.isArray(config[idKey]) ? config[idKey] : [];
+    config[key] = config[key].map((label, i) => ({ id: ids[i], label }));
   }
-  delete config.optionIds;
+  for (const idKey of Object.values(LIST_ID_KEYS)) delete config[idKey];
   return { ...question, config };
 }
 
@@ -605,13 +1057,14 @@ export function moveFormQuestion(ydoc, from, to) {
   ydoc.transact(() => {
     questions.delete(from, 1);
     questions.insert(to, [buildQuestion(copy)]);
-    pruneLogic(ydoc);
+    pruneReferences(ydoc);
   });
 }
 
 /**
  * Merge a plain patch onto one question. `logic: null` clears skip logic.
- * `config` sets allowOther/min/max; options have their own functions.
+ * `config` sets allowOther/min/max/url, and `config.routes` replaces the
+ * whole route map (null clears it). Options have their own functions.
  * @param {Y.Doc} ydoc
  * @param {string} id
  * @param {QuestionPatch} patch
@@ -623,6 +1076,19 @@ export function patchFormQuestion(ydoc, id, patch) {
     if ("label" in patch) setTextField(map, "label", String(patch.label ?? ""));
     if ("help" in patch) setTextField(map, "help", String(patch.help ?? ""));
     if ("imageAlt" in patch) setTextField(map, "imageAlt", String(patch.imageAlt ?? ""));
+    if ("prefill" in patch) {
+      const prefill = typeof patch.prefill === "string" ? patch.prefill : "";
+      if (prefill) setTextField(map, "prefill", prefill);
+      else map.delete("prefill");
+    }
+    if ("hideLabel" in patch) {
+      if (patch.hideLabel === true) map.set("hideLabel", true);
+      else map.delete("hideLabel");
+    }
+    if ("helpPosition" in patch) {
+      if (patch.helpPosition === "above") map.set("helpPosition", "above");
+      else map.delete("helpPosition");
+    }
     if ("type" in patch) map.set("type", String(patch.type ?? "short_text"));
     if ("required" in patch) {
       if (patch.required) map.set("required", true);
@@ -633,30 +1099,92 @@ export function patchFormQuestion(ydoc, id, patch) {
       if (image) map.set("image", image);
       else map.delete("image");
     }
+    if ("width" in patch) {
+      if (patch.width === "half") map.set("width", "half");
+      else map.delete("width");
+    }
+    if ("afterSection" in patch) {
+      const after = patch.afterSection;
+      if (typeof after === "string" && after && after !== CONTINUE) map.set("afterSection", after);
+      else map.delete("afterSection");
+    }
     if ("config" in patch && isObject(patch.config)) {
       const config = configMap(map);
-      // `options: null` drops the list (a type change away from choices).
-      if (patch.config.options === null) config.delete("options");
-      for (const key of CONFIG_PATCH_KEYS) {
+      // A list key takes null to drop the list (a type change away from
+      // choices), or an array of labels to replace it. See replaceList.
+      for (const key of LIST_KEYS) {
         if (!(key in patch.config)) continue;
         const value = patch.config[key];
-        if (key === "allowOther" ? value === true : typeof value === "number" && Number.isFinite(value)) {
-          config.set(key, value);
-        } else {
-          config.delete(key);
-        }
+        if (value === null) config.delete(key);
+        else if (Array.isArray(value)) replaceList(config, key, value);
+        // Anything else is not a list and changes nothing; pruneSectionReferences
+        // below still runs, so a replaced or emptied options list never leaves a route behind.
+      }
+      for (const row of CONFIG_SCALARS) {
+        if (row.key in patch.config) setConfigScalar(config, row, patch.config[row.key]);
+      }
+      if ("url" in patch.config) {
+        const url = patch.config.url;
+        if (typeof url === "string" && url) config.set("url", url);
+        else config.delete("url");
+      }
+      if ("routes" in patch.config) {
+        const routes = buildRoutes(patch.config.routes);
+        if (routes) config.set("routes", routes);
+        else config.delete("routes");
+      }
+      // Every other option (rows, columns, shape ...) is its own
+      // entry; null or undefined removes it.
+      for (const [key, value] of Object.entries(patch.config)) {
+        if (CONFIG_KEYS.includes(key)) continue;
+        if (value === null || value === undefined) config.delete(key);
+        else config.set(key, toY(value));
       }
     }
     if ("logic" in patch) {
-      if (isObject(patch.logic) && patch.logic.questionId) {
-        const logic = new Y.Map();
-        logic.set("questionId", String(patch.logic.questionId));
-        logic.set("equals", patch.logic.equals == null ? "" : String(patch.logic.equals));
-        map.set("logic", logic);
-      } else {
-        map.delete("logic");
-      }
+      const logic = buildLogic(patch.logic);
+      if (logic) map.set("logic", logic);
+      else map.delete("logic");
     }
+    // Keys with no special handling of their own. null or undefined removes
+    // the key.
+    for (const [key, value] of Object.entries(patch)) {
+      if (QUESTION_KEYS.includes(key)) continue;
+      if (value === null || value === undefined) map.delete(key);
+      else map.set(key, toY(value));
+    }
+    pruneSectionReferences(ydoc);
+  });
+}
+
+/**
+ * Point one option of a choice question at a section, or at "submit", or
+ * clear the route with null. A route to a section that is gone, or for an
+ * option that is not there, is dropped straight away.
+ * @param {Y.Doc} ydoc
+ * @param {string} questionId
+ * @param {string} optionLabel
+ * @param {string | null} target
+ */
+export function setFormRoute(ydoc, questionId, optionLabel, target) {
+  const map = questionMap(ydoc, questionId);
+  if (!map || !optionLabel) return;
+  ydoc.transact(() => {
+    const config = configMap(map);
+    let routes = config.get("routes");
+    if (!target) {
+      if (routes instanceof Y.Map) {
+        routes.delete(optionLabel);
+        if (routes.size === 0) config.delete("routes");
+      }
+      return;
+    }
+    if (!(routes instanceof Y.Map)) {
+      routes = new Y.Map();
+      config.set("routes", routes);
+    }
+    /** @type {Y.Map<unknown>} */ (routes).set(optionLabel, target);
+    pruneSectionReferences(ydoc);
   });
 }
 
@@ -670,15 +1198,61 @@ function configMap(question) {
   return /** @type {Y.Map<unknown>} */ (config);
 }
 
-/** @param {Y.Map<unknown>} question */
-function optionsArray(question) {
-  const config = configMap(question);
-  let list = config.get("options");
+/**
+ * The Y.Array behind one list key of a config map, made when missing.
+ * @param {Y.Map<unknown>} config
+ * @param {string} listKey
+ */
+function listArray(config, listKey) {
+  let list = config.get(listKey);
   if (!(list instanceof Y.Array)) {
     list = new Y.Array();
-    config.set("options", list);
+    config.set(listKey, list);
   }
   return /** @type {Y.Array<Y.Map<unknown>>} */ (list);
+}
+
+/**
+ * @param {Y.Map<unknown>} question
+ * @param {"options" | "rows" | "columns"} [listKey]
+ */
+function questionList(question, listKey = "options") {
+  return listArray(configMap(question), listKey);
+}
+
+/**
+ * Replace a whole list with `labels`. An entry whose label is already in
+ * the list keeps its id, wherever it moves to, so a reorder keeps every
+ * option's id and a concurrent rename of that option still finds it.
+ * Labels not in the list get a fresh id.
+ * @param {Y.Map<unknown>} config
+ * @param {string} listKey
+ * @param {unknown[]} wanted
+ */
+function replaceList(config, listKey, wanted) {
+  const list = listArray(config, listKey);
+  // A whole-list write never stores a blank or repeated label: nobody can
+  // pick a blank pill, and two identical ones would store the same answer.
+  const seen = new Set();
+  const labels = /** @type {string[]} */ (
+    wanted.filter((label) => {
+      if (typeof label !== "string" || !label.trim() || seen.has(label)) return false;
+      seen.add(label);
+      return true;
+    })
+  );
+  const spare = list
+    .toArray()
+    .filter((o) => o instanceof Y.Map)
+    .map((o) => ({ id: String(o.get("id") || ""), label: textOf(o.get("label")) }));
+  const entries = labels.map((label) => {
+    const at = spare.findIndex((item) => item.label === label);
+    if (at < 0) return { label };
+    const [kept] = spare.splice(at, 1);
+    return { id: kept.id, label };
+  });
+  if (list.length) list.delete(0, list.length);
+  if (entries.length) list.push(entries.map(buildOption));
 }
 
 /** @param {Y.Array<Y.Map<unknown>>} list @param {string} optionId */
@@ -687,49 +1261,77 @@ function optionIndex(list, optionId) {
 }
 
 /**
- * Add one option to a question; returns its id.
+ * Add one item to a question's list (an option, a matrix row or a matrix
+ * column); returns its id.
  * @param {Y.Doc} ydoc @param {string} questionId @param {string} label
+ * @param {"options" | "rows" | "columns"} [listKey]
  */
-export function addFormOption(ydoc, questionId, label) {
+export function addFormOption(ydoc, questionId, label, listKey = "options") {
   const map = questionMap(ydoc, questionId);
   if (!map) return "";
   const id = randomId();
-  ydoc.transact(() => optionsArray(map).push([buildOption({ id, label })]));
+  ydoc.transact(() => questionList(map, listKey).push([buildOption({ id, label })]));
   return id;
 }
 
-/** @param {Y.Doc} ydoc @param {string} questionId @param {string} optionId @param {string} label */
-export function setFormOptionLabel(ydoc, questionId, optionId, label) {
+/**
+ * Rename one item of a list. For an option, its section route moves to the
+ * new label, so a renamed option keeps where it sends people. Rows and
+ * columns have no routes.
+ * @param {Y.Doc} ydoc @param {string} questionId @param {string} optionId @param {string} label
+ * @param {"options" | "rows" | "columns"} [listKey]
+ */
+export function setFormOptionLabel(ydoc, questionId, optionId, label, listKey = "options") {
   const map = questionMap(ydoc, questionId);
   if (!map) return;
-  const list = optionsArray(map);
+  const list = questionList(map, listKey);
   const idx = optionIndex(list, optionId);
   if (idx < 0) return;
   const option = list.get(idx);
-  ydoc.transact(() => setTextField(option, "label", label));
-}
-
-/** @param {Y.Doc} ydoc @param {string} questionId @param {string} optionId */
-export function removeFormOption(ydoc, questionId, optionId) {
-  const map = questionMap(ydoc, questionId);
-  if (!map) return;
-  const list = optionsArray(map);
-  const idx = optionIndex(list, optionId);
-  if (idx >= 0) list.delete(idx, 1);
+  ydoc.transact(() => {
+    const previous = textOf(option.get("label"));
+    setTextField(option, "label", label);
+    const routes = listKey === "options" ? configMap(map).get("routes") : undefined;
+    // Only move onto a label that has no route yet, so typing through a
+    // sibling's label never overwrites that sibling's route.
+    if (previous !== label && routes instanceof Y.Map && routes.has(previous)) {
+      const target = routes.get(previous);
+      routes.delete(previous);
+      if (label && !routes.has(label)) routes.set(label, target);
+    }
+    pruneSectionReferences(ydoc);
+  });
 }
 
 /**
- * Replace a question's options wholesale (a type change to a choice type
- * that had none yet).
- * @param {Y.Doc} ydoc @param {string} questionId @param {string[]} labels
+ * Remove one item of a list by its id.
+ * @param {Y.Doc} ydoc @param {string} questionId @param {string} optionId
+ * @param {"options" | "rows" | "columns"} [listKey]
  */
-export function setFormOptions(ydoc, questionId, labels) {
+export function removeFormOption(ydoc, questionId, optionId, listKey = "options") {
+  const map = questionMap(ydoc, questionId);
+  if (!map) return;
+  const list = questionList(map, listKey);
+  const idx = optionIndex(list, optionId);
+  if (idx < 0) return;
+  ydoc.transact(() => {
+    list.delete(idx, 1);
+    pruneSectionReferences(ydoc);
+  });
+}
+
+/**
+ * Replace a question's list wholesale (a type change to a choice type that
+ * had none yet). Labels that were already there keep their ids.
+ * @param {Y.Doc} ydoc @param {string} questionId @param {string[]} labels
+ * @param {"options" | "rows" | "columns"} [listKey]
+ */
+export function setFormOptions(ydoc, questionId, labels, listKey = "options") {
   const map = questionMap(ydoc, questionId);
   if (!map) return;
   ydoc.transact(() => {
-    const list = optionsArray(map);
-    if (list.length) list.delete(0, list.length);
-    if (labels.length) list.push(labels.map((label) => buildOption({ label })));
+    replaceList(configMap(map), listKey, labels);
+    pruneSectionReferences(ydoc);
   });
 }
 

@@ -108,6 +108,22 @@ export function backup(over = {}) {
   };
 }
 
+/**
+ * A one-time notice as lunad sends it: what happened, about which drive.
+ * `data.outcome` is "checked", "repaired" or "unrepaired".
+ */
+export function notice(over = {}) {
+  return {
+    id: over.id ? claimId(over.id) : nextId("n"),
+    kind: "drive_repair",
+    drive_id: "d1",
+    data: { outcome: "repaired" },
+    created_at: Math.floor(DEFAULT_NOW / 1000) - HOUR,
+    expires_at: Math.floor(DEFAULT_NOW / 1000) + 6 * DAY,
+    ...over,
+  };
+}
+
 export function cloudBackup(over = {}) {
   return backup({
     id: over.id ? claimId(over.id) : nextId("c"),
@@ -229,6 +245,8 @@ export function baseWorld() {
     network: { ethernet_connected: true, wifi_connected: false, has_default_route: true },
     access: [],
     albums: [],
+    notices: [],
+    noticeDismissals: [],
     recents: [],
     deletedUsers: [],
     jobs: [],

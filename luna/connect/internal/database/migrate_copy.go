@@ -23,7 +23,7 @@ func copyTablesForTest(src, dst *sql.DB) error {
 
 var migrateTables = []string{
 	"accounts",
-	"email_verification_tokens",
+	"email_tokens",
 	"devices",
 	"device_pairings",
 	"domain_reservations",

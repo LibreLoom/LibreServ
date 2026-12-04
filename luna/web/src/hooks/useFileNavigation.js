@@ -23,6 +23,8 @@ export default function useFileNavigation({ defaultFile = null, singleFile = fal
   const rawPath = searchParams.get("path") || "";
   const path = singleFile ? "" : rawPath;
   const selectPath = searchParams.get("select") || "";
+  const messageParam = searchParams.get("message") || "";
+  const messageId = /^\d+$/.test(messageParam) ? Number(messageParam) : null;
   const inTrash = isTrashPath(path);
   const fileParam = searchParams.get("file") || searchParams.get("open") || "";
   const rawHash = location.hash ? safeDecode(location.hash.replace(/^#/, "")) : "";
@@ -75,6 +77,7 @@ export default function useFileNavigation({ defaultFile = null, singleFile = fal
       }
       params.delete("select");
       params.delete("open");
+      params.delete("message");
       // This only changes the query string on the same page. A push would
       // make browser Back close the viewer first, needing a second press to
       // leave the folder, so opening a file replaces the current entry.
@@ -82,6 +85,7 @@ export default function useFileNavigation({ defaultFile = null, singleFile = fal
     } else {
       params.delete("file");
       params.delete("open");
+      params.delete("message");
       const search = params.toString();
       navigate(
         { pathname: location.pathname, search: search ? `?${search}` : "", hash: "" },
@@ -97,6 +101,7 @@ export default function useFileNavigation({ defaultFile = null, singleFile = fal
     params.delete("select");
     params.delete("file");
     params.delete("open");
+    params.delete("message");
     setSearchParams(params, { replace: true });
   }, [searchParams, setSearchParams, singleFile]);
 
@@ -112,6 +117,7 @@ export default function useFileNavigation({ defaultFile = null, singleFile = fal
     selectPath,
     inTrash,
     viewerPath,
+    messageId,
     onPathChange,
     onViewerPathChange,
     clearSelectParam,

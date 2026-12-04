@@ -224,7 +224,10 @@ fn file_list_entry(
         }));
     }
     let drive = drive_row(state, id).map_err(map_files_err)?;
-    let stat = files::stat_at(&drive, rel).map_err(map_files_err)?;
+    // Only whether this path is a folder is needed here; counting the folder's
+    // children would walk the whole listing a second time (and a child leaving
+    // mid-walk must not make the folder itself look missing).
+    let stat = files::stat_kind_at(&drive, rel).map_err(map_files_err)?;
     if stat.kind == "dir" {
         return Ok(None);
     }
@@ -629,8 +632,11 @@ fn get_recents_sync(
     let mut to_delete = Vec::new();
     let mut to_update = Vec::new();
 
+    // Return everything the daemon keeps; the dashboard card shows the same list.
+    let limit = files::recents::RECENTS_LIMIT_PER_USER;
+
     // Every row (already capped at RECENTS_LIMIT_PER_USER) is checked so stale
-    // ones get pruned, but at most 10 items are returned.
+    // ones get pruned, and up to RECENTS_LIMIT_PER_USER items are returned.
     for (drive_id, path, kind, at) in rows {
         if !known_drives.contains(&drive_id) {
             to_delete.push((drive_id, path));
@@ -640,21 +646,15 @@ fn get_recents_sync(
         if !ready_drives.contains(&drive_id) {
             continue;
         }
-
-        if path.is_empty() {
-            if crate::auth::has_drive_access(&user, &conn, &drive_id) && items.len() < 10 {
-                items.push(files::recents::RecentItem {
-                    kind: "drive".into(),
-                    drive_id,
-                    path,
-                    at,
-                });
-            }
+        // Whole drives are never recents. Prune any row an older version left.
+        if path.is_empty() || kind == "drive" {
+            to_delete.push((drive_id, path));
             continue;
         }
 
         if files::stat(&conn, &drive_id, &path).is_ok() {
-            if items.len() < 10 && crate::auth::can_inspect_path(&user, &conn, &drive_id, &path) {
+            if items.len() < limit && crate::auth::can_inspect_path(&user, &conn, &drive_id, &path)
+            {
                 items.push(files::recents::RecentItem {
                     kind,
                     drive_id,
@@ -682,7 +682,7 @@ fn get_recents_sync(
                     kind.clone(),
                     at,
                 ));
-                if items.len() < 10 {
+                if items.len() < limit {
                     items.push(files::recents::RecentItem {
                         kind,
                         drive_id: new_drive,
@@ -737,28 +737,16 @@ async fn record_recent(
     })?;
     let path = request_path(&body.path.unwrap_or_default())?;
     if path.is_empty() {
-        if !matches!(crate::db::get_drive(&conn, &body.drive_id), Ok(Some(_))) {
-            return Err(json_error(
-                StatusCode::NOT_FOUND,
-                "Luna can't find that drive.",
-            ));
-        }
-        if !crate::auth::has_drive_access(&user, &conn, &body.drive_id) {
-            return Err(json_error(
-                StatusCode::FORBIDDEN,
-                "You don't have permission to open this.",
-            ));
-        }
-    } else if !crate::auth::can_inspect_path(&user, &conn, &body.drive_id, &path) {
+        // Opening a drive root is not a recent item — there is nothing to save.
+        return Ok(Json(json!({ "ok": true })));
+    }
+    if !crate::auth::can_inspect_path(&user, &conn, &body.drive_id, &path) {
         return Err(json_error(
             StatusCode::FORBIDDEN,
             "You don't have permission to open this.",
         ));
     }
-    let kind = body
-        .kind
-        .as_deref()
-        .unwrap_or(if path.is_empty() { "drive" } else { "file" });
+    let kind = body.kind.as_deref().unwrap_or("file");
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -871,6 +859,8 @@ fn stat_entry_sync(
 
     // Authorized above; resolution now only reports whether it exists.
     let drive = drive_row(&state, &id).map_err(map_files_err)?;
+    let virtual_entry =
+        files::mailbak_virtual_at(std::path::Path::new(&drive.mount_point), &rel).is_some();
     let mut stat = files::stat_at(&drive, &rel).map_err(map_files_err)?;
 
     // A browsed folder counts only the children this user can see — the
@@ -931,7 +921,10 @@ fn stat_entry_sync(
                 .unwrap_or_else(|| files::original_name_from_trash(rest)),
         };
     } else {
-        stat.writable = crate::auth::has_cap(&user, &conn, &id, &rel, crate::access::CAP_EDIT);
+        // A virtual entry is read-only: a backup is changed through the mail
+        // API, never through the file layer.
+        stat.writable = !virtual_entry
+            && crate::auth::has_cap(&user, &conn, &id, &rel, crate::access::CAP_EDIT);
     }
     stat.caps = crate::access::caps_to_str(crate::auth::caps_on_path(&user, &conn, &id, &rel));
 
@@ -944,11 +937,12 @@ fn stat_entry_sync(
 
     // Read the drive row under the lock, then drop the lock before any drive
     // IO. Trash never reads the index, but its root has no totals at all.
-    let totals_drive = if stat.kind == "dir" && !(in_trash && rel == files::TRASH_API_ALIAS) {
-        files::drive_root(&conn, &id).ok()
-    } else {
-        None
-    };
+    let totals_drive =
+        if stat.kind == "dir" && !virtual_entry && !(in_trash && rel == files::TRASH_API_ALIAS) {
+            files::drive_root(&conn, &id).ok()
+        } else {
+            None
+        };
     drop(conn);
 
     // Recursive totals for folders. The index answers instantly when every
@@ -1011,6 +1005,34 @@ async fn content(
         check_access(&state, &user, &id, &rel, crate::access::CAP_VIEW)?;
     }
     let drive = drive_row(&state, &id).map_err(map_files_err)?;
+    // A message or attachment inside an email backup is read from its
+    // container and served from memory; nothing exists on the drive.
+    if let Some((container_rel, inner)) =
+        files::mailbak_virtual_at(std::path::Path::new(&drive.mount_point), &rel)
+    {
+        let root = std::path::PathBuf::from(&drive.mount_point);
+        let (container_rel, inner) = (container_rel.to_string(), inner.to_string());
+        let (entry, bytes) = blocking(move || {
+            let container = files::container::Container::open_in_drive(&root, &container_rel)
+                .map_err(|err| map_files_err(files::mailbak_files_err(err)))?;
+            let entry = container
+                .stat(&inner)
+                .map_err(|err| map_files_err(files::mailbak_files_err(err)))?
+                .ok_or_else(|| {
+                    json_error_code(
+                        StatusCode::NOT_FOUND,
+                        "not_found",
+                        "This file doesn't exist anymore.",
+                    )
+                })?;
+            let bytes = container
+                .read(&inner)
+                .map_err(|err| map_files_err(files::mailbak_files_err(err)))?;
+            Ok::<_, (StatusCode, Json<Value>)>((entry, bytes))
+        })
+        .await?;
+        return serve_virtual_bytes(entry, bytes, query.download.as_deref(), headers);
+    }
     let resolved = {
         let rel = rel.clone();
         blocking(move || Ok(files::resolve_any_at(&drive, &rel, in_trash))).await?
@@ -1209,6 +1231,61 @@ impl futures_util::Stream for ZipBody {
     ) -> std::task::Poll<Option<Self::Item>> {
         std::pin::Pin::new(&mut self.stream).poll_next(cx)
     }
+}
+
+/// Serve one virtual file from an email backup. The bytes come from the
+/// container, so there is no path to open and no range support; the answer
+/// still carries the same headers a real file does.
+pub(crate) fn serve_virtual_bytes(
+    entry: crate::files::container::VirtualEntry,
+    bytes: Vec<u8>,
+    download: Option<&str>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let name = entry.name;
+    let mime = if entry.mime.is_empty() {
+        mime_guess::from_path(&name)
+            .first_or_octet_stream()
+            .to_string()
+    } else {
+        entry.mime
+    };
+    let disposition = if download == Some("1") || !files::inline_safe(&mime) {
+        "attachment"
+    } else {
+        "inline"
+    };
+    let etag = format!("\"{:x}-{:x}\"", bytes.len(), entry.modified.max(0) as u64);
+    if let Some(if_none_match) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        && if_none_match
+            .split(',')
+            .any(|candidate| candidate.trim() == etag)
+    {
+        return Ok(Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, etag)
+            .body(Body::empty())
+            .unwrap());
+    }
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, bytes.len().to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ETAG, etag)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!(
+                "{disposition}; filename=\"{}\"",
+                files::content_disposition_filename(&name)
+            ),
+        )
+        .body(Body::from(bytes))
+        .unwrap())
 }
 
 async fn serve_file_content(
@@ -1474,6 +1551,11 @@ async fn delete_entry(
         }
         Err(e) => return Err(map_files_err(e)),
     };
+    // An email backup that leaves Files stops syncing and forgets its saved
+    // password. Restoring it asks the person to sign in again.
+    if let Ok(conn) = state.db.lock() {
+        crate::mailbak::registry::forget(&conn, &id, &rel, &state.data_dir);
+    }
     state.photos.remove(&id, &rel);
     // Eagerly drop album refs so shared albums update without waiting on the indexer.
     if let Ok(conn) = state.db.lock()
@@ -1502,6 +1584,9 @@ fn parent_of(rel: &str) -> &str {
 struct PhotosExcludedBody {
     path: String,
     excluded: bool,
+    /// `"photos"` (the default) keeps the folder out of the gallery only;
+    /// `"all"` keeps it, and everything under it, out of every index.
+    scope: Option<String>,
 }
 
 /// The on-disk folder behind `rel`, once it is known to be a folder.
@@ -1511,11 +1596,11 @@ fn photos_folder_root(
     rel: &str,
 ) -> Result<std::path::PathBuf, (StatusCode, Json<Value>)> {
     let drive = drive_row(state, id).map_err(map_files_err)?;
-    let stat = files::stat_at(&drive, rel).map_err(map_files_err)?;
+    let stat = files::stat_kind_at(&drive, rel).map_err(map_files_err)?;
     if stat.kind != "dir" {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
-            "Only folders can be excluded from Photos.",
+            "Only folders can be excluded.",
         ));
     }
     Ok(std::path::PathBuf::from(drive.mount_point))
@@ -1543,7 +1628,8 @@ async fn photos_excluded_get(
     .await
 }
 
-/// Keep a folder, and everything under it, out of Photos (or bring it back).
+/// Keep a folder, and everything under it, out of Photos or out of every
+/// index (or bring it back).
 async fn photos_excluded_put(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
@@ -1551,11 +1637,26 @@ async fn photos_excluded_put(
     Json(body): Json<PhotosExcludedBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let rel = request_path(&body.path)?;
+    let all_index = match body.scope.as_deref() {
+        None | Some("photos") => false,
+        Some("all") => true,
+        Some(_) => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "Choose Photos, or every index.",
+            ));
+        }
+    };
     check_access(&state, &user, &id, &rel, crate::access::CAP_EDIT)?;
-    let (st, did, drel) = (state.clone(), id.clone(), rel.clone());
+    let (st, did, drel, excluded) = (state.clone(), id.clone(), rel.clone(), body.excluded);
     let _ = blocking(move || {
         let root = photos_folder_root(&st, &did, &drel)?;
-        crate::photos::set_folder_excluded(&root, &drel, body.excluded).map_err(|_| {
+        let change = if all_index {
+            crate::photos::set_folder_index_excluded(&root, &drel, excluded)
+        } else {
+            crate::photos::set_folder_excluded(&root, &drel, excluded)
+        };
+        change.map_err(|_| {
             json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Luna couldn't change this folder. Check that the drive isn't full or read-only.",

@@ -16,6 +16,15 @@ export function isLocked(drive) {
 }
 
 /**
+ * A password-protected drive that is here and closed, so its card asks for the
+ * password. An unplugged or ejected drive can't be unlocked.
+ * @param {{ state?: string, encrypted?: boolean, locked?: boolean }} drive
+ */
+export function isWaitingForPassword(drive) {
+  return isLocked(drive) && drive.state !== "missing" && drive.state !== "ejected";
+}
+
+/**
  * Luna knows this drive and it is plugged in, but Luna can't open it (its
  * mount is gone). Its files and free space aren't available. A locked drive
  * is not this: it just needs its password.
@@ -59,10 +68,3 @@ export async function releaseInspectedDrive(drive) {
   await postJson(`/api/v1/drives/${encodeURIComponent(drive.name)}/release`, {});
 }
 
-/**
- * Hide the "Luna checked this drive" notice. The drive itself is untouched.
- * @param {{ id: string }} drive
- */
-export async function dismissRepairNotice(drive) {
-  await postJson(`/api/v1/drives/${encodeURIComponent(drive.id)}/repair-notice/dismiss`, {});
-}

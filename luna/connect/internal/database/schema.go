@@ -17,14 +17,17 @@ CREATE TABLE IF NOT EXISTS accounts (
   onboarding_step TEXT,
   created_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS email_verification_tokens (
+CREATE TABLE IF NOT EXISTS email_tokens (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   token_hash TEXT NOT NULL UNIQUE,
+  purpose TEXT NOT NULL,
+  session_hash TEXT NOT NULL DEFAULT '',
   expires_at INTEGER NOT NULL,
   created_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_email_verif_account ON email_verification_tokens(account_id);
+CREATE INDEX IF NOT EXISTS idx_email_tokens_account ON email_tokens(account_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_email_tokens_one_purpose ON email_tokens(account_id, purpose);
 CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY,
   -- code_hash is the SHA-256 of the normalized device token. The token itself
@@ -73,7 +76,8 @@ CREATE TABLE IF NOT EXISTS domain_reservations (
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   account_id TEXT NOT NULL,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  stepped_up_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS register_attempts (
   ip TEXT PRIMARY KEY,
@@ -196,14 +200,12 @@ CREATE TABLE IF NOT EXISTS luna_ids (
   unlinked_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(account_id, luna_id)
 );
--- Share backup links: the token is never stored, only its SHA-256 (hex).
+-- Share backup links: one live link per Luna. The token is never stored, only its SHA-256 (hex).
 CREATE TABLE IF NOT EXISTS share_links (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL,
   luna_id TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
-  scope_kind TEXT NOT NULL,
-  scope_value TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   revoked_at INTEGER NOT NULL DEFAULT 0,
@@ -211,6 +213,7 @@ CREATE TABLE IF NOT EXISTS share_links (
   egress_bytes INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_share_links_account ON share_links (account_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_share_links_one_live ON share_links (account_id, luna_id) WHERE revoked_at = 0;
 CREATE TABLE IF NOT EXISTS private_challenges (
   hash TEXT PRIMARY KEY,
   account_id TEXT NOT NULL,
@@ -245,14 +248,17 @@ CREATE TABLE IF NOT EXISTS accounts (
   onboarding_step TEXT,
   created_at BIGINT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS email_verification_tokens (
+CREATE TABLE IF NOT EXISTS email_tokens (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   token_hash TEXT NOT NULL UNIQUE,
+  purpose TEXT NOT NULL,
+  session_hash TEXT NOT NULL DEFAULT '',
   expires_at BIGINT NOT NULL,
   created_at BIGINT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_email_verif_account ON email_verification_tokens(account_id);
+CREATE INDEX IF NOT EXISTS idx_email_tokens_account ON email_tokens(account_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_email_tokens_one_purpose ON email_tokens(account_id, purpose);
 CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY,
   -- code_hash is the SHA-256 of the normalized device token. The token itself
@@ -300,7 +306,8 @@ CREATE TABLE IF NOT EXISTS domain_reservations (
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   account_id TEXT NOT NULL,
-  expires_at BIGINT NOT NULL
+  expires_at BIGINT NOT NULL,
+  stepped_up_at BIGINT NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS register_attempts (
   ip TEXT PRIMARY KEY,
@@ -422,14 +429,12 @@ CREATE TABLE IF NOT EXISTS luna_ids (
   unlinked_at BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY(account_id, luna_id)
 );
--- Share backup links: the token is never stored, only its SHA-256 (hex).
+-- Share backup links: one live link per Luna. The token is never stored, only its SHA-256 (hex).
 CREATE TABLE IF NOT EXISTS share_links (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL,
   luna_id TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
-  scope_kind TEXT NOT NULL,
-  scope_value TEXT NOT NULL,
   created_at BIGINT NOT NULL,
   expires_at BIGINT NOT NULL,
   revoked_at BIGINT NOT NULL DEFAULT 0,
@@ -437,6 +442,7 @@ CREATE TABLE IF NOT EXISTS share_links (
   egress_bytes BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_share_links_account ON share_links (account_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_share_links_one_live ON share_links (account_id, luna_id) WHERE revoked_at = 0;
 CREATE TABLE IF NOT EXISTS private_challenges (
   hash TEXT PRIMARY KEY,
   account_id TEXT NOT NULL,

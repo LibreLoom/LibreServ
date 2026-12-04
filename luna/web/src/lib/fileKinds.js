@@ -117,6 +117,11 @@ const SQLITE_EXT = new Set(["sqlite", "sqlite3", "db"]);
 // Luna Forms documents — they open in the fullscreen builder, not a viewer.
 const FORM_EXT = new Set(["lunaform"]);
 
+// Luna Mail Backup files — a SQLite container, but the email backup editor
+// owns it, never the database editor. Not in viewerNeedsSession: the mail
+// routes resolve by drive and path, so they need no editor session.
+const MAILBAK_EXT = new Set(["lunamailbak"]);
+
 // diagrams.net documents — the Google Drawings replacement. Plain `.drawio`
 // is XML; `.drawio.svg`/`.drawio.png` are self-describing previews that embed
 // the diagram XML inside an image, so they edit in the same editor instead of
@@ -254,6 +259,11 @@ export function isFormFile(name) {
 }
 
 /** @param {string} name */
+export function isMailbakFile(name) {
+  return MAILBAK_EXT.has(fileExtension(name));
+}
+
+/** @param {string} name */
 export function isSqliteFile(name) {
   return SQLITE_EXT.has(fileExtension(name));
 }
@@ -291,7 +301,7 @@ export function viewerNeedsSession(name) {
 }
 
 /**
- * @typedef {"image"|"video"|"text"|"markdown"|"pdf"|"audio"|"archive"|"ebook"|"comic"|"font"|"notebook"|"geo"|"calendar"|"contact"|"office"|"csv"|"form"|"diagram"|"whiteboard"|"sqlite"|"model"} OpenableKind
+ * @typedef {"image"|"video"|"text"|"markdown"|"pdf"|"audio"|"archive"|"ebook"|"comic"|"font"|"notebook"|"geo"|"calendar"|"contact"|"office"|"csv"|"form"|"diagram"|"whiteboard"|"sqlite"|"model"|"mailbak"} OpenableKind
  */
 
 /**
@@ -302,6 +312,8 @@ export function openableKind(name) {
   // Form documents are JSON under the hood; classify them before anything
   // text-adjacent can claim them.
   if (isFormFile(name)) return "form";
+  // A SQLite container under the hood too; the backup editor reads it.
+  if (isMailbakFile(name)) return "mailbak";
   // Before image: `x.drawio.svg`/`.png` are diagrams that happen to render —
   // the editor is the point, the embedded image is just its preview.
   if (isDiagramFile(name)) return "diagram";

@@ -152,8 +152,20 @@ function FormatDriveSession({ device, password, open = true, onDone, onCancel })
   };
 
   const lost = run.isError && /** @type {any} */ (run.error)?.status === 404;
+  // What the run is doing. A password from the caller makes a protected drive;
+  // a run reopened from a list has none, so lunad's record says instead. Until
+  // that answer arrives, stay neutral rather than guess "erase".
+  const encrypting = status ? Boolean(status.encrypted) : password ? true : undefined;
   let title = "Erase this drive?";
-  if (runId) title = status?.done ? "Drive is ready" : status?.failed ? "The erase didn't finish" : "Erasing this drive";
+  if (runId) {
+    title = status?.done
+      ? "Drive is ready"
+      : status?.failed
+        ? encrypting ? "The encryption didn't finish" : "The erase didn't finish"
+        : encrypting == null
+          ? "Setting up this drive"
+          : encrypting ? "Encrypting this drive" : "Erasing this drive";
+  }
 
   return (
     <ModalCard open={open} onClose={onCancel} title={title}>
