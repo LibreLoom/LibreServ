@@ -32,7 +32,8 @@ for f in \
 	"$PACK_SRC/web-apps/apps/api/documents/api.js" \
 	"$PACK_SRC/sdkjs/word/sdk-all-min.js" \
 	"$PACK_SRC/x2t/x2t.wasm" \
-	"$PACK_SRC/fonts-manifest.json"; do
+	"$PACK_SRC/fonts-manifest.json" \
+	"$PACK_SRC/core-fonts/times-newer-roman/TimesNewerRoman-Regular.otf"; do
 	[ -f "$f" ] || { echo "ERROR: pack at $PACK_SRC is incomplete (missing $f)" >&2; exit 1; }
 done
 

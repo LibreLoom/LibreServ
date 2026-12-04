@@ -22,21 +22,34 @@ DEST="$DATA_DIR/eurooffice"
 X2T_VERSION="${X2T_VERSION:-v9.3.0+0}"
 X2T_SHA512="${X2T_SHA512:-e82fbf21fcdcff2cbaca5b9a49c3a3d6bc5f5f02ba9b704a7384ceb91e17e979bf7659aaf59f677edf319fde91dd847b419e018f58f38eb1df6ab433a6cd207c}"
 X2T_URL="https://github.com/cryptpad/onlyoffice-x2t-wasm/releases/download/${X2T_VERSION}/x2t.zip"
+# Extra fonts bundled into the EuroOffice pack (not in the upstream image).
+# Pinned by sha256; update the pin whenever the archive changes.
+TIMES_NEWER_ROMAN_URL="${TIMES_NEWER_ROMAN_URL:-https://timesnewerroman.com/assets/TimesNewerRoman.zip}"
+TIMES_NEWER_ROMAN_SHA256="${TIMES_NEWER_ROMAN_SHA256:-2f4d66839d5b72105269d3a9d019ec19f0946280b33b2437460364c0d98dadba}"
 RUNTIME="${OCI_RUNTIME:-podman}"
 IN_IMAGE="${EUROOFFICE_IN_IMAGE:-}"
 DS=/var/www/euro-office/documentserver
 [ -z "$IN_IMAGE" ] || DS="$IN_IMAGE"
 
+cid=""
+tmp_tnr_zip=""
+tmp_zip=""
+tmp_sum=""
+cleanup() {
+  rm -f "$tmp_tnr_zip" "$tmp_zip" "$tmp_sum"
+  if [[ -n "$cid" ]]; then
+    $RUNTIME rm -f "$cid" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
 if [[ -n "$IN_IMAGE" ]]; then
-  cleanup() { :; }
   # cpout <path under documentserver> <destination>
   cpout() { cp -a "$DS/$1" "$2"; }
 else
   echo "Pulling $IMAGE …"
   $RUNTIME pull "$IMAGE"
   cid="$($RUNTIME create "$IMAGE")"
-  cleanup() { $RUNTIME rm -f "$cid" >/dev/null 2>&1 || true; }
-  trap cleanup EXIT
   cpout() { $RUNTIME cp "$cid:$DS/$1" "$2"; }
 fi
 
@@ -55,6 +68,29 @@ cpout core-fonts "$DEST/core-fonts"
 # Make the copy writable so the next run (and `rm`) can replace it.
 chmod -R u+w "$DEST"
 
+echo "Fetching Times Newer Roman font …"
+tmp_tnr_zip="$(mktemp)"
+curl -fsSL --proto '=https' --tlsv1.2 "$TIMES_NEWER_ROMAN_URL" -o "$tmp_tnr_zip"
+tnr_actual="$(sha256sum "$tmp_tnr_zip" | awk '{print $1}')"
+if [[ "$tnr_actual" != "$TIMES_NEWER_ROMAN_SHA256" ]]; then
+  echo "ERROR: TimesNewerRoman.zip sha256 mismatch (pinned $TIMES_NEWER_ROMAN_SHA256, got $tnr_actual)" >&2
+  exit 1
+fi
+TNR_DIR="$DEST/core-fonts/times-newer-roman"
+mkdir -p "$TNR_DIR"
+unzip -qo "$tmp_tnr_zip" -d "$TNR_DIR" -x "__MACOSX/*"
+for f in \
+  TimesNewerRoman-Regular.otf \
+  TimesNewerRoman-Bold.otf \
+  TimesNewerRoman-Italic.otf \
+  TimesNewerRoman-BoldItalic.otf \
+  TimesNewerLicense.pdf; do
+  if [[ ! -f "$TNR_DIR/$f" ]]; then
+    echo "ERROR: expected $TNR_DIR/$f after extracting TimesNewerRoman.zip" >&2
+    exit 1
+  fi
+done
+
 # Keep AGPL notices with the assets: copy any license/notice files the image
 # ships at the documentserver root (best effort — names vary by release).
 for f in LICENSE LICENSE.txt license.txt license.html AGPL-3.0.txt COPYING NOTICE 3rdPartyLicenses.txt ThirdPartyNotices.txt; do
@@ -68,9 +104,11 @@ EuroOffice office suite — AGPL-3.0
 Derived from ONLYOFFICE DocumentServer (C) Ascensio System SIA.
 Editor assets (web-apps, sdkjs, fonts, dictionaries) extracted from
 ghcr.io/euro-office/documentserver. x2t.wasm OOXML converter from
-github.com/cryptpad/onlyoffice-x2t-wasm (AGPL-3.0). Corresponding source:
-github.com/ONLYOFFICE/DocumentServer and the linked repos — see
-luna/docs/THIRD_PARTY_EUROOFFICE.md.
+github.com/cryptpad/onlyoffice-x2t-wasm (AGPL-3.0). Times Newer Roman
+font (GPL-2.0) by MSCHF, derived from Nimbus Roman No.9 L by (URW)++,
+from timesnewerroman.com (license in core-fonts/times-newer-roman/).
+Corresponding source: github.com/ONLYOFFICE/DocumentServer and the
+linked repos — see luna/docs/THIRD_PARTY_EUROOFFICE.md.
 EOF
 
 API="$DEST/web-apps/apps/api/documents/api.js"
@@ -102,6 +140,11 @@ GEN='
 set -e
 DIR=${DS_DIR:-/var/www/euro-office/documentserver}
 export LD_LIBRARY_PATH=$DIR/server/FileConverter/bin:$LD_LIBRARY_PATH
+# Stage extra bundled fonts inside the container filesystem: allfontsgen
+# skips files pointed at a bind mount directly, so copy them into Data/custom-fonts.
+rm -rf "$DIR/../Data/custom-fonts/times-newer-roman"
+mkdir -p "$DIR/../Data/custom-fonts/times-newer-roman"
+cp "$OUT/core-fonts/times-newer-roman"/*.otf "$DIR/../Data/custom-fonts/times-newer-roman/"
 INPUTS="--input=$DIR/core-fonts"
 # custom-fonts exists in upstream DS images; a missing --input dir makes
 # allfontsgen skip the web-font output entirely (still exit 0).
@@ -156,6 +199,10 @@ if [[ ! -f "$DEST/sdkjs/common/Images/fonts_thumbnail.png.bin" ]]; then
   echo "dropdown will crash the editor. Check the allfontsgen step above." >&2
   exit 1
 fi
+if ! grep -Fq '"Times Newer Roman"' "$DEST/sdkjs/common/AllFonts.js"; then
+  echo "ERROR: Times Newer Roman missing from sdkjs/common/AllFonts.js" >&2
+  exit 1
+fi
 
 # allfontsgen copies each source TTF into fonts/ and masks its first <=32 bytes.
 # Keep only the masked bytes: lunad rebuilds the original file from core-fonts.
@@ -167,7 +214,6 @@ python3 "$ROOT/scripts/dedupe-office-fonts.py" "$DEST"
 
 echo "Fetching x2t.wasm $X2T_VERSION …"
 tmp_zip="$(mktemp)"; tmp_sum="$(mktemp)"
-trap 'rm -f "$tmp_zip" "$tmp_sum"; cleanup' EXIT
 curl -fsSL --proto '=https' --tlsv1.2 "$X2T_URL" -o "$tmp_zip"
 curl -fsSL --proto '=https' --tlsv1.2 "$X2T_URL.sha512" -o "$tmp_sum"
 published="$(awk "{print \$1}" "$tmp_sum")"
@@ -194,12 +240,12 @@ fi
 # worker script's directory.
 cp "$ROOT/web/public/office-x2t-worker.js" "$DEST/x2t/office-x2t-worker.js"
 
-# Manifest of TTFs the wasm worker loads into its filesystem.
+# Manifest of fonts the wasm worker loads into its filesystem.
 echo "Writing fonts-manifest.json …"
-( cd "$DEST" && find core-fonts -name '*.ttf' | sort | \
+( cd "$DEST" && find core-fonts \( -name '*.ttf' -o -name '*.otf' \) | sort | \
   python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))' \
   > fonts-manifest.json ) 2>/dev/null || \
-( cd "$DEST" && find core-fonts -name '*.ttf' | sort | \
+( cd "$DEST" && find core-fonts \( -name '*.ttf' -o -name '*.otf' \) | sort | \
   awk 'BEGIN{printf "["} {printf "%s\"%s\"", NR>1?",":"", $0} END{print "]"}' \
   > fonts-manifest.json )
 
