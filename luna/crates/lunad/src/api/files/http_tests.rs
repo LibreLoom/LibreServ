@@ -3015,7 +3015,8 @@ async fn recents_never_store_a_drive() {
         json_req(
             Method::POST,
             "/api/v1/me/recents",
-            &serde_json::to_string(&serde_json::json!({ "driveId": "photos", "path": "" })).unwrap(),
+            &serde_json::to_string(&serde_json::json!({ "driveId": "photos", "path": "" }))
+                .unwrap(),
             Some(&cookie),
             Some(&csrf),
         ),
