@@ -106,7 +106,6 @@ function QueryResultTable({ result }) {
           <EmptyState
             icon={Table2}
             title="No rows"
-            description="The query returned no rows."
           />
         </div>
       ) : (

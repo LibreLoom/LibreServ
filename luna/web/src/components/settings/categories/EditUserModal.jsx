@@ -205,8 +205,7 @@ function EditUserBody({ target, onClose }) {
         <section className="rounded-large-element surface-primary p-4 space-y-3">
           <h3 className="font-mono text-sm">Password</h3>
           <p className="text-sm">
-            Set a new password if {displayLabel} forgot theirs. You don't need their old one. Leave
-            this blank to keep it.
+            Set a new password if {displayLabel} forgot theirs. You don&apos;t need their old one.
           </p>
           <FormInput
             label="New password"

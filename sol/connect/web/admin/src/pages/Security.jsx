@@ -133,7 +133,6 @@ export default function Security() {
             <div>
               <Label htmlFor="new-pwd">New Password</Label>
               <Input id="new-pwd" type="password" placeholder="At least 12 characters" value={pwd.next} onChange={(e) => setPwd({ ...pwd, next: e.target.value })} onBlur={checkNewPassword} />
-              <p className="text-xs text-muted-foreground mt-1">At least 12 characters.</p>
               {pwdBreachMessage && <p className="text-sm text-destructive mt-1">{pwdBreachMessage}</p>}
             </div>
             <div>
@@ -224,7 +223,6 @@ export default function Security() {
               <div>
                 <Label htmlFor="admin-pwd">Password</Label>
                 <Input id="admin-pwd" type="password" placeholder="At least 12 characters" value={newAdmin.password} onChange={(e) => setNewAdmin({ ...newAdmin, password: e.target.value })} />
-                <p className="text-xs text-muted-foreground mt-1">At least 12 characters.</p>
               </div>
               {createAdminMut.isError && <p className="text-sm text-destructive">{createAdminMut.error.message}</p>}
               <div className="flex gap-2">

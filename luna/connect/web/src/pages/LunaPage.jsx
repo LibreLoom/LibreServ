@@ -463,13 +463,9 @@ export default function LunaPage() {
     ? "One Luna on this account. Pair it with its device token, then Luna picks up its address when it comes online."
     : needsReconnect
       ? "Luna has not reconnected yet. Pair it again when Luna is ready."
-      : state === "pairing"
-        ? "Luna is waiting to finish pairing."
-        : state === "revoked"
-          ? "Reconnect this Luna to use remote access and cloud backup again."
-          : state === "bound"
-            ? "This Luna is connected to your account."
-            : "Luna Connect could not read this Luna's status.";
+      : state === "bound"
+        ? "This Luna is connected to your account."
+        : null;
 
   const toolbarAction = recoverOpen || confirmDisconnect || confirmCancelPairing || reopenOpen
     ? null
@@ -546,7 +542,7 @@ export default function LunaPage() {
       <Card className="animate-fade-in-up" data-testid="luna-device-card">
         <CardHeader>
           <CardTitle>My Luna</CardTitle>
-          <CardDescription>{description}</CardDescription>
+          {description ? <CardDescription>{description}</CardDescription> : null}
         </CardHeader>
         <CardContent className="space-y-4">
           {loading ? (

@@ -65,7 +65,7 @@ describe("SharePage", () => {
     render(<SharePage />);
     expect(await screen.findByText(/max@example.com shared backups from Home/)).toBeTruthy();
     expect(
-      screen.getByText("Type your recovery phrase. It opens the backups you have access to, and your own private backups."),
+      screen.getByText("Your recovery phrase opens the backups you have access to, and your own private backups."),
     ).toBeTruthy();
     expect(screen.getByText(/connect\.luna\.libreloom\.org/)).toBeTruthy();
   });

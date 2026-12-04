@@ -261,7 +261,6 @@ export default function MfaChallenge({ mfaToken, methods, email, onSuccess, onBa
       <StepTransition step="recovery" order={MFA_STEPS}>
         <EntryShell
           title="Recovery code"
-          hint="Enter one of your recovery codes."
           onBack={() => setSelected(null)}
           onSubmit={recover}
           loading={loading}

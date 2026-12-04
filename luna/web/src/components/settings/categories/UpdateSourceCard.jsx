@@ -253,8 +253,7 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
             </div>
           </div>
           <p className="text-primary text-sm">
-            Where Luna gets software updates from. This is for this Luna's server software, not
-            your files or backups.
+            This is for this Luna&apos;s server software, not your files or backups.
           </p>
 
           <div className="space-y-1">
