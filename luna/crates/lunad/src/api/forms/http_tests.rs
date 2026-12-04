@@ -2185,7 +2185,7 @@ async fn answers_can_be_filtered_exported_and_deleted_in_bulk() {
     );
     assert_eq!(
         res.headers()["content-disposition"],
-        "attachment; filename=\"answers.xlsx\""
+        "attachment; filename=\"rsvp-responses.xlsx\""
     );
     let filtered = axum::body::to_bytes(res.into_body(), 1 << 20)
         .await

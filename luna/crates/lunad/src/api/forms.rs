@@ -1546,7 +1546,7 @@ async fn member_form_sqlite(
     );
     h.insert(
         header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=\"answers.sqlite\""),
+        export_attachment(&form.path, "sqlite"),
     );
     h.insert(
         header::HeaderName::from_static("x-form-revision"),
@@ -2214,6 +2214,39 @@ fn no_store_headers(mut res: Response) -> Response {
 /// A single download is capped so one export cannot exhaust a 2 GiB box.
 const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
 
+/// A per-form download name: the form's file stem, kept to plain ASCII, then
+/// the export kind. A folder with several forms no longer fills with
+/// `answers (1).csv`.
+fn export_file_name(form_path: &FsPath, extension: &str) -> String {
+    let stem = form_path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy())
+        .unwrap_or_default();
+    let mut safe = String::with_capacity(stem.len());
+    for ch in stem.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+            safe.push(ch);
+        } else {
+            safe.push('-');
+        }
+    }
+    let safe = safe.trim_matches(|ch| ch == '-' || ch == '.');
+    let stem = if safe.is_empty() {
+        "form"
+    } else {
+        &safe[..safe.len().min(60)]
+    };
+    format!("{stem}-responses.{extension}")
+}
+
+fn export_attachment(form_path: &FsPath, extension: &str) -> HeaderValue {
+    HeaderValue::from_str(&format!(
+        "attachment; filename=\"{}\"",
+        export_file_name(form_path, extension)
+    ))
+    .unwrap_or_else(|_| HeaderValue::from_static("attachment"))
+}
+
 /// CSV or JSONL download of every live answer. The CSV columns follow the
 /// form document; removed questions keep their answers in JSONL but have no
 /// label here. Large exports are bounded by the form's storage quota.
@@ -2260,7 +2293,7 @@ fn export_response(
         );
         res.headers_mut().insert(
             header::CONTENT_DISPOSITION,
-            HeaderValue::from_static("attachment; filename=\"answers.jsonl\""),
+            export_attachment(form_path, "jsonl"),
         );
         return Ok(no_store_headers(res));
     }
@@ -2353,7 +2386,7 @@ fn export_response(
         );
         res.headers_mut().insert(
             header::CONTENT_DISPOSITION,
-            HeaderValue::from_static("attachment; filename=\"answers.xlsx\""),
+            export_attachment(form_path, "xlsx"),
         );
         return Ok(no_store_headers(res));
     }
@@ -2370,7 +2403,7 @@ fn export_response(
     );
     res.headers_mut().insert(
         header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=\"answers.csv\""),
+        export_attachment(form_path, "csv"),
     );
     Ok(no_store_headers(res))
 }
