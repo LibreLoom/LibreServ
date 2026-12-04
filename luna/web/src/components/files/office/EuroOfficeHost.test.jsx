@@ -189,6 +189,14 @@ describe("EuroOfficeHost source plumbing", () => {
     await waitFor(() => expect(onUnavailable).toHaveBeenCalled());
   });
 
+  it("loads DocsAPI from the session's versioned api_url when provided", async () => {
+    const versioned = "/eurooffice/9.3.4-2b83ecd58bf52e42f0bf86c14e8b684d/web-apps/apps/api/documents/api.js";
+    vi.mocked(createEuroOfficeSession).mockResolvedValue(session({ api_url: versioned }));
+    render(<EuroOfficeHost driveId="d1" path="docs/Report.docx" />);
+    await waitFor(() => expect(lastEditor()).toBeTruthy());
+    expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenCalledWith(versioned);
+  });
+
   it("stays unsaved when an edit lands while a save is uploading", async () => {
     const onSaveStateChange = vi.fn();
     const onRegisterSave = vi.fn();

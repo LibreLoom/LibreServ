@@ -238,17 +238,14 @@ export default function EuroOfficeHost({
         return;
       }
       try {
-        // The session request and the editor script load side by side: one
-        // used to wait for the other.
-        // The pack check rides on the script load: a missing pack 404s the
-        // script or serves SPA HTML without window.DocsAPI, which
-        // loadEuroOfficeDocsApi reports as EuroOfficeUnavailableError — the
-        // outer catch hands those to the parent's install card instead of the
-        // error card.
-        const [session, DocsAPI] = await Promise.all([
-          createEuroOfficeSession(driveId, path, source),
-          loadEuroOfficeDocsApi(),
-        ]);
+        // Mint the session first so DocsAPI loads from the pack's current
+        // content-addressed URL (preventing stale heuristic-cached api.js
+        // after an OS update). A missing pack falls back to the unversioned
+        // path, which fails into EuroOfficeUnavailableError for the parent's
+        // install card.
+        const session = await createEuroOfficeSession(driveId, path, source);
+        if (cancelled) return;
+        const DocsAPI = await loadEuroOfficeDocsApi(session?.api_url);
         if (cancelled) return;
 
         const userName =

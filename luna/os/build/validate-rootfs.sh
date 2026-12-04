@@ -6,6 +6,7 @@ ROOTFS="${1:?rootfs directory required}"
 fail() { echo "incomplete Luna image: $*" >&2; exit 1; }
 for f in boot/vmlinuz-lts \
     usr/local/bin/lunad usr/local/bin/luna-console usr/local/bin/cloudflared usr/local/bin/luna-clip \
+    usr/share/luna/eurooffice/pack-inputs.sha256 \
     usr/share/luna/eurooffice/web-apps/apps/api/documents/api.js \
     usr/share/luna/eurooffice/x2t/x2t.js usr/share/luna/eurooffice/x2t/x2t.wasm \
     usr/share/luna/eurooffice/sdkjs/word/sdk-all-min.js \

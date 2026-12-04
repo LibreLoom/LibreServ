@@ -443,7 +443,8 @@ type packDef struct {
 var packDefs = []packDef{
 	{name: "eurooffice", file: "eurooffice-pack.tar.zst", title: "EuroOffice pack", heavy: true,
 		inputs: []string{"luna/scripts/install-eurooffice-assets.sh", "luna/scripts/build-eurooffice-pack.sh",
-			"luna/scripts/dedupe-office-fonts.py", "luna/web/public/office-x2t-worker.js", "luna/web/public/licenses/agpl-3.0.txt",
+			"luna/scripts/dedupe-office-fonts.py", "luna/scripts/precompress-pack.sh",
+			"luna/web/public/office-x2t-worker.js", "luna/web/public/licenses/agpl-3.0.txt",
 			"infra/release/images/luna-eurooffice/Containerfile"},
 		env: map[string]string{"EUROOFFICE_IN_IMAGE": "/var/www/euro-office/documentserver", "LUNA_DATA_DIR": "/work/none"}},
 	{name: "drawio", file: "drawio-pack.tar.zst", title: "draw.io pack",

@@ -63,25 +63,37 @@ async function packAssetState(src) {
  * once before blaming the pack. A failed tag removes itself so the next
  * open retries cleanly instead of attaching to a settled script whose load
  * event will never fire again.
+ * @param {string} [src] versioned DocsAPI bootstrap URL from the session, or default unversioned path
  */
-export async function loadEuroOfficeDocsApi() {
+export async function loadEuroOfficeDocsApi(src = EUROOFFICE_API_SRC) {
+  const targetSrc = src || EUROOFFICE_API_SRC;
   const w = /** @type {any} */ (window);
-  if (typeof window !== "undefined" && w.DocsAPI?.DocEditor) {
+  const existing = document.querySelector(`script[data-luna-eurooffice="1"]`);
+  if (
+    typeof window !== "undefined" &&
+    w.DocsAPI?.DocEditor &&
+    (!existing || existing.getAttribute("src") === targetSrc)
+  ) {
     return w.DocsAPI;
   }
   try {
     return await new Promise((resolve, reject) => {
-      const existing = document.querySelector(`script[data-luna-eurooffice="1"]`);
       if (existing) {
-        existing.addEventListener("load", () => {
-          if (w.DocsAPI?.DocEditor) resolve(w.DocsAPI);
-          else reject(new Error("EuroOffice script loaded without DocsAPI."));
-        });
-        existing.addEventListener("error", () => reject(new Error("EuroOffice failed to load.")));
-        return;
+        if (existing.getAttribute("src") === targetSrc) {
+          existing.addEventListener("load", () => {
+            if (w.DocsAPI?.DocEditor) resolve(w.DocsAPI);
+            else reject(new Error("EuroOffice script loaded without DocsAPI."));
+          });
+          existing.addEventListener("error", () => reject(new Error("EuroOffice failed to load.")));
+          return;
+        }
+        // The installed pack moved to a new content-addressed version while
+        // this tab stayed open: replace the stale script tag and reload.
+        existing.remove();
+        delete w.DocsAPI;
       }
       const script = document.createElement("script");
-      script.src = EUROOFFICE_API_SRC;
+      script.src = targetSrc;
       script.async = true;
       script.dataset.lunaEurooffice = "1";
       script.onload = () => {
@@ -99,7 +111,7 @@ export async function loadEuroOfficeDocsApi() {
       document.head.appendChild(script);
     });
   } catch {
-    if ((await packAssetState(EUROOFFICE_API_SRC)) === "unreachable") {
+    if ((await packAssetState(targetSrc)) === "unreachable") {
       throw new Error(LUNA_UNREACHABLE);
     }
     throw new EuroOfficeUnavailableError();

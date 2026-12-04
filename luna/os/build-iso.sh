@@ -9,6 +9,7 @@
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
+OSDIR="$ROOT/os"
 cd "$ROOT"
 ARCH="${ARCH:-x86_64}"
 MUSL_TARGET="${MUSL_TARGET:-${ARCH}-unknown-linux-musl}"

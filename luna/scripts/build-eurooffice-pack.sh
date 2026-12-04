@@ -22,9 +22,22 @@ PACK_SRC="${EUROOFFICE_DIR:-${LUNA_DATA_DIR:-$ROOT/dev}/eurooffice}"
 TARBALL="$OUT/eurooffice-pack.tar.zst"
 STAMP="$TARBALL.sha256"
 
+SRC_INPUTS="$(
+	cd "$ROOT"
+	for _in in \
+		scripts/install-eurooffice-assets.sh \
+		scripts/dedupe-office-fonts.py \
+		scripts/precompress-pack.sh \
+		web/public/office-x2t-worker.js \
+		web/public/licenses/agpl-3.0.txt; do
+		printf 'file=%s %s\n' "$_in" "$(sha256sum < "$_in" | awk '{print $1}')"
+	done | sha256sum | awk '{print $1}'
+)"
+
 pack_missing() {
 	_dir="$1"
 	for _f in \
+		"$_dir/pack-inputs.sha256" \
 		"$_dir/web-apps/apps/api/documents/api.js" \
 		"$_dir/sdkjs/word/sdk-all-min.js" \
 		"$_dir/sdkjs/common/AllFonts.js" \
@@ -40,6 +53,10 @@ pack_missing() {
 			return 0
 		fi
 	done
+	if [ "$(cat "$_dir/pack-inputs.sha256")" != "$SRC_INPUTS" ]; then
+		printf '%s' "$_dir/pack-inputs.sha256 (stale recipe stamp)"
+		return 0
+	fi
 	if ! grep -Fq '"Times Newer Roman"' "$_dir/sdkjs/common/AllFonts.js"; then
 		printf '%s' "$_dir/sdkjs/common/AllFonts.js (missing Times Newer Roman)"
 		return 0

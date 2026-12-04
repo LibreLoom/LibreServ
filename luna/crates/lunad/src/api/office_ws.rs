@@ -167,12 +167,20 @@ pub async fn dispatch(
     match pack_dir(dir).oneshot(req).await {
         Ok(res) => {
             let mut res = res.into_response();
-            // The version segment carries the pack's content hash, so a
-            // versioned URL never changes meaning: cache it for good.
-            if versioned && res.status().is_success() {
+            if res.status().is_success() {
+                // The version segment carries the pack's content hash, so a
+                // versioned URL never changes meaning: cache it for good.
+                // Unversioned entrypoints (api.js, fonts-manifest.json, x2t)
+                // must revalidate so browser heuristic caching never pins an
+                // upgraded Luna to a previous pack's version string.
+                let cache_control = if versioned {
+                    "public, max-age=31536000, immutable"
+                } else {
+                    "no-cache"
+                };
                 res.headers_mut().insert(
                     axum::http::header::CACHE_CONTROL,
-                    axum::http::HeaderValue::from_static("public, max-age=31536000, immutable"),
+                    axum::http::HeaderValue::from_static(cache_control),
                 );
             }
             res
@@ -406,14 +414,68 @@ pub async fn fonts_dispatch(
 
 /// `9.3.4-<hash>` — the build id the pack bakes into api.js.
 fn is_version_segment(seg: &str) -> bool {
-    let Some((ver, _hash)) = seg.split_once('-') else {
+    let Some((ver, hash)) = seg.split_once('-') else {
         return false;
     };
+    if hash.is_empty()
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    {
+        return false;
+    }
     let mut parts = ver.split('.');
     matches!(parts.next(), Some(p) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
         && matches!(parts.next(), Some(p) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
         && matches!(parts.next(), Some(p) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
         && parts.next().is_none()
+}
+
+/// Extract the stamped version segment (`9.3.4-<hash>`) from `api.js` so the
+/// office session can hand the browser a content-addressed bootstrap URL.
+fn parse_api_version(raw: &str) -> Option<String> {
+    let (_, after) = raw.split_once("const ver = '/")?;
+    let (seg, _) = after.split_once('\'')?;
+    is_version_segment(seg).then(|| seg.to_string())
+}
+
+struct ApiUrlCache {
+    dir: std::path::PathBuf,
+    mtime: Option<std::time::SystemTime>,
+    len: u64,
+    url: Option<String>,
+}
+
+/// Versioned DocsAPI bootstrap URL for the installed pack, cached by pack dir
+/// and `api.js` mtime + length. Returns `None` when no pack is installed or its
+/// version segment cannot be parsed.
+pub fn api_url(pack_dir: &std::path::Path) -> Option<String> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<ApiUrlCache>>> =
+        std::sync::OnceLock::new();
+    let mut slot = CACHE
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let api_path = pack_dir.join("web-apps/apps/api/documents/api.js");
+    let meta = std::fs::metadata(&api_path).ok();
+    let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    if slot
+        .as_ref()
+        .is_none_or(|c| c.dir != pack_dir || c.mtime != mtime || c.len != len)
+    {
+        let url = std::fs::read_to_string(&api_path)
+            .ok()
+            .and_then(|raw| parse_api_version(&raw))
+            .map(|seg| format!("/eurooffice/{seg}/web-apps/apps/api/documents/api.js"));
+        *slot = Some(ApiUrlCache {
+            dir: pack_dir.to_path_buf(),
+            mtime,
+            len,
+            url,
+        });
+    }
+    slot.as_ref()?.url.clone()
 }
 
 /// A bounded printable-ASCII form of client-chosen text for a log field.
@@ -1933,5 +1995,69 @@ mod tests {
         }
         let out = handle_packet(&state, "key-a", 14, &cursor, &mut client).await;
         assert!(matches!(out, PacketOutcome::Close), "expired link");
+    }
+
+    #[tokio::test]
+    async fn api_url_and_dispatch_cache_headers_follow_pack_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(&dir);
+        let pack = state.data_dir.join("eurooffice");
+        let api_path = pack.join("web-apps/apps/api/documents/api.js");
+        std::fs::create_dir_all(api_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &api_path,
+            "function extendAppPath(){ const ver = '/9.3.4-2b83ecd58bf52e42f0bf86c14e8b684d'; }\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            api_url(&pack).as_deref(),
+            Some(
+                "/eurooffice/9.3.4-2b83ecd58bf52e42f0bf86c14e8b684d/web-apps/apps/api/documents/api.js"
+            )
+        );
+
+        let unversioned_req = axum::http::Request::builder()
+            .method(axum::http::Method::GET)
+            .uri("/eurooffice/web-apps/apps/api/documents/api.js")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let unversioned_res = dispatch(
+            State(state.clone()),
+            Path("web-apps/apps/api/documents/api.js".to_string()),
+            unversioned_req,
+        )
+        .await;
+        assert_eq!(unversioned_res.status(), StatusCode::OK);
+        assert_eq!(
+            unversioned_res
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
+
+        let versioned_req = axum::http::Request::builder()
+            .method(axum::http::Method::GET)
+            .uri("/eurooffice/9.3.4-2b83ecd58bf52e42f0bf86c14e8b684d/web-apps/apps/api/documents/api.js")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let versioned_res = dispatch(
+            State(state),
+            Path(
+                "9.3.4-2b83ecd58bf52e42f0bf86c14e8b684d/web-apps/apps/api/documents/api.js"
+                    .to_string(),
+            ),
+            versioned_req,
+        )
+        .await;
+        assert_eq!(versioned_res.status(), StatusCode::OK);
+        assert_eq!(
+            versioned_res
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("public, max-age=31536000, immutable")
+        );
     }
 }

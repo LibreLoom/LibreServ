@@ -289,11 +289,20 @@ h.update(f"upstream={m.group(2)}-{m.group(3)}\n".encode("utf-8"))
 for rel in (
     "sdkjs/common/AllFonts.js",
     "fonts/aliases.json",
-    "sdkjs/common/Images/fonts_thumbnail.png.bin",
     "fonts-manifest.json",
 ):
     p = dest / rel
     h.update(f"file={rel}\n".encode("utf-8"))
+    h.update(p.read_bytes())
+images_dir = dest / "sdkjs/common/Images"
+thumbs = sorted(
+    p for p in images_dir.glob("fonts_thumbnail*")
+    if p.is_file() and p.suffix not in (".gz", ".br")
+)
+if not thumbs:
+    raise SystemExit(f"ERROR: no fonts_thumbnail* files under {images_dir}")
+for p in thumbs:
+    h.update(f"thumb={p.name}\n".encode("utf-8"))
     h.update(p.read_bytes())
 for p in sorted((dest / "fonts").iterdir()):
     if p.is_file() and p.name != "aliases.json":
@@ -309,6 +318,20 @@ rm -f "$API.gz" "$API.br"
 
 echo "Compressing the pack's load-path files …"
 sh "$ROOT/scripts/precompress-pack.sh" "$DEST"
+
+# Stamp the source-pack recipe hash last so build-eurooffice-pack.sh and
+# validate-rootfs.sh can tell a current pack apart from a stale pre-update one.
+(
+  cd "$ROOT"
+  for _in in \
+    scripts/install-eurooffice-assets.sh \
+    scripts/dedupe-office-fonts.py \
+    scripts/precompress-pack.sh \
+    web/public/office-x2t-worker.js \
+    web/public/licenses/agpl-3.0.txt; do
+    printf 'file=%s %s\n' "$_in" "$(sha256sum < "$_in" | awk '{print $1}')"
+  done
+) | sha256sum | awk '{print $1}' > "$DEST/pack-inputs.sha256"
 
 echo "OK: $API"
 echo "OK: $DEST/x2t/x2t.wasm (browser-side converter)"
