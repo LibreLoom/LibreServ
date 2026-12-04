@@ -1448,12 +1448,13 @@ export default function FileBrowser({
   }
 
   function openEntry(ctx) {
-    haptic("medium");
     if (ctx.entry.kind === "dir") {
+      haptic("medium");
       openFolder(ctx.fullPath, { feedback: false });
       return;
     }
     if (onOpenFile && canOpenEntry(ctx)) {
+      haptic("medium");
       onOpenFile(ctx);
     }
   }
@@ -1613,6 +1614,7 @@ export default function FileBrowser({
         pickBlocked={isPicker && Boolean(isPickBlocked?.(rowPath))}
         multiSelect={multiSelect}
         linkNavigation={linkNavigation}
+        canOpenFile={Boolean(onOpenFile) || linkNavigation}
         canDragRow={!isPicker && Boolean(onInternalMove)}
         dropEnabled={rowDropEnabled(rowPath)}
         trashView={trashView}
@@ -2501,7 +2503,7 @@ export default function FileBrowser({
                   return (
                     <li
                       className={[
-                        "group flex items-center gap-2 px-3 cursor-pointer",
+                        "flex items-center gap-2 px-3 cursor-pointer",
                         padY,
                         // Trash is row 0 of the listing: the plain card surface.
                         `${rowSurface(0)} ${fg}`,
@@ -2547,7 +2549,12 @@ export default function FileBrowser({
                         to={trashHref}
                         data-row-open
                         draggable={false}
-                        className={`flex items-center gap-2 min-w-0 ${fg} group-hover:underline`}
+                        className={`flex items-center gap-2 flex-1 min-w-0 ${fg} hover:underline`}
+                        onClick={(e) => {
+                          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                            haptic("medium");
+                          }
+                        }}
                       >
                         <Trash2 size={16} className="shrink-0" aria-hidden="true" />
                         <span className="font-mono text-sm truncate">Trash</span>
@@ -2557,7 +2564,12 @@ export default function FileBrowser({
                         href={trashHref}
                         data-row-open
                         draggable={false}
-                        className={`flex items-center gap-2 min-w-0 ${fg} group-hover:underline`}
+                        className={`flex items-center gap-2 flex-1 min-w-0 ${fg} hover:underline`}
+                        onClick={(e) => {
+                          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                            haptic("medium");
+                          }
+                        }}
                       >
                         <Trash2 size={16} className="shrink-0" aria-hidden="true" />
                         <span className="font-mono text-sm truncate">Trash</span>
@@ -2585,7 +2597,7 @@ export default function FileBrowser({
             {showBackupsEntry ? (
               <li
                 className={[
-                  "group flex items-center gap-2 px-3 cursor-pointer",
+                  "flex items-center gap-2 px-3 cursor-pointer",
                   padY,
                   // Row 1 when Trash is above it, so this is where the stripe
                   // starts showing; without Trash it leads as row 0.
@@ -2604,7 +2616,12 @@ export default function FileBrowser({
                       to={backupsHref}
                       data-row-open
                       draggable={false}
-                      className={`flex items-center gap-2 min-w-0 ${fg} group-hover:underline`}
+                      className={`flex items-center gap-2 flex-1 min-w-0 ${fg} hover:underline`}
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                          haptic("medium");
+                        }
+                      }}
                     >
                       <Archive size={16} className="shrink-0" aria-hidden="true" />
                       <span className="font-mono text-sm truncate">Backups</span>
@@ -2614,7 +2631,12 @@ export default function FileBrowser({
                       href={backupsHref}
                       data-row-open
                       draggable={false}
-                      className={`flex items-center gap-2 min-w-0 ${fg} group-hover:underline`}
+                      className={`flex items-center gap-2 flex-1 min-w-0 ${fg} hover:underline`}
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                          haptic("medium");
+                        }
+                      }}
                     >
                       <Archive size={16} className="shrink-0" aria-hidden="true" />
                       <span className="font-mono text-sm truncate">Backups</span>

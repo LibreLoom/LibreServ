@@ -3,7 +3,7 @@ import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, useSearchParams } from "react-router-dom";
+import { MemoryRouter, useLocation, useSearchParams } from "react-router-dom";
 import { ShortcutsProvider } from "@libreloom/ui/context/ShortcutsContext.jsx";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
@@ -2304,5 +2304,98 @@ describe("FileBrowser long folders", () => {
     expect(document.activeElement).not.toBe(copy);
     window.scrollY = 0;
     offsetHeight.mockRestore();
+  });
+});
+
+describe("FileBrowser row click forwarding", () => {
+  function LocationProbe() {
+    const { pathname, search } = useLocation();
+    return <div data-testid="location">{pathname + search}</div>;
+  }
+
+  function renderWithLocation(props = {}) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <ToastProvider>
+        <ShortcutsProvider>
+          <QueryClientProvider client={client}>
+            <MemoryRouter>
+              <FileBrowser driveId="d1" driveLabel="Photos" {...props} />
+              <LocationProbe />
+            </MemoryRouter>
+          </QueryClientProvider>
+        </ShortcutsProvider>
+      </ToastProvider>,
+    );
+  }
+
+  it("opens Trash from its row's empty space and ignores modified row clicks", async () => {
+    stubListing({ "": [{ name: "photo.jpg", kind: "file", size: 10, hidden: false }] });
+    renderWithLocation({
+      multiSelect: false,
+      linkNavigation: true,
+      trashHref: "/files/d1?path=.luna-trash",
+    });
+    const trashLink = await screen.findByRole("link", { name: "Trash" });
+    const trashRow = trashLink.closest("li");
+
+    // Modified click on the row itself must not hijack the current tab.
+    fireEvent.click(trashRow, { ctrlKey: true });
+    expect(screen.getByTestId("location").textContent).toBe("/");
+
+    // Unmodified click on the row's empty space opens Trash.
+    await userEvent.click(trashRow);
+    expect(screen.getByTestId("location").textContent).toBe("/files/d1?path=.luna-trash");
+  });
+
+  it("opens Trash Properties without navigating into Trash", async () => {
+    stubListing({ "": [{ name: "photo.jpg", kind: "file", size: 10, hidden: false }] });
+    renderWithLocation({
+      multiSelect: false,
+      linkNavigation: true,
+      trashHref: "/files/d1?path=.luna-trash",
+    });
+    await screen.findByRole("link", { name: "Trash" });
+    await userEvent.click(screen.getByRole("button", { name: "Properties for Trash" }));
+    expect(screen.getByTestId("location").textContent).toBe("/");
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("opens Backups from its row's empty space", async () => {
+    stubListing({ "": [{ name: "photo.jpg", kind: "file", size: 10, hidden: false }] });
+    renderWithLocation({
+      multiSelect: false,
+      linkNavigation: true,
+      backupsHref: "/files/d1?backups=1",
+    });
+    const backupsRow = (await screen.findByRole("link", { name: "Backups" })).closest("li");
+    fireEvent.click(backupsRow, { metaKey: true });
+    expect(screen.getByTestId("location").textContent).toBe("/");
+
+    await userEvent.click(backupsRow);
+    expect(screen.getByTestId("location").textContent).toBe("/files/d1?backups=1");
+  });
+
+  it("leaves file rows inert in a file picker without onOpenFile while folders still open", async () => {
+    stubListing({
+      "": [
+        { name: "album", kind: "dir", size: 0, hidden: false },
+        { name: "cover.png", kind: "file", size: 10, hidden: false },
+      ],
+      album: [{ name: "inside.png", kind: "file", size: 10, hidden: false }],
+    });
+    const onPathChange = vi.fn();
+    renderBrowser({
+      pickerMode: "file",
+      onSelect: vi.fn(),
+      onPathChange,
+      multiSelect: false,
+    });
+    await screen.findByText("cover.png");
+    expect(screen.queryByRole("button", { name: "cover.png" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "cover.png" })).not.toBeInTheDocument();
+
+    await userEvent.click(document.querySelector('[data-file-path="album"]'));
+    expect(onPathChange).toHaveBeenCalledWith("album");
   });
 });

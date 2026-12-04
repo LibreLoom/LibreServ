@@ -28,7 +28,7 @@ import PrivateBadge from "../private/PrivateBadge.jsx";
 import BackupNotes from "../protect/BackupNotes.jsx";
 import { backupStatus, backupWaitingReason } from "../../lib/backupRows.js";
 import PausedByLockNote from "../protect/PausedByLockNote.jsx";
-import { canOpenRow, displayNameOf, forwardRowClick } from "./fileRowUtils.js";
+import { canOpenRow, displayNameOf, forwardRowClick, isRowOpenTarget } from "./fileRowUtils.js";
 import { warmTextEditor } from "./editorWarm.js";
 
 /**
@@ -51,6 +51,7 @@ function FileRow({
   pickBlocked = false,
   multiSelect,
   linkNavigation,
+  canOpenFile = true,
   canDragRow,
   dropEnabled,
   trashView,
@@ -105,7 +106,7 @@ function FileRow({
   // it before measuring anything (see VirtualRowWindow).
   const padY = dense ? "py-2 min-h-11" : "py-2.5 min-h-12";
 
-  const openable = canOpenRow(entry, displayName, trashView);
+  const openable = canOpenFile && canOpenRow(entry, displayName, trashView);
   const isDir = entry.kind === "dir";
   const rowOpens = isDir || openable;
   // A text-ish file will open in the CodeMirror editor; fetch that chunk as
@@ -295,20 +296,45 @@ function FileRow({
     forwardRowClick(event, nameRef.current);
   }
 
-  // Folders warm their listing before the click; mouse hover waits a beat,
-  // press/keyboard focus fetch at once. The whole row is the hover target now.
-  const prefetchProps = isDir
+  // Folders warm their listing before the click: mouse hover anywhere on the
+  // row waits a beat, while immediate press/focus prefetch stays scoped to the
+  // name control and eligible empty-row presses (not checkboxes, actions, or
+  // portaled sheets).
+  const rowPrefetchProps = isDir
     ? {
-      onPointerEnter: (e) => { if (e.pointerType === "mouse") api.prefetchFolder(fullPath); },
-      onPointerLeave: () => api.cancelPrefetch(),
+      onPointerEnter: (e) => {
+        if (e.pointerType === "mouse" && e.currentTarget.contains(/** @type {Node|null} */ (e.target))) {
+          api.prefetchFolder(fullPath);
+        }
+      },
+      onPointerLeave: (e) => {
+        if (e.currentTarget.contains(/** @type {Node|null} */ (e.target))) {
+          api.cancelPrefetch();
+        }
+      },
+      onPointerDown: (e) => {
+        if (isRowOpenTarget(e)) api.prefetchFolder(fullPath, true);
+      },
+    }
+    : warmsEditor
+      ? {
+        onPointerEnter: (e) => {
+          if (e.currentTarget.contains(/** @type {Node|null} */ (e.target))) {
+            warmTextEditor();
+          }
+        },
+      }
+      : {};
+  const namePrefetchProps = isDir
+    ? {
       onPointerDown: () => api.prefetchFolder(fullPath, true),
       onFocus: () => api.prefetchFolder(fullPath, true),
     }
     : warmsEditor
-      ? { onPointerEnter: () => warmTextEditor(), onFocus: () => warmTextEditor() }
+      ? { onFocus: () => warmTextEditor() }
       : {};
-  const linkClass = `flex items-center gap-2 min-w-0 ${fg} group-hover:underline`;
-  const buttonClass = `flex items-center gap-2 min-w-0 text-left ${fg} group-hover:underline`;
+  const linkClass = `flex items-center gap-2 min-w-0 ${fg} group-hover/open:underline`;
+  const buttonClass = `flex items-center gap-2 min-w-0 text-left ${fg} group-hover/open:underline`;
 
   let name;
   if (rowOpens) {
@@ -319,10 +345,17 @@ function FileRow({
           draggable={false}
           ref={nameRef}
           className={linkClass}
-          onClick={isDir ? undefined : () => {
-            haptic("medium");
-            api.openFile(ctx);
-          }}
+          onClick={isDir
+            ? (e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                haptic("medium");
+              }
+            }
+            : () => {
+              haptic("medium");
+              api.openFile(ctx);
+            }}
+          {...namePrefetchProps}
         >
           {label}
         </Link>
@@ -335,6 +368,7 @@ function FileRow({
           ref={nameRef}
           className={buttonClass}
           onClick={() => api.openEntry(ctx)}
+          {...namePrefetchProps}
         >
           {label}
         </button>
@@ -357,7 +391,7 @@ function FileRow({
       data-file-path={fullPath}
       data-selected={isSelected ? "true" : undefined}
       className={[
-        "group flex items-center gap-2 px-3",
+        "flex items-center gap-2 px-3",
         padY,
         // The stripe IS the row's background — the only place it
         // may ever paint. Selection and drop-target states own the
@@ -386,9 +420,9 @@ function FileRow({
         canDragRow ? "cursor-grab active:cursor-grabbing select-none" : rowOpens ? "cursor-pointer" : "",
       ].filter(Boolean).join(" ")}
       draggable={canDragRow}
-      onClick={handleRowClick}
+      onClick={rowOpens ? handleRowClick : undefined}
       onDragStart={(e) => api.dragStart(ctx, e)}
-      {...prefetchProps}
+      {...rowPrefetchProps}
       {...dropProps}
     >
       {!isPicker && multiSelect ? (
@@ -412,7 +446,7 @@ function FileRow({
         </div>
       ) : null}
 
-      <div className="flex items-center gap-2 flex-1 min-w-0">
+      <div className={`${rowOpens ? "group/open " : ""}flex items-center gap-2 flex-1 min-w-0`}>
         {backup ? (
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
