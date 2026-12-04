@@ -88,6 +88,10 @@ Consequences applied here:
     checks require them as well as the tag. The tag names a payment
     namespace; it is not an account credential, and a copied form cannot reuse
     the original's charge.
+16. **Removing a key keeps the form's payment name.** The name lives in its
+    own private file, so a key pasted again still matches answers that were
+    paid for before the removal. A new form gets a fresh name, and the path
+    check keeps a copy isolated.
 
 ## Fixes on this branch
 
@@ -115,6 +119,7 @@ Consequences applied here:
 | `248478ce0` | R-EML-6 and the virtual range advert: mail setup waits on the blocking pool, and a virtual file no longer claims byte ranges. |
 | `25e443b8d` | Connect record paging, the signup mail cooldown, and the immediate share-link revoke that already existed but is now recorded as the decision. |
 | `086a18846` | A saved payment is bound to its form's drive and path, so a copied form cannot reuse it. |
+| `55c752c85` | R-PAY-tag: removing a Stripe key keeps the form's payment name, so earlier paid answers stay checkable. |
 
 ## Clear-benefit P2/P3 batch
 
@@ -175,8 +180,8 @@ Applied because the benefit is clear and there is no product tradeoff:
 
 ## Needs a product call
 
-- Whether the form tag should stay stable when a Stripe key is deleted and
-  re-saved, or a copied key tag must stay isolated.
+- None at this point. The remaining P2/P3 work is technical and listed under
+  Still open.
 
 ## Verification
 
