@@ -94,6 +94,10 @@ Consequences applied here:
 | `c046702f0` | R-EW-12: calendar events use the invite's own wall clock, including all-day dates. |
 | `722de471c` | The `.lunamailbak` read budget, inline `cid:` images, the folder-stat count, the search snippet, zero-byte reads, the resolved sync path, and the subscription List-ID. |
 | `3c05088e0` | R-EW-2, R-EW-3, R-EW-4, R-EW-5 and R-EW-7 remainder: list-wide subscription delete, tested sign-in, generic reconnect prefill, the paused draft, and inline-image filtering. |
+| `8527e6f0d` | R-EW-13: a thread's headers come with the selected message; an older body loads only when its fold opens. |
+| `bfa03ba72` | R-EW-14: Test connection runs against the saved credential in its own panel, and the sign-in dialog keeps the provider help. |
+| `64615d249` | R-FF-10: every form export carries the form's own file stem in its download name. |
+| `248478ce0` | R-EML-6 and the virtual range advert: mail setup waits on the blocking pool, and a virtual file no longer claims byte ranges. |
 
 ## Clear-benefit P2/P3 batch
 
@@ -136,12 +140,18 @@ Applied because the benefit is clear and there is no product tradeoff:
   not listed as attachments, a folder stat uses a count instead of building
   the message list, the search merge uses the stored snippet instead of
   decompressing messages, and a Read-only open of a zero-byte backup returns
-  "not set up" instead of writing the schema.
+  "not set up" instead of writing the schema. A thread sends its headers with
+  the selected message and fetches an older body only when its fold opens.
+  Test connection is a test-only panel against the saved credential; the
+  sign-in dialog is a separate action and keeps the provider help.
 - Mail daemon and platform: `.lunamailbak` parsing has the budget above,
   read-only opens are `query_only` with `trusted_schema=OFF`, and a read-write
   identity retry is logged before the journal can replay.
 - `sync_now` now uses the resolved drive path, so a private or aliased path
   runs and reports the same job the scheduler uses.
+- Form exports are named after their form, not `answers.*`, and the wizard's
+  address check and connection test no longer resolve DNS or fetch autoconfig
+  on an async worker. A virtual file no longer advertises byte ranges.
 
 ## Needs a product call
 
