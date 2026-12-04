@@ -306,6 +306,11 @@ function FileRow({
       name = (
         <Link
           to={isDir ? folderHref(driveId, fullPath) : fileHref(driveId, fullPath)}
+          // The click handler opens the viewer by replacing the URL. A file
+          // link must replace too, or its own push leaves a second history
+          // entry and Back closes the viewer instead of leaving the folder.
+          // Folder links keep their push.
+          replace={!isDir}
           draggable={false}
           className={linkClass}
           {...prefetchProps}

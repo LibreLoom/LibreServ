@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { AuthProvider } from "../context/AuthContext";
 import FilePage from "./FilePage";
 import FileOpsDock from "../components/files/fileOps/FileOpsDock.jsx";
@@ -175,6 +175,36 @@ function renderFiles(path = "/files/d1") {
         </FileOpsProvider>
       </MemoryRouter>
     </QueryClientProvider>
+    </ToastProvider>
+  );
+}
+
+function HistoryProbe() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  return (
+    <>
+      <span data-testid="location">{location.pathname}{location.search}{location.hash}</span>
+      <button type="button" data-testid="back" onClick={() => navigate(-1)}>Back</button>
+    </>
+  );
+}
+
+function renderFilesWithHistory(entries) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <ToastProvider>
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
+          <HistoryProbe />
+          <FileOpsProvider>
+            <AuthProvider>
+              <Routes><Route path="/files/:id" element={<FilePage />} /></Routes>
+            </AuthProvider>
+            <FileOpsDock />
+          </FileOpsProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
     </ToastProvider>
   );
 }
@@ -1020,6 +1050,31 @@ describe("FilePage", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
+  });
+
+  it("one Back leaves the folder after opening a file from its row", async () => {
+    stubFilesApi({
+      "": [{ name: "notes.txt", kind: "file", size: 10, modified: 0, hidden: false }],
+    });
+    renderFilesWithHistory(["/files/d2", "/files/d1"]);
+    fireEvent.click(await screen.findByRole("link", { name: /notes.txt/i }));
+    expect(await screen.findByRole("dialog", { name: /notes.txt/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("back"));
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/files/d2"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("one Back leaves the folder after closing a row-opened file", async () => {
+    stubFilesApi({
+      "": [{ name: "notes.txt", kind: "file", size: 10, modified: 0, hidden: false }],
+    });
+    renderFilesWithHistory(["/files/d2", "/files/d1"]);
+    fireEvent.click(await screen.findByRole("link", { name: /notes.txt/i }));
+    const dialog = await screen.findByRole("dialog", { name: /notes.txt/i });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close editor" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("back"));
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/files/d2"));
   });
 
   it("shows a failing-drive notice above the file list while browsing still works", async () => {
