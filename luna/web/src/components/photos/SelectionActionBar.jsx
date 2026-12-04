@@ -186,7 +186,7 @@ export default function SelectionActionBar({
         ref={barRef}
         role="toolbar"
         aria-label="Actions for selected photos"
-        className="pointer-events-auto flex w-full flex-col gap-1 rounded-t-large-element border-t-2 border-primary/20 surface-secondary px-3 pt-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] shadow-lg sm:w-auto sm:max-w-full sm:flex-row sm:flex-wrap sm:items-center sm:justify-center sm:gap-2 sm:rounded-pill sm:border-2 sm:px-3 sm:py-2"
+        className="pointer-events-auto flex w-full flex-col gap-1 rounded-t-large-element border-t-2 border-primary/20 surface-secondary px-3 pt-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] sm:w-auto sm:max-w-full sm:flex-row sm:flex-wrap sm:items-center sm:justify-center sm:gap-2 sm:rounded-pill sm:border-2 sm:px-3 sm:py-2"
       >
         {/* Header row (mobile) / leading items (desktop pill via sm:contents) */}
         <div className="flex items-center justify-between gap-2 sm:contents">

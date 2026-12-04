@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, Menu } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
@@ -10,7 +10,6 @@ import { useIsMdUp } from "../useIsMdUp.js";
 import ConversationList from "./ConversationList.jsx";
 import FolderPane from "./FolderPane.jsx";
 import ReadingPane from "./ReadingPane.jsx";
-import SlidePages from "../../../common/SlidePages.jsx";
 
 /**
  * The Mail view. On a wide screen it is three panes side by side: folders,
@@ -49,6 +48,12 @@ export default function MailView({ file, canWrite = false, search = "", params =
     flat: false,
   }));
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // The phone list-to-message move is a drill-down from a list, not a
+  // multiselector page switch: it fades. The first page stays still.
+  const firstMobilePage = useRef(true);
+  useEffect(() => {
+    firstMobilePage.current = false;
+  }, []);
 
   const selectedFolders = (folders.data || []).filter((row) => row.selected);
   const defaultFolder = selectedFolders.find((row) => row.role === "inbox")?.name
@@ -103,12 +108,9 @@ export default function MailView({ file, canWrite = false, search = "", params =
   if (!isMdUp) {
     const reading = selectedId != null;
     return (
-      <SlidePages
-        pageKey={reading ? "reading" : "list"}
-        position={reading ? 1 : 0}
-        className="min-h-0 flex-1 grid-rows-[minmax(0,1fr)]"
-        pageClassName="flex min-h-0 flex-col"
-        innerClassName="flex min-h-0 flex-1 flex-col"
+      <div
+        key={reading ? "reading" : "list"}
+        className={`${firstMobilePage.current ? "" : "m-page-enter"} flex min-h-0 flex-1 flex-col`}
       >
         {reading ? (
           <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -156,7 +158,7 @@ export default function MailView({ file, canWrite = false, search = "", params =
             </ModalCard>
           </div>
         )}
-      </SlidePages>
+      </div>
     );
   }
 

@@ -140,7 +140,7 @@ function SetupCard({ children, className = "", header = null, loading = false })
   return (
     <div
       ref={outerRef}
-      className="relative w-full max-w-md surface-secondary rounded-large-element shadow-[0_32px_80px_rgba(0,0,0,0.12)] overflow-hidden"
+      className="relative w-full max-w-md surface-secondary rounded-large-element overflow-hidden"
     >
       <div
         ref={innerRef}

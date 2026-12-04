@@ -868,7 +868,7 @@ function BuilderSession({
                 <span
                   key={peer.peer_id}
                   className="-ml-1.5 flex h-6 w-6 items-center justify-center rounded-full surface-primary text-[0.65rem] ring-2 ring-primary first:ml-0"
-                  style={{ boxShadow: `inset 0 0 0 2px ${peer.color}` }}
+                  style={{ outline: `2px solid ${peer.color}`, outlineOffset: "-2px" }}
                   aria-hidden="true"
                 >
                   {String(peer.username || "?").slice(0, 1).toUpperCase()}

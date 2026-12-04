@@ -2549,7 +2549,7 @@ export default function PhotosPage() {
       {jumpTarget && photoQuery.isFetchingNextPage && (
         <div
           role="status"
-          className="fixed bottom-[max(1.5rem,var(--page-bottom-clearance,0px))] left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-pill surface-secondary px-4 py-2 font-mono text-xs shadow-xl ring-2 ring-accent"
+          className="fixed bottom-[max(1.5rem,var(--page-bottom-clearance,0px))] left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-pill surface-secondary px-4 py-2 font-mono text-xs ring-2 ring-accent"
         >
           <Spinner size="sm" decorative className="text-primary" />
           <span>Jumping to {jumpTarget.label}…</span>

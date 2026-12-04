@@ -72,7 +72,7 @@ case that a specific M3 token is needed.
 | `--m3-duration-page` | 300ms | route, tab, wizard step |
 | `--m3-duration-large` | 400ms | a large container transform |
 | `--m3-duration-direct` | 350ms | direct manipulation that is not a switch |
-| `--m3-duration-switch` | 240ms | switch, segmented indicator, and their page |
+| `--m3-duration-switch` | 240ms | switch and segmented indicator |
 | `--m3-duration-theme` | 1500ms | the one global palette fade |
 
 The JS constants in `shared/ui/motion/index.js` mirror these for the places
@@ -97,9 +97,11 @@ that time an unmount or a Web Animation. Keep them in step.
   holds the first paint still; `data-theme-transitioning` keeps each element's
   own transitions out of the variable fade. This is the only global colour
   transition, and reduced motion makes it instant.
-- `SlidePages`: a multistate switch's pages. It slides the old page out and
-  the new one in on the same `--m3-easing-spring` and `--m3-duration-switch`
-  the control uses, so the page and the thumb move with one physics.
+- `SlidePages`: a multiselector's pages, and only those. It pushes the old
+  page out and the new one in on the M3 emphasized curve over the 400ms large
+  duration, fully opaque. The switch thumb keeps its 240ms spring: a whole
+  page moved at switch speed is a jerk, not a transition. A page opened from
+  a sidebar or a list uses a fade, not this slide.
 - `m-progress-fill`, `m-progress-bar-1`, `m-progress-bar-2`: determinate and
   indeterminate progress.
 - `m-comet`, `m-comet-dot`: the seven-dot Luna spinner. Pause it when idle.

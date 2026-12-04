@@ -1,29 +1,32 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { AnimatePresence, motion as Motion, useIsPresent, useReducedMotion } from "motion/react";
-import { M3_SPRING_CURVE, M3_TIME } from "@libreloom/ui/motion/index.js";
+import { M3_PAGE_CURVE, M3_TIME } from "@libreloom/ui/motion/index.js";
 
 // Pages move like a carousel, the way their selector reads: going to a page
 // further along pushes the old one out to the left and the new one follows in
-// from the right. The spring is the switch spring: the same curve and 240ms
-// the segmented indicator and the switch thumb use, so the page and the
-// control that moved it share one physics.
+// from the right.
+//
+// A whole page is not a switch thumb. At the switch's 240ms spring it reads as
+// a jerk: too much distance, too little time, and an overshoot at the end. The
+// page uses the M3 emphasized curve over the 400ms large-surface duration
+// instead, with no overshoot, so the travel stays quick but lands softly. The
+// pages stay opaque and simply push each other: a fade on top of a full-width
+// move only muddies the edge.
 //
 // `transform` itself is animated, not Motion's `x` shorthand: Motion hands a
 // `transform` animation to the browser (WAAPI), which runs it on the
 // compositor, so the slide stays smooth while the new page renders on the main
 // thread. At rest the page returns to `transform: none`; a held transform would
 // make it the containing block for any fixed-position piece inside it.
-// Motion wants a tuple; it is the same constant the CSS switch spring
-// documents, so the page and the control cannot drift apart.
-const SPRING_EASE = M3_SPRING_CURVE;
+const PAGE_EASE = M3_PAGE_CURVE;
 const SLIDE = {
-  enter: (/** @type {number} */ dir) => ({ transform: `translateX(${100 * dir}%)`, opacity: 0.6 }),
-  shown: { transform: "translateX(0%)", opacity: 1, transitionEnd: { transform: "none" } },
-  leave: (/** @type {number} */ dir) => ({ transform: `translateX(${-100 * dir}%)`, opacity: 0.6 }),
+  enter: (/** @type {number} */ dir) => ({ transform: `translateX(${100 * dir}%)` }),
+  shown: { transform: "translateX(0%)", transitionEnd: { transform: "none" } },
+  leave: (/** @type {number} */ dir) => ({ transform: `translateX(${-100 * dir}%)` }),
 };
 /** @type {import("motion/react").Transition} */
-const SPRING = { duration: M3_TIME.switch / 1000, ease: SPRING_EASE };
+const PAGE = { duration: M3_TIME.large / 1000, ease: PAGE_EASE };
 const INSTANT = { duration: 0 };
 
 /** @param {import("react").ComponentProps<typeof Motion.div>} props */
@@ -188,7 +191,7 @@ export default function SlidePages({
           initial={reduceMotion ? false : "enter"}
           animate="shown"
           exit="leave"
-          transition={reduceMotion ? INSTANT : SPRING}
+          transition={reduceMotion ? INSTANT : PAGE}
           onAnimationComplete={(name) => {
             if (name === "shown") handleShown(pageKey, shown.revision);
           }}

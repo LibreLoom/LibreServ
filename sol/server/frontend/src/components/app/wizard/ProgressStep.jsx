@@ -491,8 +491,8 @@ function ProgressStep({ instanceId, onComplete, hasDomain = false }) {
             className={cn(
               "group relative w-full overflow-hidden rounded-pill border px-5 py-3 text-left font-mono motion-safe:transition-all motion-safe:duration-300 motion-safe:ease-out",
               detailsOpen
-                ? "border-secondary/20 surface-secondary shadow-[0_16px_50px_rgba(0,0,0,0.12)]"
-                : "border-secondary/15 bg-secondary/8 text-secondary hover:border-secondary/30 hover:bg-secondary/12 hover:shadow-[0_12px_34px_rgba(0,0,0,0.08)]"
+                ? "border-secondary/20 surface-secondary"
+                : "border-secondary/15 bg-secondary/8 text-secondary hover:border-secondary/30 hover:bg-secondary/12"
             )}
             aria-expanded={detailsOpen}
             aria-controls="install-live-output"
@@ -528,7 +528,7 @@ function ProgressStep({ instanceId, onComplete, hasDomain = false }) {
               detailsOpen ? "mt-3 max-h-72 translate-y-0 opacity-100" : "max-h-0 -translate-y-2 opacity-0 pointer-events-none"
             )}
           >
-            <div className="animate-dropdown-open rounded-large-element border border-secondary/12 bg-primary/85 p-4 shadow-[0_22px_60px_rgba(0,0,0,0.12)] backdrop-blur-sm">
+            <div className="animate-dropdown-open rounded-large-element border border-secondary/12 bg-primary/85 p-4 backdrop-blur-sm">
               <div className="mb-3 flex items-center justify-between gap-3 border-b border-secondary/10 pb-3">
                 <div>
                   <p className="font-mono text-sm text-secondary">Live installation output</p>

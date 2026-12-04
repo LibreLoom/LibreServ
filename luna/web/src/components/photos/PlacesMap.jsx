@@ -95,7 +95,7 @@ export function PlacePopupContent({ place, onSelect }) {
       : null;
 
   return (
-    <div className="places-map-popup-card surface-secondary rounded-large-element border-2 border-primary p-2 shadow-[0_8px_24px_color-mix(in_srgb,var(--color-secondary)_25%,transparent)] m-late">
+    <div className="places-map-popup-card surface-secondary rounded-large-element border-2 border-primary p-2 m-late">
       <div className="flex items-center gap-2">
         <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-[12px] bg-primary/20">
           {place.cover_thumb ? (
@@ -402,7 +402,7 @@ export default function PlacesMap({
       {/* Draw control — one corner pill that resizes to fit its content. */}
       <div
         ref={drawCtlRef}
-        className="absolute top-3 right-3 z-[1000] flex max-w-[calc(100%-1.5rem)] items-center overflow-hidden rounded-pill surface-secondary shadow-xl ring-2 ring-accent"
+        className="absolute top-3 right-3 z-[1000] flex max-w-[calc(100%-1.5rem)] items-center overflow-hidden rounded-pill surface-secondary ring-2 ring-accent"
       >
         {!isDrawMode ? (
           <button

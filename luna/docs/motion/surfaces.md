@@ -14,13 +14,13 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Surface | Change | Recipe |
 | --- | --- | --- |
 | Every route (`App.jsx`) | New page after the first paint | `m-page-enter` |
-| Shared tabs (`SharedPage.jsx`) | Shared with you / Manage sharing | `SlidePages` |
+| Shared tabs (`SharedPage.jsx`) | Shared with you / Manage sharing | `SlidePages`, 400ms M3 page curve |
 | Photos segments and detail (`PhotosPage.jsx`) | Library / Albums / Places / Favorites / detail | `SlidePages` |
-| Settings categories (`SettingsPage.jsx`) | Desktop and mobile category change | `SlidePages` |
+| Settings categories (`SettingsPage.jsx`) | Desktop and mobile category change | `m-page-enter` fade, not a page slide |
 | Settings mobile list to content | Open a category, Back | `m-axis-x` gated on the change |
-| Form builder tabs (`FormBuilder.jsx`) | Questions / Responses | `SlidePages` |
-| Mailbak views (`MailbakShell.jsx`) | Mail, People, Attachments, Calendar, Storage, Settings | `SlidePages` |
-| Mailbak phone list to reading pane (`MailView.jsx`) | Open a message, Back | `SlidePages` |
+| Form builder tabs (`FormBuilder.jsx`) | Questions / Responses | `SlidePages`, 400ms M3 page curve |
+| Mailbak views (`MailbakShell.jsx`) | Mail, People, Attachments, Calendar, Storage, Settings | `SlidePages`, 400ms M3 page curve |
+| Mailbak phone list to reading pane (`MailView.jsx`) | Open a message, Back | `m-page-enter` fade, not a page slide |
 | Form responder stages (`FormResponder.jsx`) | Picking / form / done | Motion `AnimatePresence` + `StageMotion` |
 | Setup steps (`SetupPage.jsx`) | Each wizard step | `m-axis-x`, first step still |
 | Login / recovery substeps | Sign in / register / recover | `m-axis-x` or `m-clamp-fade` |
@@ -41,6 +41,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Fullscreen viewer, lightbox, cinema | Open/close | `m-layer` |
 | Loading progress | Indeterminate and determinate | `m-progress-bar-*`, `m-progress-fill` |
 | Theme change | Light, dark, system or a custom palette | root palette variables, 1.5s `--m3-duration-theme` |
+| Elevation | Any surface that used a shadow | a border or a ring; box shadows are banned |
 
 ## Dashboard
 

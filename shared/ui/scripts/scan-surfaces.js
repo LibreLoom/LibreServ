@@ -22,6 +22,10 @@
 //   // surface-scan: ignore-next-line -- reason
 //   // surface-scan: ignore-file -- reason
 //
+// Box shadows are banned: a surface earns its edge from a border or a ring,
+// never a drop shadow. This catches the Tailwind utilities (including arbitrary
+// values) and inline `boxShadow`.
+//
 // Usage: node scan-surfaces.js <dir> [<dir>...]
 //
 // Press feedback: a control answers a click by scaling down where it sits
@@ -42,6 +46,10 @@ const DIRECTIVE = /surface-scan:\s*(ignore-next-line|ignore-line|ignore-file)/;
 // top/bottom/left/right, margins, padding, gap, inset, width, height.
 const ACTIVE_SHIFT =
   /(?:^|[:\s])(?:group-|peer-)?active:(?:[a-z0-9-]+:)*(?:-)?(?:translate|top|bottom|left|right|m[tblrxy]?|p[tblrxy]?|gap|inset|w|h)-/g;
+// Bare `shadow`, any shadow utility, arbitrary shadows, and inline boxShadow.
+// `shadow-none` stays allowed as a reset.
+const SHADOW = /(?<![\w:-])shadow(?!-none\b)(?=$|[-\s"'`])|(?<![\w:-])shadow-\[/g;
+const BOX_SHADOW = /\bboxShadow\s*:/g;
 
 // Tokens that only restyle the text itself. `font-mono` beside nothing but
 // these means "the font changed" — the signature this check rejects.
@@ -111,6 +119,7 @@ const problems = [];
 const caps = [];
 const nakedMono = [];
 const shifts = [];
+const shadows = [];
 const arrows = [];
 for (const dir of dirs) {
   for (const file of files(dir)) {
@@ -131,6 +140,8 @@ for (const dir of dirs) {
         return;
       }
       for (const m of line.matchAll(ARROWS)) arrows.push(`${file}:${i + 1}: ${m[0]}`);
+      for (const m of line.matchAll(SHADOW)) shadows.push(`${file}:${i + 1}: ${m[0]}`);
+      for (const m of line.matchAll(BOX_SHADOW)) shadows.push(`${file}:${i + 1}: ${m[0]}`);
       for (const lit of line.matchAll(LITERAL)) {
         const text = lit[1] ?? lit[2] ?? lit[3] ?? "";
         for (const m of text.matchAll(BARE)) {
@@ -186,5 +197,11 @@ if (shifts.length) {
     + shifts.map((p) => `  ${p}`).join("\n"),
   );
 }
-if (problems.length || arrows.length || caps.length || nakedMono.length || shifts.length) process.exit(1);
-console.log("No bare surface backgrounds, arrow characters, all-caps text, naked font-mono, or shifting press states.");
+if (shadows.length) {
+  console.error(
+    `Box shadows (${shadows.length}). A surface earns its edge from a border or a ring, never a drop shadow:\n`
+    + shadows.map((p) => `  ${p}`).join("\n"),
+  );
+}
+if (problems.length || arrows.length || caps.length || nakedMono.length || shifts.length || shadows.length) process.exit(1);
+console.log("No bare surface backgrounds, arrow characters, all-caps text, naked font-mono, shifting press states, or box shadows.");

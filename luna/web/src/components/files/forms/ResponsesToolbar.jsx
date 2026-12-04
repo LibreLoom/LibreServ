@@ -112,7 +112,7 @@ export default function ResponsesToolbar({
               aria-label="Date range"
               data-state={dateMenu.state}
               style={/** @type {any} */ ({ "--m-origin": "top left" })}
-              className="m-menu surface-secondary absolute left-0 top-full z-20 mt-2 flex flex-col gap-3 rounded-large-element border border-accent p-4 shadow-lg"
+              className="m-menu surface-secondary absolute left-0 top-full z-20 mt-2 flex flex-col gap-3 rounded-large-element border border-accent p-4"
             >
               <label className="flex flex-col gap-1 text-sm">
                 From

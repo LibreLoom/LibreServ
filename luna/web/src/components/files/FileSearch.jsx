@@ -521,7 +521,7 @@ export default function FileSearch({ initialRequest }) {
             role="dialog"
             aria-modal="true"
             aria-label="Search for a file"
-            className="m-dialog flex w-full max-w-2xl max-h-[min(80dvh,40rem)] flex-col overflow-hidden rounded-large-element surface-secondary border border-primary/30 shadow-lg"
+            className="m-dialog flex w-full max-w-2xl max-h-[min(80dvh,40rem)] flex-col overflow-hidden rounded-large-element surface-secondary border border-primary/30"
             data-state={isClosing ? "closed" : "open"}
             onClick={(event) => event.stopPropagation()}
           >

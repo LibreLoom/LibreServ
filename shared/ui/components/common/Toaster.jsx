@@ -231,7 +231,7 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
         "pointer-events-auto relative flex items-center gap-3 overflow-hidden touch-none",
         "min-w-[220px] max-w-[380px]",
         "surface-secondary",
-        "rounded-large-element border border-primary/10 shadow-lg",
+        "rounded-large-element border-2 border-primary/30",
         "m-toast py-2.5 pl-3 pr-2.5",
         isTruncated && "cursor-pointer",
       )}
