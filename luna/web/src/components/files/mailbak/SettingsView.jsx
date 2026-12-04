@@ -18,7 +18,7 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { apiErrorMessage } from "../../../lib/api.js";
-import { putSettings, setCredentials, stopSyncing as stopSync } from "./api.js";
+import { checkAddress, putSettings, setCredentials, stopSyncing as stopSync } from "./api.js";
 import { invalidateAll, useCompact, useSettings, useStorage } from "./queries.js";
 import { formatAgo, formatBytes } from "./format.js";
 import FoldersStep from "./steps/FoldersStep.jsx";
@@ -202,6 +202,7 @@ function SettingsBody({
   const compact = useCompact(file);
   const [draft, setDraft] = useState(initialSettings);
   const [connectionOpen, setConnectionOpen] = useState(false);
+  const [connectionTestOnly, setConnectionTestOnly] = useState(false);
   const [connectionDraft, setConnectionDraft] = useState(null);
   const [connectionError, setConnectionError] = useState(null);
   const [savingConnection, setSavingConnection] = useState(false);
@@ -300,10 +301,11 @@ function SettingsBody({
   const connectionReady =
     connectionDraft?.signin === "microsoft" ? signInValid : connectionTested;
 
-  const openConnection = () => {
+  const openConnection = (testOnly = false) => {
     setConnectionError(null);
     setSignInValid(false);
     setConnectionTested(false);
+    setConnectionTestOnly(testOnly);
     setConnectionDraft({
       address: status?.address || "",
       provider: status?.provider || "",
@@ -317,10 +319,24 @@ function SettingsBody({
       trust_fingerprint: status?.cert_fingerprint || "",
     });
     setConnectionOpen(true);
+    // The wizard gets the provider's help link and warning from the address
+    // check. Fetch the same answer here so changing a password keeps them.
+    if (!testOnly && status?.signin === "app_password" && status.address) {
+      checkAddress(file, status.address)
+        .then((answer) => {
+          setConnectionDraft((current) =>
+            current && !current.check
+              ? { ...current, check: { ...answer, address: status.address } }
+              : current,
+          );
+        })
+        .catch(() => {});
+    }
   };
 
   const closeConnection = () => {
     setConnectionOpen(false);
+    setConnectionTestOnly(false);
     setConnectionError(null);
     setConnectionTested(false);
   };
@@ -456,10 +472,10 @@ function SettingsBody({
             </SettingsRow>
             {canWrite && (
               <div className="flex flex-wrap gap-2 px-4 py-3">
-                <Button variant="outline" size="sm" onClick={openConnection}>
+                <Button variant="outline" size="sm" onClick={() => openConnection(true)}>
                   Test connection
                 </Button>
-                <Button variant="outline" size="sm" onClick={openConnection}>
+                <Button variant="outline" size="sm" onClick={() => openConnection(false)}>
                   {signInAction}
                 </Button>
               </div>
@@ -545,24 +561,38 @@ function SettingsBody({
       <ModalCard
         open={connectionOpen}
         onClose={closeConnection}
-        title="Sign in"
+        title={connectionTestOnly ? "Test connection" : "Sign in"}
         overlayClassName={NESTED_OVERLAY_CLASS}
         footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={closeConnection} disabled={savingConnection}>
-              Cancel
-            </Button>
-            <Button
-              onClick={saveConnection}
-              loading={savingConnection}
-              disabled={!connectionReady && !forgetCertificate}
-            >
-              Save
-            </Button>
-          </div>
+          connectionTestOnly ? (
+            <div className="flex justify-end">
+              <Button variant="outline" onClick={closeConnection}>
+                Close
+              </Button>
+            </div>
+          ) : (
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={closeConnection} disabled={savingConnection}>
+                Cancel
+              </Button>
+              <Button
+                onClick={saveConnection}
+                loading={savingConnection}
+                disabled={!connectionReady && !forgetCertificate}
+              >
+                Save
+              </Button>
+            </div>
+          )
         }
       >
-        {connectionDraft && (
+        {connectionDraft && connectionTestOnly ? (
+          <TestStep
+            value={connectionDraft}
+            onChange={changeConnection}
+            ctx={{ ...stepCtx, autoTest: true, allowTrust: false }}
+          />
+        ) : connectionDraft ? (
           <div className="space-y-4">
             <SignInStep
               value={connectionDraft}
@@ -593,7 +623,7 @@ function SettingsBody({
               <InlineError surface="secondary">{connectionError}</InlineError>
             )}
           </div>
-        )}
+        ) : null}
       </ModalCard>
 
       <ConfirmModal

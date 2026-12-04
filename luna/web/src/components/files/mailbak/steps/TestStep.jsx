@@ -44,7 +44,7 @@ function testBody(draft, trustFingerprint) {
 export default function TestStep({ value, onChange, ctx }) {
   const [steps, setSteps] = useState([]);
   const [failure, setFailure] = useState(null);
-  const [running, setRunning] = useState(ctx.mode === "wizard");
+  const [running, setRunning] = useState(ctx.mode === "wizard" || ctx.autoTest === true);
 
   const fileRef = useRef(ctx.file);
   fileRef.current = ctx.file;
@@ -98,10 +98,11 @@ export default function TestStep({ value, onChange, ctx }) {
     perform(trustFingerprint);
   };
 
-  // The wizard tests as soon as the step opens; Settings asks first.
+  // The wizard tests as soon as the step opens; Settings asks first, unless
+  // the Account card's Test connection opened this as a test-only view.
   useEffect(() => {
-    if (ctx.mode === "wizard") perform();
-  }, [ctx.mode, perform]);
+    if (ctx.mode === "wizard" || ctx.autoTest === true) perform();
+  }, [ctx.mode, ctx.autoTest, perform]);
 
   const fingerprint = failure?.fingerprint || null;
   const showResults = running || steps.length > 0 || Boolean(fingerprint);
@@ -152,7 +153,8 @@ export default function TestStep({ value, onChange, ctx }) {
       <div className="flex flex-wrap gap-2">
         {failure?.code === "certificate_not_trusted" &&
           fingerprint &&
-          failure.canTrust !== false && (
+          failure.canTrust !== false &&
+          ctx.allowTrust !== false && (
             <Button
               variant="outline"
               size="sm"
@@ -184,6 +186,8 @@ TestStep.propTypes = {
     file: PropTypes.shape({ driveId: PropTypes.string, path: PropTypes.string }).isRequired,
     canWrite: PropTypes.bool,
     mode: PropTypes.oneOf(["wizard", "settings"]),
+    autoTest: PropTypes.bool,
+    allowTrust: PropTypes.bool,
     onValid: PropTypes.func,
     onTest: PropTypes.func,
   }).isRequired,

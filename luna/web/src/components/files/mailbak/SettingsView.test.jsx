@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   stopSyncing: vi.fn(),
   setCredentials: vi.fn(),
   setupTest: vi.fn(),
+  checkAddress: vi.fn(),
 }));
 
 vi.mock("./api.js", () => ({
@@ -26,6 +27,7 @@ vi.mock("./api.js", () => ({
   stopSyncing: mocks.stopSyncing,
   setCredentials: mocks.setCredentials,
   setupTest: mocks.setupTest,
+  checkAddress: mocks.checkAddress,
 }));
 
 const FILE = { driveId: "d1", path: "Fastmail.lunamailbak" };
@@ -89,6 +91,7 @@ beforeEach(() => {
   mocks.stopSyncing.mockResolvedValue({ ok: true });
   mocks.setCredentials.mockResolvedValue({ ok: true });
   mocks.setupTest.mockResolvedValue({ steps: [], folders: [] });
+  mocks.checkAddress.mockResolvedValue({ help: null, warning: null });
 });
 
 describe("SettingsView", () => {
