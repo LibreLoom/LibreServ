@@ -1061,7 +1061,7 @@ describe("FilePage", () => {
     expect(await screen.findByRole("dialog", { name: /notes.txt/i })).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("back"));
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/files/d2"));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
   it("one Back leaves the folder after closing a row-opened file", async () => {

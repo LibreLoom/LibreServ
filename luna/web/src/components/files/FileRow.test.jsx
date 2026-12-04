@@ -1,14 +1,26 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import FileRow from "./FileRow.jsx";
 
 const api = new Proxy({}, { get: () => vi.fn() });
 
+function LocationProbe() {
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  return (
+    <>
+      <span data-testid="location">{location.pathname}{location.search}</span>
+      <span data-testid="navigation-type">{navigationType}</span>
+    </>
+  );
+}
+
 function renderRow(overrides = {}) {
   return render(
     <MemoryRouter>
+      <LocationProbe />
       <ul>
         <FileRow
           entry={{ name: "a.txt", kind: "file", caps: "" }}
@@ -79,5 +91,33 @@ describe("FileRow", () => {
     renderRow({ renderRowActions: () => <button type="button">Explorer action</button> });
     expect(screen.getByText("Explorer action")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Actions for a.txt" })).not.toBeInTheDocument();
+  });
+
+  it("opens a URL-backed file through the link alone with one replace", () => {
+    const openEntry = vi.fn();
+    const rowApi = new Proxy({ openEntry }, { get: (target, key) => target[key] ?? vi.fn() });
+    renderRow({ api: rowApi, fileHref: () => "/files/d1?file=a.txt" });
+    fireEvent.click(screen.getByRole("link", { name: "a.txt" }));
+    expect(openEntry).not.toHaveBeenCalled();
+    expect(screen.getByTestId("location")).toHaveTextContent("/files/d1?file=a.txt");
+    expect(screen.getByTestId("navigation-type")).toHaveTextContent("REPLACE");
+  });
+
+  it("leaves modified file-link clicks to the browser", () => {
+    const openEntry = vi.fn();
+    const rowApi = new Proxy({ openEntry }, { get: (target, key) => target[key] ?? vi.fn() });
+    renderRow({ api: rowApi, fileHref: () => "/files/d1?file=a.txt" });
+    fireEvent.click(screen.getByRole("link", { name: "a.txt" }), { ctrlKey: true });
+    expect(openEntry).not.toHaveBeenCalled();
+    expect(screen.getByTestId("location")).toHaveTextContent("/");
+  });
+
+  it("keeps callback-only file rows on the button", () => {
+    const openEntry = vi.fn();
+    const rowApi = new Proxy({ openEntry }, { get: (target, key) => target[key] ?? vi.fn() });
+    renderRow({ api: rowApi, fileOpensViewer: false });
+    fireEvent.click(screen.getByRole("button", { name: "a.txt" }));
+    expect(openEntry).toHaveBeenCalled();
+    expect(screen.getByTestId("location")).toHaveTextContent("/");
   });
 });

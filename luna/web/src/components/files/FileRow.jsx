@@ -51,6 +51,9 @@ function FileRow({
   pickBlocked = false,
   multiSelect,
   linkNavigation,
+  // False for callback-only file rows (Backups versions), which the link's
+  // URL would otherwise open in the viewer as well.
+  fileOpensViewer = true,
   canDragRow,
   dropEnabled,
   trashView,
@@ -302,21 +305,23 @@ function FileRow({
 
   let name;
   if (isDir || openable) {
-    if (linkNavigation) {
+    // URL-backed file rows are opened by the link alone. Callback-only rows
+    // (Backups versions) and non-link browsers still use the button.
+    if (linkNavigation && (isDir || fileOpensViewer)) {
       name = (
         <Link
           to={isDir ? folderHref(driveId, fullPath) : fileHref(driveId, fullPath)}
-          // The click handler opens the viewer by replacing the URL. A file
-          // link must replace too, or its own push leaves a second history
-          // entry and Back closes the viewer instead of leaving the folder.
+          // The link is the only navigation for a file. Calling the open
+          // callback as well replaced the URL before the link navigated,
+          // leaving two entries and opening the viewer on modified clicks.
           // Folder links keep their push.
           replace={!isDir}
           draggable={false}
           className={linkClass}
           {...prefetchProps}
-          onClick={isDir ? undefined : () => {
+          onClick={isDir ? undefined : (event) => {
+            if (event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
             haptic("medium");
-            api.openFile(ctx);
           }}
         >
           {label}

@@ -626,6 +626,7 @@ function createRowSlots() {
  *   enableDownload?: boolean,
  *   enableUploadDrop?: boolean,
  *   linkNavigation?: boolean,
+ *   fileOpensViewer?: boolean,
  *   folderHref?: (driveId: string, folderPath: string) => string,
  *   fileHref?: (driveId: string, filePath: string) => string,
  *   showBreadcrumbs?: boolean,
@@ -676,6 +677,7 @@ export default function FileBrowser({
   enableDownload = true,
   enableUploadDrop = false,
   linkNavigation = false,
+  fileOpensViewer = true,
   folderHref = defaultFolderHref,
   fileHref = defaultFileHref,
   showBreadcrumbs = true,
@@ -1556,7 +1558,6 @@ export default function FileBrowser({
     rename: (ctx) => latest.current.onRename?.(ctx),
     remove: (paths) => latest.current.onDelete?.(paths),
     select: (ctx) => latest.current.onSelect?.(ctx),
-    openFile: (ctx) => latest.current.onOpenFile?.(ctx),
     openEntry: (ctx) => latest.current.openEntry(ctx),
     openProperties: (ctx) => latest.current.setPropertiesCtx(ctx),
     dragStart: (ctx, e) => latest.current.onRowDragStart(ctx, e),
@@ -1613,6 +1614,7 @@ export default function FileBrowser({
         pickBlocked={isPicker && Boolean(isPickBlocked?.(rowPath))}
         multiSelect={multiSelect}
         linkNavigation={linkNavigation}
+        fileOpensViewer={fileOpensViewer}
         canDragRow={!isPicker && Boolean(onInternalMove)}
         dropEnabled={rowDropEnabled(rowPath)}
         trashView={trashView}
@@ -2790,6 +2792,7 @@ FileBrowser.propTypes = {
   enableDownload: PropTypes.bool,
   enableUploadDrop: PropTypes.bool,
   linkNavigation: PropTypes.bool,
+  fileOpensViewer: PropTypes.bool,
   folderHref: PropTypes.func,
   fileHref: PropTypes.func,
   showBreadcrumbs: PropTypes.bool,
