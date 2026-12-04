@@ -73,6 +73,21 @@ Consequences applied here:
     of one stored message, 1,000,000 listed entries and 2 GiB of decompressed
     message bytes. Over-budget work is deferred to a later pass, not marked
     failed. Read-only opens also set `query_only` and `trusted_schema=OFF`.
+12. **Revoking a share link is immediate.** The same answer covers unknown,
+    expired and revoked links. Unbinding a Luna does not revoke its links: the
+    Luna moves to Past Lunas and its backups stay readable, which is the
+    intended account history.
+13. **Signup mail has a real cooldown.** A first verification mail is limited
+    to one per address per minute and ten per network per minute. Resend,
+    step-up and update-email share one mail per account per minute.
+14. **Record lists page.** A share or account record read returns at most 100
+    rows (50 by default), and the web reader follows `next_offset` until the
+    list is complete, so a large backup opens without one unbounded request.
+15. **A saved payment belongs to one form path.** The durable
+    `form_payments` row carries the drive and path, and rehydrate and edit
+    checks require them as well as the tag. The tag names a payment
+    namespace; it is not an account credential, and a copied form cannot reuse
+    the original's charge.
 
 ## Fixes on this branch
 
@@ -98,6 +113,8 @@ Consequences applied here:
 | `bfa03ba72` | R-EW-14: Test connection runs against the saved credential in its own panel, and the sign-in dialog keeps the provider help. |
 | `64615d249` | R-FF-10: every form export carries the form's own file stem in its download name. |
 | `248478ce0` | R-EML-6 and the virtual range advert: mail setup waits on the blocking pool, and a virtual file no longer claims byte ranges. |
+| `25e443b8d` | Connect record paging, the signup mail cooldown, and the immediate share-link revoke that already existed but is now recorded as the decision. |
+| `086a18846` | A saved payment is bound to its form's drive and path, so a copied form cannot reuse it. |
 
 ## Clear-benefit P2/P3 batch
 
@@ -152,22 +169,19 @@ Applied because the benefit is clear and there is no product tradeoff:
 - Form exports are named after their form, not `answers.*`, and the wizard's
   address check and connection test no longer resolve DNS or fetch autoconfig
   on an async worker. A virtual file no longer advertises byte ranges.
+- Connect record reads page at 50 (max 100) and the web reader follows every
+  page. Signup mail has a one-minute per-address cooldown and a ten-per-minute
+  network cap; a revoked share link is rejected at once.
 
 ## Needs a product call
 
-These have a clear benefit but the choice changes behaviour, so they are held:
-
-- How a share link should behave after the device is unbound or the link is
-  revoked.
-- What send budget Connect registration mail should have.
-- How large one shared backup's record set may be before the link refuses it
-  (a count cap, a byte cap, or paging).
 - Whether the form tag should stay stable when a Stripe key is deleted and
   re-saved, or a copied key tag must stay isolated.
 
 ## Verification
 
 - `cargo check -p lunad --all-targets` passes on the branch.
+- `go build ./...` passes in `luna/connect`.
 - `./ci check -r` passes the Luna web colour scan. The frontend lint and
   typecheck jobs cannot run in this worktree because `node_modules` is absent
   (`eslint: not found`, `tsc: not found`); they were not run here.
