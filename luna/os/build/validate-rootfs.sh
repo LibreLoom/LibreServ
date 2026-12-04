@@ -14,6 +14,12 @@ for f in boot/vmlinuz-lts \
     usr/share/luna/eurooffice/sdkjs/word/sdk-all.js \
     usr/share/luna/eurooffice/sdkjs/cell/sdk-all.js \
     usr/share/luna/eurooffice/sdkjs/slide/sdk-all.js \
+    usr/share/luna/eurooffice/sdkjs/common/AllFonts.js \
+    usr/share/luna/eurooffice/core-fonts/times-newer-roman/TimesNewerRoman-Regular.otf \
+    usr/share/luna/eurooffice/core-fonts/times-newer-roman/TimesNewerRoman-Bold.otf \
+    usr/share/luna/eurooffice/core-fonts/times-newer-roman/TimesNewerRoman-Italic.otf \
+    usr/share/luna/eurooffice/core-fonts/times-newer-roman/TimesNewerRoman-BoldItalic.otf \
+    usr/share/luna/eurooffice/core-fonts/times-newer-roman/TimesNewerLicense.pdf \
     usr/share/luna/drawio/pack.json usr/share/luna/drawio/index.html \
     usr/share/luna/models/potion-base-8M/model.safetensors \
     usr/share/luna/models/potion-base-8M/tokenizer.json \
@@ -22,6 +28,8 @@ for f in boot/vmlinuz-lts \
     [ -s "$ROOTFS/$f" ] || fail "missing $f"
 done
 [ -d "$ROOTFS/usr/share/luna/eurooffice/fonts" ] || fail 'missing office fonts'
+grep -Fq '"Times Newer Roman"' "$ROOTFS/usr/share/luna/eurooffice/sdkjs/common/AllFonts.js" \
+    || fail 'missing Times Newer Roman in office font index'
 # The live installer supports a broad range of root disks. The storage initramfs
 # must carry the controllers that are not built into the kernel, or installation
 # could erase a disk the installed system cannot discover.

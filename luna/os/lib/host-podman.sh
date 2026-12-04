@@ -64,6 +64,21 @@ luna_os_input_hash() {
 	sh "$OSDIR/build/input-hash.sh"
 }
 
+# Input hash of the EuroOffice pack scripts so host ISO builds rebuild a stale
+# os/dist/eurooffice-pack.tar.zst when the pack recipe changes.
+luna_eurooffice_pack_inputs() {
+	_root="${ROOT:-$(CDPATH= cd -- "$OSDIR/.." && pwd)}"
+	for _in in \
+		scripts/install-eurooffice-assets.sh \
+		scripts/build-eurooffice-pack.sh \
+		scripts/dedupe-office-fonts.py \
+		scripts/precompress-pack.sh \
+		web/public/office-x2t-worker.js \
+		web/public/licenses/agpl-3.0.txt; do
+		printf 'file=%s %s\n' "$_in" "$(sha256sum < "$_root/$_in" | awk '{print $1}')"
+	done | sha256sum | awk '{print $1}'
+}
+
 # luna_os_image_current <dist-dir>: 0 when dist already holds an .img.zst built
 # from the current inputs (and LUNA_OS_FORCE is not set).
 luna_os_image_current() {
@@ -74,7 +89,13 @@ luna_os_image_current() {
 	[ "$(sed -n 1p "$_f.inputs")" = "$(luna_os_input_hash)" ] || return 1
 	[ "$(sed -n 2p "$_f.inputs")" = "zstd=${ZSTD_THREADS:-3}/${ZSTD_LEVEL:-19}/${ZSTD_LONG:-}" ] || return 1
 	# The packs are inside the image but not in the OS input hash, so a
-	# pack built after the image leaves that image stale.
+	# pack built after the image (or a stale EuroOffice pack whose inputs
+	# moved) leaves that image stale.
+	if [ -f "$_dist/eurooffice-pack.tar.zst" ]; then
+		[ -s "$_dist/eurooffice-pack.tar.zst.inputs" ] \
+			&& [ "$(cat "$_dist/eurooffice-pack.tar.zst.inputs")" = "$(luna_eurooffice_pack_inputs)" ] \
+			|| return 1
+	fi
 	for _p in eurooffice-pack.tar.zst drawio-pack.tar.zst models-pack.tar.zst; do
 		if [ -f "$_dist/$_p" ] && [ ! "$_f" -nt "$_dist/$_p" ]; then
 			return 1

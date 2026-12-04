@@ -22,20 +22,46 @@ PACK_SRC="${EUROOFFICE_DIR:-${LUNA_DATA_DIR:-$ROOT/dev}/eurooffice}"
 TARBALL="$OUT/eurooffice-pack.tar.zst"
 STAMP="$TARBALL.sha256"
 
-if [ ! -f "$PACK_SRC/web-apps/apps/api/documents/api.js" ]; then
-	echo "No EuroOffice pack at $PACK_SRC — fetching into $WORK …"
+pack_missing() {
+	_dir="$1"
+	for _f in \
+		"$_dir/web-apps/apps/api/documents/api.js" \
+		"$_dir/sdkjs/word/sdk-all-min.js" \
+		"$_dir/sdkjs/common/AllFonts.js" \
+		"$_dir/x2t/x2t.wasm" \
+		"$_dir/fonts-manifest.json" \
+		"$_dir/core-fonts/times-newer-roman/TimesNewerRoman-Regular.otf" \
+		"$_dir/core-fonts/times-newer-roman/TimesNewerRoman-Bold.otf" \
+		"$_dir/core-fonts/times-newer-roman/TimesNewerRoman-Italic.otf" \
+		"$_dir/core-fonts/times-newer-roman/TimesNewerRoman-BoldItalic.otf" \
+		"$_dir/core-fonts/times-newer-roman/TimesNewerLicense.pdf"; do
+		if [ ! -f "$_f" ]; then
+			printf '%s' "$_f"
+			return 0
+		fi
+	done
+	if ! grep -Fq '"Times Newer Roman"' "$_dir/sdkjs/common/AllFonts.js"; then
+		printf '%s' "$_dir/sdkjs/common/AllFonts.js (missing Times Newer Roman)"
+		return 0
+	fi
+	return 1
+}
+
+if _missing="$(pack_missing "$PACK_SRC")"; then
+	if [ -n "${EUROOFFICE_DIR:-}" ]; then
+		echo "ERROR: pack at $PACK_SRC is incomplete or stale (missing $_missing). Refresh it with 'make eurooffice'." >&2
+		exit 1
+	fi
+	echo "EuroOffice pack at $PACK_SRC is missing or stale ($_missing) — fetching fresh into $WORK …"
+	echo "(Run 'make eurooffice' to refresh your dev pack.)"
 	LUNA_DATA_DIR="$WORK/data" bash "$ROOT/scripts/install-eurooffice-assets.sh"
 	PACK_SRC="$WORK/data/eurooffice"
 fi
 
-for f in \
-	"$PACK_SRC/web-apps/apps/api/documents/api.js" \
-	"$PACK_SRC/sdkjs/word/sdk-all-min.js" \
-	"$PACK_SRC/x2t/x2t.wasm" \
-	"$PACK_SRC/fonts-manifest.json" \
-	"$PACK_SRC/core-fonts/times-newer-roman/TimesNewerRoman-Regular.otf"; do
-	[ -f "$f" ] || { echo "ERROR: pack at $PACK_SRC is incomplete (missing $f)" >&2; exit 1; }
-done
+if _missing="$(pack_missing "$PACK_SRC")"; then
+	echo "ERROR: pack at $PACK_SRC is incomplete (missing $_missing)" >&2
+	exit 1
+fi
 
 # Always run dedupe, even when a manifest already exists. The script is
 # idempotent and its stale-manifest guard must also cover a regenerated dev
@@ -60,6 +86,18 @@ tar -C "$(dirname "$PACK_SRC")" --exclude='*/resources/help' --exclude='*.js.map
 mv "$tmp" "$TARBALL"
 
 ( cd "$OUT" && sha256sum "$(basename "$TARBALL")" >"$(basename "$STAMP")" )
+(
+	cd "$ROOT"
+	for _in in \
+		scripts/install-eurooffice-assets.sh \
+		scripts/build-eurooffice-pack.sh \
+		scripts/dedupe-office-fonts.py \
+		scripts/precompress-pack.sh \
+		web/public/office-x2t-worker.js \
+		web/public/licenses/agpl-3.0.txt; do
+		printf 'file=%s %s\n' "$_in" "$(sha256sum < "$_in" | awk '{print $1}')"
+	done
+) | sha256sum | awk '{print $1}' >"$TARBALL.inputs"
 
 _size="$(du -h "$TARBALL" | awk '{print $1}')"
 echo "built $TARBALL ($_size)"

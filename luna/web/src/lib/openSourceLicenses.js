@@ -51,7 +51,7 @@ export const OPEN_SOURCE_LICENSES = [
       "MSCHF (derived from Nimbus Roman No.9 L by (URW)++ Design & Development)",
     source: "https://timesnewerroman.com/",
     notices:
-      "The original license file also ships inside the pack at /eurooffice/core-fonts/times-newer-roman/.",
+      "The unmodified font files and upstream license PDF also ship inside the EuroOffice pack.",
   },
   {
     id: "drawio",

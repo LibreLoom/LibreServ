@@ -55,7 +55,11 @@ else
 	# build mounts os/dist as /in/packs. Built here they need podman + network,
 	# like the rest of this path.
 	echo "==> editor and search model packs (into the OS image)"
-	if [ ! -f "$ROOT/os/dist/eurooffice-pack.tar.zst" ]; then
+	_eo_inputs="$(luna_eurooffice_pack_inputs)"
+	if [ ! -f "$ROOT/os/dist/eurooffice-pack.tar.zst" ] \
+		|| [ ! -f "$ROOT/os/dist/eurooffice-pack.tar.zst.sha256" ] \
+		|| [ ! -f "$ROOT/os/dist/eurooffice-pack.tar.zst.inputs" ] \
+		|| [ "$(cat "$ROOT/os/dist/eurooffice-pack.tar.zst.inputs")" != "$_eo_inputs" ]; then
 		"$ROOT/scripts/build-eurooffice-pack.sh"
 	fi
 	if [ ! -f "$ROOT/os/dist/drawio-pack.tar.zst" ]; then

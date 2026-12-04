@@ -78,18 +78,30 @@ if [[ "$tnr_actual" != "$TIMES_NEWER_ROMAN_SHA256" ]]; then
 fi
 TNR_DIR="$DEST/core-fonts/times-newer-roman"
 mkdir -p "$TNR_DIR"
-unzip -qo "$tmp_tnr_zip" -d "$TNR_DIR" -x "__MACOSX/*"
-for f in \
-  TimesNewerRoman-Regular.otf \
-  TimesNewerRoman-Bold.otf \
-  TimesNewerRoman-Italic.otf \
-  TimesNewerRoman-BoldItalic.otf \
-  TimesNewerLicense.pdf; do
-  if [[ ! -f "$TNR_DIR/$f" ]]; then
-    echo "ERROR: expected $TNR_DIR/$f after extracting TimesNewerRoman.zip" >&2
-    exit 1
-  fi
-done
+python3 - "$tmp_tnr_zip" "$TNR_DIR" <<'PY'
+import os, stat, sys, zipfile
+from pathlib import Path
+
+archive, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
+expected = [
+    "TimesNewerRoman-Regular.otf",
+    "TimesNewerRoman-Bold.otf",
+    "TimesNewerRoman-Italic.otf",
+    "TimesNewerRoman-BoldItalic.otf",
+    "TimesNewerLicense.pdf",
+]
+with zipfile.ZipFile(archive) as zf:
+    for name in expected:
+        try:
+            info = zf.getinfo(name)
+        except KeyError:
+            raise SystemExit(f"ERROR: expected {name} inside TimesNewerRoman.zip")
+        if info.is_dir() or stat.S_ISLNK(info.external_attr >> 16):
+            raise SystemExit(f"ERROR: unexpected entry type for {name} in TimesNewerRoman.zip")
+        dest = out_dir / name
+        dest.write_bytes(zf.read(info))
+        os.chmod(dest, 0o644)
+PY
 
 # Keep AGPL notices with the assets: copy any license/notice files the image
 # ships at the documentserver root (best effort — names vary by release).
@@ -104,11 +116,16 @@ EuroOffice office suite — AGPL-3.0
 Derived from ONLYOFFICE DocumentServer (C) Ascensio System SIA.
 Editor assets (web-apps, sdkjs, fonts, dictionaries) extracted from
 ghcr.io/euro-office/documentserver. x2t.wasm OOXML converter from
-github.com/cryptpad/onlyoffice-x2t-wasm (AGPL-3.0). Times Newer Roman
-font (GPL-2.0) by MSCHF, derived from Nimbus Roman No.9 L by (URW)++,
-from timesnewerroman.com (license in core-fonts/times-newer-roman/).
-Corresponding source: github.com/ONLYOFFICE/DocumentServer and the
-linked repos — see luna/docs/THIRD_PARTY_EUROOFFICE.md.
+github.com/cryptpad/onlyoffice-x2t-wasm (AGPL-3.0).
+Corresponding source for EuroOffice and x2t.wasm:
+github.com/ONLYOFFICE/DocumentServer and the linked repos in
+luna/docs/THIRD_PARTY_EUROOFFICE.md.
+
+Times Newer Roman — GPL-2.0
+Created by MSCHF, derived from Nimbus Roman No.9 L by (URW)++ Design &
+Development, downloaded from https://timesnewerroman.com/. The unmodified
+upstream OTF files and TimesNewerLicense.pdf ship directly in
+core-fonts/times-newer-roman/.
 EOF
 
 API="$DEST/web-apps/apps/api/documents/api.js"
@@ -240,14 +257,55 @@ fi
 # worker script's directory.
 cp "$ROOT/web/public/office-x2t-worker.js" "$DEST/x2t/office-x2t-worker.js"
 
-# Manifest of fonts the wasm worker loads into its filesystem.
+# Manifest of fonts the wasm worker loads into its filesystem. Keep the stock
+# TTF list and add only our extra bundled OTFs so the retry path does not pull
+# ~27 MiB of unrelated Noto Sans KR OTFs.
 echo "Writing fonts-manifest.json …"
-( cd "$DEST" && find core-fonts \( -name '*.ttf' -o -name '*.otf' \) | sort | \
+( cd "$DEST" && find core-fonts \( -name '*.ttf' -o -path 'core-fonts/times-newer-roman/*.otf' \) | sort | \
   python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))' \
   > fonts-manifest.json ) 2>/dev/null || \
-( cd "$DEST" && find core-fonts \( -name '*.ttf' -o -name '*.otf' \) | sort | \
+( cd "$DEST" && find core-fonts \( -name '*.ttf' -o -path 'core-fonts/times-newer-roman/*.otf' \) | sort | \
   awk 'BEGIN{printf "["} {printf "%s\"%s\"", NR>1?",":"", $0} END{print "]"}' \
   > fonts-manifest.json )
+
+# Derive the version segment in api.js from the built pack's generated font
+# outputs so browsers and EuroOffice's service worker drop cached AllFonts.js,
+# thumbnails, and shifted numbered fonts after any font pack change.
+echo "Stamping pack content version into api.js …"
+python3 - "$DEST" <<'PY'
+import hashlib, re, sys
+from pathlib import Path
+
+dest = Path(sys.argv[1])
+api_path = dest / "web-apps/apps/api/documents/api.js"
+text = api_path.read_text(encoding="utf-8")
+pattern = re.compile(r"(const\s+ver\s*=\s*'/(\d+\.\d+\.\d+)-)([0-9a-fA-F]+)(';)")
+m = pattern.search(text)
+if not m:
+    raise SystemExit(f"ERROR: could not find version segment in {api_path}")
+
+h = hashlib.sha256()
+h.update(f"upstream={m.group(2)}-{m.group(3)}\n".encode("utf-8"))
+for rel in (
+    "sdkjs/common/AllFonts.js",
+    "fonts/aliases.json",
+    "sdkjs/common/Images/fonts_thumbnail.png.bin",
+    "fonts-manifest.json",
+):
+    p = dest / rel
+    h.update(f"file={rel}\n".encode("utf-8"))
+    h.update(p.read_bytes())
+for p in sorted((dest / "fonts").iterdir()):
+    if p.is_file() and p.name != "aliases.json":
+        h.update(f"font={p.name}\n".encode("utf-8"))
+        h.update(p.read_bytes())
+
+new_hash = h.hexdigest()[:32]
+updated = pattern.sub(rf"\g<1>{new_hash}\g<4>", text, count=1)
+api_path.write_text(updated, encoding="utf-8")
+print(f"api.js version segment: {m.group(2)}-{new_hash}")
+PY
+rm -f "$API.gz" "$API.br"
 
 echo "Compressing the pack's load-path files …"
 sh "$ROOT/scripts/precompress-pack.sh" "$DEST"
