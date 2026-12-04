@@ -783,3 +783,43 @@ describe("editor modified-flag helpers", () => {
     expect(() => resetEuroOfficeModified(null)).not.toThrow();
   });
 });
+
+describe("loadEuroOfficeDocsApi", () => {
+  afterEach(() => {
+    document.querySelectorAll('script[data-luna-eurooffice="1"]').forEach((el) => el.remove());
+    delete (/** @type {any} */ (window)).DocsAPI;
+  });
+
+  it("serializes overlapping loads across version changes so the newer script wins", async () => {
+    const { loadEuroOfficeDocsApi } = await import("./euroOfficeApi.js");
+    const urlA = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
+    const urlB = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";
+    const apiA = { DocEditor: function A() {} };
+    const apiB = { DocEditor: function B() {} };
+
+    const pA = loadEuroOfficeDocsApi(urlA);
+    const pB = loadEuroOfficeDocsApi(urlB);
+
+    // Only script A is mounted while its load is in flight.
+    const scriptsDuringA = document.querySelectorAll('script[data-luna-eurooffice="1"]');
+    expect(scriptsDuringA).toHaveLength(1);
+    expect(scriptsDuringA[0].getAttribute("src")).toBe(urlA);
+
+    (/** @type {any} */ (window)).DocsAPI = apiA;
+    scriptsDuringA[0].dispatchEvent(new Event("load"));
+    await expect(pA).resolves.toBe(apiA);
+
+    // Now script B replaces A cleanly without A racing behind it.
+    await vi.waitFor(() => {
+      const s = document.querySelector('script[data-luna-eurooffice="1"]');
+      expect(s?.getAttribute("src")).toBe(urlB);
+    });
+    const scriptB = /** @type {HTMLScriptElement} */ (
+      document.querySelector('script[data-luna-eurooffice="1"]')
+    );
+    (/** @type {any} */ (window)).DocsAPI = apiB;
+    scriptB.dispatchEvent(new Event("load"));
+    await expect(pB).resolves.toBe(apiB);
+    expect((/** @type {any} */ (window)).DocsAPI).toBe(apiB);
+  });
+});

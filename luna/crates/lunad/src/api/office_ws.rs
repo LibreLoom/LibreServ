@@ -105,10 +105,10 @@ pub async fn dispatch(
     mut req: axum::extract::Request,
 ) -> Response {
     // `9.3.4-26e016e8…/doc/…` -> `doc/…`; a plain first segment passes through.
-    let mut versioned = false;
+    let mut version_seg = None;
     let tail = match tail.split_once('/') {
         Some((seg, rest)) if is_version_segment(seg) => {
-            versioned = true;
+            version_seg = Some(seg);
             rest
         }
         _ => tail.as_str(),
@@ -142,6 +142,22 @@ pub async fn dispatch(
         }
     }
 
+    let dir = crate::packs::dir(&state.data_dir, "eurooffice");
+    // Never serve pack B's files under pack A's immutable version URL: a stale
+    // version segment must 404 (uncached) so the client fetches a fresh session
+    // and never poisons its immutable cache with mismatched api.js or fonts.
+    if let Some(req_ver) = version_seg
+        && let Some(cur_ver) = pack_version(&dir)
+        && cur_ver != req_ver
+    {
+        return (
+            StatusCode::NOT_FOUND,
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            "EuroOffice pack version changed",
+        )
+            .into_response();
+    }
+
     // The editor asks for its generated fonts at `<version>/fonts/NNN`. Fonts
     // the image de-duplicated exist only as aliases, which `fonts_dispatch`
     // rebuilds, so they go there too (not to the plain file server, which
@@ -160,7 +176,6 @@ pub async fn dispatch(
         }
         t => t,
     };
-    let dir = crate::packs::dir(&state.data_dir, "eurooffice");
     if let Ok(uri) = format!("/{tail}").parse::<axum::http::Uri>() {
         *req.uri_mut() = uri;
     }
@@ -173,7 +188,7 @@ pub async fn dispatch(
                 // Unversioned entrypoints (api.js, fonts-manifest.json, x2t)
                 // must revalidate so browser heuristic caching never pins an
                 // upgraded Luna to a previous pack's version string.
-                let cache_control = if versioned {
+                let cache_control = if version_seg.is_some() {
                     "public, max-age=31536000, immutable"
                 } else {
                     "no-cache"
@@ -439,18 +454,18 @@ fn parse_api_version(raw: &str) -> Option<String> {
     is_version_segment(seg).then(|| seg.to_string())
 }
 
-struct ApiUrlCache {
+struct PackVersionCache {
     dir: std::path::PathBuf,
     mtime: Option<std::time::SystemTime>,
     len: u64,
-    url: Option<String>,
+    version: Option<String>,
 }
 
-/// Versioned DocsAPI bootstrap URL for the installed pack, cached by pack dir
-/// and `api.js` mtime + length. Returns `None` when no pack is installed or its
-/// version segment cannot be parsed.
-pub fn api_url(pack_dir: &std::path::Path) -> Option<String> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<ApiUrlCache>>> =
+/// Stamped version segment (`9.3.4-<hash>`) for the installed pack, cached by
+/// pack dir and `api.js` mtime + length. Returns `None` when no pack is
+/// installed or its version segment cannot be parsed.
+pub fn pack_version(pack_dir: &std::path::Path) -> Option<String> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<PackVersionCache>>> =
         std::sync::OnceLock::new();
     let mut slot = CACHE
         .get_or_init(|| std::sync::Mutex::new(None))
@@ -464,18 +479,23 @@ pub fn api_url(pack_dir: &std::path::Path) -> Option<String> {
         .as_ref()
         .is_none_or(|c| c.dir != pack_dir || c.mtime != mtime || c.len != len)
     {
-        let url = std::fs::read_to_string(&api_path)
+        let version = std::fs::read_to_string(&api_path)
             .ok()
-            .and_then(|raw| parse_api_version(&raw))
-            .map(|seg| format!("/eurooffice/{seg}/web-apps/apps/api/documents/api.js"));
-        *slot = Some(ApiUrlCache {
+            .and_then(|raw| parse_api_version(&raw));
+        *slot = Some(PackVersionCache {
             dir: pack_dir.to_path_buf(),
             mtime,
             len,
-            url,
+            version,
         });
     }
-    slot.as_ref()?.url.clone()
+    slot.as_ref()?.version.clone()
+}
+
+/// Versioned DocsAPI bootstrap URL for the installed pack.
+pub fn api_url(pack_dir: &std::path::Path) -> Option<String> {
+    pack_version(pack_dir)
+        .map(|seg| format!("/eurooffice/{seg}/web-apps/apps/api/documents/api.js"))
 }
 
 /// A bounded printable-ASCII form of client-chosen text for a log field.
@@ -2043,7 +2063,7 @@ mod tests {
             .body(axum::body::Body::empty())
             .unwrap();
         let versioned_res = dispatch(
-            State(state),
+            State(state.clone()),
             Path(
                 "9.3.4-2b83ecd58bf52e42f0bf86c14e8b684d/web-apps/apps/api/documents/api.js"
                     .to_string(),
@@ -2058,6 +2078,29 @@ mod tests {
                 .get(axum::http::header::CACHE_CONTROL)
                 .and_then(|v| v.to_str().ok()),
             Some("public, max-age=31536000, immutable")
+        );
+
+        let stale_req = axum::http::Request::builder()
+            .method(axum::http::Method::GET)
+            .uri("/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let stale_res = dispatch(
+            State(state),
+            Path(
+                "9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js"
+                    .to_string(),
+            ),
+            stale_req,
+        )
+        .await;
+        assert_eq!(stale_res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            stale_res
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
         );
     }
 }

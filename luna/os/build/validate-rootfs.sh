@@ -31,6 +31,10 @@ done
 [ -d "$ROOTFS/usr/share/luna/eurooffice/fonts" ] || fail 'missing office fonts'
 grep -Fq '"Times Newer Roman"' "$ROOTFS/usr/share/luna/eurooffice/sdkjs/common/AllFonts.js" \
     || fail 'missing Times Newer Roman in office font index'
+if [ -n "${EXPECTED_EUROOFFICE_PACK_INPUTS:-}" ] \
+    && [ "$(cat "$ROOTFS/usr/share/luna/eurooffice/pack-inputs.sha256")" != "$EXPECTED_EUROOFFICE_PACK_INPUTS" ]; then
+    fail 'stale EuroOffice pack (rebuild with make eurooffice-pack)'
+fi
 # The live installer supports a broad range of root disks. The storage initramfs
 # must carry the controllers that are not built into the kernel, or installation
 # could erase a disk the installed system cannot discover.

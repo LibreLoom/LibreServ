@@ -197,6 +197,19 @@ describe("EuroOfficeHost source plumbing", () => {
     expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenCalledWith(versioned);
   });
 
+  it("retries once with a fresh session if a versioned api_url rolled during open", async () => {
+    const oldUrl = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
+    const newUrl = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";
+    vi.mocked(createEuroOfficeSession)
+      .mockResolvedValueOnce(session({ api_url: oldUrl }))
+      .mockResolvedValueOnce(session({ api_url: newUrl }));
+    vi.mocked(loadEuroOfficeDocsApi).mockRejectedValueOnce(new EuroOfficeUnavailableError());
+    render(<EuroOfficeHost driveId="d1" path="docs/Report.docx" />);
+    await waitFor(() => expect(lastEditor()).toBeTruthy());
+    expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenNthCalledWith(1, oldUrl);
+    expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenNthCalledWith(2, newUrl);
+  });
+
   it("stays unsaved when an edit lands while a save is uploading", async () => {
     const onSaveStateChange = vi.fn();
     const onRegisterSave = vi.fn();

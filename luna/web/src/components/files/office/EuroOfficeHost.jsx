@@ -240,12 +240,30 @@ export default function EuroOfficeHost({
       try {
         // Mint the session first so DocsAPI loads from the pack's current
         // content-addressed URL (preventing stale heuristic-cached api.js
-        // after an OS update). A missing pack falls back to the unversioned
-        // path, which fails into EuroOfficeUnavailableError for the parent's
-        // install card.
-        const session = await createEuroOfficeSession(driveId, path, source);
+        // after an OS update). If the pack changed between session mint and
+        // script load, lunad 404s the stale versioned URL; fetch one fresh
+        // session and retry once when api_url actually moved.
+        let session = await createEuroOfficeSession(driveId, path, source);
         if (cancelled) return;
-        const DocsAPI = await loadEuroOfficeDocsApi(session?.api_url);
+        let DocsAPI;
+        try {
+          DocsAPI = await loadEuroOfficeDocsApi(session?.api_url);
+        } catch (loadErr) {
+          if (
+            !(loadErr instanceof EuroOfficeUnavailableError) ||
+            !session?.api_url ||
+            cancelled
+          ) {
+            throw loadErr;
+          }
+          const refreshed = await createEuroOfficeSession(driveId, path, source);
+          if (cancelled) return;
+          if (!refreshed?.api_url || refreshed.api_url === session.api_url) {
+            throw loadErr;
+          }
+          session = refreshed;
+          DocsAPI = await loadEuroOfficeDocsApi(session.api_url);
+        }
         if (cancelled) return;
 
         const userName =

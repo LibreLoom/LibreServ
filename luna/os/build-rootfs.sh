@@ -46,6 +46,7 @@ podman run --rm --security-opt label=disable --memory "$LUNA_BUILD_MEMORY" \
 	-v "$LUNA_CACHE_VOLUME:/cache" \
 	-e ARCH="$ARCH" -e LUNA_CACHE_DIR=/cache \
 	-e OS_INPUT_HASH="$(luna_os_input_hash)" \
+	-e EXPECTED_EUROOFFICE_PACK_INPUTS="$(luna_eurooffice_source_inputs)" \
 	-e LUNAD_BIN="/in/lunad/$(basename "$BIN")" \
 	-e LUNA_CONSOLE_BIN="/in/console/$(basename "$CONSOLE_BIN")" \
 	${ALPINE_VERSION:+-e ALPINE_VERSION="$ALPINE_VERSION"} \

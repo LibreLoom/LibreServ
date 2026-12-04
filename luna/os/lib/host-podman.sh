@@ -64,6 +64,20 @@ luna_os_input_hash() {
 	sh "$OSDIR/build/input-hash.sh"
 }
 
+# Input hash of the EuroOffice source-pack recipe (matches pack-inputs.sha256
+# written by scripts/install-eurooffice-assets.sh).
+luna_eurooffice_source_inputs() {
+	_root="${ROOT:-$(CDPATH= cd -- "$OSDIR/.." && pwd)}"
+	for _in in \
+		scripts/install-eurooffice-assets.sh \
+		scripts/dedupe-office-fonts.py \
+		scripts/precompress-pack.sh \
+		web/public/office-x2t-worker.js \
+		web/public/licenses/agpl-3.0.txt; do
+		printf 'file=%s %s\n' "$_in" "$(sha256sum < "$_root/$_in" | awk '{print $1}')"
+	done | sha256sum | awk '{print $1}'
+}
+
 # Input hash of the EuroOffice pack scripts so host ISO builds rebuild a stale
 # os/dist/eurooffice-pack.tar.zst when the pack recipe changes.
 luna_eurooffice_pack_inputs() {
