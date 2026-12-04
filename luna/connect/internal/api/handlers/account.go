@@ -141,10 +141,14 @@ VALUES (?, ?, ?, 0, 'none', 0, ?)`, id, email, string(hash), time.Now().Unix())
 		return
 	}
 	h.setSession(w, id)
-	// Best-effort verification email — registration still succeeds if mail is down.
-	verificationToken, _ := h.createEmailToken(r.Context(), id, emailPurposeVerify, "")
-	if verificationToken != "" {
-		go h.sendVerificationEmail(email, verificationToken, "")
+	// Best-effort verification email — registration still succeeds if mail is
+	// down, but a script cannot make this site fill a mailbox. Resend has its
+	// own one-minute cooldown once the account exists.
+	if registrationMailAllowed(h.DB, id, ip) {
+		verificationToken, _ := h.createEmailToken(r.Context(), id, emailPurposeVerify, "")
+		if verificationToken != "" {
+			go h.sendVerificationEmail(email, verificationToken, "")
+		}
 	}
 	JSON(w, http.StatusCreated, map[string]any{
 		"id": id, "email": email, "has_card": false, "email_verified": false,

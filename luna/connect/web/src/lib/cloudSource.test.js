@@ -145,7 +145,7 @@ describe("shareSource", () => {
     const records = await source.listRecords("snapshots");
     expect(records).toEqual([{ name: "a", data: new Uint8Array([1, 2, 255]) }]);
     const [recordUrl, recordOpts] = globalThis.fetch.mock.calls[0];
-    expect(recordUrl).toBe("/api/v1/share/records/snapshots");
+    expect(recordUrl).toBe("/api/v1/share/records/snapshots?limit=100&offset=0");
     expect(recordOpts.credentials).toBe("include");
     expect(recordOpts.headers).toEqual({ "X-Share-Token": "tok" });
 

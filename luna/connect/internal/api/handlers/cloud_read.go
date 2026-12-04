@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -171,7 +172,7 @@ func (h CloudReadHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, http.StatusNotFound, "That Luna has no cloud backups on this account.")
 		return
 	}
-	writeRecords(h.Deps, w, readScope{AccountID: accountID, LunaID: lunaID}, chi.URLParam(r, "kind"), "", r.Header.Get(privateTokenHeader), r.URL.Query().Get("namespace"))
+	writeRecords(h.Deps, w, r, readScope{AccountID: accountID, LunaID: lunaID}, chi.URLParam(r, "kind"), "", r.Header.Get(privateTokenHeader), r.URL.Query().Get("namespace"))
 }
 
 // GetPack streams one pack of a Luna on the signed-in account.
@@ -188,10 +189,22 @@ func (h CloudReadHandler) GetPack(w http.ResponseWriter, r *http.Request) {
 	writePack(h.Deps, w, readScope{AccountID: accountID, LunaID: lunaID}, chi.URLParam(r, "id"), "", r.Header.Get(privateTokenHeader))
 }
 
-// loadRecords reads every record of one kind for the scope's Luna, in name order.
+// loadRecords reads every record of one kind for the scope's Luna, in name
+// order. Callers that page use loadRecordPage.
 func loadRecords(d Deps, s readScope, kind string) ([]storedRecord, error) {
-	rows, err := d.DB.Query(`SELECT name FROM storage_records WHERE account_id = ? AND luna_id = ? AND kind = ? ORDER BY name`,
-		s.AccountID, s.LunaID, kind)
+	return loadRecordPage(d, s, kind, 0, 0)
+}
+
+// loadRecordPage reads one window of one kind. A zero limit keeps every row,
+// for callers that already hold a bounded set.
+func loadRecordPage(d Deps, s readScope, kind string, limit, offset int) ([]storedRecord, error) {
+	query := `SELECT name FROM storage_records WHERE account_id = ? AND luna_id = ? AND kind = ? ORDER BY name`
+	args := []any{s.AccountID, s.LunaID, kind}
+	if limit > 0 {
+		query += ` LIMIT ? OFFSET ?`
+		args = append(args, limit, offset)
+	}
+	rows, err := d.DB.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -240,12 +253,39 @@ const privatePackReadErr = "Cloud storage could not read this backup. Try again.
 // writeRecords and writePack do the HTTP part for both the account and share routes.
 // linkID is the share link, or "" for the account owner. token is the X-Private-Token header.
 // namespace is only read for pscopes: the opaque private namespace the browser derived from the phrase.
-func writeRecords(d Deps, w http.ResponseWriter, s readScope, kind, linkID, token, namespace string) {
+const (
+	shareRecordPage    = 50
+	shareRecordPageMax = 100
+)
+
+// recordPageWindow reads the requested window, with a small default and a
+// hard ceiling so one request cannot load a whole large record set.
+func recordPageWindow(r *http.Request) (int, int) {
+	offset := 0
+	if parsed, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && parsed > 0 {
+		offset = parsed
+	}
+	limit := shareRecordPage
+	if parsed, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && parsed > 0 {
+		limit = min(parsed, shareRecordPageMax)
+	}
+	return limit, offset
+}
+
+func countRecords(d Deps, s readScope, kind string) (int, error) {
+	var total int
+	err := d.DB.QueryRow(`SELECT COUNT(*) FROM storage_records WHERE account_id = ? AND luna_id = ? AND kind = ?`,
+		s.AccountID, s.LunaID, kind).Scan(&total)
+	return total, err
+}
+
+func writeRecords(d Deps, w http.ResponseWriter, r *http.Request, s readScope, kind, linkID, token, namespace string) {
 	if !browserKinds[kind] {
 		JSONError(w, http.StatusNotFound, "That kind of backup record is not available.")
 		return
 	}
 	const readErr = "Cloud storage could not read this backup. Try again."
+	limit, offset := recordPageWindow(r)
 	prefix := ""
 	if kind == "psnapshots" {
 		scope, err := privateSessionScope(d, s, linkID, token, time.Now())
@@ -259,11 +299,17 @@ func writeRecords(d Deps, w http.ResponseWriter, s readScope, kind, linkID, toke
 		}
 		prefix = scope + "."
 	}
-	recs, err := loadRecords(d, s, kind)
+	recs, err := loadRecordPage(d, s, kind, limit, offset)
 	if err != nil {
 		JSONError(w, http.StatusInternalServerError, readErr)
 		return
 	}
+	recordCount, err := countRecords(d, s, kind)
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, readErr)
+		return
+	}
+	pageLen := len(recs)
 	if kind == "pscopes" {
 		recs, err = filterPrivateScopes(d, s, recs, namespace)
 		if err != nil {
@@ -280,15 +326,23 @@ func writeRecords(d Deps, w http.ResponseWriter, s readScope, kind, linkID, toke
 		Data string `json:"data"`
 	}
 	out := make([]recordItem, 0, len(recs))
-	var total int64
+	var egressBytes int64
 	for _, rec := range recs {
-		total += int64(len(rec.Data))
+		egressBytes += int64(len(rec.Data))
 		out = append(out, recordItem{Name: rec.Name, Data: base64.StdEncoding.EncodeToString(rec.Data)})
 	}
-	if total > 0 {
-		billing.RecordEgress(d.DB, s.AccountID, total)
+	if egressBytes > 0 {
+		billing.RecordEgress(d.DB, s.AccountID, egressBytes)
 	}
-	JSON(w, http.StatusOK, map[string]any{"records": out})
+	var next any
+	if page := offset + pageLen; page < recordCount && pageLen > 0 {
+		next = page
+	}
+	JSON(w, http.StatusOK, map[string]any{
+		"records":     out,
+		"next_offset": next,
+		"total":       recordCount,
+	})
 }
 
 // privateNamespacePattern is the shape of a private namespace: 32 lowercase hex characters.

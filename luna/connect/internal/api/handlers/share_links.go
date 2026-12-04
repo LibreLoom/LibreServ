@@ -238,7 +238,7 @@ func (h ShareLinkHandler) Records(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeRecords(h.Deps, w, scope, chi.URLParam(r, "kind"), linkID, r.Header.Get(privateTokenHeader), r.URL.Query().Get("namespace"))
+	writeRecords(h.Deps, w, r, scope, chi.URLParam(r, "kind"), linkID, r.Header.Get(privateTokenHeader), r.URL.Query().Get("namespace"))
 }
 
 // Pack streams one pack the Luna holds. Each link may download up to 3 times the

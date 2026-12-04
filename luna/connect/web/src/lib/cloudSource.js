@@ -54,19 +54,33 @@ async function failed(res, fallback) {
 }
 
 /**
- * Fetch one record list and decode its base64 data.
+ * Fetch every page of one record list and decode its base64 data. The server
+ * caps one page, so a large backup opens in bounded requests instead of one.
  * @param {string} url
  * @param {Record<string, string>} headers
  * @returns {Promise<CloudRecord[]>}
  */
 async function fetchRecords(url, headers) {
-  const res = await send(url, { credentials: "include", headers }, RECORDS_FAILED);
-  if (!res.ok) throw await failed(res, RECORDS_FAILED);
-  const body = await res.json();
-  return (body.records || []).map((/** @type {{ name: string, data: string }} */ r) => ({
-    name: r.name,
-    data: fromBase64(r.data),
-  }));
+  /** @type {CloudRecord[]} */
+  const out = [];
+  let offset = 0;
+  for (;;) {
+    const separator = url.includes("?") ? "&" : "?";
+    const pageUrl = `${url}${separator}limit=100&offset=${offset}`;
+    const res = await send(pageUrl, { credentials: "include", headers }, RECORDS_FAILED);
+    if (!res.ok) throw await failed(res, RECORDS_FAILED);
+    const body = await res.json();
+    out.push(
+      ...(body.records || []).map((/** @type {{ name: string, data: string }} */ r) => ({
+        name: r.name,
+        data: fromBase64(r.data),
+      })),
+    );
+    const next = Number(body.next_offset);
+    if (!Number.isFinite(next) || next <= offset) break;
+    offset = next;
+  }
+  return out;
 }
 
 /**
