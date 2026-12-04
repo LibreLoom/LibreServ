@@ -147,9 +147,19 @@ pub(super) fn create_intent(
     currency: &str,
     form_file_id: &str,
     idempotency_key: &str,
+    return_url: Option<&str>,
 ) -> Result<Intent, StripeError> {
     check_amount(amount_minor, currency)?;
     let amount = amount_minor.to_string();
+    let mut fields = vec![
+        ("amount", amount.as_str()),
+        ("currency", currency),
+        ("automatic_payment_methods[enabled]", "true"),
+        ("metadata[form]", form_file_id),
+    ];
+    if let Some(url) = return_url {
+        fields.push(("return_url", url));
+    }
     let response = ureq::post(&intents_url(key))
         .config()
         .timeout_global(Some(API_TIMEOUT))
@@ -158,12 +168,7 @@ pub(super) fn create_intent(
         .build()
         .header("Authorization", format!("Bearer {key}"))
         .header("Idempotency-Key", idempotency_key)
-        .send_form([
-            ("amount", amount.as_str()),
-            ("currency", currency),
-            ("automatic_payment_methods[enabled]", "true"),
-            ("metadata[form]", form_file_id),
-        ]);
+        .send_form(fields);
     read_intent(response)
 }
 
@@ -492,9 +497,16 @@ mod tests {
 
     #[test]
     fn create_refuses_an_out_of_range_amount_before_any_request() {
-        let low = create_intent("rk_test_placeholder", 49, "usd", FORM, "idem-1");
+        let low = create_intent("rk_test_placeholder", 49, "usd", FORM, "idem-1", None);
         assert_eq!(low.map(|_| ()), Err(StripeError::BadAmount));
-        let high = create_intent("rk_test_placeholder", 100_000_000, "usd", FORM, "idem-1");
+        let high = create_intent(
+            "rk_test_placeholder",
+            100_000_000,
+            "usd",
+            FORM,
+            "idem-1",
+            None,
+        );
         assert_eq!(high.map(|_| ()), Err(StripeError::BadAmount));
     }
 

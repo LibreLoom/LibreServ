@@ -1304,6 +1304,21 @@ describe("FormResponder payments", () => {
     await screen.findByText(/Response submitted/i);
   });
 
+  it("reopens a closed form to finish a redirect payment", async () => {
+    mockStripe();
+    const fetchMock = payFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const first = renderResponder(PAY_FORM);
+    fireEvent.click(await screen.findByRole("button", { name: "Pay $12.50" }));
+    await screen.findByRole("button", { name: "Pay now" });
+    first.unmount();
+
+    renderResponder(PAY_FORM, "/s/tok?payment_return=1", { accepting: false });
+    expect(
+      await screen.findByText("Finish your payment to send your answers."),
+    ).toBeInTheDocument();
+  });
+
   it("lets a paid answer send after the form fills", async () => {
     mockStripe();
     const fetchMock = payFetch();

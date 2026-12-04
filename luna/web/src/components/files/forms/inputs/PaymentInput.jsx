@@ -54,6 +54,7 @@ function isSecureContext() {
  *   value?: string,
  *   intentId?: string,
  *   amountLabel?: string,
+ *   resume?: boolean,
  *   createIntent: (opts: { intentId: string }) => Promise<{ id?: string, paid?: boolean, client_secret: string, publishable_key: string, amount_label?: string }>,
  *   onIntent?: (intentId: string) => void,
  *   onPaid: (intentId: string) => void,
@@ -64,6 +65,7 @@ export default function PaymentInput({
   value = "",
   intentId = "",
   amountLabel = "",
+  resume = false,
   createIntent,
   onIntent,
   onPaid,
@@ -170,6 +172,16 @@ export default function PaymentInput({
     }
   }, [createIntent, intentId, onIntent, onPaid]);
 
+  // A redirect payment method returns to this page with the intent saved in
+  // storage. Ask the server about it once, so a finished payment fills the
+  // answer and an open one can still be completed.
+  const resumedRef = useRef(false);
+  useEffect(() => {
+    if (!resume || resumedRef.current || !intentId || value) return;
+    resumedRef.current = true;
+    start();
+  }, [resume, intentId, value, start]);
+
   // Mount once the container div exists (phase "ready" renders it).
   useEffect(() => {
     if (phase !== "ready") return;
@@ -263,6 +275,7 @@ PaymentInput.propTypes = {
   value: PropTypes.string,
   intentId: PropTypes.string,
   amountLabel: PropTypes.string,
+  resume: PropTypes.bool,
   createIntent: PropTypes.func.isRequired,
   onIntent: PropTypes.func,
   onPaid: PropTypes.func.isRequired,

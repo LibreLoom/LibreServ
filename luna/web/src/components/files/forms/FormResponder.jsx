@@ -235,6 +235,21 @@ function paymentSession() {
 }
 
 /**
+ * Use the session named by a Stripe return URL. A redirect payment that came
+ * back in a fresh tab must still find the intent it saved.
+ * @param {string} id
+ */
+function adoptPaymentSession(id) {
+  if (!id) return;
+  fallbackPaymentSession = id;
+  try {
+    sessionStorage.setItem(PAYMENT_SESSION_KEY, id);
+  } catch {
+    // the in-memory fallback above covers this page
+  }
+}
+
+/**
  * The payments this browser started on one form, by question id.
  * `paid` is true once Stripe said it went through; `amount` is the price shown at that moment.
  * Entries from another tab or another person are ignored: an unsent paid
@@ -367,7 +382,7 @@ async function createPaymentIntent(
     Accept: "application/json",
   });
   setSharePassword(headers, sharePassword);
-  const body = { answers };
+  const body = { answers, payment_session: paymentSession() };
   if (intentId) body.intent_id = intentId;
   if (version) body.form_version = version;
   const res = await fetch(`/s/${encodeURIComponent(token)}/payment-intent`, {
@@ -577,6 +592,7 @@ function Responder({
   );
 
   const urlEdit = (searchParams.get("edit") || searchParams.get("edit_token") || "").trim();
+  const paymentReturn = searchParams.get("payment_return") === "1";
   // Captured before the scrub effect strips it — the token is a secret and
   // shouldn't linger in the address bar or history (same as setup's ?token=).
   const [editLinkToken] = useState(urlEdit);
@@ -705,7 +721,11 @@ function Responder({
   );
 
   /** The payments this browser started, kept in storage so a reload or a second try asks for the same one. */
-  const [payments, setPayments] = useState(() => (editLinkToken ? {} : readPayments(token)));
+  const [payments, setPayments] = useState(() => {
+    if (editLinkToken) return {};
+    if (paymentReturn) adoptPaymentSession(searchParams.get("payment_session") || "");
+    return readPayments(token);
+  });
   const updatePayments = useCallback((change) => {
     setPayments((prev) => {
       const next = change(prev);
@@ -720,11 +740,19 @@ function Responder({
     ),
     [questions, answers, variableValues],
   );
-  /** A payment that went through and still needs its answers sent. */
-  const paidPending = useMemo(
-    () => !isEdit && [...paymentIds].some((id) => payments[id]?.paid === true),
-    [isEdit, paymentIds, payments],
+  /** A payment that went through, or a redirect return to finish one. */
+  const anyPaid = useMemo(
+    () => [...paymentIds].some((id) => payments[id]?.paid === true),
+    [paymentIds, payments],
   );
+  const resumePending = useMemo(
+    () =>
+      paymentReturn &&
+      !anyPaid &&
+      [...paymentIds].some((id) => Boolean(payments[id]?.intentId)),
+    [paymentReturn, anyPaid, paymentIds, payments],
+  );
+  const paidPending = !isEdit && (anyPaid || resumePending);
   /** Forgets that a payment was made here, keeping its id so paying again asks lunad for the same one. */
   const unsettlePayments = useCallback((ids) => {
     setAnswers((prev) => {
@@ -1161,7 +1189,9 @@ function Responder({
               {editNotice && <PageNotice variant="warning">{editNotice}</PageNotice>}
               {paidPending && (!accepting || full) ? (
                 <PageNotice variant="info">
-                  Your payment went through. Send your answers to finish.
+                  {anyPaid
+                    ? "Your payment went through. Send your answers to finish."
+                    : "Finish your payment to send your answers."}
                 </PageNotice>
               ) : null}
               <div className="rounded-large-element surface-secondary p-5 space-y-2">
@@ -1231,6 +1261,7 @@ function Responder({
                               createIntent: ({ intentId } = { intentId: "" }) => createPaymentIntent(token, answersToSend(), sharePassword, intentId, version),
                               amountLabel: paymentLabels[question.id] || "",
                               intentId: payments[question.id]?.intentId || "",
+                              resume: paymentReturn,
                               onIntent: (intentId) => updatePayments((prev) => (
                                 prev[question.id]?.intentId === intentId
                                   ? prev

@@ -3399,6 +3399,54 @@ async fn an_edit_keeps_the_payment_it_was_made_with_and_guests_never_see_it() {
     );
 }
 
+#[tokio::test]
+async fn a_closed_form_refuses_an_edit_to_a_paid_response() {
+    let mount = tempfile::tempdir().unwrap();
+    let form = mount.path().join("trip.lunaform");
+    std::fs::write(&form, PAID_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
+
+    let edit_secret = "edit-secret-for-a-closed-paid-response";
+    let db = super::store::db_path_for(&form).unwrap();
+    let mut store = super::store::FormStore::open(&db).unwrap();
+    let saved = json!({ "q_1": "Ada", "p_1": "pi_saved_1" })
+        .as_object()
+        .unwrap()
+        .clone();
+    let edit_hash = blake3::hash(edit_secret.as_bytes()).to_hex().to_string();
+    store
+        .insert_paid("r_paid", &edit_hash, 1, &saved, &[], "pi_saved_1")
+        .unwrap();
+    drop(store);
+
+    let closed = std::fs::read_to_string(&form)
+        .unwrap()
+        .replace("\"collecting\": true", "\"collecting\": false");
+    std::fs::write(&form, closed).unwrap();
+
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{token}/respond"),
+            &format!(
+                r#"{{"answers":{{"q_1":"Grace","p_1":"pi_saved_1"}},"edit_token":"{edit_secret}","response_id":"r_paid"}}"#
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        body_json(res).await["error"],
+        "This form isn't collecting answers anymore."
+    );
+    let store = super::store::FormStore::open(&db).unwrap();
+    let rec = store.get("r_paid").unwrap().unwrap();
+    assert_eq!(rec.answers["q_1"], "Ada");
+    assert_eq!(store.live_count().unwrap(), 1);
+}
+
 #[test]
 fn a_retried_payment_finds_the_response_it_already_saved() {
     // The store side of a retry: the same payment id arriving a second time

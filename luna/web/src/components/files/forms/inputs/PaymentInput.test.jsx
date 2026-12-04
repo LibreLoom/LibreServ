@@ -77,6 +77,27 @@ describe("PaymentInput", () => {
     expect(onPaid).not.toHaveBeenCalled();
   });
 
+  it("asks about a saved intent when returning from a redirect", async () => {
+    const createIntent = vi.fn().mockResolvedValue({
+      ...intent,
+      id: "pi_saved",
+      paid: true,
+    });
+    const onPaid = vi.fn();
+    render(
+      <PaymentInput
+        question={{}}
+        intentId="pi_saved"
+        resume
+        createIntent={createIntent}
+        onPaid={onPaid}
+      />,
+    );
+
+    await vi.waitFor(() => expect(onPaid).toHaveBeenCalledWith("pi_saved"));
+    expect(createIntent).toHaveBeenCalledWith({ intentId: "pi_saved" });
+  });
+
   it("drops a mounted element when the amount changes", async () => {
     const { element } = mockStripe(vi.fn());
     const createIntent = vi.fn().mockResolvedValue(intent);

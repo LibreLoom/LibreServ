@@ -91,8 +91,11 @@ const FORM_VERSION_SKEW_SECS: i64 = 5 * 60;
 const FORM_VERSION_SNAPSHOT_TTL_SECS: i64 = FORM_VERSION_TTL_SECS * 2;
 /// Folder inside the form's own files folder holding frozen versions.
 const FORM_VERSION_DIR: &str = ".versions";
-/// Cap the snapshots per form even if a form is edited very often.
-const FORM_VERSION_MAX_FILES: usize = 500;
+/// Cap the snapshots per form even if a form is edited very often. The byte
+/// cap matters more for a large form: a respondent cannot mint versions, but
+/// an editor scripting saves must not grow the folder without end.
+const FORM_VERSION_MAX_FILES: usize = 64;
+const FORM_VERSION_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// Seal purpose for a frozen form version.
 const FORM_VERSION_PURPOSE: &str = "form-version";
 /// Answer payloads are small — a long-text essay is still kilobytes.
@@ -595,13 +598,16 @@ fn save_form_version(
             tracing::warn!(error = %e, path = %path.display(), "could not write a form version");
             internal_form_error()
         })?;
+        // Prune on a write, not on every page load: a shared link can be
+        // fetched by anyone, and each fetch must not scan the folder.
+        prune_form_versions(&dir);
     }
-    prune_form_versions(&dir);
     Ok(())
 }
 
-/// Best effort: drop snapshots past the seven-day window, then the oldest
-/// files above the per-form cap. The live version is re-saved on the next load.
+/// Best effort: drop snapshots past the retention window, then the oldest
+/// files above the per-form count or byte cap, always keeping the newest.
+/// The live version is re-saved on the next load.
 fn prune_form_versions(dir: &FsPath) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -609,7 +615,7 @@ fn prune_form_versions(dir: &FsPath) {
     let cutoff = std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(
         FORM_VERSION_SNAPSHOT_TTL_SECS as u64,
     ));
-    let mut kept: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let mut kept: Vec<(std::time::SystemTime, PathBuf, u64)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(meta) = entry.metadata() else {
@@ -620,14 +626,25 @@ fn prune_form_versions(dir: &FsPath) {
             let _ = std::fs::remove_file(&path);
             continue;
         }
-        kept.push((modified, path));
+        kept.push((modified, path, meta.len()));
     }
-    if kept.len() <= FORM_VERSION_MAX_FILES {
+    if kept.len() <= 1 {
         return;
     }
-    kept.sort_by_key(|(modified, _)| *modified);
-    for (_, path) in kept.iter().take(kept.len() - FORM_VERSION_MAX_FILES) {
+    kept.sort_by_key(|(modified, _, _)| *modified);
+    let mut excess = kept.len().saturating_sub(FORM_VERSION_MAX_FILES);
+    let mut total: u64 = kept.iter().map(|(_, _, size)| size).sum();
+    for (_, path, size) in &kept {
+        if excess == 0 && total <= FORM_VERSION_MAX_BYTES {
+            break;
+        }
+        // Never remove the newest snapshot: its token is the one just issued.
+        if total <= *size && excess == 0 {
+            break;
+        }
         let _ = std::fs::remove_file(path);
+        total = total.saturating_sub(*size);
+        excess = excess.saturating_sub(1);
     }
 }
 
@@ -3408,6 +3425,11 @@ async fn respond_submit_inner(
     };
     if let Some(rec) = &pre_edit {
         keep_saved_payment(&doc, &mut answers, rec.payment_id.as_deref());
+        // Refuse an edit to a closed form before re-checking its payment: the
+        // owner stopped collecting, so a saved paid answer stays as it was.
+        if let Some(message) = hard_closed_message(&current_doc) {
+            return Err(json_error(StatusCode::FORBIDDEN, message));
+        }
     }
     // A paid response that is already saved answers a retry before anything
     // else: its attachments moved out of the pending folder the first time,
@@ -3445,11 +3467,12 @@ async fn respond_submit_inner(
     } else {
         verify_new_payment(state, &form, &doc, &answers, fallback_payment.as_deref()).await?
     };
-    // A Stripe-confirmed payment is the one exception to "not collecting":
-    // the money has already moved, and refusing here leaves the respondent
-    // with nothing. A free response still obeys the closed form.
-    if verified_payment.is_none()
-        && let Some(message) = hard_closed_message(&current_doc)
+    // A new Stripe-confirmed response is the one exception to "not
+    // collecting": the money has already moved. An edit is not an exception:
+    // the owner has stopped collecting, so even a paid saved response stays
+    // as it was sent.
+    if let Some(message) = hard_closed_message(&current_doc)
+        && (pre_edit.is_some() || verified_payment.is_none())
     {
         return Err(json_error(StatusCode::FORBIDDEN, message));
     }
@@ -4883,6 +4906,64 @@ fn record_form_payment(
     })
 }
 
+/// Where Stripe sends a redirect payment method back to. The form page
+/// rehydrates the saved intent and finishes the answer.
+fn payment_return_url(
+    headers: &HeaderMap,
+    token: &str,
+    secure: bool,
+    session: Option<&str>,
+) -> Option<String> {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())?
+        .trim();
+    if host.is_empty()
+        || host.bytes().any(|byte| {
+            matches!(
+                byte,
+                b'/' | b'\\' | b'?' | b'#' | b' ' | b'\t' | b'\r' | b'\n'
+            )
+        })
+    {
+        return None;
+    }
+    let scheme = if secure { "https" } else { "http" };
+    let mut url = format!(
+        "{scheme}://{host}/s/{}?payment_return=1",
+        urlencoding_encode(token)
+    );
+    if let Some(session) = session.filter(|value| payment_session_ok(value)) {
+        url.push_str("&payment_session=");
+        url.push_str(&urlencoding_encode(session));
+    }
+    Some(url)
+}
+
+/// A tab's payment-session name: a short opaque token the browser made. It is
+/// not a secret, only a storage namespace, so a plain charset is enough.
+fn payment_session_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// The token is URL-safe already; this keeps a hand-made link from breaking
+/// the return URL without pulling in a new dependency.
+fn urlencoding_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 /// True when the request reached Luna over https, or the page was opened on
 /// this machine (`localhost`), where a secure page is not needed to try a payment.
 fn payment_link_is_secure(headers: &HeaderMap) -> bool {
@@ -4930,6 +5011,11 @@ struct PaymentIntentBody {
     /// The frozen form the browser loaded, so the price is the one it showed.
     #[serde(default)]
     form_version: Option<String>,
+    /// A random name for this tab's saved payments. The Stripe return URL
+    /// carries it, so a redirect payment finds its intent even if the tab's
+    /// session storage did not survive the trip.
+    #[serde(default)]
+    payment_session: Option<String>,
 }
 
 /// `POST /s/{token}/payment-intent` — start a Stripe payment for this respond
@@ -4948,6 +5034,8 @@ async fn respond_payment_intent(
         Ok((link, proof)) => {
             let ip = respondent_ip(&addr, &headers);
             let secure = payment_link_is_secure(&headers);
+            let return_url =
+                payment_return_url(&headers, &token, secure, body.payment_session.as_deref());
             let res = payment_intent_inner(
                 &state,
                 &ip,
@@ -4956,6 +5044,7 @@ async fn respond_payment_intent(
                 body.answers,
                 body.intent_id,
                 body.form_version,
+                return_url,
             )
             .await
             .map(IntoResponse::into_response);
@@ -5064,6 +5153,7 @@ async fn payment_intent_inner(
     answers: Value,
     intent_id: Option<String>,
     form_version: Option<String>,
+    return_url: Option<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if !state
         .form_respond_limiter
@@ -5246,7 +5336,14 @@ async fn payment_intent_inner(
     let idempotency = new_uuid();
     let create_tag = tag.clone();
     let intent = tokio::task::spawn_blocking(move || {
-        stripe::create_intent(key.as_str(), amount, &currency, &create_tag, &idempotency)
+        stripe::create_intent(
+            key.as_str(),
+            amount,
+            &currency,
+            &create_tag,
+            &idempotency,
+            return_url.as_deref(),
+        )
     })
     .await
     .map_err(|_| {
@@ -5446,6 +5543,48 @@ mod tests;
 
 #[cfg(test)]
 mod http_tests;
+
+#[cfg(test)]
+mod payment_return_tests {
+    use super::{payment_return_url, payment_session_ok};
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    fn headers(host: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static(host));
+        headers
+    }
+
+    #[test]
+    fn a_return_url_names_the_form_and_the_tab() {
+        let url = payment_return_url(&headers("luna.example:8443"), "abc", true, Some("tab-1"));
+        assert_eq!(
+            url.as_deref(),
+            Some("https://luna.example:8443/s/abc?payment_return=1&payment_session=tab-1")
+        );
+    }
+
+    #[test]
+    fn a_bad_host_or_session_is_left_out() {
+        assert_eq!(
+            payment_return_url(&headers("evil.example/x"), "abc", true, None),
+            None
+        );
+        let url = payment_return_url(&headers("luna.example"), "abc", false, Some("bad session"));
+        assert_eq!(
+            url.as_deref(),
+            Some("http://luna.example/s/abc?payment_return=1")
+        );
+    }
+
+    #[test]
+    fn session_names_are_short_and_plain() {
+        assert!(payment_session_ok("0f8c-4a2e_9b1d.7"));
+        assert!(!payment_session_ok(""));
+        assert!(!payment_session_ok("has space"));
+        assert!(!payment_session_ok(&"a".repeat(129)));
+    }
+}
 
 #[cfg(test)]
 mod payment_amount_tests {
