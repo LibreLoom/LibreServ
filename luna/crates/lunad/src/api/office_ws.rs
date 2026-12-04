@@ -145,18 +145,26 @@ pub async fn dispatch(
     let dir = crate::packs::dir(&state.data_dir, "eurooffice");
     // Never serve pack B's files (or an unreadable mid-rebuild pack) under
     // pack A's immutable version URL: a versioned request must match a known
-    // installed pack version, otherwise 404 (uncached) so the client fetches a
-    // fresh session and never poisons its immutable cache.
-    if let Some(req_ver) = version_seg
-        && pack_version(&dir).as_deref() != Some(req_ver)
-    {
-        return (
+    // installed pack snapshot both before and after opening the file, otherwise
+    // 404 (uncached) so the client fetches a fresh session and never poisons
+    // its immutable cache.
+    let stale_pack_response = || {
+        (
             StatusCode::NOT_FOUND,
             [(axum::http::header::CACHE_CONTROL, "no-store")],
             "EuroOffice pack version changed",
         )
-            .into_response();
-    }
+            .into_response()
+    };
+    let expected_snapshot = if let Some(req_ver) = version_seg {
+        let snap = pack_snapshot(&dir);
+        if snap.as_ref().map(|s| s.version.as_str()) != Some(req_ver) {
+            return stale_pack_response();
+        }
+        snap
+    } else {
+        None
+    };
 
     // The editor asks for its generated fonts at `<version>/fonts/NNN`. Fonts
     // the image de-duplicated exist only as aliases, which `fonts_dispatch`
@@ -164,7 +172,11 @@ pub async fn dispatch(
     // answers 404 for them and stops the editor with a font error).
     if let Some(font) = tail.strip_prefix("fonts/") {
         let font = font.to_string();
-        return fonts_dispatch(State(state), Path(font), req).await;
+        let res = fonts_dispatch(State(state), Path(font), req).await;
+        if expected_snapshot.is_some() && pack_snapshot(&dir) != expected_snapshot {
+            return stale_pack_response();
+        }
+        return res;
     }
 
     // Static pack files. The service worker is registered at the versioned
@@ -179,8 +191,11 @@ pub async fn dispatch(
     if let Ok(uri) = format!("/{tail}").parse::<axum::http::Uri>() {
         *req.uri_mut() = uri;
     }
-    match pack_dir(dir).oneshot(req).await {
+    match pack_dir(dir.clone()).oneshot(req).await {
         Ok(res) => {
+            if expected_snapshot.is_some() && pack_snapshot(&dir) != expected_snapshot {
+                return stale_pack_response();
+            }
             let mut res = res.into_response();
             if res.status().is_success() {
                 // The version segment carries the pack's content hash, so a
@@ -454,42 +469,92 @@ fn parse_api_version(raw: &str) -> Option<String> {
     is_version_segment(seg).then(|| seg.to_string())
 }
 
-struct PackVersionCache {
-    dir: std::path::PathBuf,
+#[derive(Clone, PartialEq, Eq)]
+struct FileStamp {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
     mtime: Option<std::time::SystemTime>,
     len: u64,
-    version: Option<String>,
 }
 
-/// Stamped version segment (`9.3.4-<hash>`) for the installed pack, cached by
-/// pack dir and `api.js` mtime + length. Returns `None` when no pack is
-/// installed or its version segment cannot be parsed.
-pub fn pack_version(pack_dir: &std::path::Path) -> Option<String> {
+impl FileStamp {
+    fn from_meta(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Self {
+            #[cfg(unix)]
+            dev: meta.dev(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+            mtime: meta.modified().ok(),
+            len: meta.len(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PackSnapshot {
+    dir: std::path::PathBuf,
+    dir_stamp: FileStamp,
+    api_stamp: FileStamp,
+    version: String,
+}
+
+struct PackVersionCache {
+    dir: std::path::PathBuf,
+    dir_stamp: Option<FileStamp>,
+    api_stamp: Option<FileStamp>,
+    snapshot: Option<PackSnapshot>,
+}
+
+/// Snapshot of the installed pack's directory identity, `api.js` stamp, and
+/// parsed version segment (`9.3.4-<hash>`), cached by `(dir, dev/ino, mtime, len)`.
+/// Returns `None` when no pack is installed or its version cannot be parsed.
+fn pack_snapshot(pack_dir: &std::path::Path) -> Option<PackSnapshot> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<PackVersionCache>>> =
         std::sync::OnceLock::new();
     let mut slot = CACHE
         .get_or_init(|| std::sync::Mutex::new(None))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let dir_stamp = std::fs::metadata(pack_dir)
+        .ok()
+        .map(|m| FileStamp::from_meta(&m));
     let api_path = pack_dir.join("web-apps/apps/api/documents/api.js");
-    let meta = std::fs::metadata(&api_path).ok();
-    let mtime = meta.as_ref().and_then(|m| m.modified().ok());
-    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let api_stamp = std::fs::metadata(&api_path)
+        .ok()
+        .map(|m| FileStamp::from_meta(&m));
     if slot
         .as_ref()
-        .is_none_or(|c| c.dir != pack_dir || c.mtime != mtime || c.len != len)
+        .is_none_or(|c| c.dir != pack_dir || c.dir_stamp != dir_stamp || c.api_stamp != api_stamp)
     {
-        let version = std::fs::read_to_string(&api_path)
-            .ok()
-            .and_then(|raw| parse_api_version(&raw));
+        let snapshot = match (&dir_stamp, &api_stamp) {
+            (Some(ds), Some(as_)) => std::fs::read_to_string(&api_path)
+                .ok()
+                .and_then(|raw| parse_api_version(&raw))
+                .map(|version| PackSnapshot {
+                    dir: pack_dir.to_path_buf(),
+                    dir_stamp: ds.clone(),
+                    api_stamp: as_.clone(),
+                    version,
+                }),
+            _ => None,
+        };
         *slot = Some(PackVersionCache {
             dir: pack_dir.to_path_buf(),
-            mtime,
-            len,
-            version,
+            dir_stamp,
+            api_stamp,
+            snapshot,
         });
     }
-    slot.as_ref()?.version.clone()
+    slot.as_ref()?.snapshot.clone()
+}
+
+/// Stamped version segment (`9.3.4-<hash>`) for the installed pack.
+pub fn pack_version(pack_dir: &std::path::Path) -> Option<String> {
+    pack_snapshot(pack_dir).map(|s| s.version)
 }
 
 /// Versioned DocsAPI bootstrap URL for the installed pack.

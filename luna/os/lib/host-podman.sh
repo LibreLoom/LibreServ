@@ -93,26 +93,57 @@ luna_eurooffice_pack_inputs() {
 	done | sha256sum | awk '{print $1}'
 }
 
+# Space-separated `<pack>=<sha256>` entries for pack tarballs present in <dir>,
+# matching /etc/luna-packs.sha256 recorded when the rootfs unpacked them.
+luna_expected_pack_checksums() {
+	_dir="$1"
+	_out=""
+	for _pack in eurooffice drawio models; do
+		_blob="$_dir/$_pack-pack.tar.zst"
+		_sum=""
+		if [ -s "$_blob.sha256" ]; then
+			_sum="$(awk '{print $1}' "$_blob.sha256")"
+		elif [ -s "$_blob" ]; then
+			_sum="$(sha256sum < "$_blob" | awk '{print $1}')"
+		fi
+		[ -n "$_sum" ] && _out="${_out:+${_out} }${_pack}=${_sum}"
+	done
+	printf '%s' "$_out"
+}
+
 # luna_os_image_current <dist-dir>: 0 when dist already holds an .img.zst built
 # from the current inputs (and LUNA_OS_FORCE is not set).
 luna_os_image_current() {
 	_dist="$1"
+	_packs_dir="${LUNA_PACKS_DIR:-$_dist}"
 	_f="$_dist/luna-os-${ARCH:-x86_64}.img.zst"
 	[ -z "${LUNA_OS_FORCE:-}" ] || return 1
 	[ -s "$_f" ] && [ -s "$_f.sha256" ] && [ -s "$_f.inputs" ] || return 1
 	[ "$(sed -n 1p "$_f.inputs")" = "$(luna_os_input_hash)" ] || return 1
 	[ "$(sed -n 2p "$_f.inputs")" = "zstd=${ZSTD_THREADS:-3}/${ZSTD_LEVEL:-19}/${ZSTD_LONG:-}" ] || return 1
 	[ "$(sed -n 3p "$_f.inputs")" = "eurooffice=$(luna_eurooffice_source_inputs)" ] || return 1
+	_recorded_packs="$(sed -n 4p "$_f.inputs")"
+	case "$_recorded_packs" in
+		packs=*) _recorded_packs="${_recorded_packs#packs=}" ;;
+		*) return 1 ;;
+	esac
+	_want_packs="$(luna_expected_pack_checksums "$_packs_dir")"
+	for _want in $_want_packs; do
+		case " $_recorded_packs " in
+			*" $_want "*) ;;
+			*) return 1 ;;
+		esac
+	done
 	# The packs are inside the image but not in the OS input hash, so a
 	# pack built after the image (or a stale EuroOffice pack whose inputs
 	# moved) leaves that image stale.
-	if [ -f "$_dist/eurooffice-pack.tar.zst" ]; then
-		[ -s "$_dist/eurooffice-pack.tar.zst.inputs" ] \
-			&& [ "$(cat "$_dist/eurooffice-pack.tar.zst.inputs")" = "$(luna_eurooffice_pack_inputs)" ] \
+	if [ -f "$_packs_dir/eurooffice-pack.tar.zst" ]; then
+		[ -s "$_packs_dir/eurooffice-pack.tar.zst.inputs" ] \
+			&& [ "$(cat "$_packs_dir/eurooffice-pack.tar.zst.inputs")" = "$(luna_eurooffice_pack_inputs)" ] \
 			|| return 1
 	fi
 	for _p in eurooffice-pack.tar.zst drawio-pack.tar.zst models-pack.tar.zst; do
-		if [ -f "$_dist/$_p" ] && [ ! "$_f" -nt "$_dist/$_p" ]; then
+		if [ -f "$_packs_dir/$_p" ] && [ ! "$_f" -nt "$_packs_dir/$_p" ]; then
 			return 1
 		fi
 	done

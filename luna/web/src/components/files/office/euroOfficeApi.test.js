@@ -867,4 +867,36 @@ describe("loadEuroOfficeDocsApi", () => {
 
     expect(observed).toEqual([`A:${urlA}`, `B:${urlB}`]);
   });
+
+  it("treats transient 503 responses as reachable rather than a missing pack", async () => {
+    const { isEuroOfficeApiUrlCurrent } = await import("./euroOfficeApi.js");
+    vi.mocked(apiFetch).mockResolvedValueOnce(
+      new Response("", { status: 503, headers: { "content-type": "text/plain" } }),
+    );
+    await expect(
+      isEuroOfficeApiUrlCurrent(
+        "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js",
+      ),
+    ).resolves.toBe(true);
+  });
+
+  it("releases the lock when a script load stalls past its deadline", async () => {
+    const { loadEuroOfficeDocsApi } = await import("./euroOfficeApi.js");
+    const urlA = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
+    const urlB = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";
+    vi.mocked(apiFetch).mockResolvedValueOnce(
+      new Response("", { status: 503, headers: { "content-type": "text/plain" } }),
+    );
+    await expect(loadEuroOfficeDocsApi(urlA, 20)).rejects.toThrow(/Couldn't reach Luna/);
+    // Next load proceeds cleanly instead of hanging behind the stalled one.
+    const apiB = { DocEditor: function B() {} };
+    const pB = loadEuroOfficeDocsApi(urlB, 1000);
+    const scriptB = /** @type {HTMLScriptElement} */ (
+      document.querySelector('script[data-luna-eurooffice="1"]')
+    );
+    expect(scriptB?.getAttribute("src")).toBe(urlB);
+    (/** @type {any} */ (window)).DocsAPI = apiB;
+    scriptB.dispatchEvent(new Event("load"));
+    await expect(pB).resolves.toBe(apiB);
+  });
 });

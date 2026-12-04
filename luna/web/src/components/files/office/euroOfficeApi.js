@@ -38,33 +38,52 @@ export class EuroOfficeUnavailableError extends Error {
   }
 }
 
+const PACK_PROBE_TIMEOUT_MS = 5_000;
+const DOCS_API_LOAD_TIMEOUT_MS = 30_000;
+
 /**
  * HEAD-probe a pack asset. Without the pack dir, lunad never mounts the
  * /eurooffice route and every pack path falls through to the SPA fallback —
  * which answers 200 text/html — so the content type, not the status, says
- * whether the file is really there.
+ * whether the file is really there. Only a real 404 or the SPA HTML fallback
+ * counts as `"missing"`; transient 5xx responses and aborted/timed-out probes
+ * count as `"unreachable"` so a brief outage never spends the pack-roll retry
+ * or surfaces the missing-pack card.
+ * @param {string} src
+ * @param {number} [timeoutMs]
  * @returns {Promise<"present" | "missing" | "unreachable">}
  */
-async function packAssetState(src) {
+async function packAssetState(src, timeoutMs = PACK_PROBE_TIMEOUT_MS) {
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
-    const res = await apiFetch(src, { method: "HEAD", cache: "no-store" });
+    const res = await apiFetch(src, {
+      method: "HEAD",
+      cache: "no-store",
+      ...(ctrl ? { signal: ctrl.signal } : {}),
+    });
     const type = res.headers.get("content-type") || "";
-    return res.ok && /javascript|wasm|octet-stream/i.test(type) ? "present" : "missing";
+    if (res.ok && /javascript|wasm|octet-stream/i.test(type)) return "present";
+    if (res.status === 404 || (res.ok && /text\/html/i.test(type))) return "missing";
+    return "unreachable";
   } catch {
     return "unreachable";
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
 /**
- * Probe a versioned DocsAPI URL bypassing browser HTTP cache. Returns `false`
- * only when lunad reports the asset missing/404 (e.g., the pack rolled to a
- * new version); transient network failures return `true` so offline states are
- * not misclassified as a pack upgrade.
+ * Probe a versioned DocsAPI URL bypassing browser HTTP cache with a short
+ * deadline. Returns `false` only when lunad answers 404 or the SPA HTML
+ * fallback; transient 5xx responses and network/timeout failures return `true`
+ * so temporary outages are not misclassified as a pack upgrade.
  * @param {string} src
+ * @param {number} [timeoutMs]
  */
-export async function isEuroOfficeApiUrlCurrent(src) {
+export async function isEuroOfficeApiUrlCurrent(src, timeoutMs = PACK_PROBE_TIMEOUT_MS) {
   if (!src) return true;
-  return (await packAssetState(src)) !== "missing";
+  return (await packAssetState(src, timeoutMs)) !== "missing";
 }
 
 /** @type {Promise<void>} */
@@ -105,8 +124,12 @@ let docsApiLoad = null;
  * serialized so an older script cannot finish after its replacement and
  * clobber `window.DocsAPI`.
  * @param {string} [src] versioned DocsAPI bootstrap URL from the session, or default unversioned path
+ * @param {number} [timeoutMs] script-load deadline so a stalled request releases the lock
  */
-export async function loadEuroOfficeDocsApi(src = EUROOFFICE_API_SRC) {
+export async function loadEuroOfficeDocsApi(
+  src = EUROOFFICE_API_SRC,
+  timeoutMs = DOCS_API_LOAD_TIMEOUT_MS,
+) {
   const targetSrc = src || EUROOFFICE_API_SRC;
   const w = /** @type {any} */ (window);
 
@@ -149,7 +172,19 @@ export async function loadEuroOfficeDocsApi(src = EUROOFFICE_API_SRC) {
         script.src = targetSrc;
         script.async = true;
         script.dataset.lunaEurooffice = "1";
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          script.onload = null;
+          script.onerror = null;
+          script.remove();
+          reject(new Error("EuroOffice script load timed out."));
+        }, timeoutMs);
         script.onload = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           if (w.DocsAPI?.DocEditor) {
             resolve(w.DocsAPI);
           } else {
@@ -158,6 +193,9 @@ export async function loadEuroOfficeDocsApi(src = EUROOFFICE_API_SRC) {
           }
         };
         script.onerror = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           script.remove();
           reject(new Error("EuroOffice failed to load."));
         };

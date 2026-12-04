@@ -213,6 +213,27 @@ describe("EuroOfficeHost source plumbing", () => {
     expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenNthCalledWith(2, newUrl);
   });
 
+  it("reuses a refreshed session directly even when the server issues a new key", async () => {
+    const oldUrl = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
+    const newUrl = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";
+    vi.mocked(createEuroOfficeSession)
+      .mockResolvedValueOnce(session({ key: "ro-1", can_write: false, api_url: oldUrl }))
+      .mockResolvedValueOnce(session({ key: "ro-2", can_write: false, api_url: newUrl }));
+    vi.mocked(loadEuroOfficeDocsApi).mockRejectedValueOnce(new EuroOfficeUnavailableError());
+    render(<EuroOfficeHost driveId="d1" path="docs/Report.docx" />);
+    await waitFor(() => expect(lastEditor()).toBeTruthy());
+    expect(vi.mocked(createEuroOfficeSession)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(ensureOfficeBundle)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(ensureOfficeBundle)).toHaveBeenNthCalledWith(
+      2,
+      "d1",
+      "docs/Report.docx",
+      expect.objectContaining({ key: "ro-2" }),
+      driveSource,
+    );
+    expect(lastEditor().document.key).toBe("ro-2");
+  });
+
   it("retries once when a cached bootstrap opens a stale pack iframe and stops after one retry", async () => {
     const oldUrl = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
     const newUrl = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";

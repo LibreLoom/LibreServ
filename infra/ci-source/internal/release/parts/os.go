@@ -826,6 +826,22 @@ func osRootfsSpec(b *engine.BuildContext) (engine.RunSpec, error) {
 	}), nil
 }
 
+func expectedPackChecksums(b *engine.BuildContext) string {
+	dir := packsDir(b)
+	var parts []string
+	for _, d := range packDefs {
+		raw, err := os.ReadFile(filepath.Join(dir, d.file+".sha256"))
+		if err != nil {
+			continue
+		}
+		fields := strings.Fields(string(raw))
+		if len(fields) > 0 {
+			parts = append(parts, d.name+"="+fields[0])
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
 func osImageSpec(b *engine.BuildContext) (engine.RunSpec, error) {
 	out := b.PartOutDir("os")
 	if err := os.MkdirAll(out, 0o755); err != nil {
@@ -837,6 +853,9 @@ func osImageSpec(b *engine.BuildContext) (engine.RunSpec, error) {
 	}
 	env := osEnv()
 	env["EXPECTED_EUROOFFICE_PACK_INPUTS"] = expectedPackInputs
+	if sums := expectedPackChecksums(b); sums != "" {
+		env["EXPECTED_PACK_CHECKSUMS"] = sums
+	}
 	return (engine.RunSpec{
 		Name:   "luna-os-image",
 		Image:  "luna-os",

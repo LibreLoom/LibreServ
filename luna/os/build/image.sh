@@ -6,7 +6,8 @@
 #   out: OUT/luna-os-x86_64.img.zst            the release asset, compressed once
 #        OUT/luna-os-x86_64.img.zst.sha256     "<hash>  luna-os-x86_64.img.zst"
 #        OUT/luna-os-x86_64.img.zst.inputs     OS_INPUT_HASH, zstd=THREADS/LEVEL/LONG,
-#                                              and eurooffice=<hash> when set (dev skip check)
+#                                              eurooffice=<hash>, and packs=<checksums>
+#                                              when set (dev skip check)
 #   env: SIZE_MB (default: the A/B slot size from lib/disk.sh), ZSTD_THREADS,
 #        ZSTD_LEVEL, ZSTD_LONG (window log, optional), OS_INPUT_HASH
 #
@@ -37,6 +38,18 @@ ZSTD_LONG="${ZSTD_LONG:-}"
 if [ -n "${OS_INPUT_HASH:-}" ]; then
     [ "$(cat "$ROOTFS/etc/luna-image-inputs" 2>/dev/null)" = "$OS_INPUT_HASH" ] \
         || { echo "rootfs inputs changed: rebuild the rootfs before making the image" >&2; exit 1; }
+fi
+if [ -n "${EXPECTED_PACK_CHECKSUMS:-}" ]; then
+    _rootfs_packs="$(cat "$ROOTFS/etc/luna-packs.sha256" 2>/dev/null || true)"
+    for _want in $EXPECTED_PACK_CHECKSUMS; do
+        case " $_rootfs_packs " in
+            *" $_want "*) ;;
+            *)
+                echo "rootfs packs changed (${_want%%=*}): rebuild the rootfs before making the image" >&2
+                exit 1
+                ;;
+        esac
+    done
 fi
 sh "$OSDIR/build/validate-rootfs.sh" "$ROOTFS"
 mkdir -p "$OUT"
@@ -81,6 +94,7 @@ if [ -n "${OS_INPUT_HASH:-}" ]; then
 		# live here instead of in the shared rootfs input hash.
 		printf 'zstd=%s/%s/%s\n' "$ZSTD_THREADS" "$ZSTD_LEVEL" "${ZSTD_LONG:-}"
 		printf 'eurooffice=%s\n' "${EXPECTED_EUROOFFICE_PACK_INPUTS:-}"
+		printf 'packs=%s\n' "$(cat "$ROOTFS/etc/luna-packs.sha256" 2>/dev/null || true)"
 	} > "$OUT/$NAME.inputs"
 else
 	rm -f "$OUT/$NAME.inputs"

@@ -13,7 +13,8 @@ DATA_DIR="${LUNA_DATA_DIR:-$ROOT/dev}"
 # Digest-pinned (matches the Makefile's DS_IMAGE; :latest floats) — bump via
 # `skopeo inspect docker://ghcr.io/euro-office/documentserver:<tag>` -> .Digest.
 IMAGE="${EUROOFFICE_IMAGE:-ghcr.io/euro-office/documentserver@sha256:889e681923d2dcc8bdfb92fe128d10e185fcff880d302b6a0c0c7bf339499290}"
-DEST="$DATA_DIR/eurooffice"
+FINAL_DEST="$DATA_DIR/eurooffice"
+STAGE=""
 # The converter is pinned by version AND by its sha512, kept here in the repo.
 # The .sha512 file next to the zip on GitHub comes from the same release, so it
 # only proves the download wasn't truncated; the pin below is what proves it is
@@ -37,6 +38,10 @@ tmp_zip=""
 tmp_sum=""
 cleanup() {
   rm -f "$tmp_tnr_zip" "$tmp_zip" "$tmp_sum"
+  if [[ -n "$STAGE" && -e "$STAGE" ]]; then
+    chmod -R u+w "$STAGE" 2>/dev/null || true
+    rm -rf "$STAGE"
+  fi
   if [[ -n "$cid" ]]; then
     $RUNTIME rm -f "$cid" >/dev/null 2>&1 || true
   fi
@@ -53,11 +58,13 @@ else
   cpout() { $RUNTIME cp "$cid:$DS/$1" "$2"; }
 fi
 
-# The image ships some directories (core-fonts) read-only, and `cp` keeps that,
-# so a previous run's tree can't be deleted until it is made writable again.
-[ ! -e "$DEST" ] || chmod -R u+w "$DEST"
-rm -rf "$DEST"
-mkdir -p "$DEST"
+# Build into a staging directory next to FINAL_DEST and swap it in only after
+# font generation, api.js version stamping, precompression, and pack-inputs
+# stamping all finish, so a live lunad never observes an unstamped or partial pack.
+mkdir -p "$DATA_DIR"
+STAGE="$(mktemp -d "$DATA_DIR/.eurooffice.stage.XXXXXX")"
+chmod 0755 "$STAGE"
+DEST="$STAGE"
 echo "Copying web-apps + sdkjs + fonts inputs into $DEST …"
 cpout web-apps "$DEST/web-apps"
 cpout sdkjs "$DEST/sdkjs"
@@ -333,8 +340,26 @@ sh "$ROOT/scripts/precompress-pack.sh" "$DEST"
   done
 ) | sha256sum | awk '{print $1}' > "$DEST/pack-inputs.sha256"
 
-echo "OK: $API"
-echo "OK: $DEST/x2t/x2t.wasm (browser-side converter)"
+# Publish the finished pack atomically onto FINAL_DEST on the same filesystem.
+OLD=""
+if [[ -e "$FINAL_DEST" ]]; then
+  OLD="$(mktemp -u "$DATA_DIR/.eurooffice.old.XXXXXX")"
+  mv "$FINAL_DEST" "$OLD"
+fi
+if ! mv "$STAGE" "$FINAL_DEST"; then
+  if [[ -n "$OLD" && -e "$OLD" && ! -e "$FINAL_DEST" ]]; then
+    mv "$OLD" "$FINAL_DEST" || true
+  fi
+  exit 1
+fi
+STAGE=""
+if [[ -n "$OLD" ]]; then
+  chmod -R u+w "$OLD" 2>/dev/null || true
+  rm -rf "$OLD"
+fi
+
+echo "OK: $FINAL_DEST/web-apps/apps/api/documents/api.js"
+echo "OK: $FINAL_DEST/x2t/x2t.wasm (browser-side converter)"
 echo "Restart lunad so it serves /eurooffice (ServeDir is wired at boot)."
 echo "Reminder: this pack is AGPL-3.0. Do not commit it (the default luna/dev"
 echo "data dir is gitignored). If you redistribute it, see"
