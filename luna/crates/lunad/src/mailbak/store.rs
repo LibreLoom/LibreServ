@@ -1316,6 +1316,39 @@ impl Store {
     }
 
     /// Every held message in a thread, newest first.
+    /// The headers of every held message in a thread, newest first. The
+    /// reading pane shows these while a folded message's body is still
+    /// unread.
+    pub fn thread_headers(&self, thread_key: &str) -> Result<Vec<MessageHeader>, MailbakError> {
+        let limit = MAX_THREAD_MESSAGES + 1;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT m.id, f.name, m.subject, m.from_name, m.from_addr, m.date,
+                    m.size, m.has_attachments, m.left_folder_at
+               FROM messages m JOIN folders f ON f.id = m.folder_id
+              WHERE m.thread_key = ?1 AND m.left_folder_at IS NULL
+              ORDER BY m.date DESC, m.id DESC
+              LIMIT {limit}"
+        ))?;
+        let rows = stmt.query_map(params![thread_key], |row| {
+            Ok(MessageHeader {
+                id: row.get(0)?,
+                folder: row.get(1)?,
+                subject: row.get(2)?,
+                from_name: row.get(3)?,
+                from_addr: row.get(4)?,
+                date: row.get(5)?,
+                size: row.get(6)?,
+                has_attachments: row.get::<_, i64>(7)? != 0,
+                left_folder_at: row.get(8)?,
+            })
+        })?;
+        let headers = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        if headers.len() > MAX_THREAD_MESSAGES {
+            return Err(over_budget("conversation"));
+        }
+        Ok(headers)
+    }
+
     pub fn thread_ids(&self, thread_key: &str) -> Result<Vec<i64>, MailbakError> {
         let limit = MAX_THREAD_MESSAGES + 1;
         let mut stmt = self.conn.prepare(&format!(

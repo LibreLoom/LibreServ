@@ -552,6 +552,13 @@ get("/api/v1/mailbak/message", ({ world, user, query }) => {
     left_folder: m.left_folder_at ? { folder: m.folder, at: m.left_folder_at } : null,
     pending_delete: pending.has(m.id),
     thread_ids: thread.map((x) => x.id),
+    thread: thread.map((x) => ({
+      id: x.id,
+      subject: x.subject,
+      from: { name: x.from_name, addr: x.from_addr },
+      date: x.date,
+      folder: x.folder,
+    })),
   };
 });
 

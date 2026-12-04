@@ -14,6 +14,7 @@ export default function CollapsibleSection({
   pill = false,
   surface = "secondary",
   className = "",
+  onOpenChange,
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const contentId = useId();
@@ -37,7 +38,9 @@ export default function CollapsibleSection({
         type="button"
         onClick={() => {
           haptic("light");
-          setOpen((previous) => !previous);
+          const next = !open;
+          setOpen(next);
+          onOpenChange?.(next);
         }}
         className={cn(
           "flex items-center gap-1.5 motion-safe:transition-[scale] w-full cursor-pointer active:motion-safe:scale-[0.99]",
@@ -89,4 +92,5 @@ CollapsibleSection.propTypes = {
   pill: PropTypes.bool,
   surface: PropTypes.oneOf(["primary", "secondary"]),
   className: PropTypes.string,
+  onOpenChange: PropTypes.func,
 };

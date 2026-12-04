@@ -201,6 +201,21 @@ async fn message(
                 "at": at,
             })
         });
+        let thread: Vec<Value> = file
+            .store
+            .thread_headers(&stored.thread)
+            .map_err(mailbak_error)?
+            .into_iter()
+            .map(|header| {
+                json!({
+                    "id": header.id,
+                    "subject": header.subject,
+                    "from": { "name": header.from_name, "addr": header.from_addr },
+                    "date": header.date,
+                    "folder": header.folder,
+                })
+            })
+            .collect();
         Ok(Json(json!({
             "id": stored.id,
             "thread": stored.thread,
@@ -216,6 +231,7 @@ async fn message(
             "left_folder": left_folder,
             "pending_delete": stored.pending_delete,
             "thread_ids": stored.thread_ids,
+            "thread": thread,
         })))
     })
     .await
