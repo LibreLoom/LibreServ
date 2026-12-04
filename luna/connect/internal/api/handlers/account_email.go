@@ -470,7 +470,11 @@ func emailTokenTTL(purpose string) time.Duration {
 // delivery failure instead of failing the account action that triggered it.
 func (h AccountHandler) sendVerificationEmail(email, token, source string) {
 	if err := h.sendEmailTokenSync(email, token, emailPurposeVerify, source); err != nil {
-		slog.Error("failed to send verification email", "error", err, "email", email)
+		domain := ""
+		if at := strings.LastIndex(email, "@"); at >= 0 {
+			domain = email[at+1:]
+		}
+		slog.Error("failed to send verification email", "error", err, "email_domain", domain)
 	}
 }
 
