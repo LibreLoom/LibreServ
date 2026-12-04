@@ -206,6 +206,7 @@ function SettingsBody({
   const [connectionError, setConnectionError] = useState(null);
   const [savingConnection, setSavingConnection] = useState(false);
   const [signInValid, setSignInValid] = useState(false);
+  const [connectionTested, setConnectionTested] = useState(false);
   const [stopOpen, setStopOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState(null);
@@ -257,6 +258,16 @@ function SettingsBody({
     [saveLater],
   );
 
+  // Stop syncing and another tab both change `paused` on the server. Keep the
+  // switch in step without discarding the other draft fields.
+  useEffect(() => {
+    const paused = initialSettings.paused === true;
+    if (draftRef.current.paused === paused) return;
+    const next = { ...draftRef.current, paused };
+    draftRef.current = next;
+    setDraft(next);
+  }, [initialSettings.paused]);
+
   // Leaving the view must not drop the last toggle that is still waiting.
   flushRef.current = () => {
     if (!timerRef.current) return;
@@ -283,10 +294,16 @@ function SettingsBody({
   const signInAction = SIGNIN_ACTIONS[status?.signin] || SIGNIN_ACTIONS.app_password;
 
   const stepCtx = { file, canWrite, mode: SETTINGS_MODE };
+  const forgetCertificate = Boolean(
+    status?.cert_fingerprint && connectionDraft?.trust_fingerprint === "",
+  );
+  const connectionReady =
+    connectionDraft?.signin === "microsoft" ? signInValid : connectionTested;
 
   const openConnection = () => {
     setConnectionError(null);
     setSignInValid(false);
+    setConnectionTested(false);
     setConnectionDraft({
       address: status?.address || "",
       provider: status?.provider || "",
@@ -305,6 +322,14 @@ function SettingsBody({
   const closeConnection = () => {
     setConnectionOpen(false);
     setConnectionError(null);
+    setConnectionTested(false);
+  };
+
+  /** Any edit invalidates the last successful test. */
+  const changeConnection = (patch) => {
+    setConnectionTested(false);
+    setConnectionError(null);
+    setConnectionDraft((current) => ({ ...current, ...patch }));
   };
 
   const saveConnection = async () => {
@@ -358,6 +383,15 @@ function SettingsBody({
     setStopError(null);
     try {
       await stopSync(file);
+      // A queued settings save must not send the old `paused: false` and
+      // resume the backup right after Stop.
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      const next = { ...draftRef.current, paused: true };
+      draftRef.current = next;
+      setDraft(next);
       await invalidateAll(queryClient, file);
       addToast({ type: "success", message: "Stopped syncing." });
       closeStop();
@@ -521,10 +555,7 @@ function SettingsBody({
             <Button
               onClick={saveConnection}
               loading={savingConnection}
-              disabled={
-                !signInValid &&
-                !(status?.cert_fingerprint && connectionDraft?.trust_fingerprint === "")
-              }
+              disabled={!connectionReady && !forgetCertificate}
             >
               Save
             </Button>
@@ -535,13 +566,13 @@ function SettingsBody({
           <div className="space-y-4">
             <SignInStep
               value={connectionDraft}
-              onChange={(patch) => setConnectionDraft((current) => ({ ...current, ...patch }))}
+              onChange={changeConnection}
               ctx={{ ...stepCtx, onValid: setSignInValid }}
             />
             <TestStep
               value={connectionDraft}
-              onChange={(patch) => setConnectionDraft((current) => ({ ...current, ...patch }))}
-              ctx={stepCtx}
+              onChange={changeConnection}
+              ctx={{ ...stepCtx, onValid: setConnectionTested }}
             />
             {connectionDraft.trust_fingerprint && (
               <div className="flex items-center justify-between gap-3">

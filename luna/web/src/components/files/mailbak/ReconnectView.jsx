@@ -9,7 +9,7 @@ import Card from "@libreloom/ui/components/cards/Card.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { apiErrorMessage } from "../../../lib/api.js";
-import { checkAddress, setCredentials } from "./api.js";
+import { checkAddress, setCredentials, setupTest } from "./api.js";
 import { invalidateAll } from "./queries.js";
 import SignInStep from "./steps/SignInStep.jsx";
 
@@ -21,16 +21,15 @@ import SignInStep from "./steps/SignInStep.jsx";
  */
 function credentialsBody(draft) {
   if (draft.signin === "microsoft") return {};
+  const body = { password: draft.password };
   if (draft.signin === "password") {
-    return {
-      password: draft.password,
-      host: draft.host,
-      port: draft.port === "" ? undefined : draft.port,
-      security: draft.security,
-      username: draft.username,
-    };
+    body.host = draft.host;
+    body.port = draft.port === "" ? undefined : Number(draft.port);
+    body.security = draft.security;
+    body.username = draft.username;
   }
-  return { password: draft.password };
+  if (draft.trust_fingerprint) body.trust_fingerprint = draft.trust_fingerprint;
+  return body;
 }
 
 /**
@@ -49,15 +48,17 @@ export default function ReconnectView({ file, canWrite, status }) {
     provider_name: status?.provider_name || "",
     signin: status?.signin || "app_password",
     password: "",
-    host: "",
-    port: "",
-    security: "tls",
-    username: status?.address || "",
+    host: status?.host || "",
+    port: status?.port ? String(status.port) : "",
+    security: status?.security || "tls",
+    username: status?.username || status?.address || "",
+    trust_fingerprint: status?.cert_fingerprint || "",
   }));
   const [check, setCheck] = useState(null);
   const [valid, setValid] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [trustOffer, setTrustOffer] = useState(null);
   const driveId = file?.driveId;
   const path = file?.path;
 
@@ -79,13 +80,40 @@ export default function ReconnectView({ file, canWrite, status }) {
     };
   }, [address, canWrite, driveId, path, signin]);
 
-  const change = (patch) => setDraft((current) => ({ ...current, ...patch }));
+  const change = (patch) => {
+    setTrustOffer(null);
+    setDraft((current) => ({ ...current, ...patch }));
+  };
 
-  const connect = async () => {
+  const connect = async (trustFingerprint = draft.trust_fingerprint) => {
     setSaving(true);
     setError(null);
     try {
-      await setCredentials(file, credentialsBody(draft));
+      const body = credentialsBody({ ...draft, trust_fingerprint: trustFingerprint });
+      // A saved password is only worth saving once the server has accepted
+      // it; otherwise the next sync would undo this success.
+      if (draft.signin !== "microsoft") {
+        try {
+          await setupTest(file, {
+            ...body,
+            address: draft.address,
+            signin: draft.signin,
+          });
+          setTrustOffer(null);
+        } catch (testError) {
+          const data = testError?.data || {};
+          if (
+            testError?.code === "certificate_not_trusted" &&
+            typeof data.fingerprint === "string" &&
+            data.fingerprint &&
+            data.can_trust !== false
+          ) {
+            setTrustOffer({ fingerprint: data.fingerprint });
+          }
+          throw testError;
+        }
+      }
+      await setCredentials(file, body);
       await invalidateAll(queryClient, file);
       addToast({ type: "success", message: "Signed in again." });
     } catch (err) {
@@ -112,8 +140,21 @@ export default function ReconnectView({ file, canWrite, status }) {
                 ctx={{ file: { driveId, path }, canWrite, mode: "settings", onValid: setValid, check }}
               />
               {error && <InlineError surface="secondary">{error}</InlineError>}
+              {trustOffer ? (
+                <div className="flex">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    surface="secondary"
+                    onClick={() => connect(trustOffer.fingerprint)}
+                    loading={saving}
+                  >
+                    Trust this certificate
+                  </Button>
+                </div>
+              ) : null}
               <div className="flex justify-end">
-                <Button onClick={connect} loading={saving} disabled={!valid}>
+                <Button onClick={() => connect()} loading={saving} disabled={!valid}>
                   Connect
                 </Button>
               </div>

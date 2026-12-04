@@ -152,7 +152,11 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
   const message = q.data;
   const sender = message.from || {};
   const senderName = sender.name || sender.addr || "";
-  const attachments = message.attachments || [];
+  // Inline images belong to the message body, not the attachment list. The
+  // virtual tree and the Attachments view already leave them out.
+  const attachments = (message.attachments || []).filter(
+    (attachment) => attachment.inline !== true,
+  );
   const threadIds = Array.isArray(message.thread_ids) ? message.thread_ids : [];
   const older = threadIds.filter((threadId) => threadId !== message.id);
 

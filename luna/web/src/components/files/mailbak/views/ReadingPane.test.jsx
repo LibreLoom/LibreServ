@@ -84,6 +84,21 @@ describe("ReadingPane", () => {
     expect(screen.getByRole("link", { name: "Export .eml" })).toBeInTheDocument();
   });
 
+  it("does not list an inline image as a downloadable attachment", async () => {
+    mocks.message.mockResolvedValue({
+      ...MESSAGE,
+      attachments: [
+        ...MESSAGE.attachments,
+        { id: 56, name: "logo.png", mime: "image/png", size: 10, inline: true },
+      ],
+    });
+    renderPane();
+
+    await screen.findByRole("heading", { name: "Kitchen quote and timeline" });
+    expect(screen.getByText("quote-v2.pdf")).toBeInTheDocument();
+    expect(screen.queryByText("logo.png")).toBeNull();
+  });
+
   it("names the recipients on a Sent message", async () => {
     mocks.message.mockResolvedValue({
       ...MESSAGE,
