@@ -92,10 +92,15 @@ async fn check_address(
     Json(body): Json<CheckAddressBody>,
 ) -> Result<Json<Value>, ApiError> {
     // The wizard checks as it types, so only a file the person may edit is
-    // looked into. Nothing is written here beyond the schema an empty
-    // `.lunamailbak` file needs to become a backup, and the connection is
-    // dropped before the DNS lookup.
-    let _ = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+    // looked into. The open can wait on a sync's write lock, so it goes to the
+    // blocking pool with the DNS lookup.
+    let drive_id = file.drive_id.clone();
+    let path = file.path.clone();
+    off_thread(move || {
+        let _ = open_file(&state, &user, &drive_id, &path, CAP_EDIT)?;
+        Ok(())
+    })
+    .await?;
     let (_, domain) = address_parts(&body.address)?;
     let checked = tokio::task::spawn_blocking(move || check_answer(&domain))
         .await
@@ -222,7 +227,12 @@ async fn test_server(
     Query(file): Query<FileQuery>,
     Json(body): Json<TestBody>,
 ) -> Result<Json<Value>, ApiError> {
-    let opened = open_file(&state, &user, &file.drive_id, &file.path, CAP_EDIT)?;
+    let open_state = state.clone();
+    let open_user = user.clone();
+    let drive_id = file.drive_id.clone();
+    let path = file.path.clone();
+    let opened =
+        off_thread(move || open_file(&open_state, &open_user, &drive_id, &path, CAP_EDIT)).await?;
     // A test that reuses the saved sign-in must also reuse the saved server.
     // The request may not point that secret at another host or certificate.
     let typed_password = body
@@ -247,9 +257,19 @@ async fn test_server(
 
     let host_for_provider = saved
         .as_ref()
-        .map(|saved| saved.host.as_str())
-        .or(body.host.as_deref());
-    let chosen = provider_for_test(&domain, host_for_provider);
+        .map(|saved| saved.host.clone())
+        .or_else(|| body.host.clone());
+    let provider_domain = domain.clone();
+    let chosen = tokio::task::spawn_blocking(move || {
+        provider_for_test(&provider_domain, host_for_provider.as_deref())
+    })
+    .await
+    .map_err(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The address check stopped before it finished. Try again.",
+        )
+    })?;
     if chosen.unsupported {
         return Err(mailbak_error(MailbakError::ProviderUnsupported));
     }
@@ -269,7 +289,18 @@ async fn test_server(
             saved.credential,
         )
     } else {
-        let (host, port) = host_and_port(body.host.as_deref(), body.port, &chosen, &domain);
+        let host_arg = body.host.clone();
+        let host_domain = domain.clone();
+        let (host, port) = tokio::task::spawn_blocking(move || {
+            host_and_port(host_arg.as_deref(), body.port, &chosen, &host_domain)
+        })
+        .await
+        .map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The connection test stopped before it finished. Try again.",
+            )
+        })?;
         let credential = typed_credential(signin, body.password.as_deref())?;
         let username = saved_username(
             body.username.as_deref(),
