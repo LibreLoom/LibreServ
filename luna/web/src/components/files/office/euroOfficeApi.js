@@ -47,11 +47,49 @@ export class EuroOfficeUnavailableError extends Error {
  */
 async function packAssetState(src) {
   try {
-    const res = await apiFetch(src, { method: "HEAD" });
+    const res = await apiFetch(src, { method: "HEAD", cache: "no-store" });
     const type = res.headers.get("content-type") || "";
     return res.ok && /javascript|wasm|octet-stream/i.test(type) ? "present" : "missing";
   } catch {
     return "unreachable";
+  }
+}
+
+/**
+ * Probe a versioned DocsAPI URL bypassing browser HTTP cache. Returns `false`
+ * only when lunad reports the asset missing/404 (e.g., the pack rolled to a
+ * new version); transient network failures return `true` so offline states are
+ * not misclassified as a pack upgrade.
+ * @param {string} src
+ */
+export async function isEuroOfficeApiUrlCurrent(src) {
+  if (!src) return true;
+  return (await packAssetState(src)) !== "missing";
+}
+
+/** @type {Promise<void>} */
+let docsApiOpQueue = Promise.resolve();
+
+/**
+ * Serialize DocsAPI bootstrap and synchronous `new DocsAPI.DocEditor(...)`
+ * construction so an overlapping open for another pack version cannot swap the
+ * `<script data-luna-eurooffice="1">` tag before EuroOffice's `getBasePath()`
+ * reads it to build the iframe URL.
+ * @template T
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export async function withEuroOfficeDocsApiLock(fn) {
+  const prev = docsApiOpQueue;
+  let release = () => {};
+  docsApiOpQueue = new Promise((resolve) => {
+    release = () => resolve(undefined);
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
   }
 }
 

@@ -235,6 +235,13 @@ func TestOSSpecs(t *testing.T) {
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		os.WriteFile(p, []byte("bin"), 0o755)
 	}
+	for _, rel := range euroofficeSourceInputFiles {
+		writeTree(t, b.SrcDir, map[string]string{"luna/" + rel: rel})
+	}
+	wantPackInputs, err := euroofficeSourceInputs(b)
+	if err != nil {
+		t.Fatal(err)
+	}
 	rootfs, err := osRootfsSpec(b)
 	if err != nil {
 		t.Fatal(err)
@@ -269,8 +276,8 @@ func TestOSSpecs(t *testing.T) {
 	}
 	os.MkdirAll(filepath.Join(b.SrcDir, "luna", "os"), 0o755)
 	osdir := filepath.Join(b.SrcDir, "luna", "os") + ":/luna/os:ro"
-	check("rootfs", rootfs, "luna-os", osdir, engine.VolumePrefix+"luna-os-rootfs:/rootfs", engine.VolumePrefix+"luna-os-cache:/cache", "/in/lunad:ro", "/in/console:ro", "/in/packs:ro", "LUNAD_BIN")
-	check("image", image, "luna-os", osdir, engine.VolumePrefix+"luna-os-rootfs:/rootfs", b.PartOutDir("os")+":/out")
+	check("rootfs", rootfs, "luna-os", osdir, engine.VolumePrefix+"luna-os-rootfs:/rootfs", engine.VolumePrefix+"luna-os-cache:/cache", "/in/lunad:ro", "/in/console:ro", "/in/packs:ro", "LUNAD_BIN", "EXPECTED_EUROOFFICE_PACK_INPUTS="+wantPackInputs)
+	check("image", image, "luna-os", osdir, engine.VolumePrefix+"luna-os-rootfs:/rootfs", b.PartOutDir("os")+":/out", "EXPECTED_EUROOFFICE_PACK_INPUTS="+wantPackInputs)
 	check("live", live, "luna-iso", osdir, engine.VolumePrefix+"luna-iso-cache:/cache", "LIVE_ONLY")
 	check("iso", iso, "luna-iso", osdir, payload+":/payload:ro", b.PartOutDir("installer")+":/out", engine.VolumePrefix+"luna-iso-cache:/cache")
 	if strings.Join(rootfs.Cmd, " ") != "sh /luna/os/build/rootfs.sh" || strings.Join(image.Cmd, " ") != "sh /luna/os/build/image.sh" ||

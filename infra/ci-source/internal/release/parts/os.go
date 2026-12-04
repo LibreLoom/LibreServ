@@ -765,6 +765,28 @@ func osSrcMount(b *engine.BuildContext) engine.Mount {
 	return engine.Mount{Host: filepath.Join(b.SrcDir, "luna", "os"), Target: "/luna/os", ReadOnly: true}
 }
 
+// euroofficeSourceInputFiles matches the recipe inputs hashed into
+// pack-inputs.sha256 by luna/scripts/install-eurooffice-assets.sh.
+var euroofficeSourceInputFiles = []string{
+	"scripts/install-eurooffice-assets.sh",
+	"scripts/dedupe-office-fonts.py",
+	"scripts/precompress-pack.sh",
+	"web/public/office-x2t-worker.js",
+	"web/public/licenses/agpl-3.0.txt",
+}
+
+func euroofficeSourceInputs(b *engine.BuildContext) (string, error) {
+	h := sha256.New()
+	for _, rel := range euroofficeSourceInputFiles {
+		raw, err := os.ReadFile(filepath.Join(b.SrcDir, "luna", filepath.FromSlash(rel)))
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(h, "file=%s %x\n", rel, sha256.Sum256(raw))
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 func osRootfsSpec(b *engine.BuildContext) (engine.RunSpec, error) {
 	lunad := b.PartOutDir("lunad")
 	console := filepath.Dir(LunaConsolePath(b))
@@ -773,10 +795,15 @@ func osRootfsSpec(b *engine.BuildContext) (engine.RunSpec, error) {
 			return engine.RunSpec{}, fmt.Errorf("%s is missing: lunad must be built first", p)
 		}
 	}
+	expectedPackInputs, err := euroofficeSourceInputs(b)
+	if err != nil {
+		return engine.RunSpec{}, err
+	}
 	env := osEnv()
 	env["LUNA_CACHE_DIR"] = "/cache"
 	env["LUNAD_BIN"] = "/in/lunad/" + LunadFile
 	env["LUNA_CONSOLE_BIN"] = "/in/console/" + lunaConsoleName
+	env["EXPECTED_EUROOFFICE_PACK_INPUTS"] = expectedPackInputs
 	// The editor packs are baked into the image, so they are mounted into the
 	// rootfs build. Missing software is an error for every image build.
 	packs := packsDir(b)
@@ -804,7 +831,12 @@ func osImageSpec(b *engine.BuildContext) (engine.RunSpec, error) {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return engine.RunSpec{}, err
 	}
+	expectedPackInputs, err := euroofficeSourceInputs(b)
+	if err != nil {
+		return engine.RunSpec{}, err
+	}
 	env := osEnv()
+	env["EXPECTED_EUROOFFICE_PACK_INPUTS"] = expectedPackInputs
 	return (engine.RunSpec{
 		Name:   "luna-os-image",
 		Image:  "luna-os",

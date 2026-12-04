@@ -143,12 +143,12 @@ pub async fn dispatch(
     }
 
     let dir = crate::packs::dir(&state.data_dir, "eurooffice");
-    // Never serve pack B's files under pack A's immutable version URL: a stale
-    // version segment must 404 (uncached) so the client fetches a fresh session
-    // and never poisons its immutable cache with mismatched api.js or fonts.
+    // Never serve pack B's files (or an unreadable mid-rebuild pack) under
+    // pack A's immutable version URL: a versioned request must match a known
+    // installed pack version, otherwise 404 (uncached) so the client fetches a
+    // fresh session and never poisons its immutable cache.
     if let Some(req_ver) = version_seg
-        && let Some(cur_ver) = pack_version(&dir)
-        && cur_ver != req_ver
+        && pack_version(&dir).as_deref() != Some(req_ver)
     {
         return (
             StatusCode::NOT_FOUND,
@@ -2086,7 +2086,7 @@ mod tests {
             .body(axum::body::Body::empty())
             .unwrap();
         let stale_res = dispatch(
-            State(state),
+            State(state.clone()),
             Path(
                 "9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js"
                     .to_string(),
@@ -2097,6 +2097,33 @@ mod tests {
         assert_eq!(stale_res.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             stale_res
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        // When the installed pack's version cannot be read (e.g., mid-rebuild),
+        // versioned static requests must fail closed instead of caching other
+        // files as immutable under an unverified version.
+        let fonts_dir = pack.join("sdkjs/common");
+        std::fs::create_dir_all(&fonts_dir).unwrap();
+        std::fs::write(fonts_dir.join("AllFonts.js"), "/* fonts */").unwrap();
+        std::fs::remove_file(&api_path).unwrap();
+        let missing_ver_req = axum::http::Request::builder()
+            .method(axum::http::Method::GET)
+            .uri("/eurooffice/9.3.4-2b83ecd58bf52e42f0bf86c14e8b684d/sdkjs/common/AllFonts.js")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let missing_ver_res = dispatch(
+            State(state),
+            Path("9.3.4-2b83ecd58bf52e42f0bf86c14e8b684d/sdkjs/common/AllFonts.js".to_string()),
+            missing_ver_req,
+        )
+        .await;
+        assert_eq!(missing_ver_res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            missing_ver_res
                 .headers()
                 .get(axum::http::header::CACHE_CONTROL)
                 .and_then(|v| v.to_str().ok()),

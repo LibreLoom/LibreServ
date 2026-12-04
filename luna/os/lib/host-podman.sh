@@ -102,6 +102,7 @@ luna_os_image_current() {
 	[ -s "$_f" ] && [ -s "$_f.sha256" ] && [ -s "$_f.inputs" ] || return 1
 	[ "$(sed -n 1p "$_f.inputs")" = "$(luna_os_input_hash)" ] || return 1
 	[ "$(sed -n 2p "$_f.inputs")" = "zstd=${ZSTD_THREADS:-3}/${ZSTD_LEVEL:-19}/${ZSTD_LONG:-}" ] || return 1
+	[ "$(sed -n 3p "$_f.inputs")" = "eurooffice=$(luna_eurooffice_source_inputs)" ] || return 1
 	# The packs are inside the image but not in the OS input hash, so a
 	# pack built after the image (or a stale EuroOffice pack whose inputs
 	# moved) leaves that image stale.

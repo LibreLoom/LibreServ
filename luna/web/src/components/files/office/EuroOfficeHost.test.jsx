@@ -5,6 +5,7 @@ import { FileSourceProvider, driveSource } from "../../../lib/fileSource.jsx";
 import {
   createEuroOfficeSession,
   ensureOfficeBundle,
+  isEuroOfficeApiUrlCurrent,
   loadEuroOfficeDocsApi,
   EuroOfficeUnavailableError,
   saveEuroOfficeDocument,
@@ -38,6 +39,7 @@ vi.mock("./euroOfficeApi.js", async (importOriginal) => {
     ...real,
     createEuroOfficeSession: vi.fn(),
     ensureOfficeBundle: vi.fn(async () => ({ converted: false })),
+    isEuroOfficeApiUrlCurrent: vi.fn(async () => true),
     loadEuroOfficeDocsApi: vi.fn(async () => ({ DocEditor: FakeDocEditor })),
     watchEuroOfficeFocus: vi.fn(() => () => {}),
     watchEuroOfficeChanges: vi.fn(() => () => {}),
@@ -90,6 +92,7 @@ describe("EuroOfficeHost source plumbing", () => {
     apiMocks.resolvedTheme = "light";
     vi.mocked(createEuroOfficeSession).mockReset().mockResolvedValue(session());
     vi.mocked(ensureOfficeBundle).mockClear();
+    vi.mocked(isEuroOfficeApiUrlCurrent).mockReset().mockResolvedValue(true);
     vi.mocked(loadEuroOfficeDocsApi).mockClear();
     vi.mocked(CollabSocket).mockClear();
   });
@@ -208,6 +211,66 @@ describe("EuroOfficeHost source plumbing", () => {
     await waitFor(() => expect(lastEditor()).toBeTruthy());
     expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenNthCalledWith(1, oldUrl);
     expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenNthCalledWith(2, newUrl);
+  });
+
+  it("retries once when a cached bootstrap opens a stale pack iframe and stops after one retry", async () => {
+    const oldUrl = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
+    const newUrl = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";
+    class IframeDocEditor {
+      /**
+       * @param {string} id
+       * @param {any} config
+       */
+      constructor(id, config) {
+        apiMocks.editors.push(config);
+        this.iframe = /** @type {HTMLIFrameElement | null} */ (null);
+        const node = document.getElementById(id);
+        if (node?.parentNode) {
+          const iframe = document.createElement("iframe");
+          iframe.name = "frameEditor";
+          node.parentNode.replaceChild(iframe, node);
+          this.iframe = iframe;
+        }
+      }
+      destroyEditor() {
+        this.iframe?.remove();
+      }
+    }
+    vi.mocked(loadEuroOfficeDocsApi)
+      .mockResolvedValueOnce({ DocEditor: IframeDocEditor })
+      .mockResolvedValueOnce({ DocEditor: IframeDocEditor });
+    vi.mocked(createEuroOfficeSession)
+      .mockResolvedValueOnce(session({ api_url: oldUrl }))
+      .mockResolvedValueOnce(session({ api_url: newUrl }));
+    vi.mocked(isEuroOfficeApiUrlCurrent)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(false);
+    const onUnavailable = vi.fn();
+    const { container } = render(
+      <EuroOfficeHost driveId="d1" path="docs/Report.docx" onUnavailable={onUnavailable} />,
+    );
+
+    await waitFor(() => expect(container.querySelector('iframe[name="frameEditor"]')).toBeTruthy());
+    const firstFrame = /** @type {HTMLIFrameElement} */ (
+      container.querySelector('iframe[name="frameEditor"]')
+    );
+    act(() => {
+      firstFrame.dispatchEvent(new Event("load"));
+    });
+
+    await waitFor(() => expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenNthCalledWith(1, oldUrl);
+    expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenNthCalledWith(2, newUrl);
+
+    // If the retried iframe is also stale, fail cleanly instead of looping.
+    const secondFrame = /** @type {HTMLIFrameElement} */ (
+      container.querySelector('iframe[name="frameEditor"]')
+    );
+    act(() => {
+      secondFrame.dispatchEvent(new Event("load"));
+    });
+    await waitFor(() => expect(onUnavailable).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenCalledTimes(2);
   });
 
   it("stays unsaved when an edit lands while a save is uploading", async () => {

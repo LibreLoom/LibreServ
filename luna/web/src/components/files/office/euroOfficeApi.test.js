@@ -822,4 +822,49 @@ describe("loadEuroOfficeDocsApi", () => {
     await expect(pB).resolves.toBe(apiB);
     expect((/** @type {any} */ (window)).DocsAPI).toBe(apiB);
   });
+
+  it("keeps the script tag matching DocsAPI across construction under withEuroOfficeDocsApiLock", async () => {
+    const { loadEuroOfficeDocsApi, withEuroOfficeDocsApiLock } = await import("./euroOfficeApi.js");
+    const urlA = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
+    const urlB = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";
+    /** @type {string[]} */
+    const observed = [];
+    const makeApi = (/** @type {string} */ label) => ({
+      DocEditor: function () {
+        const s = document.querySelector('script[data-luna-eurooffice="1"]');
+        observed.push(`${label}:${s?.getAttribute("src")}`);
+      },
+    });
+
+    const pA = withEuroOfficeDocsApiLock(async () => {
+      const api = await loadEuroOfficeDocsApi(urlA);
+      new api.DocEditor();
+    });
+    const pB = withEuroOfficeDocsApiLock(async () => {
+      const api = await loadEuroOfficeDocsApi(urlB);
+      new api.DocEditor();
+    });
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('script[data-luna-eurooffice="1"]')?.getAttribute("src")).toBe(urlA);
+    });
+    const scriptA = /** @type {HTMLScriptElement} */ (
+      document.querySelector('script[data-luna-eurooffice="1"]')
+    );
+    (/** @type {any} */ (window)).DocsAPI = makeApi("A");
+    scriptA.dispatchEvent(new Event("load"));
+    await pA;
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('script[data-luna-eurooffice="1"]')?.getAttribute("src")).toBe(urlB);
+    });
+    const scriptB = /** @type {HTMLScriptElement} */ (
+      document.querySelector('script[data-luna-eurooffice="1"]')
+    );
+    (/** @type {any} */ (window)).DocsAPI = makeApi("B");
+    scriptB.dispatchEvent(new Event("load"));
+    await pB;
+
+    expect(observed).toEqual([`A:${urlA}`, `B:${urlB}`]);
+  });
 });
