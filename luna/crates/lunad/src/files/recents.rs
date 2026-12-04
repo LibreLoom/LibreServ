@@ -43,7 +43,10 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     // Older versions stored whole drives at an empty path. They are not useful
     // recents, so clear them out rather than carry them forward.
-    conn.execute("DELETE FROM user_recents WHERE kind = 'drive' OR path = ''", [])?;
+    conn.execute(
+        "DELETE FROM user_recents WHERE kind = 'drive' OR path = ''",
+        [],
+    )?;
     Ok(())
 }
 
