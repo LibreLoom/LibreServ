@@ -16,6 +16,9 @@ use zeroize::Zeroizing;
 
 /// Name of the sealed key inside a form's files folder.
 pub(super) const KEY_FILE: &str = ".stripe-key";
+/// The form's payment name, kept apart from the key so deleting the key does
+/// not detach answers that were already paid for.
+pub(super) const TAG_FILE: &str = ".stripe-form-tag";
 /// What the key is sealed for; a blob sealed for something else never opens here.
 const PURPOSE: &str = "form-stripe-key";
 /// Longest key Luna accepts. Stripe keys are far shorter than this.
@@ -103,9 +106,22 @@ fn validate_key(key: &str) -> Result<()> {
 pub(super) fn save_key(data_dir: &Path, files_dir: &Path, key: &str) -> Result<()> {
     let form_tag = match load_key(data_dir, files_dir) {
         Ok(Some(old)) => old.form_tag,
-        _ => uuid::Uuid::new_v4().simple().to_string(),
+        _ => load_tag(files_dir).unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
     };
     save_key_tagged(data_dir, files_dir, key, &form_tag)
+}
+
+/// The form's payment name, if it has one. The value is not a secret, but a
+/// stray write must not make a form take another form's payments.
+fn load_tag(files_dir: &Path) -> Option<String> {
+    let path = files_dir.join(TAG_FILE);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let text = fs::read_to_string(&path).ok()?;
+    let tag = text.trim();
+    (!tag.is_empty()).then(|| tag.to_string())
 }
 
 /// [`save_key`] with the form tag given, for the first save and for tests.
@@ -121,6 +137,11 @@ pub(super) fn save_key_tagged(
         .context("Luna couldn't save the Stripe key.")?;
 
     fs::create_dir_all(files_dir).context("Luna couldn't save the Stripe key.")?;
+    let tag_path = files_dir.join(TAG_FILE);
+    if fs::read_to_string(&tag_path).ok().as_deref().map(str::trim) != Some(form_tag) {
+        crate::secrets::write_private_file(&tag_path, form_tag.as_bytes())
+            .context("Luna couldn't save the Stripe key.")?;
+    }
     let path = files_dir.join(KEY_FILE);
     if let Ok(meta) = fs::symlink_metadata(&path)
         && meta.is_dir()
@@ -162,8 +183,9 @@ pub(super) fn load_key(data_dir: &Path, files_dir: &Path) -> Result<Option<Store
     }))
 }
 
-/// Removes the key saved in `files_dir`. Removing a key that is already gone is
-/// not an error.
+/// Removes the key saved in `files_dir`, keeping the form's payment name so a
+/// key pasted again still matches answers that were already paid for.
+/// Removing a key that is already gone is not an error.
 pub(super) fn delete_key(files_dir: &Path) -> Result<()> {
     let path = files_dir.join(KEY_FILE);
     match fs::remove_file(&path) {
@@ -290,6 +312,20 @@ mod tests {
         delete_key(files.path()).unwrap();
     }
 
+    #[test]
+    fn deleting_the_key_keeps_the_form_tag_for_a_later_key() {
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        save_key(data.path(), files.path(), TEST_KEY).unwrap();
+        let first = load_key(data.path(), files.path()).unwrap().unwrap();
+        delete_key(files.path()).unwrap();
+        assert!(files.path().join(TAG_FILE).is_file());
+
+        save_key(data.path(), files.path(), LIVE_KEY).unwrap();
+        let second = load_key(data.path(), files.path()).unwrap().unwrap();
+        assert_eq!(second.form_tag, first.form_tag);
+    }
+
     #[cfg(unix)]
     #[test]
     fn key_files_are_mode_0600() {
@@ -297,9 +333,11 @@ mod tests {
         let files = tempfile::tempdir().unwrap();
         save_key(data.path(), files.path(), TEST_KEY).unwrap();
         assert_eq!(mode(&files.path().join(KEY_FILE)), 0o600);
+        assert_eq!(mode(&files.path().join(TAG_FILE)), 0o600);
         // Overwriting must also leave the private mode in place.
         save_key(data.path(), files.path(), LIVE_KEY).unwrap();
         assert_eq!(mode(&files.path().join(KEY_FILE)), 0o600);
+        assert_eq!(mode(&files.path().join(TAG_FILE)), 0o600);
     }
 
     #[test]
