@@ -3160,12 +3160,25 @@ async fn verify_new_payment(
 /// longer matches the charge is refused instead of silently underpaying.
 async fn verify_saved_payment(
     state: &AppState,
+    link: &db::AccessLinkRow,
     form: &FormLoc,
     doc: &Map<String, Value>,
     answers: &Map<String, Value>,
     payment_id: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     if !is_payment_id(payment_id) {
+        return Err(could_not_confirm());
+    }
+    // The durable row is per form path. A copied form carries the same sealed
+    // key and tag, but it must not reuse the original's saved payment.
+    let recorded = {
+        let conn = state.db.lock().map_err(|_| index_busy())?;
+        crate::db::get_form_payment(&conn, payment_id).map_err(|_| save_err())?
+    };
+    let Some(recorded) = recorded else {
+        return Err(could_not_confirm());
+    };
+    if recorded.drive_id != link.drive_id || recorded.path != link.path {
         return Err(could_not_confirm());
     }
     let stored = load_payment_key(state, form)?
@@ -3492,7 +3505,7 @@ async fn respond_submit_inner(
     let verified_payment = if let Some(saved) = &pre_edit {
         match saved.payment_id.as_deref() {
             Some(payment) => {
-                verify_saved_payment(state, &form, &doc, &answers, payment).await?;
+                verify_saved_payment(state, link, &form, &doc, &answers, payment).await?;
                 Some(payment.to_string())
             }
             None => None,
@@ -5148,7 +5161,8 @@ async fn rehydrate_paid_intent(
         _ => return Ok(None),
     };
     let tag = payment_form_tag(&stored.form_tag);
-    if recorded.form_tag != tag {
+    if recorded.form_tag != tag || recorded.drive_id != link.drive_id || recorded.path != link.path
+    {
         return Ok(None);
     }
     let key = stored.key;
