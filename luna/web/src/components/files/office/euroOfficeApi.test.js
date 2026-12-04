@@ -714,6 +714,34 @@ describe("ensureOfficeBundle", () => {
       ensureOfficeBundle("d1", "a/Letter.rtf", session),
     ).rejects.toThrow("Couldn't reach Luna");
   });
+
+  it("gives every converter HEAD probe the full probe deadline (not array indices)", async () => {
+    globalThis.Worker = /** @type {any} */ (MockWorker);
+    MockWorker.fail = "x2t exit 4";
+    vi.mocked(apiFetch).mockImplementation(async (url, opts) => {
+      const u = String(url);
+      if (opts?.method === "HEAD") {
+        if (u.startsWith("/eurooffice/")) {
+          await new Promise((resolve, reject) => {
+            const t = setTimeout(resolve, 15);
+            opts.signal?.addEventListener("abort", () => {
+              clearTimeout(t);
+              reject(new DOMException("aborted", "AbortError"));
+            });
+          });
+          return new Response(null, {
+            status: 200,
+            headers: { "Content-Type": "text/javascript" },
+          });
+        }
+        return new Response(null, { status: 404 });
+      }
+      return new Response(new Uint8Array([1, 2, 3]));
+    });
+    await expect(
+      ensureOfficeBundle("d1", "a/Letter.rtf", session),
+    ).rejects.toThrow("couldn't convert this file");
+  });
 });
 
 describe("saveEuroOfficeDocument source roundtrip", () => {
@@ -788,53 +816,59 @@ describe("loadEuroOfficeDocsApi", () => {
   afterEach(() => {
     document.querySelectorAll('script[data-luna-eurooffice="1"]').forEach((el) => el.remove());
     delete (/** @type {any} */ (window)).DocsAPI;
+    delete (/** @type {any} */ (window)).__lunaTestObserved;
   });
+
+  /** @param {string} body */
+  function jsRes(body) {
+    return new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/javascript" },
+    });
+  }
 
   it("serializes overlapping loads across version changes so the newer script wins", async () => {
     const { loadEuroOfficeDocsApi } = await import("./euroOfficeApi.js");
     const urlA = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
     const urlB = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";
-    const apiA = { DocEditor: function A() {} };
-    const apiB = { DocEditor: function B() {} };
+    /** @type {(res: Response) => void} */
+    let resolveA = () => {};
+    /** @type {(res: Response) => void} */
+    let resolveB = () => {};
+    vi.mocked(apiFetch)
+      .mockImplementationOnce(() => new Promise((r) => { resolveA = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveB = r; }));
 
     const pA = loadEuroOfficeDocsApi(urlA);
     const pB = loadEuroOfficeDocsApi(urlB);
 
-    // Only script A is mounted while its load is in flight.
-    const scriptsDuringA = document.querySelectorAll('script[data-luna-eurooffice="1"]');
-    expect(scriptsDuringA).toHaveLength(1);
-    expect(scriptsDuringA[0].getAttribute("src")).toBe(urlA);
+    // Only version A's fetch has started while A is in flight.
+    expect(vi.mocked(apiFetch)).toHaveBeenCalledTimes(1);
+    resolveA(jsRes(`window.DocsAPI = { version: "A", DocEditor: function A() {} };`));
+    const apiA = await pA;
+    expect(apiA.version).toBe("A");
+    expect(document.querySelector('script[data-luna-eurooffice="1"]')?.getAttribute("src")).toBe(urlA);
 
-    (/** @type {any} */ (window)).DocsAPI = apiA;
-    scriptsDuringA[0].dispatchEvent(new Event("load"));
-    await expect(pA).resolves.toBe(apiA);
-
-    // Now script B replaces A cleanly without A racing behind it.
-    await vi.waitFor(() => {
-      const s = document.querySelector('script[data-luna-eurooffice="1"]');
-      expect(s?.getAttribute("src")).toBe(urlB);
-    });
-    const scriptB = /** @type {HTMLScriptElement} */ (
-      document.querySelector('script[data-luna-eurooffice="1"]')
-    );
-    (/** @type {any} */ (window)).DocsAPI = apiB;
-    scriptB.dispatchEvent(new Event("load"));
-    await expect(pB).resolves.toBe(apiB);
-    expect((/** @type {any} */ (window)).DocsAPI).toBe(apiB);
+    await vi.waitFor(() => expect(vi.mocked(apiFetch)).toHaveBeenCalledTimes(2));
+    resolveB(jsRes(`window.DocsAPI = { version: "B", DocEditor: function B() {} };`));
+    const apiB = await pB;
+    expect(apiB.version).toBe("B");
+    expect((/** @type {any} */ (window)).DocsAPI.version).toBe("B");
+    expect(document.querySelector('script[data-luna-eurooffice="1"]')?.getAttribute("src")).toBe(urlB);
   });
 
   it("keeps the script tag matching DocsAPI across construction under withEuroOfficeDocsApiLock", async () => {
     const { loadEuroOfficeDocsApi, withEuroOfficeDocsApiLock } = await import("./euroOfficeApi.js");
     const urlA = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
     const urlB = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";
-    /** @type {string[]} */
-    const observed = [];
-    const makeApi = (/** @type {string} */ label) => ({
-      DocEditor: function () {
-        const s = document.querySelector('script[data-luna-eurooffice="1"]');
-        observed.push(`${label}:${s?.getAttribute("src")}`);
-      },
-    });
+    (/** @type {any} */ (window)).__lunaTestObserved = [];
+    /** @type {(res: Response) => void} */
+    let resolveA = () => {};
+    /** @type {(res: Response) => void} */
+    let resolveB = () => {};
+    vi.mocked(apiFetch)
+      .mockImplementationOnce(() => new Promise((r) => { resolveA = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveB = r; }));
 
     const pA = withEuroOfficeDocsApiLock(async () => {
       const api = await loadEuroOfficeDocsApi(urlA);
@@ -845,27 +879,25 @@ describe("loadEuroOfficeDocsApi", () => {
       new api.DocEditor();
     });
 
-    await vi.waitFor(() => {
-      expect(document.querySelector('script[data-luna-eurooffice="1"]')?.getAttribute("src")).toBe(urlA);
-    });
-    const scriptA = /** @type {HTMLScriptElement} */ (
-      document.querySelector('script[data-luna-eurooffice="1"]')
+    await vi.waitFor(() => expect(vi.mocked(apiFetch)).toHaveBeenCalledTimes(1));
+    resolveA(
+      jsRes(`window.DocsAPI = { DocEditor: function() {
+        var s = document.querySelector('script[data-luna-eurooffice="1"]');
+        window.__lunaTestObserved.push("A:" + (s && s.getAttribute("src")));
+      }};`),
     );
-    (/** @type {any} */ (window)).DocsAPI = makeApi("A");
-    scriptA.dispatchEvent(new Event("load"));
     await pA;
 
-    await vi.waitFor(() => {
-      expect(document.querySelector('script[data-luna-eurooffice="1"]')?.getAttribute("src")).toBe(urlB);
-    });
-    const scriptB = /** @type {HTMLScriptElement} */ (
-      document.querySelector('script[data-luna-eurooffice="1"]')
+    await vi.waitFor(() => expect(vi.mocked(apiFetch)).toHaveBeenCalledTimes(2));
+    resolveB(
+      jsRes(`window.DocsAPI = { DocEditor: function() {
+        var s = document.querySelector('script[data-luna-eurooffice="1"]');
+        window.__lunaTestObserved.push("B:" + (s && s.getAttribute("src")));
+      }};`),
     );
-    (/** @type {any} */ (window)).DocsAPI = makeApi("B");
-    scriptB.dispatchEvent(new Event("load"));
     await pB;
 
-    expect(observed).toEqual([`A:${urlA}`, `B:${urlB}`]);
+    expect((/** @type {any} */ (window)).__lunaTestObserved).toEqual([`A:${urlA}`, `B:${urlB}`]);
   });
 
   it("treats transient 503 responses as reachable rather than a missing pack", async () => {
@@ -880,23 +912,32 @@ describe("loadEuroOfficeDocsApi", () => {
     ).resolves.toBe(true);
   });
 
-  it("releases the lock when a script load stalls past its deadline", async () => {
+  it("aborts a stalled bootstrap before execution, preserves timeout, and releases the lock", async () => {
     const { loadEuroOfficeDocsApi } = await import("./euroOfficeApi.js");
     const urlA = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
     const urlB = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";
-    vi.mocked(apiFetch).mockResolvedValueOnce(
-      new Response("", { status: 503, headers: { "content-type": "text/plain" } }),
-    );
-    await expect(loadEuroOfficeDocsApi(urlA, 20)).rejects.toThrow(/Couldn't reach Luna/);
-    // Next load proceeds cleanly instead of hanging behind the stalled one.
-    const apiB = { DocEditor: function B() {} };
-    const pB = loadEuroOfficeDocsApi(urlB, 1000);
-    const scriptB = /** @type {HTMLScriptElement} */ (
-      document.querySelector('script[data-luna-eurooffice="1"]')
-    );
-    expect(scriptB?.getAttribute("src")).toBe(urlB);
-    (/** @type {any} */ (window)).DocsAPI = apiB;
-    scriptB.dispatchEvent(new Event("load"));
-    await expect(pB).resolves.toBe(apiB);
+    let aborted = false;
+    vi.mocked(apiFetch)
+      .mockImplementationOnce(
+        (_u, opts) =>
+          new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener("abort", () => {
+              aborted = true;
+              reject(new DOMException("aborted", "AbortError"));
+            });
+          }),
+      )
+      .mockResolvedValueOnce(jsRes(`window.DocsAPI = { version: "B", DocEditor: function B() {} };`));
+
+    const err = await loadEuroOfficeDocsApi(urlA, 20).catch((e) => e);
+    expect(aborted).toBe(true);
+    expect(err).not.toBeInstanceOf(EuroOfficeUnavailableError);
+    expect(String(err?.message)).toMatch(/took too long/i);
+
+    // Next load proceeds cleanly without the aborted version A ever executing.
+    const apiB = await loadEuroOfficeDocsApi(urlB, 1000);
+    expect(apiB.version).toBe("B");
+    expect((/** @type {any} */ (window)).DocsAPI.version).toBe("B");
+    expect(document.querySelector('script[data-luna-eurooffice="1"]')?.getAttribute("src")).toBe(urlB);
   });
 });

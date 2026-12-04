@@ -30,7 +30,7 @@ podman run --rm --security-opt label=disable --memory "$LUNA_BUILD_MEMORY" \
 	-v "$OUT:/out" \
 	-e ARCH="$ARCH" -e OS_INPUT_HASH="$(luna_os_input_hash)" \
 	-e EXPECTED_EUROOFFICE_PACK_INPUTS="$(luna_eurooffice_source_inputs)" \
-	-e EXPECTED_PACK_CHECKSUMS="$(luna_expected_pack_checksums "${LUNA_PACKS_DIR:-$OUT}")" \
+	-e EXPECTED_PACK_CHECKSUMS="$(luna_expected_pack_checksums "${LUNA_PACKS_DIR:-$OSDIR/dist}")" \
 	${SIZE_MB:+-e SIZE_MB="$SIZE_MB"} \
 	${ZSTD_THREADS:+-e ZSTD_THREADS="$ZSTD_THREADS"} \
 	${ZSTD_LEVEL:+-e ZSTD_LEVEL="$ZSTD_LEVEL"} \

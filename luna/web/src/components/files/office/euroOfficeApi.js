@@ -116,15 +116,14 @@ export async function withEuroOfficeDocsApiLock(fn) {
 let docsApiLoad = null;
 
 /**
- * Load DocsAPI once from the local pack. Rejects with
- * EuroOfficeUnavailableError when the pack is missing or unusable, and with
- * a reachability error when Luna itself can't be contacted — a bare script
- * error can't tell the two apart, so a failed load probes the script URL
- * once before blaming the pack. Overlapping loads for different versions are
- * serialized so an older script cannot finish after its replacement and
- * clobber `window.DocsAPI`.
+ * Load DocsAPI once from the local pack. Fetches `api.js` through an abortable
+ * request before executing it inline so a timed-out load can never execute
+ * later and overwrite a newer version's `window.DocsAPI`. Rejects with
+ * EuroOfficeUnavailableError when the pack is missing or unusable, with a
+ * timeout error when loading stalls past `timeoutMs`, and with a reachability
+ * error on transient 5xx or network failures.
  * @param {string} [src] versioned DocsAPI bootstrap URL from the session, or default unversioned path
- * @param {number} [timeoutMs] script-load deadline so a stalled request releases the lock
+ * @param {number} [timeoutMs] fetch deadline so a stalled request releases the lock
  */
 export async function loadEuroOfficeDocsApi(
   src = EUROOFFICE_API_SRC,
@@ -135,7 +134,7 @@ export async function loadEuroOfficeDocsApi(
 
   // Serialize overlapping loads: reuse an identical in-flight load, or wait
   // for a stale in-flight load to settle before replacing its script tag so
-  // the older script cannot execute later and overwrite window.DocsAPI.
+  // the older script cannot overwrite window.DocsAPI.
   while (docsApiLoad) {
     if (docsApiLoad.src === targetSrc) {
       return docsApiLoad.promise;
@@ -157,56 +156,71 @@ export async function loadEuroOfficeDocsApi(
   }
 
   const run = (async () => {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ctrl?.abort();
+    }, timeoutMs);
+
+    /** @type {string} */
+    let code;
     try {
-      return await new Promise((resolve, reject) => {
-        const current = document.querySelector(`script[data-luna-eurooffice="1"]`);
-        if (current) {
-          if (current.getAttribute("src") === targetSrc && w.DocsAPI?.DocEditor) {
-            resolve(w.DocsAPI);
-            return;
-          }
-          current.remove();
-          delete w.DocsAPI;
-        }
-        const script = document.createElement("script");
-        script.src = targetSrc;
-        script.async = true;
-        script.dataset.lunaEurooffice = "1";
-        let settled = false;
-        const timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          script.onload = null;
-          script.onerror = null;
-          script.remove();
-          reject(new Error("EuroOffice script load timed out."));
-        }, timeoutMs);
-        script.onload = () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          if (w.DocsAPI?.DocEditor) {
-            resolve(w.DocsAPI);
-          } else {
-            script.remove();
-            reject(new Error("EuroOffice script loaded without DocsAPI."));
-          }
-        };
-        script.onerror = () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          script.remove();
-          reject(new Error("EuroOffice failed to load."));
-        };
-        document.head.appendChild(script);
-      });
-    } catch {
-      if ((await packAssetState(targetSrc)) === "unreachable") {
+      const res = await apiFetch(targetSrc, ctrl ? { signal: ctrl.signal } : {});
+      const type = res.headers.get("content-type") || "";
+      if (res.status === 404 || (res.ok && /text\/html/i.test(type))) {
+        throw new EuroOfficeUnavailableError();
+      }
+      if (!res.ok) {
         throw new Error(LUNA_UNREACHABLE);
       }
+      if (!/javascript|ecmascript|octet-stream/i.test(type)) {
+        throw new EuroOfficeUnavailableError();
+      }
+      code = await res.text();
+    } catch (err) {
+      if (err instanceof EuroOfficeUnavailableError) throw err;
+      if (timedOut) {
+        throw new Error("EuroOffice took too long to load. Close the file and try again.");
+      }
+      throw new Error(LUNA_UNREACHABLE);
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const current = document.querySelector(`script[data-luna-eurooffice="1"]`);
+    if (current) {
+      if (current.getAttribute("src") === targetSrc && w.DocsAPI?.DocEditor) {
+        return w.DocsAPI;
+      }
+      current.remove();
+      delete w.DocsAPI;
+    }
+
+    // Inert marker keeps `<script src=".../api/documents/api.js">` in the DOM
+    // for EuroOffice's `getBasePath()` without triggering a second fetch.
+    const marker = document.createElement("script");
+    marker.type = "text/plain";
+    marker.src = targetSrc;
+    marker.dataset.lunaEurooffice = "1";
+    document.head.appendChild(marker);
+
+    // Execute the already-fetched body synchronously (allowed by CSP
+    // `script-src 'self' 'unsafe-inline'`).
+    const exec = document.createElement("script");
+    exec.textContent = code;
+    try {
+      document.head.appendChild(exec);
+    } finally {
+      exec.remove();
+    }
+
+    if (!w.DocsAPI?.DocEditor) {
+      marker.remove();
+      delete w.DocsAPI;
       throw new EuroOfficeUnavailableError();
     }
+    return w.DocsAPI;
   })();
 
   const entry = { src: targetSrc, promise: run };
@@ -414,7 +428,7 @@ export async function ensureOfficeBundle(driveId, path, session, source = driveS
     // The converter is pack assets too — probe them before blaming the
     // file, so a missing/half-installed pack reports as unavailable and a
     // dead connection as unreachable instead of "damaged file".
-    const states = await Promise.all(CONVERTER_ASSETS.map(packAssetState));
+    const states = await Promise.all(CONVERTER_ASSETS.map((src) => packAssetState(src)));
     if (states.includes("unreachable")) throw new Error(LUNA_UNREACHABLE);
     if (states.includes("missing")) {
       throw new EuroOfficeUnavailableError(

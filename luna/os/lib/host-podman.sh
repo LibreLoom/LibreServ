@@ -115,7 +115,7 @@ luna_expected_pack_checksums() {
 # from the current inputs (and LUNA_OS_FORCE is not set).
 luna_os_image_current() {
 	_dist="$1"
-	_packs_dir="${LUNA_PACKS_DIR:-$_dist}"
+	_packs_dir="${LUNA_PACKS_DIR:-$OSDIR/dist}"
 	_f="$_dist/luna-os-${ARCH:-x86_64}.img.zst"
 	[ -z "${LUNA_OS_FORCE:-}" ] || return 1
 	[ -s "$_f" ] && [ -s "$_f.sha256" ] && [ -s "$_f.inputs" ] || return 1

@@ -275,12 +275,14 @@ echo "Writing fonts-manifest.json …"
   awk 'BEGIN{printf "["} {printf "%s\"%s\"", NR>1?",":"", $0} END{print "]"}' \
   > fonts-manifest.json )
 
-# Derive the version segment in api.js from the built pack's generated font
-# outputs so browsers and EuroOffice's service worker drop cached AllFonts.js,
-# thumbnails, and shifted numbered fonts after any font pack change.
+# Derive the version segment in api.js from EVERY file in the built pack tree
+# (minus pre-existing api.js compressed sidecars and pack-inputs.sha256) so any
+# change to fonts, AllFonts.js, thumbnails, x2t.wasm, or upstream assets produces
+# a new versioned URL and invalidates 1-year immutable caches cleanly.
 echo "Stamping pack content version into api.js …"
+rm -f "$API.gz" "$API.br"
 python3 - "$DEST" <<'PY'
-import hashlib, re, sys
+import hashlib, os, re, sys
 from pathlib import Path
 
 dest = Path(sys.argv[1])
@@ -291,30 +293,37 @@ m = pattern.search(text)
 if not m:
     raise SystemExit(f"ERROR: could not find version segment in {api_path}")
 
+images_dir = dest / "sdkjs/common/Images"
+if not any(
+    p.is_file() and p.suffix not in (".gz", ".br")
+    for p in images_dir.glob("fonts_thumbnail*")
+):
+    raise SystemExit(f"ERROR: no fonts_thumbnail* files under {images_dir}")
+
 h = hashlib.sha256()
 h.update(f"upstream={m.group(2)}-{m.group(3)}\n".encode("utf-8"))
-for rel in (
-    "sdkjs/common/AllFonts.js",
-    "fonts/aliases.json",
-    "fonts-manifest.json",
-):
-    p = dest / rel
-    h.update(f"file={rel}\n".encode("utf-8"))
-    h.update(p.read_bytes())
-images_dir = dest / "sdkjs/common/Images"
-thumbs = sorted(
-    p for p in images_dir.glob("fonts_thumbnail*")
-    if p.is_file() and p.suffix not in (".gz", ".br")
-)
-if not thumbs:
-    raise SystemExit(f"ERROR: no fonts_thumbnail* files under {images_dir}")
-for p in thumbs:
-    h.update(f"thumb={p.name}\n".encode("utf-8"))
-    h.update(p.read_bytes())
-for p in sorted((dest / "fonts").iterdir()):
-    if p.is_file() and p.name != "aliases.json":
-        h.update(f"font={p.name}\n".encode("utf-8"))
-        h.update(p.read_bytes())
+entries = []
+for dirpath, dirnames, filenames in os.walk(dest, followlinks=False):
+    dirnames.sort()
+    filenames.sort()
+    rel_dir = Path(dirpath).relative_to(dest)
+    for name in filenames:
+        rel = (rel_dir / name).as_posix()
+        if rel == "pack-inputs.sha256":
+            continue
+        entries.append((rel, Path(dirpath) / name))
+entries.sort(key=lambda item: item[0])
+
+for rel, path in entries:
+    if path.is_symlink():
+        target = os.readlink(path)
+        h.update(f"link={rel}\0{target}\n".encode("utf-8"))
+    elif path.is_file():
+        size = path.stat().st_size
+        h.update(f"file={rel}\0{size}\n".encode("utf-8"))
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
 
 new_hash = h.hexdigest()[:32]
 updated = pattern.sub(rf"\g<1>{new_hash}\g<4>", text, count=1)
@@ -340,23 +349,56 @@ sh "$ROOT/scripts/precompress-pack.sh" "$DEST"
   done
 ) | sha256sum | awk '{print $1}' > "$DEST/pack-inputs.sha256"
 
-# Publish the finished pack atomically onto FINAL_DEST on the same filesystem.
-OLD=""
-if [[ -e "$FINAL_DEST" ]]; then
-  OLD="$(mktemp -u "$DATA_DIR/.eurooffice.old.XXXXXX")"
-  mv "$FINAL_DEST" "$OLD"
-fi
-if ! mv "$STAGE" "$FINAL_DEST"; then
-  if [[ -n "$OLD" && -e "$OLD" && ! -e "$FINAL_DEST" ]]; then
-    mv "$OLD" "$FINAL_DEST" || true
-  fi
-  exit 1
-fi
+# Publish the finished pack atomically onto FINAL_DEST under an exclusive
+# lock so concurrent installers cannot nest directories and a live lunad never
+# observes a missing eurooffice/ gap.
+python3 - "$DATA_DIR/.eurooffice.publish.lock" "$STAGE" "$FINAL_DEST" <<'PY'
+import ctypes, fcntl, os, shutil, stat, sys
+
+lock_path, stage, final_dest = sys.argv[1], sys.argv[2], sys.argv[3]
+AT_FDCWD = -100
+RENAME_EXCHANGE = 2
+
+def make_writable_and_rmtree(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        try:
+            os.chmod(dirpath, os.stat(dirpath).st_mode | stat.S_IWUSR | stat.S_IXUSR)
+        except OSError:
+            pass
+        for name in filenames:
+            p = os.path.join(dirpath, name)
+            if not os.path.islink(p):
+                try:
+                    os.chmod(p, os.stat(p).st_mode | stat.S_IWUSR)
+                except OSError:
+                    pass
+    shutil.rmtree(root)
+
+with open(lock_path, "a+") as lock_file:
+    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+    if not os.path.lexists(final_dest):
+        os.rename(stage, final_dest)
+    else:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.renameat2.argtypes = [
+            ctypes.c_int, ctypes.c_char_p,
+            ctypes.c_int, ctypes.c_char_p,
+            ctypes.c_uint,
+        ]
+        libc.renameat2.restype = ctypes.c_int
+        rc = libc.renameat2(
+            AT_FDCWD, os.fsencode(stage),
+            AT_FDCWD, os.fsencode(final_dest),
+            RENAME_EXCHANGE,
+        )
+        if rc != 0:
+            err = ctypes.get_errno()
+            raise OSError(err, f"renameat2(RENAME_EXCHANGE) failed: {os.strerror(err)}")
+        # `stage` now holds the swapped-out previous pack; delete it while
+        # still holding the lock so concurrent runs never race cleanup.
+        make_writable_and_rmtree(stage)
+PY
 STAGE=""
-if [[ -n "$OLD" ]]; then
-  chmod -R u+w "$OLD" 2>/dev/null || true
-  rm -rf "$OLD"
-fi
 
 echo "OK: $FINAL_DEST/web-apps/apps/api/documents/api.js"
 echo "OK: $FINAL_DEST/x2t/x2t.wasm (browser-side converter)"

@@ -35,12 +35,20 @@ ZSTD_LEVEL="${ZSTD_LEVEL:-19}"
 ZSTD_LONG="${ZSTD_LONG:-}"
 
 [ -d "$ROOTFS/boot" ] || { echo "missing rootfs at $ROOTFS: run the rootfs step first" >&2; exit 2; }
+# Capture rootfs stamps before validation and mkfs.ext4, then re-verify after
+# mkfs.ext4 so a concurrent rootfs refresh cannot slip into the ext4 image or
+# stamp the wrong pack checksums onto .inputs after compression.
+_rootfs_build_id="$(cat "$ROOTFS/etc/luna-rootfs-build-id" 2>/dev/null || true)"
+[ "$_rootfs_build_id" != "building" ] \
+    || { echo "rootfs build is currently in progress: wait for rootfs.sh to finish" >&2; exit 1; }
+_rootfs_inputs="$(cat "$ROOTFS/etc/luna-image-inputs" 2>/dev/null || true)"
+_rootfs_packs="$(cat "$ROOTFS/etc/luna-packs.sha256" 2>/dev/null || true)"
+_rootfs_eurooffice_inputs="$(cat "$ROOTFS/usr/share/luna/eurooffice/pack-inputs.sha256" 2>/dev/null || true)"
 if [ -n "${OS_INPUT_HASH:-}" ]; then
-    [ "$(cat "$ROOTFS/etc/luna-image-inputs" 2>/dev/null)" = "$OS_INPUT_HASH" ] \
+    [ "$_rootfs_inputs" = "$OS_INPUT_HASH" ] \
         || { echo "rootfs inputs changed: rebuild the rootfs before making the image" >&2; exit 1; }
 fi
 if [ -n "${EXPECTED_PACK_CHECKSUMS:-}" ]; then
-    _rootfs_packs="$(cat "$ROOTFS/etc/luna-packs.sha256" 2>/dev/null || true)"
     for _want in $EXPECTED_PACK_CHECKSUMS; do
         case " $_rootfs_packs " in
             *" $_want "*) ;;
@@ -63,6 +71,14 @@ rm -f "$RAW" "$IMGTMP"
 truncate -s "${SIZE_MB}M" "$RAW"
 # e2fsprogs >= 1.47.4 requires a UUID for hash_seed (bare integers are rejected).
 mkfs.ext4 -q -F -L LUNA_A -E hash_seed=00000000-0000-4000-8000-000000000042 -d "$ROOTFS" "$RAW"
+# Verify the shared rootfs was not refreshed while mkfs.ext4 was reading it.
+if [ "$(cat "$ROOTFS/etc/luna-rootfs-build-id" 2>/dev/null || true)" != "$_rootfs_build_id" ] \
+    || [ "$(cat "$ROOTFS/etc/luna-image-inputs" 2>/dev/null || true)" != "$_rootfs_inputs" ] \
+    || [ "$(cat "$ROOTFS/etc/luna-packs.sha256" 2>/dev/null || true)" != "$_rootfs_packs" ] \
+    || [ "$(cat "$ROOTFS/usr/share/luna/eurooffice/pack-inputs.sha256" 2>/dev/null || true)" != "$_rootfs_eurooffice_inputs" ]; then
+    echo "rootfs changed while building the image: rebuild the image from a settled rootfs" >&2
+    exit 1
+fi
 # e2fsck must match the e2fsprogs that created the image; host tools may be
 # older and reject newer ext4 features.
 e2fsck -fn "$RAW" >/dev/null
@@ -94,7 +110,7 @@ if [ -n "${OS_INPUT_HASH:-}" ]; then
 		# live here instead of in the shared rootfs input hash.
 		printf 'zstd=%s/%s/%s\n' "$ZSTD_THREADS" "$ZSTD_LEVEL" "${ZSTD_LONG:-}"
 		printf 'eurooffice=%s\n' "${EXPECTED_EUROOFFICE_PACK_INPUTS:-}"
-		printf 'packs=%s\n' "$(cat "$ROOTFS/etc/luna-packs.sha256" 2>/dev/null || true)"
+		printf 'packs=%s\n' "$_rootfs_packs"
 	} > "$OUT/$NAME.inputs"
 else
 	rm -f "$OUT/$NAME.inputs"
