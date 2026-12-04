@@ -120,6 +120,7 @@ Consequences applied here:
 | `25e443b8d` | Connect record paging, the signup mail cooldown, and the immediate share-link revoke that already existed but is now recorded as the decision. |
 | `086a18846` | A saved payment is bound to its form's drive and path, so a copied form cannot reuse it. |
 | `55c752c85` | R-PAY-tag: removing a Stripe key keeps the form's payment name, so earlier paid answers stay checkable. |
+| `f28cfa17a` | R-connect-6 remainder: one short Nightmail retry for 429/5xx, and addresses stay out of the failure logs. |
 
 ## Clear-benefit P2/P3 batch
 
@@ -176,7 +177,8 @@ Applied because the benefit is clear and there is no product tradeoff:
   on an async worker. A virtual file no longer advertises byte ranges.
 - Connect record reads page at 50 (max 100) and the web reader follows every
   page. Signup mail has a one-minute per-address cooldown and a ten-per-minute
-  network cap; a revoked share link is rejected at once.
+  network cap; a revoked share link is rejected at once. Nightmail 429/5xx
+  answers get one short retry, and failure logs name only the domain.
 
 ## Needs a product call
 
