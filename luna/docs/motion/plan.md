@@ -42,8 +42,8 @@ a job runs longer than 400ms.
   changes colour on hover still answers the hover at once.
 - `transition-all`, permanent `will-change`, or a raw `ms` value outside the
   motion module.
-- More than 400ms except deliberate decoration (greetings, the setup loader)
-  or a large container transform.
+- More than 400ms except deliberate decoration (greetings, the setup loader),
+  the 1.5s theme fade, or a large container transform.
 - Entrances replayed on revalidation, or motion that delays input.
 
 ## Tokens
@@ -62,6 +62,7 @@ case that a specific M3 token is needed.
 | `--m3-easing-expressive-fast-spatial` | `cubic-bezier(0.42, 1.67, 0.21, 0.9)` | direct manipulation only |
 | `--m3-easing-expressive-fast-effects` | `cubic-bezier(0.31, 0.94, 0.34, 1)` | press and check feedback |
 | `--m3-easing-spring` | `cubic-bezier(0.34, 1.56, 0.64, 1)` | the switch and the page it moves |
+| `--m3-easing-theme` | `cubic-bezier(0.215, 0.61, 0.355, 1)` | the global palette fade |
 | `--m3-duration-state` | 100ms | hover, focus, selection colour |
 | `--m3-duration-press` | 150ms | press-down and release |
 | `--m3-duration-feedback` | 150ms | late content, menus |
@@ -72,6 +73,7 @@ case that a specific M3 token is needed.
 | `--m3-duration-large` | 400ms | a large container transform |
 | `--m3-duration-direct` | 350ms | direct manipulation that is not a switch |
 | `--m3-duration-switch` | 240ms | switch, segmented indicator, and their page |
+| `--m3-duration-theme` | 1500ms | the one global palette fade |
 
 The JS constants in `shared/ui/motion/index.js` mirror these for the places
 that time an unmount or a Web Animation. Keep them in step.
@@ -90,6 +92,11 @@ that time an unmount or a Web Animation. Keep them in step.
   mounted through the exit by `usePresence`.
 - `m-page-enter`, `m-axis-x`: route and segment changes. Gate them on a
   change, never the initial mount.
+- The root `html` transition: a theme change interpolates the registered
+  `--primary`, `--secondary` and `--accent` variables. `data-no-theme-transition`
+  holds the first paint still; `data-theme-transitioning` keeps each element's
+  own transitions out of the variable fade. This is the only global colour
+  transition, and reduced motion makes it instant.
 - `SlidePages`: a multistate switch's pages. It slides the old page out and
   the new one in on the same `--m3-easing-spring` and `--m3-duration-switch`
   the control uses, so the page and the thumb move with one physics.

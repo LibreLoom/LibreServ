@@ -40,6 +40,7 @@ answer at once; `m-state` carries no transition and `m-press` animates only
 | Dropdowns and popovers | Open/close | `m-menu` + `usePresence` |
 | Fullscreen viewer, lightbox, cinema | Open/close | `m-layer` |
 | Loading progress | Indeterminate and determinate | `m-progress-bar-*`, `m-progress-fill` |
+| Theme change | Light, dark, system or a custom palette | root palette variables, 1.5s `--m3-duration-theme` |
 
 ## Dashboard
 

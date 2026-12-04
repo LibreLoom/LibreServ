@@ -74,6 +74,36 @@
   --m3-duration-large: var(--m3-duration-medium4);
   --m3-duration-direct: var(--m3-duration-medium3);
   --m3-duration-switch: 240ms;
+
+  /* The theme fade is the one long colour change: a registered palette
+     variable interpolates once on the root, so every surface follows without
+     a per-element transition. 1.5s is deliberate, not a job animation. */
+  --m3-duration-theme: 1500ms;
+  --m3-easing-theme: cubic-bezier(0.215, 0.61, 0.355, 1);
+}
+
+/* A theme change interpolates the registered palette variables on the root.
+   Apps that register @property get the fade; apps that do not change
+   instantly. data-no-theme-transition holds the first paint still, and
+   data-theme-transitioning keeps each element's own transitions out of the
+   variable fade. */
+html {
+  transition: --primary var(--m3-duration-theme) var(--m3-easing-theme),
+    --secondary var(--m3-duration-theme) var(--m3-easing-theme),
+    --accent var(--m3-duration-theme) var(--m3-easing-theme);
+}
+
+html[data-no-theme-transition] {
+  transition: none !important;
+}
+
+html[data-theme-transitioning] * {
+  transition-property: transform, opacity, max-height, max-width, width, height,
+    left, top, right, bottom, margin, padding, font-size, scale, rotate,
+    translate, visibility, grid-template-columns, grid-template-rows, gap,
+    flex-grow, flex-shrink, flex-basis, aspect-ratio, outline-width,
+    border-width, border-spacing, letter-spacing, line-height, word-spacing,
+    z-index, order !important;
 }
 
 @layer components {
@@ -858,5 +888,10 @@
   .m-comet-dot:nth-child(2),
   .m-comet-dot:nth-child(3) {
     opacity: 0.9;
+  }
+
+  /* A theme change is colour only, and reduced motion makes it instant. */
+  html {
+    transition: none;
   }
 }
