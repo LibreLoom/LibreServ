@@ -826,6 +826,7 @@ export default function DriveFileExplorer({
         ) : null}
         onPathChange={setPath}
         linkNavigation={linkNavigation}
+        fileOpensViewer={!inBackups}
         folderHref={folderHref}
         fileHref={rowFileHref}
         enableDownload={canView}
