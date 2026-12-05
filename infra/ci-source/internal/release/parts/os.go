@@ -787,6 +787,12 @@ func euroofficeSourceInputs(b *engine.BuildContext) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func rootfsBuildID(b *engine.BuildContext) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "version=%s\ncommit=%s\nout=%s\n", b.Version, b.Commit, b.OutRoot)
+	return hex.EncodeToString(h.Sum(nil))[:32]
+}
+
 func osRootfsSpec(b *engine.BuildContext) (engine.RunSpec, error) {
 	lunad := b.PartOutDir("lunad")
 	console := filepath.Dir(LunaConsolePath(b))
@@ -804,6 +810,7 @@ func osRootfsSpec(b *engine.BuildContext) (engine.RunSpec, error) {
 	env["LUNAD_BIN"] = "/in/lunad/" + LunadFile
 	env["LUNA_CONSOLE_BIN"] = "/in/console/" + lunaConsoleName
 	env["EXPECTED_EUROOFFICE_PACK_INPUTS"] = expectedPackInputs
+	env["ROOTFS_BUILD_ID"] = rootfsBuildID(b)
 	// The editor packs are baked into the image, so they are mounted into the
 	// rootfs build. Missing software is an error for every image build.
 	packs := packsDir(b)
@@ -853,6 +860,7 @@ func osImageSpec(b *engine.BuildContext) (engine.RunSpec, error) {
 	}
 	env := osEnv()
 	env["EXPECTED_EUROOFFICE_PACK_INPUTS"] = expectedPackInputs
+	env["EXPECTED_ROOTFS_BUILD_ID"] = rootfsBuildID(b)
 	if sums := expectedPackChecksums(b); sums != "" {
 		env["EXPECTED_PACK_CHECKSUMS"] = sums
 	}

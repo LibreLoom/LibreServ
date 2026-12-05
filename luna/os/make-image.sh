@@ -23,6 +23,10 @@ podman volume exists "$LUNA_ROOTFS_VOLUME" || luna_die "no rootfs yet: run os/bu
 
 IMAGE="$(luna_build_image os "$OSDIR/build/Containerfile.os" "ALPINE_IMAGE=$ALPINE_IMAGE" "KERNEL_RECIPE=$(luna_kernel_recipe)")"
 mkdir -p "$OUT"
+if command -v flock >/dev/null 2>&1; then
+	exec 9>"${TMPDIR:-/tmp}/luna-rootfs-${LUNA_ROOTFS_VOLUME}.lock"
+	flock -s 9
+fi
 echo "==> OS slot image (ext4 + zstd)"
 podman run --rm --security-opt label=disable --memory "$LUNA_BUILD_MEMORY" \
 	-v "$OSDIR:/luna/os:ro" \
@@ -31,6 +35,7 @@ podman run --rm --security-opt label=disable --memory "$LUNA_BUILD_MEMORY" \
 	-e ARCH="$ARCH" -e OS_INPUT_HASH="$(luna_os_input_hash)" \
 	-e EXPECTED_EUROOFFICE_PACK_INPUTS="$(luna_eurooffice_source_inputs)" \
 	-e EXPECTED_PACK_CHECKSUMS="$(luna_expected_pack_checksums "${LUNA_PACKS_DIR:-$OSDIR/dist}")" \
+	${EXPECTED_ROOTFS_BUILD_ID:+-e EXPECTED_ROOTFS_BUILD_ID="$EXPECTED_ROOTFS_BUILD_ID"} \
 	${SIZE_MB:+-e SIZE_MB="$SIZE_MB"} \
 	${ZSTD_THREADS:+-e ZSTD_THREADS="$ZSTD_THREADS"} \
 	${ZSTD_LEVEL:+-e ZSTD_LEVEL="$ZSTD_LEVEL"} \

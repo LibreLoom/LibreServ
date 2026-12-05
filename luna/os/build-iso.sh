@@ -53,28 +53,37 @@ else
 	luna_musl_smoke_console "$LUNA_CONSOLE_BIN"
 
 	# The packs are baked into the image, so they must exist before the rootfs
-	# build mounts os/dist as /in/packs. Built here they need podman + network,
+	# build mounts PACKS_DIR as /in/packs. Built here they need podman + network,
 	# like the rest of this path.
 	echo "==> editor and search model packs (into the OS image)"
+	PACKS_DIR="${LUNA_PACKS_DIR:-$ROOT/os/dist}"
 	_eo_inputs="$(luna_eurooffice_pack_inputs)"
-	if [ ! -f "$ROOT/os/dist/eurooffice-pack.tar.zst" ] \
-		|| [ ! -f "$ROOT/os/dist/eurooffice-pack.tar.zst.sha256" ] \
-		|| [ ! -f "$ROOT/os/dist/eurooffice-pack.tar.zst.inputs" ] \
-		|| [ "$(cat "$ROOT/os/dist/eurooffice-pack.tar.zst.inputs")" != "$_eo_inputs" ]; then
-		"$ROOT/scripts/build-eurooffice-pack.sh"
-	fi
-	if [ ! -f "$ROOT/os/dist/drawio-pack.tar.zst" ]; then
-		"$ROOT/scripts/build-drawio-pack.sh"
-	fi
-	if [ ! -f "$ROOT/os/dist/models-pack.tar.zst" ]; then
-		"$ROOT/scripts/build-models-pack.sh"
+	if [ -n "${LUNA_PACKS_DIR:-}" ]; then
+		for _p in eurooffice-pack.tar.zst drawio-pack.tar.zst models-pack.tar.zst; do
+			[ -s "$PACKS_DIR/$_p" ] && [ -s "$PACKS_DIR/$_p.sha256" ] \
+				|| luna_die "missing $_p or $_p.sha256 in LUNA_PACKS_DIR ($PACKS_DIR)"
+		done
+	else
+		if [ ! -f "$PACKS_DIR/eurooffice-pack.tar.zst" ] \
+			|| [ ! -f "$PACKS_DIR/eurooffice-pack.tar.zst.sha256" ] \
+			|| [ ! -f "$PACKS_DIR/eurooffice-pack.tar.zst.inputs" ] \
+			|| [ "$(cat "$PACKS_DIR/eurooffice-pack.tar.zst.inputs")" != "$_eo_inputs" ]; then
+			"$ROOT/scripts/build-eurooffice-pack.sh"
+		fi
+		if [ ! -f "$PACKS_DIR/drawio-pack.tar.zst" ]; then
+			"$ROOT/scripts/build-drawio-pack.sh"
+		fi
+		if [ ! -f "$PACKS_DIR/models-pack.tar.zst" ]; then
+			"$ROOT/scripts/build-models-pack.sh"
+		fi
 	fi
 
+	_rootfs_build_id="dev-$(date -u +%s)-$$"
 	echo "==> rootfs"
-	"$ROOT/os/build-rootfs.sh"
+	ROOTFS_BUILD_ID="$_rootfs_build_id" "$ROOT/os/build-rootfs.sh"
 
 	echo "==> OS slot image (OTA + factory, .img.zst)"
-	"$ROOT/os/make-image.sh"
+	EXPECTED_ROOTFS_BUILD_ID="$_rootfs_build_id" "$ROOT/os/make-image.sh"
 fi
 
 echo "==> ISO"

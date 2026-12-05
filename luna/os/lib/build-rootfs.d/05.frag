@@ -19,15 +19,23 @@ for _pack in eurooffice drawio models; do
     _blob="$PACKS_IN/$_pack-pack.tar.zst"
     [ -s "$_blob" ] && [ -s "$_blob.sha256" ] \
         || { echo "error: missing $_pack pack or checksum" >&2; exit 1; }
-    (cd "$PACKS_IN" && sha256sum -c "$(basename "$_blob").sha256" >/dev/null) \
-        || { echo "error: $_pack pack does not match its checksum" >&2; exit 1; }
-    _sum="$(awk '{print $1}' "$_blob.sha256")"
-    _pack_sums="${_pack_sums:+${_pack_sums} }${_pack}=${_sum}"
+    _want_sum="$(awk '{print $1}' "$_blob.sha256")"
+    _snap="$(mktemp)"
+    _tar="$(mktemp)"
+    cp "$_blob" "$_snap" || { rm -f "$_snap" "$_tar"; exit 1; }
+    _actual_sum="$(sha256sum "$_snap" | awk '{print $1}')"
+    if [ -z "$_want_sum" ] || [ "$_actual_sum" != "$_want_sum" ]; then
+        rm -f "$_snap" "$_tar"
+        echo "error: $_pack pack does not match its checksum" >&2
+        exit 1
+    fi
+    _pack_sums="${_pack_sums:+${_pack_sums} }${_pack}=${_actual_sum}"
     echo "==> $_pack pack into the image"
     rm -rf "$PACK_DEST/$_pack"
-    # Decompress separately: POSIX pipelines can hide a failed decompressor.
-    _tar="$(mktemp)"
-    zstd -dc "$_blob" > "$_tar" || { rm -f "$_tar"; exit 1; }
+    # Decompress from the verified private snapshot: POSIX pipelines can hide a
+    # failed decompressor, and reopening $_blob could race a concurrent publisher.
+    zstd -dc "$_snap" > "$_tar" || { rm -f "$_snap" "$_tar"; exit 1; }
+    rm -f "$_snap"
     tar -xf "$_tar" -C "$PACK_DEST"
     rm -f "$_tar"
 done

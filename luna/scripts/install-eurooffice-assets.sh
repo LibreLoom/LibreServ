@@ -307,6 +307,10 @@ for dirpath, dirnames, filenames in os.walk(dest, followlinks=False):
     dirnames.sort()
     filenames.sort()
     rel_dir = Path(dirpath).relative_to(dest)
+    for name in dirnames:
+        p = Path(dirpath) / name
+        if p.is_symlink():
+            entries.append(((rel_dir / name).as_posix(), p))
     for name in filenames:
         rel = (rel_dir / name).as_posix()
         if rel == "pack-inputs.sha256":

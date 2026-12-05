@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   euroOfficeDocumentType,
   canSaveOfficeExt,
@@ -813,7 +813,12 @@ describe("editor modified-flag helpers", () => {
 });
 
 describe("loadEuroOfficeDocsApi", () => {
+  beforeEach(() => {
+    vi.mocked(apiFetch).mockReset();
+  });
+
   afterEach(() => {
+    vi.mocked(apiFetch).mockReset();
     document.querySelectorAll('script[data-luna-eurooffice="1"]').forEach((el) => el.remove());
     delete (/** @type {any} */ (window)).DocsAPI;
     delete (/** @type {any} */ (window)).__lunaTestObserved;

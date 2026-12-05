@@ -204,6 +204,8 @@ export default function EuroOfficeHost({
     // the unsupported-type branch (its "cannot open" error is a lie here).
     if (!driveId || !path) return;
     let cancelled = false;
+    let timedOut = false;
+    const isExpired = () => cancelled || timedOut;
     let editor = /** @type {{ destroyEditor?: () => void } | null} */ (null);
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timeoutId;
@@ -285,6 +287,7 @@ export default function EuroOfficeHost({
               return;
             }
           }
+          timedOut = true;
           setStatus((prev) => {
             if (prev !== "loading") return prev;
             setError("EuroOffice is taking too long to open. Close the file and try again.");
@@ -294,17 +297,18 @@ export default function EuroOfficeHost({
 
         let mounted = false;
         while (!mounted) {
+          if (isExpired()) return;
           if (session.key !== preparedKey) {
             await ensureOfficeBundle(driveId, path, session, source);
-            if (cancelled) return;
+            if (isExpired()) return;
             preparedKey = session.key;
           }
 
           try {
             mounted = await withEuroOfficeDocsApiLock(async () => {
-              if (cancelled) return false;
+              if (isExpired()) return false;
               const DocsAPI = await loadEuroOfficeDocsApi(session?.api_url);
-              if (cancelled) return false;
+              if (isExpired()) return false;
 
               userName =
                 user?.display_name ||
@@ -570,7 +574,7 @@ export default function EuroOfficeHost({
               !(loadErr instanceof EuroOfficeUnavailableError) ||
               !session?.api_url ||
               packVersionRetriedRef.current ||
-              cancelled
+              isExpired()
             ) {
               throw loadErr;
             }
@@ -578,7 +582,7 @@ export default function EuroOfficeHost({
             // (preparing its bundle if the server issued a new key, e.g. for a
             // read-only open) instead of discarding it and minting a third key.
             const refreshed = await createEuroOfficeSession(driveId, path, source);
-            if (cancelled) return;
+            if (isExpired()) return;
             if (!refreshed?.api_url || refreshed.api_url === session.api_url) {
               throw loadErr;
             }
@@ -586,7 +590,7 @@ export default function EuroOfficeHost({
             session = refreshed;
             continue;
           }
-          if (!mounted || cancelled) return;
+          if (!mounted || isExpired()) return;
         }
 
         // Returns true only when the file was actually serialized and
@@ -849,7 +853,7 @@ export default function EuroOfficeHost({
           );
         }
       } catch (err) {
-        if (cancelled) return;
+        if (isExpired()) return;
         // Pack missing or incomplete (DocsAPI or the x2t converter) — the
         // parent swaps in its install card rather than an error notice.
         if (err instanceof EuroOfficeUnavailableError && onUnavailableRef.current) {

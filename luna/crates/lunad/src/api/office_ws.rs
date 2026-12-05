@@ -201,9 +201,11 @@ pub async fn dispatch(
                 // The version segment carries the pack's content hash, so a
                 // versioned URL never changes meaning: cache it for good.
                 // Unversioned entrypoints (api.js, fonts-manifest.json, x2t)
-                // must revalidate so browser heuristic caching never pins an
-                // upgraded Luna to a previous pack's version string.
-                let cache_control = if version_seg.is_some() {
+                // and build metadata excluded from the version hash
+                // (pack-inputs.sha256) must revalidate so browser heuristic
+                // caching never pins stale data.
+                let is_metadata = tail == "pack-inputs.sha256";
+                let cache_control = if version_seg.is_some() && !is_metadata {
                     "public, max-age=31536000, immutable"
                 } else {
                     "no-cache"

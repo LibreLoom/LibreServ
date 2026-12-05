@@ -13,4 +13,7 @@ PACK_OUT_DIR="$build" PACK_WORK_DIR=/work sh "/luna/scripts/build-$PACK-pack.sh"
 rm -f "/packs/$PACK_FILE.key"
 mv -f "$build/$PACK_FILE" "/packs/$PACK_FILE"
 mv -f "$build/$PACK_FILE.sha256" "/packs/$PACK_FILE.sha256"
+if [ -s "$build/$PACK_FILE.inputs" ]; then
+	mv -f "$build/$PACK_FILE.inputs" "/packs/$PACK_FILE.inputs"
+fi
 printf '%s\n' "$PACK_KEY" > "/packs/$PACK_FILE.key"

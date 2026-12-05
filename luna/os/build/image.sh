@@ -41,6 +41,10 @@ ZSTD_LONG="${ZSTD_LONG:-}"
 _rootfs_build_id="$(cat "$ROOTFS/etc/luna-rootfs-build-id" 2>/dev/null || true)"
 [ "$_rootfs_build_id" != "building" ] \
     || { echo "rootfs build is currently in progress: wait for rootfs.sh to finish" >&2; exit 1; }
+if [ -n "${EXPECTED_ROOTFS_BUILD_ID:-}" ]; then
+    [ "$_rootfs_build_id" = "$EXPECTED_ROOTFS_BUILD_ID" ] \
+        || { echo "rootfs belongs to another build (expected $EXPECTED_ROOTFS_BUILD_ID, found ${_rootfs_build_id:-none})" >&2; exit 1; }
+fi
 _rootfs_inputs="$(cat "$ROOTFS/etc/luna-image-inputs" 2>/dev/null || true)"
 _rootfs_packs="$(cat "$ROOTFS/etc/luna-packs.sha256" 2>/dev/null || true)"
 _rootfs_eurooffice_inputs="$(cat "$ROOTFS/usr/share/luna/eurooffice/pack-inputs.sha256" 2>/dev/null || true)"

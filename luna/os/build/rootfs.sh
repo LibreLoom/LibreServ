@@ -15,8 +15,6 @@ PARTS="$HERE/../lib/build-rootfs.d"
 TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
 ROOTFS_DIR="${ROOTFS:-/rootfs}"
-mkdir -p "$ROOTFS_DIR/etc"
-printf 'building\n' > "$ROOTFS_DIR/etc/luna-rootfs-build-id"
 # shellcheck disable=SC2012
 cat $(ls "$PARTS"/*.frag | sort) > "$TMP"
 /bin/sh "$TMP" "$@"
@@ -27,9 +25,11 @@ sh "$HERE/validate-rootfs.sh" "$ROOTFS_DIR"
 if [ -n "${OS_INPUT_HASH:-}" ]; then
     printf '%s\n' "$OS_INPUT_HASH" > "$ROOTFS_DIR/etc/luna-image-inputs"
 fi
-# Mark the rootfs build complete with a unique ID so image.sh detects any
-# concurrent rootfs refresh while mkfs.ext4 reads /rootfs.
-if [ -r /proc/sys/kernel/random/uuid ]; then
+# Mark the rootfs build complete with the caller's build ID (or a fresh unique
+# ID) so image.sh verifies it packages this exact build's settled rootfs.
+if [ -n "${ROOTFS_BUILD_ID:-}" ]; then
+    printf '%s\n' "$ROOTFS_BUILD_ID" > "$ROOTFS_DIR/etc/luna-rootfs-build-id"
+elif [ -r /proc/sys/kernel/random/uuid ]; then
     cat /proc/sys/kernel/random/uuid > "$ROOTFS_DIR/etc/luna-rootfs-build-id"
 else
     printf '%s-%s\n' "$(date -u +%s)" "$$" > "$ROOTFS_DIR/etc/luna-rootfs-build-id"
