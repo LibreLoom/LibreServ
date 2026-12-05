@@ -1,4 +1,4 @@
-import { memo, useMemo } from "react";
+import { memo, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 import {
   Check,
@@ -28,7 +28,7 @@ import PrivateBadge from "../private/PrivateBadge.jsx";
 import BackupNotes from "../protect/BackupNotes.jsx";
 import { backupStatus, backupWaitingReason } from "../../lib/backupRows.js";
 import PausedByLockNote from "../protect/PausedByLockNote.jsx";
-import { canOpenRow, displayNameOf } from "./fileRowUtils.js";
+import { canOpenRow, displayNameOf, forwardRowClick, isRowOpenTarget } from "./fileRowUtils.js";
 import { warmTextEditor } from "./editorWarm.js";
 
 /**
@@ -51,6 +51,7 @@ function FileRow({
   pickBlocked = false,
   multiSelect,
   linkNavigation,
+  canOpenFile = true,
   // False for callback-only file rows (Backups versions), which the link's
   // URL would otherwise open in the viewer as well.
   fileOpensViewer = true,
@@ -108,8 +109,9 @@ function FileRow({
   // it before measuring anything (see VirtualRowWindow).
   const padY = dense ? "py-2 min-h-11" : "py-2.5 min-h-12";
 
-  const openable = canOpenRow(entry, displayName, trashView);
+  const openable = canOpenFile && canOpenRow(entry, displayName, trashView);
   const isDir = entry.kind === "dir";
+  const rowOpens = isDir || openable;
   // A text-ish file will open in the CodeMirror editor; fetch that chunk as
   // soon as the pointer says this row is the likely target.
   const warmsEditor = !isDir && openable
@@ -288,25 +290,57 @@ function FileRow({
       <span className="font-mono text-sm truncate">{displayName}</span>
     </>
   );
-  // Folders warm their listing before the click; mouse hover waits a beat,
-  // press/keyboard focus fetch at once.
-  const prefetchProps = isDir
+  // The name control owns every way to open a row: a router link for folders,
+  // the viewer for files, and the haptic and prefetch that go with them. A
+  // click on the rest of the row delegates to it instead of repeating that
+  // logic, so keyboard and pointer paths stay identical.
+  const nameRef = useRef(null);
+  function handleRowClick(event) {
+    forwardRowClick(event, nameRef.current);
+  }
+
+  // Folders warm their listing before the click: mouse hover anywhere on the
+  // row waits a beat, while immediate press/focus prefetch stays scoped to the
+  // name control and eligible empty-row presses (not checkboxes, actions, or
+  // portaled sheets).
+  const rowPrefetchProps = isDir
     ? {
-      onPointerEnter: (e) => { if (e.pointerType === "mouse") api.prefetchFolder(fullPath); },
-      onPointerLeave: () => api.cancelPrefetch(),
+      onPointerEnter: (e) => {
+        if (e.pointerType === "mouse" && e.currentTarget.contains(/** @type {Node|null} */ (e.target))) {
+          api.prefetchFolder(fullPath);
+        }
+      },
+      onPointerLeave: (e) => {
+        if (e.currentTarget.contains(/** @type {Node|null} */ (e.target))) {
+          api.cancelPrefetch();
+        }
+      },
+      onPointerDown: (e) => {
+        if (isRowOpenTarget(e)) api.prefetchFolder(fullPath, true);
+      },
+    }
+    : warmsEditor
+      ? {
+        onPointerEnter: (e) => {
+          if (e.currentTarget.contains(/** @type {Node|null} */ (e.target))) {
+            warmTextEditor();
+          }
+        },
+      }
+      : {};
+  const namePrefetchProps = isDir
+    ? {
       onPointerDown: () => api.prefetchFolder(fullPath, true),
       onFocus: () => api.prefetchFolder(fullPath, true),
     }
     : warmsEditor
-      ? { onPointerEnter: () => warmTextEditor(), onFocus: () => warmTextEditor() }
+      ? { onFocus: () => warmTextEditor() }
       : {};
-  const linkClass = `flex items-center gap-2 min-w-0 ${fg} hover:underline`;
-  const buttonClass = `flex items-center gap-2 min-w-0 text-left ${fg} hover:underline`;
+  const linkClass = `flex items-center gap-2 min-w-0 ${fg} group-hover/open:underline`;
+  const buttonClass = `flex items-center gap-2 min-w-0 text-left ${fg} group-hover/open:underline`;
 
   let name;
-  if (isDir || openable) {
-    // URL-backed file rows are opened by the link alone. Callback-only rows
-    // (Backups versions) and non-link browsers still use the button.
+  if (rowOpens) {
     if (linkNavigation && (isDir || fileOpensViewer)) {
       name = (
         <Link
@@ -317,12 +351,13 @@ function FileRow({
           // Folder links keep their push.
           replace={!isDir}
           draggable={false}
+          ref={nameRef}
           className={linkClass}
-          {...prefetchProps}
           onClick={isDir ? undefined : (event) => {
             if (event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
             haptic("medium");
           }}
+          {...namePrefetchProps}
         >
           {label}
         </Link>
@@ -332,9 +367,10 @@ function FileRow({
         <button
           type="button"
           draggable={false}
+          ref={nameRef}
           className={buttonClass}
-          {...prefetchProps}
           onClick={() => api.openEntry(ctx)}
+          {...namePrefetchProps}
         >
           {label}
         </button>
@@ -363,17 +399,11 @@ function FileRow({
         // may ever paint. Selection and drop-target states own the
         // whole row color, so the stripe is omitted there rather
         // than stacked under them (two bg-* utilities resolve by
-        // stylesheet order, not class order). Middle rows clip to
-        // the padding box so the translucent divider always blends
-        // over the card behind it instead of being tinted by the
-        // stripe/selection color. The last row has no divider — its
-        // border is transparent only to keep every row one height —
-        // so it clips to the border box and keeps the fill through
-        // to the card's rounded edge. Its 1px negative bottom margin
-        // lets that fill overhang the list by the pixel the card's
-        // height rounding can add, so no card-colored sliver shows
-        // under a striped last row.
-        `${isLast ? "bg-clip-border -mb-px" : "bg-clip-padding"} ${isDrop ? "bg-current/10" : isSelected ? selectedBg : striped ? stripeBg : cardSurface} ${fg}`,
+        // stylesheet order, not class order). bg-clip-padding keeps
+        // the fill out of the border box, so the translucent
+        // divider always blends over the card behind it instead of
+        // being tinted by the stripe/selection color.
+        `bg-clip-padding ${isDrop ? "bg-current/10" : isSelected ? selectedBg : striped ? stripeBg : cardSurface} ${fg}`,
         // One outline: the drop ring replaces the row separator
         // (border-b kept transparent so the row height doesn't
         // shift). The last row always rounds to hug the card's
@@ -389,10 +419,12 @@ function FileRow({
         // spacer after it, so the flag says it explicitly.
         isLast ? "rounded-b-large-element" : "",
         "motion-safe:transition-colors",
-        canDragRow ? "cursor-grab active:cursor-grabbing select-none" : "",
+        canDragRow ? "cursor-grab active:cursor-grabbing select-none" : rowOpens ? "cursor-pointer" : "",
       ].filter(Boolean).join(" ")}
       draggable={canDragRow}
+      onClick={rowOpens ? handleRowClick : undefined}
       onDragStart={(e) => api.dragStart(ctx, e)}
+      {...rowPrefetchProps}
       {...dropProps}
     >
       {!isPicker && multiSelect ? (
@@ -416,7 +448,7 @@ function FileRow({
         </div>
       ) : null}
 
-      <div className="flex items-center gap-2 flex-1 min-w-0">
+      <div className={`${rowOpens ? "group/open " : ""}flex items-center gap-2 flex-1 min-w-0`}>
         {backup ? (
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">

@@ -6,6 +6,12 @@ import FileRow from "./FileRow.jsx";
 
 const api = new Proxy({}, { get: () => vi.fn() });
 
+function apiWith(overrides) {
+  return new Proxy(overrides, {
+    get: (target, key) => (key in target ? target[key] : vi.fn()),
+  });
+}
+
 function LocationProbe() {
   const location = useLocation();
   const navigationType = useNavigationType();
@@ -107,6 +113,124 @@ describe("FileRow", () => {
     renderRow({ renderRowActions: () => <button type="button">Explorer action</button> });
     expect(screen.getByText("Explorer action")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Actions for a.txt" })).not.toBeInTheDocument();
+  });
+
+  it("opens a file when its row is clicked outside the name", async () => {
+    const openFile = vi.fn();
+    const rowApi = apiWith({ openFile });
+    const { container } = renderRow({ api: rowApi, fileHref: () => "/files/d1?file=a.txt" });
+    await userEvent.click(container.querySelector('[data-file-path="a.txt"]'));
+    expect(openFile).not.toHaveBeenCalled();
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/files\/d1\?file=a\.txt$/);
+    expect(screen.getByTestId("navigation-type")).toHaveTextContent("REPLACE");
+  });
+
+  it("opens only once when the name itself is clicked", async () => {
+    const openFile = vi.fn();
+    const rowApi = apiWith({ openFile });
+    renderRow({ api: rowApi, fileHref: () => "/files/d1?file=a.txt" });
+    await userEvent.click(screen.getByRole("link", { name: "a.txt" }));
+    expect(openFile).not.toHaveBeenCalled();
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/files\/d1\?file=a\.txt$/);
+    expect(screen.getByTestId("navigation-type")).toHaveTextContent("REPLACE");
+  });
+
+  it("does not open when a checkbox or row action is clicked", async () => {
+    const openFile = vi.fn();
+    const rowApi = apiWith({ openFile });
+    renderRow({ multiSelect: true, api: rowApi, fileHref: () => "/files/d1?file=a.txt" });
+    await userEvent.click(screen.getByLabelText("Select a.txt"));
+    await userEvent.click(screen.getByRole("button", { name: "Copy a.txt" }));
+    expect(openFile).not.toHaveBeenCalled();
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+  });
+
+  it("follows a folder row's link when the row is clicked outside the name", async () => {
+    const { container } = renderRow({
+      entry: { name: "album", kind: "dir", caps: "" },
+      fullPath: "album",
+      folderHref: () => "/album",
+    });
+    await userEvent.click(container.querySelector('[data-file-path="album"]'));
+    expect(screen.getByTestId("location").textContent).toBe("/album");
+  });
+
+  it("does not open when clicking inside a portaled phone action sheet", async () => {
+    const openFile = vi.fn();
+    const rowApi = apiWith({ openFile });
+    renderRow({
+      isSmUp: false,
+      api: rowApi,
+      fileHref: () => "/files/d1?file=a.txt",
+      renderRowSheetActions: () => <div>Sheet body</div>,
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Actions for a.txt" }));
+    await userEvent.click(await screen.findByText("Sheet body"));
+    expect(openFile).not.toHaveBeenCalled();
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+  });
+
+  it("ignores modified clicks on blank row space so the current tab does not navigate", () => {
+    const openFile = vi.fn();
+    const rowApi = apiWith({ openFile });
+    const { container: fileContainer } = renderRow({ api: rowApi, fileHref: () => "/files/d1?file=a.txt" });
+    const fileRow = fileContainer.querySelector('[data-file-path="a.txt"]');
+    for (const mod of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }]) {
+      fireEvent.click(fileRow, mod);
+    }
+    expect(openFile).not.toHaveBeenCalled();
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+
+    const { container: dirContainer } = renderRow({
+      entry: { name: "album", kind: "dir", caps: "" },
+      fullPath: "album",
+      folderHref: () => "/album",
+    });
+    const dirRow = dirContainer.querySelector('[data-file-path="album"]');
+    for (const mod of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }]) {
+      fireEvent.click(dirRow, mod);
+    }
+    expect(screen.getByTestId("location").textContent).toBe("/");
+  });
+
+  it("does not activate file rows when the caller cannot open files", async () => {
+    const openEntry = vi.fn();
+    const openFile = vi.fn();
+    const rowApi = apiWith({ openEntry, openFile });
+    const { container } = renderRow({
+      isPicker: true,
+      pickerMode: "file",
+      linkNavigation: false,
+      canOpenFile: false,
+      api: rowApi,
+    });
+    expect(screen.queryByRole("button", { name: "a.txt" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "a.txt" })).not.toBeInTheDocument();
+    await userEvent.click(container.querySelector('[data-file-path="a.txt"]'));
+    expect(openEntry).not.toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("scopes immediate folder prefetch to the name control and empty row presses", () => {
+    const prefetchFolder = vi.fn();
+    const rowApi = apiWith({ prefetchFolder });
+    const { container } = renderRow({
+      entry: { name: "album", kind: "dir", caps: "" },
+      fullPath: "album",
+      folderHref: () => "/album",
+      api: rowApi,
+    });
+    const copyBtn = screen.getByRole("button", { name: "Copy album" });
+    fireEvent.pointerDown(copyBtn);
+    fireEvent.focus(copyBtn);
+    expect(prefetchFolder).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(container.querySelector('[data-file-path="album"]'));
+    expect(prefetchFolder).toHaveBeenCalledWith("album", true);
+    prefetchFolder.mockClear();
+
+    fireEvent.focus(screen.getByRole("link", { name: "album" }));
+    expect(prefetchFolder).toHaveBeenCalledWith("album", true);
   });
 
   it("opens a URL-backed file through the link alone with one replace", () => {
