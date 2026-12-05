@@ -15,6 +15,13 @@ OUT="${OUT:-$OSDIR/dist}"
 ARCH="${ARCH:-x86_64}"
 
 luna_need_podman
+mkdir -p "$OUT"
+# Serialize concurrent writers targeting the same OUT directory and recheck
+# freshness under that lock so two runs never race scratch files or sidecars.
+if command -v flock >/dev/null 2>&1; then
+	exec 8>"$OUT/.luna-image-$ARCH.lock"
+	flock -x 8
+fi
 if luna_os_image_current "$OUT"; then
 	echo "OS image is up to date for these inputs: $OUT/luna-os-$ARCH.img.zst"
 	exit 0
@@ -22,13 +29,19 @@ fi
 podman volume exists "$LUNA_ROOTFS_VOLUME" || luna_die "no rootfs yet: run os/build-rootfs.sh first"
 
 IMAGE="$(luna_build_image os "$OSDIR/build/Containerfile.os" "ALPINE_IMAGE=$ALPINE_IMAGE" "KERNEL_RECIPE=$(luna_kernel_recipe)")"
-mkdir -p "$OUT"
+if command -v flock >/dev/null 2>&1; then
+	exec 9>"$(luna_rootfs_lock_path)"
+	flock -s 9
+fi
 echo "==> OS slot image (ext4 + zstd)"
 podman run --rm --security-opt label=disable --memory "$LUNA_BUILD_MEMORY" \
 	-v "$OSDIR:/luna/os:ro" \
 	-v "$LUNA_ROOTFS_VOLUME:/rootfs:ro" \
 	-v "$OUT:/out" \
 	-e ARCH="$ARCH" -e OS_INPUT_HASH="$(luna_os_input_hash)" \
+	-e EXPECTED_EUROOFFICE_PACK_INPUTS="$(luna_eurooffice_source_inputs)" \
+	-e EXPECTED_PACK_CHECKSUMS="$(luna_expected_pack_checksums "${LUNA_PACKS_DIR:-$OSDIR/dist}")" \
+	${EXPECTED_ROOTFS_BUILD_ID:+-e EXPECTED_ROOTFS_BUILD_ID="$EXPECTED_ROOTFS_BUILD_ID"} \
 	${SIZE_MB:+-e SIZE_MB="$SIZE_MB"} \
 	${ZSTD_THREADS:+-e ZSTD_THREADS="$ZSTD_THREADS"} \
 	${ZSTD_LEVEL:+-e ZSTD_LEVEL="$ZSTD_LEVEL"} \

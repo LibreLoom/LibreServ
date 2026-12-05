@@ -133,7 +133,7 @@ function applyAnswerQuery(params, query = {}) {
  *   stat: (driveId: string, path: string) => Promise<object>,
  *   fetchBytes: (driveId: string, path: string, signal?: AbortSignal) => Promise<ArrayBuffer>,
  *   fetchText: (driveId: string, path: string, signal?: AbortSignal) => Promise<string>,
- *   saveFile: (driveId: string, path: string, name: string, blob: Blob, opts?: { headers?: object, coverage?: number }) => Promise<unknown>,
+ *   saveFile: (driveId: string, path: string, name: string, blob: Blob, opts?: { headers?: object, coverage?: number, signal?: AbortSignal }) => Promise<unknown>,
  *   mkdir: (driveId: string, path: string, opts?: { private?: boolean }) => Promise<unknown>,
  *   createFile: (driveId: string, path: string, opts?: { private?: boolean }) => Promise<unknown>,
  *   rename: (driveId: string, path: string, newName: string) => Promise<unknown>,
@@ -291,7 +291,7 @@ export const driveSource = {
     await postForm(
       `/api/v1/drives/${driveId}/files/upload?path=${encodeURIComponent(folder)}&overwrite=1${coverage}`,
       form,
-      { headers: opts.headers },
+      { headers: opts.headers, ...(opts.signal ? { signal: opts.signal } : {}) },
     );
   },
   mkdir: (driveId, path, opts) =>

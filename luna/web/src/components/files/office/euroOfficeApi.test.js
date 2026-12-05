@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   euroOfficeDocumentType,
   canSaveOfficeExt,
@@ -12,6 +12,7 @@ import {
   x2tConvert,
   ensureOfficeBundle,
   saveEuroOfficeDocument,
+  downloadEuroOfficeDocument,
   EuroOfficeUnavailableError,
 } from "./euroOfficeApi.js";
 import { apiFetch, putBinary } from "../../../lib/api.js";
@@ -714,6 +715,75 @@ describe("ensureOfficeBundle", () => {
       ensureOfficeBundle("d1", "a/Letter.rtf", session),
     ).rejects.toThrow("Couldn't reach Luna");
   });
+
+  it("gives every converter HEAD probe the full probe deadline (not array indices)", async () => {
+    globalThis.Worker = /** @type {any} */ (MockWorker);
+    MockWorker.fail = "x2t exit 4";
+    vi.mocked(apiFetch).mockImplementation(async (url, opts) => {
+      const u = String(url);
+      if (opts?.method === "HEAD") {
+        if (u.startsWith("/eurooffice/")) {
+          await new Promise((resolve, reject) => {
+            const t = setTimeout(resolve, 15);
+            opts.signal?.addEventListener("abort", () => {
+              clearTimeout(t);
+              reject(new DOMException("aborted", "AbortError"));
+            });
+          });
+          return new Response(null, {
+            status: 200,
+            headers: { "Content-Type": "text/javascript" },
+          });
+        }
+        return new Response(null, { status: 404 });
+      }
+      return new Response(new Uint8Array([1, 2, 3]));
+    });
+    await expect(
+      ensureOfficeBundle("d1", "a/Letter.rtf", session),
+    ).rejects.toThrow("couldn't convert this file");
+  });
+
+  it("respawns the x2t worker at the session's versioned pack URL when api_url changes", async () => {
+    /** @type {string[]} */
+    const spawned = [];
+    let terminated = 0;
+    class TrackingWorker extends MockWorker {
+      /** @param {string} url */
+      constructor(url) {
+        super();
+        spawned.push(url);
+      }
+      terminate() {
+        terminated += 1;
+      }
+    }
+    const prevWorker = globalThis.Worker;
+    globalThis.Worker = /** @type {any} */ (TrackingWorker);
+    MockWorker.fail = null;
+    MockWorker.reply = { out: new Uint8Array([7, 7, 7]), media: {} };
+    try {
+      await x2tConvert(
+        "in.docx",
+        "Editor.bin",
+        new Uint8Array([1, 2]),
+        "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js",
+      );
+      await x2tConvert(
+        "in.docx",
+        "Editor.bin",
+        new Uint8Array([1, 2]),
+        "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js",
+      );
+      expect(spawned).toEqual([
+        "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/x2t/office-x2t-worker.js",
+        "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/x2t/office-x2t-worker.js",
+      ]);
+      expect(terminated).toBeGreaterThanOrEqual(1);
+    } finally {
+      globalThis.Worker = prevWorker;
+    }
+  });
 });
 
 describe("saveEuroOfficeDocument source roundtrip", () => {
@@ -730,6 +800,7 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
   });
 
   afterEach(() => {
+    vi.mocked(apiFetch).mockReset();
     vi.mocked(putBinary).mockReset();
     MockWorker.fail = null;
     MockWorker.reply = { out: new Uint8Array([7, 7, 7]), media: {} };
@@ -762,6 +833,206 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
     }
     expect(String(puts[puts.length - 1][0])).toContain("Editor.bin?coverage=7");
   });
+
+  it("falls back to the unversioned x2t worker on save and download if the session's pack rolled", async () => {
+    const staleUrl =
+      "/eurooffice/9.3.4-deadbeefdeadbeefdeadbeefdeadbeef/web-apps/apps/api/documents/api.js";
+    /** @type {string[]} */
+    const spawned = [];
+    class PackRollWorker {
+      /** @param {string} url */
+      constructor(url) {
+        this.url = url;
+        this.onmessage = null;
+        this.onerror = null;
+        spawned.push(url);
+      }
+      postMessage(msg, transfer) {
+        for (const buf of transfer ?? []) buf.transfer?.();
+        queueMicrotask(() => {
+          if (this.url.includes("deadbeef")) {
+            this.onerror?.({ message: "404" });
+          } else {
+            this.onmessage?.({
+              data: { id: msg.id, ok: true, out: new Uint8Array([4, 2]), media: {} },
+            });
+          }
+        });
+      }
+      terminate() {}
+    }
+    globalThis.Worker = /** @type {any} */ (PackRollWorker);
+    vi.mocked(apiFetch).mockResolvedValueOnce(new Response(null, { status: 404 }));
+    const saveFile = vi.fn(async () => {});
+    const source = /** @type {any} */ ({ saveFile });
+
+    await expect(
+      saveEuroOfficeDocument(
+        iframe,
+        "d1",
+        { ...session, api_url: staleUrl },
+        "Report.docx",
+        "docs",
+        1,
+        source,
+      ),
+    ).resolves.toEqual({ bytes: 2 });
+    expect(spawned).toEqual([
+      "/eurooffice/9.3.4-deadbeefdeadbeefdeadbeefdeadbeef/x2t/office-x2t-worker.js",
+      "/eurooffice/x2t/office-x2t-worker.js",
+    ]);
+
+    // Subsequent download for the same stale session reuses the unversioned
+    // worker directly without thrashing back to the retired URL.
+    const createSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test");
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    try {
+      await downloadEuroOfficeDocument(iframe, "Report.docx", "docx", staleUrl);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(spawned).toHaveLength(2);
+    } finally {
+      clickSpy.mockRestore();
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
+  });
+
+  it("terminates an in-flight worker on abort so recovery conversions proceed immediately", async () => {
+    let terminated = 0;
+    let spawnedCount = 0;
+    /** @type {(() => void) | null} */
+    let startedFirst = null;
+    /** @type {(() => void) | null} */
+    let startedSecond = null;
+    /** @type {(() => void) | null} */
+    let finishSecond = null;
+    /** @type {any} */
+    let firstWorker = null;
+    class HangingThenWorkingWorker {
+      constructor() {
+        this.instance = ++spawnedCount;
+        this.onmessage = null;
+        this.onerror = null;
+        if (this.instance === 1) firstWorker = this;
+      }
+      postMessage(msg, transfer) {
+        for (const buf of transfer ?? []) buf.transfer?.();
+        if (this.instance === 1) {
+          startedFirst?.();
+          // Intentionally never replies — simulates a hung conversion.
+          return;
+        }
+        finishSecond = () => {
+          this.onmessage?.({
+            data: { id: msg.id, ok: true, out: new Uint8Array([9, 8]), media: {} },
+          });
+        };
+        startedSecond?.();
+      }
+      terminate() {
+        terminated += 1;
+      }
+    }
+    globalThis.Worker = /** @type {any} */ (HangingThenWorkingWorker);
+    const saveFile = vi.fn(async () => {});
+    const source = /** @type {any} */ ({ saveFile });
+    const ctrl = new AbortController();
+    const slowUrl =
+      "/eurooffice/9.3.4-11111111111111111111111111111111/web-apps/apps/api/documents/api.js";
+    const firstDispatched = new Promise((r) => {
+      startedFirst = () => r(undefined);
+    });
+    const secondDispatched = new Promise((r) => {
+      startedSecond = () => r(undefined);
+    });
+
+    const savePromise = saveEuroOfficeDocument(
+      iframe,
+      "d1",
+      { ...session, api_url: slowUrl },
+      "Report.docx",
+      "docs",
+      1,
+      source,
+      ctrl.signal,
+    );
+    await firstDispatched;
+    const staleOnError = firstWorker.onerror;
+    ctrl.abort();
+    await expect(savePromise).rejects.toThrow("Saving took too long");
+    expect(terminated).toBe(1);
+    expect(firstWorker.onerror).toBeNull();
+    expect(saveFile).not.toHaveBeenCalled();
+    expect(vi.mocked(putBinary)).not.toHaveBeenCalled();
+
+    // Immediately after abort, a queued recovery conversion spawns a fresh
+    // worker; even a late error callback captured from the terminated worker
+    // firing while the replacement conversion is in flight must not cancel or
+    // terminate its replacement.
+    const nextConvPromise = x2tConvert(
+      "Editor.bin",
+      "download.docx",
+      new Uint8Array([1, 2]),
+      slowUrl,
+    );
+    await secondDispatched;
+    staleOnError?.({ message: "late boot error" });
+    finishSecond?.();
+    const nextConv = await nextConvPromise;
+    expect(nextConv.out).toEqual(new Uint8Array([9, 8]));
+    expect(spawnedCount).toBe(2);
+    expect(terminated).toBe(1);
+
+    // A queued conversion whose signal is already aborted skips posting work
+    // to the worker altogether, and an active save forwards its signal to
+    // source.saveFile.
+    const postSpy = vi.fn();
+    class SpyWorker extends MockWorker {
+      postMessage(msg, transfer) {
+        postSpy(msg);
+        super.postMessage(msg, transfer);
+      }
+    }
+    globalThis.Worker = /** @type {any} */ (SpyWorker);
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort();
+    await expect(
+      x2tConvert(
+        "Editor.bin",
+        "out.docx",
+        new Uint8Array([1, 2]),
+        "/eurooffice/9.3.4-22222222222222222222222222222222/web-apps/apps/api/documents/api.js",
+        alreadyAborted.signal,
+      ),
+    ).rejects.toThrow("Conversion aborted");
+    expect(postSpy).not.toHaveBeenCalled();
+
+    const liveCtrl = new AbortController();
+    await saveEuroOfficeDocument(
+      iframe,
+      "d1",
+      {
+        ...session,
+        api_url:
+          "/eurooffice/9.3.4-22222222222222222222222222222222/web-apps/apps/api/documents/api.js",
+      },
+      "Report.docx",
+      "docs",
+      2,
+      source,
+      liveCtrl.signal,
+    );
+    expect(saveFile).toHaveBeenCalledWith(
+      "d1",
+      "docs/Report.docx",
+      "Report.docx",
+      expect.any(Blob),
+      { signal: liveCtrl.signal },
+    );
+  });
 });
 
 describe("editor modified-flag helpers", () => {
@@ -781,5 +1052,140 @@ describe("editor modified-flag helpers", () => {
     expect(getEuroOfficeHistoryIndex(iframe)).toBe(7);
     expect(getEuroOfficeHistoryIndex(null)).toBeNull();
     expect(() => resetEuroOfficeModified(null)).not.toThrow();
+  });
+});
+
+describe("loadEuroOfficeDocsApi", () => {
+  beforeEach(() => {
+    vi.mocked(apiFetch).mockReset();
+  });
+
+  afterEach(() => {
+    vi.mocked(apiFetch).mockReset();
+    document.querySelectorAll('script[data-luna-eurooffice="1"]').forEach((el) => el.remove());
+    delete (/** @type {any} */ (window)).DocsAPI;
+    delete (/** @type {any} */ (window)).__lunaTestObserved;
+  });
+
+  /** @param {string} body */
+  function jsRes(body) {
+    return new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/javascript" },
+    });
+  }
+
+  it("serializes overlapping loads across version changes so the newer script wins", async () => {
+    const { loadEuroOfficeDocsApi } = await import("./euroOfficeApi.js");
+    const urlA = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
+    const urlB = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";
+    /** @type {(res: Response) => void} */
+    let resolveA = () => {};
+    /** @type {(res: Response) => void} */
+    let resolveB = () => {};
+    vi.mocked(apiFetch)
+      .mockImplementationOnce(() => new Promise((r) => { resolveA = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveB = r; }));
+
+    const pA = loadEuroOfficeDocsApi(urlA);
+    const pB = loadEuroOfficeDocsApi(urlB);
+
+    // Only version A's fetch has started while A is in flight.
+    expect(vi.mocked(apiFetch)).toHaveBeenCalledTimes(1);
+    resolveA(jsRes(`window.DocsAPI = { version: "A", DocEditor: function A() {} };`));
+    const apiA = await pA;
+    expect(apiA.version).toBe("A");
+    expect(document.querySelector('script[data-luna-eurooffice="1"]')?.getAttribute("src")).toBe(urlA);
+
+    await vi.waitFor(() => expect(vi.mocked(apiFetch)).toHaveBeenCalledTimes(2));
+    resolveB(jsRes(`window.DocsAPI = { version: "B", DocEditor: function B() {} };`));
+    const apiB = await pB;
+    expect(apiB.version).toBe("B");
+    expect((/** @type {any} */ (window)).DocsAPI.version).toBe("B");
+    expect(document.querySelector('script[data-luna-eurooffice="1"]')?.getAttribute("src")).toBe(urlB);
+  });
+
+  it("keeps the script tag matching DocsAPI across construction under withEuroOfficeDocsApiLock", async () => {
+    const { loadEuroOfficeDocsApi, withEuroOfficeDocsApiLock } = await import("./euroOfficeApi.js");
+    const urlA = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
+    const urlB = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";
+    (/** @type {any} */ (window)).__lunaTestObserved = [];
+    /** @type {(res: Response) => void} */
+    let resolveA = () => {};
+    /** @type {(res: Response) => void} */
+    let resolveB = () => {};
+    vi.mocked(apiFetch)
+      .mockImplementationOnce(() => new Promise((r) => { resolveA = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveB = r; }));
+
+    const pA = withEuroOfficeDocsApiLock(async () => {
+      const api = await loadEuroOfficeDocsApi(urlA);
+      new api.DocEditor();
+    });
+    const pB = withEuroOfficeDocsApiLock(async () => {
+      const api = await loadEuroOfficeDocsApi(urlB);
+      new api.DocEditor();
+    });
+
+    await vi.waitFor(() => expect(vi.mocked(apiFetch)).toHaveBeenCalledTimes(1));
+    resolveA(
+      jsRes(`window.DocsAPI = { DocEditor: function() {
+        var s = document.querySelector('script[data-luna-eurooffice="1"]');
+        window.__lunaTestObserved.push("A:" + (s && s.getAttribute("src")));
+      }};`),
+    );
+    await pA;
+
+    await vi.waitFor(() => expect(vi.mocked(apiFetch)).toHaveBeenCalledTimes(2));
+    resolveB(
+      jsRes(`window.DocsAPI = { DocEditor: function() {
+        var s = document.querySelector('script[data-luna-eurooffice="1"]');
+        window.__lunaTestObserved.push("B:" + (s && s.getAttribute("src")));
+      }};`),
+    );
+    await pB;
+
+    expect((/** @type {any} */ (window)).__lunaTestObserved).toEqual([`A:${urlA}`, `B:${urlB}`]);
+  });
+
+  it("treats transient 503 responses as reachable rather than a missing pack", async () => {
+    const { isEuroOfficeApiUrlCurrent } = await import("./euroOfficeApi.js");
+    vi.mocked(apiFetch).mockResolvedValueOnce(
+      new Response("", { status: 503, headers: { "content-type": "text/plain" } }),
+    );
+    await expect(
+      isEuroOfficeApiUrlCurrent(
+        "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js",
+      ),
+    ).resolves.toBe(true);
+  });
+
+  it("aborts a stalled bootstrap before execution, preserves timeout, and releases the lock", async () => {
+    const { loadEuroOfficeDocsApi } = await import("./euroOfficeApi.js");
+    const urlA = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
+    const urlB = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";
+    let aborted = false;
+    vi.mocked(apiFetch)
+      .mockImplementationOnce(
+        (_u, opts) =>
+          new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener("abort", () => {
+              aborted = true;
+              reject(new DOMException("aborted", "AbortError"));
+            });
+          }),
+      )
+      .mockResolvedValueOnce(jsRes(`window.DocsAPI = { version: "B", DocEditor: function B() {} };`));
+
+    const err = await loadEuroOfficeDocsApi(urlA, 20).catch((e) => e);
+    expect(aborted).toBe(true);
+    expect(err).not.toBeInstanceOf(EuroOfficeUnavailableError);
+    expect(String(err?.message)).toMatch(/took too long/i);
+
+    // Next load proceeds cleanly without the aborted version A ever executing.
+    const apiB = await loadEuroOfficeDocsApi(urlB, 1000);
+    expect(apiB.version).toBe("B");
+    expect((/** @type {any} */ (window)).DocsAPI.version).toBe("B");
+    expect(document.querySelector('script[data-luna-eurooffice="1"]')?.getAttribute("src")).toBe(urlB);
   });
 });

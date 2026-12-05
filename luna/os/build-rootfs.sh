@@ -37,6 +37,10 @@ echo "==> rootfs (volume $LUNA_ROOTFS_VOLUME)"
 # Build them first with `make eurooffice-pack drawio-pack models-pack`.
 PACKS_DIR="${LUNA_PACKS_DIR:-$ROOT/os/dist}"
 mkdir -p "$PACKS_DIR"
+if command -v flock >/dev/null 2>&1; then
+	exec 9>"$(luna_rootfs_lock_path)"
+	flock -x 9
+fi
 podman run --rm --security-opt label=disable --memory "$LUNA_BUILD_MEMORY" \
 	-v "$OSDIR:/luna/os:ro" \
 	-v "$(dirname "$BIN"):/in/lunad:ro" \
@@ -46,6 +50,8 @@ podman run --rm --security-opt label=disable --memory "$LUNA_BUILD_MEMORY" \
 	-v "$LUNA_CACHE_VOLUME:/cache" \
 	-e ARCH="$ARCH" -e LUNA_CACHE_DIR=/cache \
 	-e OS_INPUT_HASH="$(luna_os_input_hash)" \
+	-e EXPECTED_EUROOFFICE_PACK_INPUTS="$(luna_eurooffice_source_inputs)" \
+	${ROOTFS_BUILD_ID:+-e ROOTFS_BUILD_ID="$ROOTFS_BUILD_ID"} \
 	-e LUNAD_BIN="/in/lunad/$(basename "$BIN")" \
 	-e LUNA_CONSOLE_BIN="/in/console/$(basename "$CONSOLE_BIN")" \
 	${ALPINE_VERSION:+-e ALPINE_VERSION="$ALPINE_VERSION"} \

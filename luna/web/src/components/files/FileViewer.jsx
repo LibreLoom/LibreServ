@@ -441,6 +441,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
               onSaveStateChange={onSaveStateChange}
               onRegisterSave={onRegisterSave}
               onUnavailable={handleOfficeUnavailable}
+              requestClose={requestClose}
               missing={officeMissingView}
             />
           ) : frameView.isDiagram ? (

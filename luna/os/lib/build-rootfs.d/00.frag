@@ -20,6 +20,10 @@ fi
 # The volume itself is the mount point: empty it, keep the directory.
 mkdir -p "$ROOTFS"
 find "$ROOTFS" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+# Mark the build in progress right after emptying ROOTFS so a concurrent
+# image.sh never mistakes a half-assembled tree for a completed rootfs.
+mkdir -p "$ROOTFS/etc"
+printf 'building\n' > "$ROOTFS/etc/luna-rootfs-build-id"
 
 # Assemble the root filesystem with Alpine's own apk.
 # linux-lts depends on linux-firmware-any. The meta package linux-firmware

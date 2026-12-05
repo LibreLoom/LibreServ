@@ -5,8 +5,9 @@
 #   in:  the rootfs tree at ROOTFS (default /rootfs, read-only is fine)
 #   out: OUT/luna-os-x86_64.img.zst            the release asset, compressed once
 #        OUT/luna-os-x86_64.img.zst.sha256     "<hash>  luna-os-x86_64.img.zst"
-#        OUT/luna-os-x86_64.img.zst.inputs     OS_INPUT_HASH plus zstd=THREADS/LEVEL/LONG,
-#                                              when set (dev skip check reads both lines)
+#        OUT/luna-os-x86_64.img.zst.inputs     OS_INPUT_HASH, zstd=THREADS/LEVEL/LONG,
+#                                              eurooffice=<hash>, and packs=<checksums>
+#                                              when set (dev skip check)
 #   env: SIZE_MB (default: the A/B slot size from lib/disk.sh), ZSTD_THREADS,
 #        ZSTD_LEVEL, ZSTD_LONG (window log, optional), OS_INPUT_HASH
 #
@@ -34,22 +35,73 @@ ZSTD_LEVEL="${ZSTD_LEVEL:-19}"
 ZSTD_LONG="${ZSTD_LONG:-}"
 
 [ -d "$ROOTFS/boot" ] || { echo "missing rootfs at $ROOTFS: run the rootfs step first" >&2; exit 2; }
+# Capture rootfs stamps before validation and mkfs.ext4, then re-verify after
+# mkfs.ext4 so a concurrent rootfs refresh cannot slip into the ext4 image or
+# stamp the wrong pack checksums onto .inputs after compression.
+_rootfs_build_id="$(cat "$ROOTFS/etc/luna-rootfs-build-id" 2>/dev/null || true)"
+[ "$_rootfs_build_id" != "building" ] \
+    || { echo "rootfs build is currently in progress: wait for rootfs.sh to finish" >&2; exit 1; }
+if [ -n "${EXPECTED_ROOTFS_BUILD_ID:-}" ]; then
+    [ "$_rootfs_build_id" = "$EXPECTED_ROOTFS_BUILD_ID" ] \
+        || { echo "rootfs belongs to another build (expected $EXPECTED_ROOTFS_BUILD_ID, found ${_rootfs_build_id:-none})" >&2; exit 1; }
+fi
+_rootfs_inputs="$(cat "$ROOTFS/etc/luna-image-inputs" 2>/dev/null || true)"
+_rootfs_packs="$(cat "$ROOTFS/etc/luna-packs.sha256" 2>/dev/null || true)"
+_rootfs_eurooffice_inputs="$(cat "$ROOTFS/usr/share/luna/eurooffice/pack-inputs.sha256" 2>/dev/null || true)"
 if [ -n "${OS_INPUT_HASH:-}" ]; then
-    [ "$(cat "$ROOTFS/etc/luna-image-inputs" 2>/dev/null)" = "$OS_INPUT_HASH" ] \
+    [ "$_rootfs_inputs" = "$OS_INPUT_HASH" ] \
         || { echo "rootfs inputs changed: rebuild the rootfs before making the image" >&2; exit 1; }
+fi
+if [ -n "${EXPECTED_PACK_CHECKSUMS:-}" ]; then
+    for _want in $EXPECTED_PACK_CHECKSUMS; do
+        case " $_rootfs_packs " in
+            *" $_want "*) ;;
+            *)
+                echo "rootfs packs changed (${_want%%=*}): rebuild the rootfs before making the image" >&2
+                exit 1
+                ;;
+        esac
+    done
 fi
 sh "$OSDIR/build/validate-rootfs.sh" "$ROOTFS"
 mkdir -p "$OUT"
-# Scratch space for the raw image: next to the output so it never fills the
-# container's small writable layer.
-RAW="$OUT/.luna-os-$ARCH.img.tmp"
-IMGTMP="$OUT/.$NAME.tmp"
-trap 'rm -f "$RAW" "$IMGTMP"' EXIT
-rm -f "$RAW" "$IMGTMP"
+# Scratch space for the raw image: inside a lock-protected per-run directory on
+# OUT's filesystem so it never fills the container's writable layer and any
+# SIGKILLed run's temporaries are reclaimed on the next invocation.
+if command -v flock >/dev/null 2>&1; then
+	exec 6>"$OUT/.image-tmp-$ARCH.lock"
+	flock -x 6
+	for _old in "$OUT"/.tmp-image-"$ARCH".*; do
+		[ -d "$_old" ] || continue
+		if [ ! -e "$_old/.active.lock" ] || flock -n "$_old/.active.lock" true 2>/dev/null; then
+			rm -rf "$_old"
+		fi
+	done
+	TMPDIR_RUN="$(mktemp -d "$OUT/.tmp-image-$ARCH.XXXXXX")"
+	exec 7>"$TMPDIR_RUN/.active.lock"
+	flock -x 7
+	flock -u 6
+	exec 6>&-
+else
+	TMPDIR_RUN="$(mktemp -d "$OUT/.tmp-image-$ARCH.XXXXXX")"
+fi
+RAW="$TMPDIR_RUN/luna-os-$ARCH.img"
+IMGTMP="$TMPDIR_RUN/$NAME"
+SHATMP="$TMPDIR_RUN/$NAME.sha256"
+INTMP="$TMPDIR_RUN/$NAME.inputs"
+trap 'rm -rf "$TMPDIR_RUN"' EXIT
 
 truncate -s "${SIZE_MB}M" "$RAW"
 # e2fsprogs >= 1.47.4 requires a UUID for hash_seed (bare integers are rejected).
 mkfs.ext4 -q -F -L LUNA_A -E hash_seed=00000000-0000-4000-8000-000000000042 -d "$ROOTFS" "$RAW"
+# Verify the shared rootfs was not refreshed while mkfs.ext4 was reading it.
+if [ "$(cat "$ROOTFS/etc/luna-rootfs-build-id" 2>/dev/null || true)" != "$_rootfs_build_id" ] \
+    || [ "$(cat "$ROOTFS/etc/luna-image-inputs" 2>/dev/null || true)" != "$_rootfs_inputs" ] \
+    || [ "$(cat "$ROOTFS/etc/luna-packs.sha256" 2>/dev/null || true)" != "$_rootfs_packs" ] \
+    || [ "$(cat "$ROOTFS/usr/share/luna/eurooffice/pack-inputs.sha256" 2>/dev/null || true)" != "$_rootfs_eurooffice_inputs" ]; then
+    echo "rootfs changed while building the image: rebuild the image from a settled rootfs" >&2
+    exit 1
+fi
 # e2fsck must match the e2fsprogs that created the image; host tools may be
 # older and reject newer ext4 features.
 e2fsck -fn "$RAW" >/dev/null
@@ -70,8 +122,7 @@ zstd -t "$IMGTMP"
 rm -f "$RAW"
 
 SHA="$(sha256sum "$IMGTMP" | awk '{print $1}')"
-mv -f "$IMGTMP" "$OUT/$NAME"
-printf '%s  %s\n' "$SHA" "$NAME" > "$OUT/$NAME.sha256"
+printf '%s  %s\n' "$SHA" "$NAME" > "$SHATMP"
 # The dev wrappers pass OS_INPUT_HASH so they can skip an unchanged rebuild.
 # The release tool does not: it always builds the image.
 if [ -n "${OS_INPUT_HASH:-}" ]; then
@@ -80,8 +131,19 @@ if [ -n "${OS_INPUT_HASH:-}" ]; then
 		# Compression settings affect only this image, not the rootfs, so they
 		# live here instead of in the shared rootfs input hash.
 		printf 'zstd=%s/%s/%s\n' "$ZSTD_THREADS" "$ZSTD_LEVEL" "${ZSTD_LONG:-}"
-	} > "$OUT/$NAME.inputs"
-else
-	rm -f "$OUT/$NAME.inputs"
+		printf 'eurooffice=%s\n' "${EXPECTED_EUROOFFICE_PACK_INPUTS:-}"
+		printf 'packs=%s\n' "$_rootfs_packs"
+	} > "$INTMP"
+fi
+chmod 0644 "$IMGTMP" "$SHATMP"
+# Invalidate completion and checksum sidecars before replacing the image, then
+# publish the image, checksum, and finally .inputs so an interrupted publish
+# can never leave a stale sidecar matching an updated image.
+rm -f "$OUT/$NAME.inputs" "$OUT/$NAME.sha256"
+mv -f "$IMGTMP" "$OUT/$NAME"
+mv -f "$SHATMP" "$OUT/$NAME.sha256"
+if [ -n "${OS_INPUT_HASH:-}" ]; then
+	chmod 0644 "$INTMP"
+	mv -f "$INTMP" "$OUT/$NAME.inputs"
 fi
 printf 'built %s (%s MiB slot, %s bytes zstd, sha256 %s)\n' "$OUT/$NAME" "$SIZE_MB" "$(wc -c < "$OUT/$NAME" | tr -d ' ')" "$SHA"

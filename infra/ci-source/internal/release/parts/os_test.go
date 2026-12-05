@@ -235,11 +235,23 @@ func TestOSSpecs(t *testing.T) {
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		os.WriteFile(p, []byte("bin"), 0o755)
 	}
-	rootfs, err := osRootfsSpec(b)
+	for _, rel := range euroofficeSourceInputFiles {
+		writeTree(t, b.SrcDir, map[string]string{"luna/" + rel: rel})
+	}
+	for _, d := range packDefs {
+		writeTree(t, packsDir(b), map[string]string{d.file + ".sha256": "deadbeef_" + d.name + "  " + d.file + "\n"})
+	}
+	wantPackInputs, err := euroofficeSourceInputs(b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	image, err := osImageSpec(b)
+	wantPackSums := expectedPackChecksums(b)
+	wantBuildID := rootfsBuildID(b)
+	rootfs, err := osRootfsSpecWith(b, wantBuildID, wantPackSums)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := osImageSpecWith(b, wantBuildID, wantPackSums)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,8 +281,8 @@ func TestOSSpecs(t *testing.T) {
 	}
 	os.MkdirAll(filepath.Join(b.SrcDir, "luna", "os"), 0o755)
 	osdir := filepath.Join(b.SrcDir, "luna", "os") + ":/luna/os:ro"
-	check("rootfs", rootfs, "luna-os", osdir, engine.VolumePrefix+"luna-os-rootfs:/rootfs", engine.VolumePrefix+"luna-os-cache:/cache", "/in/lunad:ro", "/in/console:ro", "/in/packs:ro", "LUNAD_BIN")
-	check("image", image, "luna-os", osdir, engine.VolumePrefix+"luna-os-rootfs:/rootfs", b.PartOutDir("os")+":/out")
+	check("rootfs", rootfs, "luna-os", osdir, engine.VolumePrefix+"luna-os-rootfs:/rootfs", engine.VolumePrefix+"luna-os-cache:/cache", "/in/lunad:ro", "/in/console:ro", "/in/packs:ro", "LUNAD_BIN", "EXPECTED_EUROOFFICE_PACK_INPUTS="+wantPackInputs, "EXPECTED_PACK_CHECKSUMS="+wantPackSums, "ROOTFS_BUILD_ID="+wantBuildID)
+	check("image", image, "luna-os", osdir, engine.VolumePrefix+"luna-os-rootfs:/rootfs", b.PartOutDir("os")+":/out", "EXPECTED_EUROOFFICE_PACK_INPUTS="+wantPackInputs, "EXPECTED_PACK_CHECKSUMS="+wantPackSums, "EXPECTED_ROOTFS_BUILD_ID="+wantBuildID)
 	check("live", live, "luna-iso", osdir, engine.VolumePrefix+"luna-iso-cache:/cache", "LIVE_ONLY")
 	check("iso", iso, "luna-iso", osdir, payload+":/payload:ro", b.PartOutDir("installer")+":/out", engine.VolumePrefix+"luna-iso-cache:/cache")
 	if strings.Join(rootfs.Cmd, " ") != "sh /luna/os/build/rootfs.sh" || strings.Join(image.Cmd, " ") != "sh /luna/os/build/image.sh" ||
@@ -352,9 +364,19 @@ func TestPackKeyFollowsPins(t *testing.T) {
 		t.Fatal("pack current before it exists")
 	}
 	dir := packsDir(b)
-	writeTree(t, dir, map[string]string{d.file: "z", d.file + ".sha256": "h  " + d.file, d.file + ".key": k1 + "\n"})
+	// Legacy one-line .key records without a paired sha256= must miss cache.
+	writeTree(t, dir, map[string]string{d.file: "z", d.file + ".sha256": "deadbeef  " + d.file, d.file + ".key": k1 + "\n"})
+	if packCurrent(b, d, k1) {
+		t.Fatal("packCurrent accepted legacy one-line key without paired digest")
+	}
+	// A .key digest that disagrees with .sha256 must also miss cache.
+	writeTree(t, dir, map[string]string{d.file + ".key": k1 + "\nsha256=wrongdigest\n"})
+	if packCurrent(b, d, k1) {
+		t.Fatal("packCurrent accepted key whose digest disagreed with .sha256")
+	}
+	writeTree(t, dir, map[string]string{d.file + ".key": k1 + "\nsha256=deadbeef\n"})
 	if !packCurrent(b, d, k1) || packCurrent(b, d, "other") {
-		t.Fatal("packCurrent does not follow the key file")
+		t.Fatal("packCurrent does not follow the paired key record")
 	}
 }
 

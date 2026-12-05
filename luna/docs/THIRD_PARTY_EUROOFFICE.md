@@ -53,6 +53,22 @@ If you redistribute the pack, the same AGPL-3.0 obligations above apply to
 x2t.wasm: keep notices, offer the corresponding source (the linked repo +
 pinned tag), and keep this file with your distribution.
 
+## Extra bundled fonts
+
+The EuroOffice pack also bundles **Times Newer Roman** (Regular, Bold, Italic,
+and Bold Italic), fetched and verified by SHA-256 in
+`scripts/install-eurooffice-assets.sh`.
+
+- License: GNU General Public License v2.0 (GPL-2.0). The unmodified upstream
+  OTF font files and `TimesNewerLicense.pdf` ship in the pack at
+  `/eurooffice/core-fonts/times-newer-roman/`, and the web UI shows GNU's
+  verbatim GPL-2.0 text under **About -> Open source licenses**.
+- Attribution: MSCHF, derived from Nimbus Roman No.9 L by (URW)++ Design &
+  Development.
+- Upstream distribution: https://timesnewerroman.com/ (MSCHF distributes only
+  the OTF archive and license PDF and does not publish separate `makeotf`
+  build inputs).
+
 ## Luna’s own code
 
 Luna’s collab relay, file openers, and OOXML create stubs are part of Sol /

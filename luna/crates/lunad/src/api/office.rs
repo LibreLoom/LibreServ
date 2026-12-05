@@ -319,7 +319,7 @@ async fn prepare_session(
         )
     });
 
-    let mut res = Json(json!({
+    let mut payload = json!({
         "key": key,
         "title": title,
         "file_type": file_type,
@@ -332,8 +332,14 @@ async fn prepare_session(
             "id": user_id,
             "name": username,
         },
-    }))
-    .into_response();
+    });
+    if let Some(api_url) =
+        crate::api::office_ws::api_url(&crate::packs::dir(&state.data_dir, "eurooffice"))
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("api_url".to_string(), json!(api_url));
+    }
+    let mut res = Json(payload).into_response();
     // SameSite=Strict + per-open Path: the cookie only ever reaches this
     // session's own bundle URL, so an iframe can read without leaking the
     // credential into another open's requests.

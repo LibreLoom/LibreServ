@@ -18,9 +18,6 @@ export const EUROOFFICE_API_SRC = "/eurooffice/web-apps/apps/api/documents/api.j
 // The worker lives inside the pack: x2t.js resolves x2t.wasm relative to the
 // worker script's directory, so they must sit side by side.
 const WORKER_SRC = "/eurooffice/x2t/office-x2t-worker.js";
-// Everything the in-browser converter needs from the pack — checked when a
-// conversion fails so a half-installed pack isn't blamed on the file.
-const CONVERTER_ASSETS = [WORKER_SRC, "/eurooffice/x2t/x2t.js", "/eurooffice/x2t/x2t.wasm"];
 
 const LUNA_UNREACHABLE =
   "Couldn't reach Luna. Check this device's connection and try again.";
@@ -38,71 +35,197 @@ export class EuroOfficeUnavailableError extends Error {
   }
 }
 
+const PACK_PROBE_TIMEOUT_MS = 5_000;
+const DOCS_API_LOAD_TIMEOUT_MS = 30_000;
+
 /**
  * HEAD-probe a pack asset. Without the pack dir, lunad never mounts the
  * /eurooffice route and every pack path falls through to the SPA fallback —
  * which answers 200 text/html — so the content type, not the status, says
- * whether the file is really there.
+ * whether the file is really there. Only a real 404 or the SPA HTML fallback
+ * counts as `"missing"`; transient 5xx responses and aborted/timed-out probes
+ * count as `"unreachable"` so a brief outage never spends the pack-roll retry
+ * or surfaces the missing-pack card.
+ * @param {string} src
+ * @param {number} [timeoutMs]
  * @returns {Promise<"present" | "missing" | "unreachable">}
  */
-async function packAssetState(src) {
+async function packAssetState(src, timeoutMs = PACK_PROBE_TIMEOUT_MS) {
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
-    const res = await apiFetch(src, { method: "HEAD" });
+    const res = await apiFetch(src, {
+      method: "HEAD",
+      cache: "no-store",
+      ...(ctrl ? { signal: ctrl.signal } : {}),
+    });
     const type = res.headers.get("content-type") || "";
-    return res.ok && /javascript|wasm|octet-stream/i.test(type) ? "present" : "missing";
+    if (res.ok && /javascript|wasm|octet-stream/i.test(type)) return "present";
+    if (res.status === 404 || (res.ok && /text\/html/i.test(type))) return "missing";
+    return "unreachable";
   } catch {
     return "unreachable";
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
 /**
- * Load DocsAPI once from the local pack. Rejects with
- * EuroOfficeUnavailableError when the pack is missing or unusable, and with
- * a reachability error when Luna itself can't be contacted — a bare script
- * error can't tell the two apart, so a failed load probes the script URL
- * once before blaming the pack. A failed tag removes itself so the next
- * open retries cleanly instead of attaching to a settled script whose load
- * event will never fire again.
+ * Probe a versioned DocsAPI URL bypassing browser HTTP cache with a short
+ * deadline. Returns `false` only when lunad answers 404 or the SPA HTML
+ * fallback; transient 5xx responses and network/timeout failures return `true`
+ * so temporary outages are not misclassified as a pack upgrade.
+ * @param {string} src
+ * @param {number} [timeoutMs]
  */
-export async function loadEuroOfficeDocsApi() {
+export async function isEuroOfficeApiUrlCurrent(src, timeoutMs = PACK_PROBE_TIMEOUT_MS) {
+  if (!src) return true;
+  return (await packAssetState(src, timeoutMs)) !== "missing";
+}
+
+/** @type {Promise<void>} */
+let docsApiOpQueue = Promise.resolve();
+
+/**
+ * Serialize DocsAPI bootstrap and synchronous `new DocsAPI.DocEditor(...)`
+ * construction so an overlapping open for another pack version cannot swap the
+ * `<script data-luna-eurooffice="1">` tag before EuroOffice's `getBasePath()`
+ * reads it to build the iframe URL.
+ * @template T
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export async function withEuroOfficeDocsApiLock(fn) {
+  const prev = docsApiOpQueue;
+  let release = () => {};
+  docsApiOpQueue = new Promise((resolve) => {
+    release = () => resolve(undefined);
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+/** @type {{ src: string, promise: Promise<any> } | null} */
+let docsApiLoad = null;
+
+/**
+ * Load DocsAPI once from the local pack. Fetches `api.js` through an abortable
+ * request before executing it inline so a timed-out load can never execute
+ * later and overwrite a newer version's `window.DocsAPI`. Rejects with
+ * EuroOfficeUnavailableError when the pack is missing or unusable, with a
+ * timeout error when loading stalls past `timeoutMs`, and with a reachability
+ * error on transient 5xx or network failures.
+ * @param {string} [src] versioned DocsAPI bootstrap URL from the session, or default unversioned path
+ * @param {number} [timeoutMs] fetch deadline so a stalled request releases the lock
+ */
+export async function loadEuroOfficeDocsApi(
+  src = EUROOFFICE_API_SRC,
+  timeoutMs = DOCS_API_LOAD_TIMEOUT_MS,
+) {
+  const targetSrc = src || EUROOFFICE_API_SRC;
   const w = /** @type {any} */ (window);
-  if (typeof window !== "undefined" && w.DocsAPI?.DocEditor) {
+
+  // Serialize overlapping loads: reuse an identical in-flight load, or wait
+  // for a stale in-flight load to settle before replacing its script tag so
+  // the older script cannot overwrite window.DocsAPI.
+  while (docsApiLoad) {
+    if (docsApiLoad.src === targetSrc) {
+      return docsApiLoad.promise;
+    }
+    try {
+      await docsApiLoad.promise;
+    } catch {
+      /* previous load failed; proceed with the newer version */
+    }
+  }
+
+  const existing = document.querySelector(`script[data-luna-eurooffice="1"]`);
+  if (
+    typeof window !== "undefined" &&
+    w.DocsAPI?.DocEditor &&
+    (!existing || existing.getAttribute("src") === targetSrc)
+  ) {
     return w.DocsAPI;
   }
-  try {
-    return await new Promise((resolve, reject) => {
-      const existing = document.querySelector(`script[data-luna-eurooffice="1"]`);
-      if (existing) {
-        existing.addEventListener("load", () => {
-          if (w.DocsAPI?.DocEditor) resolve(w.DocsAPI);
-          else reject(new Error("EuroOffice script loaded without DocsAPI."));
-        });
-        existing.addEventListener("error", () => reject(new Error("EuroOffice failed to load.")));
-        return;
+
+  const run = (async () => {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ctrl?.abort();
+    }, timeoutMs);
+
+    /** @type {string} */
+    let code;
+    try {
+      const res = await apiFetch(targetSrc, ctrl ? { signal: ctrl.signal } : {});
+      const type = res.headers.get("content-type") || "";
+      if (res.status === 404 || (res.ok && /text\/html/i.test(type))) {
+        throw new EuroOfficeUnavailableError();
       }
-      const script = document.createElement("script");
-      script.src = EUROOFFICE_API_SRC;
-      script.async = true;
-      script.dataset.lunaEurooffice = "1";
-      script.onload = () => {
-        if (w.DocsAPI?.DocEditor) {
-          resolve(w.DocsAPI);
-        } else {
-          script.remove();
-          reject(new Error("EuroOffice script loaded without DocsAPI."));
-        }
-      };
-      script.onerror = () => {
-        script.remove();
-        reject(new Error("EuroOffice failed to load."));
-      };
-      document.head.appendChild(script);
-    });
-  } catch {
-    if ((await packAssetState(EUROOFFICE_API_SRC)) === "unreachable") {
+      if (!res.ok) {
+        throw new Error(LUNA_UNREACHABLE);
+      }
+      if (!/javascript|ecmascript|octet-stream/i.test(type)) {
+        throw new EuroOfficeUnavailableError();
+      }
+      code = await res.text();
+    } catch (err) {
+      if (err instanceof EuroOfficeUnavailableError) throw err;
+      if (timedOut) {
+        throw new Error("EuroOffice took too long to load. Close the file and try again.");
+      }
       throw new Error(LUNA_UNREACHABLE);
+    } finally {
+      clearTimeout(timer);
     }
-    throw new EuroOfficeUnavailableError();
+
+    const current = document.querySelector(`script[data-luna-eurooffice="1"]`);
+    if (current) {
+      if (current.getAttribute("src") === targetSrc && w.DocsAPI?.DocEditor) {
+        return w.DocsAPI;
+      }
+      current.remove();
+      delete w.DocsAPI;
+    }
+
+    // Inert marker keeps `<script src=".../api/documents/api.js">` in the DOM
+    // for EuroOffice's `getBasePath()` without triggering a second fetch.
+    const marker = document.createElement("script");
+    marker.type = "text/plain";
+    marker.src = targetSrc;
+    marker.dataset.lunaEurooffice = "1";
+    document.head.appendChild(marker);
+
+    // Execute the already-fetched body synchronously (allowed by CSP
+    // `script-src 'self' 'unsafe-inline'`).
+    const exec = document.createElement("script");
+    exec.textContent = code;
+    try {
+      document.head.appendChild(exec);
+    } finally {
+      exec.remove();
+    }
+
+    if (!w.DocsAPI?.DocEditor) {
+      marker.remove();
+      delete w.DocsAPI;
+      throw new EuroOfficeUnavailableError();
+    }
+    return w.DocsAPI;
+  })();
+
+  const entry = { src: targetSrc, promise: run };
+  docsApiLoad = entry;
+  try {
+    return await run;
+  } finally {
+    if (docsApiLoad === entry) docsApiLoad = null;
   }
 }
 
@@ -120,7 +243,27 @@ export async function createEuroOfficeSession(driveId, path, source = driveSourc
 
 // ---------- x2t.wasm conversion (Web Worker) ----------
 
+/**
+ * Extract the `/eurooffice` or `/eurooffice/<ver>` base prefix from a session's
+ * `api_url`, falling back to `/eurooffice` when unversioned or omitted.
+ * @param {string} [apiUrl]
+ */
+function packBaseFromApiUrl(apiUrl) {
+  if (typeof apiUrl === "string") {
+    const m = apiUrl.match(/^(\/eurooffice(?:\/[^/]+)?)\/web-apps\/apps\/api\/documents\/api\.js$/);
+    if (m) return m[1];
+  }
+  return "/eurooffice";
+}
+
+/** @param {string} [apiUrl] */
+function converterAssets(apiUrl) {
+  const base = packBaseFromApiUrl(apiUrl);
+  return [`${base}/x2t/office-x2t-worker.js`, `${base}/x2t/x2t.js`, `${base}/x2t/x2t.wasm`];
+}
+
 let worker = null;
+let workerSrc = /** @type {string | null} */ (null);
 let workerSeq = 0;
 const workerWait = new Map();
 // A wasm abort kills the worker silently — any request in flight must fail
@@ -128,12 +271,18 @@ const workerWait = new Map();
 const X2T_TIMEOUT_MS = 180_000;
 
 function killWorker() {
-  try {
-    worker?.terminate();
-  } catch {
-    // already gone
-  }
+  const prev = worker;
   worker = null;
+  workerSrc = null;
+  if (prev) {
+    prev.onmessage = null;
+    prev.onerror = null;
+    try {
+      prev.terminate();
+    } catch {
+      // already gone
+    }
+  }
 }
 
 function failAll(data) {
@@ -141,10 +290,16 @@ function failAll(data) {
   workerWait.clear();
 }
 
-function x2tWorker() {
-  if (worker) return worker;
-  worker = new Worker(WORKER_SRC);
-  worker.onmessage = (e) => {
+/** @param {string} [apiUrl] */
+function x2tWorker(apiUrl) {
+  const nextSrc = apiUrl ? `${packBaseFromApiUrl(apiUrl)}/x2t/office-x2t-worker.js` : WORKER_SRC;
+  if (worker && workerSrc === nextSrc) return worker;
+  if (worker) killWorker();
+  const instance = new Worker(nextSrc);
+  worker = instance;
+  workerSrc = nextSrc;
+  instance.onmessage = (e) => {
+    if (worker !== instance) return;
     if (e.data?.id === -1) {
       // Boot/abort failure — fail every pending conversion and drop the
       // worker so the next request respawns instead of failing the same way.
@@ -158,20 +313,24 @@ function x2tWorker() {
       settle(e.data);
     }
   };
-  worker.onerror = (e) => {
+  instance.onerror = (e) => {
+    if (worker !== instance) return;
     failAll({ ok: false, error: `worker ${e.message || "failed"}` });
     killWorker();
   };
-  return worker;
+  return instance;
 }
 
 /**
  * Start the converter's worker now so its wasm download and compile overlap
- * with other work. Safe to call repeatedly; every editor type shares it.
+ * with other work. Safe to call repeatedly; respawns if the pack version moved
+ * and no conversion is currently in flight.
+ * @param {string} [apiUrl]
  */
-export function prewarmOfficeConverter() {
+export function prewarmOfficeConverter(apiUrl) {
   try {
-    x2tWorker();
+    if (workerWait.size > 0) return;
+    x2tWorker(apiUrl);
   } catch {
     // No Worker support: the first conversion reports it.
   }
@@ -182,25 +341,52 @@ export function prewarmOfficeConverter() {
  * @param {string} inName  e.g. "in.docx" or "Editor.bin"
  * @param {string} outName e.g. "Editor.bin" or "out.docx"
  * @param {Uint8Array} bytes
+ * @param {string} [apiUrl]
+ * @param {AbortSignal} [signal]
  * @returns {Promise<{ out: Uint8Array, media: Record<string, Uint8Array> }>}
  */
 let workerChain = Promise.resolve();
 
-export function x2tConvert(inName, outName, bytes) {
+export function x2tConvert(inName, outName, bytes, apiUrl, signal) {
   // Serialize conversions — the worker's cleanWork() wipes its whole
   // /working FS per request, so concurrent calls would corrupt each other.
   const run = () =>
     new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error("Conversion aborted."));
+        return;
+      }
       const id = ++workerSeq;
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timeout);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        workerWait.delete(id);
+        // Terminate the active worker so the next queued conversion (such as
+        // Retry Save or recovery Download) can spawn a fresh worker at once.
+        killWorker();
+        reject(new Error("Conversion aborted."));
+      };
       const timeout = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         // No reply in time — the worker is wedged; drop it so the next call
         // respawns rather than queueing behind a dead one.
         workerWait.delete(id);
         killWorker();
         reject(new Error("The document converter took too long. Try again."));
       }, X2T_TIMEOUT_MS);
+      signal?.addEventListener("abort", onAbort, { once: true });
       workerWait.set(id, (d) => {
-        clearTimeout(timeout);
+        if (settled) return;
+        settled = true;
+        cleanup();
         if (d.ok) resolve(d);
         else reject(new Error(d.error || "conversion failed"));
       });
@@ -212,10 +398,19 @@ export function x2tConvert(inName, outName, bytes) {
         bytes instanceof Uint8Array
           ? bytes.slice()
           : new Uint8Array(bytes.slice ? bytes.slice(0) : bytes);
-      x2tWorker().postMessage(
-        { id, op: "convert", inName, outName, input: payload },
-        [payload.buffer],
-      );
+      try {
+        x2tWorker(apiUrl).postMessage(
+          { id, op: "convert", inName, outName, input: payload },
+          [payload.buffer],
+        );
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          workerWait.delete(id);
+          reject(err);
+        }
+      }
     });
   const p = workerChain.then(run, run);
   workerChain = p.then(
@@ -223,6 +418,39 @@ export function x2tConvert(inName, outName, bytes) {
     () => {},
   );
   return p;
+}
+
+const retiredPackBases = new Set();
+
+/**
+ * Convert for an already-open session (save / download). Uses the session's
+ * versioned converter while that pack version is still live; if the pack
+ * updated on Luna after the document opened (so the old versioned URL now
+ * 404s), falls back to the unversioned `/eurooffice/x2t/` worker (which lunad
+ * serves with `Cache-Control: no-cache`) so live edits can still be saved or
+ * downloaded without reloading the editor.
+ * @param {string} inName
+ * @param {string} outName
+ * @param {Uint8Array} bytes
+ * @param {string} [apiUrl]
+ * @param {AbortSignal} [signal]
+ */
+async function x2tConvertForLiveSession(inName, outName, bytes, apiUrl, signal) {
+  const base = packBaseFromApiUrl(apiUrl);
+  if (base === "/eurooffice" || retiredPackBases.has(base)) {
+    return await x2tConvert(inName, outName, bytes, undefined, signal);
+  }
+  try {
+    return await x2tConvert(inName, outName, bytes, apiUrl, signal);
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    if (apiUrl && !(await isEuroOfficeApiUrlCurrent(apiUrl))) {
+      if (signal?.aborted) throw err;
+      retiredPackBases.add(base);
+      return await x2tConvert(inName, outName, bytes, undefined, signal);
+    }
+    throw err;
+  }
 }
 
 // ---------- bundle (converted document storage on lunad) ----------
@@ -257,7 +485,7 @@ async function bundleHas(session, name) {
   return true;
 }
 
-async function putBundle(session, name, bytes, coverage) {
+async function putBundle(session, name, bytes, coverage, signal) {
   // A bundle file is never legitimately empty. An empty body here means the
   // buffer was emptied before send (e.g. a detached typed array) — writing
   // it would poison the bundle while the server still compacts the replay
@@ -275,7 +503,10 @@ async function putBundle(session, name, bytes, coverage) {
     coverage == null
       ? bundleUrl(session, name)
       : `${bundleUrl(session, name)}?coverage=${coverage}`;
-  await putBinary(url, bytes, { headers: bundleHeaders(session) });
+  await putBinary(url, bytes, {
+    headers: bundleHeaders(session),
+    ...(signal ? { signal } : {}),
+  });
 }
 
 /**
@@ -289,12 +520,12 @@ export async function ensureOfficeBundle(driveId, path, session, source = driveS
 
   // Boot the converter (x2t.wasm download + compile) while the file itself
   // downloads — they used to run one after the other.
-  prewarmOfficeConverter();
+  prewarmOfficeConverter(session?.api_url);
   const bytes = await source.fetchBytes(driveId, path);
   const src = new Uint8Array(bytes);
   let conv;
   try {
-    conv = await x2tConvert(`in.${session.file_type}`, "Editor.bin", src);
+    conv = await x2tConvert(`in.${session.file_type}`, "Editor.bin", src, session?.api_url);
   } catch (err) {
     if (/** @type {any} */ (import.meta).env?.DEV) {
       console.error("[eurooffice] open conversion failed:", err);
@@ -302,7 +533,9 @@ export async function ensureOfficeBundle(driveId, path, session, source = driveS
     // The converter is pack assets too — probe them before blaming the
     // file, so a missing/half-installed pack reports as unavailable and a
     // dead connection as unreachable instead of "damaged file".
-    const states = await Promise.all(CONVERTER_ASSETS.map(packAssetState));
+    const states = await Promise.all(
+      converterAssets(session?.api_url).map((s) => packAssetState(s)),
+    );
     if (states.includes("unreachable")) throw new Error(LUNA_UNREACHABLE);
     if (states.includes("missing")) {
       throw new EuroOfficeUnavailableError(
@@ -385,13 +618,26 @@ export async function saveEuroOfficeDocument(
   folder,
   coverage,
   source = driveSource,
+  signal,
 ) {
+  const checkAborted = () => {
+    if (signal?.aborted) {
+      throw new Error("Saving took too long. Try again.");
+    }
+  };
   const bytes = nativeGetFileBytes(iframe);
   const ext = session.file_type;
   let conv;
   try {
-    conv = await x2tConvert("Editor.bin", `out.${ext}`, bytes);
+    conv = await x2tConvertForLiveSession(
+      "Editor.bin",
+      `out.${ext}`,
+      bytes,
+      session?.api_url,
+      signal,
+    );
   } catch (err) {
+    checkAborted();
     if (/** @type {any} */ (import.meta).env?.DEV) {
       console.error("[eurooffice] save conversion failed:", err);
     }
@@ -399,6 +645,7 @@ export async function saveEuroOfficeDocument(
       `Luna couldn't write this document back to .${ext}. Your changes weren't saved.`,
     );
   }
+  checkAborted();
 
   // 1) Write the user-facing file through the source's overwrite path —
   //    member upload for drives, the scoped link upload for guests.
@@ -409,15 +656,20 @@ export async function saveEuroOfficeDocument(
     new Blob([/** @type {BlobPart} */ (conv.out)], {
       type: "application/octet-stream",
     }),
+    ...(signal ? [{ signal }] : []),
   );
+  checkAborted();
 
   // 2) Refresh the bundle so joiners open the saved state; Editor.bin last so
   //    the base-advance only happens once every member is in place.
   for (const [name, b] of Object.entries(conv.media)) {
-    await putBundle(session, `media/${name}`, b);
+    checkAborted();
+    await putBundle(session, `media/${name}`, b, undefined, signal);
   }
-  await putBundle(session, `origin.${ext}`, conv.out);
-  await putBundle(session, "Editor.bin", bytes, coverage);
+  checkAborted();
+  await putBundle(session, `origin.${ext}`, conv.out, undefined, signal);
+  checkAborted();
+  await putBundle(session, "Editor.bin", bytes, coverage, signal);
   return { bytes: conv.out.length };
 }
 
@@ -464,10 +716,14 @@ const DOWNLOAD_AS_MIMES = {
 /**
  * Serialize the live document, convert it to `outExt` via x2t, and trigger
  * a browser file download.
+ * @param {HTMLIFrameElement | null} iframe
+ * @param {string} fileName
+ * @param {string} outExt
+ * @param {string} [apiUrl]
  */
-export async function downloadEuroOfficeDocument(iframe, fileName, outExt) {
+export async function downloadEuroOfficeDocument(iframe, fileName, outExt, apiUrl) {
   const bytes = nativeGetFileBytes(iframe);
-  const conv = await x2tConvert("Editor.bin", `download.${outExt}`, bytes);
+  const conv = await x2tConvertForLiveSession("Editor.bin", `download.${outExt}`, bytes, apiUrl);
   const base = fileName.replace(/\.[^.]+$/, "") || "document";
   const blob = new Blob([/** @type {BlobPart} */ (conv.out)], {
     type: DOWNLOAD_AS_MIMES[outExt] ?? "application/octet-stream",
@@ -485,8 +741,11 @@ export async function downloadEuroOfficeDocument(iframe, fileName, outExt) {
  * Download As menu entries produce real browser downloads. Unknown or absent
  * file types defer to the original implementation (which surfaces the
  * editor's own error). Installs once per editor instance.
+ * @param {HTMLIFrameElement | null} iframe
+ * @param {string} fileName
+ * @param {string} [apiUrl]
  */
-export function patchEuroOfficeDownloadAs(iframe, fileName) {
+export function patchEuroOfficeDownloadAs(iframe, fileName, apiUrl) {
   const api = /** @type {any} */ (iframe?.contentWindow)?.Asc?.editor;
   if (!api || api.__lunaDownloadPatched || typeof api.asc_DownloadAs !== "function") return;
   const original = api.asc_DownloadAs.bind(api);
@@ -501,7 +760,7 @@ export function patchEuroOfficeDownloadAs(iframe, fileName) {
       original(options);
       return;
     }
-    downloadEuroOfficeDocument(iframe, fileName, ext).catch((err) => {
+    downloadEuroOfficeDocument(iframe, fileName, ext, apiUrl).catch((err) => {
       if (/** @type {any} */ (import.meta).env?.DEV) {
         console.error("[eurooffice] download-as failed:", err);
       }

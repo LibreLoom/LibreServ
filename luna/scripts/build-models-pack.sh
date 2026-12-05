@@ -53,26 +53,62 @@ check_sum() {
 }
 
 DL="$WORK/download"
-STAGE="$WORK/stage/models"
 mkdir -p "$DL"
-rm -rf "$WORK/stage"
+if command -v flock >/dev/null 2>&1; then
+	exec 6>"$WORK/.runs.lock"
+	flock -x 6
+	for _old in "$WORK"/run.*; do
+		[ -d "$_old" ] || continue
+		if [ ! -e "$_old/.active.lock" ] || flock -n "$_old/.active.lock" true 2>/dev/null; then
+			chmod -R u+w "$_old" 2>/dev/null || true
+			rm -rf "$_old"
+		fi
+	done
+	RUN_WORK="$(mktemp -d "$WORK/run.XXXXXX")"
+	exec 7>"$RUN_WORK/.active.lock"
+	flock -x 7
+	flock -u 6
+	exec 6>&-
+else
+	RUN_WORK="$(mktemp -d "$WORK/run.XXXXXX")"
+fi
+chmod 0755 "$RUN_WORK"
+STAGE="$RUN_WORK/stage/models"
+trap 'rm -rf "$RUN_WORK"' EXIT
 mkdir -p "$STAGE/potion-base-8M" "$STAGE/tinyclip"
 
+# Key cached downloads by their pinned sha256 digest so concurrent builds with
+# different pins never overwrite or copy each other's cached blobs.
 echo "$DOWNLOADS" | while IFS='|' read -r name url sum; do
 	[ -n "$name" ] || continue
-	dest="$DL/$name"
-	mkdir -p "$(dirname "$dest")"
+	dest="$DL/$sum"
 	if [ -f "$dest" ] && check_sum "$dest" "$sum"; then
 		continue
 	fi
 	echo "Fetching $name …"
-	curl -fsSL --retry 3 -o "$dest.part" "$url"
-	check_sum "$dest.part" "$sum" || { echo "ERROR: $name does not match its pinned sha256" >&2; rm -f "$dest.part"; exit 1; }
-	mv "$dest.part" "$dest"
+	part="$RUN_WORK/dl.part"
+	rm -f "$part"
+	curl -fsSL --retry 3 -o "$part" "$url" || { rm -f "$part"; exit 1; }
+	check_sum "$part" "$sum" || { echo "ERROR: $name does not match its pinned sha256" >&2; rm -f "$part"; exit 1; }
+	chmod 0644 "$part"
+	mv -f "$part" "$dest"
 done
 
-cp "$DL/potion-base-8M/model.safetensors" "$DL/potion-base-8M/tokenizer.json" "$STAGE/potion-base-8M/"
-cp "$DL/tinyclip/tokenizer.json" "$STAGE/tinyclip/"
+mkdir -p "$RUN_WORK/src"
+echo "$DOWNLOADS" | while IFS='|' read -r name _url sum; do
+	[ -n "$name" ] || continue
+	case "$name" in
+		src/*)
+			target="$RUN_WORK/$name"
+			;;
+		*)
+			target="$STAGE/$name"
+			;;
+	esac
+	mkdir -p "$(dirname "$target")"
+	cp "$DL/$sum" "$target"
+	check_sum "$target" "$sum" || { echo "ERROR: staged $name does not match its pinned sha256" >&2; exit 1; }
+done
 
 EXTRACT_PY='
 import sys, onnx.utils as u
@@ -81,11 +117,11 @@ u.extract_model(src + "/model_int8.onnx", out + "/image.onnx", ["pixel_values"],
 u.extract_model(src + "/model.onnx", out + "/text.onnx", ["input_ids", "attention_mask"], ["text_embeds"])
 '
 if python3 -c "import onnx, sys; sys.exit(0 if onnx.__version__ == '$ONNX_VERSION' else 1)" 2>/dev/null; then
-	python3 -I -c "$EXTRACT_PY" "$DL/src" "$STAGE/tinyclip"
+	python3 -I -c "$EXTRACT_PY" "$RUN_WORK/src" "$STAGE/tinyclip"
 elif command -v podman >/dev/null 2>&1; then
 	echo "Extracting the TinyCLIP encoders in $PYTHON_IMAGE …"
 	podman run --rm --network=host --security-opt label=disable \
-		-v "$DL/src:/src:ro" -v "$STAGE/tinyclip:/out" "$PYTHON_IMAGE" \
+		-v "$RUN_WORK/src:/src:ro" -v "$STAGE/tinyclip:/out" "$PYTHON_IMAGE" \
 		sh -c "pip install -q --no-cache-dir onnx==$ONNX_VERSION && python -I -c '$EXTRACT_PY' /src /out"
 else
 	echo "ERROR: extracting the encoders needs python3 with onnx==$ONNX_VERSION, or podman" >&2
@@ -112,11 +148,50 @@ tinyclip — TinyCLIP-ViT-40M-32-Text-19M-LAION400M by the TinyCLIP authors
 EOF
 
 mkdir -p "$OUT"
+# Keep output temporaries inside a lock-protected directory on OUT's filesystem
+# so SIGKILLed runs are reclaimed on the next invocation.
+if command -v flock >/dev/null 2>&1; then
+	exec 6>"$OUT/.models-tmp.lock"
+	flock -x 6
+	for _old in "$OUT"/.tmp-models.*; do
+		[ -d "$_old" ] || continue
+		if [ ! -e "$_old/.active.lock" ] || flock -n "$_old/.active.lock" true 2>/dev/null; then
+			rm -rf "$_old"
+		fi
+	done
+	OUT_TMP="$(mktemp -d "$OUT/.tmp-models.XXXXXX")"
+	exec 8>"$OUT_TMP/.active.lock"
+	flock -x 8
+	flock -u 6
+	exec 6>&-
+else
+	OUT_TMP="$(mktemp -d "$OUT/.tmp-models.XXXXXX")"
+fi
+trap 'rm -rf "$RUN_WORK" "$OUT_TMP"' EXIT
 echo "Packing $STAGE -> $TARBALL …"
-tmp="$TARBALL.tmp"
-tar -C "$WORK/stage" -cf - models | zstd -19 -T0 -q -o "$tmp"
-mv "$tmp" "$TARBALL"
-( cd "$OUT" && sha256sum "$(basename "$TARBALL")" >"$(basename "$STAMP")" )
+tmp_tar="$RUN_WORK/models.tar"
+tmp="$OUT_TMP/models-pack.tar.zst"
+tmp_stamp="$OUT_TMP/models-pack.tar.zst.sha256"
+tar -C "$RUN_WORK/stage" -cf "$tmp_tar" models
+zstd -19 -T0 -q -f -o "$tmp" "$tmp_tar"
+rm -f "$tmp_tar"
+_sha="$(sha256sum "$tmp" | awk '{print $1}')"
+printf '%s  %s\n' "$_sha" "$(basename "$TARBALL")" >"$tmp_stamp"
+publish_pack() {
+	chmod 0644 "$tmp" "$tmp_stamp"
+	rm -f "$STAMP"
+	mv -f "$tmp" "$TARBALL"
+	mv -f "$tmp_stamp" "$STAMP"
+}
+if command -v flock >/dev/null 2>&1; then
+	(
+		exec 9>"$OUT/.models-pack.publish.lock"
+		flock -x 9
+		publish_pack
+	)
+else
+	publish_pack
+fi
 
 _size="$(du -h "$TARBALL" | awk '{print $1}')"
 echo "built $TARBALL ($_size)"

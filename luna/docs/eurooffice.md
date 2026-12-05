@@ -74,7 +74,8 @@ What the script produces under `{data_dir}/eurooffice`:
 web-apps/            DocsAPI + editor apps (from the image)
 sdkjs/               document engine (from the image)
 dictionaries/        spellcheck (client-side, no server needed)
-core-fonts/          TTFs the wasm converter loads into its filesystem
+core-fonts/          TTFs and OTFs the wasm converter loads into its filesystem
+                     (including bundled extra fonts such as Times Newer Roman)
 fonts/               generated web fonts (allfontsgen) — duplicates of core-fonts
                      are replaced by aliases.json and rebuilt by lunad on request
 fonts/aliases.json   masked first <=32 bytes + source path + sha256 per alias
@@ -82,7 +83,7 @@ sdkjs/common/AllFonts.js + Images/   generated font index + font-list sprite
                                       (fonts_thumbnail* — the font dropdown
                                       crashes the editor hard on a 404)
 x2t/x2t.js + x2t.wasm                browser-side converter (CryptPad build)
-fonts-manifest.json                  TTF list the worker fetches
+fonts-manifest.json                  font list the worker fetches
 ```
 
 ## Shipping the pack (inside the OS image)

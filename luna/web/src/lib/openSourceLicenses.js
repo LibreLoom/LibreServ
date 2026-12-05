@@ -42,6 +42,18 @@ export const OPEN_SOURCE_LICENSES = [
     source: "https://github.com/cryptpad/onlyoffice-x2t-wasm",
   },
   {
+    id: "times-newer-roman",
+    name: "Times Newer Roman",
+    what: "Extra serif font included in the document editor.",
+    license: "GPL-2.0",
+    licenseFile: "/licenses/gpl-2.0.txt",
+    copyright:
+      "MSCHF (derived from Nimbus Roman No.9 L by (URW)++ Design & Development)",
+    source: "https://timesnewerroman.com/",
+    notices:
+      "The unmodified font files and upstream license PDF also ship inside the EuroOffice pack.",
+  },
+  {
     id: "drawio",
     name: "draw.io (diagrams.net)",
     what: "The diagram editor that runs in your browser when you open .drawio files.",
