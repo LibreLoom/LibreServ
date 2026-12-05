@@ -334,15 +334,20 @@ export function prewarmOfficeConverter(apiUrl) {
  * @param {string} outName e.g. "Editor.bin" or "out.docx"
  * @param {Uint8Array} bytes
  * @param {string} [apiUrl]
+ * @param {AbortSignal} [signal]
  * @returns {Promise<{ out: Uint8Array, media: Record<string, Uint8Array> }>}
  */
 let workerChain = Promise.resolve();
 
-export function x2tConvert(inName, outName, bytes, apiUrl) {
+export function x2tConvert(inName, outName, bytes, apiUrl, signal) {
   // Serialize conversions — the worker's cleanWork() wipes its whole
   // /working FS per request, so concurrent calls would corrupt each other.
   const run = () =>
     new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error("Conversion aborted."));
+        return;
+      }
       const id = ++workerSeq;
       const timeout = setTimeout(() => {
         // No reply in time — the worker is wedged; drop it so the next call
@@ -395,16 +400,16 @@ const retiredPackBases = new Set();
 async function x2tConvertForLiveSession(inName, outName, bytes, apiUrl, signal) {
   const base = packBaseFromApiUrl(apiUrl);
   if (base === "/eurooffice" || retiredPackBases.has(base)) {
-    return await x2tConvert(inName, outName, bytes);
+    return await x2tConvert(inName, outName, bytes, undefined, signal);
   }
   try {
-    return await x2tConvert(inName, outName, bytes, apiUrl);
+    return await x2tConvert(inName, outName, bytes, apiUrl, signal);
   } catch (err) {
     if (signal?.aborted) throw err;
     if (apiUrl && !(await isEuroOfficeApiUrlCurrent(apiUrl))) {
       if (signal?.aborted) throw err;
       retiredPackBases.add(base);
-      return await x2tConvert(inName, outName, bytes);
+      return await x2tConvert(inName, outName, bytes, undefined, signal);
     }
     throw err;
   }
@@ -613,6 +618,7 @@ export async function saveEuroOfficeDocument(
     new Blob([/** @type {BlobPart} */ (conv.out)], {
       type: "application/octet-stream",
     }),
+    ...(signal ? [{ signal }] : []),
   );
   checkAborted();
 

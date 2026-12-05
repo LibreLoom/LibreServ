@@ -986,7 +986,29 @@ export default function EuroOfficeHost({
   ]);
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col surface-primary">
+    <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col surface-primary">
+      {/* Keep mountRef (and any live editor iframe) mounted while the error card
+          is visible so Retry Save and recovery Download can still serialize
+          unsaved edits from the live document until the user explicitly reopens
+          or closes the file. mountRef itself must own zero React children
+          because DocsAPI replaceChild()s its imperative placeholder with the
+          editor iframe. */}
+      <div
+        className={
+          status === "error"
+            ? "pointer-events-none invisible absolute inset-0 overflow-hidden"
+            : "relative min-h-0 flex-1"
+        }
+        aria-hidden={status === "error" || undefined}
+      >
+        {status === "loading" ? (
+          <EditorLoadingScreen
+            label={phase}
+            className="absolute inset-0 z-[1]"
+          />
+        ) : null}
+        <div ref={mountRef} className="h-full w-full" />
+      </div>
       {status === "error" ? (
         /* A failed open gets a real card, not a raw converter message over
            a void — name the file, say what happened in plain language, and
@@ -1008,22 +1030,7 @@ export default function EuroOfficeHost({
           {error ||
             "EuroOffice couldn't open this file. It may be damaged or in a format it can't read."}
         </OfficeIssueCard>
-      ) : (
-        /* mountRef must own zero React children: DocsAPI replaceChild()s the
-           placeholder with the editor iframe, so anything React tracks inside
-           it reconciles against a mutated DOM and can crash the page (the
-           insertBefore-on-stale-node error). The placeholder div is created
-           imperatively in the effect instead. */
-        <div className="relative min-h-0 flex-1">
-          {status === "loading" ? (
-            <EditorLoadingScreen
-              label={phase}
-              className="absolute inset-0 z-[1]"
-            />
-          ) : null}
-          <div ref={mountRef} className="h-full w-full" />
-        </div>
-      )}
+      ) : null}
     </div>
   );
 }

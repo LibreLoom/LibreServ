@@ -941,6 +941,53 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
     await expect(savePromise).rejects.toThrow("Saving took too long");
     expect(saveFile).not.toHaveBeenCalled();
     expect(vi.mocked(putBinary)).not.toHaveBeenCalled();
+
+    // A queued conversion whose signal is already aborted skips posting work
+    // to the worker altogether, and an active save forwards its signal to
+    // source.saveFile.
+    const postSpy = vi.fn();
+    class SpyWorker extends MockWorker {
+      postMessage(msg, transfer) {
+        postSpy(msg);
+        super.postMessage(msg, transfer);
+      }
+    }
+    globalThis.Worker = /** @type {any} */ (SpyWorker);
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort();
+    await expect(
+      x2tConvert(
+        "Editor.bin",
+        "out.docx",
+        new Uint8Array([1, 2]),
+        "/eurooffice/9.3.4-22222222222222222222222222222222/web-apps/apps/api/documents/api.js",
+        alreadyAborted.signal,
+      ),
+    ).rejects.toThrow("Conversion aborted");
+    expect(postSpy).not.toHaveBeenCalled();
+
+    const liveCtrl = new AbortController();
+    await saveEuroOfficeDocument(
+      iframe,
+      "d1",
+      {
+        ...session,
+        api_url:
+          "/eurooffice/9.3.4-22222222222222222222222222222222/web-apps/apps/api/documents/api.js",
+      },
+      "Report.docx",
+      "docs",
+      2,
+      source,
+      liveCtrl.signal,
+    );
+    expect(saveFile).toHaveBeenCalledWith(
+      "d1",
+      "docs/Report.docx",
+      "Report.docx",
+      expect.any(Blob),
+      { signal: liveCtrl.signal },
+    );
   });
 });
 

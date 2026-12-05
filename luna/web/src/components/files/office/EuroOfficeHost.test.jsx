@@ -9,6 +9,7 @@ import {
   loadEuroOfficeDocsApi,
   EuroOfficeUnavailableError,
   saveEuroOfficeDocument,
+  downloadEuroOfficeDocument,
 } from "./euroOfficeApi.js";
 import { CollabSocket } from "./collabSocket.js";
 
@@ -49,6 +50,7 @@ vi.mock("./euroOfficeApi.js", async (importOriginal) => {
     patchEuroOfficeReconnect: vi.fn(),
     patchEuroOfficeSaveState: vi.fn(),
     saveEuroOfficeDocument: vi.fn(async () => ({})),
+    downloadEuroOfficeDocument: vi.fn(async () => {}),
     requestEuroOfficeSaveLock: vi.fn(async () => true),
     releaseEuroOfficeSaveLock: vi.fn(),
     restoreEuroOfficeEditing: vi.fn(),
@@ -359,11 +361,32 @@ describe("EuroOfficeHost source plumbing", () => {
     expect(order).toEqual(["save", "remount"]);
   });
 
-  it("does not discard dirty edits by remounting when LoadingFontError save fails", async () => {
+  it("keeps the live iframe mounted for recovery when LoadingFontError save fails", async () => {
+    class IframeDocEditor {
+      /**
+       * @param {string} id
+       * @param {any} config
+       */
+      constructor(id, config) {
+        apiMocks.editors.push(config);
+        this.iframe = /** @type {HTMLIFrameElement | null} */ (null);
+        const node = document.getElementById(id);
+        if (node?.parentNode) {
+          const iframe = document.createElement("iframe");
+          iframe.name = "frameEditor";
+          node.parentNode.replaceChild(iframe, node);
+          this.iframe = iframe;
+        }
+      }
+      destroyEditor() {
+        this.iframe?.remove();
+      }
+    }
+    vi.mocked(loadEuroOfficeDocsApi).mockResolvedValueOnce({ DocEditor: IframeDocEditor });
     vi.mocked(saveEuroOfficeDocument).mockRejectedValueOnce(new Error("offline"));
 
     const onRegisterSave = vi.fn();
-    const { getByText } = render(
+    const { container, getByText } = render(
       <EuroOfficeHost
         driveId="d1"
         path="docs/Report.docx"
@@ -372,6 +395,8 @@ describe("EuroOfficeHost source plumbing", () => {
       />,
     );
     await waitFor(() => expect(onRegisterSave).toHaveBeenCalledWith(expect.any(Function), expect.any(Object)));
+    const mountedIframe = container.querySelector('iframe[name="frameEditor"]');
+    expect(mountedIframe).toBeTruthy();
 
     act(() => {
       lastEditor().events.onDocumentReady();
@@ -381,6 +406,17 @@ describe("EuroOfficeHost source plumbing", () => {
 
     await waitFor(() => expect(getByText(/latest changes may not be saved/i)).toBeTruthy());
     expect(vi.mocked(createEuroOfficeSession)).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('iframe[name="frameEditor"]')).toBe(mountedIframe);
+
+    // Recovery download still sees the live iframe while the error card is shown.
+    const recovery = onRegisterSave.mock.calls.at(-1)?.[1];
+    await recovery.download();
+    expect(vi.mocked(downloadEuroOfficeDocument)).toHaveBeenCalledWith(
+      mountedIframe,
+      "Report.docx",
+      "docx",
+      undefined,
+    );
   });
 
   it("stays unsaved when an edit lands while a save is uploading", async () => {
