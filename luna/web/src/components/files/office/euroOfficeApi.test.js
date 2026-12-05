@@ -905,6 +905,10 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
     let spawnedCount = 0;
     /** @type {(() => void) | null} */
     let startedFirst = null;
+    /** @type {(() => void) | null} */
+    let startedSecond = null;
+    /** @type {(() => void) | null} */
+    let finishSecond = null;
     /** @type {any} */
     let firstWorker = null;
     class HangingThenWorkingWorker {
@@ -921,11 +925,12 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
           // Intentionally never replies — simulates a hung conversion.
           return;
         }
-        queueMicrotask(() => {
+        finishSecond = () => {
           this.onmessage?.({
             data: { id: msg.id, ok: true, out: new Uint8Array([9, 8]), media: {} },
           });
-        });
+        };
+        startedSecond?.();
       }
       terminate() {
         terminated += 1;
@@ -939,6 +944,9 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
       "/eurooffice/9.3.4-11111111111111111111111111111111/web-apps/apps/api/documents/api.js";
     const firstDispatched = new Promise((r) => {
       startedFirst = () => r(undefined);
+    });
+    const secondDispatched = new Promise((r) => {
+      startedSecond = () => r(undefined);
     });
 
     const savePromise = saveEuroOfficeDocument(
@@ -962,14 +970,17 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
 
     // Immediately after abort, a queued recovery conversion spawns a fresh
     // worker; even a late error callback captured from the terminated worker
-    // must not cancel or terminate its replacement.
+    // firing while the replacement conversion is in flight must not cancel or
+    // terminate its replacement.
     const nextConvPromise = x2tConvert(
       "Editor.bin",
       "download.docx",
       new Uint8Array([1, 2]),
       slowUrl,
     );
+    await secondDispatched;
     staleOnError?.({ message: "late boot error" });
+    finishSecond?.();
     const nextConv = await nextConvPromise;
     expect(nextConv.out).toEqual(new Uint8Array([9, 8]));
     expect(spawnedCount).toBe(2);
