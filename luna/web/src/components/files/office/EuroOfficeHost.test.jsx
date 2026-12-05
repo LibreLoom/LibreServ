@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import EuroOfficeHost from "./EuroOfficeHost.jsx";
 import { FileSourceProvider, driveSource } from "../../../lib/fileSource.jsx";
 import {
@@ -10,6 +10,7 @@ import {
   EuroOfficeUnavailableError,
   saveEuroOfficeDocument,
   downloadEuroOfficeDocument,
+  watchEuroOfficeSocket,
 } from "./euroOfficeApi.js";
 import { CollabSocket } from "./collabSocket.js";
 
@@ -361,7 +362,13 @@ describe("EuroOfficeHost source plumbing", () => {
     expect(order).toEqual(["save", "remount"]);
   });
 
-  it("keeps the live iframe mounted for recovery when LoadingFontError save fails", async () => {
+  it("keeps the live iframe mounted and protects recovery controls when LoadingFontError save fails", async () => {
+    /** @type {((data: any) => void) | null} */
+    let onSocketMsg = null;
+    vi.mocked(watchEuroOfficeSocket).mockImplementationOnce((_iframe, cb) => {
+      onSocketMsg = cb;
+      return () => {};
+    });
     class IframeDocEditor {
       /**
        * @param {string} id
@@ -374,6 +381,16 @@ describe("EuroOfficeHost source plumbing", () => {
         if (node?.parentNode) {
           const iframe = document.createElement("iframe");
           iframe.name = "frameEditor";
+          Object.defineProperty(iframe, "contentWindow", {
+            value: {
+              Asc: {
+                editor: {
+                  asc_DownloadAs: () => {},
+                  CoAuthoringApi: { _CoAuthoringApi: {} },
+                },
+              },
+            },
+          });
           node.parentNode.replaceChild(iframe, node);
           this.iframe = iframe;
         }
@@ -383,15 +400,22 @@ describe("EuroOfficeHost source plumbing", () => {
       }
     }
     vi.mocked(loadEuroOfficeDocsApi).mockResolvedValueOnce({ DocEditor: IframeDocEditor });
-    vi.mocked(saveEuroOfficeDocument).mockRejectedValueOnce(new Error("offline"));
+    vi.mocked(saveEuroOfficeDocument)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("still offline"))
+      .mockResolvedValueOnce({ bytes: 10 });
 
     const onRegisterSave = vi.fn();
-    const { container, getByText } = render(
+    const onClose = vi.fn();
+    const requestClose = vi.fn();
+    const { container, getByRole, getByText } = render(
       <EuroOfficeHost
         driveId="d1"
         path="docs/Report.docx"
         canWrite
         onRegisterSave={onRegisterSave}
+        onClose={onClose}
+        requestClose={requestClose}
       />,
     );
     await waitFor(() => expect(onRegisterSave).toHaveBeenCalledWith(expect.any(Function), expect.any(Object)));
@@ -408,15 +432,38 @@ describe("EuroOfficeHost source plumbing", () => {
     expect(vi.mocked(createEuroOfficeSession)).toHaveBeenCalledTimes(1);
     expect(container.querySelector('iframe[name="frameEditor"]')).toBe(mountedIframe);
 
-    // Recovery download still sees the live iframe while the error card is shown.
-    const recovery = onRegisterSave.mock.calls.at(-1)?.[1];
-    await recovery.download();
-    expect(vi.mocked(downloadEuroOfficeDocument)).toHaveBeenCalledWith(
-      mountedIframe,
-      "Report.docx",
-      "docx",
-      undefined,
+    // A background socket drop must not remount and destroy pending recovery edits.
+    act(() => {
+      onSocketMsg?.({ type: "drop" });
+    });
+    expect(vi.mocked(createEuroOfficeSession)).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('iframe[name="frameEditor"]')).toBe(mountedIframe);
+
+    // Card Download exports the live document in memory (not the stale file on Luna).
+    fireEvent.click(getByRole("button", { name: "Download" }));
+    await waitFor(() =>
+      expect(vi.mocked(downloadEuroOfficeDocument)).toHaveBeenCalledWith(
+        mountedIframe,
+        "Report.docx",
+        "docx",
+        undefined,
+      ),
     );
+
+    // Card Close routes through requestClose so FullscreenEditorFrame prompts first.
+    fireEvent.click(getByRole("button", { name: "Close" }));
+    expect(requestClose).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Save and reopen refuses to discard the iframe if saving still fails.
+    fireEvent.click(getByRole("button", { name: "Save and reopen" }));
+    await waitFor(() => expect(getByText(/still couldn't save/i)).toBeTruthy());
+    expect(vi.mocked(createEuroOfficeSession)).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('iframe[name="frameEditor"]')).toBe(mountedIframe);
+
+    // Once saving succeeds, Save and reopen remounts cleanly.
+    fireEvent.click(getByRole("button", { name: "Save and reopen" }));
+    await waitFor(() => expect(vi.mocked(createEuroOfficeSession)).toHaveBeenCalledTimes(2));
   });
 
   it("stays unsaved when an edit lands while a save is uploading", async () => {

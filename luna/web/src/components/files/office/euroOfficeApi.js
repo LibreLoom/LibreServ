@@ -349,15 +349,36 @@ export function x2tConvert(inName, outName, bytes, apiUrl, signal) {
         return;
       }
       const id = ++workerSeq;
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timeout);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        workerWait.delete(id);
+        // Terminate the active worker so the next queued conversion (such as
+        // Retry Save or recovery Download) can spawn a fresh worker at once.
+        killWorker();
+        reject(new Error("Conversion aborted."));
+      };
       const timeout = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         // No reply in time — the worker is wedged; drop it so the next call
         // respawns rather than queueing behind a dead one.
         workerWait.delete(id);
         killWorker();
         reject(new Error("The document converter took too long. Try again."));
       }, X2T_TIMEOUT_MS);
+      signal?.addEventListener("abort", onAbort, { once: true });
       workerWait.set(id, (d) => {
-        clearTimeout(timeout);
+        if (settled) return;
+        settled = true;
+        cleanup();
         if (d.ok) resolve(d);
         else reject(new Error(d.error || "conversion failed"));
       });
@@ -369,10 +390,19 @@ export function x2tConvert(inName, outName, bytes, apiUrl, signal) {
         bytes instanceof Uint8Array
           ? bytes.slice()
           : new Uint8Array(bytes.slice ? bytes.slice(0) : bytes);
-      x2tWorker(apiUrl).postMessage(
-        { id, op: "convert", inName, outName, input: payload },
-        [payload.buffer],
-      );
+      try {
+        x2tWorker(apiUrl).postMessage(
+          { id, op: "convert", inName, outName, input: payload },
+          [payload.buffer],
+        );
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          workerWait.delete(id);
+          reject(err);
+        }
+      }
     });
   const p = workerChain.then(run, run);
   workerChain = p.then(

@@ -900,30 +900,43 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
     }
   });
 
-  it("does not upload an older snapshot if saveEuroOfficeDocument is aborted during conversion", async () => {
+  it("terminates an in-flight worker on abort so recovery conversions proceed immediately", async () => {
+    let terminated = 0;
+    let spawnedCount = 0;
     /** @type {(() => void) | null} */
-    let finishWorker = null;
-    class SlowWorker {
+    let startedFirst = null;
+    class HangingThenWorkingWorker {
       constructor() {
+        this.instance = ++spawnedCount;
         this.onmessage = null;
         this.onerror = null;
       }
       postMessage(msg, transfer) {
         for (const buf of transfer ?? []) buf.transfer?.();
-        finishWorker = () => {
+        if (this.instance === 1) {
+          startedFirst?.();
+          // Intentionally never replies — simulates a hung conversion.
+          return;
+        }
+        queueMicrotask(() => {
           this.onmessage?.({
-            data: { id: msg.id, ok: true, out: new Uint8Array([1, 2]), media: {} },
+            data: { id: msg.id, ok: true, out: new Uint8Array([9, 8]), media: {} },
           });
-        };
+        });
       }
-      terminate() {}
+      terminate() {
+        terminated += 1;
+      }
     }
-    globalThis.Worker = /** @type {any} */ (SlowWorker);
+    globalThis.Worker = /** @type {any} */ (HangingThenWorkingWorker);
     const saveFile = vi.fn(async () => {});
     const source = /** @type {any} */ ({ saveFile });
     const ctrl = new AbortController();
     const slowUrl =
       "/eurooffice/9.3.4-11111111111111111111111111111111/web-apps/apps/api/documents/api.js";
+    const firstDispatched = new Promise((r) => {
+      startedFirst = () => r(undefined);
+    });
 
     const savePromise = saveEuroOfficeDocument(
       iframe,
@@ -935,12 +948,18 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
       source,
       ctrl.signal,
     );
-    await vi.waitFor(() => expect(finishWorker).toBeTruthy());
+    await firstDispatched;
     ctrl.abort();
-    finishWorker?.();
     await expect(savePromise).rejects.toThrow("Saving took too long");
+    expect(terminated).toBe(1);
     expect(saveFile).not.toHaveBeenCalled();
     expect(vi.mocked(putBinary)).not.toHaveBeenCalled();
+
+    // Immediately after abort, a queued recovery conversion spawns a fresh
+    // worker and completes without waiting on the terminated one.
+    const nextConv = await x2tConvert("Editor.bin", "download.docx", new Uint8Array([1, 2]), slowUrl);
+    expect(nextConv.out).toEqual(new Uint8Array([9, 8]));
+    expect(spawnedCount).toBe(2);
 
     // A queued conversion whose signal is already aborted skips posting work
     // to the worker altogether, and an active save forwards its signal to

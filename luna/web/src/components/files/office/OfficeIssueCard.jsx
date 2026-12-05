@@ -12,13 +12,24 @@ import Button from "@libreloom/ui/components/ui/Button.jsx";
  * @param {{
  *   title: string,
  *   children: import("react").ReactNode,
- *   downloadUrl: string,
- *   downloadName: string,
+ *   downloadUrl?: string,
+ *   downloadName?: string,
+ *   onDownload?: () => void | Promise<void>,
  *   onClose?: () => void,
  *   onRetry?: () => void,
+ *   retryLabel?: string,
  * }} props
  */
-export default function OfficeIssueCard({ title, children, downloadUrl, downloadName, onClose, onRetry }) {
+export default function OfficeIssueCard({
+  title,
+  children,
+  downloadUrl,
+  downloadName,
+  onDownload,
+  onClose,
+  onRetry,
+  retryLabel = "Reopen",
+}) {
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center surface-primary p-6">
       <div className="w-full max-w-md rounded-large-element surface-secondary p-6">
@@ -28,10 +39,15 @@ export default function OfficeIssueCard({ title, children, downloadUrl, download
           {onRetry ? (
             <Button variant="primary" surface="secondary" haptic="light" onClick={onRetry}>
               <RotateCcw size={16} aria-hidden="true" />
-              Reopen
+              {retryLabel}
             </Button>
           ) : null}
-          {downloadUrl ? (
+          {onDownload ? (
+            <Button variant="primary" surface="secondary" haptic="light" onClick={onDownload}>
+              <Download size={16} aria-hidden="true" />
+              Download
+            </Button>
+          ) : downloadUrl ? (
             <Button asChild variant="primary" surface="secondary" haptic="light">
               <a href={downloadUrl} download={downloadName || ""}>
                 <Download size={16} aria-hidden="true" />
@@ -56,6 +72,8 @@ OfficeIssueCard.propTypes = {
   children: PropTypes.node.isRequired,
   downloadUrl: PropTypes.string,
   downloadName: PropTypes.string,
+  onDownload: PropTypes.func,
   onClose: PropTypes.func,
   onRetry: PropTypes.func,
+  retryLabel: PropTypes.string,
 };

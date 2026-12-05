@@ -76,6 +76,7 @@ function publicAssetUrl(path) {
  *   onRegisterSave?: (save: (() => Promise<unknown>) | null, recovery?: { download?: () => Promise<{ blob: Blob, filename?: string } | null> } | null) => void,
  *   onUnavailable?: () => void,
  *   onClose?: () => void,
+ *   requestClose?: () => void,
  * }} props
  */
 export default function EuroOfficeHost({
@@ -88,6 +89,7 @@ export default function EuroOfficeHost({
   onRegisterSave,
   onUnavailable,
   onClose,
+  requestClose,
 }) {
   const mountId = useId().replace(/:/g, "");
   const placeholderId = `luna-eurooffice-${mountId}`;
@@ -114,6 +116,9 @@ export default function EuroOfficeHost({
   const lastSaveAttemptRef = useRef(0);
   const savingRef = useRef(false);
   const saveFnRef = useRef(/** @type {(() => Promise<unknown>) | null} */ (null));
+  const activeSaveRef = useRef(/** @type {Promise<boolean> | null} */ (null));
+  const liveDownloadRef = useRef(/** @type {(() => Promise<null>) | null} */ (null));
+  const errorHasUnsavedRef = useRef(false);
   const saveKeyHandlerRef = useRef(/** @type {((e: KeyboardEvent) => void) | null} */ (null));
   const saveKeyDocRef = useRef(/** @type {Document | null} */ (null));
   // Callbacks via refs so a parent passing an unstable function identity
@@ -153,6 +158,7 @@ export default function EuroOfficeHost({
   );
   const [phase, setPhase] = useState("Starting EuroOffice…");
   const [error, setError] = useState("");
+  const [errorHasUnsaved, setErrorHasUnsaved] = useState(false);
   const [peers, setPeers] = useState(/** @type {{ peer_id: number, username: string }[]} */ ([]));
   const [selfPeerId, setSelfPeerId] = useState(/** @type {number | null} */ (null));
   const name = pathBasename(path) || path;
@@ -232,8 +238,22 @@ export default function EuroOfficeHost({
     // don't implement its in-place refreshFile — remounting against the
     // current bundle IS the refresh.
     let reloadRequested = false;
-    const requestReload = () => {
+    let recoveryPending = false;
+    const hasLiveUnsavedEdits = () => {
+      if (dirtyRef.current) return true;
+      const liveFrame = /** @type {HTMLIFrameElement | null} */ (
+        mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null
+      );
+      const histIdx = getEuroOfficeHistoryIndex(liveFrame);
+      return (
+        histIdx != null &&
+        savedHistoryIdxRef.current != null &&
+        histIdx !== savedHistoryIdxRef.current
+      );
+    };
+    const requestReload = ({ force = false } = {}) => {
       if (reloadRequested || cancelled) return;
+      if ((recoveryPending || errorHasUnsavedRef.current) && !force) return;
       reloadRequested = true;
       setReloadTick((n) => n + 1);
     };
@@ -242,6 +262,8 @@ export default function EuroOfficeHost({
       setStatus("loading");
       setPhase("Starting EuroOffice…");
       setError("");
+      errorHasUnsavedRef.current = false;
+      setErrorHasUnsaved(false);
       sawReadyRef.current = false;
       savedHistoryIdxRef.current = null;
       const docType = euroOfficeDocumentType(path);
@@ -490,56 +512,42 @@ export default function EuroOfficeHost({
                     // remounting so a mid-session pack swap never discards work.
                     if (code === -26) {
                       const showFontError = (unsaved) => {
+                        if (unsaved) {
+                          recoveryPending = true;
+                          errorHasUnsavedRef.current = true;
+                          setErrorHasUnsaved(true);
+                        }
                         setError(
                           unsaved
-                            ? "The editor stopped because it couldn't load a font, and your latest changes may not be saved. Reopen the file to keep going."
+                            ? "The editor stopped because it couldn't load a font, and your latest changes may not be saved. Save and reopen, or download a copy before closing."
                             : "The editor stopped because it couldn't load a font. If reopening the file doesn't help, this Luna's EuroOffice fonts are missing or out of date.",
                         );
                         setStatus("error");
                       };
-                      const liveFrame = /** @type {HTMLIFrameElement | null} */ (
-                        mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null
-                      );
-                      const histIdx = getEuroOfficeHistoryIndex(liveFrame);
-                      const hasUnsavedEdits =
-                        dirtyRef.current ||
-                        (histIdx != null &&
-                          savedHistoryIdxRef.current != null &&
-                          histIdx !== savedHistoryIdxRef.current);
-                      if (hasUnsavedEdits && canSave) {
+                      if (hasLiveUnsavedEdits() && canSave) {
                         if (fontErrorHandling) return;
                         fontErrorHandling = true;
+                        // Block background watchdog/socket remounts while we
+                        // flush unsaved edits out of the live iframe.
+                        recoveryPending = true;
                         void (async () => {
                           try {
                             if (activeSavePromise) {
                               await activeSavePromise.catch(() => false);
                             }
                             if (isExpired()) return;
-                            const midHistIdx = getEuroOfficeHistoryIndex(
-                              mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null,
-                            );
-                            const stillDirty =
-                              dirtyRef.current ||
-                              (midHistIdx != null &&
-                                savedHistoryIdxRef.current != null &&
-                                midHistIdx !== savedHistoryIdxRef.current);
-                            if (stillDirty && saveFnRef.current) {
+                            if (hasLiveUnsavedEdits() && saveFnRef.current) {
                               await saveFnRef.current().catch(() => false);
                             }
                             if (isExpired()) return;
-                            const afterHistIdx = getEuroOfficeHistoryIndex(
-                              mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null,
-                            );
-                            const unsavedAfter =
-                              dirtyRef.current ||
-                              (afterHistIdx != null &&
-                                savedHistoryIdxRef.current != null &&
-                                afterHistIdx !== savedHistoryIdxRef.current);
+                            const unsavedAfter = hasLiveUnsavedEdits();
                             if (!unsavedAfter && Date.now() - fontRetryAtRef.current > 60_000) {
+                              recoveryPending = false;
                               fontRetryAtRef.current = Date.now();
-                              requestReload();
+                              requestReload({ force: true });
                               return;
                             }
+                            if (!unsavedAfter) recoveryPending = false;
                             showFontError(unsavedAfter);
                           } finally {
                             fontErrorHandling = false;
@@ -555,13 +563,19 @@ export default function EuroOfficeHost({
                       showFontError(false);
                       return;
                     }
+                    const unsavedOnCrash = sawReadyRef.current && hasLiveUnsavedEdits() && canSave;
+                    if (unsavedOnCrash) {
+                      recoveryPending = true;
+                      errorHasUnsavedRef.current = true;
+                      setErrorHasUnsaved(true);
+                    }
                     let message;
                     if (typeof event?.data === "string") {
                       message = event.data;
                     } else if (sawReadyRef.current) {
-                      message =
-                        "The editor crashed. Reopen the file to keep going." +
-                        (dirtyRef.current && canSave ? " Your latest changes may not be saved." : "");
+                      message = unsavedOnCrash
+                        ? "The editor crashed, and your latest changes may not be saved. Save and reopen, or download a copy before closing."
+                        : "The editor crashed. Reopen the file to keep going.";
                     } else {
                       message =
                         "EuroOffice couldn't open this file. It may be damaged or in a format it can't read.";
@@ -751,10 +765,12 @@ export default function EuroOfficeHost({
             }
           })();
           activeSavePromise = run;
+          activeSaveRef.current = run;
           try {
             return await run;
           } finally {
             if (activeSavePromise === run) activeSavePromise = null;
+            if (activeSaveRef.current === run) activeSaveRef.current = null;
           }
         };
         saveFnRef.current = canSave ? doSave : null;
@@ -910,19 +926,21 @@ export default function EuroOfficeHost({
           }, 250);
         }
         if (!cancelled && canSave) {
+          const downloadLive = async () => {
+            const live = /** @type {HTMLIFrameElement | null} */ (
+              mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null
+            );
+            await downloadEuroOfficeDocument(live, name, ext, session?.api_url);
+            return null;
+          };
+          liveDownloadRef.current = downloadLive;
           // The thunk must always settle to a boolean — FileViewer treats
           // false as "didn't save" and keeps the doc dirty/open.
           onRegisterSaveRef.current?.(
             () => saveFnRef.current?.() ?? Promise.resolve(false),
             {
               // The editor builds the file itself and hands it to the browser.
-              download: async () => {
-                const live = /** @type {HTMLIFrameElement | null} */ (
-                  mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null
-                );
-                await downloadEuroOfficeDocument(live, name, ext, session?.api_url);
-                return null;
-              },
+              download: downloadLive,
             },
           );
         }
@@ -961,6 +979,9 @@ export default function EuroOfficeHost({
       }
       editorRef.current = null;
       saveFnRef.current = null;
+      activeSaveRef.current = null;
+      liveDownloadRef.current = null;
+      errorHasUnsavedRef.current = false;
       if (saveKeyDocRef.current && saveKeyHandlerRef.current) {
         saveKeyDocRef.current.removeEventListener("keydown", saveKeyHandlerRef.current, true);
       }
@@ -984,6 +1005,60 @@ export default function EuroOfficeHost({
     source,
     reloadTick,
   ]);
+
+  const handleRetry = async () => {
+    if (errorHasUnsavedRef.current) {
+      try {
+        if (activeSaveRef.current) {
+          await activeSaveRef.current.catch(() => false);
+        }
+        const liveFrame = /** @type {HTMLIFrameElement | null} */ (
+          mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null
+        );
+        const histIdx = getEuroOfficeHistoryIndex(liveFrame);
+        const stillDirty =
+          dirtyRef.current ||
+          (histIdx != null &&
+            savedHistoryIdxRef.current != null &&
+            histIdx !== savedHistoryIdxRef.current);
+        if (stillDirty && saveFnRef.current) {
+          await saveFnRef.current();
+        }
+      } catch {
+        // Keep the recovery card and live iframe mounted if saving still fails.
+      }
+      const afterFrame = /** @type {HTMLIFrameElement | null} */ (
+        mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null
+      );
+      const afterHistIdx = getEuroOfficeHistoryIndex(afterFrame);
+      const stillUnsaved =
+        dirtyRef.current ||
+        (afterHistIdx != null &&
+          savedHistoryIdxRef.current != null &&
+          afterHistIdx !== savedHistoryIdxRef.current);
+      if (stillUnsaved) {
+        setError(
+          "Still couldn't save your latest changes. Try saving again or download a copy before closing.",
+        );
+        return;
+      }
+      errorHasUnsavedRef.current = false;
+      setErrorHasUnsaved(false);
+    }
+    setError("");
+    setStatus("loading");
+    setReloadTick((n) => n + 1);
+  };
+
+  const handleLiveDownload = async () => {
+    try {
+      await liveDownloadRef.current?.();
+    } catch {
+      setError(
+        "Couldn't prepare a download of your unsaved copy. Try again before closing.",
+      );
+    }
+  };
 
   return (
     <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col surface-primary">
@@ -1018,14 +1093,16 @@ export default function EuroOfficeHost({
           title={
             sawReadyRef.current ? `${name} stopped working` : `Couldn't open ${name}`
           }
-          downloadUrl={error === "This file doesn't exist anymore." ? undefined : source.downloadHref(driveId, path)}
+          downloadUrl={
+            errorHasUnsaved || error === "This file doesn't exist anymore."
+              ? undefined
+              : source.downloadHref(driveId, path)
+          }
           downloadName={name}
-          onClose={onClose}
-          onRetry={error === "This file doesn't exist anymore." ? undefined : () => {
-            setError("");
-            setStatus("loading");
-            setReloadTick((n) => n + 1);
-          }}
+          onDownload={errorHasUnsaved ? handleLiveDownload : undefined}
+          onClose={requestClose ?? onClose}
+          onRetry={error === "This file doesn't exist anymore." ? undefined : handleRetry}
+          retryLabel={errorHasUnsaved ? "Save and reopen" : "Reopen"}
         >
           {error ||
             "EuroOffice couldn't open this file. It may be damaged or in a format it can't read."}
@@ -1045,4 +1122,5 @@ EuroOfficeHost.propTypes = {
   onRegisterSave: PropTypes.func,
   onUnavailable: PropTypes.func,
   onClose: PropTypes.func,
+  requestClose: PropTypes.func,
 };

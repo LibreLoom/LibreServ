@@ -23,6 +23,7 @@ import OfficeIssueCard from "./OfficeIssueCard.jsx";
  *   onSaveStateChange?: (hasUnsaved: boolean) => void,
  *   onRegisterSave?: (save: (() => Promise<unknown>) | null) => void,
  *   onUnavailable?: () => void,
+ *   requestClose?: () => void,
  *   missing?: boolean,
  * }} props
  */
@@ -36,6 +37,7 @@ export default function OfficeEditor({
   onSaveStateChange,
   onRegisterSave,
   onUnavailable,
+  requestClose,
   missing = false,
 }) {
   const source = useFileSource();
@@ -72,6 +74,7 @@ export default function OfficeEditor({
       onRegisterSave={onRegisterSave}
       onUnavailable={onUnavailable}
       onClose={onClose}
+      requestClose={requestClose}
     />
   );
 }
@@ -86,5 +89,6 @@ OfficeEditor.propTypes = {
   onSaveStateChange: PropTypes.func,
   onRegisterSave: PropTypes.func,
   onUnavailable: PropTypes.func,
+  requestClose: PropTypes.func,
   missing: PropTypes.bool,
 };
