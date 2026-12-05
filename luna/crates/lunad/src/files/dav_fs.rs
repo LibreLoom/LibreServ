@@ -8,6 +8,7 @@
 //! file API (admins see everything; members only what they were granted).
 
 use std::collections::BTreeSet;
+use std::ffi::CString;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -120,7 +121,9 @@ impl JailedFs {
         check_dav_name(&self.root, to_rel)?;
         let src = resolve_child_nofollow(&self.root, from_rel).map_err(Self::map_err)?;
         let dest = resolve_for_create_nofollow(&self.root, to_rel).map_err(Self::map_err)?;
-        if crate::files::fsrules::is_case_only_change(&src, &dest) {
+        if case_insensitive_at(&self.root)
+            && crate::files::fsrules::is_case_only_change(&src, &dest)
+        {
             crate::files::fsrules::rename_case_only(&src, &dest).map_err(io_to_fs)?;
             crate::private::repath(
                 &self.root,
@@ -588,17 +591,18 @@ impl GrantFs {
     /// rename or copy lands on it.
     fn flush_pending_under(&self, rel: &str) -> FsResult<()> {
         let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
-        self.flush_pending_under_with_conn(&conn, rel)
+        self.flush_pending_under_with_conn(&conn, rel).map(|_| ())
     }
 
     /// [`Self::flush_pending_under`] with a DB handle the caller already
     /// holds, so a staging check and the whole commit are one critical
-    /// section.
+    /// section. Returns each original path with the Trash address it landed
+    /// at, so a MOVE that fails afterwards can put the destination back.
     fn flush_pending_under_with_conn(
         &self,
         conn: &rusqlite::Connection,
         rel: &str,
-    ) -> FsResult<()> {
+    ) -> FsResult<Vec<(String, String)>> {
         let mut targets: Vec<String> = {
             let pending = self
                 .pending_removes
@@ -612,6 +616,7 @@ impl GrantFs {
         };
         targets.sort_by_key(|t| t.matches('/').count());
         let mut trashed: Vec<String> = Vec::new();
+        let mut moves: Vec<(String, String)> = Vec::new();
         for t in targets {
             if trashed
                 .iter()
@@ -619,13 +624,14 @@ impl GrantFs {
             {
                 continue;
             }
-            self.delete_to_trash_with_conn(conn, &t)?;
-            trashed.push(t);
+            let trash = self.delete_to_trash_with_conn(conn, &t)?;
+            trashed.push(t.clone());
+            moves.push((t, trash));
         }
         if let Ok(mut pending) = self.pending_removes.lock() {
             pending.retain(|r| !trashed.iter().any(|d| crate::access::path_contains(d, r)));
         }
-        Ok(())
+        Ok(moves)
     }
 
     /// The file API never overwrites, so a COPY/MOVE onto an existing
@@ -652,23 +658,48 @@ impl GrantFs {
     /// later occupies the name.
     fn delete_to_trash(&self, rel: &str) -> FsResult<()> {
         let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
-        self.delete_to_trash_with_conn(&conn, rel)
+        self.delete_to_trash_with_conn(&conn, rel).map(|_| ())
     }
 
     /// [`Self::delete_to_trash`] on a handle the caller already holds.
-    fn delete_to_trash_with_conn(&self, conn: &rusqlite::Connection, rel: &str) -> FsResult<()> {
+    fn delete_to_trash_with_conn(
+        &self,
+        conn: &rusqlite::Connection,
+        rel: &str,
+    ) -> FsResult<String> {
         let subject = rel.to_string();
-        crate::files::delete_to_trash(conn, &self.drive_id, &subject).map_err(files_to_fs)?;
+        let trash =
+            crate::files::delete_to_trash(conn, &self.drive_id, &subject).map_err(files_to_fs)?;
         if let Some(cache) = &self.cache {
-            let parent = subject.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-            cache.invalidate_listing(&self.drive_id, parent);
-            cache.invalidate_listing_tree(&self.drive_id, &subject);
+            self.invalidate_for(cache, rel);
             // The entry lands under the drive's real trash dir — its cached
             // listing stales the same way the origin's did.
             let trash = crate::files::real_rel(&self.inner.root, crate::files::TRASH_API_ALIAS);
             cache.invalidate_listing_tree(&self.drive_id, &trash);
         }
-        Ok(())
+        Ok(trash)
+    }
+
+    fn invalidate_for(&self, cache: &crate::drives::ram_cache::RamCache, rel: &str) {
+        let parent = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        cache.invalidate_listing(&self.drive_id, parent);
+        cache.invalidate_listing_tree(&self.drive_id, rel);
+    }
+
+    /// A MOVE that fails after dav-server's destination walk has been flushed
+    /// must not cost the person whatever was at the destination. Put each
+    /// entry back from Trash before reporting the error. The entries are
+    /// restored shallowest first, the order the flush moved them out in.
+    fn restore_destination(&self, conn: &rusqlite::Connection, moves: &[(String, String)]) {
+        for (rel, trash) in moves {
+            if let Err(e) = crate::files::restore_from_trash(conn, &self.drive_id, trash, rel) {
+                tracing::warn!(error = ?e, "could not restore a MOVE destination");
+                continue;
+            }
+            if let Some(cache) = &self.cache {
+                self.invalidate_for(cache, rel);
+            }
+        }
     }
 
     /// Shares follow the file: retarget member/link subject rows from
@@ -730,19 +761,37 @@ impl GrantFs {
             if resolve_child_nofollow(&self.inner.root, &from_rel).is_err() {
                 return Err(FsError::NotFound);
             }
-            if case_only {
+            let moved = if case_only {
+                // dav-server deletes the destination first, which is the very
+                // entry being renamed. Drop those buffered removes so the
+                // in-place rename can go ahead.
                 if let Ok(mut pending) = self.pending_removes.lock() {
                     pending.retain(|r| !crate::access::path_contains(&to_rel, r));
                 }
+                Vec::new()
             } else {
                 // Now that the source is known to be movable, flush the
-                // destination's buffer and check that nothing occupies it.
-                // A move carries any unreachable private folders whole:
-                // their boundary and owner travel with the rename.
-                self.flush_pending_under_with_conn(&conn, &to_rel)?;
-                self.require_dest_free(&to_rel)?;
+                // destination's buffer. A move carries any unreachable
+                // private folders whole: their boundary and owner travel
+                // with the rename.
+                self.flush_pending_under_with_conn(&conn, &to_rel)?
+            };
+            if let Err(e) = if case_only {
+                Ok(())
+            } else {
+                self.require_dest_free(&to_rel)
+            } {
+                self.restore_destination(&conn, &moved);
+                return Err(e);
             }
-            self.inner.rename_rel(&from_rel, &to_rel)?;
+            if let Err(e) = self.inner.rename_rel(&from_rel, &to_rel) {
+                // The flush already trashed the destination. Putting it back
+                // here keeps a failed MOVE from destroying it: the rename can
+                // still refuse a bad name, a private clash or a concurrent
+                // change on the destination's parent.
+                self.restore_destination(&conn, &moved);
+                return Err(e);
+            }
         }
         self.repath(&from_rel, &to_rel)?;
         self.note_landed(&from_rel);
@@ -1074,31 +1123,66 @@ fn dest_version(path: &Path) -> FsResult<Option<DestVersion>> {
     }
 }
 
+/// A staged temp file and an open handle to the folder holding it. Unlinking
+/// through the handle keeps cleanup working when a folder MOVE renames the
+/// parent after the temp was created: the original absolute path no longer
+/// names the file, but the directory entry it opened still does.
+#[derive(Clone, Debug)]
+struct TempFile {
+    path: PathBuf,
+    dir: Option<Arc<std::fs::File>>,
+}
+
+impl TempFile {
+    fn new(path: PathBuf) -> Self {
+        let dir = path
+            .parent()
+            .and_then(|parent| std::fs::File::open(parent).ok())
+            .map(Arc::new);
+        Self { path, dir }
+    }
+
+    fn remove(&self) {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::io::AsRawFd;
+        let Some(name) = self.path.file_name() else {
+            return;
+        };
+        if let Some(dir) = &self.dir
+            && let Ok(name) = CString::new(name.as_bytes())
+            && unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } == 0
+        {
+            return;
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// Removes a just-created temp file on any early return from the range setup.
 /// `StreamingFile` owns the path only after it has been built; every error
 /// between the `create_new` open and that hand-off would otherwise leave a
 /// hidden upload file behind.
 struct TempGuard {
-    path: PathBuf,
+    temp: TempFile,
     armed: bool,
 }
 
 impl TempGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
+    fn new(temp: TempFile) -> Self {
+        Self { temp, armed: true }
     }
 
     /// Hand the path to its new owner, which becomes responsible for cleanup.
-    fn disarm(mut self) -> PathBuf {
+    fn disarm(mut self) -> TempFile {
         self.armed = false;
-        self.path.clone()
+        self.temp.clone()
     }
 }
 
 impl Drop for TempGuard {
     fn drop(&mut self) {
         if self.armed {
-            let _ = std::fs::remove_file(&self.path);
+            self.temp.remove();
         }
     }
 }
@@ -1110,7 +1194,7 @@ impl Drop for TempGuard {
 /// when the last handle on the gate goes away, so the pending write itself
 /// owns the file until the install consumes it.
 struct PendingWrite {
-    temp: PathBuf,
+    temp: TempFile,
     dest: PathBuf,
     /// DAV-visible spelling of the path, for cache/index invalidation.
     rel: String,
@@ -1130,7 +1214,7 @@ struct PendingWrite {
 impl Drop for PendingWrite {
     fn drop(&mut self) {
         if self.owns_temp {
-            let _ = std::fs::remove_file(&self.temp);
+            self.temp.remove();
         }
     }
 }
@@ -1195,10 +1279,12 @@ impl WriteGate {
             {
                 return Err("This file changed while it was being saved. Try again.");
             }
-            crate::files::install_temp(&write.temp, &write.dest, !write.create).map_err(|e| {
-                tracing::warn!(error = ?e, "could not install a streamed WebDAV write");
-                "Luna couldn't save this file. Try again."
-            })?;
+            crate::files::install_temp(&write.temp.path, &write.dest, !write.create).map_err(
+                |e| {
+                    tracing::warn!(error = ?e, "could not install a streamed WebDAV write");
+                    "Luna couldn't save this file. Try again."
+                },
+            )?;
             // The install moved `temp` onto `dest`; nothing is left to clean
             // up even if the gate is discarded later in this request.
             write.owns_temp = false;
@@ -1213,7 +1299,7 @@ impl WriteGate {
     pub fn discard(&self) {
         if let Ok(mut pending) = self.pending.lock() {
             for write in pending.drain(..) {
-                let _ = std::fs::remove_file(&write.temp);
+                write.temp.remove();
             }
         }
     }
@@ -1228,7 +1314,7 @@ impl WriteGate {
 /// whole body and commits it through [`WriteGate`].
 struct StreamingFile {
     file: std::fs::File,
-    temp: PathBuf,
+    temp: TempFile,
     dest: PathBuf,
     /// Identity of `dest` when the temp was seeded, checked at commit time.
     version: Option<DestVersion>,
@@ -1322,7 +1408,7 @@ impl DavFile for StreamingFile {
                 )
                 .map_err(files_to_fs)?
                 {
-                    let _ = std::fs::remove_file(&self.temp);
+                    self.temp.remove();
                     return Err(FsError::Forbidden);
                 }
             }
@@ -1357,7 +1443,7 @@ impl Drop for StreamingFile {
         // Once staged, the gate owns the temp file and decides whether it is
         // installed or discarded. Before that, no write can be committed.
         if !self.staged {
-            let _ = std::fs::remove_file(&self.temp);
+            self.temp.remove();
         }
     }
 }
@@ -1692,7 +1778,7 @@ impl DavFileSystem for GrantFs {
                     let mut handle = opts.open(&temp).map_err(io_to_fs)?;
                     // From here until `StreamingFile` takes the path, any
                     // error must remove the hidden temp file.
-                    let guard = TempGuard::new(temp.clone());
+                    let guard = TempGuard::new(TempFile::new(temp));
                     if !create && !options.truncate {
                         // A ranged write replaces only the bytes it sends.
                         // Carry the rest of the document into the temp file
@@ -3239,6 +3325,7 @@ mod tests {
     async fn grantfs_valid_case_only_rename_still_works_on_exfat() {
         let fx = fixture();
         force_exfat(&fx);
+        std::fs::create_dir(fx.root.join("Docs")).unwrap();
         std::fs::write(fx.root.join("Docs/a.txt"), b"a").unwrap();
         let fs =
             GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("MOVE");
@@ -3247,12 +3334,14 @@ mod tests {
         // dav-server sees the differently capitalized destination as an
         // existing file and walks it as a delete before the rename. A file
         // has no directory walk, so the destination remove itself is the
-        // case-alias path the overlap check must let through.
+        // case-alias path the overlap check must let through. The host is
+        // case-sensitive, so the rename must find `Docs` through the alias.
         fs.remove_file(&davpath("docs/a.txt")).await.unwrap();
         fs.rename(&davpath("Docs/a.txt"), &davpath("docs/a.txt"))
             .await
             .unwrap();
-        assert_eq!(std::fs::read(fx.root.join("docs/a.txt")).unwrap(), b"a");
+        let alias = crate::files::fsrules::resolve_case_alias(&fx.root.join("docs/a.txt")).unwrap();
+        assert_eq!(std::fs::read(alias).unwrap(), b"a");
         drop(fs);
         assert!(trash_entries(&fx.root).is_empty());
     }
@@ -3431,16 +3520,100 @@ mod tests {
             .await
             .unwrap();
         fs.remove_dir(&davpath("docs/sub")).await.unwrap();
+        // The `docs` parent does not exist on the host: the case-insensitive
+        // alias lookup must find `Docs` before the rename can land.
         fs.rename(&davpath("Docs/Sub"), &davpath("docs/sub"))
             .await
             .unwrap();
 
-        assert_eq!(
-            std::fs::read(fx.root.join("docs/sub/child.txt")).unwrap(),
-            b"child"
-        );
+        let alias =
+            crate::files::fsrules::resolve_case_alias(&fx.root.join("docs/sub/child.txt")).unwrap();
+        assert_eq!(std::fs::read(alias).unwrap(), b"child");
         drop(fs);
         assert!(trash_entries(&fx.root).is_empty());
+    }
+
+    /// A destination flushed into Trash before the rename must come back
+    /// when the rename then refuses the name. Forced exFAT rules make the
+    /// destination's `:` illegal on the drive while the host fixture still
+    /// holds the file, so the refusal is deterministic.
+    #[tokio::test]
+    async fn grantfs_failed_move_restores_the_destination() {
+        let fx = fixture();
+        force_exfat(&fx);
+        std::fs::write(fx.root.join("src.txt"), b"source").unwrap();
+        std::fs::create_dir(fx.root.join("drop")).unwrap();
+        std::fs::write(fx.root.join("drop/bad:name.txt"), b"destination").unwrap();
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("MOVE");
+
+        // Same order as dav-server: source metadata, destination walk.
+        fs.symlink_metadata(&davpath("src.txt")).await.unwrap();
+        fs.remove_file(&davpath("drop/bad:name.txt")).await.unwrap();
+        assert_eq!(
+            fs.rename(&davpath("src.txt"), &davpath("drop/bad:name.txt"))
+                .await
+                .unwrap_err(),
+            FsError::Forbidden
+        );
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("drop/bad:name.txt")).unwrap(),
+            b"destination"
+        );
+        assert_eq!(std::fs::read(fx.root.join("src.txt")).unwrap(), b"source");
+        assert!(
+            trash_entries(&fx.root).is_empty(),
+            "a refused MOVE must not leave the destination in Trash"
+        );
+    }
+
+    /// Cancelling a streamed body after its folder moved must remove the
+    /// staged temp from the moved folder, not from the old absolute path.
+    #[tokio::test]
+    async fn grantfs_cancelled_upload_after_folder_move_leaves_no_temp() {
+        let fx = fixture();
+        std::fs::create_dir(fx.root.join("docs")).unwrap();
+        std::fs::write(fx.root.join("docs/note.txt"), b"original").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+        let mut file = fs
+            .open(
+                &davpath("docs/note.txt"),
+                OpenOptions {
+                    write: true,
+                    create: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        file.write_bytes(Bytes::from_static(b"new")).await.unwrap();
+        file.flush().await.unwrap();
+        let gate = fs.write_gate();
+        assert!(
+            std::fs::read_dir(fx.root.join("docs"))
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().contains("-upload.")),
+            "the body should be staged beside the document"
+        );
+
+        fs.rename(&davpath("docs"), &davpath("renamed"))
+            .await
+            .unwrap();
+        // No handler answer: the last gate handle going away cancels it.
+        drop(file);
+        drop(fs);
+        drop(gate);
+
+        assert!(
+            std::fs::read_dir(fx.root.join("renamed"))
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().contains("-upload.")),
+            "a cancelled upload must not leak its temp into the moved folder"
+        );
     }
 
     /// A source removed by another request after dav-server's metadata check

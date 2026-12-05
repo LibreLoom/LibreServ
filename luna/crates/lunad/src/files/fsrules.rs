@@ -11,7 +11,8 @@
 //! The rules come from the filesystem that really holds the drive
 //! (`/proc/mounts`), not from a guess, so an ext4 drive keeps every character.
 
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
 
 /// What one filesystem can't do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -181,12 +182,93 @@ pub fn rules_from_mounts(mounts: &str, path: &Path) -> FsRules {
     FsRules::for_fs(&crate::backup::drive_store::fs_type_at(mounts, path).unwrap_or_default())
 }
 
+/// The spelling a path actually has on disk, matching a component that does
+/// not exist under the requested capitals against the folder's entries
+/// without regard to capitals. Symlinks are never followed: a differently
+/// capitalized symlink is refused, not used as an alias.
+///
+/// On a real exFAT drive the kernel already resolves capitals, so every
+/// component is found as written. Tests that force exFAT rules on a
+/// case-sensitive host get the same lookup behaviour from this helper.
+pub fn resolve_case_alias(path: &Path) -> std::io::Result<PathBuf> {
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir => resolved.push("/"),
+            Component::CurDir => {}
+            Component::Normal(name) => {
+                let candidate = resolved.join(name);
+                match candidate.symlink_metadata() {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "symlink in a case-alias path",
+                        ));
+                    }
+                    Ok(_) => resolved = candidate,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        let dir = if resolved.as_os_str().is_empty() {
+                            Path::new(".")
+                        } else {
+                            resolved.as_path()
+                        };
+                        let wanted = name.to_string_lossy().to_lowercase();
+                        let mut alias = None;
+                        for entry in std::fs::read_dir(dir)? {
+                            let entry = entry?;
+                            if entry.file_name().to_string_lossy().to_lowercase() == wanted {
+                                alias = Some(entry.path());
+                                break;
+                            }
+                        }
+                        let alias = alias.ok_or_else(|| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::NotFound,
+                                "no entry with those capitals",
+                            )
+                        })?;
+                        if alias.symlink_metadata()?.file_type().is_symlink() {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                "symlink in a case-alias path",
+                            ));
+                        }
+                        resolved = alias;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Component::ParentDir | Component::Prefix(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "relative case-alias path",
+                ));
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+/// Do two spellings find the same directory entry on a case-insensitive
+/// filesystem? Resolving both sides through [`resolve_case_alias`] also covers
+/// a differently spelled ancestor (`Docs/child` against `docs/child`).
+fn same_entry(from: &Path, to: &Path) -> bool {
+    let (Ok(a), Ok(b)) = (resolve_case_alias(from), resolve_case_alias(to)) else {
+        return false;
+    };
+    let (Ok(x), Ok(y)) = (a.symlink_metadata(), b.symlink_metadata()) else {
+        return false;
+    };
+    x.dev() == y.dev() && x.ino() == y.ino()
+}
+
 /// Case-only rename: is `to` the very entry `from` already is, spelled with
 /// other capitals? On exFAT the OS answers "that name is taken" for such a
-/// rename, because the new spelling finds the old entry.
+/// rename, because the new spelling finds the old entry. The capitals may be
+/// in an ancestor as well as in the leaf, so folders are compared by their
+/// resolved identity rather than by their spelling.
 pub fn is_case_only_change(from: &Path, to: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    if from == to || from.parent() != to.parent() {
+    if from == to {
         return false;
     }
     let (Some(a), Some(b)) = (
@@ -195,13 +277,33 @@ pub fn is_case_only_change(from: &Path, to: &Path) -> bool {
     ) else {
         return false;
     };
-    if a == b || a.to_lowercase() != b.to_lowercase() {
+    if a.to_lowercase() != b.to_lowercase() {
         return false;
     }
-    match (from.symlink_metadata(), to.symlink_metadata()) {
-        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
-        _ => false,
+    let (Ok(from_parent), Ok(to_parent)) = (
+        resolve_case_alias(from.parent().unwrap_or_else(|| Path::new("."))),
+        resolve_case_alias(to.parent().unwrap_or_else(|| Path::new("."))),
+    ) else {
+        return false;
+    };
+    let (Ok(x), Ok(y)) = (from_parent.metadata(), to_parent.metadata()) else {
+        return false;
+    };
+    if x.dev() != y.dev() || x.ino() != y.ino() {
+        return false;
     }
+    same_entry(from, to)
+}
+
+/// The destination's real folder with the requested leaf name kept as
+/// written: exFAT finds an entry under either spelling, but a test host with
+/// forced rules needs the alias lookup to reach the existing folder.
+fn destination_with_real_parent(to: &Path) -> std::io::Result<PathBuf> {
+    let leaf = to
+        .file_name()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let parent = to.parent().unwrap_or_else(|| Path::new("."));
+    Ok(resolve_case_alias(parent)?.join(leaf))
 }
 
 /// Rename an entry to the same name in other capitals. Tries a plain rename
@@ -209,6 +311,7 @@ pub fn is_case_only_change(from: &Path, to: &Path) -> bool {
 /// the drive treated it as a no-op, goes through a hidden temporary name and
 /// puts the old name back if the second step fails.
 pub fn rename_case_only(from: &Path, to: &Path) -> std::io::Result<()> {
+    let to = destination_with_real_parent(to)?;
     let parent = to.parent().unwrap_or_else(|| Path::new("."));
     let want = to
         .file_name()
@@ -219,9 +322,17 @@ pub fn rename_case_only(from: &Path, to: &Path) -> std::io::Result<()> {
             .map(|rd| rd.flatten().any(|e| e.file_name() == want))
             .unwrap_or(false)
     };
-    std::fs::rename(from, to)?;
-    if spelled_right() {
-        return Ok(());
+    // When only an ancestor's capitals change, `from` and `to` find the same
+    // entry and exFAT still reports "taken" for the plain rename. Go straight
+    // to the two-step rename in that case.
+    match std::fs::rename(from, &to) {
+        Ok(()) => {
+            if spelled_right() {
+                return Ok(());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && same_entry(from, &to) => {}
+        Err(e) => return Err(e),
     }
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -229,7 +340,7 @@ pub fn rename_case_only(from: &Path, to: &Path) -> std::io::Result<()> {
         .unwrap_or(0);
     let temp = parent.join(format!(".case-{nonce}.part"));
     std::fs::rename(from, &temp)?;
-    if let Err(e) = std::fs::rename(&temp, to) {
+    if let Err(e) = std::fs::rename(&temp, &to) {
         let _ = std::fs::rename(&temp, from);
         return Err(e);
     }
@@ -403,9 +514,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("photo.jpg");
         std::fs::write(&from, b"x").unwrap();
-        // Another name for the same entry stands in for exFAT's lookup.
+        // On exFAT this other spelling finds the very same entry. The alias
+        // lookup gives the case-sensitive test host that same answer.
         let to = dir.path().join("Photo.jpg");
-        assert!(!is_case_only_change(&from, &to), "a free name is not one");
+        assert!(is_case_only_change(&from, &to));
         rename_case_only(&from, &to).unwrap();
         let names: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
@@ -413,6 +525,24 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["Photo.jpg".to_string()]);
+    }
+
+    #[test]
+    fn case_only_change_compares_resolved_ancestors() {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path().join("Docs");
+        let child = docs.join("Sub");
+        std::fs::create_dir(&docs).unwrap();
+        std::fs::create_dir(&child).unwrap();
+        // The host is case-sensitive; only the drive's rules say these spell
+        // the same path. The alias lookup must bridge the two.
+        let to = dir.path().join("docs/sub");
+        assert_eq!(resolve_case_alias(&to).unwrap(), child);
+        assert!(is_case_only_change(&child, &to));
+        // Two different folders that merely share a lowercase name are not
+        // one entry, even when the leaves differ only in capitals.
+        std::fs::create_dir(dir.path().join("docs")).unwrap();
+        assert!(!is_case_only_change(&child, &dir.path().join("docs/Sub")));
     }
 
     #[test]
