@@ -905,11 +905,14 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
     let spawnedCount = 0;
     /** @type {(() => void) | null} */
     let startedFirst = null;
+    /** @type {any} */
+    let firstWorker = null;
     class HangingThenWorkingWorker {
       constructor() {
         this.instance = ++spawnedCount;
         this.onmessage = null;
         this.onerror = null;
+        if (this.instance === 1) firstWorker = this;
       }
       postMessage(msg, transfer) {
         for (const buf of transfer ?? []) buf.transfer?.();
@@ -949,17 +952,28 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
       ctrl.signal,
     );
     await firstDispatched;
+    const staleOnError = firstWorker.onerror;
     ctrl.abort();
     await expect(savePromise).rejects.toThrow("Saving took too long");
     expect(terminated).toBe(1);
+    expect(firstWorker.onerror).toBeNull();
     expect(saveFile).not.toHaveBeenCalled();
     expect(vi.mocked(putBinary)).not.toHaveBeenCalled();
 
     // Immediately after abort, a queued recovery conversion spawns a fresh
-    // worker and completes without waiting on the terminated one.
-    const nextConv = await x2tConvert("Editor.bin", "download.docx", new Uint8Array([1, 2]), slowUrl);
+    // worker; even a late error callback captured from the terminated worker
+    // must not cancel or terminate its replacement.
+    const nextConvPromise = x2tConvert(
+      "Editor.bin",
+      "download.docx",
+      new Uint8Array([1, 2]),
+      slowUrl,
+    );
+    staleOnError?.({ message: "late boot error" });
+    const nextConv = await nextConvPromise;
     expect(nextConv.out).toEqual(new Uint8Array([9, 8]));
     expect(spawnedCount).toBe(2);
+    expect(terminated).toBe(1);
 
     // A queued conversion whose signal is already aborted skips posting work
     // to the worker altogether, and an active save forwards its signal to

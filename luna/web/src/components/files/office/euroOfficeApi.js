@@ -271,13 +271,18 @@ const workerWait = new Map();
 const X2T_TIMEOUT_MS = 180_000;
 
 function killWorker() {
-  try {
-    worker?.terminate();
-  } catch {
-    // already gone
-  }
+  const prev = worker;
   worker = null;
   workerSrc = null;
+  if (prev) {
+    prev.onmessage = null;
+    prev.onerror = null;
+    try {
+      prev.terminate();
+    } catch {
+      // already gone
+    }
+  }
 }
 
 function failAll(data) {
@@ -290,9 +295,11 @@ function x2tWorker(apiUrl) {
   const nextSrc = apiUrl ? `${packBaseFromApiUrl(apiUrl)}/x2t/office-x2t-worker.js` : WORKER_SRC;
   if (worker && workerSrc === nextSrc) return worker;
   if (worker) killWorker();
-  worker = new Worker(nextSrc);
+  const instance = new Worker(nextSrc);
+  worker = instance;
   workerSrc = nextSrc;
-  worker.onmessage = (e) => {
+  instance.onmessage = (e) => {
+    if (worker !== instance) return;
     if (e.data?.id === -1) {
       // Boot/abort failure — fail every pending conversion and drop the
       // worker so the next request respawns instead of failing the same way.
@@ -306,11 +313,12 @@ function x2tWorker(apiUrl) {
       settle(e.data);
     }
   };
-  worker.onerror = (e) => {
+  instance.onerror = (e) => {
+    if (worker !== instance) return;
     failAll({ ok: false, error: `worker ${e.message || "failed"}` });
     killWorker();
   };
-  return worker;
+  return instance;
 }
 
 /**

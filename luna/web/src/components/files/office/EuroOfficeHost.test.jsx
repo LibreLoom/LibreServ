@@ -466,6 +466,84 @@ describe("EuroOfficeHost source plumbing", () => {
     await waitFor(() => expect(vi.mocked(createEuroOfficeSession)).toHaveBeenCalledTimes(2));
   });
 
+  it("enters recovery and notifies onSaveStateChange(true) if a socket drop hits a dirty doc before onError", async () => {
+    /** @type {((data: any) => void) | null} */
+    let onSocketMsg = null;
+    vi.mocked(watchEuroOfficeSocket).mockImplementationOnce((_iframe, cb) => {
+      onSocketMsg = cb;
+      return () => {};
+    });
+    let histPos = 1;
+    class HistoryIframeDocEditor {
+      /**
+       * @param {string} id
+       * @param {any} config
+       */
+      constructor(id, config) {
+        apiMocks.editors.push(config);
+        this.iframe = /** @type {HTMLIFrameElement | null} */ (null);
+        const node = document.getElementById(id);
+        if (node?.parentNode) {
+          const iframe = document.createElement("iframe");
+          iframe.name = "frameEditor";
+          Object.defineProperty(iframe, "contentWindow", {
+            value: {
+              Asc: {
+                editor: {
+                  asc_DownloadAs: () => {},
+                  CoAuthoringApi: { _CoAuthoringApi: {} },
+                },
+              },
+              AscCommon: {
+                History: {
+                  get Index() {
+                    return histPos;
+                  },
+                },
+              },
+            },
+          });
+          node.parentNode.replaceChild(iframe, node);
+          this.iframe = iframe;
+        }
+      }
+      destroyEditor() {
+        this.iframe?.remove();
+      }
+    }
+    vi.mocked(loadEuroOfficeDocsApi).mockResolvedValueOnce({ DocEditor: HistoryIframeDocEditor });
+    vi.mocked(saveEuroOfficeDocument).mockRejectedValueOnce(new Error("offline"));
+
+    const onRegisterSave = vi.fn();
+    const onSaveStateChange = vi.fn();
+    const { container, getByText } = render(
+      <EuroOfficeHost
+        driveId="d1"
+        path="docs/Report.docx"
+        canWrite
+        onRegisterSave={onRegisterSave}
+        onSaveStateChange={onSaveStateChange}
+      />,
+    );
+    await waitFor(() => expect(onRegisterSave).toHaveBeenCalledWith(expect.any(Function), expect.any(Object)));
+    const mountedIframe = container.querySelector('iframe[name="frameEditor"]');
+    expect(mountedIframe).toBeTruthy();
+
+    act(() => {
+      lastEditor().events.onDocumentReady();
+    });
+    // Advance undo history without emitting onDocumentStateChange, then drop the socket.
+    histPos = 2;
+    act(() => {
+      onSocketMsg?.({ type: "drop" });
+    });
+
+    await waitFor(() => expect(getByText(/lost its connection/i)).toBeTruthy());
+    expect(onSaveStateChange).toHaveBeenCalledWith(true);
+    expect(vi.mocked(createEuroOfficeSession)).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('iframe[name="frameEditor"]')).toBe(mountedIframe);
+  });
+
   it("stays unsaved when an edit lands while a save is uploading", async () => {
     const onSaveStateChange = vi.fn();
     const onRegisterSave = vi.fn();

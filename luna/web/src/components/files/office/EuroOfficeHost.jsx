@@ -239,6 +239,8 @@ export default function EuroOfficeHost({
     // current bundle IS the refresh.
     let reloadRequested = false;
     let recoveryPending = false;
+    let recoveryInFlight = false;
+    let canSave = false;
     const hasLiveUnsavedEdits = () => {
       if (dirtyRef.current) return true;
       const liveFrame = /** @type {HTMLIFrameElement | null} */ (
@@ -251,9 +253,51 @@ export default function EuroOfficeHost({
         histIdx !== savedHistoryIdxRef.current
       );
     };
+    const enterRecovery = (message) => {
+      recoveryPending = true;
+      dirtyRef.current = true;
+      onSaveStateChangeRef.current?.(true);
+      errorHasUnsavedRef.current = true;
+      setErrorHasUnsaved(true);
+      setError(message);
+      setStatus("error");
+    };
     const requestReload = ({ force = false } = {}) => {
       if (reloadRequested || cancelled) return;
       if ((recoveryPending || errorHasUnsavedRef.current) && !force) return;
+      if (!force && canSave && sawReadyRef.current && hasLiveUnsavedEdits()) {
+        // A coded drop / reconnect exhaustion arrived while unsaved edits are
+        // still in memory: flush them first, and if saving fails keep the live
+        // iframe mounted for recovery instead of remounting over it.
+        if (recoveryInFlight) return;
+        recoveryInFlight = true;
+        recoveryPending = true;
+        dirtyRef.current = true;
+        onSaveStateChangeRef.current?.(true);
+        void (async () => {
+          try {
+            if (activeSaveRef.current) {
+              await activeSaveRef.current.catch(() => false);
+            }
+            if (isExpired()) return;
+            if (hasLiveUnsavedEdits() && saveFnRef.current) {
+              await saveFnRef.current().catch(() => false);
+            }
+            if (isExpired()) return;
+            if (!hasLiveUnsavedEdits()) {
+              recoveryPending = false;
+              requestReload({ force: true });
+              return;
+            }
+            enterRecovery(
+              "The editor lost its connection, and your latest changes may not be saved. Save and reopen, or download a copy before closing.",
+            );
+          } finally {
+            recoveryInFlight = false;
+          }
+        })();
+        return;
+      }
       reloadRequested = true;
       setReloadTick((n) => n + 1);
     };
@@ -285,7 +329,6 @@ export default function EuroOfficeHost({
         let userId = "luna-user";
         let write = false;
         let ext = "";
-        let canSave = false;
         const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 
         // First opener converts the file to Editor.bin in this browser and
@@ -296,7 +339,6 @@ export default function EuroOfficeHost({
         setPhase("Opening with EuroOffice…");
         let preparedKey = null;
         let activeSavePromise = /** @type {Promise<boolean> | null} */ (null);
-        let fontErrorHandling = false;
         let mounted = false;
         while (!mounted) {
           if (isExpired()) return;
@@ -450,6 +492,9 @@ export default function EuroOfficeHost({
                     const hostIframe = /** @type {HTMLIFrameElement | null} */ (
                       mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null
                     );
+                    if (savedHistoryIdxRef.current == null) {
+                      savedHistoryIdxRef.current = getEuroOfficeHistoryIndex(hostIframe);
+                    }
                     const hostDoc = hostIframe?.contentDocument;
                     if (hostDoc && !hostDoc.getElementById("luna-hide-status-action")) {
                       const style = hostDoc.createElement("style");
@@ -513,23 +558,24 @@ export default function EuroOfficeHost({
                     if (code === -26) {
                       const showFontError = (unsaved) => {
                         if (unsaved) {
-                          recoveryPending = true;
-                          errorHasUnsavedRef.current = true;
-                          setErrorHasUnsaved(true);
+                          enterRecovery(
+                            "The editor stopped because it couldn't load a font, and your latest changes may not be saved. Save and reopen, or download a copy before closing.",
+                          );
+                          return;
                         }
                         setError(
-                          unsaved
-                            ? "The editor stopped because it couldn't load a font, and your latest changes may not be saved. Save and reopen, or download a copy before closing."
-                            : "The editor stopped because it couldn't load a font. If reopening the file doesn't help, this Luna's EuroOffice fonts are missing or out of date.",
+                          "The editor stopped because it couldn't load a font. If reopening the file doesn't help, this Luna's EuroOffice fonts are missing or out of date.",
                         );
                         setStatus("error");
                       };
                       if (hasLiveUnsavedEdits() && canSave) {
-                        if (fontErrorHandling) return;
-                        fontErrorHandling = true;
-                        // Block background watchdog/socket remounts while we
-                        // flush unsaved edits out of the live iframe.
+                        if (recoveryInFlight) return;
+                        recoveryInFlight = true;
+                        // Block background watchdog/socket remounts and keep the
+                        // editor frame aware of unsaved edits while flushing.
                         recoveryPending = true;
+                        dirtyRef.current = true;
+                        onSaveStateChangeRef.current?.(true);
                         void (async () => {
                           try {
                             if (activeSavePromise) {
@@ -550,7 +596,7 @@ export default function EuroOfficeHost({
                             if (!unsavedAfter) recoveryPending = false;
                             showFontError(unsavedAfter);
                           } finally {
-                            fontErrorHandling = false;
+                            recoveryInFlight = false;
                           }
                         })();
                         return;
@@ -565,17 +611,18 @@ export default function EuroOfficeHost({
                     }
                     const unsavedOnCrash = sawReadyRef.current && hasLiveUnsavedEdits() && canSave;
                     if (unsavedOnCrash) {
-                      recoveryPending = true;
-                      errorHasUnsavedRef.current = true;
-                      setErrorHasUnsaved(true);
+                      enterRecovery(
+                        typeof event?.data === "string"
+                          ? event.data
+                          : "The editor crashed, and your latest changes may not be saved. Save and reopen, or download a copy before closing.",
+                      );
+                      return;
                     }
                     let message;
                     if (typeof event?.data === "string") {
                       message = event.data;
                     } else if (sawReadyRef.current) {
-                      message = unsavedOnCrash
-                        ? "The editor crashed, and your latest changes may not be saved. Save and reopen, or download a copy before closing."
-                        : "The editor crashed. Reopen the file to keep going.";
+                      message = "The editor crashed. Reopen the file to keep going.";
                     } else {
                       message =
                         "EuroOffice couldn't open this file. It may be damaged or in a format it can't read.";
@@ -741,7 +788,12 @@ export default function EuroOfficeHost({
                 );
               }
               savedHistoryIdxRef.current = snapshotHistoryIdx;
-              if (editSeqRef.current === snapshotSeq) {
+              const postSaveHistIdx = getEuroOfficeHistoryIndex(iframe);
+              const historyMovedDuringSave =
+                postSaveHistIdx != null &&
+                snapshotHistoryIdx != null &&
+                postSaveHistIdx !== snapshotHistoryIdx;
+              if (editSeqRef.current === snapshotSeq && !historyMovedDuringSave) {
                 peerSavedRef.current = undefined;
                 dirtyRef.current = false;
                 onSaveStateChangeRef.current?.(false);
@@ -749,6 +801,8 @@ export default function EuroOfficeHost({
               } else {
                 // Edited while saving: the file lacks those changes, so stay
                 // dirty and let the next autosave tick write them.
+                dirtyRef.current = true;
+                onSaveStateChangeRef.current?.(true);
                 dirtySinceRef.current = Date.now();
               }
               onSavedRef.current?.();
@@ -1037,6 +1091,8 @@ export default function EuroOfficeHost({
           savedHistoryIdxRef.current != null &&
           afterHistIdx !== savedHistoryIdxRef.current);
       if (stillUnsaved) {
+        dirtyRef.current = true;
+        onSaveStateChangeRef.current?.(true);
         setError(
           "Still couldn't save your latest changes. Try saving again or download a copy before closing.",
         );
