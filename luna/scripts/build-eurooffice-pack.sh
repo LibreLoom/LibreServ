@@ -64,7 +64,37 @@ pack_missing() {
 	return 1
 }
 
-if _missing="$(pack_missing "$PACK_SRC")"; then
+# Snapshot the source pack under the installer's publish lock so an in-flight
+# `install-eurooffice-assets.sh` refresh cannot swap/delete files mid-archive,
+# and dedupe/precompress only our private snapshot (never mutating a live dev pack).
+STAGE_PACK="$WORK/snapshot/eurooffice"
+snapshot_pack() {
+	_src="$1"
+	_lock="$(dirname "$_src")/.eurooffice.publish.lock"
+	rm -rf "$WORK/snapshot"
+	mkdir -p "$WORK/snapshot"
+	if [ -d "$(dirname "$_src")" ] && [ -w "$(dirname "$_src")" ] && command -v flock >/dev/null 2>&1; then
+		(
+			exec 9>"$_lock"
+			flock -s 9
+			if _m="$(pack_missing "$_src")"; then
+				printf '%s' "$_m" > "$WORK/snapshot.missing"
+				exit 2
+			fi
+			cp -a "$_src" "$STAGE_PACK"
+		)
+		return $?
+	fi
+	if _m="$(pack_missing "$_src")"; then
+		printf '%s' "$_m" > "$WORK/snapshot.missing"
+		return 2
+	fi
+	cp -a "$_src" "$STAGE_PACK"
+}
+
+if ! snapshot_pack "$PACK_SRC"; then
+	_missing="$(cat "$WORK/snapshot.missing" 2>/dev/null || printf '%s' "$PACK_SRC")"
+	rm -f "$WORK/snapshot.missing"
 	if [ -n "${EUROOFFICE_DIR:-}" ]; then
 		echo "ERROR: pack at $PACK_SRC is incomplete or stale (missing $_missing). Refresh it with 'make eurooffice'." >&2
 		exit 1
@@ -73,34 +103,39 @@ if _missing="$(pack_missing "$PACK_SRC")"; then
 	echo "(Run 'make eurooffice' to refresh your dev pack.)"
 	LUNA_DATA_DIR="$WORK/data" bash "$ROOT/scripts/install-eurooffice-assets.sh"
 	PACK_SRC="$WORK/data/eurooffice"
+	if ! snapshot_pack "$PACK_SRC"; then
+		_missing="$(cat "$WORK/snapshot.missing" 2>/dev/null || printf '%s' "$PACK_SRC")"
+		echo "ERROR: pack at $PACK_SRC is incomplete (missing $_missing)" >&2
+		exit 1
+	fi
 fi
+rm -f "$WORK/snapshot.missing"
 
-if _missing="$(pack_missing "$PACK_SRC")"; then
-	echo "ERROR: pack at $PACK_SRC is incomplete (missing $_missing)" >&2
-	exit 1
-fi
-
-# Always run dedupe, even when a manifest already exists. The script is
-# idempotent and its stale-manifest guard must also cover a regenerated dev
-# pack that reintroduces fonts/NNN alongside an older aliases.json.
-python3 "$ROOT/scripts/dedupe-office-fonts.py" "$PACK_SRC"
+# Always run dedupe on the private snapshot, even when a manifest already exists.
+python3 "$ROOT/scripts/dedupe-office-fonts.py" "$STAGE_PACK"
 
 # Precompress the load-path files (gzip, plus brotli when installed) so the
-# first office open on a slow link downloads ~4x less. Run on the source
-# pack so the dev copy benefits too.
-sh "$ROOT/scripts/precompress-pack.sh" "$PACK_SRC"
+# first office open on a slow link downloads ~4x less.
+sh "$ROOT/scripts/precompress-pack.sh" "$STAGE_PACK"
 
 mkdir -p "$OUT"
-echo "Packing $PACK_SRC -> $TARBALL (help dirs excluded)…"
-tmp="$TARBALL.tmp"
+echo "Packing $STAGE_PACK -> $TARBALL (help dirs excluded)…"
+tmp_tar="$WORK/eurooffice.tar.$$"
+tmp="$TARBALL.tmp.$$"
+trap 'rm -f "$tmp_tar" "$tmp"' EXIT
 # Pack the eurooffice/ dir itself so the tarball is self-describing and
 # unpacks straight into the image's pack root (/usr/share/luna).
 # *.js.map files are debug-only (browser devtools); ServeDir never serves a
 # source map to the editor, so they are pure image weight (~23 MiB unpacked).
-tar -C "$(dirname "$PACK_SRC")" --exclude='*/resources/help' --exclude='*.js.map' \
-    -cf - eurooffice |
-	zstd -19 -T0 -o "$tmp"
-mv "$tmp" "$TARBALL"
+# Run tar and zstd as separate steps (not a POSIX pipeline) so a tar error is
+# never masked by zstd exiting 0.
+rm -f "$tmp_tar" "$tmp"
+tar -C "$(dirname "$STAGE_PACK")" --exclude='*/resources/help' --exclude='*.js.map' \
+	-cf "$tmp_tar" eurooffice
+zstd -19 -T0 -o "$tmp" "$tmp_tar"
+rm -f "$tmp_tar"
+mv -f "$tmp" "$TARBALL"
+trap - EXIT
 
 ( cd "$OUT" && sha256sum "$(basename "$TARBALL")" >"$(basename "$STAMP")" )
 (

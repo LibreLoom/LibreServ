@@ -2,6 +2,7 @@ package parts
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/release/engine"
 )
@@ -58,8 +60,24 @@ type osPlan struct {
 	// osKey is what the image is keyed by (the OS input hash plus the packs'
 	// keys), isoKey what the installer is made from.
 	osKey, isoKey string
+	// buildID uniquely identifies this invocation's rootfs across osRootfsJob
+	// and osImageJob; packChecksums pins the LUNA_PACKS_DIR digests chosen at
+	// decide time so a replacement before unpack cannot be cached under osKey.
+	buildID       string
+	packChecksums string
+	unlockRootfs  func()
 	os, inst      osAction
 	decided       bool
+}
+
+func (pl *osPlan) releaseRootfsLock() {
+	pl.mu.Lock()
+	unlock := pl.unlockRootfs
+	pl.unlockRootfs = nil
+	pl.mu.Unlock()
+	if unlock != nil {
+		unlock()
+	}
 }
 
 // osBuilder holds the plans of the builds in flight. The os and installer
@@ -74,7 +92,7 @@ func (o *osBuilder) plan(b *engine.BuildContext) *osPlan {
 	defer o.mu.Unlock()
 	p := o.plans[b]
 	if p == nil {
-		p = &osPlan{}
+		p = &osPlan{buildID: newRootfsBuildID()}
 		o.plans[b] = p
 	}
 	return p
@@ -132,18 +150,35 @@ func (o *osBuilder) osJobs(b *engine.BuildContext) []engine.Job {
 					j.Logf("skipped: the OS image is %s", a)
 					return nil
 				}
-				spec, err := osRootfsSpec(b)
+				unlock, err := lockRootfsVolume(b)
 				if err != nil {
 					return err
 				}
-				return j.Container(ctx, spec)
+				pl.mu.Lock()
+				pl.unlockRootfs = unlock
+				buildID, packSums := pl.buildID, pl.packChecksums
+				pl.mu.Unlock()
+				spec, err := osRootfsSpecWith(b, buildID, packSums)
+				if err != nil {
+					pl.releaseRootfsLock()
+					return err
+				}
+				if err := j.Container(ctx, spec); err != nil {
+					pl.releaseRootfsLock()
+					return err
+				}
+				return nil
 			}},
 		engine.Job{ID: osImageJob, Title: "Luna OS image", Heavy: true, Deps: []string{osRootfsJob},
 			Run: func(ctx context.Context, j *engine.JobRun) error {
+				defer pl.releaseRootfsLock()
 				if action() != osBuild {
 					return nil
 				}
-				spec, err := osImageSpec(b)
+				pl.mu.Lock()
+				buildID, packSums := pl.buildID, pl.packChecksums
+				pl.mu.Unlock()
+				spec, err := osImageSpecWith(b, buildID, packSums)
 				if err != nil {
 					return err
 				}
@@ -231,12 +266,18 @@ func (o *osBuilder) decide(ctx context.Context, b *engine.BuildContext, j *engin
 		return err
 	}
 	packKeys := map[string]string{}
+	var pinnedPackSums []string
 	for _, d := range packDefs {
 		k, err := packKey(b, d)
 		if err != nil {
 			return err
 		}
 		packKeys[d.name] = k
+		if raw, ok := strings.CutPrefix(k, "given:"); ok {
+			if fields := strings.Fields(raw); len(fields) > 0 {
+				pinnedPackSums = append(pinnedPackSums, d.name+"="+fields[0])
+			}
+		}
 	}
 	// The image carries the packs, so a changed pack must rebuild it. The OS
 	// input hash alone does not know about them.
@@ -269,6 +310,7 @@ func (o *osBuilder) decide(ctx context.Context, b *engine.BuildContext, j *engin
 	pl.mu.Lock()
 	defer pl.mu.Unlock()
 	pl.osKey, pl.isoKey, pl.os, pl.inst, pl.decided = osKey, key, osAct, instAct, true
+	pl.packChecksums = strings.Join(pinnedPackSums, " ")
 	return nil
 }
 
@@ -787,13 +829,47 @@ func euroofficeSourceInputs(b *engine.BuildContext) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func newRootfsBuildID() string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		h := sha256.Sum256([]byte(fmt.Sprintf("%d", os.Getpid())))
+		return hex.EncodeToString(h[:16])
+	}
+	return hex.EncodeToString(raw[:])
+}
+
 func rootfsBuildID(b *engine.BuildContext) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "version=%s\ncommit=%s\nout=%s\n", b.Version, b.Commit, b.OutRoot)
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
+// lockRootfsVolume serializes concurrent release builds sharing osRootfsCache
+// across both the rootfs and image container steps.
+func lockRootfsVolume(b *engine.BuildContext) (func(), error) {
+	p := filepath.Join(b.Engine.CacheDir(), osRootfsCache+".lock")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, nil
+}
+
 func osRootfsSpec(b *engine.BuildContext) (engine.RunSpec, error) {
+	return osRootfsSpecWith(b, rootfsBuildID(b), "")
+}
+
+func osRootfsSpecWith(b *engine.BuildContext, buildID, packSums string) (engine.RunSpec, error) {
 	lunad := b.PartOutDir("lunad")
 	console := filepath.Dir(LunaConsolePath(b))
 	for _, p := range []string{filepath.Join(lunad, LunadFile), LunaConsolePath(b)} {
@@ -805,12 +881,18 @@ func osRootfsSpec(b *engine.BuildContext) (engine.RunSpec, error) {
 	if err != nil {
 		return engine.RunSpec{}, err
 	}
+	if buildID == "" {
+		buildID = newRootfsBuildID()
+	}
 	env := osEnv()
 	env["LUNA_CACHE_DIR"] = "/cache"
 	env["LUNAD_BIN"] = "/in/lunad/" + LunadFile
 	env["LUNA_CONSOLE_BIN"] = "/in/console/" + lunaConsoleName
 	env["EXPECTED_EUROOFFICE_PACK_INPUTS"] = expectedPackInputs
-	env["ROOTFS_BUILD_ID"] = rootfsBuildID(b)
+	env["ROOTFS_BUILD_ID"] = buildID
+	if packSums != "" {
+		env["EXPECTED_PACK_CHECKSUMS"] = packSums
+	}
 	// The editor packs are baked into the image, so they are mounted into the
 	// rootfs build. Missing software is an error for every image build.
 	packs := packsDir(b)
@@ -850,6 +932,10 @@ func expectedPackChecksums(b *engine.BuildContext) string {
 }
 
 func osImageSpec(b *engine.BuildContext) (engine.RunSpec, error) {
+	return osImageSpecWith(b, rootfsBuildID(b), "")
+}
+
+func osImageSpecWith(b *engine.BuildContext, buildID, packSums string) (engine.RunSpec, error) {
 	out := b.PartOutDir("os")
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return engine.RunSpec{}, err
@@ -858,11 +944,17 @@ func osImageSpec(b *engine.BuildContext) (engine.RunSpec, error) {
 	if err != nil {
 		return engine.RunSpec{}, err
 	}
+	if buildID == "" {
+		buildID = rootfsBuildID(b)
+	}
 	env := osEnv()
 	env["EXPECTED_EUROOFFICE_PACK_INPUTS"] = expectedPackInputs
-	env["EXPECTED_ROOTFS_BUILD_ID"] = rootfsBuildID(b)
-	if sums := expectedPackChecksums(b); sums != "" {
-		env["EXPECTED_PACK_CHECKSUMS"] = sums
+	env["EXPECTED_ROOTFS_BUILD_ID"] = buildID
+	if packSums == "" {
+		packSums = expectedPackChecksums(b)
+	}
+	if packSums != "" {
+		env["EXPECTED_PACK_CHECKSUMS"] = packSums
 	}
 	return (engine.RunSpec{
 		Name:   "luna-os-image",

@@ -135,12 +135,15 @@ luna_os_image_current() {
 		esac
 	done
 	# The packs are inside the image but not in the OS input hash, so a
-	# pack built after the image (or a stale EuroOffice pack whose inputs
-	# moved) leaves that image stale.
+	# pack built after the image (or a stale local EuroOffice pack whose inputs
+	# moved) leaves that image stale. External packs in LUNA_PACKS_DIR may omit
+	# the optional .inputs sidecar (verified instead via eurooffice= and packs=).
 	if [ -f "$_packs_dir/eurooffice-pack.tar.zst" ]; then
-		[ -s "$_packs_dir/eurooffice-pack.tar.zst.inputs" ] \
-			&& [ "$(cat "$_packs_dir/eurooffice-pack.tar.zst.inputs")" = "$(luna_eurooffice_pack_inputs)" ] \
-			|| return 1
+		if [ -z "${LUNA_PACKS_DIR:-}" ] || [ -s "$_packs_dir/eurooffice-pack.tar.zst.inputs" ]; then
+			[ -s "$_packs_dir/eurooffice-pack.tar.zst.inputs" ] \
+				&& [ "$(cat "$_packs_dir/eurooffice-pack.tar.zst.inputs")" = "$(luna_eurooffice_pack_inputs)" ] \
+				|| return 1
+		fi
 	fi
 	for _p in eurooffice-pack.tar.zst drawio-pack.tar.zst models-pack.tar.zst; do
 		if [ -f "$_packs_dir/$_p" ] && [ ! "$_f" -nt "$_packs_dir/$_p" ]; then

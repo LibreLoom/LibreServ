@@ -29,6 +29,19 @@ for _pack in eurooffice drawio models; do
         echo "error: $_pack pack does not match its checksum" >&2
         exit 1
     fi
+    if [ -n "${EXPECTED_PACK_CHECKSUMS:-}" ]; then
+        for _pinned in $EXPECTED_PACK_CHECKSUMS; do
+            case "$_pinned" in
+                "$_pack"=*)
+                    if [ "${_pinned#"$_pack"=}" != "$_actual_sum" ]; then
+                        rm -f "$_snap" "$_tar"
+                        echo "error: $_pack pack changed after release planning" >&2
+                        exit 1
+                    fi
+                    ;;
+            esac
+        done
+    fi
     _pack_sums="${_pack_sums:+${_pack_sums} }${_pack}=${_actual_sum}"
     echo "==> $_pack pack into the image"
     rm -rf "$PACK_DEST/$_pack"

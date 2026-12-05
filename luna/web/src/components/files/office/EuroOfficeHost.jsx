@@ -275,9 +275,11 @@ export default function EuroOfficeHost({
 
         // Arm the open timeout before DocsAPI bootstrap + lock acquisition so
         // a stalled bootstrap, refresh, or iframe still reaches a terminal
-        // error state. The stale-pack HEAD probe has its own short deadline.
+        // error state. Mark expired immediately before awaiting the bounded
+        // stale-pack HEAD probe so no queued open or late callback can race it.
         timeoutId = setTimeout(async () => {
-          if (cancelled || sawReadyRef.current) return;
+          if (isExpired() || sawReadyRef.current) return;
+          timedOut = true;
           if (session?.api_url && !packVersionRetriedRef.current) {
             const current = await isEuroOfficeApiUrlCurrent(session.api_url);
             if (cancelled || sawReadyRef.current) return;
@@ -287,7 +289,6 @@ export default function EuroOfficeHost({
               return;
             }
           }
-          timedOut = true;
           setStatus((prev) => {
             if (prev !== "loading") return prev;
             setError("EuroOffice is taking too long to open. Close the file and try again.");
@@ -404,16 +405,18 @@ export default function EuroOfficeHost({
                 },
                 events: {
                   onAppReady: () => {
+                    if (isExpired()) return;
                     sawReadyRef.current = true;
                     packVersionRetriedRef.current = false;
-                    if (!cancelled) setStatus("ready");
+                    setStatus("ready");
                   },
                   onDocumentReady: () => {
+                    if (isExpired()) return;
                     // W12 (luna/perf): the document is open and editable.
                     perfEnd("W12");
                     sawReadyRef.current = true;
                     packVersionRetriedRef.current = false;
-                    if (!cancelled) setStatus("ready");
+                    setStatus("ready");
                     // The iframe has navigated by now — hide the pack's statusbar
                     // caption ("All changes saved"), which means "changes synced to
                     // the collaboration server", not "file written to Luna storage".
@@ -501,7 +504,7 @@ export default function EuroOfficeHost({
                       message =
                         "EuroOffice couldn't open this file. It may be damaged or in a format it can't read.";
                     }
-                    if (!cancelled) {
+                    if (!isExpired()) {
                       setError(message);
                       setStatus("error");
                     }

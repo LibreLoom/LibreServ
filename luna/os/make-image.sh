@@ -15,6 +15,13 @@ OUT="${OUT:-$OSDIR/dist}"
 ARCH="${ARCH:-x86_64}"
 
 luna_need_podman
+mkdir -p "$OUT"
+# Serialize concurrent writers targeting the same OUT directory and recheck
+# freshness under that lock so two runs never race scratch files or sidecars.
+if command -v flock >/dev/null 2>&1; then
+	exec 8>"$OUT/.luna-image-$ARCH.lock"
+	flock -x 8
+fi
 if luna_os_image_current "$OUT"; then
 	echo "OS image is up to date for these inputs: $OUT/luna-os-$ARCH.img.zst"
 	exit 0
@@ -22,7 +29,6 @@ fi
 podman volume exists "$LUNA_ROOTFS_VOLUME" || luna_die "no rootfs yet: run os/build-rootfs.sh first"
 
 IMAGE="$(luna_build_image os "$OSDIR/build/Containerfile.os" "ALPINE_IMAGE=$ALPINE_IMAGE" "KERNEL_RECIPE=$(luna_kernel_recipe)")"
-mkdir -p "$OUT"
 if command -v flock >/dev/null 2>&1; then
 	exec 9>"${TMPDIR:-/tmp}/luna-rootfs-${LUNA_ROOTFS_VOLUME}.lock"
 	flock -s 9

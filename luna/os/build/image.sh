@@ -65,12 +65,11 @@ if [ -n "${EXPECTED_PACK_CHECKSUMS:-}" ]; then
 fi
 sh "$OSDIR/build/validate-rootfs.sh" "$ROOTFS"
 mkdir -p "$OUT"
-# Scratch space for the raw image: next to the output so it never fills the
-# container's small writable layer.
-RAW="$OUT/.luna-os-$ARCH.img.tmp"
-IMGTMP="$OUT/.$NAME.tmp"
+# Scratch space for the raw image: unique per invocation next to the output so
+# it never fills the container's small writable layer or collides across runs.
+RAW="$(mktemp "$OUT/.luna-os-$ARCH.img.XXXXXX")"
+IMGTMP="$(mktemp "$OUT/.$NAME.XXXXXX")"
 trap 'rm -f "$RAW" "$IMGTMP"' EXIT
-rm -f "$RAW" "$IMGTMP"
 
 truncate -s "${SIZE_MB}M" "$RAW"
 # e2fsprogs >= 1.47.4 requires a UUID for hash_seed (bare integers are rejected).
