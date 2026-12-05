@@ -53,9 +53,12 @@ check_sum() {
 }
 
 DL="$WORK/download"
-STAGE="$WORK/stage/models"
 mkdir -p "$DL"
-rm -rf "$WORK/stage"
+RUN_WORK="$(mktemp -d "$WORK/run.XXXXXX")"
+STAGE="$RUN_WORK/stage/models"
+tmp=""
+tmp_stamp=""
+trap 'rm -rf "$RUN_WORK"; rm -f ${tmp:+"$tmp"} ${tmp_stamp:+"$tmp_stamp"}' EXIT
 mkdir -p "$STAGE/potion-base-8M" "$STAGE/tinyclip"
 
 echo "$DOWNLOADS" | while IFS='|' read -r name url sum; do
@@ -66,9 +69,11 @@ echo "$DOWNLOADS" | while IFS='|' read -r name url sum; do
 		continue
 	fi
 	echo "Fetching $name …"
-	curl -fsSL --retry 3 -o "$dest.part" "$url"
-	check_sum "$dest.part" "$sum" || { echo "ERROR: $name does not match its pinned sha256" >&2; rm -f "$dest.part"; exit 1; }
-	mv "$dest.part" "$dest"
+	part="$(mktemp "$dest.part.XXXXXX")"
+	curl -fsSL --retry 3 -o "$part" "$url" || { rm -f "$part"; exit 1; }
+	check_sum "$part" "$sum" || { echo "ERROR: $name does not match its pinned sha256" >&2; rm -f "$part"; exit 1; }
+	chmod 0644 "$part"
+	mv -f "$part" "$dest"
 done
 
 cp "$DL/potion-base-8M/model.safetensors" "$DL/potion-base-8M/tokenizer.json" "$STAGE/potion-base-8M/"
@@ -113,10 +118,19 @@ EOF
 
 mkdir -p "$OUT"
 echo "Packing $STAGE -> $TARBALL …"
-tmp="$TARBALL.tmp"
-tar -C "$WORK/stage" -cf - models | zstd -19 -T0 -q -o "$tmp"
-mv "$tmp" "$TARBALL"
-( cd "$OUT" && sha256sum "$(basename "$TARBALL")" >"$(basename "$STAMP")" )
+tmp_tar="$RUN_WORK/models.tar"
+tmp="$(mktemp "$TARBALL.tmp.XXXXXX")"
+tmp_stamp="$(mktemp "$STAMP.tmp.XXXXXX")"
+tar -C "$RUN_WORK/stage" -cf "$tmp_tar" models
+zstd -19 -T0 -q -f -o "$tmp" "$tmp_tar"
+rm -f "$tmp_tar"
+_sha="$(sha256sum "$tmp" | awk '{print $1}')"
+printf '%s  %s\n' "$_sha" "$(basename "$TARBALL")" >"$tmp_stamp"
+chmod 0644 "$tmp" "$tmp_stamp"
+mv -f "$tmp" "$TARBALL"
+mv -f "$tmp_stamp" "$STAMP"
+tmp=""
+tmp_stamp=""
 
 _size="$(du -h "$TARBALL" | awk '{print $1}')"
 echo "built $TARBALL ($_size)"

@@ -654,7 +654,7 @@ func buildPack(ctx context.Context, b *engine.BuildContext, j *engine.JobRun, d 
 	}
 	p := filepath.Join(packsDir(b), d.file)
 	gotKey, digest, ok := readPackKeyRecord(p)
-	if ok && gotKey == key && fileOK(p) && fileOK(p+".sha256") {
+	if ok && gotKey == key && digest != "" && fileOK(p) && fileOK(p+".sha256") {
 		j.Logf("%s: up to date (inputs %s)", d.file, key[:12])
 	} else {
 		spec, err := packSpec(b, d, key)
@@ -668,19 +668,8 @@ func buildPack(ctx context.Context, b *engine.BuildContext, j *engine.JobRun, d 
 	}
 	// Pin the digest paired atomically inside `<pack>.key` for this recipe key
 	// so osRootfsJob/05.frag rejects a pack replaced before unpack.
-	if !ok || gotKey != key {
-		return fmt.Errorf("%s changed while preparing pack for inputs %s", d.file, key[:12])
-	}
-	if digest == "" {
-		raw, err := os.ReadFile(p + ".sha256")
-		if err != nil {
-			return err
-		}
-		fields := strings.Fields(string(raw))
-		if len(fields) == 0 {
-			return fmt.Errorf("%s.sha256 is empty", d.file)
-		}
-		digest = fields[0]
+	if !ok || gotKey != key || digest == "" {
+		return fmt.Errorf("%s changed or lacks paired digest for inputs %s", d.file, key[:12])
 	}
 	if pl != nil {
 		pl.setPackSum(d.name, digest)
@@ -965,8 +954,10 @@ func rootfsBuildID(b *engine.BuildContext) string {
 
 // lockRootfsVolume serializes concurrent release builds sharing osRootfsCache
 // across both the rootfs and image container steps, respecting ctx cancellation.
-func lockRootfsVolume(ctx context.Context, b *engine.BuildContext) (func(), error) {
-	p := filepath.Join(b.Engine.CacheDir(), osRootfsCache+".lock")
+// The lock path is scoped to the Podman volume identity (not XDG_CACHE_HOME) so
+// invocations with different cache directories still coordinate on the same volume.
+func lockRootfsVolume(ctx context.Context, _ *engine.BuildContext) (func(), error) {
+	p := filepath.Join(os.TempDir(), engine.VolumePrefix+osRootfsCache+".lock")
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return nil, err
 	}

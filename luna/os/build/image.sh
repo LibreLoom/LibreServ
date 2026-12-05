@@ -102,6 +102,7 @@ zstd -t "$IMGTMP"
 rm -f "$RAW"
 
 SHA="$(sha256sum "$IMGTMP" | awk '{print $1}')"
+chmod 0644 "$IMGTMP"
 mv -f "$IMGTMP" "$OUT/$NAME"
 printf '%s  %s\n' "$SHA" "$NAME" > "$OUT/$NAME.sha256"
 # The dev wrappers pass OS_INPUT_HASH so they can skip an unchanged rebuild.

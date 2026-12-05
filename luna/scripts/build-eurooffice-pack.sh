@@ -70,7 +70,9 @@ mkdir -p "$WORK"
 RUN_WORK="$(mktemp -d "$WORK/run.XXXXXX")"
 STAGE_PACK="$RUN_WORK/snapshot/eurooffice"
 tmp=""
-trap 'rm -rf "$RUN_WORK"; [ -z "$tmp" ] || rm -f "$tmp"' EXIT
+tmp_stamp=""
+tmp_inputs=""
+trap 'rm -rf "$RUN_WORK"; rm -f ${tmp:+"$tmp"} ${tmp_stamp:+"$tmp_stamp"} ${tmp_inputs:+"$tmp_inputs"}' EXIT
 
 # Snapshot the resolved source directory under the installer's publish lock so
 # an in-flight `install-eurooffice-assets.sh` refresh cannot swap/delete files
@@ -103,8 +105,8 @@ snapshot_pack() {
 	}
 	if [ -d "$_lock_dir" ] && [ -w "$_lock_dir" ] && command -v flock >/dev/null 2>&1; then
 		(
-			exec 9>"$_lock"
-			flock -s 9
+			exec 9>"$_lock" || exit 1
+			flock -s 9 || exit 1
 			copy_resolved
 		)
 		return $?
@@ -141,22 +143,23 @@ sh "$ROOT/scripts/precompress-pack.sh" "$STAGE_PACK"
 mkdir -p "$OUT"
 echo "Packing $STAGE_PACK -> $TARBALL (help dirs excluded)…"
 tmp_tar="$RUN_WORK/eurooffice.tar"
-tmp="$TARBALL.tmp.$$"
+tmp="$(mktemp "$TARBALL.tmp.XXXXXX")"
+tmp_stamp="$(mktemp "$STAMP.tmp.XXXXXX")"
+tmp_inputs="$(mktemp "$TARBALL.inputs.tmp.XXXXXX")"
 # Pack the eurooffice/ dir itself so the tarball is self-describing and
 # unpacks straight into the image's pack root (/usr/share/luna).
 # *.js.map files are debug-only (browser devtools); ServeDir never serves a
 # source map to the editor, so they are pure image weight (~23 MiB unpacked).
 # Run tar and zstd as separate steps (not a POSIX pipeline) so a tar error is
 # never masked by zstd exiting 0.
-rm -f "$tmp_tar" "$tmp"
+rm -f "$tmp_tar"
 tar -C "$(dirname "$STAGE_PACK")" --exclude='*/resources/help' --exclude='*.js.map' \
 	-cf "$tmp_tar" eurooffice
-zstd -19 -T0 -o "$tmp" "$tmp_tar"
+zstd -19 -T0 -f -o "$tmp" "$tmp_tar"
 rm -f "$tmp_tar"
-mv -f "$tmp" "$TARBALL"
-tmp=""
 
-( cd "$OUT" && sha256sum "$(basename "$TARBALL")" >"$(basename "$STAMP")" )
+_sha="$(sha256sum "$tmp" | awk '{print $1}')"
+printf '%s  %s\n' "$_sha" "$(basename "$TARBALL")" >"$tmp_stamp"
 (
 	cd "$ROOT"
 	for _in in \
@@ -168,7 +171,30 @@ tmp=""
 		web/public/licenses/agpl-3.0.txt; do
 		printf 'file=%s %s\n' "$_in" "$(sha256sum < "$_in" | awk '{print $1}')"
 	done
-) | sha256sum | awk '{print $1}' >"$TARBALL.inputs"
+) | sha256sum | awk '{print $1}' >"$tmp_inputs"
+
+# Publish under an exclusive lock, invalidating the completion stamp (.inputs)
+# first and moving it into place last so concurrent runs or an interruption
+# cannot leave mismatched archive/checksum/inputs sidecars.
+publish_pack() {
+	chmod 0644 "$tmp" "$tmp_stamp" "$tmp_inputs"
+	rm -f "$TARBALL.inputs"
+	mv -f "$tmp" "$TARBALL"
+	mv -f "$tmp_stamp" "$STAMP"
+	mv -f "$tmp_inputs" "$TARBALL.inputs"
+}
+if command -v flock >/dev/null 2>&1; then
+	(
+		exec 9>"$OUT/.eurooffice-pack.publish.lock"
+		flock -x 9
+		publish_pack
+	)
+else
+	publish_pack
+fi
+tmp=""
+tmp_stamp=""
+tmp_inputs=""
 
 _size="$(du -h "$TARBALL" | awk '{print $1}')"
 echo "built $TARBALL ($_size)"

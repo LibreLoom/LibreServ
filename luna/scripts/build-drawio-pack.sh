@@ -17,10 +17,16 @@ PACK_SRC="${DRAWIO_DIR:-${LUNA_DATA_DIR:-$ROOT/dev}/drawio}"
 TARBALL="$OUT/drawio-pack.tar.zst"
 STAMP="$TARBALL.sha256"
 
+mkdir -p "$WORK"
+RUN_WORK="$(mktemp -d "$WORK/run.XXXXXX")"
+tmp=""
+tmp_stamp=""
+trap 'rm -rf "$RUN_WORK"; rm -f ${tmp:+"$tmp"} ${tmp_stamp:+"$tmp_stamp"}' EXIT
+
 if [ ! -f "$PACK_SRC/index.html" ]; then
-	echo "No draw.io pack at $PACK_SRC — fetching into $WORK …"
-	LUNA_DATA_DIR="$WORK/data" bash "$ROOT/scripts/install-drawio-assets.sh"
-	PACK_SRC="$WORK/data/drawio"
+	echo "No draw.io pack at $PACK_SRC — fetching into $RUN_WORK …"
+	LUNA_DATA_DIR="$RUN_WORK/data" bash "$ROOT/scripts/install-drawio-assets.sh"
+	PACK_SRC="$RUN_WORK/data/drawio"
 fi
 
 for f in \
@@ -40,13 +46,21 @@ fi
 
 mkdir -p "$OUT"
 echo "Packing $PACK_SRC -> $TARBALL …"
-tmp="$TARBALL.tmp"
+tmp_tar="$RUN_WORK/drawio.tar"
+tmp="$(mktemp "$TARBALL.tmp.XXXXXX")"
+tmp_stamp="$(mktemp "$STAMP.tmp.XXXXXX")"
 # Source maps are for devtools only and are never requested at runtime.
-tar -C "$(dirname "$PACK_SRC")" --exclude='*.js.map' -cf - drawio |
-	zstd -19 -T0 -o "$tmp"
-mv "$tmp" "$TARBALL"
-
-( cd "$OUT" && sha256sum "$(basename "$TARBALL")" >"$(basename "$STAMP")" )
+# Run tar and zstd separately so a tar failure is never masked by zstd exiting 0.
+tar -C "$(dirname "$PACK_SRC")" --exclude='*.js.map' -cf "$tmp_tar" drawio
+zstd -19 -T0 -f -o "$tmp" "$tmp_tar"
+rm -f "$tmp_tar"
+_sha="$(sha256sum "$tmp" | awk '{print $1}')"
+printf '%s  %s\n' "$_sha" "$(basename "$TARBALL")" >"$tmp_stamp"
+chmod 0644 "$tmp" "$tmp_stamp"
+mv -f "$tmp" "$TARBALL"
+mv -f "$tmp_stamp" "$STAMP"
+tmp=""
+tmp_stamp=""
 
 _size="$(du -h "$TARBALL" | awk '{print $1}')"
 echo "built $TARBALL ($_size)"
