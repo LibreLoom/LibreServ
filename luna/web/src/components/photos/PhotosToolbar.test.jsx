@@ -85,6 +85,30 @@ describe("PhotosToolbar", () => {
     expect(screen.getByRole("button", { name: /Filters, 2 active/i })).toBeInTheDocument();
   });
 
+  it("shows background photo work inside the search bar", () => {
+    renderToolbar({
+      indexStatus: {
+        finding: false,
+        reading: true,
+        foundCount: 0,
+        driveLabel: null,
+        left: 36,
+      },
+    });
+    const status = /** @type {HTMLElement} */ (
+      document.querySelector("[data-slot=photos-index-status]")
+    );
+    expect(status).toHaveTextContent("Indexing photos");
+    expect(status).toHaveTextContent("36 left");
+    // It belongs to the bar, not to a separate line below it.
+    expect(status.closest('[data-slot="photos-toolbar"] > div')).toBeTruthy();
+  });
+
+  it("leaves the search bar alone when no photo work is running", () => {
+    renderToolbar({ indexStatus: null });
+    expect(document.querySelector("[data-slot=photos-index-status]")).toBeNull();
+  });
+
   it("allows typing and clearing search queries", async () => {
     const onQueryChange = vi.fn();
     renderToolbar({ query: "sunset", onQueryChange });

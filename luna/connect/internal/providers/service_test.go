@@ -28,7 +28,7 @@ func TestProviderCRUD(t *testing.T) {
 	db := testDB(t)
 	svc := NewService(db)
 
-	p, err := svc.Create("smtp", "Resend", map[string]string{"api_key": "re_test"}, nil, true)
+	p, err := svc.Create("smtp", "Nightmail", map[string]string{"api_key": "nm_test"}, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,14 +37,14 @@ func TestProviderCRUD(t *testing.T) {
 		t.Fatalf("list: %v %#v", err, list)
 	}
 	found, err := svc.FindEnabled("smtp")
-	if err != nil || found == nil || found.Credential("api_key", "") != "re_test" {
+	if err != nil || found == nil || found.Credential("api_key", "") != "nm_test" {
 		t.Fatalf("find: %v %#v", err, found)
 	}
-	if err := svc.Update(p.ID, "smtp", "Resend 2", map[string]string{"api_key": ""}, map[string]string{"from_email": "a@b.c"}, true); err != nil {
+	if err := svc.Update(p.ID, "smtp", "Nightmail 2", map[string]string{"api_key": ""}, map[string]string{"from_email": "a@b.c"}, true); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := svc.Get(p.ID)
-	if got.Credential("api_key", "") != "re_test" {
+	if got.Credential("api_key", "") != "nm_test" {
 		t.Fatalf("preserved key=%q", got.Credential("api_key", ""))
 	}
 	if got.Setting("from_email", "") != "a@b.c" {
@@ -65,7 +65,7 @@ func TestProviderCredentialsSealedAtRest(t *testing.T) {
 	db := testDB(t)
 	svc := NewService(db)
 
-	p, err := svc.Create("smtp", "Resend", map[string]string{"api_key": "re_secret"}, map[string]string{"from_email": "a@b.c"}, true)
+	p, err := svc.Create("smtp", "Nightmail", map[string]string{"api_key": "nm_secret"}, map[string]string{"from_email": "a@b.c"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,14 +77,14 @@ func TestProviderCredentialsSealedAtRest(t *testing.T) {
 	if !strings.HasPrefix(credJSON, security.SealedPrefix) {
 		t.Fatalf("credentials stored unsealed: %q", credJSON)
 	}
-	if strings.Contains(credJSON, "re_secret") {
+	if strings.Contains(credJSON, "nm_secret") {
 		t.Fatalf("credential plaintext leaked into stored blob: %q", credJSON)
 	}
 	if !strings.Contains(setJSON, "a@b.c") {
 		t.Fatalf("settings should stay plain JSON, got %q", setJSON)
 	}
 	got, err := svc.Get(p.ID)
-	if err != nil || got == nil || got.Credential("api_key", "") != "re_secret" {
+	if err != nil || got == nil || got.Credential("api_key", "") != "nm_secret" {
 		t.Fatalf("sealed round-trip: %v %#v", err, got)
 	}
 }
@@ -95,7 +95,7 @@ func TestProviderCredentialsLegacyPlaintextReseal(t *testing.T) {
 	db := testDB(t)
 	svc := NewService(db)
 
-	p, err := svc.Create("smtp", "Resend", map[string]string{"api_key": "re_test"}, nil, true)
+	p, err := svc.Create("smtp", "Nightmail", map[string]string{"api_key": "nm_test"}, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

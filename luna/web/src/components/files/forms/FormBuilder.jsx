@@ -3,6 +3,7 @@ import PropTypes from "prop-types";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, MotionConfig, Reorder, motion as Motion, useDragControls } from "motion/react";
 import {
+  Camera,
   ChevronDown,
   ChevronUp,
   GripVertical,
@@ -10,6 +11,7 @@ import {
   ListChecks,
   Pencil,
   Plus,
+  Star,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -29,39 +31,60 @@ import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import ShareSheet from "../../share/ShareSheet.jsx";
 import EditorLoadingScreen from "../EditorLoadingScreen.jsx";
+import FormBehaviorSettings from "./FormBehaviorSettings.jsx";
+import PaymentKeyCard from "./PaymentKeyCard.jsx";
+import PaymentOptions from "./options/PaymentOptions.jsx";
 import FormResponses from "./FormResponses.jsx";
+import LayoutBlockCard, { WidthToggle } from "./LayoutBlockCard.jsx";
+import LogicEditor from "./LogicEditor.jsx";
+import RoutesEditor from "./RoutesEditor.jsx";
+import SectionCard from "./SectionCard.jsx";
+import VariablesEditor from "./VariablesEditor.jsx";
 import SlidePages from "../../common/SlidePages.jsx";
 import FormInput from "../../common/forms/FormInput.jsx";
 import FileBrowser from "../FileBrowser.jsx";
+import FileOptions from "./options/FileOptions.jsx";
+import GeneralOptions from "./options/GeneralOptions.jsx";
+import MatrixOptions from "./options/MatrixOptions.jsx";
+import ScaleOptions from "./options/ScaleOptions.jsx";
+import TextOptions from "./options/TextOptions.jsx";
 import {
+  ADDABLE_GROUPS,
   answerOptions,
-  canTriggerSkip,
   defaultConfig,
   hasEditableOptions,
+  isGeneratedType,
   isImageFileName,
+  isInputType,
+  isSectionType,
   QUESTION_TYPES,
-  QUESTION_TYPE_IDS,
+  scaleRange,
   typeInfo,
   DEFAULT_THANK_YOU,
 } from "./questionTypes.js";
 import { apiErrorMessage } from "../../../lib/api.js";
+import { NEVER_PREFILL } from "../../../lib/formPrefill.js";
 import lazyWithPreload from "../../../lib/lazyWithPreload.js";
 import { CAP } from "../../../lib/access.js";
 import {
   latestResponses,
   newQuestionId,
+  newVariableId,
   parseFormDocument,
   writeFormSeen,
 } from "../../../lib/formDocument.js";
 import {
   addFormOption,
   addFormQuestion,
+  addFormVariable,
   formCollabAdapter,
   moveFormQuestion,
   observeForm,
   patchFormQuestion,
+  patchFormVariable,
   removeFormOption,
   removeFormQuestion,
+  removeFormVariable,
   repairQuestionIds,
   seedFormSnapshot,
   setFormDescription,
@@ -71,7 +94,10 @@ import {
   setFormTitle,
 } from "../../../lib/formYDoc.js";
 import { fileSourceScope, requireOk, useFileSource } from "../../../lib/fileSource.jsx";
+import { parseFormula } from "../../../lib/formFormula.js";
 import { parentPath } from "../../../lib/paths.js";
+import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
+import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
@@ -90,11 +116,74 @@ const RESPONSES_PAGE_SIZE = 100;
 const EMPTY_LIST = [];
 const SqliteEditor = lazyWithPreload(() => import("./sqlite/SqliteEditor.jsx"));
 
-const TYPE_OPTIONS = QUESTION_TYPE_IDS.map((id) => ({
-  value: id,
-  label: QUESTION_TYPES[id].label,
-  icon: QUESTION_TYPES[id].icon,
-}));
+/**
+ * Type menus (the card's type picker and "Add a question") draw the same
+ * groups from the registry: one entry per type, the group title on its first.
+ */
+// Payment stays out of ADDABLE_GROUPS until the responder flow and lunad verification exist, so
+// only a question that is already a payment (a form from another build) shows it, to keep its label.
+const PAYMENT_GROUP = { title: "Payment", types: ["payment"] };
+
+/** @param {boolean} includePayment */
+function menuOptionsFor(includePayment) {
+  const groups = includePayment ? [...ADDABLE_GROUPS, PAYMENT_GROUP] : ADDABLE_GROUPS;
+  return groups.flatMap((group) =>
+    group.types.map((id, i) => ({
+      value: id,
+      label: QUESTION_TYPES[id].label,
+      icon: QUESTION_TYPES[id].icon,
+      group: i === 0 ? group.title : undefined,
+    })),
+  );
+}
+const TYPE_MENU_OPTIONS = menuOptionsFor(false);
+const TYPE_MENU_OPTIONS_WITH_PAYMENT = menuOptionsFor(true);
+
+/** The form's own route for its Stripe key: the member API, or the link's twin for a guest. */
+function paymentKeyUrl(source, driveId, path) {
+  const params = new URLSearchParams();
+  if (source.guest) {
+    if (!source.isFile && path) params.set("path", path);
+    const q = params.toString();
+    return `/s/${source.token}/payment-key${q ? `?${q}` : ""}`;
+  }
+  params.set("drive_id", driveId);
+  params.set("path", path);
+  return `/api/v1/forms/payment-key?${params.toString()}`;
+}
+
+/** Every per-type setting, cleared when a question changes to a type that does not keep its options. */
+const CLEARED_CONFIG = {
+  options: null,
+  rows: null,
+  columns: null,
+  routes: null,
+  allowOther: null,
+  min: null,
+  max: null,
+  step: null,
+  minLabel: null,
+  maxLabel: null,
+  placeholder: null,
+  mask: null,
+  maxLength: null,
+  multiline: null,
+  shuffle: null,
+  maxFiles: null,
+  maxFileMb: null,
+  allowedFiles: null,
+  amountMode: null,
+  amountMinor: null,
+  amountFormula: null,
+  currency: null,
+  publishableKey: null,
+};
+
+/** Types whose settings are the text options: placeholder, length limit, format. */
+const TEXT_OPTION_TYPES = new Set(["short_text", "long_text", "phone", "url", "email", "password"]);
+
+/** Settings that carry over when a question moves between text types. */
+const TEXT_CARRY_KEYS = ["placeholder", "maxLength"];
 
 /** Cards and options spring into place; shared so everything moves alike. */
 /** @type {import("motion/react").Transition} */
@@ -539,6 +628,18 @@ function BuilderSession({
     setFocusNewId(id);
   }
 
+  function addVariable() {
+    edit((ydoc) => addFormVariable(ydoc, { id: newVariableId(), name: "", expression: "" }));
+  }
+
+  function patchVariable(id, patch) {
+    edit((ydoc) => patchFormVariable(ydoc, id, patch));
+  }
+
+  function removeVariable(id) {
+    edit((ydoc) => removeFormVariable(ydoc, id));
+  }
+
   function removeQuestion(question) {
     const run = () => {
       const removed = edit((ydoc) => removeFormQuestion(ydoc, question.id));
@@ -570,15 +671,29 @@ function BuilderSession({
       () => edit((ydoc) => ydoc.transact(() => {
         // Choices <-> checkboxes <-> dropdown keep the options people wrote.
         if (keepsOptions) {
-          patchFormQuestion(ydoc, question.id, { type });
+          // A ranking has no "Other" entry, so that setting goes when the type becomes one.
+          patchFormQuestion(ydoc, question.id, {
+            type,
+            ...(typeInfo(type).noOther ? { config: { allowOther: null, routes: null } } : {}),
+          });
           return;
         }
-        patchFormQuestion(ydoc, question.id, {
-          type,
-          config: { options: null, allowOther: false, min: null, max: null },
-        });
-        const fresh = defaultConfig(type);
-        if (Array.isArray(fresh.options)) setFormOptions(ydoc, question.id, fresh.options);
+        // Every setting of the old type goes. Text types share a placeholder and
+        // a length limit, so those two carry over; the rest comes from the new type's defaults.
+        const carried = {};
+        if (TEXT_OPTION_TYPES.has(type)) {
+          for (const key of TEXT_CARRY_KEYS) {
+            const value = question.config?.[key];
+            if (value !== undefined && value !== null && value !== "") carried[key] = value;
+          }
+        }
+        patchFormQuestion(ydoc, question.id, { type, config: CLEARED_CONFIG });
+        const { options, rows, columns, ...scalars } = defaultConfig(type);
+        if (Array.isArray(options)) setFormOptions(ydoc, question.id, options);
+        if (Array.isArray(rows)) setFormOptions(ydoc, question.id, rows, "rows");
+        if (Array.isArray(columns)) setFormOptions(ydoc, question.id, columns, "columns");
+        const config = { ...scalars, ...carried };
+        if (Object.keys(config).length > 0) patchFormQuestion(ydoc, question.id, { config });
       })),
     );
   }
@@ -601,11 +716,108 @@ function BuilderSession({
 
   const questions = Array.isArray(doc?.questions) ? doc.questions : EMPTY_LIST;
   const settings = doc?.settings || {};
+  /** Ids of every payment question; only the first one counts. */
+  const paymentIds = useMemo(() => questions.filter((q) => q.type === "payment").map((q) => q.id), [questions]);
+  /** The saved Stripe key's state, or null until lunad has answered. The key itself never comes back. */
+  const [keyStatus, setKeyStatus] = useState(/** @type {null | { saved: boolean, mode: "test" | "live" | null }} */ (null));
+  const [keySaving, setKeySaving] = useState(false);
+  const [keyError, setKeyError] = useState("");
+  useEffect(() => {
+    if (loading || error) return undefined;
+    const ctl = new AbortController();
+    (async () => {
+      try {
+        const res = await source.fetch(paymentKeyUrl(source, driveId, path), { signal: ctl.signal });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!ctl.signal.aborted) setKeyStatus({ saved: Boolean(data.saved), mode: data.mode ?? null });
+      } catch {
+        // No status: the card stays hidden rather than claiming "Not saved".
+      }
+    })();
+    return () => ctl.abort();
+  }, [loading, error, source, driveId, path]);
+
+  async function saveStripeKey(key) {
+    if (!canWrite) return false;
+    setKeySaving(true);
+    setKeyError("");
+    try {
+      const res = await source.fetch(paymentKeyUrl(source, driveId, path), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key }),
+      });
+      await requireOk(res, "Luna couldn't save the Stripe key.");
+      const data = await res.json();
+      setKeyStatus({ saved: Boolean(data.saved), mode: data.mode ?? null });
+      addToast({ type: "success", message: "Stripe key saved." });
+      return true;
+    } catch (err) {
+      setKeyError(err?.message || "Luna couldn't save the Stripe key.");
+      return false;
+    } finally {
+      setKeySaving(false);
+    }
+  }
+
+  async function removeStripeKey() {
+    if (!canWrite) return;
+    setKeySaving(true);
+    setKeyError("");
+    try {
+      const res = await source.fetch(paymentKeyUrl(source, driveId, path), { method: "DELETE" });
+      await requireOk(res, "Luna couldn't remove the Stripe key.");
+      setKeyStatus({ saved: false, mode: null });
+      addToast({ type: "success", message: "Stripe key removed." });
+    } catch (err) {
+      setKeyError(err?.message || "Luna couldn't remove the Stripe key.");
+    } finally {
+      setKeySaving(false);
+    }
+  }
   const byId = useMemo(() => new Map(questions.map((question, index) => [question.id, { question, index }])), [questions]);
+  /** Every section in the form, for the pickers that name one. */
+  const sectionList = useMemo(
+    () => questions.filter((q) => q.type === "section").map((q) => ({ id: q.id, label: q.label?.trim() || "Untitled section" })),
+    [questions],
+  );
+  /** Calculated values, offered as condition sources next to the questions. */
+  const docVariables = doc?.variables;
+  const variableList = useMemo(
+    () => (Array.isArray(docVariables) ? docVariables : EMPTY_LIST).map((v) => ({ id: v.id, name: v.name?.trim() || "Untitled value" })),
+    [docVariables],
+  );
+  /** Only answers can feed a formula, so layout blocks and sections are left out. */
+  const answerQuestions = useMemo(
+    () => questions.filter((q) => isInputType(q.type)),
+    [questions],
+  );
   const orderedIds = useMemo(
     () => dragOrder ? dragOrder.filter((id) => byId.has(id)) : Array.from(byId.keys()),
     [dragOrder, byId],
   );
+  /**
+   * Page numbers for sections and question numbers for inputs, counted in the
+   * order items show (live while a card is dragged). Layout blocks take no number.
+   */
+  const numbering = useMemo(() => {
+    const pages = new Map();
+    const numbers = new Map();
+    let page = 0;
+    let input = 0;
+    for (const id of orderedIds) {
+      const type = byId.get(id)?.question.type;
+      if (isSectionType(type)) {
+        page += 1;
+        pages.set(id, page);
+      } else if (isInputType(type)) {
+        input += 1;
+        numbers.set(id, input);
+      }
+    }
+    return { pages, numbers, inputTotal: input };
+  }, [orderedIds, byId]);
   const watchersById = useMemo(() => {
     const groups = new Map();
     for (const person of focusHere) {
@@ -737,6 +949,19 @@ function BuilderSession({
                       queryClient.invalidateQueries({ queryKey: summaryKey }),
                     ]);
                   }}
+                  onDeleteResponses={
+                    source.deleteFormResponses
+                      ? async (ids) => {
+                          await source.deleteFormResponses(driveId, path, ids);
+                          queryClient.invalidateQueries({ queryKey: ["form-response-count", scope, path] });
+                          queryClient.invalidateQueries({ queryKey: ["form-usage", scope, path] });
+                          await Promise.all([
+                            queryClient.invalidateQueries({ queryKey: responsesKey }),
+                            queryClient.invalidateQueries({ queryKey: summaryKey }),
+                          ]);
+                        }
+                      : null
+                  }
                   onClearResponses={
                     source.clearFormResponses
                       ? async () => {
@@ -813,13 +1038,21 @@ function BuilderSession({
                             question={question}
                             index={position}
                             count={questions.length}
+                            number={numbering.numbers.get(id) ?? 0}
+                            inputTotal={numbering.inputTotal}
+                            pageNumber={numbering.pages.get(id) ?? 0}
                             canWrite={canWrite}
+                            duplicatePayment={question.type === "payment" && paymentIds[0] !== id}
+                            keySaved={keyStatus?.saved === true}
+                            showQuestionIds={settings.prefillFromUrl === true}
                             autoFocus={focusNewId === id}
                             onFocused={() => setFocusNewId("")}
                             responses={responses}
                             answerSummary={summaryById.get(id) || null}
                             hasAnswers={answeredIds.has(id)}
-                            earlier={questions.slice(0, index)}
+                            sections={sectionList}
+                            variables={variableList}
+                            earlier={questions.slice(0, index).filter((q) => isInputType(q.type))}
                             watchers={watchersById.get(id) || EMPTY_LIST}
                             imageHref={question.image
                               ? source.formFileHref(driveId, path, question.image)
@@ -845,6 +1078,11 @@ function BuilderSession({
                             onChangeType={(type) => changeType(question, type)}
                             onRemove={() => removeQuestion(question)}
                             onMove={(to) => moveQuestion(index, to)}
+                            onAddListItem={(list) => edit((ydoc) => addFormOption(ydoc, id, "", list))}
+                            onSetListLabel={(list, itemId, label) =>
+                              edit((ydoc) => setFormOptionLabel(ydoc, id, itemId, label, list))}
+                            onRemoveListItem={(list, itemId) =>
+                              edit((ydoc) => removeFormOption(ydoc, id, itemId, list))}
                             onAddOption={() => edit((ydoc) => addFormOption(ydoc, id, ""))}
                             onSetOptionLabel={(optionId, label) =>
                               edit((ydoc) => setFormOptionLabel(ydoc, id, optionId, label))}
@@ -871,6 +1109,15 @@ function BuilderSession({
                       <AddQuestionButton onAdd={addQuestion} />
                     </Motion.div>
                   )}
+
+                  <VariablesEditor
+                    variables={Array.isArray(docVariables) ? docVariables : EMPTY_LIST}
+                    questions={answerQuestions}
+                    canWrite={canWrite}
+                    onAdd={addVariable}
+                    onPatch={patchVariable}
+                    onRemove={removeVariable}
+                  />
 
                   <Motion.section
                     layout
@@ -1008,6 +1255,23 @@ function BuilderSession({
                         />
                       </div>
                     </SettingsGroup>
+
+                    <FormBehaviorSettings
+                      settings={settings}
+                      canWrite={canWrite}
+                      onSetting={setSetting}
+                    />
+
+                    {keyStatus && (
+                      <PaymentKeyCard
+                        status={keyStatus}
+                        canWrite={canWrite}
+                        saving={keySaving}
+                        error={keyError}
+                        onSave={saveStripeKey}
+                        onRemove={removeStripeKey}
+                      />
+                    )}
                   </Motion.section>
                 </div>
               )}
@@ -1260,7 +1524,12 @@ function QuestionCard({
   question,
   index,
   count,
+  number = 0,
+  inputTotal = 0,
+  pageNumber = 0,
   canWrite,
+  duplicatePayment = false,
+  keySaved = false,
   autoFocus,
   onFocused,
   responses,
@@ -1268,7 +1537,10 @@ function QuestionCard({
   hasAnswers,
   dragControls,
   earlier = [],
+  sections = EMPTY_LIST,
+  variables = EMPTY_LIST,
   watchers = [],
+  showQuestionIds = false,
   imageHref,
   onFocus,
   onBlur,
@@ -1280,6 +1552,9 @@ function QuestionCard({
   onAddOption,
   onSetOptionLabel,
   onRemoveOption,
+  onAddListItem,
+  onSetListLabel,
+  onRemoveListItem,
 }) {
   const info = typeInfo(question.type);
   const labelRef = useRef(/** @type {HTMLInputElement | null} */ (null));
@@ -1330,12 +1605,69 @@ function QuestionCard({
     onPatch({ config: { [key]: n } });
   }
 
+  const kind = info.kind;
+  const isInput = kind === "input";
+  /** The id hint shows only while the form fills answers from the link, and never for a type the link ignores. */
+  const idHintShown = showQuestionIds && isInput && !NEVER_PREFILL.has(question.type);
+  const canRoute = (question.type === "choice" || question.type === "dropdown") && sections.length > 0;
+  /** A picture on a question or a layout block, as the respondent sees it. */
+  const renderPicture = () => (
+    <img
+      src={imageHref}
+      loading="lazy"
+      decoding="async"
+      alt={question.imageAlt || ""}
+      className="max-h-48 w-full rounded-large-element surface-primary object-contain"
+    />
+  );
+
   const showOther = question.config?.allowOther === true;
   const watching = watcherLine(watchers);
   const watcherColor = watchers[0]?.color || "var(--accent)";
   const labels = Array.isArray(question.config?.options) ? question.config.options : [];
   const ids = Array.isArray(question.config?.optionIds) ? question.config.optionIds : [];
   const options = labels.map((label, i) => ({ id: ids[i] || `i${i}`, label }));
+  /** The rows or columns of a grid question, each with the id the editor renames and removes it by. */
+  const listItems = (key, idKey) => {
+    const list = Array.isArray(question.config?.[key]) ? question.config[key] : [];
+    const listIds = Array.isArray(question.config?.[idKey]) ? question.config[idKey] : [];
+    return list.map((label, i) => ({ id: listIds[i] || `${key}${i}`, label }));
+  };
+  const currentType = QUESTION_TYPES[question.type] ? question.type : "short_text";
+  /** A grid's rows and columns, read once for its editor and its preview. */
+  const gridRows = question.type === "matrix" ? listItems("rows", "rowIds") : EMPTY_LIST;
+  const gridColumns = question.type === "matrix" ? listItems("columns", "columnIds") : EMPTY_LIST;
+  const paymentFormulaError = (() => {
+    if (question.type !== "payment" || question.config?.amountMode !== "formula") return undefined;
+    const parsed = parseFormula(question.config.amountFormula);
+    return parsed.ok === false ? parsed.error : undefined;
+  })();
+  const typeOptions =
+    TEXT_OPTION_TYPES.has(question.type) ? (
+      <TextOptions question={question} canWrite={canWrite} onPatch={onPatch} />
+    ) : question.type === "rating" || question.type === "scale" || question.type === "slider" ? (
+      <ScaleOptions question={question} canWrite={canWrite} onPatch={onPatch} />
+    ) : question.type === "file" || question.type === "multi_file" ? (
+      <FileOptions question={question} canWrite={canWrite} onPatch={onPatch} />
+    ) : question.type === "payment" ? (
+      <PaymentOptions
+        question={question}
+        canWrite={canWrite}
+        onPatch={onPatch}
+        keySaved={keySaved}
+        isHttps={typeof window !== "undefined" && window.location.protocol === "https:"}
+        formulaError={paymentFormulaError}
+      />
+    ) : question.type === "matrix" ? (
+      <MatrixOptions
+        rows={gridRows}
+        columns={gridColumns}
+        canWrite={canWrite}
+        onAdd={onAddListItem}
+        onRename={onSetListLabel}
+        onRemove={onRemoveListItem}
+      />
+    ) : null;
 
   return (
     <div
@@ -1395,9 +1727,24 @@ function QuestionCard({
             </Button>
           </>
         )}
-        <span className="font-mono text-xs font-normal">
-          {index + 1} of {count}
-        </span>
+        {kind === "input" ? (
+          <span className="font-mono text-xs font-normal">
+            {number} of {inputTotal}
+          </span>
+        ) : null}
+        {idHintShown ? (
+          <InfoHint
+            label={`Link id for question ${number}`}
+            content={
+              <>
+                Add <InlinePill>?{question.id}=answer</InlinePill> to the link to fill this answer.
+              </>
+            }
+          />
+        ) : null}
+        {Array.isArray(question.logic?.actions) && question.logic.actions.length > 0 ? (
+          <Pill variant="muted">Has logic</Pill>
+        ) : null}
         <div className="min-w-0 flex-1" />
         {watching ? (
           <span
@@ -1414,18 +1761,33 @@ function QuestionCard({
         ) : null}
         {canWrite ? (
           <Dropdown
-            options={TYPE_OPTIONS}
-            value={QUESTION_TYPES[question.type] ? question.type : "short_text"}
+            menu
+            menuLabel="Question type"
+            options={question.type === "payment" ? TYPE_MENU_OPTIONS_WITH_PAYMENT : TYPE_MENU_OPTIONS}
+            value={currentType}
             onChange={(v) => onChangeType(v)}
-            bg="primary"
-            aria-label="Question type"
+            renderTrigger={({ open, toggle, onKeyDown }) => (
+              <Button
+                variant="outline"
+                surface="secondary"
+                size="sm"
+                onClick={toggle}
+                onKeyDown={onKeyDown}
+                aria-label="Question type"
+                aria-haspopup="menu"
+                aria-expanded={open}
+              >
+                {info.label}
+                <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
+              </Button>
+            )}
           />
         ) : (
           <span className="rounded-pill surface-primary px-3 py-1 font-mono text-xs font-normal">
             {info.label}
           </span>
         )}
-        {canWrite && (
+        {canWrite && kind !== "section" && (
           <Button
             variant="ghost"
             surface="secondary"
@@ -1439,13 +1801,51 @@ function QuestionCard({
         )}
       </div>
 
+      {kind === "section" ? (
+        // The page card sits on its own surface so it reads as a block inside this card.
+        <div className="rounded-large-element surface-primary p-2">
+          <SectionCard
+            section={question}
+            pageNumber={pageNumber}
+            sections={sections}
+            canWrite={canWrite}
+            onPatch={onPatch}
+            onRemove={onRemove}
+          />
+        </div>
+      ) : kind === "layout" ? (
+        <>
+          <LayoutBlockCard
+            block={question}
+            canWrite={canWrite}
+            onPatch={onPatch}
+            onPickImage={onPickImage}
+            onRemove={undefined}
+            renderImage={renderPicture}
+          />
+          {canWrite && (question.type === "text" || question.type === "heading") ? (
+            <p className="flex items-center gap-1.5 text-xs">
+              Can show calculated values
+              <InfoHint
+                label="Calculated values in text"
+                content={
+                  <>
+                    Type <InlinePill>{"{{name}}"}</InlinePill> to show a calculated value.
+                  </>
+                }
+              />
+            </p>
+          ) : null}
+        </>
+      ) : (
+      <>
       <input
         ref={labelRef}
         className="w-full bg-transparent text-base text-primary outline-none no-focus-outline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         value={question.label || ""}
         onChange={(e) => onPatch({ label: e.target.value })}
         placeholder="Type the question"
-        aria-label={`Question ${index + 1}`}
+        aria-label={`Question ${number}`}
         disabled={!canWrite}
       />
 
@@ -1456,7 +1856,7 @@ function QuestionCard({
           value={question.help || ""}
           onChange={(e) => onPatch({ help: e.target.value })}
           placeholder="Add a hint under the question (optional)"
-          aria-label={`Hint for question ${index + 1}`}
+          aria-label={`Hint for question ${number}`}
           disabled={!canWrite}
         />
       ) : null}
@@ -1485,7 +1885,7 @@ function QuestionCard({
           value={question.imageAlt || ""}
           onChange={(e) => onPatch({ imageAlt: e.target.value })}
           placeholder="Describe the picture for people who can't see it (optional)"
-          aria-label={`Picture description for question ${index + 1}`}
+          aria-label={`Picture description for question ${number}`}
           disabled={!canWrite}
         />
       ) : null}
@@ -1499,14 +1899,47 @@ function QuestionCard({
         onAddOption={onAddOption}
         onSetOptionLabel={onSetOptionLabel}
         onRemoveOption={onRemoveOption}
+        gridRows={gridRows}
+        gridColumns={gridColumns}
       />
       {/* What this kind of question collects — a caption on the answer
           preview, above the divider, so it isn't read as describing the
           editing buttons below. */}
       {info.hint ? <p className="-mt-1 text-xs">{info.hint}</p> : null}
+      {duplicatePayment ? (
+        <PageNotice variant="warning">A form can only take one payment.</PageNotice>
+      ) : null}
+      {typeOptions && canWrite ? (
+        // The panel is the page colour: the grid's row and column cards (drawn as cards) sit on it, and so do the field options.
+        <div className="rounded-large-element surface-primary p-3">{typeOptions}</div>
+      ) : null}
+      {canWrite ? (
+        <div className="rounded-large-element surface-primary p-3">
+          <GeneralOptions question={question} canWrite={canWrite} onPatch={onPatch} />
+        </div>
+      ) : null}
+      </>
+      )}
 
       <div className="space-y-3 border-t border-primary/20 pt-3">
-        {canWrite && (
+        {kind !== "section" && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm text-primary">Width</span>
+            <WidthToggle width={question.width} disabled={!canWrite} onChange={(width) => onPatch({ width })} />
+          </div>
+        )}
+        {canRoute && answerOptions(question).length > 0 && (
+          <div className="rounded-large-element surface-primary p-2">
+            <RoutesEditor
+              options={answerOptions(question)}
+              routes={question.config?.routes}
+              sections={sections}
+              canWrite={canWrite}
+              onChange={(routes) => onPatch({ config: { routes } })}
+            />
+          </div>
+        )}
+        {canWrite && isInput && (
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" surface="secondary" size="sm" onClick={onPickImage}>
               <ImagePlus size={ICON_SIZE.sm} aria-hidden="true" />
@@ -1524,7 +1957,7 @@ function QuestionCard({
             ) : null}
           </div>
         )}
-        {info.options && (
+        {info.options && !info.noOther && (
           <Toggle
             surface="secondary"
             label="Let people type their own answer"
@@ -1556,21 +1989,27 @@ function QuestionCard({
             />
           </div>
         )}
-        {earlier.length > 0 && (
-          <SkipRow question={question} earlier={earlier} canWrite={canWrite} onPatch={onPatch} />
-        )}
+        <LogicEditor
+          item={question}
+          earlier={earlier}
+          variables={variables}
+          canWrite={canWrite}
+          onChange={(logic) => onPatch({ logic })}
+        />
         <div className="flex items-center justify-between gap-2">
           {hasAnswers && (
             <span className="text-xs">People have answered this</span>
           )}
           <div className="min-w-0 flex-1" />
-          <Toggle
-            surface="secondary"
-            label="Required"
-            checked={Boolean(question.required)}
-            disabled={!canWrite}
-            onChange={(next) => onPatch({ required: next })}
-          />
+          {isInput && !isGeneratedType(question.type) && (
+            <Toggle
+              surface="secondary"
+              label="Required"
+              checked={Boolean(question.required)}
+              disabled={!canWrite}
+              onChange={(next) => onPatch({ required: next })}
+            />
+          )}
         </div>
       </div>
     </div>
@@ -1578,6 +2017,8 @@ function QuestionCard({
 }
 
 QuestionCard.propTypes = {
+  duplicatePayment: PropTypes.bool,
+  keySaved: PropTypes.bool,
   question: PropTypes.object.isRequired,
   index: PropTypes.number.isRequired,
   count: PropTypes.number.isRequired,
@@ -1589,6 +2030,8 @@ QuestionCard.propTypes = {
   hasAnswers: PropTypes.bool,
   dragControls: PropTypes.object.isRequired,
   earlier: PropTypes.array,
+  sections: PropTypes.array,
+  variables: PropTypes.array,
   watchers: PropTypes.array,
   imageHref: PropTypes.string,
   onFocus: PropTypes.func,
@@ -1601,6 +2044,9 @@ QuestionCard.propTypes = {
   onAddOption: PropTypes.func.isRequired,
   onSetOptionLabel: PropTypes.func.isRequired,
   onRemoveOption: PropTypes.func.isRequired,
+  onAddListItem: PropTypes.func,
+  onSetListLabel: PropTypes.func,
+  onRemoveListItem: PropTypes.func,
 };
 
 /** @param {{ id: string, name: string }[]} watchers */
@@ -1630,6 +2076,146 @@ function ChoiceMark({ multi = false }) {
 
 ChoiceMark.propTypes = { multi: PropTypes.bool };
 
+/** A static, read-only look at the newer answer types, drawn like the control people will see. */
+function typeSpecificPreview(question) {
+  const field = (props) => <input readOnly tabIndex={-1} aria-hidden="true" className={previewFieldClass} {...props} />;
+  switch (question.type) {
+    case "phone":
+      return field({ placeholder: question.config?.placeholder || "Phone number" });
+    case "url":
+      return field({ placeholder: question.config?.placeholder || "https://" });
+    case "password":
+      return field({ type: "password", placeholder: question.config?.placeholder || "Hidden as people type" });
+    case "time":
+      return field({ type: "time" });
+    case "date_range":
+      return (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {field({ type: "date", "aria-label": "Start date" })}
+          {field({ type: "date", "aria-label": "End date" })}
+        </div>
+      );
+    case "agree":
+      return (
+        <div className={answerPillClass} aria-hidden="true">
+          <ChoiceMark multi />
+          {question.label || "I agree"}
+        </div>
+      );
+    case "toggle":
+      return (
+        <div aria-hidden="true" className="inline-flex items-center gap-3 self-start text-sm text-primary">
+          <span className="inline-flex h-6 w-11 items-center rounded-pill border-2 border-primary surface-primary">
+            <span className="ml-0.5 size-4 rounded-full border-2 border-primary" />
+          </span>
+          Off
+        </div>
+      );
+    case "rating": {
+      const { max } = scaleRange(question);
+      return (
+        <div className="flex gap-1" aria-hidden="true" data-preview="stars">
+          {Array.from({ length: Math.min(20, Math.max(1, Math.round(max))) }, (_, i) => (
+            <Star key={i} size={ICON_SIZE.md} />
+          ))}
+        </div>
+      );
+    }
+    case "scale": {
+      const { min, max } = scaleRange(question);
+      const low = Math.round(min);
+      const high = Math.min(low + 20, Math.max(low, Math.round(max)));
+      return (
+        <div className="flex flex-wrap gap-1.5" aria-hidden="true">
+          {Array.from({ length: high - low + 1 }, (_, i) => (
+            <span key={low + i} className="flex size-9 items-center justify-center rounded-pill border-2 border-secondary/30 surface-primary text-sm">
+              {low + i}
+            </span>
+          ))}
+        </div>
+      );
+    }
+    case "slider":
+      return <div aria-hidden="true" className="h-2 w-full rounded-pill surface-primary" />;
+    case "multi_file":
+      return (
+        <div
+          aria-hidden="true"
+          data-preview="drop-zone"
+          className="flex flex-col items-center justify-center gap-2 rounded-large-element border-2 border-dashed border-secondary/30 surface-primary p-6 text-center text-sm"
+        >
+          <Upload size={ICON_SIZE.md} aria-hidden="true" />
+          Drop photos or PDFs here, or choose files.
+        </div>
+      );
+    case "signature":
+      // A blank pad with a signing line, nothing written in it.
+      return (
+        <div aria-hidden="true" className="flex h-28 flex-col justify-end rounded-large-element border-2 border-secondary/30 surface-primary px-6 pb-4">
+          <div className="border-b-2 border-secondary/30" />
+        </div>
+      );
+    case "barcode":
+      return (
+        <div aria-hidden="true" className="flex items-center gap-2">
+          {field({ placeholder: "Scan or type the code" })}
+          <Camera size={ICON_SIZE.md} className="shrink-0" />
+        </div>
+      );
+    case "auto_id":
+    case "uuid":
+      return <p className="text-sm text-primary">Luna fills this in. Respondents never see it.</p>;
+    default:
+      return null;
+  }
+}
+
+/** The grid people answer: one row of marks per row, under the column names. */
+function MatrixPreview({ rows, columns }) {
+  if (rows.length === 0 || columns.length === 0) return null;
+  return (
+    <div className="overflow-x-auto" data-preview="grid" aria-hidden="true">
+      <table className="w-full border-separate border-spacing-0 text-sm">
+        <thead>
+          <tr>
+            <td className="p-2" />
+            {columns.map((column) => (
+              <th key={column.id} scope="col" className="p-2 text-center font-normal text-primary">
+                {column.label.trim() || "Column"}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.id} className="border-t border-secondary/15">
+              <th scope="row" className="p-2 text-left font-normal text-primary">
+                {row.label.trim() || "Row"}
+              </th>
+              {columns.map((column) => (
+                <td key={column.id} className="p-2 text-center">
+                  <span className="inline-flex justify-center">
+                    <ChoiceMark />
+                  </span>
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const gridItemShape = PropTypes.arrayOf(
+  PropTypes.shape({ id: PropTypes.string, label: PropTypes.string }),
+);
+
+MatrixPreview.propTypes = {
+  rows: gridItemShape.isRequired,
+  columns: gridItemShape.isRequired,
+};
+
 /**
  * The face of a question — the same control the answer page shows.
  * Choice pills stay editable because those words are what people pick.
@@ -1644,6 +2230,8 @@ function QuestionFace({
   onAddOption,
   onSetOptionLabel,
   onRemoveOption,
+  gridRows = EMPTY_LIST,
+  gridColumns = EMPTY_LIST,
 }) {
   if (hasEditableOptions(question.type)) {
     const dropdown = question.type === "dropdown";
@@ -1665,6 +2253,7 @@ function QuestionFace({
           canWrite={canWrite}
           pickedCounts={pickedCounts}
           mark={dropdown ? null : <ChoiceMark multi={multi} />}
+          numbered={question.type === "ranking"}
           compact={dropdown}
           onSetOptionLabel={onSetOptionLabel}
           onRemoveOption={onRemoveOption}
@@ -1719,7 +2308,7 @@ function QuestionFace({
         aria-hidden="true"
         rows={4}
         className={cn(previewFieldClass, "min-h-32 resize-none rounded-large-element")}
-        placeholder="Type your answer"
+        placeholder={question.config?.placeholder || "Type your answer"}
       />
     );
   }
@@ -1755,7 +2344,7 @@ function QuestionFace({
         tabIndex={-1}
         aria-hidden="true"
         className={previewFieldClass}
-        placeholder="name@example.com"
+        placeholder={question.config?.placeholder || "name@example.com"}
       />
     );
   }
@@ -1772,13 +2361,19 @@ function QuestionFace({
     );
   }
 
+  if (question.type === "matrix") {
+    return <MatrixPreview rows={gridRows} columns={gridColumns} />;
+  }
+  const preview = typeSpecificPreview(question);
+  if (preview) return preview;
+
   return (
     <input
       readOnly
       tabIndex={-1}
       aria-hidden="true"
       className={previewFieldClass}
-      placeholder="Type your answer"
+      placeholder={question.config?.placeholder || "Type your answer"}
     />
   );
 }
@@ -1792,13 +2387,15 @@ QuestionFace.propTypes = {
   onAddOption: PropTypes.func.isRequired,
   onSetOptionLabel: PropTypes.func.isRequired,
   onRemoveOption: PropTypes.func.isRequired,
+  gridRows: gridItemShape,
+  gridColumns: gridItemShape,
 };
 
 /**
  * Editable options, keyed by their stable ids so a new row slides in, a
  * removed one folds away, and focus stays on the row being typed in.
  */
-function OptionList({ options, canWrite, pickedCounts, mark, compact, onSetOptionLabel, onRemoveOption }) {
+function OptionList({ options, canWrite, pickedCounts, mark, numbered = false, compact, onSetOptionLabel, onRemoveOption }) {
   // Focus a row that appears after the first render (Add an option).
   const knownRef = useRef(new Set(options.map((o) => o.id)));
   const [focusId, setFocusId] = useState("");
@@ -1832,6 +2429,7 @@ function OptionList({ options, canWrite, pickedCounts, mark, compact, onSetOptio
               index={optionIndex}
               canWrite={canWrite}
               mark={mark}
+              numbered={numbered}
               compact={compact}
               autoFocus={focusId === option.id}
               duplicate={(counts.get(option.label.trim()) || 0) > 1}
@@ -1852,12 +2450,13 @@ OptionList.propTypes = {
   canWrite: PropTypes.bool,
   pickedCounts: PropTypes.instanceOf(Map).isRequired,
   mark: PropTypes.node,
+  numbered: PropTypes.bool,
   compact: PropTypes.bool,
   onSetOptionLabel: PropTypes.func.isRequired,
   onRemoveOption: PropTypes.func.isRequired,
 };
 
-function OptionRow({ option, index, canWrite, mark, compact, autoFocus, duplicate, pickedCounts, onChange, onRemove }) {
+function OptionRow({ option, index, canWrite, mark, numbered = false, compact, autoFocus, duplicate, pickedCounts, onChange, onRemove }) {
   const inputRef = useRef(/** @type {HTMLInputElement | null} */ (null));
   // The wording answers were stored under when the builder opened. Answers
   // keep that wording, so renaming a picked option says what happens.
@@ -1873,7 +2472,16 @@ function OptionRow({ option, index, canWrite, mark, compact, autoFocus, duplicat
     <div className="pb-2">
       <div className="flex items-center gap-2">
         <div className={cn(compact ? "" : answerPillClass, "min-w-0 flex-1", compact ? "" : "py-0 pr-2")}>
-          {mark}
+          {numbered ? (
+            // A ranking shows its place in line, not a pick mark.
+            <span
+              data-preview="rank"
+              aria-hidden="true"
+              className="flex size-5 shrink-0 items-center justify-center rounded-full border-2 border-secondary/50 text-xs tabular-nums text-secondary"
+            >
+              {index + 1}
+            </span>
+          ) : mark}
           <input
             ref={inputRef}
             className={cn(
@@ -1928,101 +2536,6 @@ OptionRow.propTypes = {
   pickedCounts: PropTypes.instanceOf(Map).isRequired,
   onChange: PropTypes.func.isRequired,
   onRemove: PropTypes.func.isRequired,
-};
-
-/**
- * Skip when an earlier answer matches. Only questions with a fixed set of
- * answers can be the trigger; yes/no stores yes/no, not the label.
- */
-function SkipRow({ question, earlier, canWrite, onPatch }) {
-  const logic = question.logic && typeof question.logic.questionId === "string"
-    ? question.logic
-    : null;
-  const questionOptions = [{ value: "", label: "Don't skip" }];
-  const triggers = new Map();
-  let linked = null;
-  for (const [index, candidate] of earlier.entries()) {
-    if (logic?.questionId === candidate.id) linked = candidate;
-    if (!canTriggerSkip(candidate.type)) continue;
-    triggers.set(candidate.id, candidate);
-    questionOptions.push({
-      value: candidate.id,
-      label: candidate.label || `Question ${index + 1}`,
-    });
-  }
-  const trigger = linked && canTriggerSkip(linked.type) ? linked : null;
-
-  function setLogic(questionId, equals) {
-    if (!questionId) onPatch({ logic: null });
-    else onPatch({ logic: { questionId, equals: equals == null ? "" : String(equals) } });
-  }
-
-  function defaultEquals(next) {
-    if (!next) return "";
-    if (next.type === "yes_no") return "yes";
-    return answerOptions(next)[0] || "";
-  }
-
-  if (triggers.size === 0 && !logic) return null;
-  const equalsOptions = trigger?.type === "yes_no"
-    ? [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }]
-    : answerOptions(trigger).map((option) => ({ value: option, label: option }));
-  const equalsValue = trigger?.type === "yes_no"
-    ? (logic?.equals === "no" ? "no" : "yes")
-    : (logic?.equals || "");
-  // The picked answer was renamed or removed on the other question.
-  const staleAnswer = trigger && trigger.type !== "yes_no" && !equalsOptions.some((o) => o.value === equalsValue);
-  // The other question changed to a type that can't trigger a skip.
-  const staleTrigger = logic && linked && !trigger;
-
-  return (
-    <div className="space-y-1">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm text-primary">Skip this question when</span>
-        <Dropdown
-          options={questionOptions}
-          value={trigger ? trigger.id : ""}
-          disabled={!canWrite}
-          bg="primary"
-          aria-label="Skip when this earlier question"
-          onChange={(id) => {
-            const next = triggers.get(id) || null;
-            setLogic(id, defaultEquals(next));
-          }}
-        />
-        {trigger && (
-          <>
-            <span className="text-sm text-primary">is</span>
-            <Dropdown
-              options={equalsOptions}
-              value={equalsValue}
-              placeholder="Pick an answer"
-              disabled={!canWrite}
-              bg="primary"
-              aria-label="Skip when the answer is"
-              onChange={(value) => setLogic(trigger.id, value)}
-            />
-          </>
-        )}
-      </div>
-      {staleAnswer ? (
-        <p className="text-xs">
-          The answer this skip used is no longer on that question, so it never skips. Pick another answer.
-        </p>
-      ) : staleTrigger ? (
-        <p className="text-xs">
-          The type of that question changed, so this skip may not work. Pick another question or choose Don&apos;t skip.
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
-SkipRow.propTypes = {
-  question: PropTypes.object.isRequired,
-  earlier: PropTypes.array.isRequired,
-  canWrite: PropTypes.bool,
-  onPatch: PropTypes.func.isRequired,
 };
 
 /**
@@ -2159,9 +2672,12 @@ function formatStorage(bytes) {
 
 /** "+ Add a question" — the shared dropdown menu with an accent trigger. */
 function AddQuestionButton({ onAdd }) {
+  // Menu mode draws the group headings: Questions, then Layout (sections live there).
   return (
     <Dropdown
-      options={TYPE_OPTIONS}
+      menu
+      menuLabel="Add a question"
+      options={TYPE_MENU_OPTIONS}
       value=""
       onChange={(type) => onAdd(type)}
       aria-label="Add a question"
@@ -2173,7 +2689,7 @@ function AddQuestionButton({ onAdd }) {
           onClick={toggle}
           onKeyDown={onKeyDown}
           aria-expanded={open}
-          aria-haspopup="listbox"
+          aria-haspopup="menu"
         >
           <Plus
             size={ICON_SIZE.sm}

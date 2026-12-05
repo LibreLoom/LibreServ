@@ -273,6 +273,33 @@ describe("ProtectSheet", () => {
     expect(await screen.findByRole("option", { name: "Archive" })).toBeInTheDocument();
   });
 
+  it("keeps a cloud backup out of the On other drives section", async () => {
+    stubBackupApi({
+      drives: [
+        { id: "d1", label: "Main", mount_point: "/mnt/main" },
+        { id: "d2", label: "Backup", mount_point: "/mnt/backup" },
+      ],
+      // Even if a cloud row ever reached the drive list, it must not show as a drive backup.
+      backups: [
+        backup({
+          id: "c1",
+          kind: "cloud",
+          target_drive: "",
+          target_drive_name: "Unnamed drive",
+          last_ok_at: 0,
+          first_done: false,
+        }),
+      ],
+      cloudBackups: [],
+    });
+    renderSheet();
+    const section = (await screen.findByRole("heading", { name: /On other drives/i })).closest("section");
+    // The heading shows before the drive list loads, so wait for the button before checking what is absent.
+    expect(await within(section).findByRole("button", { name: "Back up" })).toBeInTheDocument();
+    expect(within(section).queryByText(/First backup in progress/)).not.toBeInTheDocument();
+    expect(within(section).queryByText("Unnamed drive")).not.toBeInTheDocument();
+  });
+
   it("hides the add form when every other drive already has a backup", async () => {
     stubBackupApi({
       drives: [
@@ -392,7 +419,11 @@ describe("ProtectSheet", () => {
     });
     renderSheet();
     await user.click(await screen.findByRole("button", { name: "Back up now" }));
-    expect(await screen.findByText("Backup is full, so the copy of photos stopped.")).toBeInTheDocument();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Backup is full, so the copy of photos stopped.");
+    // The refusal sits on an inverted card, so its words take that card's text color.
+    expect(alert.className).toContain("text-secondary");
+    expect(alert.closest(".surface-primary")).not.toBeNull();
   });
 
   it("offers Back up anyway for a blocked mass-delete and sends the override", async () => {

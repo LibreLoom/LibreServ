@@ -16,6 +16,7 @@ import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import PhotoIndexStatus from "./PhotoIndexStatus.jsx";
 
 function useIsDesktop() {
   const read = () => {
@@ -36,7 +37,7 @@ function useIsDesktop() {
 }
 
 const pillShell =
-  "flex items-center gap-1 surface-secondary rounded-pill p-1 border-2 border-primary/20 focus-within:border-accent transition-colors";
+  "@container flex items-center gap-1 surface-secondary rounded-pill p-1 border-2 border-primary/20 focus-within:border-accent transition-colors";
 
 const searchFieldShell =
   "relative flex-1 min-w-0 surface-primary rounded-pill motion-safe:transition-[flex-grow,width] motion-safe:duration-300 motion-safe:ease-[var(--motion-easing-emphasized)]";
@@ -140,6 +141,13 @@ PhotosSearchInput.propTypes = {
  *   onRescan?: () => (void | Promise<unknown>),
  *   rescanPending?: boolean,
  *   onOpenShortcuts?: () => void,
+ *   indexStatus?: {
+ *     finding: boolean,
+ *     reading: boolean,
+ *     foundCount: number,
+ *     driveLabel: string | null,
+ *     left: number | null,
+ *   } | null,
  *   isDesktop?: boolean,
  * }} props
  */
@@ -163,6 +171,7 @@ function PhotosToolbar({
   onRescan,
   rescanPending = false,
   onOpenShortcuts,
+  indexStatus = null,
   isDesktop: isDesktopProp,
 }) {
   const isDesktopAuto = useIsDesktop();
@@ -443,6 +452,7 @@ function PhotosToolbar({
             placeholder="Search photos, for example “september 19” or “last summer”…"
             onClear={clearQuery}
           />
+          <PhotoIndexStatus status={indexStatus} />
           {iconButtons}
           <div className="shrink-0">
             <SegmentedControl
@@ -468,6 +478,7 @@ function PhotosToolbar({
           placeholder="Search photos, for example “september 19” or “last summer”…"
           onClear={clearQuery}
         />
+        <PhotoIndexStatus status={indexStatus} />
         {iconButtons}
       </div>
 
@@ -511,6 +522,13 @@ PhotosToolbar.propTypes = {
   onRescan: PropTypes.func,
   rescanPending: PropTypes.bool,
   onOpenShortcuts: PropTypes.func,
+  indexStatus: PropTypes.shape({
+    finding: PropTypes.bool,
+    reading: PropTypes.bool,
+    foundCount: PropTypes.number,
+    driveLabel: PropTypes.string,
+    left: PropTypes.number,
+  }),
   queryReset: PropTypes.number,
   queryDelay: PropTypes.number,
   onQueryInput: PropTypes.func,

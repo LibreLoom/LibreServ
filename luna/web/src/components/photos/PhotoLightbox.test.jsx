@@ -92,6 +92,22 @@ describe("PhotoLightbox guest mode", () => {
   });
 });
 
+describe("PhotoLightbox layout", () => {
+  it("keeps the action strip under the photo so the details panel can fill the height beside it", async () => {
+    renderLightbox();
+    const dialog = screen.getByRole("dialog", { name: "one.jpg" });
+    const stage = dialog.querySelector('[data-slot="photo-lightbox-stage"]');
+    const actions = dialog.querySelector('[data-slot="photo-lightbox-actions"]');
+
+    fireEvent.click(screen.getByRole("button", { name: "Photo details" }));
+    const panel = await screen.findByRole("complementary", { name: "Photo details" });
+
+    expect(actions.parentElement).toBe(stage.parentElement);
+    expect(panel.parentElement).toBe(stage.parentElement.parentElement);
+    expect(actions.parentElement).not.toBe(panel.parentElement);
+  });
+});
+
 describe("PhotoLightbox fullscreen animations", () => {
   it("applies the unified fullscreen enter animation on open", () => {
     renderLightbox();

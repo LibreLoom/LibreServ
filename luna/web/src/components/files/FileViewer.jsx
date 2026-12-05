@@ -18,6 +18,7 @@ import { joinPath, parentPath, pathBasename } from "../../lib/paths.js";
 import { perfStart } from "../../lib/perf.js";
 import lazyWithPreload from "../../lib/lazyWithPreload.js";
 import { TextFileEditor } from "./editorWarm.js";
+import { warmMermaid } from "./mermaidSvg.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
@@ -31,6 +32,7 @@ const OfficeEditor = lazyWithPreload(() => import("./office/OfficeEditor.jsx"));
 const DiagramEditor = lazyWithPreload(() => import("./diagram/DiagramEditor.jsx"));
 const WhiteboardEditor = lazyWithPreload(() => import("./whiteboard/WhiteboardEditor.jsx"));
 const SqliteFileEditor = lazyWithPreload(() => import("./SqliteFileEditor.jsx"));
+const MailbakEditor = lazyWithPreload(() => import("./mailbak/MailbakEditor.jsx"));
 
 // The frame holds back the editor until its opening fade is over, so the
 // editor's code is fetched the moment a file is opened instead of when the
@@ -41,6 +43,7 @@ const EDITOR_BY_KIND = {
   diagram: DiagramEditor,
   whiteboard: WhiteboardEditor,
   sqlite: SqliteFileEditor,
+  mailbak: MailbakEditor,
   text: TextFileEditor,
 };
 
@@ -124,9 +127,10 @@ function useOverlayPresence(active) {
  *   open?: boolean,
  *   canWrite?: boolean,
  *   name?: string,
+ *   initialMessageId?: number | null,
  * }} props
  */
-export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath, onShare, open = true, canWrite = true, name: nameProp = "" }) {
+export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath, onShare, open = true, canWrite = true, name: nameProp = "", initialMessageId = null }) {
   const { addToast } = useToast();
   const source = useFileSource();
   const guest = source.guest === true;
@@ -141,6 +145,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
   const isDiagram = kind === "diagram";
   const isWhiteboard = kind === "whiteboard";
   const isSqlite = kind === "sqlite";
+  const isMailbak = kind === "mailbak";
   const isMarkdown = kind === "markdown";
   const isTextLike = kind === "text" || isMarkdown;
   // Text/markdown always get the fullscreen editor; without write permission
@@ -149,7 +154,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
   // a useful read-only view when the opener can't write, and link guests
   // reach all three through the scoped /s endpoints. Whiteboards too.
   const fullscreenEditor =
-    isOffice || isForm || isDiagram || isWhiteboard || isSqlite || isTextLike;
+    isOffice || isForm || isDiagram || isWhiteboard || isSqlite || isMailbak || isTextLike;
   // Set when EuroOfficeHost reports the DocsAPI script failed to load —
   // OfficeEditor swaps to its "can't open office files" card inside the
   // same fullscreen frame.
@@ -161,6 +166,19 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
   const [converting, setConverting] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [mediaFailed, setMediaFailed] = useState(false);
+  // The email backup's own phone-menu actions (Settings, Sync now). The editor
+  // registers them; the frame draws them beside Save, Share and Close.
+  const [editorMenuItems, setEditorMenuItems] = useState(
+    /** @type {Array<{
+     *   value: string,
+     *   label: string,
+     *   icon?: import("react").ElementType,
+     *   note?: string,
+     *   sub?: string,
+     *   disabled?: boolean,
+     *   onSelect: () => void,
+     * }>} */ ([]),
+  );
   const previewKey = `${driveId}:${path}:${open}`;
   const [expandedScope, setExpandedScope] = useState(previewKey);
   const exitButtonRef = useRef(/** @type {HTMLButtonElement|null} */ (null));
@@ -173,6 +191,12 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
     conversionRequest.current?.abort();
     conversionRequest.current = null;
   }, [previewKey]);
+  // Warm the diagram engine while a Markdown file loads: the file's own load
+  // hides the download and Mermaid's first-layout compile, so the first
+  // diagram paints in milliseconds instead of seconds.
+  useEffect(() => {
+    if (isMarkdown) warmMermaid();
+  }, [isMarkdown]);
   // Snapshot of officeMissing for the exit animation — see below.
   const officeMissingViewRef = useRef(false);
   // Frozen identity of the mounted editor, for the same exit window: the
@@ -189,6 +213,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
     isDiagram,
     isWhiteboard,
     isSqlite,
+    isMailbak,
     isMarkdown,
   });
 
@@ -200,6 +225,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
     setConverting(false);
     setOfficeMissing(false);
     setEditorPresence("");
+    setEditorMenuItems([]);
   }
 
   // W12 (luna/perf): opening an office document; EuroOfficeHost ends it.
@@ -303,7 +329,9 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
           ? "whiteboard"
           : isSqlite
             ? "sqlite"
-            : "text";
+            : isMailbak
+              ? "mailbak"
+              : "text";
   useEffect(() => {
     if (editorActive) void EDITOR_BY_KIND[editorKindKey].preload().catch(() => {});
   }, [editorActive, editorKindKey]);
@@ -377,6 +405,7 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
       isDiagram,
       isWhiteboard,
       isSqlite,
+      isMailbak,
       isMarkdown,
     };
   }
@@ -394,7 +423,8 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
         isClosing={editorOverlay.isClosing}
         canWrite={canWrite}
         onShare={onShare}
-        editorKind={frameView.isOffice ? "office" : frameView.isForm ? "form" : frameView.isDiagram ? "diagram" : frameView.isWhiteboard ? "whiteboard" : "text"}
+        menuItems={editorMenuItems}
+        editorKind={frameView.isOffice ? "office" : frameView.isForm ? "form" : frameView.isDiagram ? "diagram" : frameView.isWhiteboard ? "whiteboard" : frameView.isMailbak ? "mailbak" : "text"}
         onClose={handleClose}
       >
         {({ onRegisterSave, onSaveStateChange, requestClose }) => (
@@ -456,6 +486,18 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
               onSaved={onSaved}
               onRegisterSave={onRegisterSave}
               onSaveStateChange={onSaveStateChange}
+            />
+          ) : frameView.isMailbak ? (
+            <MailbakEditor
+              driveId={frameView.driveId}
+              path={frameView.path}
+              name={frameView.name}
+              canWrite={canWrite}
+              onSaved={onSaved}
+              onRegisterSave={onRegisterSave}
+              onSaveStateChange={onSaveStateChange}
+              onMenuItems={setEditorMenuItems}
+              initialMessageId={initialMessageId}
             />
           ) : (
             <TextFileEditor
@@ -673,4 +715,5 @@ FileViewer.propTypes = {
   open: PropTypes.bool,
   canWrite: PropTypes.bool,
   name: PropTypes.string,
+  initialMessageId: PropTypes.number,
 };

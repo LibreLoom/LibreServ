@@ -1625,6 +1625,34 @@ async fn preview(
         ));
     }
     let root = resolve_mount(&state, &query.drive_id)?;
+    // An attachment photo inside an email backup is read from its container;
+    // no file exists on the drive to resolve.
+    if let Some((container_rel, inner)) = crate::files::mailbak_virtual_at(&root, &query.path)
+        && !inner.is_empty()
+    {
+        let (container_rel, inner) = (container_rel.to_string(), inner.to_string());
+        let mount = root.clone();
+        let (entry, bytes) = crate::api::files::blocking(move || {
+            let container =
+                crate::files::container::Container::open_in_drive(&mount, &container_rel).map_err(
+                    |err| crate::api::files::map_files_err(crate::files::mailbak_files_err(err)),
+                )?;
+            let entry = container
+                .stat(&inner)
+                .map_err(|err| {
+                    crate::api::files::map_files_err(crate::files::mailbak_files_err(err))
+                })?
+                .ok_or_else(|| {
+                    json_error(StatusCode::NOT_FOUND, "Luna couldn't find that photo.")
+                })?;
+            let bytes = container.read(&inner).map_err(|err| {
+                crate::api::files::map_files_err(crate::files::mailbak_files_err(err))
+            })?;
+            Ok::<_, ApiError>((entry, bytes))
+        })
+        .await?;
+        return crate::api::files::serve_virtual_bytes(entry, bytes, None, headers);
+    }
     let (abs, content_type, filename) =
         resolve_browser_safe_file(&root, &query.drive_id, &query.path).await?;
     serve_media_path(abs, &content_type, &filename, "inline", &headers).await

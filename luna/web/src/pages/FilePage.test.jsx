@@ -1,12 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { AuthProvider } from "../context/AuthContext";
 import FilePage from "./FilePage";
 import FileOpsDock from "../components/files/fileOps/FileOpsDock.jsx";
 import { FileOpsProvider } from "../context/FileOpsContext.jsx";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
+
+// Opening a .md file warms the Mermaid engine; these page tests only need the
+// editor to mount, so keep the real renderer out.
+vi.mock("mermaid", () => ({
+  default: {
+    initialize: vi.fn(),
+    render: vi.fn().mockResolvedValue({ svg: "<svg></svg>" }),
+  },
+}));
 
 function filesPath(url) {
   try {
@@ -179,6 +188,36 @@ function renderFiles(path = "/files/d1") {
   );
 }
 
+function HistoryProbe() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  return (
+    <>
+      <span data-testid="location">{location.pathname}{location.search}{location.hash}</span>
+      <button type="button" data-testid="back" onClick={() => navigate(-1)}>Back</button>
+    </>
+  );
+}
+
+function renderFilesWithHistory(entries) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <ToastProvider>
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
+          <HistoryProbe />
+          <FileOpsProvider>
+            <AuthProvider>
+              <Routes><Route path="/files/:id" element={<FilePage />} /></Routes>
+            </AuthProvider>
+            <FileOpsDock />
+          </FileOpsProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </ToastProvider>
+  );
+}
+
 describe("FilePage", () => {
   // The file task store restores accepted jobs from sessionStorage, so one
   // test's running job must not leak into the next test's dock.
@@ -199,6 +238,20 @@ describe("FilePage", () => {
     expect(screen.getByRole("button", { name: "Back up Photos Drive" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Share this folder/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /Open as a folder on a computer/i })).not.toBeInTheDocument();
+  });
+
+  it("tells an Admin to plug in a protected drive and unlock it", async () => {
+    stubFilesApi({
+      __drives: [{
+        id: "d1", label: "Photos Drive", state: "missing", fs_type: "crypto_LUKS",
+        encrypted: true, locked: true, mounted: false,
+      }],
+    });
+    renderFiles();
+    expect(await screen.findByText("Drive unplugged")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Plug it in, then unlock it with its password\./),
+    ).toBeInTheDocument();
   });
 
   it("shows only the upload surface for an upload-only member grant", async () => {
@@ -1020,6 +1073,31 @@ describe("FilePage", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
+  });
+
+  it("one Back leaves the folder after opening a file from its row", async () => {
+    stubFilesApi({
+      "": [{ name: "notes.txt", kind: "file", size: 10, modified: 0, hidden: false }],
+    });
+    renderFilesWithHistory(["/files/d2", "/files/d1"]);
+    fireEvent.click(await screen.findByRole("link", { name: "notes.txt" }));
+    expect(await screen.findByRole("dialog", { name: /notes.txt/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("back"));
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/files/d2"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("one Back leaves the folder after closing a row-opened file", async () => {
+    stubFilesApi({
+      "": [{ name: "notes.txt", kind: "file", size: 10, modified: 0, hidden: false }],
+    });
+    renderFilesWithHistory(["/files/d2", "/files/d1"]);
+    fireEvent.click(await screen.findByRole("link", { name: "notes.txt" }));
+    const dialog = await screen.findByRole("dialog", { name: /notes.txt/i });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close editor" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("back"));
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/files/d2"));
   });
 
   it("shows a failing-drive notice above the file list while browsing still works", async () => {

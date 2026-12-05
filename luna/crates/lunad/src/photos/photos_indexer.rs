@@ -3,7 +3,13 @@
 //! Known write paths enqueue events so photos appear in Photos without a
 //! manual scan. A per-mount `notify` watcher plus adopt/startup rescans catch
 //! USB copies and anything that slipped past a hook.
+//!
+//! Email backups (`.lunamailbak`) also hold photos, as the images people
+//! attached to their mail. Those files never exist on the drive, so they are
+//! read through [`crate::files::container`] and their thumbnails are decoded
+//! from the attachment bytes.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -12,13 +18,23 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use image::ImageReader;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use rusqlite::OptionalExtension;
 
+use crate::files::container;
 use crate::photos;
 
 const RESCAN_DEBOUNCE: Duration = Duration::from_secs(2);
 const WATCH_SETTLE: Duration = Duration::from_millis(750);
 const IDLE_POLL: Duration = Duration::from_millis(200);
+/// How long a changed email backup waits before its attachment photos are
+/// read. A sync commits in batches; one pass a minute is plenty and keeps a
+/// long first sync from walking the file after every batch.
+const MAILBAK_SETTLE: Duration = Duration::from_secs(60);
+/// The smallest attachment that becomes a gallery photo. Signature logos,
+/// icons and tracking images sit below this.
+const MAILBAK_PHOTO_FLOOR: u64 = 32 * 1024;
 
 #[derive(Debug, Clone)]
 pub enum PhotosEvent {
@@ -37,6 +53,16 @@ pub enum PhotosEvent {
     },
     Rescan {
         drive_id: String,
+    },
+    /// A `.lunamailbak` changed: read the photos in its attachments.
+    Mailbak {
+        drive_id: String,
+        rel: String,
+    },
+    /// A `.lunamailbak` went away: drop the photos read from it.
+    MailbakRemove {
+        drive_id: String,
+        rel: String,
     },
 }
 
@@ -207,6 +233,23 @@ impl PhotosIndexer {
         });
     }
 
+    /// An email backup changed: read the photos in its attachments. The worker
+    /// waits for the file to settle, because a sync writes in batches.
+    pub fn mailbak(&self, drive_id: &str, rel: &str) {
+        self.notify(PhotosEvent::Mailbak {
+            drive_id: drive_id.to_string(),
+            rel: normalize_rel(rel),
+        });
+    }
+
+    /// An email backup is gone: drop the photos that came from it.
+    pub fn mailbak_remove(&self, drive_id: &str, rel: &str) {
+        self.notify(PhotosEvent::MailbakRemove {
+            drive_id: drive_id.to_string(),
+            rel: normalize_rel(rel),
+        });
+    }
+
     /// Enqueue a catch-up rescan for every mount currently being watched.
     pub fn rescan_watched(&self) -> usize {
         let ids: Vec<String> = {
@@ -323,6 +366,27 @@ fn handle_watch_event(indexer: &PhotosIndexer, drive_id: &str, root: &Path, even
         if is_internal_rel(&rel) {
             continue;
         }
+        // A changed email backup is not a photo file itself; the photos are
+        // the attachment images inside it, read by the container reader. Only
+        // a write queues a pass: reading the file must not feed itself.
+        if container::is_mailbak_name(&rel) {
+            let written = matches!(
+                event.kind,
+                EventKind::Create(_)
+                    | EventKind::Modify(_)
+                    | EventKind::Access(notify::event::AccessKind::Close(
+                        notify::event::AccessMode::Write
+                    ))
+                    | EventKind::Any
+            );
+            let gone = matches!(event.kind, EventKind::Remove(_)) || (rename && !path.exists());
+            if gone {
+                indexer.mailbak_remove(drive_id, &rel);
+            } else if path.is_file() && written {
+                indexer.mailbak(drive_id, &rel);
+            }
+            continue;
+        }
         if !should_index_rel(&rel) && !remove_like && !rename {
             continue;
         }
@@ -369,6 +433,448 @@ fn search_folder_to_reread(kind: &EventKind, rel: &str) -> Option<String> {
     Some(rel.rsplit_once('/').map_or("", |(dir, _)| dir).to_string())
 }
 
+/// What one pass over the email backups found.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MailbakPhotos {
+    /// Attachment photos added to the gallery.
+    pub added: u64,
+    /// Attachment photos already indexed, with a current thumbnail.
+    pub kept: u64,
+    /// Attachments whose hash matches a photo already added in this pass.
+    pub duplicates: u64,
+    /// Attachments that could not be read or decoded.
+    pub failed: u64,
+    /// Rows dropped because their attachment or backup went away.
+    pub pruned: u64,
+}
+
+/// Index the attachment photos inside the email backups on one drive.
+///
+/// Mail attachments never exist as files on the drive, so the ordinary
+/// [`photos::scan_drive`] cannot see them. This walks each `.lunamailbak`
+/// through the container reader instead, and every thumbnail is decoded from
+/// the attachment bytes, never from a path.
+pub fn index_mailbak_photos(drive_id: &str, root: &Path) -> anyhow::Result<MailbakPhotos> {
+    let Some(mut pass) = Pass::open(drive_id, root)? else {
+        return Ok(MailbakPhotos::default());
+    };
+    let mut live = HashSet::new();
+    for rel in find_mailbak_containers(root) {
+        live.insert(rel.clone());
+        if let Err(e) = pass.walk_backup(root, &rel) {
+            tracing::debug!(drive_id, rel, error = %e, "email backup photos skipped");
+        }
+    }
+    pass.prune(&live, None)?;
+    pass.finish()?;
+    Ok(pass.report)
+}
+
+/// Index one email backup (`container_rel` is its drive-relative path). Called
+/// when the file changes, so new mail reaches Photos without a drive rescan.
+pub fn index_mailbak_backup(
+    drive_id: &str,
+    root: &Path,
+    container_rel: &str,
+) -> anyhow::Result<MailbakPhotos> {
+    let Some(mut pass) = Pass::open(drive_id, root)? else {
+        return Ok(MailbakPhotos::default());
+    };
+    pass.walk_backup(root, container_rel)?;
+    pass.prune(
+        &HashSet::from([container_rel.to_string()]),
+        Some(container_rel),
+    )?;
+    pass.finish()?;
+    Ok(pass.report)
+}
+
+/// Drop the photos read from one email backup that is gone.
+pub fn remove_mailbak_photos(
+    drive_id: &str,
+    root: &Path,
+    container_rel: &str,
+) -> anyhow::Result<u64> {
+    let Some(thumb_dir) = super::thumbs_dir(root) else {
+        return Ok(0);
+    };
+    let mut pass = Pass {
+        conn: super::open_drive_db(root)?,
+        thumb_dir,
+        drive_id: drive_id.to_string(),
+        report: MailbakPhotos::default(),
+        seen: HashSet::new(),
+        walked: HashSet::new(),
+        hashes: HashSet::new(),
+        pending: Vec::new(),
+    };
+    let stale = container_rows(&pass.conn, container_rel)?;
+    pass.delete_rows(&stale)?;
+    Ok(stale.len() as u64)
+}
+
+/// One pass over the email backups of a drive, sharing the photos table.
+struct Pass {
+    conn: rusqlite::Connection,
+    thumb_dir: PathBuf,
+    drive_id: String,
+    report: MailbakPhotos,
+    /// Virtual photo paths seen in this pass.
+    seen: HashSet<String>,
+    /// Backups this pass could read; only their rows may be pruned.
+    walked: HashSet<String>,
+    /// Attachment hashes already rowed in this pass, to dedupe by hash.
+    hashes: HashSet<String>,
+    pending: Vec<super::PendingUpsert>,
+}
+
+impl Pass {
+    fn open(drive_id: &str, root: &Path) -> anyhow::Result<Option<Self>> {
+        let Some(thumb_dir) = super::thumbs_dir(root) else {
+            return Ok(None);
+        };
+        super::prepare_thumbs_dir(root, &thumb_dir)?;
+        Ok(Some(Self {
+            conn: super::open_drive_db(root)?,
+            thumb_dir,
+            drive_id: drive_id.to_string(),
+            report: MailbakPhotos::default(),
+            seen: HashSet::new(),
+            walked: HashSet::new(),
+            hashes: HashSet::new(),
+            pending: Vec::new(),
+        }))
+    }
+
+    fn walk_backup(&mut self, root: &Path, container_rel: &str) -> anyhow::Result<()> {
+        let tree = container::Container::open_in_drive(root, container_rel)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        // A backup created but not set up yet is an empty file: no schema and
+        // no mail.
+        let file_size = std::fs::metadata(tree.path()).map(|m| m.len()).unwrap_or(0);
+        if file_size == 0 {
+            self.walked.insert(container_rel.to_string());
+            return Ok(());
+        }
+        // A folder marker above the backup, or its own "Show attachment
+        // photos in Photos" switch, keeps the whole backup out. Marking it
+        // walked with nothing seen drops the rows it had.
+        if super::rel_excluded(root, container_rel) {
+            self.walked.insert(container_rel.to_string());
+            return Ok(());
+        }
+        let mut attachments = Vec::new();
+        container::walk(&tree, "", |inner, entry| {
+            if entry.kind == container::VirtualKind::Attachment {
+                attachments.push((inner.to_string(), entry.clone()));
+            }
+            true
+        })?;
+        attachments.retain(|(_, entry)| is_photo_attachment(entry));
+        if attachments.is_empty() {
+            self.walked.insert(container_rel.to_string());
+            return Ok(());
+        }
+        // The container's trait carries no attachment hashes. The sync stored
+        // one per attachment in the file, and dedupe needs it across passes,
+        // not only inside this one.
+        let store = crate::mailbak::store::Store::open_readonly(tree.path())
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        for (inner, entry) in attachments {
+            if let Err(e) = self.attachment(&tree, &store, container_rel, &inner, &entry) {
+                tracing::debug!(
+                    container = container_rel,
+                    inner,
+                    error = %e,
+                    "attachment photo skipped"
+                );
+                self.report.failed += 1;
+            }
+        }
+        self.walked.insert(container_rel.to_string());
+        Ok(())
+    }
+
+    fn attachment(
+        &mut self,
+        tree: &container::Container,
+        store: &crate::mailbak::store::Store,
+        container_rel: &str,
+        inner: &str,
+        entry: &container::VirtualEntry,
+    ) -> anyhow::Result<()> {
+        let rel = container::join(container_rel, inner);
+        let attachment = entry
+            .attachment_id
+            .and_then(|id| store.attachment(id).ok().flatten())
+            .ok_or_else(|| anyhow::anyhow!("the attachment row is missing"))?;
+        // Dedupe by hash: one picture sent in several messages keeps one
+        // gallery row. The hash was computed when the message was stored.
+        let hash = attachment.blake3;
+        if !hash.is_empty() && !self.hashes.insert(hash) {
+            self.report.duplicates += 1;
+            return Ok(());
+        }
+        if self.cached(&rel, entry)? {
+            self.report.kept += 1;
+            self.seen.insert(rel);
+            return Ok(());
+        }
+        let dest = super::thumb_path_in(&self.thumb_dir, &self.drive_id, &rel);
+        let (width, height) = if dest.exists() {
+            // The ordinary drive scan prunes rows it cannot see on disk, so a
+            // thumbnail can outlive its row; rebuild the row from the cached
+            // picture instead of decoding the attachment again.
+            image::image_dimensions(&dest).unwrap_or((0, 0))
+        } else {
+            if entry.size > crate::budget::limits().source_max_bytes {
+                anyhow::bail!("the attachment is too large to preview");
+            }
+            let bytes = tree.read(inner)?;
+            write_attachment_thumb(&bytes, &entry.name, &dest)?
+        };
+        self.pending.push(super::PendingUpsert {
+            path: rel.clone(),
+            name: entry.name.clone(),
+            size: entry.size as i64,
+            mtime: entry.modified,
+            taken_at: 0,
+            kind: "image".to_string(),
+            width,
+            height,
+            lat: None,
+            lon: None,
+            place_label: String::new(),
+            place_city: String::new(),
+            place_region: String::new(),
+            place_country: String::new(),
+            camera_make: String::new(),
+            camera_model: String::new(),
+            lens: String::new(),
+            iso: 0,
+            focal_mm: 0.0,
+            flash: -1,
+            duration_secs: 0,
+            has_thumb: super::THUMB_FULL,
+        });
+        self.seen.insert(rel);
+        self.report.added += 1;
+        self.flush_if_full()
+    }
+
+    /// Is this attachment already rowed, with its thumbnail on disk and the
+    /// same size and message date? Then it needs no read or decode.
+    fn cached(&self, rel: &str, entry: &container::VirtualEntry) -> anyhow::Result<bool> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT size, mtime, has_thumb FROM photos WHERE path = ?1",
+                rusqlite::params![rel],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((size, mtime, has_thumb)) = row else {
+            return Ok(false);
+        };
+        Ok(size == entry.size as i64
+            && mtime == entry.modified
+            && has_thumb == super::THUMB_FULL
+            && super::thumb_path_in(&self.thumb_dir, &self.drive_id, rel).exists())
+    }
+
+    /// Drop virtual photo rows whose backup or attachment went away. A backup
+    /// that exists but could not be read keeps the rows of an earlier pass.
+    /// `only` restricts the sweep to one backup, for a per-file refresh.
+    fn prune(&mut self, live: &HashSet<String>, only: Option<&str>) -> anyhow::Result<()> {
+        let stale = {
+            let mut stmt = self.conn.prepare("SELECT path FROM photos")?;
+            let mut rows = stmt.query([])?;
+            let mut stale = Vec::new();
+            while let Some(row) = rows.next()? {
+                let Ok(path) = row.get_ref(0)?.as_str() else {
+                    continue;
+                };
+                let Some((container_rel, _)) = container::split_ref(path) else {
+                    continue;
+                };
+                if only.is_some_and(|only| container_rel != only) {
+                    continue;
+                }
+                if self.seen.contains(path) {
+                    continue;
+                }
+                if live.contains(container_rel) && !self.walked.contains(container_rel) {
+                    continue;
+                }
+                stale.push(path.to_owned());
+            }
+            stale
+        };
+        self.delete_rows(&stale)
+    }
+
+    fn delete_rows(&mut self, paths: &[String]) -> anyhow::Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        delete_photo_rows(&self.conn, &self.drive_id, &self.thumb_dir, paths)?;
+        self.report.pruned += paths.len() as u64;
+        Ok(())
+    }
+
+    fn flush_if_full(&mut self) -> anyhow::Result<()> {
+        if self.pending.len() >= super::BATCH_UPSERT {
+            super::flush_batch(&mut self.conn, &mut self.pending)?;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> anyhow::Result<()> {
+        if !self.pending.is_empty() {
+            super::flush_batch(&mut self.conn, &mut self.pending)?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether an attachment is a photo the gallery shows: a real attachment
+/// (the container reader never lists inline images), a still-image format
+/// Photos understands, and above the size floor.
+fn is_photo_attachment(entry: &container::VirtualEntry) -> bool {
+    entry.attachment_id.is_some()
+        && entry.size >= MAILBAK_PHOTO_FLOOR
+        && photos::is_image(Path::new(&entry.name))
+}
+
+/// Every `.lunamailbak` on the drive, as drive-relative paths. Private items
+/// are walked through their on-disk names and returned under the names people
+/// see, and a folder kept out of Photos takes its backups with it.
+fn find_mailbak_containers(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, dir_rel)) = stack.pop() {
+        if super::folder_excluded(&dir) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let private = crate::private::children_of(root, &dir_rel);
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() && !file_type.is_file() {
+                continue;
+            }
+            let disk_name = entry.file_name();
+            let item = disk_name.to_str().and_then(|n| private.get(n));
+            let shown = item
+                .map(|i| std::borrow::Cow::Borrowed(i.name()))
+                .unwrap_or_else(|| disk_name.to_string_lossy());
+            if file_type.is_dir() {
+                if item.is_none() && super::skip_photos_dir(&shown) {
+                    continue;
+                }
+                stack.push((entry.path(), join_rel(&dir_rel, &shown)));
+                continue;
+            }
+            if disk_name.to_str().is_some() && container::is_mailbak_name(&shown) {
+                found.push(join_rel(&dir_rel, &shown));
+            }
+        }
+    }
+    found
+}
+
+/// Photo rows that live inside one backup, as drive-relative virtual paths.
+fn container_rows(conn: &rusqlite::Connection, container_rel: &str) -> anyhow::Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT path FROM photos")?;
+    let mut rows = stmt.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let Ok(path) = row.get_ref(0)?.as_str() else {
+            continue;
+        };
+        if container::split_ref(path).is_some_and(|(rel, _)| rel == container_rel) {
+            out.push(path.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// Delete photo rows, their favorites and album items, and their cached
+/// previews. The bytes of a virtual photo never lived on disk; the cache did.
+fn delete_photo_rows(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    thumb_dir: &Path,
+    paths: &[String],
+) -> anyhow::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut photos = tx.prepare("DELETE FROM photos WHERE path = ?1")?;
+        let mut favorites = tx.prepare("DELETE FROM favorites WHERE path = ?1")?;
+        let mut albums = tx.prepare("DELETE FROM album_items WHERE drive_id = ?1 AND path = ?2")?;
+        for path in paths {
+            photos.execute(rusqlite::params![path])?;
+            favorites.execute(rusqlite::params![path])?;
+            albums.execute(rusqlite::params![drive_id, path])?;
+        }
+    }
+    tx.commit()?;
+    for path in paths {
+        super::remove_preview_in(thumb_dir, drive_id, path);
+    }
+    Ok(())
+}
+
+/// A thumbnail decoded from attachment bytes: no file exists to hand to the
+/// ordinary path-based decoder. Returns the photo's displayed size.
+fn write_attachment_thumb(bytes: &[u8], name: &str, dest: &Path) -> anyhow::Result<(u32, u32)> {
+    let format = photos::formats::for_path(Path::new(name))
+        .ok_or_else(|| anyhow::anyhow!("the attachment is not a photo"))?;
+    // HEIC and HEIF carry a JPEG copy for their thumbnail; the sandboxed
+    // decoder wants a path, which a virtual file does not have. A RAW
+    // attachment needs a file preview and is left to a later pass.
+    let heif_jpeg;
+    let source: &[u8] = match format.decode {
+        photos::formats::Decode::Jpeg | photos::formats::Decode::Image => bytes,
+        photos::formats::Decode::Heif => {
+            heif_jpeg = photos::heif::jpeg_item_from_heif(bytes)
+                .ok_or_else(|| anyhow::anyhow!("the HEIC attachment has no JPEG copy"))?;
+            &heif_jpeg
+        }
+        photos::formats::Decode::Raw => {
+            anyhow::bail!("RAW attachments are not read");
+        }
+    };
+    let limits = crate::budget::limits();
+    let mut img_limits = image::Limits::default();
+    img_limits.max_image_width = Some(limits.max_image_dim);
+    img_limits.max_image_height = Some(limits.max_image_dim);
+    img_limits.max_alloc = Some(limits.decode_max_bytes);
+    let mut reader = ImageReader::new(std::io::Cursor::new(source)).with_guessed_format()?;
+    reader.limits(img_limits);
+    let mut decoder = reader.into_decoder()?;
+    let orientation = image::ImageDecoder::orientation(&mut decoder)
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let img = image::DynamicImage::from_decoder(decoder)?;
+    let (width, height) = super::displayed_size(img.width(), img.height(), orientation);
+    let mut thumb = super::resize_lanczos3(&img, super::THUMB_MAX);
+    drop(img);
+    // The thumbnail carries no EXIF, so its pixels get the phone's turn.
+    thumb.apply_orientation(orientation);
+    super::write_thumb_jpeg(&thumb, dest)?;
+    Ok((width, height))
+}
+
 fn worker_loop(
     rx: mpsc::Receiver<PhotosEvent>,
     mounts: Arc<Mutex<Inner>>,
@@ -382,14 +888,22 @@ fn worker_loop(
     let mut removes: HashSet<(String, String)> = HashSet::new();
     let mut renames: Vec<(String, String, String)> = Vec::new();
     let mut rescans: HashMap<String, Instant> = HashMap::new();
+    // Changed email backups, keyed by (drive, path), with when they were first
+    // seen: a sync's batch of writes waits for one pass, not one per batch.
+    let mut mailbaks: HashMap<(String, String), Instant> = HashMap::new();
+    let mut mailbak_removes: HashSet<(String, String)> = HashSet::new();
     let mut last_upsert_at = Instant::now();
     // Drives that may hold preview thumbnails (D5 stage one), with the timer
     // and count of their upgrade pass.
     let mut upgrades: HashMap<String, Option<(crate::perf::Timer, usize)>> = HashMap::new();
 
     loop {
-        let quiet =
-            upserts.is_empty() && removes.is_empty() && renames.is_empty() && rescans.is_empty();
+        let quiet = upserts.is_empty()
+            && removes.is_empty()
+            && renames.is_empty()
+            && rescans.is_empty()
+            && mailbaks.is_empty()
+            && mailbak_removes.is_empty();
         if quiet && !upgrades.is_empty() {
             // Upgrades run between events: take what arrived, else do one batch.
             match rx.try_recv() {
@@ -401,6 +915,8 @@ fn worker_loop(
                         &mut removes,
                         &mut renames,
                         &mut rescans,
+                        &mut mailbaks,
+                        &mut mailbak_removes,
                         &mut last_upsert_at,
                     );
                     continue;
@@ -424,7 +940,22 @@ fn worker_loop(
                 )
                 .unwrap_or(Duration::ZERO)
                 .max(IDLE_POLL)
-        } else if upserts.is_empty() && removes.is_empty() && renames.is_empty() {
+        } else if !mailbaks.is_empty() {
+            MAILBAK_SETTLE
+                .checked_sub(
+                    mailbaks
+                        .values()
+                        .map(|at| at.elapsed())
+                        .min()
+                        .unwrap_or(Duration::ZERO),
+                )
+                .unwrap_or(Duration::ZERO)
+                .max(IDLE_POLL)
+        } else if upserts.is_empty()
+            && removes.is_empty()
+            && renames.is_empty()
+            && mailbak_removes.is_empty()
+        {
             // Nothing waiting: a pass would do nothing, so sleep until the
             // next event instead of waking on a timer.
             Duration::MAX
@@ -446,6 +977,8 @@ fn worker_loop(
                     &mut removes,
                     &mut renames,
                     &mut rescans,
+                    &mut mailbaks,
+                    &mut mailbak_removes,
                     &mut last_upsert_at,
                 );
                 continue;
@@ -530,6 +1063,51 @@ fn worker_loop(
             }
         }
 
+        if !mailbak_removes.is_empty() {
+            for (drive_id, rel) in mailbak_removes.drain() {
+                pending.fetch_sub(1.min(pending.load(Ordering::Relaxed)), Ordering::Relaxed);
+                let mount = {
+                    let guard = mounts.lock().unwrap();
+                    guard.mounts.get(&drive_id).cloned()
+                };
+                let Some(root) = mount else {
+                    continue;
+                };
+                if let Err(e) = remove_mailbak_photos(&drive_id, &root, &rel) {
+                    tracing::debug!(drive_id, rel, error = %e, "email backup photos not dropped");
+                }
+            }
+        }
+
+        let due_mailbaks: Vec<(String, String)> = mailbaks
+            .iter()
+            .filter(|(_, at)| at.elapsed() >= MAILBAK_SETTLE)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for (drive_id, rel) in due_mailbaks {
+            mailbaks.remove(&(drive_id.clone(), rel.clone()));
+            pending.fetch_sub(1.min(pending.load(Ordering::Relaxed)), Ordering::Relaxed);
+            let mount = {
+                let guard = mounts.lock().unwrap();
+                guard.mounts.get(&drive_id).cloned()
+            };
+            let Some(root) = mount else {
+                continue;
+            };
+            match index_mailbak_backup(&drive_id, &root, &rel) {
+                Ok(report) => {
+                    if report.added > 0 {
+                        found_count.fetch_add(report.added, Ordering::Relaxed);
+                        // New thumbnails: photo search can look at them now.
+                        crate::files::content::indexer::nudge_drive(&drive_id);
+                    }
+                }
+                Err(e) => {
+                    tracing::debug!(drive_id, rel, error = %e, "email backup photos skipped");
+                }
+            }
+        }
+
         let due: Vec<String> = rescans
             .iter()
             .filter(|(_, at)| at.elapsed() >= RESCAN_DEBOUNCE)
@@ -566,6 +1144,18 @@ fn worker_loop(
             match scanned {
                 Ok(report) => {
                     found_count.store(report.found, Ordering::Relaxed);
+                    // Attachment photos from email backups share the table but
+                    // have no on-disk files to scan; read them through the
+                    // container. The drive scan above prunes their rows, so
+                    // this pass also puts them back.
+                    match index_mailbak_photos(&drive_id, &root) {
+                        Ok(mail) => {
+                            found_count.fetch_add(mail.added, Ordering::Relaxed);
+                        }
+                        Err(e) => {
+                            tracing::debug!(drive_id, error = %e, "email backup photos skipped");
+                        }
+                    }
                     // Previews from this scan, or left by an earlier run.
                     upgrades.entry(drive_id.clone()).or_insert(None);
                     *scan_error.lock().unwrap() = None;
@@ -600,6 +1190,8 @@ fn take_event(
     removes: &mut HashSet<(String, String)>,
     renames: &mut Vec<(String, String, String)>,
     rescans: &mut HashMap<String, Instant>,
+    mailbaks: &mut HashMap<(String, String), Instant>,
+    mailbak_removes: &mut HashSet<(String, String)>,
     last_upsert_at: &mut Instant,
 ) {
     let settle = || {
@@ -630,6 +1222,29 @@ fn take_event(
         }
         PhotosEvent::Rescan { drive_id } => {
             if rescans.insert(drive_id, Instant::now()).is_some() {
+                settle();
+            }
+        }
+        PhotosEvent::Mailbak { drive_id, rel } => {
+            let key = (drive_id, rel);
+            if mailbak_removes.remove(&key) {
+                settle();
+            }
+            // Keep the time the batch was first seen, so a sync that keeps
+            // writing does not push its photos past the next pass forever.
+            match mailbaks.entry(key) {
+                Entry::Occupied(_) => settle(),
+                Entry::Vacant(slot) => {
+                    slot.insert(Instant::now());
+                }
+            }
+        }
+        PhotosEvent::MailbakRemove { drive_id, rel } => {
+            let key = (drive_id, rel);
+            if mailbaks.remove(&key).is_some() {
+                settle();
+            }
+            if !mailbak_removes.insert(key) {
                 settle();
             }
         }
@@ -754,7 +1369,6 @@ mod tests {
         );
     }
     use std::fs;
-    use std::io::Write;
 
     #[test]
     fn luna_internal_paths_are_not_watched() {
@@ -766,9 +1380,9 @@ mod tests {
         assert!(!is_internal_rel(".luna-notes/IMG_0001.jpg"));
     }
 
-    fn tiny_jpeg(path: &Path) {
+    fn tiny_jpeg_bytes() -> Vec<u8> {
         // Minimal valid-ish JPEG so is_media + open work; EXIF may fail.
-        let jpeg = [
+        vec![
             0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00,
             0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x08, 0x06, 0x06,
             0x07, 0x06, 0x05, 0x08, 0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0A, 0x0C, 0x14, 0x0D,
@@ -781,9 +1395,11 @@ mod tests {
             0x00, 0x14, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00,
             0x3F, 0x00, 0x7F, 0xFF, 0xD9,
-        ];
-        let mut f = fs::File::create(path).unwrap();
-        f.write_all(&jpeg).unwrap();
+        ]
+    }
+
+    fn tiny_jpeg(path: &Path) {
+        fs::write(path, tiny_jpeg_bytes()).unwrap();
     }
 
     /// Give a test drive root a `.luna-<uuid>` marker so drive_db opens.
@@ -898,5 +1514,253 @@ mod tests {
         let busy = indexer.status();
         assert!(busy.busy);
         assert!(busy.phase == "pending" || busy.phase == "scanning");
+    }
+
+    /// One attachment in a test message.
+    struct MailPart {
+        name: &'static str,
+        mime: &'static str,
+        bytes: Vec<u8>,
+        inline: bool,
+    }
+
+    fn attached(name: &'static str, mime: &'static str, bytes: Vec<u8>) -> MailPart {
+        MailPart {
+            name,
+            mime,
+            bytes,
+            inline: false,
+        }
+    }
+
+    fn raw_with_parts(id: &str, parts: &[MailPart]) -> String {
+        use base64::Engine as _;
+        const BOUNDARY: &str = "luna-test";
+        let mut raw = String::new();
+        raw.push_str("From: Maria Chen <maria@chenbuilds.example>\r\n");
+        raw.push_str("To: Sam <sam@example.com>\r\n");
+        raw.push_str(&format!("Subject: Photos {id}\r\n"));
+        raw.push_str("Date: Thu, 27 Nov 2025 09:30:00 +0000\r\n");
+        raw.push_str(&format!("Message-ID: <{id}@example.com>\r\n"));
+        raw.push_str("MIME-Version: 1.0\r\n");
+        raw.push_str(&format!(
+            "Content-Type: multipart/mixed; boundary=\"{BOUNDARY}\"\r\n\r\n"
+        ));
+        raw.push_str(&format!(
+            "--{BOUNDARY}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHere they are.\r\n"
+        ));
+        for part in parts {
+            let disposition = if part.inline { "inline" } else { "attachment" };
+            raw.push_str(&format!(
+                "--{BOUNDARY}\r\nContent-Type: {}; name=\"{}\"\r\nContent-Disposition: {disposition}; filename=\"{}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+                part.mime, part.name, part.name
+            ));
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&part.bytes);
+            for line in encoded.as_bytes().chunks(76) {
+                raw.push_str(std::str::from_utf8(line).unwrap());
+                raw.push_str("\r\n");
+            }
+        }
+        raw.push_str(&format!("--{BOUNDARY}--\r\n"));
+        raw
+    }
+
+    /// Write an email backup with one Inbox message per `(id, parts)` entry.
+    fn write_backup(root: &Path, name: &str, messages: &[(&str, Vec<MailPart>)]) {
+        use crate::mailbak::mime;
+        use crate::mailbak::store::{NewAttachment, NewMessage, Store};
+        let mut store = Store::open(&root.join(name)).unwrap();
+        let folder = store.upsert_folder("Inbox", "inbox", 1).unwrap();
+        for (index, (id, parts)) in messages.iter().enumerate() {
+            let raw = raw_with_parts(id, parts);
+            let parsed = mime::parse(raw.as_bytes());
+            let message = NewMessage {
+                folder_id: folder,
+                uid: index as u32 + 1,
+                message_id: parsed.headers.message_id.clone(),
+                thread_key: parsed.thread_key.clone(),
+                date: 1_764_229_000,
+                from_name: parsed.headers.from_name.clone(),
+                from_addr: parsed.headers.from_addr.clone(),
+                to: Vec::new(),
+                cc: Vec::new(),
+                subject: parsed.headers.subject.clone(),
+                snippet: mime::snippet(&parsed),
+                flags: 0,
+                size: raw.len() as i64,
+                has_attachments: true,
+                list_id: String::new(),
+                list_unsubscribe: String::new(),
+                raw_zstd: mime::compress(raw.as_bytes()),
+                attachments: parsed
+                    .attachments
+                    .into_iter()
+                    .map(|a| NewAttachment {
+                        part_path: a.part_path,
+                        name: a.name,
+                        mime: a.mime,
+                        size: a.size,
+                        blake3: a.blake3,
+                        inline: a.inline,
+                    })
+                    .collect(),
+                events: Vec::new(),
+            };
+            store.insert_message(&message).unwrap();
+        }
+    }
+
+    /// A real JPEG above the size floor. The decoder ignores the zero padding
+    /// after the end marker, so the picture stays 8 by 8.
+    fn photo_bytes() -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.jpg");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([120, 30, 200]))
+            .save(&path)
+            .unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.resize(MAILBAK_PHOTO_FLOOR as usize + 1024, 0);
+        bytes
+    }
+
+    fn photo_count(root: &Path) -> i64 {
+        photos::open_drive_db(root)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM photos", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn attachment_photos_are_indexed_once_with_a_thumbnail_from_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        adopt(root.path());
+        let photo = photo_bytes();
+        write_backup(
+            root.path(),
+            "Fastmail.lunamailbak",
+            &[(
+                "one",
+                vec![
+                    attached("kitchen.jpg", "image/jpeg", photo.clone()),
+                    // The same picture again, in the same message.
+                    attached("kitchen copy.jpg", "image/jpeg", photo.clone()),
+                    // Below the size floor: a logo, not a photo.
+                    attached("logo.png", "image/png", tiny_jpeg_bytes()),
+                    // Inline images stay in the message body.
+                    MailPart {
+                        name: "inline.jpg",
+                        mime: "image/jpeg",
+                        bytes: photo,
+                        inline: true,
+                    },
+                    attached("quote.pdf", "application/pdf", vec![b'%'; 40_000]),
+                ],
+            )],
+        );
+
+        let report = index_mailbak_photos("d1", root.path()).unwrap();
+        assert_eq!(report.added, 1, "{report:?}");
+        assert_eq!(report.duplicates, 1, "{report:?}");
+        assert_eq!(report.failed, 0, "{report:?}");
+
+        let conn = photos::open_drive_db(root.path()).unwrap();
+        let row: (String, String, i64, i64) = conn
+            .query_row("SELECT path, name, width, height FROM photos", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap();
+        assert_eq!(row.1, "kitchen.jpg");
+        assert_eq!((row.2, row.3), (8, 8));
+        assert!(row.0.starts_with("Fastmail.lunamailbak/Inbox/"));
+        let thumb = photos::thumb_path(root.path(), "d1", &row.0).unwrap();
+        assert!(
+            thumb.exists(),
+            "the thumbnail is written from the attachment bytes"
+        );
+        assert!(fs::metadata(&thumb).unwrap().len() > 0);
+        drop(conn);
+
+        // A second pass reads nothing new and does not add the duplicate.
+        let again = index_mailbak_photos("d1", root.path()).unwrap();
+        assert_eq!(again.added, 0, "{again:?}");
+        assert_eq!(again.kept, 1, "{again:?}");
+        assert_eq!(again.duplicates, 1, "{again:?}");
+        assert_eq!(photo_count(root.path()), 1);
+    }
+
+    #[test]
+    fn a_deleted_backup_drops_its_photos_and_previews() {
+        let root = tempfile::tempdir().unwrap();
+        adopt(root.path());
+        write_backup(
+            root.path(),
+            "Fastmail.lunamailbak",
+            &[(
+                "one",
+                vec![attached("kitchen.jpg", "image/jpeg", photo_bytes())],
+            )],
+        );
+        assert_eq!(index_mailbak_photos("d1", root.path()).unwrap().added, 1);
+        let rel: String = photos::open_drive_db(root.path())
+            .unwrap()
+            .query_row("SELECT path FROM photos", [], |r| r.get(0))
+            .unwrap();
+        let thumb = photos::thumb_path(root.path(), "d1", &rel).unwrap();
+        assert!(thumb.exists());
+
+        fs::remove_file(root.path().join("Fastmail.lunamailbak")).unwrap();
+        let report = index_mailbak_photos("d1", root.path()).unwrap();
+        assert_eq!(report.pruned, 1, "{report:?}");
+        assert_eq!(photo_count(root.path()), 0);
+        assert!(!thumb.exists(), "the cached preview goes with its photo");
+    }
+
+    #[test]
+    fn a_folder_kept_out_of_photos_takes_its_email_backups_with_it() {
+        let root = tempfile::tempdir().unwrap();
+        adopt(root.path());
+        let mail = root.path().join("Mail");
+        fs::create_dir_all(&mail).unwrap();
+        fs::write(mail.join(photos::NO_MEDIA_MARKER), b"").unwrap();
+        write_backup(
+            &mail,
+            "Fastmail.lunamailbak",
+            &[(
+                "one",
+                vec![attached("kitchen.jpg", "image/jpeg", photo_bytes())],
+            )],
+        );
+
+        let report = index_mailbak_photos("d1", root.path()).unwrap();
+        assert_eq!(report, MailbakPhotos::default());
+        assert_eq!(photo_count(root.path()), 0);
+    }
+
+    #[test]
+    fn a_backup_switch_keeps_its_attachments_out_of_photos() {
+        use crate::mailbak::store::{Settings, Store};
+
+        let root = tempfile::tempdir().unwrap();
+        adopt(root.path());
+        write_backup(
+            root.path(),
+            "Fastmail.lunamailbak",
+            &[(
+                "one",
+                vec![attached("kitchen.jpg", "image/jpeg", photo_bytes())],
+            )],
+        );
+        let mut store = Store::open(&root.path().join("Fastmail.lunamailbak")).unwrap();
+        store
+            .save_settings(&Settings {
+                index_photos: false,
+                ..Default::default()
+            })
+            .unwrap();
+        drop(store);
+
+        let report = index_mailbak_photos("d1", root.path()).unwrap();
+        assert_eq!(report.added, 0, "{report:?}");
+        assert_eq!(photo_count(root.path()), 0);
     }
 }

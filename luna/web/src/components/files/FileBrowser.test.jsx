@@ -47,21 +47,25 @@ function renderBrowser(props = {}) {
 }
 
 describe("FileBrowser", () => {
-  it("offers Try again and Universal Search on listing failures", async () => {
+  it("offers Try again and Universal Search when the folder is not found", async () => {
     const seen = vi.fn();
     window.addEventListener("luna:open-file-search", seen);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(
-        JSON.stringify({ error: "Gone.", code: "not_found" }),
-        { status: 404, headers: { "Content-Type": "application/json" } },
-      )),
-    );
+    const fetchMock = vi.fn(async () => new Response(
+      JSON.stringify({ error: "Gone.", code: "not_found" }),
+      { status: 404, headers: { "Content-Type": "application/json" } },
+    ));
+    vi.stubGlobal("fetch", fetchMock);
     renderBrowser();
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Use Universal Search to look for it.");
+    expect(alert).toHaveTextContent("Luna can't find this folder.");
+    expect(alert).not.toHaveTextContent("deleted");
     await userEvent.click(within(alert).getByRole("button", { name: "Universal Search" }));
     expect(seen).toHaveBeenCalled();
+    // A folder that is really there can answer 404 once (a stale listing or a
+    // delete racing the read); never leave the person without a way to re-check.
+    const before = fetchMock.mock.calls.length;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(before));
     window.removeEventListener("luna:open-file-search", seen);
   });
 
@@ -191,8 +195,15 @@ describe("FileBrowser", () => {
     expect(await screen.findByText("Work")).toBeInTheDocument();
     const lastRow = document.querySelector('[data-file-path="Work"]');
     expect(lastRow?.className).toMatch(/last:rounded-b-large-element/);
+    // The stripe must reach the card's rounded edge: no padding-box
+    // sliver of card under the last row, and the 1px overhang that
+    // covers the card's own height rounding.
+    expect(lastRow?.className).toMatch(/bg-clip-border/);
+    expect(lastRow?.className).toMatch(/-mb-px/);
     const firstRow = document.querySelector('[data-file-path="Personal"]');
     expect(firstRow?.className).toMatch(/last:rounded-b-large-element/);
+    expect(firstRow?.className).toMatch(/bg-clip-padding/);
+    expect(firstRow?.className).not.toMatch(/-mb-px/);
   });
 
   it("navigates into a folder and back up", async () => {

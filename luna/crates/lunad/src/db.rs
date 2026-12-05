@@ -165,7 +165,6 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
         CREATE TABLE IF NOT EXISTS cloud_identity (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             luna_id TEXT NOT NULL,
-            signing_seed BLOB NOT NULL,
             created_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS user_keys (
@@ -180,8 +179,6 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
         CREATE TABLE IF NOT EXISTS backup_keys (
             protection_id TEXT NOT NULL,
             version INTEGER NOT NULL,
-            key BLOB NOT NULL,
-            dedup_key BLOB NOT NULL,
             created_at INTEGER NOT NULL,
             PRIMARY KEY (protection_id, version)
         );
@@ -264,6 +261,7 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
     )?;
     // Thin upgrade path for boxes that already had an older CREATE.
     ensure_column(&conn, "drives", "mount_point", "TEXT NOT NULL DEFAULT ''")?;
+    crate::notices::migrate(&conn)?;
     // Trim the tables that otherwise grow without bound. Cheap, and it runs
     // before anything can read them.
     let _ = trim_housekeeping(&conn);
@@ -424,6 +422,17 @@ fn trim_housekeeping(conn: &Connection) -> rusqlite::Result<()> {
     // Rate-limit buckets only mean anything while their window or lock is
     // live. Expired ones are dead weight keyed per client.
     trim_rate_limit_buckets(conn)?;
+    // One-time notices are history: past their life nobody needs them, and a
+    // dismissal without a notice is a row pointing at nothing.
+    conn.execute(
+        "DELETE FROM notices WHERE expires_at IS NOT NULL AND expires_at <= ?1",
+        params![now],
+    )?;
+    conn.execute(
+        "DELETE FROM notice_dismissals
+         WHERE notice_id NOT IN (SELECT id FROM notices)",
+        [],
+    )?;
     Ok(())
 }
 
@@ -592,6 +601,9 @@ pub fn delete_drive_cascade(conn: &Connection, id: &str) -> anyhow::Result<()> {
     let statements = [
         "DELETE FROM access_members WHERE drive_id = ?1",
         "DELETE FROM access_links WHERE drive_id = ?1",
+        "DELETE FROM notice_dismissals
+         WHERE notice_id IN (SELECT id FROM notices WHERE drive_id = ?1)",
+        "DELETE FROM notices WHERE drive_id = ?1",
         "DELETE FROM jobs WHERE from_drive = ?1 OR to_drive = ?1",
     ];
     for sql in statements {
@@ -634,6 +646,8 @@ pub fn factory_reset(conn: &Connection) -> anyhow::Result<()> {
         "drives",
         "device_token_usage",
         "rate_limit_buckets",
+        "notices",
+        "notice_dismissals",
         "cloud_identity",
         "user_keys",
         "backup_keys",
@@ -651,6 +665,10 @@ pub fn factory_reset(conn: &Connection) -> anyhow::Result<()> {
     }
     tx.execute("DELETE FROM meta", [])?;
     tx.commit()?;
+    // The cloud signing seed and backup keys belong to the identity just wiped.
+    if let Ok(root) = crate::secrets::root_for(conn) {
+        crate::secrets::remove_all_cloud_secrets(&root)?;
+    }
     Ok(())
 }
 
@@ -849,6 +867,10 @@ pub fn count_users(conn: &Connection) -> anyhow::Result<i64> {
 pub fn delete_user(conn: &Connection, id: &str) -> anyhow::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM access_members WHERE user_id = ?1", params![id])?;
+    tx.execute(
+        "DELETE FROM notice_dismissals WHERE user_id = ?1",
+        params![id],
+    )?;
     // Remembered so private folders this person owned stay walled off
     // instead of reading as another Luna's — and so the Admin cleanup list
     // can still say whose they were.
@@ -858,18 +880,19 @@ pub fn delete_user(conn: &Connection, id: &str) -> anyhow::Result<()> {
         params![id, now_unix()],
     )?;
     tx.execute("DELETE FROM users WHERE id = ?1", params![id])?;
-    // Their share links on Luna Connect are turned off by the next cloud sweep, or sooner by the
-    // delete route. Recorded in this transaction, so a delete never happens without the record.
+    // Their access to future backups is closed by the next cloud sweep; the Luna's live share
+    // link is turned off at the same time, or sooner by the delete route. Recorded in this
+    // transaction, so a delete never happens without the record.
     queue_share_revoke(&tx, id)?;
     tx.commit()?;
     Ok(())
 }
 
-/// Meta key prefix for a person's share-link revocation that Luna Connect has not confirmed yet.
+/// Meta key prefix for a pending share-link revocation that Luna Connect has not confirmed yet.
 const SHARE_REVOKE_PREFIX: &str = "cloud_share_revoke:";
 
-/// Records that Luna Connect must turn off `user_id`'s share links. Lunad retries it until
-/// Connect confirms, so a Connect outage only delays the revocation.
+/// Records that Luna Connect must turn off the Luna's live share link after `user_id` is removed.
+/// Lunad retries it until Connect confirms, so a Connect outage only delays the revocation.
 pub fn queue_share_revoke(conn: &Connection, user_id: &str) -> anyhow::Result<()> {
     // The value is when the revocation was recorded, so a retry never turns off a link made after it.
     set_meta(
@@ -879,7 +902,7 @@ pub fn queue_share_revoke(conn: &Connection, user_id: &str) -> anyhow::Result<()
     )
 }
 
-/// When `user_id`'s pending revocation was recorded (0 when unknown, which revokes every link).
+/// When `user_id`'s pending revocation was recorded (0 when unknown, which revokes the live link).
 pub fn share_revoke_cutoff(conn: &Connection, user_id: &str) -> anyhow::Result<i64> {
     Ok(get_meta(conn, &format!("{SHARE_REVOKE_PREFIX}{user_id}"))?
         .and_then(|v| v.parse().ok())
@@ -1648,33 +1671,41 @@ pub struct CloudIdentity {
     pub created_at: i64,
 }
 
+/// The seed is read from the secrets store, not the database. An identity row
+/// whose seed file is gone is an error: quietly minting a new identity would
+/// cut this Luna off from its backups.
 pub fn get_cloud_identity(conn: &Connection) -> anyhow::Result<Option<CloudIdentity>> {
-    let row = conn
+    let row: Option<(String, i64)> = conn
         .query_row(
-            "SELECT luna_id, signing_seed, created_at FROM cloud_identity WHERE id = 1",
+            "SELECT luna_id, created_at FROM cloud_identity WHERE id = 1",
             [],
-            |r| {
-                Ok(CloudIdentity {
-                    luna_id: r.get(0)?,
-                    signing_seed: r.get(1)?,
-                    created_at: r.get(2)?,
-                })
-            },
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(row)
+    let Some((luna_id, created_at)) = row else {
+        return Ok(None);
+    };
+    let seed = crate::secrets::load_cloud_seed(&crate::secrets::root_for(conn)?)?
+        .ok_or_else(|| anyhow::anyhow!("Luna could not find its cloud signing key."))?;
+    Ok(Some(CloudIdentity {
+        luna_id,
+        signing_seed: seed.to_vec(),
+        created_at,
+    }))
 }
 
+/// Saves the seed to the secrets store first, then the row that says it exists.
 pub fn set_cloud_identity(
     conn: &Connection,
     luna_id: &str,
     seed: &[u8],
     now: i64,
 ) -> anyhow::Result<()> {
+    crate::secrets::save_cloud_seed(&crate::secrets::root_for(conn)?, seed)?;
     conn.execute(
-        "INSERT OR REPLACE INTO cloud_identity (id, luna_id, signing_seed, created_at)
-         VALUES (1, ?1, ?2, ?3)",
-        params![luna_id, seed, now],
+        "INSERT OR REPLACE INTO cloud_identity (id, luna_id, created_at)
+         VALUES (1, ?1, ?2)",
+        params![luna_id, now],
     )?;
     Ok(())
 }
@@ -1768,12 +1799,25 @@ impl zeroize::Zeroize for BackupKey {
     }
 }
 
+/// The row goes in first, so a version that already exists is refused before
+/// its key file can be overwritten. If saving the key then fails, the row is
+/// removed again.
 pub fn insert_backup_key(conn: &Connection, k: &BackupKey) -> anyhow::Result<()> {
+    let root = crate::secrets::root_for(conn)?;
     conn.execute(
-        "INSERT INTO backup_keys (protection_id, version, key, dedup_key, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![k.protection_id, k.version, k.key, k.dedup_key, k.created_at],
+        "INSERT INTO backup_keys (protection_id, version, created_at)
+         VALUES (?1, ?2, ?3)",
+        params![k.protection_id, k.version, k.created_at],
     )?;
+    if let Err(e) =
+        crate::secrets::save_backup_key(&root, &k.protection_id, k.version, &k.key, &k.dedup_key)
+    {
+        let _ = conn.execute(
+            "DELETE FROM backup_keys WHERE protection_id = ?1 AND version = ?2",
+            params![k.protection_id, k.version],
+        );
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -1781,36 +1825,64 @@ pub fn latest_backup_key(
     conn: &Connection,
     protection_id: &str,
 ) -> anyhow::Result<Option<BackupKey>> {
-    let row = conn
+    let row: Option<(i64, i64)> = conn
         .query_row(
-            "SELECT protection_id, version, key, dedup_key, created_at FROM backup_keys
+            "SELECT version, created_at FROM backup_keys
              WHERE protection_id = ?1 ORDER BY version DESC LIMIT 1",
             params![protection_id],
-            backup_key_from_row,
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(row)
+    let Some((version, created_at)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(load_backup_key(
+        conn,
+        protection_id,
+        version,
+        created_at,
+    )?))
 }
 
 pub fn list_backup_keys(conn: &Connection, protection_id: &str) -> anyhow::Result<Vec<BackupKey>> {
     let mut stmt = conn.prepare(
-        "SELECT protection_id, version, key, dedup_key, created_at FROM backup_keys
+        "SELECT version, created_at FROM backup_keys
          WHERE protection_id = ?1 ORDER BY version ASC",
     )?;
     let rows = stmt
-        .query_map(params![protection_id], backup_key_from_row)?
+        .query_map(params![protection_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    rows.into_iter()
+        .map(|(version, created_at)| load_backup_key(conn, protection_id, version, created_at))
+        .collect()
 }
 
-fn backup_key_from_row(r: &rusqlite::Row) -> rusqlite::Result<BackupKey> {
+fn load_backup_key(
+    conn: &Connection,
+    protection_id: &str,
+    version: i64,
+    created_at: i64,
+) -> anyhow::Result<BackupKey> {
+    let (key, dedup_key) =
+        crate::secrets::load_backup_key(&crate::secrets::root_for(conn)?, protection_id, version)?;
     Ok(BackupKey {
-        protection_id: r.get(0)?,
-        version: r.get(1)?,
-        key: r.get(2)?,
-        dedup_key: r.get(3)?,
-        created_at: r.get(4)?,
+        protection_id: protection_id.to_string(),
+        version,
+        key,
+        dedup_key,
+        created_at,
     })
+}
+
+/// Forget a protection's backup keys: the rows and the secret files.
+pub fn delete_backup_keys(conn: &Connection, protection_id: &str) -> anyhow::Result<()> {
+    conn.execute(
+        "DELETE FROM backup_keys WHERE protection_id = ?1",
+        params![protection_id],
+    )?;
+    crate::secrets::remove_backup_keys(&crate::secrets::root_for(conn)?, protection_id, None)
 }
 
 /// Start a pack upload. It stays `pending` until `set_pack_live` runs at commit.
@@ -3900,10 +3972,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(&dir.path().join("luna.db")).unwrap();
         set_cloud_identity(&conn, "luna-1", &[1; 32], 1).unwrap();
+        insert_backup_key(
+            &conn,
+            &BackupKey {
+                protection_id: "prot".into(),
+                version: 1,
+                key: vec![1; 32],
+                dedup_key: vec![2; 32],
+                created_at: 1,
+            },
+        )
+        .unwrap();
         insert_cloud_snapshot(&conn, &cloud_snap("a", "prot", 1)).unwrap();
         start_run(&conn, "r1", "prot", "s", 1).unwrap();
         factory_reset(&conn).unwrap();
         assert!(get_cloud_identity(&conn).unwrap().is_none());
+        assert!(!dir.path().join("cloud-signing-seed").exists());
+        assert!(latest_backup_key(&conn, "prot").unwrap().is_none());
+        assert!(!dir.path().join("backup-keys").exists());
         assert!(list_cloud_snapshots(&conn, "prot").unwrap().is_empty());
         assert!(open_runs(&conn, "s").unwrap().is_empty());
     }

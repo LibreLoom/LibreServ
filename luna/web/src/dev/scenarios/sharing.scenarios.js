@@ -490,6 +490,65 @@ export default [
     check: ["Questions show; leaving 'Your name' empty shakes and says it is needed", "Sending shows a thank-you screen", "Reload: it remembers you already answered and offers to edit"],
   },
   {
+    id: "forms/sections-routing",
+    area: "Forms",
+    title: "Form with pages that route by answer",
+    url: "/s/toksections",
+    seed: (w) => {
+      guest(w);
+      subject(w, {
+        path: "Forms/Pick.lunaform",
+        name: "Pick",
+        is_file: true,
+        links: [{
+          ...link({ caps: "respond" }),
+          token: "toksections",
+          form: {
+            title: "Pick a path",
+            version: 4,
+            settings: { allowEdits: false, collecting: true },
+            questions: [
+              { v: 1, id: "q_pick", type: "choice", label: "Which path?", required: true, config: { options: ["Left", "Right", "Skip"], routes: { Left: "s_left", Right: "s_right", Skip: "submit" } } },
+              { v: 1, id: "s_left", type: "section", label: "Left page", afterSection: "submit" },
+              { v: 1, id: "q_left", type: "short_text", label: "Left question", config: {} },
+              { v: 1, id: "s_right", type: "section", label: "Right page" },
+              { v: 1, id: "q_right", type: "short_text", label: "Right question", config: {} },
+            ],
+          },
+        }],
+      });
+    },
+    check: ["Left shows only the Left page, then Submit", "Right shows only the Right page", "Skip goes straight to Submit with no extra page", "Back returns to the first page with the answer kept"],
+  },
+  {
+    id: "forms/payment",
+    area: "Forms",
+    title: "Form that asks for a payment",
+    url: "/s/tokpay",
+    seed: (w) => {
+      guest(w);
+      subject(w, {
+        path: "Forms/Tickets.lunaform",
+        name: "Tickets",
+        is_file: true,
+        links: [{
+          ...link({ caps: "respond" }),
+          token: "tokpay",
+          form: {
+            title: "Buy a ticket",
+            version: 4,
+            settings: { allowEdits: false, collecting: true },
+            questions: [
+              { v: 1, id: "q_name", type: "short_text", label: "Your name", required: true, config: {} },
+              { v: 1, id: "q_pay", type: "payment", label: "Ticket", required: true, config: { amountMode: "fixed", amount: 1500, currency: "usd", publishableKey: "pk_test_fake" } },
+            ],
+          },
+        }],
+      });
+    },
+    check: ["The payment field shows the amount (or says the page needs https)", "Submitting without paying is refused and the payment field is named"],
+  },
+  {
     id: "forms/closed",
     area: "Forms",
     title: "Form that stopped collecting answers",

@@ -4,7 +4,6 @@
 //! an off-LAN first-Admin setup. It is never a bearer credential: only
 //! `connect-credential` authenticates requests after a device is bound.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::{Arc, Mutex};
@@ -1678,75 +1677,29 @@ fn read_trimmed(path: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// A private file written beside its target but not yet visible there. The
-/// bytes are on disk, fsynced and mode `0600`; `commit` publishes them with one
-/// atomic rename, and `discard` throws them away so the target stays as it was.
-struct StagedFile {
-    path: PathBuf,
-    temp: PathBuf,
+fn connect_save_error<T>(result: std::io::Result<T>) -> Result<T, ConnectError> {
+    result.map_err(|_| {
+        ConnectError::Other("Luna couldn't save its Luna Connect settings. Try again.".into())
+    })
 }
+
+/// A private file written beside its target but not yet visible there; see
+/// `secrets::StagedFile`. `commit` publishes it with one atomic rename and
+/// `discard` leaves the target as it was.
+struct StagedFile(crate::secrets::StagedFile);
 
 impl StagedFile {
     fn commit(self) -> Result<(), ConnectError> {
-        let StagedFile { path, temp } = self;
-        let commit = || -> std::io::Result<()> {
-            std::fs::rename(&temp, &path)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-            }
-            crate::datadir::sync_parent_directory(&path)?;
-            Ok(())
-        };
-        let result = commit();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temp);
-        }
-        result.map_err(|_| {
-            ConnectError::Other("Luna couldn't save its Luna Connect settings. Try again.".into())
-        })
+        connect_save_error(self.0.commit())
     }
 
     fn discard(self) {
-        let _ = std::fs::remove_file(&self.temp);
+        self.0.discard();
     }
 }
 
 fn stage_private_file(path: &Path, bytes: &[u8]) -> Result<StagedFile, ConnectError> {
-    let stage = || -> std::io::Result<StagedFile> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let temp = path.with_extension(format!(
-            "tmp-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let result = (|| {
-            let mut file = options.open(&temp)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            Ok(StagedFile {
-                path: path.to_path_buf(),
-                temp: temp.clone(),
-            })
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temp);
-        }
-        result
-    };
-    stage().map_err(|_| {
-        ConnectError::Other("Luna couldn't save its Luna Connect settings. Try again.".into())
-    })
+    connect_save_error(crate::secrets::stage_private_file(path, bytes)).map(StagedFile)
 }
 
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), ConnectError> {

@@ -20,8 +20,8 @@ import { memberAccessRoots } from "../lib/shareTree.js";
 import { checkPhraseWords, PHRASE_CHECKED_TOAST, PHRASE_QUERY_KEY } from "../lib/cloudPhrase.js";
 import { readRecentItems } from "../lib/recentItems.js";
 import { perfAppReady } from "../lib/perf.js";
-import { drivesQuery, myAccessQuery, recentsQuery } from "../lib/dashboardData.js";
-import { dismissRepairNotice } from "../lib/drives.js";
+import { myAccessQuery, recentsQuery } from "../lib/dashboardData.js";
+import { dismissNotice, noticesQuery } from "../lib/notices.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 import useNeedsYou from "../hooks/useNeedsYou.js";
@@ -30,6 +30,7 @@ import { useConnectStatus } from "../hooks/useConnectActive.js";
 import { useSoftwareUpdates } from "../hooks/useSoftwareUpdates.jsx";
 import { pillChecks } from "../lib/needsYouChecks.js";
 import NeedsYou from "../components/dashboard/NeedsYou.jsx";
+import NoticesCard from "../components/dashboard/NoticesCard.jsx";
 import RecentsCard from "../components/dashboard/RecentsCard.jsx";
 import DriveHomeCard from "../components/dashboard/DriveHomeCard.jsx";
 import DevicesCard from "../components/dashboard/DevicesCard.jsx";
@@ -40,6 +41,7 @@ import BackupsLine from "../components/dashboard/BackupsLine.jsx";
 const ProtectSheet = lazyWithPreload(() => import("../components/files/ProtectSheet.jsx"));
 const RecoveryPhraseCheck = lazyWithPreload(() => import("../components/cloud/RecoveryPhraseCheck.jsx"));
 const NeedsYouCard = memo(NeedsYou);
+const DashboardNotices = memo(NoticesCard);
 const DashboardBackups = memo(BackupsLine);
 const DashboardRecents = memo(RecentsCard);
 const DashboardNewDrives = memo(NewDriveCard);
@@ -83,6 +85,7 @@ export default function DashboardPage() {
   const updates = useSoftwareUpdates();
   const access = useQuery(myAccessQuery(!isAdmin));
   const connect = useConnectStatus();
+  const notices = useQuery(noticesQuery);
 
   // Backup row that opened its protect sheet, and whether the recovery phrase check is open.
   const [sheet, setSheet] = useState(null);
@@ -100,18 +103,24 @@ export default function DashboardPage() {
       case "check-phrase":
         setCheckingPhrase(true);
         break;
-      case "dismiss-repair-notice":
-        dismissRepairNotice({ id: item.action.payload })
-          .then(() => queryClient.invalidateQueries({ queryKey: drivesQuery.queryKey }))
-          .catch(() => addToast({
-            type: "error",
-            message: "Luna couldn't dismiss this notice.",
-            description: "Try again.",
-          }));
-        break;
       default:
         break;
     }
+  }, []);
+
+  /**
+   * Dismiss one notice for this person. The row disappearing is the feedback;
+   * only a failure needs a toast.
+   * @param {{ id: string }} notice
+   */
+  const handleDismissNotice = useCallback((notice) => {
+    dismissNotice(notice.id)
+      .then(() => queryClient.invalidateQueries({ queryKey: noticesQuery.queryKey }))
+      .catch(() => addToast({
+        type: "error",
+        message: "Luna couldn't dismiss this notice.",
+        description: "Try again.",
+      }));
   }, [queryClient, addToast]);
 
   function closeCheck() {
@@ -254,6 +263,12 @@ export default function DashboardPage() {
         {items.length > 0 && (
           <div className="px-8">
             <NeedsYouCard items={items} onAction={handleAction} />
+          </div>
+        )}
+
+        {notices.data?.length > 0 && (
+          <div className="px-8">
+            <DashboardNotices notices={notices.data} onDismiss={handleDismissNotice} />
           </div>
         )}
 

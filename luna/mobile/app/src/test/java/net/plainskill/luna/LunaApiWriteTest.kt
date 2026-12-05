@@ -2,6 +2,7 @@ package net.plainskill.luna
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -107,6 +108,20 @@ class LunaApiWriteTest {
     }
 
     @Test
+    fun mkdirCanMakeTheFolderPrivate() {
+        replies["POST /api/v1/drives/d1/files/mkdir"] = 200 to "{}"
+        LunaApi.mkdir(base, "tok", "d1", "Letters", isPrivate = true)
+        assertTrue(String(seen.single().body).contains("\"private\":true"))
+    }
+
+    @Test
+    fun mkdirLeavesAnOrdinaryFolderUnmarked() {
+        replies["POST /api/v1/drives/d1/files/mkdir"] = 200 to "{}"
+        LunaApi.mkdir(base, "tok", "d1", "Letters")
+        assertTrue(!String(seen.single().body).contains("private"))
+    }
+
+    @Test
     fun mkdirEncodesTheDriveId() {
         replies["POST /api/v1/drives/my%20drive/files/mkdir"] = 200 to "{}"
         LunaApi.mkdir(base, "tok", "my drive", "x")
@@ -117,7 +132,7 @@ class LunaApiWriteTest {
     fun mkdirExplainsEachFailureInPlainWords() {
         val expected = mapOf(
             401 to "That access token didn't work",
-            403 to "can't create a folder here",
+            403 to "won't create a folder here",
             409 to "A folder with this name is already here",
             404 to "Luna can't find the parent folder",
             500 to "Luna couldn't create that folder",
@@ -202,7 +217,9 @@ class LunaApiWriteTest {
         replies["POST /api/v1/uploads"] = 401 to "{}"
         assertEquals(401, apiError { LunaApi.createUpload(base, "tok", "d1", "", "a.jpg", 1) }.code)
         replies["POST /api/v1/uploads"] = 403 to "{}"
-        assertTrue(apiError { LunaApi.createUpload(base, "tok", "d1", "", "a.jpg", 1) }.message!!.contains("Ask an Admin for Write on this folder"))
+        val refused = apiError { LunaApi.createUpload(base, "tok", "d1", "", "a.jpg", 1) }.message!!
+        assertTrue(refused, refused.contains("Luna won't save in this folder"))
+        assertTrue("a refusal is not proof that someone lacks a role", !refused.contains("Ask an Admin"))
         // Other failures keep the server's own plain message.
         replies["POST /api/v1/uploads"] = 507 to "{\"error\":\"The drive is full.\"}"
         assertEquals("The drive is full.", apiError { LunaApi.createUpload(base, "tok", "d1", "", "a.jpg", 1) }.message)
@@ -223,13 +240,43 @@ class LunaApiWriteTest {
     }
 
     @Test
-    fun probeWriteSaysWhenTheTokenCanSeeButNotSave() {
+    fun probeWriteNamesAFolderItCannotSaveTo() {
         replies["POST /api/v1/uploads"] = 403 to "{}"
         val e = apiError { LunaApi.probeWrite(base, "tok", "d1", "") }
         assertEquals(403, e.code)
-        assertTrue(e.message!!.contains("can open this folder but can't save files in it"))
+        assertTrue(e.message!!.contains("won't save files in this folder"))
         // An empty destination means "drive root": no mkdir is attempted.
         assertTrue(seen.none { it.path.endsWith("/mkdir") })
+    }
+
+    @Test
+    fun theChosenDriveMustBeUsableAndSaysWhy() {
+        replies["GET /api/v1/drives"] =
+            200 to "[{\"id\":\"d1\",\"label\":\"Vault\",\"locked\":true,\"mounted\":false}]"
+        val e = apiError { LunaApi.resolveDriveId(base, "tok", "d1") }
+        assertEquals(409, e.code)
+        assertTrue(e.message!!.contains("This drive is locked"))
+        assertTrue("an Admin is not told to ask an Admin", !e.message!!.contains("Ask an Admin"))
+    }
+
+    @Test
+    fun noUsableDriveExplainsTheOneLunaHas() {
+        replies["GET /api/v1/drives"] =
+            200 to "[{\"id\":\"d1\",\"label\":\"Spare\",\"mounted\":false}]"
+        val e = apiError { LunaApi.resolveDriveId(base, "tok", null) }
+        assertEquals(409, e.code)
+        assertTrue(e.message!!.contains("not plugged in"))
+    }
+
+    @Test
+    fun theSetupCheckNamesALockedDriveWithoutTryingToWrite() {
+        replies["GET /api/v1/health"] = 200 to "{\"status\":\"ok\",\"api\":{\"version\":1,\"oldest_supported\":1}}"
+        replies["GET /api/v1/auth/me"] = 200 to "{\"id\":\"u1\",\"username\":\"max\"}"
+        replies["GET /api/v1/drives"] = 200 to "[{\"id\":\"d1\",\"label\":\"Vault\",\"locked\":true,\"mounted\":false}]"
+        val result = BackupConfig.testBlocking(base, "tok", "d1", "Photos")
+        assertFalse(result.ok)
+        assertTrue(result.message, result.message.contains("This drive is locked"))
+        assertTrue(seen.none { it.path.endsWith("/mkdir") || it.path == "/api/v1/uploads" })
     }
 
     @Test

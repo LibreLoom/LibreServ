@@ -203,9 +203,10 @@ pub trait CloudStore: Send + Sync {
     fn device_binding(&self) -> Option<String> {
         None
     }
-    /// Turns off this Luna's share links for one person's backups. `user_part` is that person's
-    /// record part, the value a user link stores as its scope. Connect answers the same way for
-    /// links that are already off, so a repeat call is harmless. Stores without share links do nothing.
+    /// Turns off this Luna's live share link after a person is removed or their phrase is replaced.
+    /// A link is per Luna, so it cannot be narrowed to one person; `user_part` is still accepted for
+    /// protocol compatibility. Connect answers the same way for a link that is already off, so a
+    /// repeat call is harmless. Stores without share links do nothing.
     fn revoke_user_share_links(&self, _user_part: &str, _before: i64) -> Result<(), StoreError> {
         Ok(())
     }

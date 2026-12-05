@@ -2269,13 +2269,11 @@ mod tests {
         assert_eq!(manifest(&s, &id).luna_id, Some(luna_id.clone()));
 
         // A damaged signing key makes identity::load fail.
-        s.db.lock()
-            .unwrap()
-            .execute(
-                "UPDATE cloud_identity SET signing_seed = x'01' WHERE id = 1",
-                [],
-            )
-            .unwrap();
+        {
+            let conn = s.db.lock().unwrap();
+            crate::secrets::save_cloud_seed(&crate::secrets::root_for(&conn).unwrap(), &[1])
+                .unwrap();
+        }
         run(&s.db, &id, NOW + 60).unwrap();
         assert_eq!(manifest(&s, &id).luna_id, Some(luna_id));
     }

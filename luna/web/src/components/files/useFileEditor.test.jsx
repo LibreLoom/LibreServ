@@ -5,6 +5,15 @@ import { useFileEditor, runMarkdownAction } from "./useFileEditor.js";
 import { tableControllers } from "./markdownTables.js";
 import MarkdownEditor from "./MarkdownEditor.jsx";
 
+// The live-preview editor warms the diagram engine on mount; keep the real
+// Mermaid out of these editor tests.
+vi.mock("mermaid", () => ({
+  default: {
+    initialize: vi.fn(),
+    render: vi.fn().mockResolvedValue({ svg: "<svg></svg>" }),
+  },
+}));
+
 /** Minimal host using the shared editor mount, like PlainTextSurface. */
 function Surface({ sync, canWrite = true }) {
   const { attachHost } = useFileEditor({

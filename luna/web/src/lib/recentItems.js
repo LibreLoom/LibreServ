@@ -1,8 +1,10 @@
 /**
- * Recent files/folders/drives — a per-user MRU list in localStorage so the
+ * Recent files and folders — a per-user MRU list in localStorage so the
  * dashboard can offer "jump back in" links. Items are derived from the
  * router location (see recentItemFromLocation), so every entry point —
  * folder links, search results, shared grants, the file viewer — feeds it.
+ * Drives are deliberately not tracked: the dashboard already lists every
+ * drive, so a drive root adds no useful way back.
  */
 
 import { canViewerOpen } from "./officeConvert.js";
@@ -22,7 +24,7 @@ const STORAGE_PREFIX = "luna.recentItems.";
 
 /**
  * @typedef {{
- *   kind: "file" | "folder" | "drive",
+ *   kind: "file" | "folder",
  *   driveId: string,
  *   path: string,
  *   driveLabel?: string,
@@ -41,10 +43,11 @@ function itemKey(item) {
 function isValidItem(item) {
   return item != null
     && typeof item === "object"
-    && (item.kind === "file" || item.kind === "folder" || item.kind === "drive")
+    && (item.kind === "file" || item.kind === "folder")
     && typeof item.driveId === "string"
     && item.driveId.length > 0
     && typeof item.path === "string"
+    && item.path.length > 0
     && Number.isFinite(item.at);
 }
 
@@ -57,7 +60,16 @@ export function readRecentItems(username) {
     const raw = window.localStorage.getItem(storageKey(username));
     const list = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(list)) return [];
-    return list.filter(isValidItem).slice(0, RECENT_ITEMS_LIMIT);
+    const kept = list.filter(isValidItem).slice(0, RECENT_ITEMS_LIMIT);
+    if (kept.length !== list.length) {
+      // Drop rows an older version stored (drives above all) for good, not just from view.
+      try {
+        window.localStorage.setItem(storageKey(username), JSON.stringify(kept));
+      } catch {
+        // Storage blocked or full — the in-memory list is still clean.
+      }
+    }
+    return kept;
   } catch {
     return [];
   }
@@ -108,7 +120,7 @@ export function removeRecentItem(username, { driveId, path }) {
 
 /**
  * Turn a router location into a recent item, or null when the route is not
- * a browsable drive object (drive list, trash, settings, …). Mirrors
+ * a browsable file or folder (drive root, drive list, trash, settings, …). Mirrors
  * FilePage's viewerPath rules: `?file=`/`?open=` or a bare `#name` hash
  * counts as a file only when Luna can actually open it; otherwise the
  * surrounding folder is what the user is really looking at.
@@ -142,28 +154,25 @@ export function recentItemFromLocation({ pathname, search = "", hash = "" }) {
     }
   }
   if (path) return { kind: "folder", driveId, path };
-  return { kind: "drive", driveId, path: "" };
+  // A bare drive root is not a recent item.
+  return null;
 }
 
-/** Router href that re-opens the item: viewer for files, browser otherwise. */
+/** Router href that re-opens the item: viewer for files, browser for folders. */
 export function recentItemHref(item) {
   if (item.kind === "file") return fileHref(item.driveId, item.path);
-  return folderHref(item.driveId, item.kind === "folder" ? item.path : "");
+  return folderHref(item.driveId, item.path);
 }
 
-/** Display name — basename for files/folders, drive label at a drive root. */
+/** Display name — basename for a file or folder. */
 export function recentItemName(item, driveLabel) {
   const base = pathBasename(item.path);
   if (base) return base;
   return driveLabel || item.driveLabel || "Drive";
 }
 
-/**
- * "Drive · containing/folder" context line, or null for a whole-drive item
- * (the name already says it all).
- */
+/** "Drive · containing/folder" context line for a file or folder. */
 export function recentItemLocationLine(item, driveLabel) {
-  if (item.kind === "drive") return null;
   const label = driveLabel || item.driveLabel || "Drive";
   const parent = parentPath(item.path);
   return parent ? `${label} · ${parent}` : label;

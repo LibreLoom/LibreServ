@@ -6,6 +6,13 @@
 //! extractors. It waits when the box is short on memory, stops a drive's
 //! pass the moment the drive goes away, and keeps per-drive counts for the
 //! "still reading" notice.
+//!
+//! Mail in an email backup (`.lunamailbak`) is listed as virtual files under
+//! the backup (see [`crate::files::container`]). A message is parsed and
+//! cleaned here — quoted reply history and signatures are cut off, and a copy
+//! filed in two folders is read once — while its attachments go through the
+//! same sandboxed extractors and OCR as any other file. The words still live
+//! in the drive's own `content_fts`, never inside the backup.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -14,13 +21,16 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params, params_from_iter};
 
+use super::extract::TextSink;
 use super::formats::{self, Format};
 use super::meaning;
 use super::photos;
 use super::store::{self, Pending, State};
 use super::worker::{self, Outcome};
+use crate::files::container;
+use crate::mailbak::mime as mail;
 
 /// Files fetched per query; small so a re-read folder jumps the queue soon.
 const BATCH: usize = 32;
@@ -35,6 +45,9 @@ const PACE: Duration = Duration::from_millis(15);
 const MEANING_STEP: usize = 16;
 /// Photos embedded per step of the photo-search top-up.
 const PHOTO_STEP: usize = 8;
+/// The largest raw message parsed for its words. The sync keeps messages
+/// under its own 64 MiB literal cap; anything past this is not worth a read.
+const MAX_MESSAGE_BYTES: u64 = 64 * 1024 * 1024;
 
 enum Msg {
     Kick { drive_id: String, full: bool },
@@ -59,6 +72,43 @@ pub struct ContentStatus {
 struct Shared {
     mounts: Mutex<HashMap<String, PathBuf>>,
     progress: Mutex<HashMap<String, DriveProgress>>,
+}
+
+/// The email backups one pass has opened, plus the message bodies it has
+/// already indexed. A backup is opened once and kept for the whole pass, so a
+/// mailbox of 50,000 messages costs one SQLite connection, not 50,000.
+#[derive(Default)]
+struct Containers {
+    open: HashMap<String, Option<container::Container>>,
+    /// Thread and digest of every clean body already indexed in this pass.
+    /// The same message filed in two folders (Inbox and Archive) is read once.
+    bodies: HashSet<(String, [u8; 32])>,
+}
+
+/// Open (or reuse) one backup. A backup that cannot be read is remembered as
+/// unreadable, so one broken file doesn't log an error for every message in
+/// it. Split from [`Containers`] so the open cache and the body set can be
+/// borrowed at the same time.
+fn open_backup<'a>(
+    open: &'a mut HashMap<String, Option<container::Container>>,
+    root: &Path,
+    container_rel: &str,
+) -> Option<&'a container::Container> {
+    open.entry(container_rel.to_string())
+        .or_insert_with(
+            || match container::Container::open_in_drive(root, container_rel) {
+                Ok(tree) => Some(tree),
+                Err(e) => {
+                    tracing::debug!(
+                        path = container_rel,
+                        error = %e,
+                        "email backup was not opened for text search"
+                    );
+                    None
+                }
+            },
+        )
+        .as_ref()
 }
 
 pub struct ContentIndexer {
@@ -209,6 +259,9 @@ fn pass(
     queued: &mut Vec<(String, bool)>,
 ) -> anyhow::Result<()> {
     let conn = crate::drives::drive_db::open(root)?;
+    // A folder or backup kept out of search loses the words read before it
+    // was excluded, and mail read again when it is included once more.
+    sweep_excluded(&conn, drive_id, root)?;
     let ocr = super::ocr::available();
     if retried.insert(drive_id.to_string()) {
         if crate::sandbox::which("pdftotext").is_some() {
@@ -220,6 +273,7 @@ fn pass(
     }
     // Photo search can release camera photos to OCR, so a second round
     // reads those.
+    let mut containers = Containers::default();
     for _round in 0..2 {
         requeue_photos_deferred(&conn, drive_id)?;
         let left = store::pending_count(&conn, drive_id, ocr)?
@@ -245,7 +299,7 @@ fn pass(
                 if !wait_for_memory() {
                     anyhow::bail!("not enough free memory to read files");
                 }
-                read_one(&conn, drive_id, root, &file)?;
+                read_one(&conn, drive_id, root, &file, &mut containers)?;
                 set_progress(shared, drive_id, |p| p.left = p.left.saturating_sub(1));
                 thread::sleep(PACE);
             }
@@ -321,7 +375,13 @@ fn wait_for_memory_with(available: impl Fn() -> u64, pause: Duration) -> bool {
 }
 
 /// Read one file and save the result.
-fn read_one(conn: &Connection, drive_id: &str, root: &Path, file: &Pending) -> anyhow::Result<()> {
+fn read_one(
+    conn: &Connection,
+    drive_id: &str,
+    root: &Path,
+    file: &Pending,
+    containers: &mut Containers,
+) -> anyhow::Result<()> {
     let rel = file.rel();
     let save = |state: State, detail: &str, text: Option<&str>| -> anyhow::Result<()> {
         store::record(conn, drive_id, file, state, detail, text)?;
@@ -331,6 +391,29 @@ fn read_one(conn: &Connection, drive_id: &str, root: &Path, file: &Pending) -> a
     // their files are never read.
     if rel.split('/').any(|seg| seg.starts_with('.')) || crate::files::is_internal_temp(&rel) {
         return save(State::Skipped, "", None);
+    }
+    // A folder marked `.noindex`, or a backup whose "Search this backup from
+    // anywhere" is off, is never read. Text read before it was excluded is
+    // dropped by `sweep_excluded`.
+    if crate::photos::excluded_from(root, &rel, crate::photos::IndexPart::Search) {
+        return save(State::Skipped, EXCLUDED_DETAIL, None);
+    }
+    // An email backup is one SQLite database: its bytes are not words, and
+    // its mail is read as virtual files below.
+    if container::is_mailbak_name(&file.name) {
+        return save(State::Skipped, "email backup", None);
+    }
+    if let Some((container_rel, inner)) = container::split_ref(&rel) {
+        let disk = root.join(crate::private::disk_rel(root, container_rel));
+        match std::fs::metadata(&disk) {
+            Ok(meta) if meta.is_file() => {
+                return read_virtual(conn, drive_id, root, file, containers, container_rel, inner);
+            }
+            // A folder whose name happens to end in `.lunamailbak`: what is
+            // inside it are real files, read from the disk.
+            Ok(_) => {}
+            Err(_) => return save(State::Skipped, "email backup is gone", None),
+        }
     }
     let Some(format) = formats::format_for(&file.name) else {
         return save(State::Skipped, "", None);
@@ -360,6 +443,329 @@ fn read_one(conn: &Connection, drive_id: &str, root: &Path, file: &Pending) -> a
             save(State::Failed, &why, None)
         }
     }
+}
+
+/// Written into `content_docs.detail` for a row whose words were dropped
+/// because its folder or backup is kept out of search.
+const EXCLUDED_DETAIL: &str = "excluded from search";
+/// Rows changed per statement when excluded text is dropped or read again.
+const EXCLUDE_CHUNK: usize = 400;
+
+/// Drop the words of files in a folder or backup that is kept out of search,
+/// and read them again when the exclusion is lifted.
+///
+/// One read of the drive's text rows; markers and backup switches are checked
+/// once per distinct folder or backup, and only rows whose state changes are
+/// written. A file excluded before it was ever read never gets a text row
+/// (`read_one` skips it), so this only cleans up what was read earlier.
+fn sweep_excluded(conn: &Connection, drive_id: &str, root: &Path) -> anyhow::Result<()> {
+    let rows: Vec<(i64, String, String, String, String)> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, parent, name, state, detail FROM content_docs WHERE drive_id = ?1",
+        )?;
+        stmt.query_map(params![drive_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    let mut folders: HashMap<String, bool> = HashMap::new();
+    let mut backups: HashMap<String, bool> = HashMap::new();
+    let mut drop_text: Vec<i64> = Vec::new();
+    let mut bring_back: Vec<i64> = Vec::new();
+    for (id, parent, name, state, detail) in rows {
+        let rel = if parent.is_empty() {
+            name
+        } else {
+            format!("{parent}/{name}")
+        };
+        let excluded = match container::split_ref(&rel) {
+            Some((container_rel, _)) => {
+                *backups.entry(container_rel.to_string()).or_insert_with(|| {
+                    crate::photos::excluded_from(
+                        root,
+                        container_rel,
+                        crate::photos::IndexPart::Search,
+                    )
+                })
+            }
+            None => *folders.entry(parent.clone()).or_insert_with(|| {
+                crate::photos::excluded_from(root, &parent, crate::photos::IndexPart::Search)
+            }),
+        };
+        let marked = state == "skipped" && detail == EXCLUDED_DETAIL;
+        if excluded && !marked {
+            drop_text.push(id);
+        } else if !excluded && marked {
+            bring_back.push(id);
+        }
+    }
+    forget_text(conn, drive_id, &drop_text)?;
+    read_again(conn, drive_id, &bring_back)?;
+    Ok(())
+}
+
+/// Drop the stored words and vectors of `ids` and mark them skipped.
+fn forget_text(conn: &Connection, drive_id: &str, ids: &[i64]) -> anyhow::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    for chunk in ids.chunks(EXCLUDE_CHUNK) {
+        let list = placeholders(chunk.len());
+        tx.execute(
+            &format!("DELETE FROM content_fts WHERE rowid IN ({list})"),
+            params_from_iter(chunk.iter()),
+        )?;
+        tx.execute(
+            &format!("DELETE FROM content_vecs WHERE doc_id IN ({list})"),
+            params_from_iter(chunk.iter()),
+        )?;
+        tx.execute(
+            &format!("DELETE FROM content_meaning WHERE doc_id IN ({list})"),
+            params_from_iter(chunk.iter()),
+        )?;
+        let mut values: Vec<&dyn rusqlite::ToSql> = vec![&EXCLUDED_DETAIL, &drive_id];
+        values.extend(chunk.iter().map(|id| id as &dyn rusqlite::ToSql));
+        tx.execute(
+            &format!(
+                "UPDATE content_docs SET state = 'skipped', detail = ?1
+                  WHERE drive_id = ?2 AND id IN ({list})"
+            ),
+            values.as_slice(),
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Queue `ids` to be read again on this pass or a later one.
+fn read_again(conn: &Connection, drive_id: &str, ids: &[i64]) -> anyhow::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    for chunk in ids.chunks(EXCLUDE_CHUNK) {
+        let list = placeholders(chunk.len());
+        let mut values: Vec<&dyn rusqlite::ToSql> = vec![&drive_id];
+        values.extend(chunk.iter().map(|id| id as &dyn rusqlite::ToSql));
+        tx.execute(
+            &format!(
+                "UPDATE content_docs SET version = 0, detail = ''
+                  WHERE drive_id = ?1 AND id IN ({list})"
+            ),
+            values.as_slice(),
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn placeholders(count: usize) -> String {
+    vec!["?"; count].join(", ")
+}
+
+/// Read one file inside an email backup: a message as its cleaned words, or
+/// an attachment through the usual sandboxed extractors and OCR.
+fn read_virtual(
+    conn: &Connection,
+    drive_id: &str,
+    root: &Path,
+    file: &Pending,
+    containers: &mut Containers,
+    container_rel: &str,
+    inner: &str,
+) -> anyhow::Result<()> {
+    let save = |state: State, detail: &str, text: Option<&str>| -> anyhow::Result<()> {
+        store::record(conn, drive_id, file, state, detail, text)?;
+        Ok(())
+    };
+    let Containers { open, bodies } = containers;
+    let Some(tree) = open_backup(open, root, container_rel) else {
+        return save(State::Skipped, "email backup is unreadable", None);
+    };
+    let entry = match tree.stat(inner) {
+        Ok(Some(entry)) => entry,
+        Ok(None) => return save(State::Skipped, "no longer in the backup", None),
+        Err(e) => return save(State::Failed, &format!("read: {e}"), None),
+    };
+    match entry.kind {
+        container::VirtualKind::Folder => save(State::Skipped, "folder", None),
+        container::VirtualKind::Message => {
+            read_message(conn, drive_id, file, tree, inner, &entry, bodies)
+        }
+        container::VirtualKind::Attachment => {
+            read_attachment(conn, drive_id, root, file, tree, inner, &entry)
+        }
+    }
+}
+
+/// Index one message as the words a person would search for: its subject and
+/// people, then its clean body with quoted reply history and the signature
+/// cut off. A copy of the same body in the same thread is not read twice.
+fn read_message(
+    conn: &Connection,
+    drive_id: &str,
+    file: &Pending,
+    tree: &container::Container,
+    inner: &str,
+    entry: &container::VirtualEntry,
+    bodies: &mut HashSet<(String, [u8; 32])>,
+) -> anyhow::Result<()> {
+    let save = |state: State, detail: &str, text: Option<&str>| -> anyhow::Result<()> {
+        store::record(conn, drive_id, file, state, detail, text)?;
+        Ok(())
+    };
+    if entry.size > MAX_MESSAGE_BYTES {
+        return save(State::TooBig, "", None);
+    }
+    let raw = match tree.read(inner) {
+        Ok(raw) => raw,
+        Err(e) => return save(State::Failed, &format!("open: {e}"), None),
+    };
+    let parsed = mail::parse(&raw);
+    let body = mail::clean_text(&parsed);
+    if !body.trim().is_empty() {
+        let digest = *blake3::hash(body.as_bytes()).as_bytes();
+        if !bodies.insert((parsed.thread_key.clone(), digest)) {
+            return save(State::Empty, "same as another copy in its thread", None);
+        }
+    }
+    let mut sink = TextSink::new();
+    sink.push(&header_text(&parsed.headers));
+    sink.newline();
+    sink.push(&body);
+    let text = sink.finish();
+    if text.trim().is_empty() {
+        save(State::Empty, "", None)
+    } else {
+        save(State::Text, "", Some(&text))
+    }
+}
+
+/// Index one attachment's words. The bytes live inside the backup, so they
+/// are copied to a private temp file and read by the same sandboxed extractor
+/// (or OCR) as any other file on the drive.
+fn read_attachment(
+    conn: &Connection,
+    drive_id: &str,
+    root: &Path,
+    file: &Pending,
+    tree: &container::Container,
+    inner: &str,
+    entry: &container::VirtualEntry,
+) -> anyhow::Result<()> {
+    let save = |state: State, detail: &str, text: Option<&str>| -> anyhow::Result<()> {
+        store::record(conn, drive_id, file, state, detail, text)?;
+        Ok(())
+    };
+    let Some(format) = formats::format_for(&entry.name) else {
+        return save(State::Skipped, "not a kind Luna reads", None);
+    };
+    // "Read text in attachments" also covers the OCR of a picture attached
+    // to mail; the switch lives on the backup, not on a folder marker.
+    if format == Format::Image
+        && crate::photos::excluded_from(root, &file.rel(), crate::photos::IndexPart::Ocr)
+    {
+        return save(State::Skipped, "not read for text", None);
+    }
+    if entry.size > format.max_input_bytes() {
+        return save(State::TooBig, "", None);
+    }
+    let bytes = match tree.read(inner) {
+        Ok(bytes) => bytes,
+        Err(e) => return save(State::Failed, &format!("open: {e}"), None),
+    };
+    let outcome = match extract_bytes(&bytes, format, &entry.name) {
+        Ok(outcome) => outcome,
+        Err(e) => return save(State::Failed, &format!("open: {e}"), None),
+    };
+    match outcome {
+        Outcome::Text(text) if text.trim().is_empty() => save(State::Empty, "", None),
+        Outcome::Text(text) => save(State::Text, "", Some(&text)),
+        Outcome::Protected => save(State::Protected, "", None),
+        Outcome::TooBig => save(State::TooBig, "", None),
+        Outcome::Unavailable => save(State::Unavailable, "", None),
+        Outcome::Failed(why) => {
+            tracing::debug!(drive_id, path = %file.rel(), why, "could not read attachment contents");
+            save(State::Failed, &why, None)
+        }
+    }
+}
+
+/// Run the extractor for `format` on bytes that are not a file on the drive.
+/// The private temp file keeps the attachment's extension, so tools that pick
+/// a decoder by suffix still find theirs.
+fn extract_bytes(bytes: &[u8], format: Format, name: &str) -> std::io::Result<Outcome> {
+    let dir = tempfile::Builder::new().prefix("luna-mail-").tempdir()?;
+    let path = dir.path().join(temp_name(name));
+    std::fs::write(&path, bytes)?;
+    Ok(worker::extract_file(&path, format, bytes.len() as u64))
+}
+
+/// A safe temp file name: a fixed stem and the attachment's extension, with
+/// anything that is not a letter or digit dropped.
+fn temp_name(name: &str) -> String {
+    let ext: String = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(12)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if ext.is_empty() {
+        "attachment".to_string()
+    } else {
+        format!("attachment.{ext}")
+    }
+}
+
+/// The header lines a search should find a message by: who sent it, to whom,
+/// and its subject. Without them a search for a person or a subject would miss
+/// the mail whose body never repeats them.
+fn header_text(headers: &mail::ParsedHeaders) -> String {
+    let mut out = String::new();
+    header_line(&mut out, "Subject", headers.subject.clone());
+    header_line(
+        &mut out,
+        "From",
+        contact(&headers.from_name, &headers.from_addr),
+    );
+    header_line(&mut out, "To", contacts(&headers.to));
+    header_line(&mut out, "Cc", contacts(&headers.cc));
+    out
+}
+
+fn header_line(out: &mut String, label: &str, value: String) {
+    let value = value.trim();
+    if value.is_empty() {
+        return;
+    }
+    out.push_str(label);
+    out.push_str(": ");
+    out.push_str(value);
+    out.push('\n');
+}
+
+fn contact(name: &str, addr: &str) -> String {
+    match (name.trim(), addr.trim()) {
+        ("", addr) => addr.to_string(),
+        (name, "") => name.to_string(),
+        (name, addr) => format!("{name} <{addr}>"),
+    }
+}
+
+fn contacts(list: &[mail::Contact]) -> String {
+    list.iter()
+        .map(contact_line)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn contact_line(person: &mail::Contact) -> String {
+    contact(&person.name, &person.addr)
 }
 
 /// Camera photos are mostly people and places, and OCR on each one would
@@ -464,6 +870,319 @@ mod tests {
         .into_iter()
         .map(|h| h.hit.name)
         .collect()
+    }
+
+    // Mail in an email backup.
+
+    /// A multipart message with a quoted reply and a signature (both must be
+    /// left out of the index) and one text attachment.
+    const MAIL: &str = concat!(
+        "From: Maria Chen <maria@chenbuilds.example>\r\n",
+        "To: Sam <sam@example.com>\r\n",
+        "Subject: Kitchen quote and timeline\r\n",
+        "Date: Thu, 27 Nov 2025 09:30:00 +0000\r\n",
+        "Message-ID: <quote-1@chenbuilds.example>\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: multipart/mixed; boundary=\"q\"\r\n",
+        "\r\n",
+        "--q\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n",
+        "\r\n",
+        "Thanks for the call. The boiler repair is booked.\r\n",
+        "\r\n",
+        "On Thu, 27 Nov 2025, Sam wrote:\r\n",
+        "> Can you send the quote?\r\n",
+        "\r\n",
+        "--\r\n",
+        "Sent from my phone\r\n",
+        "--q\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n",
+        "Content-Disposition: attachment; filename=\"invoice.txt\"\r\n",
+        "\r\n",
+        "Invoice 204: boiler parts\r\n",
+        "--q--\r\n",
+    );
+
+    const MAIL_DATE: i64 = 1_764_229_000;
+
+    /// A backup holding the same message in Inbox and Archive, each with its
+    /// attachment. Returns the two message ids.
+    fn write_mail_backup(root: &Path) -> (i64, i64) {
+        use crate::mailbak::store::{NewAttachment, NewEvent, NewMessage, Person, Store};
+
+        let mut store = Store::open(&root.join("Fastmail.lunamailbak")).unwrap();
+        let inbox = store.upsert_folder("Inbox", "inbox", 1).unwrap();
+        let archive = store.upsert_folder("Archive", "archive", 1).unwrap();
+        let parsed = mail::parse(MAIL.as_bytes());
+        let people = |list: &[mail::Contact]| -> Vec<Person> {
+            list.iter()
+                .map(|c| Person {
+                    name: c.name.clone(),
+                    addr: c.addr.clone(),
+                })
+                .collect()
+        };
+        let mut ids = Vec::new();
+        for (folder, uid) in [(inbox, 1), (archive, 2)] {
+            let message = NewMessage {
+                folder_id: folder,
+                uid,
+                message_id: parsed.headers.message_id.clone(),
+                thread_key: parsed.thread_key.clone(),
+                date: MAIL_DATE,
+                from_name: parsed.headers.from_name.clone(),
+                from_addr: parsed.headers.from_addr.clone(),
+                to: people(&parsed.headers.to),
+                cc: people(&parsed.headers.cc),
+                subject: parsed.headers.subject.clone(),
+                snippet: mail::snippet(&parsed),
+                flags: 0,
+                size: MAIL.len() as i64,
+                has_attachments: true,
+                list_id: String::new(),
+                list_unsubscribe: String::new(),
+                raw_zstd: mail::compress(MAIL.as_bytes()),
+                attachments: parsed
+                    .attachments
+                    .iter()
+                    .map(|a| NewAttachment {
+                        part_path: a.part_path.clone(),
+                        name: a.name.clone(),
+                        mime: a.mime.clone(),
+                        size: a.size,
+                        blake3: a.blake3.clone(),
+                        inline: a.inline,
+                    })
+                    .collect(),
+                events: Vec::<NewEvent>::new(),
+            };
+            ids.push(store.insert_message(&message).unwrap().unwrap());
+        }
+        (ids[0], ids[1])
+    }
+
+    fn mail_pending(parent: &str, name: &str, size: i64) -> Pending {
+        Pending {
+            parent: parent.to_string(),
+            name: name.to_string(),
+            size,
+            modified: MAIL_DATE,
+        }
+    }
+
+    /// The saved state and indexed body of one path.
+    fn content_row(conn: &Connection, parent: &str, name: &str) -> (String, String) {
+        conn.query_row(
+            "SELECT c.state, COALESCE((SELECT body FROM content_fts WHERE rowid = c.id), '')
+               FROM content_docs c
+              WHERE c.drive_id = 'd1' AND c.parent = ?1 AND c.name = ?2",
+            params![parent, name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_mail_message_is_indexed_by_its_subject_people_and_clean_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = make_drive(dir.path());
+        let (inbox_id, _) = write_mail_backup(&root);
+        let conn = crate::drives::drive_db::open(&root).unwrap();
+        let mut containers = Containers::default();
+        let file = mail_pending(
+            "Fastmail.lunamailbak/Inbox",
+            &inbox_id.to_string(),
+            MAIL.len() as i64,
+        );
+        read_one(&conn, "d1", &root, &file, &mut containers).unwrap();
+
+        let (state, body) = content_row(&conn, &file.parent, &file.name);
+        assert_eq!(state, "text");
+        assert!(body.contains("Kitchen quote and timeline"), "{body}");
+        assert!(body.contains("maria@chenbuilds.example"), "{body}");
+        assert!(body.contains("The boiler repair is booked"), "{body}");
+        assert!(
+            !body.contains("Can you send the quote"),
+            "quoted history must not be indexed: {body}"
+        );
+        assert!(
+            !body.contains("Sent from my phone"),
+            "the signature must not be indexed: {body}"
+        );
+    }
+
+    #[test]
+    fn a_mail_attachment_is_read_like_any_other_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = make_drive(dir.path());
+        let (inbox_id, _) = write_mail_backup(&root);
+        let parsed = mail::parse(MAIL.as_bytes());
+        let attachment = parsed
+            .attachments
+            .iter()
+            .find(|a| a.name == "invoice.txt")
+            .expect("the text attachment");
+        let parent = format!("Fastmail.lunamailbak/Inbox/{inbox_id}");
+        let file = mail_pending(&parent, "invoice.txt", attachment.size);
+
+        let conn = crate::drives::drive_db::open(&root).unwrap();
+        let mut containers = Containers::default();
+        read_one(&conn, "d1", &root, &file, &mut containers).unwrap();
+
+        let (state, body) = content_row(&conn, &file.parent, &file.name);
+        assert_eq!(state, "text");
+        assert!(body.contains("Invoice 204: boiler parts"), "{body}");
+    }
+
+    #[test]
+    fn the_same_message_in_two_folders_is_read_once_per_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = make_drive(dir.path());
+        let (inbox_id, archive_id) = write_mail_backup(&root);
+        let conn = crate::drives::drive_db::open(&root).unwrap();
+        let mut containers = Containers::default();
+
+        let inbox = mail_pending(
+            "Fastmail.lunamailbak/Inbox",
+            &inbox_id.to_string(),
+            MAIL.len() as i64,
+        );
+        read_one(&conn, "d1", &root, &inbox, &mut containers).unwrap();
+        let archive = mail_pending(
+            "Fastmail.lunamailbak/Archive",
+            &archive_id.to_string(),
+            MAIL.len() as i64,
+        );
+        read_one(&conn, "d1", &root, &archive, &mut containers).unwrap();
+
+        let (state, body) = content_row(&conn, &archive.parent, &archive.name);
+        assert_eq!(state, "empty");
+        assert!(
+            body.is_empty(),
+            "the copy must not repeat the thread's words"
+        );
+    }
+
+    #[test]
+    fn the_backup_file_itself_is_not_read_as_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = make_drive(dir.path());
+        write_mail_backup(&root);
+        let size = std::fs::metadata(root.join("Fastmail.lunamailbak"))
+            .unwrap()
+            .len() as i64;
+        let file = mail_pending("", "Fastmail.lunamailbak", size);
+        let conn = crate::drives::drive_db::open(&root).unwrap();
+        let mut containers = Containers::default();
+
+        read_one(&conn, "d1", &root, &file, &mut containers).unwrap();
+
+        let (state, body) = content_row(&conn, "", &file.name);
+        assert_eq!(state, "skipped");
+        assert!(body.is_empty());
+    }
+
+    #[test]
+    fn a_folder_marked_noindex_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = make_drive(dir.path());
+        std::fs::create_dir_all(root.join("secret")).unwrap();
+        std::fs::write(root.join("secret/plans.txt"), "the trip is in May").unwrap();
+        std::fs::write(root.join("secret/.noindex"), b"").unwrap();
+        let size = std::fs::metadata(root.join("secret/plans.txt"))
+            .unwrap()
+            .len() as i64;
+        let file = Pending {
+            parent: "secret".into(),
+            name: "plans.txt".into(),
+            size,
+            modified: 1,
+        };
+        let conn = crate::drives::drive_db::open(&root).unwrap();
+        let mut containers = Containers::default();
+
+        read_one(&conn, "d1", &root, &file, &mut containers).unwrap();
+
+        let (state, body) = content_row(&conn, &file.parent, &file.name);
+        assert_eq!(state, "skipped");
+        assert!(body.is_empty());
+    }
+
+    #[test]
+    fn a_backup_with_search_off_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = make_drive(dir.path());
+        let (inbox_id, _) = write_mail_backup(&root);
+        {
+            let mut store =
+                crate::mailbak::store::Store::open(&root.join("Fastmail.lunamailbak")).unwrap();
+            store.set_setting("index_search", "0").unwrap();
+        }
+        let file = mail_pending(
+            "Fastmail.lunamailbak/Inbox",
+            &inbox_id.to_string(),
+            MAIL.len() as i64,
+        );
+        let conn = crate::drives::drive_db::open(&root).unwrap();
+        let mut containers = Containers::default();
+
+        read_one(&conn, "d1", &root, &file, &mut containers).unwrap();
+
+        let (state, body) = content_row(&conn, &file.parent, &file.name);
+        assert_eq!(state, "skipped");
+        assert!(body.is_empty());
+    }
+
+    #[test]
+    fn an_excluded_folder_drops_its_words_and_gets_them_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let conn = store::tests::drive_conn(root);
+        for (parent, name) in [
+            ("Photos", "one.txt"),
+            ("Photos/2024", "two.txt"),
+            ("Photos-old", "three.txt"),
+        ] {
+            conn.execute(
+                "INSERT INTO content_docs
+                   (drive_id, parent, name, size, modified, version, state, detail, updated_at)
+                 VALUES ('d1', ?1, ?2, 1, 1, ?3, 'text', '', 0)",
+                params![parent, name, super::super::store::EXTRACT_VERSION],
+            )
+            .unwrap();
+            let id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO content_fts (rowid, body) VALUES (?1, 'words')",
+                params![id],
+            )
+            .unwrap();
+        }
+        std::fs::create_dir_all(root.join("Photos/2024")).unwrap();
+        std::fs::write(root.join("Photos/.noindex"), b"").unwrap();
+
+        sweep_excluded(&conn, "d1", root).unwrap();
+        assert_eq!(content_row(&conn, "Photos", "one.txt").0, "skipped");
+        assert_eq!(content_row(&conn, "Photos/2024", "two.txt").0, "skipped");
+        assert_eq!(
+            content_row(&conn, "Photos-old", "three.txt").0,
+            "text",
+            "a sibling whose name starts with the base keeps its words"
+        );
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM content_fts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1);
+
+        std::fs::remove_file(root.join("Photos/.noindex")).unwrap();
+        sweep_excluded(&conn, "d1", root).unwrap();
+        let version: i64 = conn
+            .query_row(
+                "SELECT version FROM content_docs WHERE parent = 'Photos' AND name = 'one.txt'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, 0, "an included folder is read again");
     }
 
     #[test]

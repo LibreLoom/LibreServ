@@ -1,43 +1,60 @@
 import { useEffect, useState } from "react";
 import { cn } from "@libreloom/ui/lib/utils.js";
-import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
+import ProgressStatusChip from "@libreloom/ui/components/common/ProgressStatusChip.jsx";
+import { useIndexEta } from "../../lib/indexEta.js";
 
 /** A scan that ends this fast never needs a notice. */
 const SHOW_AFTER_MS = 700;
 /** How long "Finished" stays up before the pill goes away. */
 const DONE_FOR_MS = 2600;
 
-export const INDEXING_HINT = "Indexing means Luna reads the text inside your files so you can search for it.";
+export const INDEXING_HINT = "Indexing means Luna goes through the text inside your files so you can search it.";
 
 /**
+ * The compact pill's words for the current pass.
  * @param {import("../../lib/fileSearch.js").ScanStatus | null} scan
- * @returns {import("react").ReactNode}
+ * @param {string | null} etaText
+ * @param {string | null} etaShort
  */
-function readingText(scan) {
-  if (!scan) return "Still reading your drives";
-  if (!scan.scanning && scan.contents_reading) {
-    // Names are all in; the words inside files are still being read.
-    const left = scan.contents_left ? ` · ${scan.contents_left.toLocaleString()} left` : "";
-    return (
-      <>
-        Still <TermHint surface="primary" content={INDEXING_HINT}>indexing</TermHint> your files{left}
-      </>
+function statusParts(scan, etaText, etaShort) {
+  const scanning = Boolean(scan?.scanning);
+  const reading = Boolean(scan?.contents_reading);
+  const left = typeof scan?.contents_left === "number" ? scan.contents_left : null;
+  const hasLeft = left !== null && left > 0;
+  const drives = scan && scan.drives_total > 1
+    ? `${scan.drives_done} of ${scan.drives_total} done`
+    : null;
+  const folders = scan?.dirs_indexed ? `${scan.dirs_indexed.toLocaleString()} folders` : null;
+
+  const summary = [];
+  if (scanning) summary.push(`Indexing your drives${drives ? `, ${drives}` : ""}`);
+  if (reading) {
+    summary.push(
+      `Indexing your files${hasLeft ? `, ${left.toLocaleString()} left` : ""}${etaText ? `, ${etaText}` : ""}`,
     );
   }
-  const progress = scan.drives_total > 1 ? ` · ${scan.drives_done} of ${scan.drives_total} done` : "";
-  const folders = scan.dirs_indexed ? ` · ${scan.dirs_indexed.toLocaleString()} folders` : "";
-  return `Still reading your drives${progress}${folders}`;
+
+  return {
+    scanning,
+    reading,
+    label: reading ? "Indexing your files" : "Indexing your drives",
+    detail: hasLeft
+      ? `${left.toLocaleString()} left${etaShort ? ` · ${etaShort}` : ""}`
+      : drives || folders,
+    summary: summary.join(". ") || "Indexing your drives",
+  };
 }
 
 /**
- * A small pill that says Luna is still reading drives, so a missing file
+ * A small pill that says Luna is still indexing drives, so a missing file
  * might just not have been found yet. It waits a moment before appearing
- * (quick scans stay silent), types its text, and says when it's finished.
+ * (quick scans stay silent), says when it's finished, and keeps the count
+ * and ETA in the chip.
  *
  * @param {{ scan: import("../../lib/fileSearch.js").ScanStatus | null, className?: string }} props
  */
 export default function FileSearchStatus({ scan, className }) {
-  // Reading names first, then the words inside files: both mean a file
+  // Indexing names first, then the words inside files: both mean a file
   // might not turn up yet.
   const scanning = Boolean(scan?.scanning || scan?.contents_reading);
   const [shown, setShown] = useState(false);
@@ -53,6 +70,12 @@ export default function FileSearchStatus({ scan, className }) {
     }
     return undefined;
   }, [scanning, shown]);
+
+  const left = typeof scan?.contents_left === "number" ? scan.contents_left : null;
+  const { etaText, etaShort } = useIndexEta(
+    scan?.contents_reading && left !== null && left > 0 ? left : null,
+    { active: shown && Boolean(scan?.contents_reading), id: "contents" },
+  );
 
   const failed = scan?.drives_failed ?? 0;
   if (!shown && failed > 0 && !scanning) {
@@ -71,25 +94,32 @@ export default function FileSearchStatus({ scan, className }) {
     );
   }
   if (!shown) return null;
-  const reading = scanning;
-  return (
-    <p
-      role="status"
-      data-slot="file-search-status"
-      className={cn(
-        "inline-flex items-center gap-2 rounded-chip surface-primary px-3 py-1 text-xs font-mono",
-        "file-search-row-enter",
-        className,
-      )}
-    >
-      <span
-        aria-hidden="true"
+  if (!scan?.scanning && !scan?.contents_reading) {
+    return (
+      <p
+        role="status"
+        data-slot="file-search-status"
         className={cn(
-          "size-2 shrink-0 rounded-pill border-2 border-accent",
-          reading ? "motion-safe:animate-pulse" : "surface-secondary",
+          "inline-flex items-center gap-2 rounded-chip surface-primary px-3 py-1 text-xs font-mono",
+          "file-search-row-enter",
+          className,
         )}
-      />
-      <span>{reading ? readingText(scan) : "Finished reading your drives"}</span>
-    </p>
+      >
+        <span aria-hidden="true" className="size-2 shrink-0 rounded-pill border-2 border-accent surface-secondary" />
+        <span>Finished indexing your drives</span>
+      </p>
+    );
+  }
+
+  const parts = statusParts(scan, etaText, etaShort);
+  return (
+    <ProgressStatusChip
+      label={parts.label}
+      detail={parts.detail}
+      ariaLabel={parts.summary}
+      surface="primary"
+      className={cn("file-search-row-enter", className)}
+      dataSlot="file-search-status"
+    />
   );
 }

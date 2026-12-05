@@ -10,7 +10,7 @@ import DriveCard from "../drives/DriveCard.jsx";
 import DriveStorageBar from "../drives/DriveStorageBar.jsx";
 import useDriveHealth from "../../hooks/useDriveHealth.js";
 import UnlockPrompt from "../drives/UnlockPrompt.jsx";
-import { isLocked, isUnopenable } from "../../lib/drives.js";
+import { isUnopenable, isWaitingForPassword } from "../../lib/drives.js";
 import { getJson } from "../../lib/api.js";
 import { folderHref as driveFolderHref } from "../../lib/paths.js";
 import { CAP, sharedItemAction, sharedItemHref } from "../../lib/access.js";
@@ -61,7 +61,7 @@ function DriveHomeCard({
   grants = [],
   showSeeAllShared = false,
 }) {
-  const locked = isLocked(drive) && drive.state !== "missing" && drive.state !== "ejected";
+  const locked = isWaitingForPassword(drive);
   const ready = (drive.state === "as_is" || drive.state === "readonly") && !locked;
   const unopenable = isUnopenable(drive);
   const health = useDriveHealth(drive, isAdmin);
@@ -123,8 +123,12 @@ function DriveHomeCard({
     body = (
       <p className="text-sm">
         {drive.state === "missing"
-          ? "Unplugged. Plug it back in to use its files."
-          : "Ejected. To use its files again, unplug it and plug it back in."}
+          ? (drive.encrypted
+            ? "Unplugged. Plug it back in, then unlock it with its password."
+            : "Unplugged. Plug it back in to use its files.")
+          : (drive.encrypted
+            ? "Ejected. To use its files again, unplug it and plug it back in, then unlock it with its password."
+            : "Ejected. To use its files again, unplug it and plug it back in.")}
       </p>
     );
   } else if (summary.isError) {

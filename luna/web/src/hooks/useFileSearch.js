@@ -12,8 +12,9 @@ import { MIN_SEARCH_LENGTH, parseSearchResponse, searchUrl } from "../lib/fileSe
 const FULL_DEBOUNCE_MS = 700;
 /** How often to ask again while Luna is still reading drives. */
 const SCAN_POLL_MS = 1200;
-/** Reading inside files takes much longer; ask less often meanwhile. */
-const CONTENT_POLL_MS = 5000;
+/** Reading inside files takes much longer; ask less often meanwhile, but
+ * often enough for the status pill's ETA to move. */
+const CONTENT_POLL_MS = 3000;
 const EMPTY_HITS = [];
 
 /**

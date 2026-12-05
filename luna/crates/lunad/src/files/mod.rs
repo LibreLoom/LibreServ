@@ -414,7 +414,13 @@ fn list_dir_unstamped(
 ) -> Result<Vec<FileEntry>, FilesError> {
     let drive_id = drive.id.as_str();
     let root = PathBuf::from(&drive.mount_point);
-    let rel = real_rel(&root, rel).into_owned();
+    let api_rel = canonical_rel(rel)?;
+    // A folder inside an email backup lists from the container, and so does
+    // the backup file itself (its folders), as WebDAV already does.
+    if let Some((container_rel, inner)) = mailbak_listable_at(&root, &api_rel) {
+        return list_virtual(&root, container_rel, inner);
+    }
+    let rel = real_rel(&root, &api_rel).into_owned();
     if is_internal_temp(&rel) {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -471,6 +477,19 @@ fn list_dir_unstamped(
     Ok(entries)
 }
 
+/// An entry that vanished between `read_dir` and its metadata is a normal race
+/// on a drive that people and programs write to: a save renames its temp file
+/// into place, a delete or a move lands mid-walk. Skipping it keeps the rest of
+/// the folder; failing the whole listing made the folder itself read "not
+/// found".
+fn skip_vanished<T>(result: std::io::Result<T>) -> Result<Option<T>, FilesError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(FilesError::Io(e)),
+    }
+}
+
 /// Read one directory into sorted entries, showing each private item under
 /// its real name.
 /// `private` maps on-disk names to rows (see [`crate::private::children_of`]);
@@ -486,7 +505,9 @@ pub fn read_dir_entries_in(
     let mut entries = Vec::new();
     let read = std::fs::read_dir(dir).map_err(FilesError::Io)?;
     for entry in read {
-        let entry = entry.map_err(FilesError::Io)?;
+        let Some(entry) = skip_vanished(entry)? else {
+            continue;
+        };
         // Skip names that aren't losslessly UTF-8: a lossy mangle would show a
         // file the UI can never resolve back to its real bytes (stranding it),
         // and two distinct names could collide in the index.
@@ -494,11 +515,16 @@ pub fn read_dir_entries_in(
         let Some(name) = file_name.to_str() else {
             continue;
         };
-        let meta = entry.metadata().map_err(FilesError::Io)?;
+        // Luna's own bookkeeping and temp names are skipped by name, before
+        // their metadata: a `.part` file being renamed into place is exactly
+        // the entry most likely to vanish under the walk.
         let item = private.get(name);
-        if item.is_none() && (is_internal_temp(name) || is_photos_marker(name)) {
+        if item.is_none() && (is_internal_temp(name) || is_index_marker(name)) {
             continue;
         }
+        let Some(meta) = skip_vanished(entry.metadata())? else {
+            continue;
+        };
         let shown = item.map_or(name, |i| i.name());
         let kind = if meta.file_type().is_dir() {
             "dir"
@@ -637,6 +663,116 @@ pub fn resolve_any_at(
     Ok((path, meta))
 }
 
+/// The backup file's path and the path inside it, for a read of a virtual
+/// child. `None` for the backup file itself and for ordinary paths.
+pub(crate) fn mailbak_virtual(rel: &str) -> Option<(&str, &str)> {
+    container::split_ref(rel).filter(|(_, inner)| !inner.is_empty())
+}
+
+/// [`mailbak_virtual`] when the container really is a file. A folder that
+/// merely ends in `.lunamailbak` is an ordinary folder, not a backup.
+pub(crate) fn mailbak_virtual_at<'a>(root: &Path, rel: &'a str) -> Option<(&'a str, &'a str)> {
+    let (container_rel, inner) = mailbak_virtual(rel)?;
+    let disk = crate::private::disk_rel(root, container_rel);
+    let meta = std::fs::metadata(root.join(disk)).ok()?;
+    meta.is_file().then_some((container_rel, inner))
+}
+
+/// Like [`mailbak_virtual_at`], but the backup file itself counts too (its
+/// virtual path is `""`), because listing it gives the backup's folders.
+fn mailbak_listable_at<'a>(root: &Path, rel: &'a str) -> Option<(&'a str, &'a str)> {
+    let (container_rel, inner) = container::split_ref(rel)?;
+    let disk = crate::private::disk_rel(root, container_rel);
+    let meta = std::fs::metadata(root.join(disk)).ok()?;
+    meta.is_file().then_some((container_rel, inner))
+}
+
+/// A backup failure while reading a virtual child, as a file-layer error. A
+/// missing message or attachment is a 404; a file that cannot be opened is a
+/// real failure.
+pub(crate) fn mailbak_files_err(err: crate::mailbak::errors::MailbakError) -> FilesError {
+    use crate::mailbak::errors::MailbakError;
+
+    match err {
+        MailbakError::Internal(message) => FilesError::Io(std::io::Error::other(message)),
+        other => FilesError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            other.message(),
+        )),
+    }
+}
+
+/// One virtual entry as a [`FileStat`]. Virtual entries are read-only, have
+/// no disk path and no recursive totals; a folder's direct child counts come
+/// from the container's own listing.
+fn virtual_stat(root: &Path, container_rel: &str, inner: &str) -> Result<FileStat, FilesError> {
+    let container =
+        container::Container::open_in_drive(root, container_rel).map_err(mailbak_files_err)?;
+    let entry = container
+        .stat(inner)
+        .map_err(mailbak_files_err)?
+        .ok_or_else(|| {
+            FilesError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "not a virtual file",
+            ))
+        })?;
+    let children = if entry.kind.is_dir() {
+        let listing = container.list(inner).map_err(mailbak_files_err)?;
+        let mut counts = ChildCounts {
+            dirs: 0,
+            files: 0,
+            other: 0,
+        };
+        for child in listing {
+            if child.kind == container::VirtualKind::Folder {
+                counts.dirs += 1;
+            } else {
+                counts.files += 1;
+            }
+        }
+        Some(counts)
+    } else {
+        None
+    };
+    Ok(FileStat {
+        hidden: luna_core::scan::is_hidden_name(&entry.name),
+        name: entry.name,
+        kind: if entry.kind.is_dir() { "dir" } else { "file" }.to_string(),
+        size: entry.size,
+        modified: entry.modified,
+        created: None,
+        link_target: None,
+        children,
+        saving: false,
+        writable: false,
+        trashed_from: None,
+        original_name: None,
+        totals: None,
+        caps: String::new(),
+        private: false,
+        in_private: false,
+    })
+}
+
+/// List one folder inside an email backup, folders first like a real folder.
+fn list_virtual(
+    root: &Path,
+    container_rel: &str,
+    inner: &str,
+) -> Result<Vec<FileEntry>, FilesError> {
+    let container =
+        container::Container::open_in_drive(root, container_rel).map_err(mailbak_files_err)?;
+    let mut entries: Vec<FileEntry> = container
+        .list(inner)
+        .map_err(mailbak_files_err)?
+        .into_iter()
+        .map(|entry| entry.to_file_entry())
+        .collect();
+    entries.sort_by_cached_key(|entry| (entry.kind != "dir", entry.name.to_lowercase()));
+    Ok(entries)
+}
+
 /// Stat one path (file, folder, or symlink) inside a drive.
 ///
 /// `children` counts a folder's direct contents unfiltered — API callers that
@@ -652,8 +788,25 @@ pub fn stat(
 
 /// [`stat`] for a drive row already in hand.
 pub fn stat_at(drive: &DriveRow, rel: &str) -> Result<FileStat, FilesError> {
+    stat_at_ex(drive, rel, true)
+}
+
+/// [`stat_at`] without counting a folder's children.
+///
+/// The listing route asks what every browsed path is before it lists it; asking
+/// `stat_at` walked the whole folder there for counts the answer throws away.
+/// Callers that need `children` use [`stat_at`].
+pub fn stat_kind_at(drive: &DriveRow, rel: &str) -> Result<FileStat, FilesError> {
+    stat_at_ex(drive, rel, false)
+}
+
+fn stat_at_ex(drive: &DriveRow, rel: &str, count_children: bool) -> Result<FileStat, FilesError> {
     let root = PathBuf::from(&drive.mount_point);
     let rel = canonical_rel(rel)?;
+    // A child of an email backup is read from the container, not the disk.
+    if let Some((container_rel, inner)) = mailbak_virtual_at(&root, &rel) {
+        return virtual_stat(&root, container_rel, inner);
+    }
     let real = real_rel(&root, &rel).into_owned();
     // Trash entries answer through the `.luna-trash` alias only — a raw
     // `{prefix}-trash` name would stat any entry with no origin check.
@@ -678,7 +831,7 @@ pub fn stat_at(drive: &DriveRow, rel: &str) -> Result<FileStat, FilesError> {
             created: None,
             hidden: true,
             link_target: None,
-            children: Some(ChildCounts {
+            children: count_children.then_some(ChildCounts {
                 dirs: 0,
                 files: 0,
                 other: 0,
@@ -724,7 +877,7 @@ pub fn stat_at(drive: &DriveRow, rel: &str) -> Result<FileStat, FilesError> {
     } else {
         None
     };
-    let children = if file_type.is_dir() {
+    let children = if count_children && file_type.is_dir() {
         let entries = read_dir_entries_in(
             &path,
             &crate::private::children_of(&root, &rel),
@@ -883,7 +1036,7 @@ fn walk_totals(
                 continue;
             };
             let item = private.get(disk);
-            if item.is_none() && (is_internal_temp(disk) || is_photos_marker(disk)) {
+            if item.is_none() && (is_internal_temp(disk) || is_index_marker(disk)) {
                 continue;
             }
             let name = item.map_or(disk, |i| i.name());
@@ -1347,6 +1500,14 @@ pub fn is_photos_marker(name: &str) -> bool {
     name.rsplit('/').next() == Some(crate::photos::NO_MEDIA_MARKER)
 }
 
+/// A marker that keeps its folder out of an index: Photos' `.nomedia`, or the
+/// general `.noindex` that also covers search, OCR and the meaning index.
+/// Both are bookkeeping and never listed as user files.
+pub fn is_index_marker(name: &str) -> bool {
+    let base = name.rsplit('/').next();
+    base == Some(crate::photos::NO_MEDIA_MARKER) || base == Some(crate::photos::NO_INDEX_MARKER)
+}
+
 /// Names Luna owns on a drive plus in-flight temp files. Never list, index,
 /// or download them — they are bookkeeping or incomplete bytes, not user
 /// files. The check works on basenames and whole rel paths: any `.luna-<uuid>`
@@ -1357,6 +1518,17 @@ pub fn is_internal_temp(name: &str) -> bool {
     name.split('/')
         .any(crate::drives::layout::Layout::is_luna_name)
         || (base.starts_with('.') && base.ends_with(".part"))
+        || is_mailbak_scratch(base)
+}
+
+/// SQLite's scratch beside an email backup: `Fastmail.lunamailbak-journal`,
+/// `-wal` or `-shm`. A `.lunamailbak` is one file to copy and back up, so a
+/// live journal must never be listed, served or copied beside it.
+fn is_mailbak_scratch(name: &str) -> bool {
+    ["-journal", "-wal", "-shm"].iter().any(|suffix| {
+        name.strip_suffix(suffix)
+            .is_some_and(|stem| stem.ends_with(".lunamailbak"))
+    })
 }
 
 /// [`is_internal_temp`] for an absolute on-disk path: a private item's
@@ -2384,7 +2556,8 @@ pub fn purge_trash_at(drive: &DriveRow, drive_id: &str, trash_rel: &str) -> Resu
         std::fs::remove_dir_all(&path).map_err(FilesError::Io)?;
     } else {
         std::fs::remove_file(&path).map_err(FilesError::Io)?;
-        // A form's files folder and answers database go with it.
+        // A form's files folder (with its sealed Stripe key) and answers
+        // database go with it.
         crate::api::forms::remove_form_files(&root, &path);
     }
     crate::private::remove_under(&root, &trash_rel).map_err(FilesError::Db)?;
@@ -2826,6 +2999,7 @@ pub fn temp_path_at(root: &Path, dir: &Path) -> Result<PathBuf, FilesError> {
 #[cfg(test)]
 mod tests;
 
+pub mod container;
 pub mod content;
 pub mod dav;
 mod dav_fs;

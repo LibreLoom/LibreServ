@@ -670,6 +670,13 @@ impl DriveManager {
         let added = db::get_drive(conn, &id)?
             .ok_or_else(|| anyhow::anyhow!("Drive was added but could not be read back."))?;
         crate::backup::drive_backup::rebuild_for_drive(conn, &added);
+        // A drive Luna had to check while adding it tells everyone who can see
+        // it, once. A notice must never fail the add.
+        if let Err(e) =
+            crate::notices::publish_drive_repair(conn, &id, mount_point.to_str().unwrap_or(""))
+        {
+            tracing::warn!(drive = %id, error = %e, "could not record the drive repair notice");
+        }
         Ok(added)
     }
 
@@ -1301,8 +1308,17 @@ impl DriveManager {
             push_remount(&mut remounted, conn, &id);
         }
         // A drive that just came back may hold backups Luna has no record of.
-        for (id, _) in &remounted {
+        for (id, path) in &remounted {
             if let Ok(Some(drive)) = db::get_drive(conn, id) {
+                if let Err(e) =
+                    crate::notices::publish_drive_repair(conn, id, path.to_str().unwrap_or(""))
+                {
+                    tracing::warn!(
+                        drive = %id,
+                        error = %e,
+                        "could not record the drive repair notice"
+                    );
+                }
                 crate::backup::drive_backup::rebuild_for_drive(conn, &drive);
             }
         }

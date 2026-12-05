@@ -1,7 +1,8 @@
 //! This Luna's cloud identity: its random id and the signing key that vouches for it.
 //!
 //! Luna mints the id itself at the first cloud setup and never mints another, so every
-//! recovery phrase keeps deriving the same keys. The signing key lives in the system DB.
+//! recovery phrase keeps deriving the same keys. The signing seed lives in the secrets store
+//! (`secrets.rs`); the database holds only the id.
 
 use std::sync::MutexGuard;
 

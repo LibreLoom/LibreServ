@@ -59,7 +59,9 @@ function isMissingDriveDb(error) {
     .includes("database for this drive is missing");
 }
 
-const FOLDER_GONE_MESSAGE = "This folder isn't here anymore. It may have been deleted.";
+// A missing folder is not always deleted: a listing can be stale, a folder can
+// be moved outside Luna, or a lookup can race a write. Say only what Luna saw.
+const FOLDER_GONE_MESSAGE = "Luna can't find this folder.";
 
 /** How long a folder may load before the list says it's still working. */
 const SLOW_LISTING_MS = 1500;
@@ -626,6 +628,7 @@ function createRowSlots() {
  *   enableDownload?: boolean,
  *   enableUploadDrop?: boolean,
  *   linkNavigation?: boolean,
+ *   fileOpensViewer?: boolean,
  *   folderHref?: (driveId: string, folderPath: string) => string,
  *   fileHref?: (driveId: string, filePath: string) => string,
  *   showBreadcrumbs?: boolean,
@@ -676,6 +679,7 @@ export default function FileBrowser({
   enableDownload = true,
   enableUploadDrop = false,
   linkNavigation = false,
+  fileOpensViewer = true,
   folderHref = defaultFolderHref,
   fileHref = defaultFileHref,
   showBreadcrumbs = true,
@@ -1557,7 +1561,6 @@ export default function FileBrowser({
     rename: (ctx) => latest.current.onRename?.(ctx),
     remove: (paths) => latest.current.onDelete?.(paths),
     select: (ctx) => latest.current.onSelect?.(ctx),
-    openFile: (ctx) => latest.current.onOpenFile?.(ctx),
     openEntry: (ctx) => latest.current.openEntry(ctx),
     openProperties: (ctx) => latest.current.setPropertiesCtx(ctx),
     dragStart: (ctx, e) => latest.current.onRowDragStart(ctx, e),
@@ -1614,6 +1617,7 @@ export default function FileBrowser({
         pickBlocked={isPicker && Boolean(isPickBlocked?.(rowPath))}
         multiSelect={multiSelect}
         linkNavigation={linkNavigation}
+        fileOpensViewer={fileOpensViewer}
         canOpenFile={Boolean(onOpenFile) || linkNavigation}
         canDragRow={!isPicker && Boolean(onInternalMove)}
         dropEnabled={rowDropEnabled(rowPath)}
@@ -2693,18 +2697,16 @@ export default function FileBrowser({
                     </>
                   ) : null}
                 </p>
-                {isFolderGone(listing.error) ? null : (
-                  <Button
-                    variant="outline"
-                    surface={surface}
-                    size="sm"
-                    className="mt-4"
-                    disabled={listing.isFetching}
-                    onClick={() => listing.refetch()}
-                  >
-                    Try again
-                  </Button>
-                )}
+                <Button
+                  variant="outline"
+                  surface={surface}
+                  size="sm"
+                  className="mt-4"
+                  disabled={listing.isFetching}
+                  onClick={() => listing.refetch()}
+                >
+                  Try again
+                </Button>
               </li>
             ) : isFiltered ? (
             <li
@@ -2818,6 +2820,7 @@ FileBrowser.propTypes = {
   enableDownload: PropTypes.bool,
   enableUploadDrop: PropTypes.bool,
   linkNavigation: PropTypes.bool,
+  fileOpensViewer: PropTypes.bool,
   folderHref: PropTypes.func,
   fileHref: PropTypes.func,
   showBreadcrumbs: PropTypes.bool,

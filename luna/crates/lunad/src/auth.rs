@@ -1335,6 +1335,9 @@ pub fn caps_on_path(
     drive_id: &str,
     path: &str,
 ) -> crate::access::Caps {
+    // A file inside an email backup answers to the backup file itself: its
+    // virtual children have no grants of their own.
+    let path = crate::files::container::container_of(path).unwrap_or(path);
     let mount = db::get_drive(conn, drive_id)
         .ok()
         .flatten()
@@ -1546,6 +1549,8 @@ pub(crate) fn caps_on_path_rows_at(
     rows: &[db::AccessMemberRow],
     mount: Option<&str>,
 ) -> crate::access::Caps {
+    // A virtual child of an email backup answers to the backup file.
+    let path = crate::files::container::container_of(path).unwrap_or(path);
     match private_wall(mount, path) {
         PrivateWall::At(b) => {
             return private_caps(user, rows, drive_id, path, &b, &|o| {
@@ -1705,6 +1710,19 @@ pub fn has_drive_access(user: &CurrentUser, conn: &Connection, drive_id: &str) -
     };
     rows.iter()
         .any(|r| r.subject_kind == crate::access::KIND_PATH && r.drive_id == drive_id)
+}
+
+/// True if any grant points at this drive, album-only included. Used for
+/// notices about the drive itself: everyone with files there hears about them,
+/// not only those who can browse the drive's root.
+pub fn has_any_access_to_drive(user: &CurrentUser, conn: &Connection, drive_id: &str) -> bool {
+    if has_drive_access(user, conn, drive_id) {
+        return true;
+    }
+    let Ok(rows) = db::list_access_members_for_user(conn, &user.id) else {
+        return false;
+    };
+    rows.iter().any(|r| r.drive_id == drive_id)
 }
 
 /// Real paths of the private items this person owns on a drive. Owning one
@@ -1959,6 +1977,8 @@ pub fn can_inspect_path_in(
     path: &str,
 ) -> bool {
     let drive_id = ctx.drive_id;
+    // A file inside an email backup answers to the backup file itself.
+    let path = crate::files::container::container_of(path).unwrap_or(path);
     let norm = crate::access::normalize_subject_path(path);
     // Trash paths map to where the item came from; leave that to the
     // single-path code.

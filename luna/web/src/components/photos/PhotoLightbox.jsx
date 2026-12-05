@@ -833,220 +833,224 @@ export default function PhotoLightbox({
       </div>
 
       <div className="flex min-h-0 flex-1">
-      <div
-        ref={stageRef}
-        data-slot="photo-lightbox-stage"
-        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-2 touch-pan-y"
-        onTouchStart={onTouchStart}
-        onTouchMove={onTouchMove}
-        onTouchEnd={(e) => endGesture(e, false)}
-        onTouchCancel={(e) => endGesture(e, true)}
-        onClickCapture={(e) => {
-          if (performance.now() < suppressClickUntil.current && e.detail !== 0) {
-            suppressClickUntil.current = 0;
-            e.preventDefault();
-            e.stopPropagation();
-          }
-        }}
-      >
-        {index > 0 && (
-          <Tooltip content="Previous photo" popupClassName="z-[100]" className="absolute left-2 z-10">
-            <Button
-              variant="ghost"
-              surface="primary"
-              size="icon"
-              className="rounded-full shrink-0"
-              aria-label="Previous"
-              onClick={() => {
-                const next = pendingRef.current - 1;
-                if (next < 0) {
-                  haptic("rigid");
-                  return;
-                }
-                haptic("selection");
-                commitTo(next, 0, true);
-              }}
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div
+            ref={stageRef}
+            data-slot="photo-lightbox-stage"
+            className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-2 touch-pan-y"
+            onTouchStart={onTouchStart}
+            onTouchMove={onTouchMove}
+            onTouchEnd={(e) => endGesture(e, false)}
+            onTouchCancel={(e) => endGesture(e, true)}
+            onClickCapture={(e) => {
+              if (performance.now() < suppressClickUntil.current && e.detail !== 0) {
+                suppressClickUntil.current = 0;
+                e.preventDefault();
+                e.stopPropagation();
+              }
+            }}
+          >
+            {index > 0 && (
+              <Tooltip content="Previous photo" popupClassName="z-[100]" className="absolute left-2 z-10">
+                <Button
+                  variant="ghost"
+                  surface="primary"
+                  size="icon"
+                  className="rounded-full shrink-0"
+                  aria-label="Previous"
+                  onClick={() => {
+                    const next = pendingRef.current - 1;
+                    if (next < 0) {
+                      haptic("rigid");
+                      return;
+                    }
+                    haptic("selection");
+                    commitTo(next, 0, true);
+                  }}
+                >
+                  <ChevronLeft size={28} />
+                </Button>
+              </Tooltip>
+            )}
+            <div
+              ref={trackElRef}
+              data-slot="photo-lightbox-track"
+              className="flex h-full w-full will-change-transform"
+              // transform is owned entirely by the imperative path (drag writes,
+              // spring ticks, and the window-shift compensation effect) — React
+              // must never write it, or a mid-flight prop write teleports the track.
+              style={{ columnGap: PANE_GAP_PX }}
             >
-              <ChevronLeft size={28} />
-            </Button>
-          </Tooltip>
-        )}
-        <div
-          ref={trackElRef}
-          data-slot="photo-lightbox-track"
-          className="flex h-full w-full will-change-transform"
-          // transform is owned entirely by the imperative path (drag writes,
-          // spring ticks, and the window-shift compensation effect) — React
-          // must never write it, or a mid-flight prop write teleports the track.
-          style={{ columnGap: PANE_GAP_PX }}
-        >
-          {photos.slice(firstPane, lastPane + 1).map((p, paneI) => {
-            const paneIndex = firstPane + paneI;
-            const isCurrent = paneIndex === index;
-            const paneSrc = isCurrent && contentSrc ? contentSrc : srcFor(p);
-            // Transit panes (whipped past during chained navigation) mount only
-            // their thumbnail — the full-res fetch waits until the destination
-            // holds still, so a 10-click sprint never loads 10 photos.
-            const lite = Math.abs(paneIndex - primePane) > 1;
-            return (
-              <div
-                key={`${paneIndex}:${photoSelectionKey(p)}`}
-                className="h-full w-full shrink-0 select-none"
-                data-current-photo={isCurrent ? "" : undefined}
-                inert={!isCurrent || undefined}
-                aria-hidden={!isCurrent || undefined}
-              >
-                <LightboxMedia
-                  photo={p}
-                  src={paneSrc}
-                  downloadSrc={isCurrent && downloadSrc ? downloadSrc : resolveDownloadSrc(p)}
-                  autoPlay={isCurrent ? !slideshow : false}
-                  lite={lite}
-                  timed={isCurrent}
-                />
-              </div>
-            );
-          })}
+              {photos.slice(firstPane, lastPane + 1).map((p, paneI) => {
+                const paneIndex = firstPane + paneI;
+                const isCurrent = paneIndex === index;
+                const paneSrc = isCurrent && contentSrc ? contentSrc : srcFor(p);
+                // Transit panes (whipped past during chained navigation) mount only
+                // their thumbnail — the full-res fetch waits until the destination
+                // holds still, so a 10-click sprint never loads 10 photos.
+                const lite = Math.abs(paneIndex - primePane) > 1;
+                return (
+                  <div
+                    key={`${paneIndex}:${photoSelectionKey(p)}`}
+                    className="h-full w-full shrink-0 select-none"
+                    data-current-photo={isCurrent ? "" : undefined}
+                    inert={!isCurrent || undefined}
+                    aria-hidden={!isCurrent || undefined}
+                  >
+                    <LightboxMedia
+                      photo={p}
+                      src={paneSrc}
+                      downloadSrc={isCurrent && downloadSrc ? downloadSrc : resolveDownloadSrc(p)}
+                      autoPlay={isCurrent ? !slideshow : false}
+                      lite={lite}
+                      timed={isCurrent}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+            {index < photos.length - 1 && (
+              <Tooltip content="Next photo" popupClassName="z-[100]" className="absolute right-2 z-10">
+                <Button
+                  variant="ghost"
+                  surface="primary"
+                  size="icon"
+                  className="rounded-full shrink-0"
+                  aria-label="Next"
+                  onClick={() => {
+                    const next = pendingRef.current + 1;
+                    if (next > photos.length - 1) {
+                      haptic("rigid");
+                      return;
+                    }
+                    haptic("selection");
+                    commitTo(next, 0, true);
+                  }}
+                >
+                  <ChevronRight size={28} />
+                </Button>
+              </Tooltip>
+            )}
+          </div>
+
+          <div
+            data-slot="photo-lightbox-actions"
+            className="flex flex-wrap items-center justify-center gap-2 px-4 py-4"
+          >
+            <ActionTooltipGroup className="flex flex-wrap items-center gap-2 rounded-pill surface-secondary px-2 py-2">
+              {!guest && (
+                <Tooltip
+                  content={photo.favorited ? "Remove from favorites" : "Favorite"}
+                  popupClassName="z-[100]"
+                >
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    loading={favoriting}
+                    onClick={() => {
+                      haptic("selection");
+                      onFavorite?.(photo);
+                    }}
+                    aria-label={photo.favorited ? "Remove from favorites" : "Favorite"}
+                  >
+                    <Heart size={18} fill={photo.favorited ? "currentColor" : "none"} />
+                  </Button>
+                </Tooltip>
+              )}
+              {!guest && (
+                <Tooltip content="Add to album" popupClassName="z-[100]">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      haptic("light");
+                      onAlbum?.(photo);
+                    }}
+                    aria-label="Add to album"
+                  >
+                    <Images size={18} />
+                  </Button>
+                </Tooltip>
+              )}
+              {!guest && onSetCover && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    haptic("selection");
+                    onSetCover(photo);
+                  }}
+                  aria-label="Set as album cover"
+                >
+                  Set as cover
+                </Button>
+              )}
+              {!guest && (
+                <Tooltip content="Share" popupClassName="z-[100]">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      haptic("light");
+                      onShare?.(photo);
+                    }}
+                    aria-label="Share"
+                  >
+                    <Share size={18} />
+                  </Button>
+                </Tooltip>
+              )}
+              <Tooltip content="Download" popupClassName="z-[100]">
+                <Button variant="ghost" size="sm" asChild>
+                  <a href={dl} download onClick={() => haptic("light")}>
+                    <Download size={18} />
+                    <span className="sr-only">Download</span>
+                  </a>
+                </Button>
+              </Tooltip>
+              {!guest && photo.drive_id && (
+                <Tooltip content="Open folder" popupClassName="z-[100]">
+                  <Button variant="ghost" size="sm" asChild>
+                    <Link to={folderHref(photo.drive_id, folder)} onClick={() => haptic("selection")}>
+                      <FolderOpen size={18} />
+                      <span className="sr-only">Open folder</span>
+                    </Link>
+                  </Button>
+                </Tooltip>
+              )}
+              {!guest && (
+                <Tooltip content="Move to trash" popupClassName="z-[100]">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      haptic("warning");
+                      onTrash?.(photo);
+                    }}
+                    aria-label="Move to trash"
+                  >
+                    <Trash2 size={18} />
+                  </Button>
+                </Tooltip>
+              )}
+            </ActionTooltipGroup>
+          </div>
         </div>
-        {index < photos.length - 1 && (
-          <Tooltip content="Next photo" popupClassName="z-[100]" className="absolute right-2 z-10">
-            <Button
-              variant="ghost"
-              surface="primary"
-              size="icon"
-              className="rounded-full shrink-0"
-              aria-label="Next"
-              onClick={() => {
-                const next = pendingRef.current + 1;
-                if (next > photos.length - 1) {
-                  haptic("rigid");
-                  return;
-                }
+        <Suspense fallback={null}>
+          <PhotoInfoPanel
+            photo={photo}
+            open={infoOpen}
+            onClose={() => setInfoOpen(false)}
+            photos={photos}
+            onSelectPhoto={(p) => {
+              const next = photos.indexOf(p);
+              if (next >= 0 && next !== index) {
                 haptic("selection");
-                commitTo(next, 0, true);
-              }}
-            >
-              <ChevronRight size={28} />
-            </Button>
-          </Tooltip>
-        )}
-      </div>
-
-      <Suspense fallback={null}>
-        <PhotoInfoPanel
-          photo={photo}
-          open={infoOpen}
-          onClose={() => setInfoOpen(false)}
-          photos={photos}
-          onSelectPhoto={(p) => {
-            const next = photos.indexOf(p);
-            if (next >= 0 && next !== index) {
-              haptic("selection");
-              onIndexChange(next);
-            }
-          }}
-        />
-      </Suspense>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-center gap-2 px-4 py-4">
-        <ActionTooltipGroup className="flex flex-wrap items-center gap-2 rounded-pill surface-secondary px-2 py-2">
-          {!guest && (
-            <Tooltip
-              content={photo.favorited ? "Remove from favorites" : "Favorite"}
-              popupClassName="z-[100]"
-            >
-              <Button
-                variant="ghost"
-                size="sm"
-                loading={favoriting}
-                onClick={() => {
-                  haptic("selection");
-                  onFavorite?.(photo);
-                }}
-                aria-label={photo.favorited ? "Remove from favorites" : "Favorite"}
-              >
-                <Heart size={18} fill={photo.favorited ? "currentColor" : "none"} />
-              </Button>
-            </Tooltip>
-          )}
-          {!guest && (
-            <Tooltip content="Add to album" popupClassName="z-[100]">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  haptic("light");
-                  onAlbum?.(photo);
-                }}
-                aria-label="Add to album"
-              >
-                <Images size={18} />
-              </Button>
-            </Tooltip>
-          )}
-          {!guest && onSetCover && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                haptic("selection");
-                onSetCover(photo);
-              }}
-              aria-label="Set as album cover"
-            >
-              Set as cover
-            </Button>
-          )}
-          {!guest && (
-            <Tooltip content="Share" popupClassName="z-[100]">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  haptic("light");
-                  onShare?.(photo);
-                }}
-                aria-label="Share"
-              >
-                <Share size={18} />
-              </Button>
-            </Tooltip>
-          )}
-          <Tooltip content="Download" popupClassName="z-[100]">
-            <Button variant="ghost" size="sm" asChild>
-              <a href={dl} download onClick={() => haptic("light")}>
-                <Download size={18} />
-                <span className="sr-only">Download</span>
-              </a>
-            </Button>
-          </Tooltip>
-          {!guest && photo.drive_id && (
-            <Tooltip content="Open folder" popupClassName="z-[100]">
-              <Button variant="ghost" size="sm" asChild>
-                <Link to={folderHref(photo.drive_id, folder)} onClick={() => haptic("selection")}>
-                  <FolderOpen size={18} />
-                  <span className="sr-only">Open folder</span>
-                </Link>
-              </Button>
-            </Tooltip>
-          )}
-          {!guest && (
-            <Tooltip content="Move to trash" popupClassName="z-[100]">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  haptic("warning");
-                  onTrash?.(photo);
-                }}
-                aria-label="Move to trash"
-              >
-                <Trash2 size={18} />
-              </Button>
-            </Tooltip>
-          )}
-        </ActionTooltipGroup>
+                onIndexChange(next);
+              }
+            }}
+          />
+        </Suspense>
       </div>
     </div>,
     document.body,

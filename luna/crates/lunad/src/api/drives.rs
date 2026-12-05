@@ -37,10 +37,6 @@ struct DriveJson {
     /// The erase in progress, for an Admin whose page was refreshed mid-run.
     #[serde(skip_serializing_if = "Option::is_none")]
     format_id: Option<String>,
-    /// Plain words about a check Luna ran when it last opened this drive
-    /// (it wasn't shut down properly). Sent only when there is one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    repair_notice: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -141,10 +137,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/drives/{id}/eject", post(eject))
         .route("/api/v1/drives/{id}/remove", post(remove))
         .route("/api/v1/drives/{id}/health", get(drive_health))
-        .route(
-            "/api/v1/drives/{id}/repair-notice/dismiss",
-            post(dismiss_repair_notice),
-        )
         .route("/api/v1/drives/{id}/summary", get(drive_summary))
 }
 
@@ -684,34 +676,6 @@ fn flush_dirty_before_unmount(
     })
 }
 
-/// Hide the "Luna checked this drive" notice. The drive itself is untouched.
-async fn dismiss_repair_notice(
-    State(state): State<AppState>,
-    Extension(user): Extension<crate::auth::CurrentUser>,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    require_admin(user)?;
-    let mount_point = {
-        let conn = state.db.lock().map_err(|_| {
-            json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Luna couldn't reach your drives right now. Try again.",
-            )
-        })?;
-        crate::db::get_drive(&conn, &id)
-            .map_err(|_| {
-                json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Luna couldn't read this drive's details. Try again.",
-                )
-            })?
-            .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Luna doesn't know this drive."))?
-            .mount_point
-    };
-    crate::drives::fsck::dismiss(std::path::Path::new(&mount_point));
-    Ok(Json(serde_json::json!({ "ok": true })))
-}
-
 async fn drive_health(
     State(state): State<AppState>,
     Extension(user): Extension<crate::auth::CurrentUser>,
@@ -986,11 +950,7 @@ const REMOVE_FAILED: &str = "Luna couldn't remove this drive. Try again.";
 
 impl From<crate::db::DriveRow> for DriveJson {
     fn from(d: crate::db::DriveRow) -> Self {
-        let repair_notice =
-            crate::drives::fsck::notice_for(std::path::Path::new(&d.mount_point), &d.label)
-                .map(|n| n.message);
         Self {
-            repair_notice,
             id: d.id,
             label: d.label,
             state: d.state,
