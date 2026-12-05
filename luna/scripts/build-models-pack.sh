@@ -126,9 +126,21 @@ zstd -19 -T0 -q -f -o "$tmp" "$tmp_tar"
 rm -f "$tmp_tar"
 _sha="$(sha256sum "$tmp" | awk '{print $1}')"
 printf '%s  %s\n' "$_sha" "$(basename "$TARBALL")" >"$tmp_stamp"
-chmod 0644 "$tmp" "$tmp_stamp"
-mv -f "$tmp" "$TARBALL"
-mv -f "$tmp_stamp" "$STAMP"
+publish_pack() {
+	chmod 0644 "$tmp" "$tmp_stamp"
+	rm -f "$STAMP"
+	mv -f "$tmp" "$TARBALL"
+	mv -f "$tmp_stamp" "$STAMP"
+}
+if command -v flock >/dev/null 2>&1; then
+	(
+		exec 9>"$OUT/.models-pack.publish.lock"
+		flock -x 9
+		publish_pack
+	)
+else
+	publish_pack
+fi
 tmp=""
 tmp_stamp=""
 

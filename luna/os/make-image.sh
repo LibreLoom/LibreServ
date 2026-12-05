@@ -30,7 +30,7 @@ podman volume exists "$LUNA_ROOTFS_VOLUME" || luna_die "no rootfs yet: run os/bu
 
 IMAGE="$(luna_build_image os "$OSDIR/build/Containerfile.os" "ALPINE_IMAGE=$ALPINE_IMAGE" "KERNEL_RECIPE=$(luna_kernel_recipe)")"
 if command -v flock >/dev/null 2>&1; then
-	exec 9>"${TMPDIR:-/tmp}/luna-rootfs-${LUNA_ROOTFS_VOLUME}.lock"
+	exec 9>"$(luna_rootfs_lock_path)"
 	flock -s 9
 fi
 echo "==> OS slot image (ext4 + zstd)"

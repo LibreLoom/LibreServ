@@ -59,6 +59,15 @@ luna_kernel_recipe() {
 	} | sha256sum | cut -c1-12
 }
 
+# Stable per-user lock path aligned with rootless Podman storage (independent of
+# TMPDIR and XDG_CACHE_HOME) so concurrent wrappers coordinate on the same volume.
+luna_rootfs_lock_path() {
+	_base="${XDG_DATA_HOME:-${HOME:-/tmp}/.local/share}/luna/locks"
+	mkdir -p "$_base"
+	chmod 0700 "$_base" 2>/dev/null || true
+	printf '%s/%s.lock' "$_base" "$LUNA_ROOTFS_VOLUME"
+}
+
 # Input hash (see build/input-hash.sh) and the "is dist already current" test.
 luna_os_input_hash() {
 	sh "$OSDIR/build/input-hash.sh"

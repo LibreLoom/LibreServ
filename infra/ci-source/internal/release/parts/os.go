@@ -593,14 +593,24 @@ func packsDir(b *engine.BuildContext) string {
 // scripts and image that pin the upstream versions (the scripts verify every
 // download by sha256, or by image digest), so a pack is fetched once and
 // rebuilt only when a pin or a script changes. A pack handed over in
-// LUNA_PACKS_DIR is keyed by its own .sha256 file.
+// LUNA_PACKS_DIR is keyed by its own .sha256 file and must be present before
+// the image key is calculated.
 func packKey(b *engine.BuildContext, d packDef) (string, error) {
 	if packsFromDir() {
-		raw, err := os.ReadFile(filepath.Join(packsDir(b), d.file+".sha256"))
-		if err != nil {
-			return "absent", nil
+		dir := packsDir(b)
+		p := filepath.Join(dir, d.file)
+		if !fileOK(p) {
+			return "", fmt.Errorf("missing %s in LUNA_PACKS_DIR (%s)", d.file, dir)
 		}
-		return "given:" + strings.TrimSpace(string(raw)), nil
+		raw, err := os.ReadFile(p + ".sha256")
+		if err != nil {
+			return "", fmt.Errorf("missing %s.sha256 in LUNA_PACKS_DIR (%s): %w", d.file, dir, err)
+		}
+		fields := strings.Fields(string(raw))
+		if len(fields) == 0 {
+			return "", fmt.Errorf("empty %s.sha256 in LUNA_PACKS_DIR (%s)", d.file, dir)
+		}
+		return "given:" + fields[0], nil
 	}
 	h := sha256.New()
 	for _, rel := range d.inputs {
@@ -634,11 +644,22 @@ func readPackKeyRecord(p string) (key, digest string, ok bool) {
 	return key, digest, true
 }
 
-// packCurrent reports whether the cached pack was made from key.
-func packCurrent(b *engine.BuildContext, d packDef, key string) bool {
+// currentPackDigest returns the paired sha256 digest when the cached pack
+// matches key (legacy one-line `.key` files without a paired digest miss so
+// they rebuild with an atomic key+digest record).
+func currentPackDigest(b *engine.BuildContext, d packDef, key string) (string, bool) {
 	p := filepath.Join(packsDir(b), d.file)
-	got, _, ok := readPackKeyRecord(p)
-	return ok && got == key && fileOK(p) && fileOK(p+".sha256")
+	got, digest, ok := readPackKeyRecord(p)
+	if !ok || got != key || digest == "" || !fileOK(p) || !fileOK(p+".sha256") {
+		return "", false
+	}
+	return digest, true
+}
+
+// packCurrent reports whether the cached pack was made from key with a paired digest.
+func packCurrent(b *engine.BuildContext, d packDef, key string) bool {
+	_, ok := currentPackDigest(b, d, key)
+	return ok
 }
 
 // buildPack makes sure the pack is in packsDir, building it when its key
@@ -652,9 +673,8 @@ func buildPack(ctx context.Context, b *engine.BuildContext, j *engine.JobRun, d 
 	if err != nil {
 		return err
 	}
-	p := filepath.Join(packsDir(b), d.file)
-	gotKey, digest, ok := readPackKeyRecord(p)
-	if ok && gotKey == key && digest != "" && fileOK(p) && fileOK(p+".sha256") {
+	digest, ok := currentPackDigest(b, d, key)
+	if ok {
 		j.Logf("%s: up to date (inputs %s)", d.file, key[:12])
 	} else {
 		spec, err := packSpec(b, d, key)
@@ -664,11 +684,11 @@ func buildPack(ctx context.Context, b *engine.BuildContext, j *engine.JobRun, d 
 		if err := j.Container(ctx, spec); err != nil {
 			return err
 		}
-		gotKey, digest, ok = readPackKeyRecord(p)
+		digest, ok = currentPackDigest(b, d, key)
 	}
 	// Pin the digest paired atomically inside `<pack>.key` for this recipe key
 	// so osRootfsJob/05.frag rejects a pack replaced before unpack.
-	if !ok || gotKey != key || digest == "" {
+	if !ok {
 		return fmt.Errorf("%s changed or lacks paired digest for inputs %s", d.file, key[:12])
 	}
 	if pl != nil {
@@ -952,15 +972,32 @@ func rootfsBuildID(b *engine.BuildContext) string {
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
+// userLockDir returns a stable per-user directory aligned with rootless Podman
+// storage (independent of TMPDIR and XDG_CACHE_HOME).
+func userLockDir() (string, error) {
+	if d := os.Getenv("XDG_DATA_HOME"); d != "" {
+		return filepath.Join(d, "luna", "locks"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "share", "luna", "locks"), nil
+}
+
 // lockRootfsVolume serializes concurrent release builds sharing osRootfsCache
 // across both the rootfs and image container steps, respecting ctx cancellation.
-// The lock path is scoped to the Podman volume identity (not XDG_CACHE_HOME) so
-// invocations with different cache directories still coordinate on the same volume.
+// The lock path is scoped to the Podman volume identity under a stable per-user
+// directory (independent of TMPDIR and XDG_CACHE_HOME).
 func lockRootfsVolume(ctx context.Context, _ *engine.BuildContext) (func(), error) {
-	p := filepath.Join(os.TempDir(), engine.VolumePrefix+osRootfsCache+".lock")
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	dir, err := userLockDir()
+	if err != nil {
 		return nil, err
 	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	p := filepath.Join(dir, engine.VolumePrefix+osRootfsCache+".lock")
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err

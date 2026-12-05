@@ -465,10 +465,37 @@ fn is_version_segment(seg: &str) -> bool {
 
 /// Extract the stamped version segment (`9.3.4-<hash>`) from `api.js` so the
 /// office session can hand the browser a content-addressed bootstrap URL.
+/// Accepts flexible whitespace around `const ver = '/...';` to match the
+/// installer's stamping regex (`const\s+ver\s*=\s*'/...';`).
 fn parse_api_version(raw: &str) -> Option<String> {
-    let (_, after) = raw.split_once("const ver = '/")?;
-    let (seg, _) = after.split_once('\'')?;
-    is_version_segment(seg).then(|| seg.to_string())
+    let mut rest = raw;
+    while let Some((before, after_const)) = rest.split_once("const") {
+        rest = after_const;
+        if before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+            || !after_const.starts_with(char::is_whitespace)
+        {
+            continue;
+        }
+        let Some(after_ver) = after_const.trim_start().strip_prefix("ver") else {
+            continue;
+        };
+        if after_ver.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$') {
+            continue;
+        }
+        let Some(after_eq) = after_ver.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let Some(after_quote) = after_eq.trim_start().strip_prefix("'/") else {
+            continue;
+        };
+        let Some((seg, after_seg)) = after_quote.split_once('\'') else {
+            continue;
+        };
+        if after_seg.trim_start().starts_with(';') && is_version_segment(seg) {
+            return Some(seg.to_string());
+        }
+    }
+    None
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -2097,6 +2124,13 @@ mod tests {
         )
         .unwrap();
 
+        assert_eq!(
+            parse_api_version(
+                "function f(){ const\tver='/9.3.4-2b83ecd58bf52e42f0bf86c14e8b684d' ; }"
+            )
+            .as_deref(),
+            Some("9.3.4-2b83ecd58bf52e42f0bf86c14e8b684d")
+        );
         assert_eq!(
             api_url(&pack).as_deref(),
             Some(

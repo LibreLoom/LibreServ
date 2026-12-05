@@ -38,7 +38,7 @@ echo "==> rootfs (volume $LUNA_ROOTFS_VOLUME)"
 PACKS_DIR="${LUNA_PACKS_DIR:-$ROOT/os/dist}"
 mkdir -p "$PACKS_DIR"
 if command -v flock >/dev/null 2>&1; then
-	exec 9>"${TMPDIR:-/tmp}/luna-rootfs-${LUNA_ROOTFS_VOLUME}.lock"
+	exec 9>"$(luna_rootfs_lock_path)"
 	flock -x 9
 fi
 podman run --rm --security-opt label=disable --memory "$LUNA_BUILD_MEMORY" \

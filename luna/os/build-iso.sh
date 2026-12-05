@@ -74,10 +74,10 @@ else
 			|| [ "$(cat "$PACKS_DIR/eurooffice-pack.tar.zst.inputs")" != "$_eo_inputs" ]; then
 			"$ROOT/scripts/build-eurooffice-pack.sh"
 		fi
-		if [ ! -f "$PACKS_DIR/drawio-pack.tar.zst" ]; then
+		if [ ! -s "$PACKS_DIR/drawio-pack.tar.zst" ] || [ ! -s "$PACKS_DIR/drawio-pack.tar.zst.sha256" ]; then
 			"$ROOT/scripts/build-drawio-pack.sh"
 		fi
-		if [ ! -f "$PACKS_DIR/models-pack.tar.zst" ]; then
+		if [ ! -s "$PACKS_DIR/models-pack.tar.zst" ] || [ ! -s "$PACKS_DIR/models-pack.tar.zst.sha256" ]; then
 			"$ROOT/scripts/build-models-pack.sh"
 		fi
 	fi
