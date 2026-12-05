@@ -645,12 +645,20 @@ func readPackKeyRecord(p string) (key, digest string, ok bool) {
 }
 
 // currentPackDigest returns the paired sha256 digest when the cached pack
-// matches key (legacy one-line `.key` files without a paired digest miss so
-// they rebuild with an atomic key+digest record).
+// matches key (legacy one-line `.key` files without a paired digest and
+// records whose `.sha256` sidecar disagrees with `.key` miss so they rebuild).
 func currentPackDigest(b *engine.BuildContext, d packDef, key string) (string, bool) {
 	p := filepath.Join(packsDir(b), d.file)
 	got, digest, ok := readPackKeyRecord(p)
-	if !ok || got != key || digest == "" || !fileOK(p) || !fileOK(p+".sha256") {
+	if !ok || got != key || digest == "" || !fileOK(p) {
+		return "", false
+	}
+	raw, err := os.ReadFile(p + ".sha256")
+	if err != nil {
+		return "", false
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) == 0 || fields[0] != digest {
 		return "", false
 	}
 	return digest, true

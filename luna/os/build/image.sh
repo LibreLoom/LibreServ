@@ -69,7 +69,9 @@ mkdir -p "$OUT"
 # it never fills the container's small writable layer or collides across runs.
 RAW="$(mktemp "$OUT/.luna-os-$ARCH.img.XXXXXX")"
 IMGTMP="$(mktemp "$OUT/.$NAME.XXXXXX")"
-trap 'rm -f "$RAW" "$IMGTMP"' EXIT
+SHATMP="$(mktemp "$OUT/.$NAME.sha256.XXXXXX")"
+INTMP="$(mktemp "$OUT/.$NAME.inputs.XXXXXX")"
+trap 'rm -f "$RAW" "$IMGTMP" "$SHATMP" "$INTMP"' EXIT
 
 truncate -s "${SIZE_MB}M" "$RAW"
 # e2fsprogs >= 1.47.4 requires a UUID for hash_seed (bare integers are rejected).
@@ -102,9 +104,7 @@ zstd -t "$IMGTMP"
 rm -f "$RAW"
 
 SHA="$(sha256sum "$IMGTMP" | awk '{print $1}')"
-chmod 0644 "$IMGTMP"
-mv -f "$IMGTMP" "$OUT/$NAME"
-printf '%s  %s\n' "$SHA" "$NAME" > "$OUT/$NAME.sha256"
+printf '%s  %s\n' "$SHA" "$NAME" > "$SHATMP"
 # The dev wrappers pass OS_INPUT_HASH so they can skip an unchanged rebuild.
 # The release tool does not: it always builds the image.
 if [ -n "${OS_INPUT_HASH:-}" ]; then
@@ -115,8 +115,18 @@ if [ -n "${OS_INPUT_HASH:-}" ]; then
 		printf 'zstd=%s/%s/%s\n' "$ZSTD_THREADS" "$ZSTD_LEVEL" "${ZSTD_LONG:-}"
 		printf 'eurooffice=%s\n' "${EXPECTED_EUROOFFICE_PACK_INPUTS:-}"
 		printf 'packs=%s\n' "$_rootfs_packs"
-	} > "$OUT/$NAME.inputs"
+	} > "$INTMP"
+fi
+chmod 0644 "$IMGTMP" "$SHATMP" "$INTMP"
+# Invalidate the completion stamp (.inputs) before replacing the image, then
+# publish the image, checksum, and finally .inputs so an interrupted publish
+# can never leave a stale .inputs matching an updated image.
+rm -f "$OUT/$NAME.inputs"
+mv -f "$IMGTMP" "$OUT/$NAME"
+mv -f "$SHATMP" "$OUT/$NAME.sha256"
+if [ -n "${OS_INPUT_HASH:-}" ]; then
+	mv -f "$INTMP" "$OUT/$NAME.inputs"
 else
-	rm -f "$OUT/$NAME.inputs"
+	rm -f "$INTMP"
 fi
 printf 'built %s (%s MiB slot, %s bytes zstd, sha256 %s)\n' "$OUT/$NAME" "$SIZE_MB" "$(wc -c < "$OUT/$NAME" | tr -d ' ')" "$SHA"

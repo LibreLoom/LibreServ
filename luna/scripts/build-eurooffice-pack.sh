@@ -64,15 +64,32 @@ pack_missing() {
 	return 1
 }
 
-# Allocate a per-run scratch directory under WORK so concurrent pack builders
-# sharing PACK_WORK_DIR never overwrite each other's snapshot or tar files.
+# Allocate a per-run scratch directory under WORK and reclaim any abandoned
+# run.* directories left behind by SIGKILL without touching active builds.
 mkdir -p "$WORK"
-RUN_WORK="$(mktemp -d "$WORK/run.XXXXXX")"
+if command -v flock >/dev/null 2>&1; then
+	exec 6>"$WORK/.runs.lock"
+	flock -x 6
+	for _old in "$WORK"/run.*; do
+		[ -d "$_old" ] || continue
+		if [ ! -e "$_old/.active.lock" ] || flock -n "$_old/.active.lock" true 2>/dev/null; then
+			chmod -R u+w "$_old" 2>/dev/null || true
+			rm -rf "$_old"
+		fi
+	done
+	RUN_WORK="$(mktemp -d "$WORK/run.XXXXXX")"
+	exec 7>"$RUN_WORK/.active.lock"
+	flock -x 7
+	flock -u 6
+	exec 6>&-
+else
+	RUN_WORK="$(mktemp -d "$WORK/run.XXXXXX")"
+fi
 STAGE_PACK="$RUN_WORK/snapshot/eurooffice"
 tmp=""
 tmp_stamp=""
 tmp_inputs=""
-trap 'rm -rf "$RUN_WORK"; rm -f ${tmp:+"$tmp"} ${tmp_stamp:+"$tmp_stamp"} ${tmp_inputs:+"$tmp_inputs"}' EXIT
+trap 'chmod -R u+w "$RUN_WORK" 2>/dev/null || true; rm -rf "$RUN_WORK"; rm -f ${tmp:+"$tmp"} ${tmp_stamp:+"$tmp_stamp"} ${tmp_inputs:+"$tmp_inputs"}' EXIT
 
 # Snapshot the resolved source directory under the installer's publish lock so
 # an in-flight `install-eurooffice-assets.sh` refresh cannot swap/delete files

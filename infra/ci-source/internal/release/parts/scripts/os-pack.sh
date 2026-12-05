@@ -4,7 +4,26 @@
 # reads. Nothing is written anywhere else. The key file goes in last, so a
 # half-finished run is never taken for a finished pack.
 set -eu
-build="$(mktemp -d "/packs/.build-$PACK.XXXXXX")"
+# Reclaim abandoned per-run build directories left behind by SIGKILL without
+# touching active builds: each live run holds fd 5 locked on <dir>/.active.lock.
+if command -v flock >/dev/null 2>&1; then
+	exec 4>"/packs/.builds-$PACK.lock"
+	flock -x 4
+	for _old in /packs/.build-"$PACK".*; do
+		[ -d "$_old" ] || continue
+		if [ ! -e "$_old/.active.lock" ] || flock -n "$_old/.active.lock" true 2>/dev/null; then
+			chmod -R u+w "$_old" 2>/dev/null || true
+			rm -rf "$_old"
+		fi
+	done
+	build="$(mktemp -d "/packs/.build-$PACK.XXXXXX")"
+	exec 5>"$build/.active.lock"
+	flock -x 5
+	flock -u 4
+	exec 4>&-
+else
+	build="$(mktemp -d "/packs/.build-$PACK.XXXXXX")"
+fi
 trap 'rm -rf "$build"' EXIT
 PACK_OUT_DIR="$build" PACK_WORK_DIR=/work sh "/luna/scripts/build-$PACK-pack.sh"
 [ -s "$build/$PACK_FILE" ] && [ -s "$build/$PACK_FILE.sha256" ] || { echo "$PACK_FILE was not produced" >&2; exit 1; }

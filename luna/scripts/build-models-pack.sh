@@ -54,7 +54,24 @@ check_sum() {
 
 DL="$WORK/download"
 mkdir -p "$DL"
-RUN_WORK="$(mktemp -d "$WORK/run.XXXXXX")"
+if command -v flock >/dev/null 2>&1; then
+	exec 6>"$WORK/.runs.lock"
+	flock -x 6
+	for _old in "$WORK"/run.*; do
+		[ -d "$_old" ] || continue
+		if [ ! -e "$_old/.active.lock" ] || flock -n "$_old/.active.lock" true 2>/dev/null; then
+			chmod -R u+w "$_old" 2>/dev/null || true
+			rm -rf "$_old"
+		fi
+	done
+	RUN_WORK="$(mktemp -d "$WORK/run.XXXXXX")"
+	exec 7>"$RUN_WORK/.active.lock"
+	flock -x 7
+	flock -u 6
+	exec 6>&-
+else
+	RUN_WORK="$(mktemp -d "$WORK/run.XXXXXX")"
+fi
 STAGE="$RUN_WORK/stage/models"
 tmp=""
 tmp_stamp=""

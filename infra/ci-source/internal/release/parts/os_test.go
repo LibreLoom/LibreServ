@@ -365,9 +365,14 @@ func TestPackKeyFollowsPins(t *testing.T) {
 	}
 	dir := packsDir(b)
 	// Legacy one-line .key records without a paired sha256= must miss cache.
-	writeTree(t, dir, map[string]string{d.file: "z", d.file + ".sha256": "h  " + d.file, d.file + ".key": k1 + "\n"})
+	writeTree(t, dir, map[string]string{d.file: "z", d.file + ".sha256": "deadbeef  " + d.file, d.file + ".key": k1 + "\n"})
 	if packCurrent(b, d, k1) {
 		t.Fatal("packCurrent accepted legacy one-line key without paired digest")
+	}
+	// A .key digest that disagrees with .sha256 must also miss cache.
+	writeTree(t, dir, map[string]string{d.file + ".key": k1 + "\nsha256=wrongdigest\n"})
+	if packCurrent(b, d, k1) {
+		t.Fatal("packCurrent accepted key whose digest disagreed with .sha256")
 	}
 	writeTree(t, dir, map[string]string{d.file + ".key": k1 + "\nsha256=deadbeef\n"})
 	if !packCurrent(b, d, k1) || packCurrent(b, d, "other") {

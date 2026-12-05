@@ -288,7 +288,7 @@ from pathlib import Path
 dest = Path(sys.argv[1])
 api_path = dest / "web-apps/apps/api/documents/api.js"
 text = api_path.read_text(encoding="utf-8")
-pattern = re.compile(r"(const\s+ver\s*=\s*'/(\d+\.\d+\.\d+)-)([0-9a-fA-F]+)(';)")
+pattern = re.compile(r"(const\s+ver\s*=\s*'/(\d+\.\d+\.\d+)-)([0-9a-fA-F]+)('\s*;)")
 m = pattern.search(text)
 if not m:
     raise SystemExit(f"ERROR: could not find version segment in {api_path}")
