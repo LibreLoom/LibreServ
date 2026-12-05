@@ -21,7 +21,7 @@ Backup formats, backup keys, retention, and cloud archive behavior are out of sc
 - The auth token does not expire with time. Luna refreshes it every five minutes when possible and immediately after reconnect.
 - Refresh invalidates the old token. Connect may accept the previous token for 60 seconds on the refresh endpoint only, to tolerate a lost response.
 - Unbind, reopen, and explicit revocation invalidate the auth token immediately.
-- The device token survives credential refresh, unbind, reopen, and factory reset; the Connect device row survives unbind. Factory reset clears the local cloud identity and backup tables, so backups after a reset start as a new identity on the account.
+- The device token survives credential refresh, unbind, reopen, and factory reset; the Connect device row survives unbind. Factory reset clears the local cloud identity, backup tables, and cloud key files, so backups after a reset start as a new identity on the account.
 - Off-LAN first-Admin setup requires the full device token, **checked by Luna against its own file**. Connect is not asked, and no separate setup grant or setup key exists.
 - An Admin may **replace or remove** the saved device token in Settings -> About -> Advanced -> Device token, in any Connect state. Both are local-only and make no Connect request: they delete the rolling credential, clear the bound and remote fields, save the state as unbound, and stop the tunnel. Connect still lists the Luna until it is unbound on the website, and the managed marker stays, so a provisioned Luna with a new token may claim an opened pairing window.
 - Physical access to a Luna is ownership. The token is not rotated on resale or handover.
@@ -212,7 +212,7 @@ A rejected auth token stops tunnel and Connect operations and shows a reconnect-
 
 ### Factory reset
 
-Reset keeps the rolling credential, `connect.json`, the device token, and the connect-managed marker, while clearing local Luna data. `db::factory_reset` wipes the database tables, including the cloud identity, keys, and index, so cloud backups after a reset start as a new identity on the account. Reset makes no Connect request and never deletes the only credential while Connect still considers the device bound.
+Reset keeps the rolling credential, `connect.json`, the device token, and the connect-managed marker, while clearing local Luna data. `db::factory_reset` wipes the database tables, including the cloud identity, user keys, and index, and removes the cloud signing seed and backup-key files, so cloud backups after a reset start as a new identity on the account. Reset makes no Connect request and never deletes the only credential while Connect still considers the device bound.
 
 ## First local Admin
 

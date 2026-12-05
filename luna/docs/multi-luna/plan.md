@@ -10,7 +10,7 @@ Replacement workflows, Luna-to-Luna migration, address transfers, cross-Luna rea
 
 Drive key writes and recovery from legacy copies were removed in `d4f33955`. Key publication retries landed in `39956aad`, and `ba542433` removed the Luna web restore cards. Finish the defensive cleanup:
 
-- Keep newly minted signing keys in Luna's system database. The decision about scrubbing legacy drive copies is tracked in the [handoff](../backups/HANDOFF.md).
+- Keep newly minted signing keys in Luna's secrets store (`{data_dir}/cloud-signing-seed`, mode `0600`), not its database. The decision about scrubbing legacy drive copies is tracked in the [handoff](../backups/HANDOFF.md).
 - Remove the daemon's legacy cloud index rebuild routes and callers, along with obsolete identity lookup and request signing on Luna and Connect. Remove signature-based rebinding. Connect must authorize storage against the device linked to the owning Luna.
 - Keep cloud downloads on the website. The customer-facing treatment of earlier backups after a reset or database loss is tracked in the [handoff](../backups/HANDOFF.md).
 
