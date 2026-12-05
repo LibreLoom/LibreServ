@@ -64,11 +64,12 @@ type osPlan struct {
 	// buildID uniquely identifies this invocation's rootfs across osRootfsJob
 	// and osImageJob; packSums pins every pack digest selected at plan/pack
 	// time so a concurrent replacement before unpack cannot be cached under osKey.
-	buildID      string
-	packSums     map[string]string
-	unlockRootfs func()
-	os, inst     osAction
-	decided      bool
+	buildID         string
+	packSums        map[string]string
+	unlockRootfs    func()
+	stopCancelWatch func() bool
+	os, inst        osAction
+	decided         bool
 }
 
 func (pl *osPlan) setPackSum(name, sum string) {
@@ -95,11 +96,44 @@ func (pl *osPlan) packChecksumsString() string {
 	return strings.Join(parts, " ")
 }
 
+// armRootfsCancelRelease releases the rootfs lock if ctx is cancelled in the
+// gap between osRootfsJob finishing and osImageJob starting.
+func (pl *osPlan) armRootfsCancelRelease(ctx context.Context) {
+	pl.mu.Lock()
+	if pl.unlockRootfs == nil {
+		pl.mu.Unlock()
+		return
+	}
+	pl.stopCancelWatch = context.AfterFunc(ctx, pl.releaseRootfsLock)
+	pl.mu.Unlock()
+}
+
+// disarmRootfsCancelRelease stops the gap watcher before osImageJob runs its
+// container so a mid-container cancellation cannot release the lock while
+// Podman is still using /rootfs. Returns false if the lock was already released.
+func (pl *osPlan) disarmRootfsCancelRelease() bool {
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
+	if pl.stopCancelWatch != nil {
+		stopped := pl.stopCancelWatch()
+		pl.stopCancelWatch = nil
+		if !stopped {
+			return false
+		}
+	}
+	return pl.unlockRootfs != nil
+}
+
 func (pl *osPlan) releaseRootfsLock() {
 	pl.mu.Lock()
+	stop := pl.stopCancelWatch
 	unlock := pl.unlockRootfs
+	pl.stopCancelWatch = nil
 	pl.unlockRootfs = nil
 	pl.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
 	if unlock != nil {
 		unlock()
 	}
@@ -179,18 +213,10 @@ func (o *osBuilder) osJobs(b *engine.BuildContext) []engine.Job {
 				if err != nil {
 					return err
 				}
-				stopCleanup := context.AfterFunc(ctx, pl.releaseRootfsLock)
 				pl.mu.Lock()
-				pl.unlockRootfs = func() {
-					stopCleanup()
-					unlock()
-				}
+				pl.unlockRootfs = unlock
 				buildID := pl.buildID
 				pl.mu.Unlock()
-				if ctx.Err() != nil {
-					pl.releaseRootfsLock()
-					return ctx.Err()
-				}
 				packSums := pl.packChecksumsString()
 				spec, err := osRootfsSpecWith(b, buildID, packSums)
 				if err != nil {
@@ -201,6 +227,10 @@ func (o *osBuilder) osJobs(b *engine.BuildContext) []engine.Job {
 					pl.releaseRootfsLock()
 					return err
 				}
+				// Container exited cleanly; arm cancellation cleanup only for
+				// the gap until osImageJob starts (so cancellation during the
+				// container never releases the lock while Podman still uses it).
+				pl.armRootfsCancelRelease(ctx)
 				return nil
 			}},
 		engine.Job{ID: osImageJob, Title: "Luna OS image", Heavy: true, Deps: []string{osRootfsJob},
@@ -208,6 +238,12 @@ func (o *osBuilder) osJobs(b *engine.BuildContext) []engine.Job {
 				defer pl.releaseRootfsLock()
 				if action() != osBuild {
 					return nil
+				}
+				if !pl.disarmRootfsCancelRelease() {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					return fmt.Errorf("rootfs lock was released before image step started")
 				}
 				pl.mu.Lock()
 				buildID := pl.buildID
@@ -577,11 +613,32 @@ func packKey(b *engine.BuildContext, d packDef) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// readPackKeyRecord reads `<pack>.key` in one call, returning the recipe key
+// (line 1) and the optional embedded sha256 digest (line 2: `sha256=<hex>`).
+func readPackKeyRecord(p string) (key, digest string, ok bool) {
+	raw, err := os.ReadFile(p + ".key")
+	if err != nil {
+		return "", "", false
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) == "" {
+		return "", "", false
+	}
+	key = strings.TrimSpace(lines[0])
+	for _, line := range lines[1:] {
+		if d, found := strings.CutPrefix(strings.TrimSpace(line), "sha256="); found && d != "" {
+			digest = d
+			break
+		}
+	}
+	return key, digest, true
+}
+
 // packCurrent reports whether the cached pack was made from key.
 func packCurrent(b *engine.BuildContext, d packDef, key string) bool {
 	p := filepath.Join(packsDir(b), d.file)
-	got, err := os.ReadFile(p + ".key")
-	return err == nil && strings.TrimSpace(string(got)) == key && fileOK(p) && fileOK(p+".sha256")
+	got, _, ok := readPackKeyRecord(p)
+	return ok && got == key && fileOK(p) && fileOK(p+".sha256")
 }
 
 // buildPack makes sure the pack is in packsDir, building it when its key
@@ -595,7 +652,9 @@ func buildPack(ctx context.Context, b *engine.BuildContext, j *engine.JobRun, d 
 	if err != nil {
 		return err
 	}
-	if packCurrent(b, d, key) {
+	p := filepath.Join(packsDir(b), d.file)
+	gotKey, digest, ok := readPackKeyRecord(p)
+	if ok && gotKey == key && fileOK(p) && fileOK(p+".sha256") {
 		j.Logf("%s: up to date (inputs %s)", d.file, key[:12])
 	} else {
 		spec, err := packSpec(b, d, key)
@@ -605,22 +664,26 @@ func buildPack(ctx context.Context, b *engine.BuildContext, j *engine.JobRun, d 
 		if err := j.Container(ctx, spec); err != nil {
 			return err
 		}
+		gotKey, digest, ok = readPackKeyRecord(p)
 	}
-	// Pin the digest produced for this exact recipe key so osRootfsJob/05.frag
-	// rejects a pack replaced by a concurrent release build before unpack.
-	if !packCurrent(b, d, key) {
+	// Pin the digest paired atomically inside `<pack>.key` for this recipe key
+	// so osRootfsJob/05.frag rejects a pack replaced before unpack.
+	if !ok || gotKey != key {
 		return fmt.Errorf("%s changed while preparing pack for inputs %s", d.file, key[:12])
 	}
-	raw, err := os.ReadFile(filepath.Join(packsDir(b), d.file+".sha256"))
-	if err != nil {
-		return err
-	}
-	fields := strings.Fields(string(raw))
-	if len(fields) == 0 {
-		return fmt.Errorf("%s.sha256 is empty", d.file)
+	if digest == "" {
+		raw, err := os.ReadFile(p + ".sha256")
+		if err != nil {
+			return err
+		}
+		fields := strings.Fields(string(raw))
+		if len(fields) == 0 {
+			return fmt.Errorf("%s.sha256 is empty", d.file)
+		}
+		digest = fields[0]
 	}
 	if pl != nil {
-		pl.setPackSum(d.name, fields[0])
+		pl.setPackSum(d.name, digest)
 	}
 	return nil
 }

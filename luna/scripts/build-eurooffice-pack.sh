@@ -78,21 +78,30 @@ trap 'rm -rf "$RUN_WORK"; [ -z "$tmp" ] || rm -f "$tmp"' EXIT
 # a live dev pack or following a bare symlink into the source).
 snapshot_pack() {
 	_src="$1"
-	_lock="$(dirname "$_src")/.eurooffice.publish.lock"
 	rm -rf "$RUN_WORK/snapshot"
 	mkdir -p "$RUN_WORK/snapshot"
+	_target="$(CDPATH= cd -- "$_src" 2>/dev/null && pwd -P)" || {
+		printf '%s' "$_src" > "$RUN_WORK/snapshot.missing"
+		return 2
+	}
+	_lock_dir="$(dirname "$_target")"
+	_lock="$_lock_dir/.eurooffice.publish.lock"
 	copy_resolved() {
 		_real="$(CDPATH= cd -- "$_src" 2>/dev/null && pwd -P)" || {
 			printf '%s' "$_src" > "$RUN_WORK/snapshot.missing"
 			return 2
 		}
+		if [ "$_real" != "$_target" ]; then
+			printf '%s' "$_src (target moved)" > "$RUN_WORK/snapshot.missing"
+			return 2
+		fi
 		if _m="$(pack_missing "$_real")"; then
 			printf '%s' "$_m" > "$RUN_WORK/snapshot.missing"
 			return 2
 		fi
 		cp -a "$_real" "$STAGE_PACK"
 	}
-	if [ -d "$(dirname "$_src")" ] && [ -w "$(dirname "$_src")" ] && command -v flock >/dev/null 2>&1; then
+	if [ -d "$_lock_dir" ] && [ -w "$_lock_dir" ] && command -v flock >/dev/null 2>&1; then
 		(
 			exec 9>"$_lock"
 			flock -s 9

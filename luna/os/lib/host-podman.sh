@@ -127,6 +127,11 @@ luna_os_image_current() {
 		packs=*) _recorded_packs="${_recorded_packs#packs=}" ;;
 		*) return 1 ;;
 	esac
+	if [ -n "${LUNA_PACKS_DIR:-}" ]; then
+		for _p in eurooffice-pack.tar.zst drawio-pack.tar.zst models-pack.tar.zst; do
+			[ -s "$_packs_dir/$_p" ] && [ -s "$_packs_dir/$_p.sha256" ] || return 1
+		done
+	fi
 	_want_packs="$(luna_expected_pack_checksums "$_packs_dir")"
 	for _want in $_want_packs; do
 		case " $_recorded_packs " in

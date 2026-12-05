@@ -364,6 +364,9 @@ AT_FDCWD = -100
 RENAME_EXCHANGE = 2
 
 def make_writable_and_rmtree(root):
+    if os.path.islink(root) or not os.path.isdir(root):
+        os.unlink(root)
+        return
     for dirpath, dirnames, filenames in os.walk(root):
         try:
             os.chmod(dirpath, os.stat(dirpath).st_mode | stat.S_IWUSR | stat.S_IXUSR)
