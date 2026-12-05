@@ -65,13 +65,31 @@ if [ -n "${EXPECTED_PACK_CHECKSUMS:-}" ]; then
 fi
 sh "$OSDIR/build/validate-rootfs.sh" "$ROOTFS"
 mkdir -p "$OUT"
-# Scratch space for the raw image: unique per invocation next to the output so
-# it never fills the container's small writable layer or collides across runs.
-RAW="$(mktemp "$OUT/.luna-os-$ARCH.img.XXXXXX")"
-IMGTMP="$(mktemp "$OUT/.$NAME.XXXXXX")"
-SHATMP="$(mktemp "$OUT/.$NAME.sha256.XXXXXX")"
-INTMP="$(mktemp "$OUT/.$NAME.inputs.XXXXXX")"
-trap 'rm -f "$RAW" "$IMGTMP" "$SHATMP" "$INTMP"' EXIT
+# Scratch space for the raw image: inside a lock-protected per-run directory on
+# OUT's filesystem so it never fills the container's writable layer and any
+# SIGKILLed run's temporaries are reclaimed on the next invocation.
+if command -v flock >/dev/null 2>&1; then
+	exec 6>"$OUT/.image-tmp-$ARCH.lock"
+	flock -x 6
+	for _old in "$OUT"/.tmp-image-"$ARCH".*; do
+		[ -d "$_old" ] || continue
+		if [ ! -e "$_old/.active.lock" ] || flock -n "$_old/.active.lock" true 2>/dev/null; then
+			rm -rf "$_old"
+		fi
+	done
+	TMPDIR_RUN="$(mktemp -d "$OUT/.tmp-image-$ARCH.XXXXXX")"
+	exec 7>"$TMPDIR_RUN/.active.lock"
+	flock -x 7
+	flock -u 6
+	exec 6>&-
+else
+	TMPDIR_RUN="$(mktemp -d "$OUT/.tmp-image-$ARCH.XXXXXX")"
+fi
+RAW="$TMPDIR_RUN/luna-os-$ARCH.img"
+IMGTMP="$TMPDIR_RUN/$NAME"
+SHATMP="$TMPDIR_RUN/$NAME.sha256"
+INTMP="$TMPDIR_RUN/$NAME.inputs"
+trap 'rm -rf "$TMPDIR_RUN"' EXIT
 
 truncate -s "${SIZE_MB}M" "$RAW"
 # e2fsprogs >= 1.47.4 requires a UUID for hash_seed (bare integers are rejected).
@@ -117,16 +135,15 @@ if [ -n "${OS_INPUT_HASH:-}" ]; then
 		printf 'packs=%s\n' "$_rootfs_packs"
 	} > "$INTMP"
 fi
-chmod 0644 "$IMGTMP" "$SHATMP" "$INTMP"
-# Invalidate the completion stamp (.inputs) before replacing the image, then
+chmod 0644 "$IMGTMP" "$SHATMP"
+# Invalidate completion and checksum sidecars before replacing the image, then
 # publish the image, checksum, and finally .inputs so an interrupted publish
-# can never leave a stale .inputs matching an updated image.
-rm -f "$OUT/$NAME.inputs"
+# can never leave a stale sidecar matching an updated image.
+rm -f "$OUT/$NAME.inputs" "$OUT/$NAME.sha256"
 mv -f "$IMGTMP" "$OUT/$NAME"
 mv -f "$SHATMP" "$OUT/$NAME.sha256"
 if [ -n "${OS_INPUT_HASH:-}" ]; then
+	chmod 0644 "$INTMP"
 	mv -f "$INTMP" "$OUT/$NAME.inputs"
-else
-	rm -f "$INTMP"
 fi
 printf 'built %s (%s MiB slot, %s bytes zstd, sha256 %s)\n' "$OUT/$NAME" "$SIZE_MB" "$(wc -c < "$OUT/$NAME" | tr -d ' ')" "$SHA"

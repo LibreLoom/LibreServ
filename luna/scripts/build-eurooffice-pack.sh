@@ -86,10 +86,7 @@ else
 	RUN_WORK="$(mktemp -d "$WORK/run.XXXXXX")"
 fi
 STAGE_PACK="$RUN_WORK/snapshot/eurooffice"
-tmp=""
-tmp_stamp=""
-tmp_inputs=""
-trap 'chmod -R u+w "$RUN_WORK" 2>/dev/null || true; rm -rf "$RUN_WORK"; rm -f ${tmp:+"$tmp"} ${tmp_stamp:+"$tmp_stamp"} ${tmp_inputs:+"$tmp_inputs"}' EXIT
+trap 'chmod -R u+w "$RUN_WORK" 2>/dev/null || true; rm -rf "$RUN_WORK"' EXIT
 
 # Snapshot the resolved source directory under the installer's publish lock so
 # an in-flight `install-eurooffice-assets.sh` refresh cannot swap/delete files
@@ -158,11 +155,31 @@ python3 "$ROOT/scripts/dedupe-office-fonts.py" "$STAGE_PACK"
 sh "$ROOT/scripts/precompress-pack.sh" "$STAGE_PACK"
 
 mkdir -p "$OUT"
+# Keep output temporaries inside a lock-protected directory on OUT's filesystem
+# so SIGKILLed runs are reclaimed on the next invocation.
+if command -v flock >/dev/null 2>&1; then
+	exec 6>"$OUT/.eurooffice-tmp.lock"
+	flock -x 6
+	for _old in "$OUT"/.tmp-eurooffice.*; do
+		[ -d "$_old" ] || continue
+		if [ ! -e "$_old/.active.lock" ] || flock -n "$_old/.active.lock" true 2>/dev/null; then
+			rm -rf "$_old"
+		fi
+	done
+	OUT_TMP="$(mktemp -d "$OUT/.tmp-eurooffice.XXXXXX")"
+	exec 8>"$OUT_TMP/.active.lock"
+	flock -x 8
+	flock -u 6
+	exec 6>&-
+else
+	OUT_TMP="$(mktemp -d "$OUT/.tmp-eurooffice.XXXXXX")"
+fi
+trap 'chmod -R u+w "$RUN_WORK" 2>/dev/null || true; rm -rf "$RUN_WORK" "$OUT_TMP"' EXIT
 echo "Packing $STAGE_PACK -> $TARBALL (help dirs excluded)…"
 tmp_tar="$RUN_WORK/eurooffice.tar"
-tmp="$(mktemp "$TARBALL.tmp.XXXXXX")"
-tmp_stamp="$(mktemp "$STAMP.tmp.XXXXXX")"
-tmp_inputs="$(mktemp "$TARBALL.inputs.tmp.XXXXXX")"
+tmp="$OUT_TMP/eurooffice-pack.tar.zst"
+tmp_stamp="$OUT_TMP/eurooffice-pack.tar.zst.sha256"
+tmp_inputs="$OUT_TMP/eurooffice-pack.tar.zst.inputs"
 # Pack the eurooffice/ dir itself so the tarball is self-describing and
 # unpacks straight into the image's pack root (/usr/share/luna).
 # *.js.map files are debug-only (browser devtools); ServeDir never serves a
@@ -195,7 +212,7 @@ printf '%s  %s\n' "$_sha" "$(basename "$TARBALL")" >"$tmp_stamp"
 # cannot leave mismatched archive/checksum/inputs sidecars.
 publish_pack() {
 	chmod 0644 "$tmp" "$tmp_stamp" "$tmp_inputs"
-	rm -f "$TARBALL.inputs"
+	rm -f "$TARBALL.inputs" "$STAMP"
 	mv -f "$tmp" "$TARBALL"
 	mv -f "$tmp_stamp" "$STAMP"
 	mv -f "$tmp_inputs" "$TARBALL.inputs"
@@ -209,9 +226,6 @@ if command -v flock >/dev/null 2>&1; then
 else
 	publish_pack
 fi
-tmp=""
-tmp_stamp=""
-tmp_inputs=""
 
 _size="$(du -h "$TARBALL" | awk '{print $1}')"
 echo "built $TARBALL ($_size)"

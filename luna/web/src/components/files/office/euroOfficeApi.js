@@ -18,9 +18,6 @@ export const EUROOFFICE_API_SRC = "/eurooffice/web-apps/apps/api/documents/api.j
 // The worker lives inside the pack: x2t.js resolves x2t.wasm relative to the
 // worker script's directory, so they must sit side by side.
 const WORKER_SRC = "/eurooffice/x2t/office-x2t-worker.js";
-// Everything the in-browser converter needs from the pack — checked when a
-// conversion fails so a half-installed pack isn't blamed on the file.
-const CONVERTER_ASSETS = [WORKER_SRC, "/eurooffice/x2t/x2t.js", "/eurooffice/x2t/x2t.wasm"];
 
 const LUNA_UNREACHABLE =
   "Couldn't reach Luna. Check this device's connection and try again.";
@@ -246,7 +243,27 @@ export async function createEuroOfficeSession(driveId, path, source = driveSourc
 
 // ---------- x2t.wasm conversion (Web Worker) ----------
 
+/**
+ * Extract the `/eurooffice` or `/eurooffice/<ver>` base prefix from a session's
+ * `api_url`, falling back to `/eurooffice` when unversioned or omitted.
+ * @param {string} [apiUrl]
+ */
+function packBaseFromApiUrl(apiUrl) {
+  if (typeof apiUrl === "string") {
+    const m = apiUrl.match(/^(\/eurooffice(?:\/[^/]+)?)\/web-apps\/apps\/api\/documents\/api\.js$/);
+    if (m) return m[1];
+  }
+  return "/eurooffice";
+}
+
+/** @param {string} [apiUrl] */
+function converterAssets(apiUrl) {
+  const base = packBaseFromApiUrl(apiUrl);
+  return [`${base}/x2t/office-x2t-worker.js`, `${base}/x2t/x2t.js`, `${base}/x2t/x2t.wasm`];
+}
+
 let worker = null;
+let workerSrc = /** @type {string | null} */ (null);
 let workerSeq = 0;
 const workerWait = new Map();
 // A wasm abort kills the worker silently — any request in flight must fail
@@ -260,6 +277,7 @@ function killWorker() {
     // already gone
   }
   worker = null;
+  workerSrc = null;
 }
 
 function failAll(data) {
@@ -267,9 +285,13 @@ function failAll(data) {
   workerWait.clear();
 }
 
-function x2tWorker() {
-  if (worker) return worker;
-  worker = new Worker(WORKER_SRC);
+/** @param {string} [apiUrl] */
+function x2tWorker(apiUrl) {
+  const nextSrc = apiUrl ? `${packBaseFromApiUrl(apiUrl)}/x2t/office-x2t-worker.js` : WORKER_SRC;
+  if (worker && workerSrc === nextSrc) return worker;
+  if (worker) killWorker();
+  worker = new Worker(nextSrc);
+  workerSrc = nextSrc;
   worker.onmessage = (e) => {
     if (e.data?.id === -1) {
       // Boot/abort failure — fail every pending conversion and drop the
@@ -293,11 +315,14 @@ function x2tWorker() {
 
 /**
  * Start the converter's worker now so its wasm download and compile overlap
- * with other work. Safe to call repeatedly; every editor type shares it.
+ * with other work. Safe to call repeatedly; respawns if the pack version moved
+ * and no conversion is currently in flight.
+ * @param {string} [apiUrl]
  */
-export function prewarmOfficeConverter() {
+export function prewarmOfficeConverter(apiUrl) {
   try {
-    x2tWorker();
+    if (workerWait.size > 0) return;
+    x2tWorker(apiUrl);
   } catch {
     // No Worker support: the first conversion reports it.
   }
@@ -308,11 +333,12 @@ export function prewarmOfficeConverter() {
  * @param {string} inName  e.g. "in.docx" or "Editor.bin"
  * @param {string} outName e.g. "Editor.bin" or "out.docx"
  * @param {Uint8Array} bytes
+ * @param {string} [apiUrl]
  * @returns {Promise<{ out: Uint8Array, media: Record<string, Uint8Array> }>}
  */
 let workerChain = Promise.resolve();
 
-export function x2tConvert(inName, outName, bytes) {
+export function x2tConvert(inName, outName, bytes, apiUrl) {
   // Serialize conversions — the worker's cleanWork() wipes its whole
   // /working FS per request, so concurrent calls would corrupt each other.
   const run = () =>
@@ -338,7 +364,7 @@ export function x2tConvert(inName, outName, bytes) {
         bytes instanceof Uint8Array
           ? bytes.slice()
           : new Uint8Array(bytes.slice ? bytes.slice(0) : bytes);
-      x2tWorker().postMessage(
+      x2tWorker(apiUrl).postMessage(
         { id, op: "convert", inName, outName, input: payload },
         [payload.buffer],
       );
@@ -415,12 +441,12 @@ export async function ensureOfficeBundle(driveId, path, session, source = driveS
 
   // Boot the converter (x2t.wasm download + compile) while the file itself
   // downloads — they used to run one after the other.
-  prewarmOfficeConverter();
+  prewarmOfficeConverter(session?.api_url);
   const bytes = await source.fetchBytes(driveId, path);
   const src = new Uint8Array(bytes);
   let conv;
   try {
-    conv = await x2tConvert(`in.${session.file_type}`, "Editor.bin", src);
+    conv = await x2tConvert(`in.${session.file_type}`, "Editor.bin", src, session?.api_url);
   } catch (err) {
     if (/** @type {any} */ (import.meta).env?.DEV) {
       console.error("[eurooffice] open conversion failed:", err);
@@ -428,7 +454,9 @@ export async function ensureOfficeBundle(driveId, path, session, source = driveS
     // The converter is pack assets too — probe them before blaming the
     // file, so a missing/half-installed pack reports as unavailable and a
     // dead connection as unreachable instead of "damaged file".
-    const states = await Promise.all(CONVERTER_ASSETS.map((src) => packAssetState(src)));
+    const states = await Promise.all(
+      converterAssets(session?.api_url).map((s) => packAssetState(s)),
+    );
     if (states.includes("unreachable")) throw new Error(LUNA_UNREACHABLE);
     if (states.includes("missing")) {
       throw new EuroOfficeUnavailableError(
@@ -516,7 +544,7 @@ export async function saveEuroOfficeDocument(
   const ext = session.file_type;
   let conv;
   try {
-    conv = await x2tConvert("Editor.bin", `out.${ext}`, bytes);
+    conv = await x2tConvert("Editor.bin", `out.${ext}`, bytes, session?.api_url);
   } catch (err) {
     if (/** @type {any} */ (import.meta).env?.DEV) {
       console.error("[eurooffice] save conversion failed:", err);
@@ -590,10 +618,14 @@ const DOWNLOAD_AS_MIMES = {
 /**
  * Serialize the live document, convert it to `outExt` via x2t, and trigger
  * a browser file download.
+ * @param {HTMLIFrameElement | null} iframe
+ * @param {string} fileName
+ * @param {string} outExt
+ * @param {string} [apiUrl]
  */
-export async function downloadEuroOfficeDocument(iframe, fileName, outExt) {
+export async function downloadEuroOfficeDocument(iframe, fileName, outExt, apiUrl) {
   const bytes = nativeGetFileBytes(iframe);
-  const conv = await x2tConvert("Editor.bin", `download.${outExt}`, bytes);
+  const conv = await x2tConvert("Editor.bin", `download.${outExt}`, bytes, apiUrl);
   const base = fileName.replace(/\.[^.]+$/, "") || "document";
   const blob = new Blob([/** @type {BlobPart} */ (conv.out)], {
     type: DOWNLOAD_AS_MIMES[outExt] ?? "application/octet-stream",
@@ -611,8 +643,11 @@ export async function downloadEuroOfficeDocument(iframe, fileName, outExt) {
  * Download As menu entries produce real browser downloads. Unknown or absent
  * file types defer to the original implementation (which surfaces the
  * editor's own error). Installs once per editor instance.
+ * @param {HTMLIFrameElement | null} iframe
+ * @param {string} fileName
+ * @param {string} [apiUrl]
  */
-export function patchEuroOfficeDownloadAs(iframe, fileName) {
+export function patchEuroOfficeDownloadAs(iframe, fileName, apiUrl) {
   const api = /** @type {any} */ (iframe?.contentWindow)?.Asc?.editor;
   if (!api || api.__lunaDownloadPatched || typeof api.asc_DownloadAs !== "function") return;
   const original = api.asc_DownloadAs.bind(api);
@@ -627,7 +662,7 @@ export function patchEuroOfficeDownloadAs(iframe, fileName) {
       original(options);
       return;
     }
-    downloadEuroOfficeDocument(iframe, fileName, ext).catch((err) => {
+    downloadEuroOfficeDocument(iframe, fileName, ext, apiUrl).catch((err) => {
       if (/** @type {any} */ (import.meta).env?.DEV) {
         console.error("[eurooffice] download-as failed:", err);
       }

@@ -742,6 +742,47 @@ describe("ensureOfficeBundle", () => {
       ensureOfficeBundle("d1", "a/Letter.rtf", session),
     ).rejects.toThrow("couldn't convert this file");
   });
+
+  it("respawns the x2t worker at the session's versioned pack URL when api_url changes", async () => {
+    /** @type {string[]} */
+    const spawned = [];
+    let terminated = 0;
+    class TrackingWorker extends MockWorker {
+      /** @param {string} url */
+      constructor(url) {
+        super();
+        spawned.push(url);
+      }
+      terminate() {
+        terminated += 1;
+      }
+    }
+    const prevWorker = globalThis.Worker;
+    globalThis.Worker = /** @type {any} */ (TrackingWorker);
+    MockWorker.fail = null;
+    MockWorker.reply = { out: new Uint8Array([7, 7, 7]), media: {} };
+    try {
+      await x2tConvert(
+        "in.docx",
+        "Editor.bin",
+        new Uint8Array([1, 2]),
+        "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js",
+      );
+      await x2tConvert(
+        "in.docx",
+        "Editor.bin",
+        new Uint8Array([1, 2]),
+        "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js",
+      );
+      expect(spawned).toEqual([
+        "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/x2t/office-x2t-worker.js",
+        "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/x2t/office-x2t-worker.js",
+      ]);
+      expect(terminated).toBeGreaterThanOrEqual(1);
+    } finally {
+      globalThis.Worker = prevWorker;
+    }
+  });
 });
 
 describe("saveEuroOfficeDocument source roundtrip", () => {

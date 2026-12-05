@@ -778,7 +778,7 @@ export default function EuroOfficeHost({
           if (!api) return false;
           patchEuroOfficeReconnect(iframe);
           patchEuroOfficeSaveState(iframe);
-          patchEuroOfficeDownloadAs(iframe, name);
+          patchEuroOfficeDownloadAs(iframe, name, session?.api_url);
           // Peer save notices — a peer's completed save persisted the live
           // doc. Record the snapshot index and let the autosave tick clear
           // our dirty flag once our state is verifiably inside it; a
@@ -849,7 +849,7 @@ export default function EuroOfficeHost({
                 const live = /** @type {HTMLIFrameElement | null} */ (
                   mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null
                 );
-                await downloadEuroOfficeDocument(live, name, ext);
+                await downloadEuroOfficeDocument(live, name, ext, session?.api_url);
                 return null;
               },
             },

@@ -16,7 +16,43 @@ DEBIAN_IMAGE="${DEBIAN_IMAGE:-docker.io/library/debian@sha256:2c037a04925515fdd6
 ISO="$OUT/luna-rapidinstall-$ARCH.iso"
 
 luna_need_podman
-[ -s "$OUT/luna-os-$ARCH.img.zst" ] || luna_die "missing $OUT/luna-os-$ARCH.img.zst: run os/make-image.sh first"
+# Snapshot the image and its checksum under make-image.sh's lock so a concurrent
+# image publish cannot swap files between iso.sh's checksum verification and xorriso.
+mkdir -p "$OUT"
+if command -v flock >/dev/null 2>&1; then
+	exec 6>"$OUT/.payload-$ARCH.lock"
+	flock -x 6
+	for _old in "$OUT"/.payload-"$ARCH".*; do
+		[ -d "$_old" ] || continue
+		if [ ! -e "$_old/.active.lock" ] || flock -n "$_old/.active.lock" true 2>/dev/null; then
+			rm -rf "$_old"
+		fi
+	done
+	PAYLOAD_DIR="$(mktemp -d "$OUT/.payload-$ARCH.XXXXXX")"
+	chmod 0755 "$PAYLOAD_DIR"
+	exec 7>"$PAYLOAD_DIR/.active.lock"
+	flock -x 7
+	flock -u 6
+	exec 6>&-
+else
+	PAYLOAD_DIR="$(mktemp -d "$OUT/.payload-$ARCH.XXXXXX")"
+	chmod 0755 "$PAYLOAD_DIR"
+fi
+trap 'rm -rf "$PAYLOAD_DIR"' EXIT
+copy_payload() {
+	[ -s "$OUT/luna-os-$ARCH.img.zst" ] && [ -s "$OUT/luna-os-$ARCH.img.zst.sha256" ] \
+		|| luna_die "missing $OUT/luna-os-$ARCH.img.zst (or .sha256): run os/make-image.sh first"
+	cp "$OUT/luna-os-$ARCH.img.zst" "$OUT/luna-os-$ARCH.img.zst.sha256" "$PAYLOAD_DIR/"
+}
+if command -v flock >/dev/null 2>&1; then
+	(
+		exec 8>"$OUT/.luna-image-$ARCH.lock"
+		flock -s 8
+		copy_payload
+	)
+else
+	copy_payload
+fi
 
 IMAGE="$(luna_build_image iso "$OSDIR/build/Containerfile.iso" "DEBIAN_IMAGE=$DEBIAN_IMAGE")"
 podman volume exists "$LUNA_ISO_CACHE_VOLUME" || podman volume create "$LUNA_ISO_CACHE_VOLUME" >/dev/null
@@ -24,7 +60,7 @@ podman volume exists "$LUNA_ISO_CACHE_VOLUME" || podman volume create "$LUNA_ISO
 echo "==> rapidinstall ISO"
 podman run --rm --security-opt label=disable --memory "$LUNA_BUILD_MEMORY" \
 	-v "$OSDIR:/luna/os:ro" \
-	-v "$OUT:/payload:ro" \
+	-v "$PAYLOAD_DIR:/payload:ro" \
 	-v "$OUT:/out" \
 	-v "$LUNA_ISO_CACHE_VOLUME:/cache" \
 	-e ARCH="$ARCH" -e DEBIAN_IMAGE="$DEBIAN_IMAGE" -e LUNA_LIVE_REFRESH="${LUNA_LIVE_REFRESH:-}" \

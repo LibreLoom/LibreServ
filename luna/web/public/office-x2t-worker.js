@@ -7,7 +7,16 @@
 // global `Module` object, which must exist before importScripts runs.
 /* global importScripts */
 
-const PACK = "/eurooffice";
+// Derive the pack root from this worker's own URL (/eurooffice/<ver>/x2t/...
+// or /eurooffice/x2t/...) so fonts-manifest.json and core-fonts/* stay pinned
+// to the same pack version as the worker.
+const PACK = (() => {
+  try {
+    return new URL("..", self.location.href).pathname.replace(/\/$/, "") || "/eurooffice";
+  } catch {
+    return "/eurooffice";
+  }
+})();
 
 self.Module = {
   onRuntimeInitialized: () => {},
