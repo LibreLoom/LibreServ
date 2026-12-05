@@ -377,6 +377,36 @@ export function x2tConvert(inName, outName, bytes, apiUrl) {
   return p;
 }
 
+const retiredPackBases = new Set();
+
+/**
+ * Convert for an already-open session (save / download). Uses the session's
+ * versioned converter while that pack version is still live; if the pack
+ * updated on Luna after the document opened (so the old versioned URL now
+ * 404s), falls back to the unversioned `/eurooffice/x2t/` worker (which lunad
+ * serves with `Cache-Control: no-cache`) so live edits can still be saved or
+ * downloaded without reloading the editor.
+ * @param {string} inName
+ * @param {string} outName
+ * @param {Uint8Array} bytes
+ * @param {string} [apiUrl]
+ */
+async function x2tConvertForLiveSession(inName, outName, bytes, apiUrl) {
+  const base = packBaseFromApiUrl(apiUrl);
+  if (base === "/eurooffice" || retiredPackBases.has(base)) {
+    return await x2tConvert(inName, outName, bytes);
+  }
+  try {
+    return await x2tConvert(inName, outName, bytes, apiUrl);
+  } catch (err) {
+    if (!(await isEuroOfficeApiUrlCurrent(apiUrl))) {
+      retiredPackBases.add(base);
+      return await x2tConvert(inName, outName, bytes);
+    }
+    throw err;
+  }
+}
+
 // ---------- bundle (converted document storage on lunad) ----------
 
 /**
@@ -544,7 +574,7 @@ export async function saveEuroOfficeDocument(
   const ext = session.file_type;
   let conv;
   try {
-    conv = await x2tConvert("Editor.bin", `out.${ext}`, bytes, session?.api_url);
+    conv = await x2tConvertForLiveSession("Editor.bin", `out.${ext}`, bytes, session?.api_url);
   } catch (err) {
     if (/** @type {any} */ (import.meta).env?.DEV) {
       console.error("[eurooffice] save conversion failed:", err);
@@ -625,7 +655,7 @@ const DOWNLOAD_AS_MIMES = {
  */
 export async function downloadEuroOfficeDocument(iframe, fileName, outExt, apiUrl) {
   const bytes = nativeGetFileBytes(iframe);
-  const conv = await x2tConvert("Editor.bin", `download.${outExt}`, bytes, apiUrl);
+  const conv = await x2tConvertForLiveSession("Editor.bin", `download.${outExt}`, bytes, apiUrl);
   const base = fileName.replace(/\.[^.]+$/, "") || "document";
   const blob = new Blob([/** @type {BlobPart} */ (conv.out)], {
     type: DOWNLOAD_AS_MIMES[outExt] ?? "application/octet-stream",

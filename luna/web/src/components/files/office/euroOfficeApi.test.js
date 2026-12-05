@@ -12,6 +12,7 @@ import {
   x2tConvert,
   ensureOfficeBundle,
   saveEuroOfficeDocument,
+  downloadEuroOfficeDocument,
   EuroOfficeUnavailableError,
 } from "./euroOfficeApi.js";
 import { apiFetch, putBinary } from "../../../lib/api.js";
@@ -799,6 +800,7 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
   });
 
   afterEach(() => {
+    vi.mocked(apiFetch).mockReset();
     vi.mocked(putBinary).mockReset();
     MockWorker.fail = null;
     MockWorker.reply = { out: new Uint8Array([7, 7, 7]), media: {} };
@@ -830,6 +832,72 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
       expect(opts?.headers?.["X-Office-Token"]).toBe("jwt-1");
     }
     expect(String(puts[puts.length - 1][0])).toContain("Editor.bin?coverage=7");
+  });
+
+  it("falls back to the unversioned x2t worker on save and download if the session's pack rolled", async () => {
+    const staleUrl =
+      "/eurooffice/9.3.4-deadbeefdeadbeefdeadbeefdeadbeef/web-apps/apps/api/documents/api.js";
+    /** @type {string[]} */
+    const spawned = [];
+    class PackRollWorker {
+      /** @param {string} url */
+      constructor(url) {
+        this.url = url;
+        this.onmessage = null;
+        this.onerror = null;
+        spawned.push(url);
+      }
+      postMessage(msg, transfer) {
+        for (const buf of transfer ?? []) buf.transfer?.();
+        queueMicrotask(() => {
+          if (this.url.includes("deadbeef")) {
+            this.onerror?.({ message: "404" });
+          } else {
+            this.onmessage?.({
+              data: { id: msg.id, ok: true, out: new Uint8Array([4, 2]), media: {} },
+            });
+          }
+        });
+      }
+      terminate() {}
+    }
+    globalThis.Worker = /** @type {any} */ (PackRollWorker);
+    vi.mocked(apiFetch).mockResolvedValueOnce(new Response(null, { status: 404 }));
+    const saveFile = vi.fn(async () => {});
+    const source = /** @type {any} */ ({ saveFile });
+
+    await expect(
+      saveEuroOfficeDocument(
+        iframe,
+        "d1",
+        { ...session, api_url: staleUrl },
+        "Report.docx",
+        "docs",
+        1,
+        source,
+      ),
+    ).resolves.toEqual({ bytes: 2 });
+    expect(spawned).toEqual([
+      "/eurooffice/9.3.4-deadbeefdeadbeefdeadbeefdeadbeef/x2t/office-x2t-worker.js",
+      "/eurooffice/x2t/office-x2t-worker.js",
+    ]);
+
+    // Subsequent download for the same stale session reuses the unversioned
+    // worker directly without thrashing back to the retired URL.
+    const createSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test");
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    try {
+      await downloadEuroOfficeDocument(iframe, "Report.docx", "docx", staleUrl);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(spawned).toHaveLength(2);
+    } finally {
+      clickSpy.mockRestore();
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
   });
 });
 

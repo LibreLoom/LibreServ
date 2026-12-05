@@ -136,8 +136,28 @@ truncate -s 256M "$ASSETS"
 mkfs.vfat -F 32 -n LUNAASSETS "$ASSETS" >/dev/null
 
 echo "==> hybrid ISO (BIOS + UEFI)"
-TMP_ISO="$OUT/.luna-rapidinstall-$ARCH.iso.tmp"
-rm -f "$TMP_ISO" "$ISO"
+# Write the ISO to a lock-protected per-run directory on OUT's filesystem so
+# concurrent runs never collide on a shared temp name, an existing ISO stays
+# intact if grub-mkrescue fails, and SIGKILLed runs are reclaimed next run.
+if command -v flock >/dev/null 2>&1; then
+	exec 6>"$OUT/.iso-tmp-$ARCH.lock"
+	flock -x 6
+	for _old in "$OUT"/.tmp-iso-"$ARCH".*; do
+		[ -d "$_old" ] || continue
+		if [ ! -e "$_old/.active.lock" ] || flock -n "$_old/.active.lock" true 2>/dev/null; then
+			rm -rf "$_old"
+		fi
+	done
+	ISO_TMPDIR="$(mktemp -d "$OUT/.tmp-iso-$ARCH.XXXXXX")"
+	exec 7>"$ISO_TMPDIR/.active.lock"
+	flock -x 7
+	flock -u 6
+	exec 6>&-
+else
+	ISO_TMPDIR="$(mktemp -d "$OUT/.tmp-iso-$ARCH.XXXXXX")"
+fi
+trap 'rm -rf "$ISO_TMPDIR"' EXIT
+TMP_ISO="$ISO_TMPDIR/luna-rapidinstall-$ARCH.iso"
 # grub-mkrescue adds the BIOS El Torito image, the EFI image and the hybrid
 # MBR/GPT; everything after -- goes to xorriso. It puts its EFI partition at
 # 2, so LUNAASSETS is partition 3, as before.
@@ -151,5 +171,6 @@ grub-mkrescue -o "$TMP_ISO" --product-name="Luna rapidinstall" \
 	$(tr '\n' ' ' <"$GRAFTS") >"$WORK/mkrescue.log" 2>&1 \
 	|| { tail -30 "$WORK/mkrescue.log" >&2; die "grub-mkrescue failed"; }
 
+chmod 0644 "$TMP_ISO"
 mv -f "$TMP_ISO" "$ISO"
 printf 'built %s (%s bytes, volume %s)\n' "$ISO" "$(wc -c <"$ISO" | tr -d ' ')" "$VOLID"

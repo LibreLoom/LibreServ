@@ -213,6 +213,37 @@ describe("EuroOfficeHost source plumbing", () => {
     expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenNthCalledWith(2, newUrl);
   });
 
+  it("retries once with a fresh session if a versioned pack rolls during bundle preparation", async () => {
+    const oldUrl = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
+    const newUrl = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";
+    vi.mocked(createEuroOfficeSession)
+      .mockResolvedValueOnce(session({ api_url: oldUrl }))
+      .mockResolvedValueOnce(session({ api_url: newUrl }));
+    vi.mocked(ensureOfficeBundle).mockRejectedValueOnce(new EuroOfficeUnavailableError());
+    const onUnavailable = vi.fn();
+    render(
+      <EuroOfficeHost driveId="d1" path="docs/Report.docx" onUnavailable={onUnavailable} />,
+    );
+    await waitFor(() => expect(lastEditor()).toBeTruthy());
+    expect(onUnavailable).not.toHaveBeenCalled();
+    expect(vi.mocked(ensureOfficeBundle)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(ensureOfficeBundle)).toHaveBeenNthCalledWith(
+      1,
+      "d1",
+      "docs/Report.docx",
+      expect.objectContaining({ api_url: oldUrl }),
+      driveSource,
+    );
+    expect(vi.mocked(ensureOfficeBundle)).toHaveBeenNthCalledWith(
+      2,
+      "d1",
+      "docs/Report.docx",
+      expect.objectContaining({ api_url: newUrl }),
+      driveSource,
+    );
+    expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenCalledWith(newUrl);
+  });
+
   it("reuses a refreshed session directly even when the server issues a new key", async () => {
     const oldUrl = "/eurooffice/9.3.4-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/web-apps/apps/api/documents/api.js";
     const newUrl = "/eurooffice/9.3.4-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/web-apps/apps/api/documents/api.js";

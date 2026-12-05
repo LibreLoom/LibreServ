@@ -267,45 +267,47 @@ export default function EuroOfficeHost({
         const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 
         // First opener converts the file to Editor.bin in this browser and
-        // uploads the bundle; joiners find it already on Luna.
+        // uploads the bundle; joiners find it already on Luna. Kept inside the
+        // retry loop (outside the DocsAPI lock) so a pack roll right after
+        // session creation refreshes the session once instead of flashing the
+        // missing-pack card.
         setPhase("Opening with EuroOffice…");
-        await ensureOfficeBundle(driveId, path, session, source);
-        if (cancelled) return;
-        let preparedKey = session.key;
-
-        // Arm the open timeout before DocsAPI bootstrap + lock acquisition so
-        // a stalled bootstrap, refresh, or iframe still reaches a terminal
-        // error state. Mark expired immediately before awaiting the bounded
-        // stale-pack HEAD probe so no queued open or late callback can race it.
-        timeoutId = setTimeout(async () => {
-          if (isExpired() || sawReadyRef.current) return;
-          timedOut = true;
-          if (session?.api_url && !packVersionRetriedRef.current) {
-            const current = await isEuroOfficeApiUrlCurrent(session.api_url);
-            if (cancelled || sawReadyRef.current) return;
-            if (!current) {
-              packVersionRetriedRef.current = true;
-              requestReload();
-              return;
-            }
-          }
-          setStatus((prev) => {
-            if (prev !== "loading") return prev;
-            setError("EuroOffice is taking too long to open. Close the file and try again.");
-            return "error";
-          });
-        }, OPEN_TIMEOUT_MS);
-
+        let preparedKey = null;
         let mounted = false;
         while (!mounted) {
           if (isExpired()) return;
-          if (session.key !== preparedKey) {
-            await ensureOfficeBundle(driveId, path, session, source);
-            if (isExpired()) return;
-            preparedKey = session.key;
-          }
-
           try {
+            if (session.key !== preparedKey) {
+              await ensureOfficeBundle(driveId, path, session, source);
+              if (isExpired()) return;
+              preparedKey = session.key;
+            }
+
+            // Arm the open timeout before DocsAPI bootstrap + lock acquisition so
+            // a stalled bootstrap, refresh, or iframe still reaches a terminal
+            // error state. Mark expired immediately before awaiting the bounded
+            // stale-pack HEAD probe so no queued open or late callback can race it.
+            if (!timeoutId) {
+              timeoutId = setTimeout(async () => {
+                if (isExpired() || sawReadyRef.current) return;
+                timedOut = true;
+                if (session?.api_url && !packVersionRetriedRef.current) {
+                  const current = await isEuroOfficeApiUrlCurrent(session.api_url);
+                  if (cancelled || sawReadyRef.current) return;
+                  if (!current) {
+                    packVersionRetriedRef.current = true;
+                    requestReload();
+                    return;
+                  }
+                }
+                setStatus((prev) => {
+                  if (prev !== "loading") return prev;
+                  setError("EuroOffice is taking too long to open. Close the file and try again.");
+                  return "error";
+                });
+              }, OPEN_TIMEOUT_MS);
+            }
+
             mounted = await withEuroOfficeDocsApiLock(async () => {
               if (isExpired()) return false;
               const DocsAPI = await loadEuroOfficeDocsApi(session?.api_url);
