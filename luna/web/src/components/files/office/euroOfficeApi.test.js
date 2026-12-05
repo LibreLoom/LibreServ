@@ -899,6 +899,49 @@ describe("saveEuroOfficeDocument source roundtrip", () => {
       revokeSpy.mockRestore();
     }
   });
+
+  it("does not upload an older snapshot if saveEuroOfficeDocument is aborted during conversion", async () => {
+    /** @type {(() => void) | null} */
+    let finishWorker = null;
+    class SlowWorker {
+      constructor() {
+        this.onmessage = null;
+        this.onerror = null;
+      }
+      postMessage(msg, transfer) {
+        for (const buf of transfer ?? []) buf.transfer?.();
+        finishWorker = () => {
+          this.onmessage?.({
+            data: { id: msg.id, ok: true, out: new Uint8Array([1, 2]), media: {} },
+          });
+        };
+      }
+      terminate() {}
+    }
+    globalThis.Worker = /** @type {any} */ (SlowWorker);
+    const saveFile = vi.fn(async () => {});
+    const source = /** @type {any} */ ({ saveFile });
+    const ctrl = new AbortController();
+    const slowUrl =
+      "/eurooffice/9.3.4-11111111111111111111111111111111/web-apps/apps/api/documents/api.js";
+
+    const savePromise = saveEuroOfficeDocument(
+      iframe,
+      "d1",
+      { ...session, api_url: slowUrl },
+      "Report.docx",
+      "docs",
+      1,
+      source,
+      ctrl.signal,
+    );
+    await vi.waitFor(() => expect(finishWorker).toBeTruthy());
+    ctrl.abort();
+    finishWorker?.();
+    await expect(savePromise).rejects.toThrow("Saving took too long");
+    expect(saveFile).not.toHaveBeenCalled();
+    expect(vi.mocked(putBinary)).not.toHaveBeenCalled();
+  });
 });
 
 describe("editor modified-flag helpers", () => {

@@ -273,6 +273,8 @@ export default function EuroOfficeHost({
         // missing-pack card.
         setPhase("Opening with EuroOffice…");
         let preparedKey = null;
+        let activeSavePromise = /** @type {Promise<boolean> | null} */ (null);
+        let fontErrorHandling = false;
         let mounted = false;
         while (!mounted) {
           if (isExpired()) return;
@@ -483,21 +485,78 @@ export default function EuroOfficeHost({
                     }
                     const code = event?.data?.errorCode;
                     // -26 (LoadingFontError): the editor died because one font fetch
-                    // failed three times. A single dropped request shouldn't kill a
-                    // live session — remount once so a transient miss self-heals
-                    // (the service worker makes the retry cheap). If it fails again
-                    // within a minute the pack really is broken -> show the card.
-                    if (code === -26 && Date.now() - fontRetryAtRef.current > 60_000) {
-                      fontRetryAtRef.current = Date.now();
-                      requestReload();
+                    // failed three times (including after a pack update retired this
+                    // iframe's versioned URL). Preserve any unsaved edits before
+                    // remounting so a mid-session pack swap never discards work.
+                    if (code === -26) {
+                      const showFontError = (unsaved) => {
+                        setError(
+                          unsaved
+                            ? "The editor stopped because it couldn't load a font, and your latest changes may not be saved. Reopen the file to keep going."
+                            : "The editor stopped because it couldn't load a font. If reopening the file doesn't help, this Luna's EuroOffice fonts are missing or out of date.",
+                        );
+                        setStatus("error");
+                      };
+                      const liveFrame = /** @type {HTMLIFrameElement | null} */ (
+                        mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null
+                      );
+                      const histIdx = getEuroOfficeHistoryIndex(liveFrame);
+                      const hasUnsavedEdits =
+                        dirtyRef.current ||
+                        (histIdx != null &&
+                          savedHistoryIdxRef.current != null &&
+                          histIdx !== savedHistoryIdxRef.current);
+                      if (hasUnsavedEdits && canSave) {
+                        if (fontErrorHandling) return;
+                        fontErrorHandling = true;
+                        void (async () => {
+                          try {
+                            if (activeSavePromise) {
+                              await activeSavePromise.catch(() => false);
+                            }
+                            if (isExpired()) return;
+                            const midHistIdx = getEuroOfficeHistoryIndex(
+                              mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null,
+                            );
+                            const stillDirty =
+                              dirtyRef.current ||
+                              (midHistIdx != null &&
+                                savedHistoryIdxRef.current != null &&
+                                midHistIdx !== savedHistoryIdxRef.current);
+                            if (stillDirty && saveFnRef.current) {
+                              await saveFnRef.current().catch(() => false);
+                            }
+                            if (isExpired()) return;
+                            const afterHistIdx = getEuroOfficeHistoryIndex(
+                              mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null,
+                            );
+                            const unsavedAfter =
+                              dirtyRef.current ||
+                              (afterHistIdx != null &&
+                                savedHistoryIdxRef.current != null &&
+                                afterHistIdx !== savedHistoryIdxRef.current);
+                            if (!unsavedAfter && Date.now() - fontRetryAtRef.current > 60_000) {
+                              fontRetryAtRef.current = Date.now();
+                              requestReload();
+                              return;
+                            }
+                            showFontError(unsavedAfter);
+                          } finally {
+                            fontErrorHandling = false;
+                          }
+                        })();
+                        return;
+                      }
+                      if (Date.now() - fontRetryAtRef.current > 60_000) {
+                        fontRetryAtRef.current = Date.now();
+                        requestReload();
+                        return;
+                      }
+                      showFontError(false);
                       return;
                     }
                     let message;
-                    if (code === -26) {
-                      message =
-                        "The editor stopped because it couldn't load a font. " +
-                        "If reopening the file doesn't help, this Luna's EuroOffice fonts are missing or out of date.";
-                    } else if (typeof event?.data === "string") {
+                    if (typeof event?.data === "string") {
                       message = event.data;
                     } else if (sawReadyRef.current) {
                       message =
@@ -605,87 +664,97 @@ export default function EuroOfficeHost({
         const doSave = async () => {
           if (savingRef.current) return false;
           savingRef.current = true;
-          // DocsAPI replaceChild()s the placeholder with the iframe, so
-          // it's a direct child of our mount — never inside the id'd div.
-          const iframe = /** @type {HTMLIFrameElement | null} */ (
-            mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null
-          );
-          const co = /** @type {any} */ (iframe?.contentWindow)?.Asc?.editor
-            ?.CoAuthoringApi?._CoAuthoringApi;
-          let saveLocked = false;
-          try {
-            // Cross-client save exclusion over Luna's own election frame —
-            // the sdk's isSaveLock/unSaveLock would park its connection in
-            // AskSaveChanges for the whole serialize+upload, buffering every
-            // askLock (i.e. freezing the saver's own typing), and an
-            // unanswered unSaveLock wedges it for good. Denial means a peer
-            // is mid-save: leave the doc dirty so the next autosave tick
-            // retries.
-            saveLocked = await requestEuroOfficeSaveLock(iframe);
-            if (!saveLocked) return false;
-            // The op index our live doc holds right now — the serialized
-            // Editor.bin will contain every op up to this point. Sent with
-            // the lunaSaved notice so peers can tell whether their own edits
-            // made the snapshot (a peer holding newer ops stays dirty and
-            // autosaves the tail itself).
-            const snapshotIndex =
-              typeof co?.changesIndex === "number" ? co.changesIndex : null;
-            const snapshotSeq = editSeqRef.current;
-            const snapshotHistoryIdx = getEuroOfficeHistoryIndex(iframe);
-            let timeout;
-            const timedOut = new Promise((_, reject) => {
-              timeout = setTimeout(
-                () => reject(new Error("Saving took too long. Try again.")),
-                SAVE_TIMEOUT_MS,
-              );
-            });
+          const run = (async () => {
+            // DocsAPI replaceChild()s the placeholder with the iframe, so
+            // it's a direct child of our mount — never inside the id'd div.
+            const iframe = /** @type {HTMLIFrameElement | null} */ (
+              mountRef.current?.querySelector('iframe[name="frameEditor"]') ?? null
+            );
+            const co = /** @type {any} */ (iframe?.contentWindow)?.Asc?.editor
+              ?.CoAuthoringApi?._CoAuthoringApi;
+            let saveLocked = false;
             try {
-              await Promise.race([
-                saveEuroOfficeDocument(
-                  iframe,
-                  driveId,
-                  session,
-                  name,
-                  folder,
+              // Cross-client save exclusion over Luna's own election frame —
+              // the sdk's isSaveLock/unSaveLock would park its connection in
+              // AskSaveChanges for the whole serialize+upload, buffering every
+              // askLock (i.e. freezing the saver's own typing), and an
+              // unanswered unSaveLock wedges it for good. Denial means a peer
+              // is mid-save: leave the doc dirty so the next autosave tick
+              // retries.
+              saveLocked = await requestEuroOfficeSaveLock(iframe);
+              if (!saveLocked) return false;
+              // The op index our live doc holds right now — the serialized
+              // Editor.bin will contain every op up to this point. Sent with
+              // the lunaSaved notice so peers can tell whether their own edits
+              // made the snapshot (a peer holding newer ops stays dirty and
+              // autosaves the tail itself).
+              const snapshotIndex =
+                typeof co?.changesIndex === "number" ? co.changesIndex : null;
+              const snapshotSeq = editSeqRef.current;
+              const snapshotHistoryIdx = getEuroOfficeHistoryIndex(iframe);
+              const saveAbort = typeof AbortController !== "undefined" ? new AbortController() : null;
+              let timeout;
+              const timedOut = new Promise((_, reject) => {
+                timeout = setTimeout(() => {
+                  saveAbort?.abort();
+                  reject(new Error("Saving took too long. Try again."));
+                }, SAVE_TIMEOUT_MS);
+              });
+              try {
+                await Promise.race([
+                  saveEuroOfficeDocument(
+                    iframe,
+                    driveId,
+                    session,
+                    name,
+                    folder,
+                    snapshotIndex,
+                    source,
+                    saveAbort?.signal,
+                  ),
+                  timedOut,
+                ]);
+              } finally {
+                clearTimeout(timeout);
+              }
+              // Tell peers the live state is persisted — they clear their own
+              // dirty flags and stand down their autosaves.
+              emitEuroOfficeSaved(iframe, snapshotIndex);
+              if (typeof snapshotIndex === "number") {
+                lastSavedIdxRef.current = Math.max(
+                  lastSavedIdxRef.current ?? -1,
                   snapshotIndex,
-                  source,
-                ),
-                timedOut,
-              ]);
+                );
+              }
+              savedHistoryIdxRef.current = snapshotHistoryIdx;
+              if (editSeqRef.current === snapshotSeq) {
+                peerSavedRef.current = undefined;
+                dirtyRef.current = false;
+                onSaveStateChangeRef.current?.(false);
+                resetEuroOfficeModified(iframe);
+              } else {
+                // Edited while saving: the file lacks those changes, so stay
+                // dirty and let the next autosave tick write them.
+                dirtySinceRef.current = Date.now();
+              }
+              onSavedRef.current?.();
+              return true;
             } finally {
-              clearTimeout(timeout);
+              if (saveLocked) releaseEuroOfficeSaveLock(iframe);
+              // A finished (or failed) save can leave the sdk's input disarmed
+              // — parked save state, stale load mask, or a keyboard sink that
+              // lost DOM focus. The stock app's only recovery for that is a
+              // window blur->focus; run the equivalent here so editing just
+              // keeps working.
+              restoreEuroOfficeEditing(iframe);
+              savingRef.current = false;
             }
-            // Tell peers the live state is persisted — they clear their own
-            // dirty flags and stand down their autosaves.
-            emitEuroOfficeSaved(iframe, snapshotIndex);
-            if (typeof snapshotIndex === "number") {
-              lastSavedIdxRef.current = Math.max(
-                lastSavedIdxRef.current ?? -1,
-                snapshotIndex,
-              );
-            }
-            savedHistoryIdxRef.current = snapshotHistoryIdx;
-            if (editSeqRef.current === snapshotSeq) {
-              peerSavedRef.current = undefined;
-              dirtyRef.current = false;
-              onSaveStateChangeRef.current?.(false);
-              resetEuroOfficeModified(iframe);
-            } else {
-              // Edited while saving: the file lacks those changes, so stay
-              // dirty and let the next autosave tick write them.
-              dirtySinceRef.current = Date.now();
-            }
-            onSavedRef.current?.();
-            return true;
+          })();
+          activeSavePromise = run;
+          try {
+            return await run;
           } finally {
-            if (saveLocked) releaseEuroOfficeSaveLock(iframe);
-            // A finished (or failed) save can leave the sdk's input disarmed
-            // — parked save state, stale load mask, or a keyboard sink that
-            // lost DOM focus. The stock app's only recovery for that is a
-            // window blur->focus; run the equivalent here so editing just
-            // keeps working.
-            restoreEuroOfficeEditing(iframe);
-            savingRef.current = false;
+            if (activeSavePromise === run) activeSavePromise = null;
           }
         };
         saveFnRef.current = canSave ? doSave : null;

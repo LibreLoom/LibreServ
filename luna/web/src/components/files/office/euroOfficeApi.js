@@ -390,8 +390,9 @@ const retiredPackBases = new Set();
  * @param {string} outName
  * @param {Uint8Array} bytes
  * @param {string} [apiUrl]
+ * @param {AbortSignal} [signal]
  */
-async function x2tConvertForLiveSession(inName, outName, bytes, apiUrl) {
+async function x2tConvertForLiveSession(inName, outName, bytes, apiUrl, signal) {
   const base = packBaseFromApiUrl(apiUrl);
   if (base === "/eurooffice" || retiredPackBases.has(base)) {
     return await x2tConvert(inName, outName, bytes);
@@ -399,7 +400,9 @@ async function x2tConvertForLiveSession(inName, outName, bytes, apiUrl) {
   try {
     return await x2tConvert(inName, outName, bytes, apiUrl);
   } catch (err) {
-    if (!(await isEuroOfficeApiUrlCurrent(apiUrl))) {
+    if (signal?.aborted) throw err;
+    if (apiUrl && !(await isEuroOfficeApiUrlCurrent(apiUrl))) {
+      if (signal?.aborted) throw err;
       retiredPackBases.add(base);
       return await x2tConvert(inName, outName, bytes);
     }
@@ -439,7 +442,7 @@ async function bundleHas(session, name) {
   return true;
 }
 
-async function putBundle(session, name, bytes, coverage) {
+async function putBundle(session, name, bytes, coverage, signal) {
   // A bundle file is never legitimately empty. An empty body here means the
   // buffer was emptied before send (e.g. a detached typed array) — writing
   // it would poison the bundle while the server still compacts the replay
@@ -457,7 +460,10 @@ async function putBundle(session, name, bytes, coverage) {
     coverage == null
       ? bundleUrl(session, name)
       : `${bundleUrl(session, name)}?coverage=${coverage}`;
-  await putBinary(url, bytes, { headers: bundleHeaders(session) });
+  await putBinary(url, bytes, {
+    headers: bundleHeaders(session),
+    ...(signal ? { signal } : {}),
+  });
 }
 
 /**
@@ -569,13 +575,26 @@ export async function saveEuroOfficeDocument(
   folder,
   coverage,
   source = driveSource,
+  signal,
 ) {
+  const checkAborted = () => {
+    if (signal?.aborted) {
+      throw new Error("Saving took too long. Try again.");
+    }
+  };
   const bytes = nativeGetFileBytes(iframe);
   const ext = session.file_type;
   let conv;
   try {
-    conv = await x2tConvertForLiveSession("Editor.bin", `out.${ext}`, bytes, session?.api_url);
+    conv = await x2tConvertForLiveSession(
+      "Editor.bin",
+      `out.${ext}`,
+      bytes,
+      session?.api_url,
+      signal,
+    );
   } catch (err) {
+    checkAborted();
     if (/** @type {any} */ (import.meta).env?.DEV) {
       console.error("[eurooffice] save conversion failed:", err);
     }
@@ -583,6 +602,7 @@ export async function saveEuroOfficeDocument(
       `Luna couldn't write this document back to .${ext}. Your changes weren't saved.`,
     );
   }
+  checkAborted();
 
   // 1) Write the user-facing file through the source's overwrite path —
   //    member upload for drives, the scoped link upload for guests.
@@ -594,14 +614,18 @@ export async function saveEuroOfficeDocument(
       type: "application/octet-stream",
     }),
   );
+  checkAborted();
 
   // 2) Refresh the bundle so joiners open the saved state; Editor.bin last so
   //    the base-advance only happens once every member is in place.
   for (const [name, b] of Object.entries(conv.media)) {
-    await putBundle(session, `media/${name}`, b);
+    checkAborted();
+    await putBundle(session, `media/${name}`, b, undefined, signal);
   }
-  await putBundle(session, `origin.${ext}`, conv.out);
-  await putBundle(session, "Editor.bin", bytes, coverage);
+  checkAborted();
+  await putBundle(session, `origin.${ext}`, conv.out, undefined, signal);
+  checkAborted();
+  await putBundle(session, "Editor.bin", bytes, coverage, signal);
   return { bytes: conv.out.length };
 }
 

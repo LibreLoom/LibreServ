@@ -18,13 +18,40 @@ const PACK = (() => {
   }
 })();
 
+let failReady = () => {};
+let fatalError = null;
+function reportFatal(reason) {
+  if (fatalError) return;
+  const msg =
+    reason && typeof reason === "object" && "message" in reason && reason.message
+      ? String(reason.message)
+      : String(reason || "x2t failed to start");
+  fatalError = new Error(msg);
+  failReady(fatalError);
+  self.postMessage({ id: -1, ok: false, error: msg });
+}
+
 self.Module = {
   onRuntimeInitialized: () => {},
+  onAbort: (what) => reportFatal(what),
 };
-const readyP = new Promise((resolve) => {
+const readyP = new Promise((resolve, reject) => {
   self.Module.onRuntimeInitialized = resolve;
+  failReady = reject;
 });
-importScripts("x2t.js");
+// Avoid unhandledrejection noise if WASM boot fails before a message arrives.
+readyP.catch(() => {});
+self.addEventListener("unhandledrejection", (ev) => {
+  reportFatal(ev.reason);
+});
+self.addEventListener("error", (ev) => {
+  reportFatal(ev.error || ev.message);
+});
+try {
+  importScripts("x2t.js");
+} catch (err) {
+  reportFatal(err);
+}
 const x2t = self.Module;
 
 function ensureDirs() {
@@ -126,7 +153,9 @@ function convert(inputBytes, inName, outName) {
 self.onmessage = async (e) => {
   const { id, op, inName, outName, input } = e.data || {};
   try {
+    if (fatalError) throw fatalError;
     await readyP;
+    if (fatalError) throw fatalError;
     ensureDirs();
     if (op !== "convert") throw new Error("bad op");
     // Fonts are ~100 MB over the network and none of the verified formats

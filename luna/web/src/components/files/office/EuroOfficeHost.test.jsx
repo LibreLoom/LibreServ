@@ -325,6 +325,64 @@ describe("EuroOfficeHost source plumbing", () => {
     expect(vi.mocked(loadEuroOfficeDocsApi)).toHaveBeenCalledTimes(2);
   });
 
+  it("saves dirty edits before remounting on LoadingFontError (-26)", async () => {
+    const order = [];
+    vi.mocked(saveEuroOfficeDocument).mockImplementationOnce(async () => {
+      order.push("save");
+      return { bytes: 10 };
+    });
+    vi.mocked(createEuroOfficeSession)
+      .mockResolvedValueOnce(session({ key: "k1" }))
+      .mockImplementationOnce(async () => {
+        order.push("remount");
+        return session({ key: "k2" });
+      });
+
+    const onRegisterSave = vi.fn();
+    render(
+      <EuroOfficeHost
+        driveId="d1"
+        path="docs/Report.docx"
+        canWrite
+        onRegisterSave={onRegisterSave}
+      />,
+    );
+    await waitFor(() => expect(onRegisterSave).toHaveBeenCalledWith(expect.any(Function), expect.any(Object)));
+
+    act(() => {
+      lastEditor().events.onDocumentReady();
+      lastEditor().events.onDocumentStateChange({ data: true });
+      lastEditor().events.onError({ data: { errorCode: -26 } });
+    });
+
+    await waitFor(() => expect(vi.mocked(createEuroOfficeSession)).toHaveBeenCalledTimes(2));
+    expect(order).toEqual(["save", "remount"]);
+  });
+
+  it("does not discard dirty edits by remounting when LoadingFontError save fails", async () => {
+    vi.mocked(saveEuroOfficeDocument).mockRejectedValueOnce(new Error("offline"));
+
+    const onRegisterSave = vi.fn();
+    const { getByText } = render(
+      <EuroOfficeHost
+        driveId="d1"
+        path="docs/Report.docx"
+        canWrite
+        onRegisterSave={onRegisterSave}
+      />,
+    );
+    await waitFor(() => expect(onRegisterSave).toHaveBeenCalledWith(expect.any(Function), expect.any(Object)));
+
+    act(() => {
+      lastEditor().events.onDocumentReady();
+      lastEditor().events.onDocumentStateChange({ data: true });
+      lastEditor().events.onError({ data: { errorCode: -26 } });
+    });
+
+    await waitFor(() => expect(getByText(/latest changes may not be saved/i)).toBeTruthy());
+    expect(vi.mocked(createEuroOfficeSession)).toHaveBeenCalledTimes(1);
+  });
+
   it("stays unsaved when an edit lands while a save is uploading", async () => {
     const onSaveStateChange = vi.fn();
     const onRegisterSave = vi.fn();
