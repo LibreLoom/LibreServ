@@ -64,52 +64,63 @@ pack_missing() {
 	return 1
 }
 
-# Snapshot the source pack under the installer's publish lock so an in-flight
-# `install-eurooffice-assets.sh` refresh cannot swap/delete files mid-archive,
-# and dedupe/precompress only our private snapshot (never mutating a live dev pack).
-STAGE_PACK="$WORK/snapshot/eurooffice"
+# Allocate a per-run scratch directory under WORK so concurrent pack builders
+# sharing PACK_WORK_DIR never overwrite each other's snapshot or tar files.
+mkdir -p "$WORK"
+RUN_WORK="$(mktemp -d "$WORK/run.XXXXXX")"
+STAGE_PACK="$RUN_WORK/snapshot/eurooffice"
+tmp=""
+trap 'rm -rf "$RUN_WORK"; [ -z "$tmp" ] || rm -f "$tmp"' EXIT
+
+# Snapshot the resolved source directory under the installer's publish lock so
+# an in-flight `install-eurooffice-assets.sh` refresh cannot swap/delete files
+# mid-archive, and dedupe/precompress only our private snapshot (never mutating
+# a live dev pack or following a bare symlink into the source).
 snapshot_pack() {
 	_src="$1"
 	_lock="$(dirname "$_src")/.eurooffice.publish.lock"
-	rm -rf "$WORK/snapshot"
-	mkdir -p "$WORK/snapshot"
+	rm -rf "$RUN_WORK/snapshot"
+	mkdir -p "$RUN_WORK/snapshot"
+	copy_resolved() {
+		_real="$(CDPATH= cd -- "$_src" 2>/dev/null && pwd -P)" || {
+			printf '%s' "$_src" > "$RUN_WORK/snapshot.missing"
+			return 2
+		}
+		if _m="$(pack_missing "$_real")"; then
+			printf '%s' "$_m" > "$RUN_WORK/snapshot.missing"
+			return 2
+		fi
+		cp -a "$_real" "$STAGE_PACK"
+	}
 	if [ -d "$(dirname "$_src")" ] && [ -w "$(dirname "$_src")" ] && command -v flock >/dev/null 2>&1; then
 		(
 			exec 9>"$_lock"
 			flock -s 9
-			if _m="$(pack_missing "$_src")"; then
-				printf '%s' "$_m" > "$WORK/snapshot.missing"
-				exit 2
-			fi
-			cp -a "$_src" "$STAGE_PACK"
+			copy_resolved
 		)
 		return $?
 	fi
-	if _m="$(pack_missing "$_src")"; then
-		printf '%s' "$_m" > "$WORK/snapshot.missing"
-		return 2
-	fi
-	cp -a "$_src" "$STAGE_PACK"
+	copy_resolved
 }
 
 if ! snapshot_pack "$PACK_SRC"; then
-	_missing="$(cat "$WORK/snapshot.missing" 2>/dev/null || printf '%s' "$PACK_SRC")"
-	rm -f "$WORK/snapshot.missing"
+	_missing="$(cat "$RUN_WORK/snapshot.missing" 2>/dev/null || printf '%s' "$PACK_SRC")"
+	rm -f "$RUN_WORK/snapshot.missing"
 	if [ -n "${EUROOFFICE_DIR:-}" ]; then
 		echo "ERROR: pack at $PACK_SRC is incomplete or stale (missing $_missing). Refresh it with 'make eurooffice'." >&2
 		exit 1
 	fi
-	echo "EuroOffice pack at $PACK_SRC is missing or stale ($_missing) — fetching fresh into $WORK …"
+	echo "EuroOffice pack at $PACK_SRC is missing or stale ($_missing) — fetching fresh into $RUN_WORK …"
 	echo "(Run 'make eurooffice' to refresh your dev pack.)"
-	LUNA_DATA_DIR="$WORK/data" bash "$ROOT/scripts/install-eurooffice-assets.sh"
-	PACK_SRC="$WORK/data/eurooffice"
+	LUNA_DATA_DIR="$RUN_WORK/data" bash "$ROOT/scripts/install-eurooffice-assets.sh"
+	PACK_SRC="$RUN_WORK/data/eurooffice"
 	if ! snapshot_pack "$PACK_SRC"; then
-		_missing="$(cat "$WORK/snapshot.missing" 2>/dev/null || printf '%s' "$PACK_SRC")"
+		_missing="$(cat "$RUN_WORK/snapshot.missing" 2>/dev/null || printf '%s' "$PACK_SRC")"
 		echo "ERROR: pack at $PACK_SRC is incomplete (missing $_missing)" >&2
 		exit 1
 	fi
 fi
-rm -f "$WORK/snapshot.missing"
+rm -f "$RUN_WORK/snapshot.missing"
 
 # Always run dedupe on the private snapshot, even when a manifest already exists.
 python3 "$ROOT/scripts/dedupe-office-fonts.py" "$STAGE_PACK"
@@ -120,9 +131,8 @@ sh "$ROOT/scripts/precompress-pack.sh" "$STAGE_PACK"
 
 mkdir -p "$OUT"
 echo "Packing $STAGE_PACK -> $TARBALL (help dirs excluded)…"
-tmp_tar="$WORK/eurooffice.tar.$$"
+tmp_tar="$RUN_WORK/eurooffice.tar"
 tmp="$TARBALL.tmp.$$"
-trap 'rm -f "$tmp_tar" "$tmp"' EXIT
 # Pack the eurooffice/ dir itself so the tarball is self-describing and
 # unpacks straight into the image's pack root (/usr/share/luna).
 # *.js.map files are debug-only (browser devtools); ServeDir never serves a
@@ -135,7 +145,7 @@ tar -C "$(dirname "$STAGE_PACK")" --exclude='*/resources/help' --exclude='*.js.m
 zstd -19 -T0 -o "$tmp" "$tmp_tar"
 rm -f "$tmp_tar"
 mv -f "$tmp" "$TARBALL"
-trap - EXIT
+tmp=""
 
 ( cd "$OUT" && sha256sum "$(basename "$TARBALL")" >"$(basename "$STAMP")" )
 (

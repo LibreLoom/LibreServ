@@ -473,6 +473,7 @@ export default function EuroOfficeHost({
                     requestReload();
                   },
                   onError: (event) => {
+                    if (isExpired()) return;
                     // The sdk's data is often an object/code, not a string — log the
                     // raw event so a real failure is diagnosable from the console.
                     if (/** @type {any} */ (import.meta).env?.DEV) {
@@ -504,10 +505,8 @@ export default function EuroOfficeHost({
                       message =
                         "EuroOffice couldn't open this file. It may be damaged or in a format it can't read.";
                     }
-                    if (!isExpired()) {
-                      setError(message);
-                      setStatus("error");
-                    }
+                    setError(message);
+                    setStatus("error");
                   },
                 },
               });
@@ -523,13 +522,13 @@ export default function EuroOfficeHost({
               if (mountedIframe && session?.api_url) {
                 let staleCheckRunning = false;
                 const checkStalePackIframe = async (forceFailIfRetried = false) => {
-                  if (cancelled || sawReadyRef.current || staleCheckRunning || !session?.api_url) {
+                  if (isExpired() || sawReadyRef.current || staleCheckRunning || !session?.api_url) {
                     return;
                   }
                   staleCheckRunning = true;
                   try {
                     const current = await isEuroOfficeApiUrlCurrent(session.api_url);
-                    if (cancelled || sawReadyRef.current) return;
+                    if (isExpired() || sawReadyRef.current) return;
                     if (!current) {
                       if (!packVersionRetriedRef.current) {
                         packVersionRetriedRef.current = true;
@@ -550,7 +549,7 @@ export default function EuroOfficeHost({
                   }
                 };
                 const onIframeLoad = () => {
-                  if (cancelled || sawReadyRef.current) return;
+                  if (isExpired() || sawReadyRef.current) return;
                   let hasScripts = true;
                   try {
                     const doc = mountedIframe.contentDocument;
@@ -561,6 +560,7 @@ export default function EuroOfficeHost({
                   void checkStalePackIframe(!hasScripts);
                 };
                 const onIframeError = () => {
+                  if (isExpired() || sawReadyRef.current) return;
                   void checkStalePackIframe(true);
                 };
                 mountedIframe.addEventListener("load", onIframeLoad);

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/release/engine"
 )
@@ -61,13 +62,37 @@ type osPlan struct {
 	// keys), isoKey what the installer is made from.
 	osKey, isoKey string
 	// buildID uniquely identifies this invocation's rootfs across osRootfsJob
-	// and osImageJob; packChecksums pins the LUNA_PACKS_DIR digests chosen at
-	// decide time so a replacement before unpack cannot be cached under osKey.
-	buildID       string
-	packChecksums string
-	unlockRootfs  func()
-	os, inst      osAction
-	decided       bool
+	// and osImageJob; packSums pins every pack digest selected at plan/pack
+	// time so a concurrent replacement before unpack cannot be cached under osKey.
+	buildID      string
+	packSums     map[string]string
+	unlockRootfs func()
+	os, inst     osAction
+	decided      bool
+}
+
+func (pl *osPlan) setPackSum(name, sum string) {
+	if sum == "" {
+		return
+	}
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
+	if pl.packSums == nil {
+		pl.packSums = map[string]string{}
+	}
+	pl.packSums[name] = sum
+}
+
+func (pl *osPlan) packChecksumsString() string {
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
+	var parts []string
+	for _, d := range packDefs {
+		if sum := pl.packSums[d.name]; sum != "" {
+			parts = append(parts, d.name+"="+sum)
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 func (pl *osPlan) releaseRootfsLock() {
@@ -139,7 +164,7 @@ func (o *osBuilder) osJobs(b *engine.BuildContext) []engine.Job {
 					j.Logf("skipped: the OS image is %s", a)
 					return nil
 				}
-				return buildPack(ctx, b, j, d)
+				return buildPack(ctx, b, j, d, pl)
 			}})
 	}
 	jobs = append(jobs,
@@ -150,14 +175,23 @@ func (o *osBuilder) osJobs(b *engine.BuildContext) []engine.Job {
 					j.Logf("skipped: the OS image is %s", a)
 					return nil
 				}
-				unlock, err := lockRootfsVolume(b)
+				unlock, err := lockRootfsVolume(ctx, b)
 				if err != nil {
 					return err
 				}
+				stopCleanup := context.AfterFunc(ctx, pl.releaseRootfsLock)
 				pl.mu.Lock()
-				pl.unlockRootfs = unlock
-				buildID, packSums := pl.buildID, pl.packChecksums
+				pl.unlockRootfs = func() {
+					stopCleanup()
+					unlock()
+				}
+				buildID := pl.buildID
 				pl.mu.Unlock()
+				if ctx.Err() != nil {
+					pl.releaseRootfsLock()
+					return ctx.Err()
+				}
+				packSums := pl.packChecksumsString()
 				spec, err := osRootfsSpecWith(b, buildID, packSums)
 				if err != nil {
 					pl.releaseRootfsLock()
@@ -176,8 +210,9 @@ func (o *osBuilder) osJobs(b *engine.BuildContext) []engine.Job {
 					return nil
 				}
 				pl.mu.Lock()
-				buildID, packSums := pl.buildID, pl.packChecksums
+				buildID := pl.buildID
 				pl.mu.Unlock()
+				packSums := pl.packChecksumsString()
 				spec, err := osImageSpecWith(b, buildID, packSums)
 				if err != nil {
 					return err
@@ -266,7 +301,7 @@ func (o *osBuilder) decide(ctx context.Context, b *engine.BuildContext, j *engin
 		return err
 	}
 	packKeys := map[string]string{}
-	var pinnedPackSums []string
+	pinnedPackSums := map[string]string{}
 	for _, d := range packDefs {
 		k, err := packKey(b, d)
 		if err != nil {
@@ -275,7 +310,7 @@ func (o *osBuilder) decide(ctx context.Context, b *engine.BuildContext, j *engin
 		packKeys[d.name] = k
 		if raw, ok := strings.CutPrefix(k, "given:"); ok {
 			if fields := strings.Fields(raw); len(fields) > 0 {
-				pinnedPackSums = append(pinnedPackSums, d.name+"="+fields[0])
+				pinnedPackSums[d.name] = fields[0]
 			}
 		}
 	}
@@ -310,7 +345,9 @@ func (o *osBuilder) decide(ctx context.Context, b *engine.BuildContext, j *engin
 	pl.mu.Lock()
 	defer pl.mu.Unlock()
 	pl.osKey, pl.isoKey, pl.os, pl.inst, pl.decided = osKey, key, osAct, instAct, true
-	pl.packChecksums = strings.Join(pinnedPackSums, " ")
+	if len(pinnedPackSums) > 0 {
+		pl.packSums = pinnedPackSums
+	}
 	return nil
 }
 
@@ -549,7 +586,7 @@ func packCurrent(b *engine.BuildContext, d packDef, key string) bool {
 
 // buildPack makes sure the pack is in packsDir, building it when its key
 // changed. It writes only there and to its scratch volume.
-func buildPack(ctx context.Context, b *engine.BuildContext, j *engine.JobRun, d packDef) error {
+func buildPack(ctx context.Context, b *engine.BuildContext, j *engine.JobRun, d packDef, pl *osPlan) error {
 	if packsFromDir() {
 		j.Logf("using the pack from LUNA_PACKS_DIR (%s)", packsDir(b))
 		return nil
@@ -560,13 +597,32 @@ func buildPack(ctx context.Context, b *engine.BuildContext, j *engine.JobRun, d 
 	}
 	if packCurrent(b, d, key) {
 		j.Logf("%s: up to date (inputs %s)", d.file, key[:12])
-		return nil
+	} else {
+		spec, err := packSpec(b, d, key)
+		if err != nil {
+			return err
+		}
+		if err := j.Container(ctx, spec); err != nil {
+			return err
+		}
 	}
-	spec, err := packSpec(b, d, key)
+	// Pin the digest produced for this exact recipe key so osRootfsJob/05.frag
+	// rejects a pack replaced by a concurrent release build before unpack.
+	if !packCurrent(b, d, key) {
+		return fmt.Errorf("%s changed while preparing pack for inputs %s", d.file, key[:12])
+	}
+	raw, err := os.ReadFile(filepath.Join(packsDir(b), d.file+".sha256"))
 	if err != nil {
 		return err
 	}
-	return j.Container(ctx, spec)
+	fields := strings.Fields(string(raw))
+	if len(fields) == 0 {
+		return fmt.Errorf("%s.sha256 is empty", d.file)
+	}
+	if pl != nil {
+		pl.setPackSum(d.name, fields[0])
+	}
+	return nil
 }
 
 func packSpec(b *engine.BuildContext, d packDef, key string) (engine.RunSpec, error) {
@@ -845,8 +901,8 @@ func rootfsBuildID(b *engine.BuildContext) string {
 }
 
 // lockRootfsVolume serializes concurrent release builds sharing osRootfsCache
-// across both the rootfs and image container steps.
-func lockRootfsVolume(b *engine.BuildContext) (func(), error) {
+// across both the rootfs and image container steps, respecting ctx cancellation.
+func lockRootfsVolume(ctx context.Context, b *engine.BuildContext) (func(), error) {
 	p := filepath.Join(b.Engine.CacheDir(), osRootfsCache+".lock")
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return nil, err
@@ -855,14 +911,27 @@ func lockRootfsVolume(b *engine.BuildContext) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
-		return nil, err
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() {
+				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+				_ = f.Close()
+			}, nil
+		}
+		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN && err != syscall.EINTR {
+			_ = f.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, ctx.Err()
+		case <-ticker.C:
+		}
 	}
-	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		_ = f.Close()
-	}, nil
 }
 
 func osRootfsSpec(b *engine.BuildContext) (engine.RunSpec, error) {

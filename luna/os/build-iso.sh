@@ -63,6 +63,10 @@ else
 			[ -s "$PACKS_DIR/$_p" ] && [ -s "$PACKS_DIR/$_p.sha256" ] \
 				|| luna_die "missing $_p or $_p.sha256 in LUNA_PACKS_DIR ($PACKS_DIR)"
 		done
+		if [ -s "$PACKS_DIR/eurooffice-pack.tar.zst.inputs" ] \
+			&& [ "$(cat "$PACKS_DIR/eurooffice-pack.tar.zst.inputs")" != "$_eo_inputs" ]; then
+			luna_die "stale EuroOffice pack in LUNA_PACKS_DIR ($PACKS_DIR): rebuild it or remove the stale .inputs sidecar"
+		fi
 	else
 		if [ ! -f "$PACKS_DIR/eurooffice-pack.tar.zst" ] \
 			|| [ ! -f "$PACKS_DIR/eurooffice-pack.tar.zst.sha256" ] \
