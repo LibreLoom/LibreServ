@@ -109,6 +109,7 @@ export default function PaymentInput({
     amountRef.current = amountLabel;
     if (phase === "ready" || phase === "loading") {
       destroy();
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the price changed under a mounted element, so drop back to idle
       setPhase("idle");
       setServerLabel("");
     }

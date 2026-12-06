@@ -177,8 +177,9 @@ const ResponsesTable = memo(/**
  *   onOpenDatabase?: () => void,
  *   onPageChange?: (offset: number) => void,
  *   onRefresh?: () => void,
+ *   refreshRound?: number,
  *   onDeleteResponse?: (id: string) => Promise<unknown>,
- *   onDeleteResponses?: ((ids: string[]) => Promise<unknown>) | null,
+ *   onDeleteResponses?: ((ids: string[]) => Promise<{ deleted?: number }>) | null,
  *   onClearResponses?: (() => Promise<unknown>) | null,
  * }} props
  */

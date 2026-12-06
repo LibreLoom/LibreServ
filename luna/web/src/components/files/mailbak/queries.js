@@ -11,7 +11,7 @@ import * as api from "./api.js";
 /**
  * One staged-delete request: messages by id, a sender's mail, or everything
  * that left its folder.
- * @typedef {{ message_ids?: number[], sender?: string, left?: boolean }} DeleteBody
+ * @typedef {{ message_ids?: number[], sender?: string, left?: boolean, folder?: string, year?: number }} DeleteBody
  */
 
 /** One page of conversations, the same size as the API default. */

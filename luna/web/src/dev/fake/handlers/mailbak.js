@@ -538,7 +538,6 @@ get("/api/v1/mailbak/message", ({ world, user, query }) => {
     .sort((a, b) => b.date - a.date);
   return {
     id: m.id,
-    thread: m.thread,
     subject: m.subject,
     from: { name: m.from_name, addr: m.from_addr },
     to: m.to,

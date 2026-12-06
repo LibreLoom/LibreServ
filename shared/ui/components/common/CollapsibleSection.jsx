@@ -5,6 +5,19 @@ import { cn } from "../../lib/utils";
 import { ICON_SIZE } from "../../lib/ui-tokens";
 import { haptic } from "../../utils/haptics.js";
 
+/**
+ * @param {{
+ *   title: any,
+ *   children: any,
+ *   defaultOpen?: boolean,
+ *   mono?: boolean,
+ *   size?: string,
+ *   pill?: boolean,
+ *   surface?: string,
+ *   className?: string,
+ *   onOpenChange?: (open: boolean) => void,
+ * }} props
+ */
 export default function CollapsibleSection({
   title,
   children,

@@ -82,7 +82,7 @@ describe("FormResponder", () => {
     renderResponder(FORM, "/s/tok", { sharePassword: "tea ☕" });
 
     await answerFlowAndSend();
-    const options = fetchMock.mock.calls.at(-1)[1];
+    const options = /** @type {any} */ (fetchMock.mock.calls.at(-1))?.[1] ?? {};
     const expected = btoa(
       String.fromCharCode(...new TextEncoder().encode("tea ☕")),
     );

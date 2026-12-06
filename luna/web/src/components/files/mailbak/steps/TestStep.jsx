@@ -38,6 +38,8 @@ function testBody(draft, trustFingerprint) {
  *     mode: "wizard" | "settings",
  *     onValid?: (ok: boolean) => void,
  *     onTest?: (answer: any) => void,
+ *     autoTest?: boolean,
+ *     allowTrust?: boolean,
  *   },
  * }} props
  */

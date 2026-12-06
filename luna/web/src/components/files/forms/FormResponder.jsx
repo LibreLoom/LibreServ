@@ -1427,7 +1427,7 @@ const ResponseQuestion = memo(/**
  *   onAnswer: (id: string, value: unknown) => void,
  *   onUploadBusy: (busy: boolean) => void,
  *   className?: string,
- *   payment?: { createIntent: (opts: { intentId: string }) => Promise<any>, amountLabel: string, intentId: string, onIntent: (id: string) => void, onPaid: (id: string) => void },
+ *   payment?: { createIntent: (opts: { intentId: string }) => Promise<any>, amountLabel: string, intentId: string, resume?: boolean, onIntent: (id: string) => void, onPaid: (id: string) => void },
  * }} props
  */ function ResponseQuestion({
   question, helpText, index, count, layoutRevision, session, value, error, required, disabled, token, sharePassword, onAnswer, onUploadBusy, className, payment,
@@ -1776,7 +1776,7 @@ ChoicePill.propTypes = {
  *   onAnswer: (value: unknown) => void,
  *   onUploadBusy?: (busy: boolean) => void,
  *   disabled?: boolean,
- *   payment?: { createIntent: (opts: { intentId: string }) => Promise<any>, amountLabel: string, intentId: string, onIntent: (id: string) => void, onPaid: (id: string) => void },
+ *   payment?: { createIntent: (opts: { intentId: string }) => Promise<any>, amountLabel: string, intentId: string, resume?: boolean, onIntent: (id: string) => void, onPaid: (id: string) => void },
  * }} props
  */
 function QuestionField({
