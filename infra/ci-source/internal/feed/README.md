@@ -80,6 +80,12 @@ Channels: `stable`, `beta`. A stable release also updates the beta feed when
 its version is newer than beta's current one (else beta users never leave
 `-beta.N`).
 
+The `feeds` branch is the append-only transparency log: one commit per
+release, and each feed's `seq`/`prev` links it to the exact bytes of the one
+before. Receivers store the last accepted `(seq, digest)` and reject a feed
+that lowers the sequence or breaks the link. Auditors can fetch the branch
+and check the same chain without trusting a server.
+
 ### Format 1
 
 ```json
