@@ -66,7 +66,7 @@ function Slot({ children, ...props }) {
 }
 
 export const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 rounded-pill font-medium motion-safe:transition-all active:motion-safe:scale-95 outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+  "m-state m-press inline-flex items-center justify-center gap-2 rounded-pill font-medium outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
   {
     variants: {
       variant: {
@@ -271,18 +271,16 @@ export default function Button({
       aria-busy={loading || undefined}
     >
       {iconOnly ? (
-        /* Icon buttons swap glyph-for-spinner: the icon lifts up and out
-           while the spinner rises into place from below, both clipped by
-           the wrapper. Under reduced motion the state flips instantly. */
-        // The clip only matters once the spinner exists; idle, it would add
-        // a clip to every icon in a long list for nothing.
-        <span className={spinnerStaged ? "relative inline-flex overflow-hidden" : "relative inline-flex"}>
+        /* Icon buttons crossfade the glyph into the spinner: the glyph fades
+           where it is and the spinner fades in over it. The spinner layer is
+           only mounted once the button first loads, so an idle icon button in
+           a long list carries no spinner. */
+        <span className="relative inline-flex">
           <span
             className={cn(
-              "inline-flex motion-safe:transition-all motion-safe:ease-[var(--motion-easing-emphasized)]",
-              loading && "-translate-y-full opacity-0 will-change-transform",
+              "m-fade inline-flex",
+              loading && "opacity-0",
             )}
-            style={{ transitionDuration: "var(--motion-duration-medium2)" }}
           >
             {children}
           </span>
@@ -290,12 +288,9 @@ export default function Button({
             <span
               aria-hidden={!loading}
               className={cn(
-                // starting: rises from below the clip on the frame it mounts.
-                "absolute inset-0 inline-flex items-center justify-center motion-safe:transition-all motion-safe:ease-[var(--motion-easing-emphasized)] starting:translate-y-full starting:opacity-0",
-                loading ? "translate-y-0 opacity-100" : "translate-y-full opacity-0",
-                loading && "will-change-transform",
+                "m-fade absolute inset-0 inline-flex items-center justify-center",
+                loading ? "opacity-100" : "opacity-0",
               )}
-              style={{ transitionDuration: "var(--motion-duration-medium2)" }}
             >
               <Spinner decorative paused={!loading} size={spinnerSize} className="pointer-events-none" />
             </span>
@@ -311,11 +306,9 @@ export default function Button({
         <span className="relative inline-flex items-center justify-center">
           <span
             className={cn(
-              "inline-flex items-center justify-center gap-2",
-              "motion-safe:transition-opacity motion-safe:ease-[var(--motion-easing-emphasized)]",
+              "m-fade inline-flex items-center justify-center gap-2",
               loading && "opacity-0",
             )}
-            style={{ transitionDuration: "var(--motion-duration-short3)" }}
           >
             {children}
           </span>
@@ -323,11 +316,9 @@ export default function Button({
             <span
               aria-hidden={!loading}
               className={cn(
-                "pointer-events-none absolute inset-0 inline-flex items-center justify-center",
-                "motion-safe:transition-opacity motion-safe:ease-[var(--motion-easing-emphasized)]",
+                "m-fade pointer-events-none absolute inset-0 inline-flex items-center justify-center",
                 loading ? "opacity-100" : "opacity-0",
               )}
-              style={{ transitionDuration: "var(--motion-duration-short3)" }}
             >
               <Spinner decorative paused={!loading} size={spinnerSize} />
             </span>
@@ -350,7 +341,7 @@ export default function Button({
         <span
           className={cn(
             "pointer-events-none absolute inset-y-0 right-2 inline-flex items-center",
-            "motion-safe:transition-colors",
+            "m-state",
             rest,
             hover,
           )}

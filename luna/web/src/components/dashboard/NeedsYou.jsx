@@ -150,10 +150,8 @@ export default function NeedsYou({ items, onAction }) {
                 data-tone={item.tone}
                 aria-hidden={folded || undefined}
                 inert={folded || undefined}
-                className={cn(
-                  "grid motion-safe:transition-[grid-template-rows,opacity] motion-safe:duration-300 motion-safe:ease-[var(--motion-easing-emphasized)]",
-                  folded ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr] opacity-100",
-                )}
+                className="m-expand"
+                data-open={folded ? "false" : "true"}
               >
                 <div className="min-h-0 overflow-hidden">
                   <div className={index > 0 ? "pt-3" : undefined}>

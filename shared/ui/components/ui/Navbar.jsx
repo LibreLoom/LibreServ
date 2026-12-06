@@ -6,12 +6,11 @@ import { ICON_SIZE } from "../../lib/ui-tokens.js";
 import { haptic } from "../../utils/haptics.js";
 import { lockBodyScroll } from "../../utils/bodyScrollLock.js";
 import { useShortcut, useShortcutsSheet } from "../../context/ShortcutsContext.jsx";
+import { usePresence } from "../../motion/usePresence.js";
+import { M3_EXIT } from "../../motion/index.js";
 
 const TRANSITION = {
-  duration: "duration-200",
-  ease: "ease-out",
-  base: "motion-safe:transition-[color,background-color,border-color,box-shadow,opacity,translate,scale,rotate,visibility] duration-300",
-  full: "motion-safe:transition-[color,background-color,border-color,box-shadow,opacity,translate,scale,rotate,visibility] duration-300 ease-out",
+  base: "m-state",
 };
 
 const navButtonBaseClasses = cn(
@@ -115,6 +114,8 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
   const shortcutsSheet = useShortcutsSheet();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
+  const userMenu = usePresence(isUserMenuOpen, { exit: M3_EXIT.menu });
+  const mobileMenu = usePresence(isMobileMenuOpen, { exit: M3_EXIT.sheet });
   const menuButtonRef = useRef(null);
   const firstNavLinkRef = useRef(null);
   const dialogRef = useRef(null);
@@ -340,12 +341,12 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
 
   // A keyboard open waits for the menu to stop being inert, then lands on an item.
   useEffect(() => {
-    if (!isUserMenuOpen || !focusMenuItemRef.current) return;
+    if (!isUserMenuOpen || !userMenu.present || !focusMenuItemRef.current) return;
     const which = focusMenuItemRef.current;
     focusMenuItemRef.current = null;
     const items = userMenuItems();
     (which === "last" ? items[items.length - 1] : items[0])?.focus();
-  }, [isUserMenuOpen]);
+  }, [isUserMenuOpen, userMenu.present]);
 
   /** The user menu's items, in order. */
   function userMenuItems() {
@@ -420,7 +421,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
   };
 
   useEffect(() => {
-    if (!isMobileMenuOpen) return;
+    if (!isMobileMenuOpen || !mobileMenu.present) return;
 
     firstNavLinkRef.current?.focus({ preventScroll: true });
     const unlockScroll = lockBodyScroll();
@@ -454,7 +455,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
       unlockScroll();
       globalThis.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isMobileMenuOpen]);
+  }, [isMobileMenuOpen, mobileMenu.present]);
 
   const closeMobileMenu = () => {
     haptic("light");
@@ -523,7 +524,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
             >
               <button
                 type="button"
-                className={cn("font-semibold", "text-sm", "inline-block", "min-w-[6ch]", "max-w-[18ch]", "truncate", "text-right", TRANSITION.full, (user?.display_name || user?.username) ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1", "translate-y-[-0.5px]")}
+                className={cn("m-morph font-semibold", "text-sm", "inline-block", "min-w-[6ch]", "max-w-[18ch]", "truncate", "text-right", (user?.display_name || user?.username) ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1", "translate-y-[-0.5px]")}
                 aria-label="User menu"
                 aria-haspopup="menu"
                 aria-expanded={isUserMenuOpen}
@@ -545,7 +546,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
               <button
                 ref={userTriggerRef}
                 type="button"
-                className={cn("h-8", "w-8", "rounded-full", "surface-primary", "flex", "items-center", "justify-center", TRANSITION.full, "focus-visible:ring-3", "focus-visible:ring-accent")}
+                className={cn("h-8", "w-8", "rounded-full", "surface-primary", "flex", "items-center", "justify-center", TRANSITION.base, "focus-visible:ring-3", "focus-visible:ring-accent")}
                 aria-label="User menu"
                 aria-haspopup="menu"
                 aria-expanded={isUserMenuOpen}
@@ -565,15 +566,17 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
                 <User size={ICON_SIZE.md} aria-hidden="true" />
               </button>
 
+              {userMenu.present && (
               <div
                 role="menu"
                 aria-label="User menu"
                 // Closed means out of the tab order and the accessibility tree, not just invisible.
-                inert={!isUserMenuOpen}
-                className={cn("absolute", "bottom-0", "right-0", "pb-16", "opacity-0", "pointer-events-none", isUserMenuOpen && "opacity-100 pointer-events-auto", TRANSITION.full)}
+                inert={userMenu.state === "closed" || undefined}
+                className={cn("absolute", "bottom-0", "right-0", "pb-16", userMenu.state === "open" ? "pointer-events-auto" : "pointer-events-none")}
               >
                 <div
-                  className={cn("surface-secondary", "rounded-large-element", "ring-2", "ring-accent", "px-4", "py-3", "flex", "flex-col", "gap-2", "min-w-48", "translate-y-2", isUserMenuOpen && "translate-y-0", TRANSITION.full)}
+                  className="m-menu surface-secondary rounded-large-element ring-2 ring-accent px-4 py-3 flex flex-col gap-2 min-w-48"
+                  data-state={userMenu.state}
                 >
                   {menuItems
                     .filter((item) => !item.adminOnly || isAdmin)
@@ -612,6 +615,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
                   )}
                 </div>
               </div>
+              )}
             </div>
           </div>
         </nav>
@@ -622,7 +626,7 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
         ref={menuButtonRef}
         type="button"
         data-no-press-scale=""
-        className={cn("lg:hidden", "fixed", "bottom-5", "right-5", "flex", "flex-col", "justify-center", "items-center", "w-[60px]", "h-[60px]", "surface-secondary", "border-2", "border-accent", "rounded-full", "cursor-grab", "p-0", "z-[1001]", "touch-none", "select-none", isDragging ? "cursor-grabbing scale-105 transition-none" : "transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)]", isMobileMenuOpen ? "active" : "")}
+        className={cn("lg:hidden", "fixed", "bottom-5", "right-5", "flex", "flex-col", "justify-center", "items-center", "w-[60px]", "h-[60px]", "surface-secondary", "border-2", "border-accent", "rounded-full", "cursor-grab", "p-0", "z-[1001]", "touch-none", "select-none", isDragging ? "cursor-grabbing scale-105" : "m-indicator", isMobileMenuOpen ? "active" : "")}
         style={getHamburgerStyle()}
         onClick={() => {
           if (!hasMovedRef.current) {
@@ -635,19 +639,22 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
         aria-expanded={isMobileMenuOpen}
         aria-controls={mobileMenuId}
       >
-        <span className={cn("absolute", "w-6", "h-[3px]", "surface-primary", "rounded-full", "transition-[translate,rotate,scale,opacity]", "duration-400", "ease-[cubic-bezier(0.34,1.56,0.64,1)]", isMobileMenuOpen ? "translate-y-0 rotate-45" : "-translate-y-2")} />
-        <span className={cn("absolute", "w-6", "h-[3px]", "surface-primary", "rounded-full", "transition-[translate,rotate,scale,opacity]", "duration-400", "ease-[cubic-bezier(0.34,1.56,0.64,1)]", isMobileMenuOpen ? "opacity-0 scale-0" : "opacity-100 scale-100")} />
-        <span className={cn("absolute", "w-6", "h-[3px]", "surface-primary", "rounded-full", "transition-[translate,rotate,scale,opacity]", "duration-400", "ease-[cubic-bezier(0.34,1.56,0.64,1)]", isMobileMenuOpen ? "translate-y-0 -rotate-45" : "translate-y-2")} />
+        <span className={cn("m-morph absolute", "w-6", "h-[3px]", "surface-primary", "rounded-full", isMobileMenuOpen ? "translate-y-0 rotate-45" : "-translate-y-2")} />
+        <span className={cn("m-morph absolute", "w-6", "h-[3px]", "surface-primary", "rounded-full", isMobileMenuOpen ? "opacity-0 scale-0" : "opacity-100 scale-100")} />
+        <span className={cn("m-morph absolute", "w-6", "h-[3px]", "surface-primary", "rounded-full", isMobileMenuOpen ? "translate-y-0 -rotate-45" : "translate-y-2")} />
       </button>
       )}
 
       {/* The blur exists only while the menu is open: a full-screen backdrop-filter
           left mounted at opacity 0 still makes the browser blur the page behind
           it on every frame, which smeared unpainted tiles over long scrolling lists. */}
+      {mobileMenu.present && (
+      <>
       <button
         type="button"
         data-no-press-scale=""
-        className={cn("fixed", "inset-0", "lg:hidden", TRANSITION.base, "bg-secondary/60", "z-999", isMobileMenuOpen ? "opacity-100 backdrop-blur-sm" : "opacity-0 pointer-events-none")}
+        className={cn("m-scrim fixed inset-0 lg:hidden", "bg-secondary/60", "z-999", isMobileMenuOpen ? "opacity-100 backdrop-blur-sm" : "opacity-0 pointer-events-none")}
+        data-state={mobileMenu.state}
         onClick={() => {
           haptic("light");
           closeMobileMenu();
@@ -660,7 +667,9 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
       <dialog
         id={mobileMenuId}
         ref={dialogRef}
-        className={cn("fixed", "top-1/2", "-translate-y-1/2", "left-1/2", "-translate-x-1/2", "z-2000", "lg:hidden", "bg-transparent", TRANSITION.full, isMobileMenuOpen ? "opacity-100 visible scale-100" : "opacity-0 invisible scale-95")}
+        className={cn("m-sheet fixed top-1/2 -translate-y-1/2 left-1/2 -translate-x-1/2 z-2000 lg:hidden bg-transparent", mobileMenu.state === "closed" && "pointer-events-none")}
+        data-state={mobileMenu.state}
+        inert={mobileMenu.state === "closed" || undefined}
         open
         aria-modal="true"
         role="dialog"
@@ -707,6 +716,8 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
           </div>
         </nav>
       </dialog>
+      </>
+      )}
     </div>
   );
 }

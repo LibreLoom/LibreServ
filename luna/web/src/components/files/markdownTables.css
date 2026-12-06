@@ -50,7 +50,7 @@
   background: var(--primary);
   color: var(--secondary);
   cursor: text;
-  transition: background-color 150ms var(--motion-easing-standard, ease);
+  transition: background-color var(--m3-duration-feedback) var(--m3-easing-standard, ease);
 }
 
 .md-table-cell:first-child {
@@ -174,10 +174,10 @@ thead .md-table-cell {
   opacity: 0;
   transform: scale(0.96);
   transition:
-    opacity 180ms var(--motion-easing-standard, ease),
-    transform 180ms var(--motion-easing-emphasized, ease),
-    background-color 150ms ease,
-    border-color 150ms ease;
+    opacity var(--m3-duration-feedback) var(--m3-easing-standard, ease),
+    transform var(--m3-duration-feedback) var(--m3-easing-emphasized, ease),
+    background-color var(--m3-duration-state) var(--m3-easing-standard),
+    border-color var(--m3-duration-state) var(--m3-easing-standard);
 }
 
 .md-table-root:hover .md-table-add,
@@ -213,6 +213,7 @@ thead .md-table-cell {
   grid-row: 2;
 }
 
+/* motion-scan: ignore-next-line -- this table's own tiny affordance */
 @media (prefers-reduced-motion: reduce) {
   .md-table-cell,
   .md-table-add {

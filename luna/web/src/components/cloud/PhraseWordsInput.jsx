@@ -196,7 +196,7 @@ export function WordBox({
               spellCheck={false}
               enterKeyHint={enterKeyHint}
               className={cn(
-                "w-full min-w-0 rounded-pill surface-primary border px-3 py-2 pr-9 text-sm outline-none motion-safe:transition-colors",
+                "w-full min-w-0 rounded-pill surface-primary border px-3 py-2 pr-9 text-sm outline-none m-state",
                 state === "invalid" ? "border-error" : "border-transparent focus:border-accent",
               )}
             />

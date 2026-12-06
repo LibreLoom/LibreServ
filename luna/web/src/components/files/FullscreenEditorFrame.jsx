@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { Check, CircleAlert, Download, Ellipsis, LoaderCircle, RotateCw, Save, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -11,7 +12,6 @@ import { apiErrorMessage } from "../../lib/api.js";
 import { downloadBlob } from "../../lib/downloadBlob.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { TooltipTargets } from "@libreloom/ui/components/ui/Tooltip.jsx";
-import { cn } from "@libreloom/ui/lib/utils.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { lockBodyScroll } from "@libreloom/ui/utils/bodyScrollLock.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
@@ -25,16 +25,9 @@ const editorLayers = [];
 // these values: the menu already has them, and a second Save is never wanted.
 const FRAME_MENU_VALUES = new Set(["save", "share", "close"]);
 
-/**
- * The entrance wait below skips the animation under reduced motion, which a
- * `motion-safe:` class can't express for JS-driven timing.
- */
+/** The entrance wait below skips the animation under reduced motion. */
 function prefersReducedMotion() {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
+  return motionIsInstant();
 }
 
 /**
@@ -584,12 +577,8 @@ export default function FullscreenEditorFrame({
           aria-label={name}
           data-slot="file-viewer-overlay"
           inert={isClosing || undefined}
-          className={cn(
-            "fixed inset-0 z-[80] flex flex-col surface-primary",
-            isClosing
-              ? "file-viewer-exit"
-              : "file-viewer-enter",
-          )}
+          className="m-layer fixed inset-0 z-[80] flex flex-col surface-primary"
+          data-state={isClosing ? "closed" : "open"}
         >
           <div className="flex min-h-0 flex-1">
             <div

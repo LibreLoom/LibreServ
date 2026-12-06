@@ -173,7 +173,7 @@ export default function FormInput({
         </div>
       )}
       {error ? (
-        <p id={`${name}-error`} className="text-error text-xs mt-1 animate-fade-in-up">
+        <p id={`${name}-error`} className="text-error text-xs mt-1 m-late">
           {error}
         </p>
       ) : hint ? (

@@ -6,6 +6,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { InfoHint, TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { getJson } from "../../lib/api";
 import { photosPlacesQuery } from "../../lib/photosPlaces.js";
@@ -460,7 +461,7 @@ function PhotosFilterSheet({
     if (!open || !focusSection) return undefined;
     const id = `filter-${focusSection}`;
     const t = window.setTimeout(() => {
-      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      document.getElementById(id)?.scrollIntoView({ behavior: motionIsInstant() ? "auto" : "smooth", block: "start" });
     }, 80);
     return () => clearTimeout(t);
   }, [open, focusSection]);

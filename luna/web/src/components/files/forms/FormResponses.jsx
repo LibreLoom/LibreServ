@@ -584,7 +584,7 @@ export default function FormResponses({
   const hasNext = typeof nextPage === "number" && nextPage > shownOffset;
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-4 p-4 sm:p-6">
+    <div className="m-late mx-auto w-full max-w-3xl space-y-4 p-4 sm:p-6">
       {error && <PageNotice variant="error">{error}</PageNotice>}
       {notice && <PageNotice variant="warning">{notice}</PageNotice>}
       {summaryError && <PageNotice variant="warning">{summaryError}</PageNotice>}
@@ -1157,7 +1157,7 @@ function BarRows({ rows, answered }) {
                 className="h-full rounded-pill surface-primary"
                 initial={{ width: 0 }}
                 animate={{ width: `${Math.round(share * 100)}%` }}
-                transition={{ type: "spring", stiffness: 180, damping: 26 }}
+                transition={{ duration: 0.3, ease: [0.2, 0, 0, 1] }}
               />
             </div>
             <span className="w-20 shrink-0 text-right font-mono text-xs font-normal text-primary">

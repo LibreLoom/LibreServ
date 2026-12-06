@@ -62,14 +62,14 @@ export default function SettingsUserCard({ user, href, deviceName = "this device
       {to && (
         <ChevronRight
           size={ICON_SIZE.lg}
-          className="opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex-shrink-0"
+          className="opacity-0 group-hover:opacity-100 flex-shrink-0"
         />
       )}
     </>
   );
 
   const classes = cn(
-    "flex items-center gap-3 p-3 rounded-large-element bg-primary/10 hover:bg-primary/20 transition-all group",
+    "m-state flex items-center gap-3 p-3 rounded-large-element bg-primary/10 hover:bg-primary/20 group",
     "focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 no-focus-outline",
   );
 

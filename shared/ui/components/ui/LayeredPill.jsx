@@ -108,8 +108,7 @@ export default function LayeredPill({
         aria-hidden={!hasAction}
         className={cn(
           "grid shrink-0 min-w-0 overflow-hidden",
-          "motion-safe:transition-[grid-template-columns,opacity] motion-safe:duration-300",
-          "motion-safe:ease-[var(--motion-easing-emphasized-decelerate)]",
+          "m-slide",
           hasAction ? "grid-cols-[1fr] opacity-100" : "grid-cols-[0fr] opacity-0",
         )}
       >
@@ -129,7 +128,7 @@ export default function LayeredPill({
                 aria-label={actionAriaLabel}
                 className={cn(
                   segmentBase,
-                  "cursor-pointer motion-safe:transition-[background-color,color,box-shadow] disabled:opacity-50 disabled:cursor-not-allowed",
+                  "m-state m-press cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                   actionIconOnly
                     ? // An icon alone has no edge of its own, so it keeps a 1px outline,
                       // and fills with the chip's color on hover (dots invert with it).

@@ -1,26 +1,22 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { motionIsInstant } from "../lib/motionPreference.js";
+import { M3_EASING, M3_TIME } from "../motion/index.js";
 
 /**
  * Resize timing. Duration grows with the distance travelled so a 30px nudge is
  * quick and a 400px reveal still reads as one even glide, never a snap.
  */
-export const HEIGHT_MIN_MS = 180;
-export const HEIGHT_MAX_MS = 360;
+export const HEIGHT_MIN_MS = M3_TIME.feedback;
+export const HEIGHT_MAX_MS = M3_TIME.page;
 /** Standard emphasized curve: eases in over a few frames, then settles. A
  * decelerate-only curve moved most of the distance in the first frames. */
-export const HEIGHT_EASING = "cubic-bezier(0.2, 0, 0, 1)";
+export const HEIGHT_EASING = M3_EASING.emphasizedDecelerate;
 /** Attribute set on the outer element while a resize is in flight. */
 export const HEIGHT_ANIMATING_ATTR = "data-height-animating";
 
 /** @param {number} distance */
 export function heightDurationMs(distance) {
-  return Math.round(Math.min(HEIGHT_MAX_MS, Math.max(HEIGHT_MIN_MS, 140 + Math.abs(distance) * 0.5)));
-}
-
-function prefersReducedMotion() {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return Math.round(Math.min(HEIGHT_MAX_MS, Math.max(HEIGHT_MIN_MS, 120 + Math.abs(distance) * 0.5)));
 }
 
 /**
@@ -104,7 +100,7 @@ export function useAnimatedHeight(enabled = true) {
      * leaves the box at the right size.
      */
     const play = (/** @type {HTMLElement} */ outer, /** @type {number} */ from, /** @type {number} */ to) => {
-      if (prefersReducedMotion() || typeof outer.animate !== "function") return;
+      if (motionIsInstant() || typeof outer.animate !== "function") return;
       const animation = outer.animate(
         [{ height: `${from}px` }, { height: `${to}px` }],
         { duration: heightDurationMs(to - from), easing: HEIGHT_EASING },

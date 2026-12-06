@@ -54,7 +54,7 @@ export default function UploadFilesPanel({
       {pickNotice && <PageNotice variant="info" className="mb-3">{pickNotice}</PageNotice>}
       <div
         className={cn(
-          "flex flex-col items-center justify-center gap-3 rounded-large-element border-2 border-dashed border-secondary/30 surface-primary p-8 motion-safe:transition-colors motion-safe:duration-150",
+          "flex flex-col items-center justify-center gap-3 rounded-large-element border-2 border-dashed border-secondary/30 surface-primary p-8 m-state",
           dragOver && "border-accent bg-[color-mix(in_srgb,var(--accent)_20%,var(--primary))]",
           busy && "opacity-70",
         )}

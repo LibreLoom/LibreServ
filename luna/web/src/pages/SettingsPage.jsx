@@ -96,6 +96,12 @@ export default function SettingsPage() {
   const { results, resultQuery, firstResult, prepare } = useSettingsSearch(categories, query);
   const searchInputRef = useRef(/** @type {HTMLInputElement | null} */ (null));
   const categoryRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  // A deep link opens straight into a category. That first paint is still; a
+  // category opened by a tap slides in.
+  const firstMobilePaint = useRef(true);
+  useEffect(() => {
+    firstMobilePaint.current = false;
+  }, []);
   const scrollRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const focusSearchNextRef = useRef(false);
   const clearHighlight = useRef(() => {});
@@ -233,7 +239,7 @@ export default function SettingsPage() {
               )}
             </div>
           ) : (
-            <div className="px-4 pt-6 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-right-2 duration-150">
+            <div className={firstMobilePaint.current ? "px-4 pt-6" : "m-page-enter px-4 pt-6"}>
               <Button
                 variant="ghost"
                 surface="primary"

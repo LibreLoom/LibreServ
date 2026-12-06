@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { cn } from "../../lib/utils";
 import { haptic } from "../../utils/haptics.js";
+import { useFlipList } from "../../motion/useFlip.js";
 
 const CELL_BASE = "py-2.5 text-primary";
 const CELL_BG = "surface-secondary";
@@ -39,17 +40,16 @@ const ALIGN = {
   right: "text-right",
 };
 
-const ROW_SLIDE =
-  "cursor-pointer motion-safe:transition-[translate,scale,background-color] duration-200 ease-[var(--motion-easing-standard)] hover:motion-safe:translate-x-0.5 active:motion-safe:scale-[0.99]";
+const ROW_INTERACTIVE = "m-state m-press-row cursor-pointer";
 
 const MD_UP_QUERY = "(min-width: 768px)";
 
 // color-scan: ignore-next-line mixes theme CSS vars only (no hardcoded hex)
-const CARD_SLIDE =
-  "cursor-pointer motion-safe:transition-[translate,scale,background-color] duration-200 ease-[var(--motion-easing-standard)] hover:motion-safe:translate-x-0.5 active:motion-safe:scale-[0.99] hover:bg-[color-mix(in_oklab,var(--secondary)_85%,var(--primary))]";
+const CARD_INTERACTIVE =
+  "m-state m-press-row cursor-pointer hover:bg-[color-mix(in_oklab,var(--secondary)_85%,var(--primary))]";
 // color-scan: ignore-next-line mixes theme CSS vars only (no hardcoded hex)
-const CARD_SLIDE_PRIMARY =
-  "cursor-pointer motion-safe:transition-[translate,scale,background-color] duration-200 ease-[var(--motion-easing-standard)] hover:motion-safe:translate-x-0.5 active:motion-safe:scale-[0.99] hover:bg-[color-mix(in_oklab,var(--primary)_85%,var(--secondary))]";
+const CARD_INTERACTIVE_PRIMARY =
+  "m-state m-press-row cursor-pointer hover:bg-[color-mix(in_oklab,var(--primary)_85%,var(--secondary))]";
 
 /**
  * Mobile cards normally sit on the page (a secondary card on a primary
@@ -63,14 +63,14 @@ const CARD_CHROME = {
     stripe: CELL_BG_STRIPE,
     text: "text-primary",
     border: "border-primary/10",
-    slide: CARD_SLIDE,
+    interactive: CARD_INTERACTIVE,
   },
   primary: {
     bg: CELL_BG_PRIMARY,
     stripe: CELL_BG_STRIPE_PRIMARY,
     text: "text-secondary",
     border: "border-secondary/10",
-    slide: CARD_SLIDE_PRIMARY,
+    interactive: CARD_INTERACTIVE_PRIMARY,
   },
 };
 
@@ -119,6 +119,9 @@ export default function Table({
   const isMdUp = useIsMdUp();
   const showCards = mobileCards && !isMdUp;
   const wrapperStyle = scrollable ? { maxHeight: maxHeight || "24rem" } : undefined;
+  const listRef = useRef(/** @type {HTMLElement|null} */ (null));
+  const order = data.map((row, index) => (rowKey ? row[rowKey] : index)).join("\u0000");
+  useFlipList(listRef, order);
   const chrome = CARD_CHROME[mobileCardSurface];
   const isDescription = variant === "description";
   const descriptionText = surface === "primary" ? "text-secondary" : "text-primary";
@@ -132,18 +135,18 @@ export default function Table({
 
     return (
       <div className={cn(className)} data-slot="table">
-        <ul className="m-0 list-none space-y-3 p-0" aria-label={ariaLabel || "Rows"}>
+        <ul ref={/** @type {any} */ (listRef)} className="m-0 list-none space-y-3 p-0" aria-label={ariaLabel || "Rows"}>
           {data.map((row, rowIndex) => {
             const key = rowKey ? row[rowKey] : rowIndex;
             return (
-              <li key={key}>
+              <li key={key} data-flip-key={String(key)}>
                 {renderMobileCard ? (
                   <article
                     className={cn(
                       "rounded-large-element p-3",
                       chrome.text,
                       striped && rowIndex % 2 === 1 ? chrome.stripe : chrome.bg,
-                      onRowClick && chrome.slide,
+                      onRowClick && chrome.interactive,
                     )}
                     onClick={
                       onRowClick
@@ -164,7 +167,7 @@ export default function Table({
                     chrome.text,
                     striped && rowIndex % 2 === 1 ? chrome.stripe : chrome.bg,
                     onRowClick &&
-                      chrome.slide,
+                      chrome.interactive,
                   )}
                   onClick={
                     onRowClick
@@ -256,22 +259,19 @@ export default function Table({
               </tr>
             </thead>
           )}
-          <tbody>
+          <tbody ref={/** @type {any} */ (listRef)}>
             {data.map((row, rowIndex) => {
               const key = rowKey ? row[rowKey] : rowIndex;
               return (
                 <tr
                   key={key}
+                  data-flip-key={String(key)}
                   className={cn(
                     "group",
                     isDescription && cn("border-b last:border-0", descriptionRule),
-                    // The whole row slides on hover. `will-change: transform`
-                    // keeps the cells in one composited layer: without it,
-                    // Chrome rasterises each cell's background on its own and
-                    // a row stopped at a fractional offset shows hairline
-                    // seams between them.
-                    onRowClick && "cursor-pointer hover:will-change-transform",
-                    onRowClick && ROW_SLIDE,
+                    // The row answers hover with a tone change and press with a
+                    // small scale; it never moves sideways.
+                    onRowClick && ROW_INTERACTIVE,
                   )}
                   onClick={
                     onRowClick
@@ -323,7 +323,7 @@ export default function Table({
                       // fire for it. Keep it OPAQUE.
                       onRowClick
                         // color-scan: ignore-next-line mixes theme CSS vars only (no hardcoded hex)
-                        ? "motion-safe:transition-[background-color] duration-200 ease-[var(--motion-easing-standard)] group-hover:bg-[color-mix(in_oklab,var(--secondary)_85%,var(--primary))]"
+                        ? "m-state group-hover:bg-[color-mix(in_oklab,var(--secondary)_85%,var(--primary))]"
                         : "",
                     ].filter(Boolean).join(" ");
 

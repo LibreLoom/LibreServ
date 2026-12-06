@@ -162,10 +162,7 @@ function PhotoThumb({
     onOpen?.(photo);
   }
 
-  // Same press as every Button: `transition-all` at the default 150ms ease
-  // with a 95% scale. Naming only `opacity` (as this cell used to) drops the
-  // base press transition, and a rushed easing curve makes the shrink read
-  // as a jump on quick, repeated clicks.
+  // Same press as every control: m-press shrinks the cell where it sits.
   return (
     <button
       type="button"
@@ -184,7 +181,7 @@ function PhotoThumb({
       }}
       style={style}
       aria-pressed={selectMode ? selected : undefined}
-      className={`group relative block w-full aspect-square overflow-hidden surface-secondary motion-reduce:transition-none motion-safe:transition-all active:motion-safe:scale-95 hover:opacity-95 outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent ${
+      className={`group relative block w-full aspect-square overflow-hidden surface-secondary m-press hover:opacity-95 outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent ${
  selected ? "ring-2 ring-accent" : ""
  }`}
       aria-label={[photo.name, photo.private && "private", photo.favorited && "favorite"].filter(Boolean).join(", ")}
@@ -229,7 +226,7 @@ function PhotoThumb({
               e.currentTarget.dataset.thumbLoaded = "1";
             }
           }}
-          className="h-full w-full object-cover opacity-0 data-[thumb-loaded]:opacity-100 motion-safe:transition-[opacity,scale] motion-safe:duration-300 motion-safe:ease-[var(--motion-easing-emphasized-decelerate)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:opacity-100"
+          className="m-fade h-full w-full object-cover opacity-0 data-[thumb-loaded]:opacity-100"
         />
       ) : (
         <span className="flex h-full w-full items-center justify-center font-mono text-xs">
@@ -255,14 +252,14 @@ function PhotoThumb({
           <Heart size={12} fill="currentColor" />
         </span>
       )}
-      {selected && (
-        <span
-          className="absolute top-2 left-2 flex h-6 w-6 items-center justify-center rounded-pill surface-secondary ring-2 ring-primary"
-          aria-hidden="true"
-        >
-          <Check size={14} strokeWidth={3} />
-        </span>
-      )}
+      <span
+        data-testid="photo-selected-badge"
+        data-checked={selected ? "true" : "false"}
+        className="m-check pointer-events-none absolute top-2 left-2 flex h-6 w-6 items-center justify-center rounded-pill surface-secondary ring-2 ring-primary"
+        aria-hidden="true"
+      >
+        <Check size={14} strokeWidth={3} />
+      </span>
     </button>
   );
 }

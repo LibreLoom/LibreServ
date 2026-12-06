@@ -708,7 +708,7 @@ export default function FilesPage() {
   if (user?.role === "user") {
     return (
       <Page title="Files" titleId="files-title" rightContent={<FileSearchButton />}>
-        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 md:grid-cols-2">
+        <div className="m-late grid grid-cols-[minmax(0,1fr)] items-start gap-4 md:grid-cols-2">
           {grants.map((grant) => {
             // A locked drive asks for its password right here; anyone with access may enter it.
             const locked = lockedDriveIds.has(grant.drive_id);
@@ -792,7 +792,7 @@ export default function FilesPage() {
   return (
     <Page title="Files" titleId="files-title" rightContent={<FileSearchButton />}>
       {drives.isError && !drives.data && (
-        <Card icon={HardDrive} title="Luna couldn't load your drives" className="mb-6">
+        <Card icon={HardDrive} title="Luna couldn't load your drives" className="m-late mb-6">
           <p className="text-primary text-sm">
             {apiErrorMessage(drives.error, "Try again in a moment.")}
           </p>
@@ -803,7 +803,7 @@ export default function FilesPage() {
       )}
 
       {drives.isSuccess && (drives.data || []).length === 0 && (
-        <Card icon={PlugZap} title="No drives yet" className="mb-6">
+        <Card icon={PlugZap} title="No drives yet" className="m-late mb-6">
           <p className="text-primary text-sm">
             Plug a USB drive into Luna to get started.
           </p>
@@ -811,23 +811,23 @@ export default function FilesPage() {
       )}
 
       {otherDrives.length > 0 && (
-        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 md:grid-cols-2 mb-6">
+        <div className="m-late grid grid-cols-[minmax(0,1fr)] items-start gap-5 md:grid-cols-2 mb-6">
           {otherDrives.map(renderDrive)}
         </div>
       )}
 
       {lockedDrives.length > 0 && (
-        <DriveGroup
+        <div className="m-late"><DriveGroup
           id="locked-drives"
           title="Locked drives"
           hint="These drives are already added to Luna."
         >
           {lockedDrives.map(renderDrive)}
-        </DriveGroup>
+        </DriveGroup></div>
       )}
 
       {isAdmin && unknownDrives.length > 0 && (
-        <DriveGroup
+        <div className="m-late"><DriveGroup
           id="unrecognized-drives"
           title="Unrecognized drives"
           hint="Luna shows what's on a drive before adding it, and changes nothing until you confirm."
@@ -841,7 +841,7 @@ export default function FilesPage() {
               onOpen={openDetectedDrive}
             />
           ))}
-        </DriveGroup>
+        </DriveGroup></div>
       )}
 
       <ShareSheet

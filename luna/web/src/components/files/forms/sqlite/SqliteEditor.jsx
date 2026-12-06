@@ -1376,7 +1376,7 @@ export function SqliteEditorSession({
           <aside
             className={cn(
               "relative flex shrink-0 flex-col border-b border-secondary/15 p-2 md:border-b-0 md:border-r md:overflow-hidden md:p-0",
-              "motion-safe:transition-[width] motion-safe:duration-[var(--motion-duration-short4)] motion-safe:ease-[var(--motion-easing-emphasized-decelerate)]",
+              "m-resize-x",
               tablesOpen ? "md:w-60" : "md:w-16",
             )}
           >
@@ -1385,7 +1385,7 @@ export function SqliteEditorSession({
               aria-hidden={tablesOpen ? undefined : true}
               inert={tablesOpen ? undefined : true}
               className={cn(
-                "flex min-h-0 flex-1 flex-col motion-safe:transition-opacity motion-safe:duration-[var(--motion-duration-short3)]",
+                "flex min-h-0 flex-1 flex-col m-fade ",
                 tablesOpen
                   ? "opacity-100"
                   : "pointer-events-none opacity-0 max-md:hidden",
@@ -1576,7 +1576,7 @@ export function SqliteEditorSession({
               aria-label="SQL editor"
               className={cn(
                 "flex shrink-0 flex-col overflow-hidden border-b border-secondary/15",
-                "motion-safe:transition-[height] motion-safe:duration-[var(--motion-duration-short4)] motion-safe:ease-[var(--motion-easing-emphasized-decelerate)]",
+                "m-resize-y",
                 sqlOpen ? "h-56 md:h-60" : "h-11",
               )}
             >
@@ -1667,7 +1667,7 @@ export function SqliteEditorSession({
                 {panel === "query" && query ? (
                   <h2
                     key="query-title"
-                    className="min-w-0 animate-[fade-in_var(--motion-duration-short3)_var(--motion-easing-standard)_both] truncate font-mono text-sm text-secondary motion-reduce:animate-none"
+                    className="m-fade min-w-0 truncate font-mono text-sm text-secondary"
                   >
                     Query result
                   </h2>
@@ -1675,7 +1675,7 @@ export function SqliteEditorSession({
                   <h2
                     key="table-title"
                     data-tooltip={selected.name}
-                    className="min-w-0 animate-[fade-in_var(--motion-duration-short3)_var(--motion-easing-standard)_both] truncate font-mono text-sm text-secondary motion-reduce:animate-none"
+                    className="m-fade min-w-0 truncate font-mono text-sm text-secondary"
                   >
                     {selected.name}
                   </h2>

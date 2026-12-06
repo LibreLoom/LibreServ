@@ -81,14 +81,14 @@ export function RatingInput({ question, value, onChange, disabled = false, id })
             tabIndex={n === tabStop ? 0 : -1}
             onClick={() => onChange(checked ? "" : n)}
             className={cn(
-              "rounded-pill p-1 motion-safe:transition-transform active:scale-95",
+              "rounded-pill p-1 m-press",
               "focus-visible:ring-2 focus-visible:ring-accent no-focus-outline",
               "disabled:opacity-60",
             )}
           >
             <Star
               aria-hidden="true"
-              className={cn("size-8 motion-safe:transition-colors", n <= current ? "fill-current" : "fill-transparent")}
+              className={cn("size-8 m-state", n <= current ? "fill-current" : "fill-transparent")}
             />
           </button>
         );
@@ -136,7 +136,7 @@ export function ScaleInput({ question, value, onChange, disabled = false, id }) 
               tabIndex={n === tabStop ? 0 : -1}
               onClick={() => onChange(checked ? "" : n)}
               className={cn(
-                "min-w-10 flex-1 rounded-pill px-3 py-2 text-base motion-safe:transition-colors active:scale-95",
+                "min-w-10 flex-1 rounded-pill px-3 py-2 text-base m-state m-press",
                 "focus-visible:ring-2 focus-visible:ring-accent no-focus-outline",
                 "disabled:opacity-60",
                 checked ? "surface-primary" : "surface-secondary",
@@ -181,7 +181,7 @@ export function SliderInput({ question, value, onChange, disabled = false, id })
             type="button"
             onClick={() => onChange("")}
             className={cn(
-              "inline-flex items-center gap-1 rounded-pill px-3 py-1 text-sm surface-secondary active:scale-95",
+              "inline-flex items-center gap-1 rounded-pill px-3 py-1 text-sm surface-secondary m-press",
               "focus-visible:ring-2 focus-visible:ring-accent no-focus-outline",
             )}
           >

@@ -68,13 +68,12 @@ export default function CardButton({
     (active && activeVariants[variant]) || variants[variant] || variants.default;
   const alignClass = alignments[align] || alignments.center;
   const ringClass = variant === "nav" ? "" : "hover:ring-2 hover:ring-solid";
-  // nav variant: no transition-all — instant hover feedback, sidebar feels snappier.
   // It still gets a scale-only transition so the press-down stays smooth.
   const transitionClass =
-    variant === "nav" ? "motion-safe:transition-[scale]" : "motion-safe:transition-all";
+    "m-state m-press-card";
 
   const classes = cn(
-    "flex items-center gap-2 rounded-pill p-2 cursor-pointer active:motion-safe:scale-[0.97]",
+    "flex items-center gap-2 rounded-pill p-2 cursor-pointer",
     transitionClass,
     ringClass,
     alignClass,

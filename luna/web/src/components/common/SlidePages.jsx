@@ -1,27 +1,33 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { AnimatePresence, motion as Motion, useIsPresent, useReducedMotion } from "motion/react";
+import { M3_PAGE_CURVE, M3_TIME } from "@libreloom/ui/motion/index.js";
 
 // Pages move like a carousel, the way their selector reads: going to a page
 // further along pushes the old one out to the left and the new one follows in
-// from the right. A short spring lets the new page settle quickly.
+// from the right.
+//
+// A whole page is not a switch thumb. At the switch's 240ms spring it reads as
+// a jerk: too much distance, too little time, and an overshoot at the end. The
+// page uses the M3 emphasized curve over the 400ms large-surface duration
+// instead, with no overshoot, so the travel stays quick but lands softly. The
+// pages stay opaque and simply push each other: a fade on top of a full-width
+// move only muddies the edge.
 //
 // `transform` itself is animated, not Motion's `x` shorthand: Motion hands a
 // `transform` animation to the browser (WAAPI), which runs it on the
 // compositor, so the slide stays smooth while the new page renders on the main
 // thread. At rest the page returns to `transform: none`; a held transform would
 // make it the containing block for any fixed-position piece inside it.
+const PAGE_EASE = M3_PAGE_CURVE;
 const SLIDE = {
-  enter: (/** @type {number} */ dir) => ({ transform: `translateX(${100 * dir}%)`, opacity: 0.6 }),
-  shown: { transform: "translateX(0%)", opacity: 1, transitionEnd: { transform: "none" } },
-  leave: (/** @type {number} */ dir) => ({ transform: `translateX(${-100 * dir}%)`, opacity: 0.6 }),
+  enter: (/** @type {number} */ dir) => ({ transform: `translateX(${100 * dir}%)` }),
+  shown: { transform: "translateX(0%)", transitionEnd: { transform: "none" } },
+  leave: (/** @type {number} */ dir) => ({ transform: `translateX(${-100 * dir}%)` }),
 };
 /** @type {import("motion/react").Transition} */
-const SPRING = { type: "spring", duration: 0.24, bounce: 0.06 };
+const PAGE = { duration: M3_TIME.large / 1000, ease: PAGE_EASE };
 const INSTANT = { duration: 0 };
-// The entrances a page's own pieces would play on mount (index.css). A page
-// sliding in already moves, so they wait until it lands.
-const ENTRANCES = ".pop-in";
 
 /** @param {import("react").ComponentProps<typeof Motion.div>} props */
 function SlideCell(props) {
@@ -160,20 +166,8 @@ export default function SlidePages({
     latest.current.onSettled?.();
   }, []);
 
-  // A page that slid in already showed its pieces; switch their entrance off
-  // for good before lifting the hold, or each would play it again as the page
-  // lands. Pieces that mount later (the next batch of photos) keep theirs.
-  const handleShown = useCallback((/** @type {string} */ key, /** @type {number} */ revision) => {
+  const handleShown = useCallback((/** @type {string} */ _key, /** @type {number} */ revision) => {
     if (activeTransition.current.revision !== revision) return;
-    const page = /** @type {HTMLElement[]} */ ([...(boxRef.current?.children || [])]).find(
-      (el) => el.dataset.slidePage === key,
-    );
-    if (page?.hasAttribute("data-entering")) {
-      for (const el of page.querySelectorAll(ENTRANCES)) {
-        /** @type {HTMLElement} */ (el).style.animation = "none";
-      }
-      page.removeAttribute("data-entering");
-    }
     activeTransition.current.entered = true;
     settleIfReady();
   }, [settleIfReady]);
@@ -192,13 +186,12 @@ export default function SlidePages({
         <SlideCell
           key={pageKey}
           data-slide-page={pageKey}
-          data-entering={shown.revision > 0 && !reduceMotion ? "" : undefined}
           custom={dir}
           variants={SLIDE}
           initial={reduceMotion ? false : "enter"}
           animate="shown"
           exit="leave"
-          transition={reduceMotion ? INSTANT : SPRING}
+          transition={reduceMotion ? INSTANT : PAGE}
           onAnimationComplete={(name) => {
             if (name === "shown") handleShown(pageKey, shown.revision);
           }}

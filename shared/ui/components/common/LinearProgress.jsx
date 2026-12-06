@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { cn } from "../../lib/utils.js";
 
-/** Matches `.md-linear-exit` in the app stylesheet. */
+/** Matches the m-fade exit in the motion recipes. */
 const EXIT_MS = 260;
 
 // Track tint: the colour of the text that sits on the surface, so it reads there.
@@ -13,8 +13,8 @@ const FILL = { primary: "surface-secondary", secondary: "surface-primary" };
 
 /**
  * Material 3 linear progress: indeterminate by default (a 4px pill track with
- * two accent bars sweeping across it, `animate-md-bar-1` / `animate-md-bar-2`
- * in the app stylesheet), or determinate when `value` is a number.
+ * two accent bars sweeping across it, `m-progress-bar-1` / `m-progress-bar-2`
+ * in the motion recipes), or determinate when `value` is a number.
  *
  * It eases in when `active` turns on (after `delayMs`, so a fast answer never
  * flashes one) and eases out when it turns off, instead of vanishing. A
@@ -74,7 +74,7 @@ export default function LinearProgress({
       >
         <div
           data-slot="linear-progress-fill"
-          className={cn("h-full rounded-pill", FILL[surface] || FILL.primary)}
+          className={cn("m-progress-fill h-full rounded-pill", FILL[surface] || FILL.primary)}
           style={{ width: `${percent}%` }}
         />
       </div>
@@ -90,14 +90,14 @@ export default function LinearProgress({
       data-slot="linear-progress"
       data-phase={phase}
       className={cn(
-        "relative h-1 w-full overflow-hidden rounded-full",
+        "m-fade relative h-1 w-full overflow-hidden rounded-full",
         TRACK[surface] || TRACK.primary,
-        phase === "in" ? "md-linear-enter" : "md-linear-exit",
+        phase === "out" && "opacity-0",
         className,
       )}
     >
-      <div className="absolute bottom-0 top-0 h-full origin-left bg-accent animate-md-bar-1" />
-      <div className="absolute bottom-0 top-0 h-full origin-left bg-accent animate-md-bar-2" />
+      <div className="m-progress-bar m-progress-bar-1 absolute bottom-0 top-0 h-full bg-accent" />
+      <div className="m-progress-bar m-progress-bar-2 absolute bottom-0 top-0 h-full bg-accent" />
     </div>
   );
 }

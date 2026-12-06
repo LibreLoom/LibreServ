@@ -1,0 +1,897 @@
+/*
+ * M3 motion system.
+ *
+ * One vocabulary for every surface in the web UIs. The recipes below own the
+ * duration, easing and reduced-motion behaviour, so a component writes
+ * `m-dialog` and `data-state`, never a raw millisecond value or cubic-bezier.
+ *
+ * The hybrid scheme:
+ *   - standard and emphasized curves for surfaces, pages and controls;
+ *   - M3's web conversions of the expressive springs for direct manipulation
+ *     only (toggles, segmented indicators, drag and swipe);
+ *   - house durations: 100-200ms for effects and surfaces, 250-300ms for
+ *     resizes and page changes, 400ms only for a large container transform.
+ *
+ * This file has no colours and no surface tokens, so every web UI can import
+ * it: Sol, Luna, and the Connect apps with their own shadcn palettes.
+ *
+ * "First paint is still" is a component rule, not a CSS rule: a recipe only
+ * plays when the component mounts it for a change. Do not put an entrance
+ * recipe on content that is already present when a page opens.
+ */
+
+:root {
+  /* M3 easing set (CSS fallbacks where M3 has no single cubic-bezier). */
+  --m3-easing-linear: cubic-bezier(0, 0, 1, 1);
+  --m3-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+  --m3-easing-standard-decelerate: cubic-bezier(0, 0, 0, 1);
+  --m3-easing-standard-accelerate: cubic-bezier(0.3, 0, 1, 1);
+  --m3-easing-emphasized: cubic-bezier(0.2, 0, 0, 1);
+  --m3-easing-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --m3-easing-emphasized-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
+
+  /* M3 expressive springs, converted to curves by the Material web guide.
+     Spatial curves overshoot slightly; effects curves do not. */
+  --m3-easing-expressive-fast-spatial: cubic-bezier(0.42, 1.67, 0.21, 0.9);
+  --m3-easing-expressive-default-spatial: cubic-bezier(0.38, 1.21, 0.22, 1);
+  --m3-easing-expressive-slow-spatial: cubic-bezier(0.39, 1.29, 0.35, 0.98);
+  --m3-easing-expressive-fast-effects: cubic-bezier(0.31, 0.94, 0.34, 1);
+  --m3-easing-expressive-default-effects: cubic-bezier(0.34, 0.8, 0.34, 1);
+  --m3-easing-expressive-slow-effects: cubic-bezier(0.34, 0.88, 0.34, 1);
+
+  /* The switch spring. Every direct-manipulation control and every page that
+     follows one uses this exact curve and duration, so a page slide and the
+     control that caused it move with the same physics. */
+  --m3-easing-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* Full M3 duration scale. */
+  --m3-duration-short1: 50ms;
+  --m3-duration-short2: 100ms;
+  --m3-duration-short3: 150ms;
+  --m3-duration-short4: 200ms;
+  --m3-duration-medium1: 250ms;
+  --m3-duration-medium2: 300ms;
+  --m3-duration-medium3: 350ms;
+  --m3-duration-medium4: 400ms;
+  --m3-duration-long1: 450ms;
+  --m3-duration-long2: 500ms;
+  --m3-duration-long3: 550ms;
+  --m3-duration-long4: 600ms;
+  --m3-duration-extra-long1: 700ms;
+  --m3-duration-extra-long2: 800ms;
+  --m3-duration-extra-long3: 900ms;
+  --m3-duration-extra-long4: 1000ms;
+
+  /* Semantic durations. These are what recipes use; the scale above is for
+     the rare case that needs a specific M3 token. */
+  --m3-duration-state: var(--m3-duration-short2);
+  --m3-duration-press: var(--m3-duration-short3);
+  --m3-duration-feedback: var(--m3-duration-short3);
+  --m3-duration-surface-enter: var(--m3-duration-short4);
+  --m3-duration-surface-exit: var(--m3-duration-short3);
+  --m3-duration-resize: var(--m3-duration-medium1);
+  --m3-duration-page: var(--m3-duration-medium2);
+  --m3-duration-large: var(--m3-duration-medium4);
+  --m3-duration-direct: var(--m3-duration-medium3);
+  --m3-duration-switch: 240ms;
+
+  /* The theme fade is the one long colour change: a registered palette
+     variable interpolates once on the root, so every surface follows without
+     a per-element transition. 1.5s is deliberate, not a job animation. */
+  --m3-duration-theme: 1500ms;
+  --m3-easing-theme: cubic-bezier(0.215, 0.61, 0.355, 1);
+}
+
+/* A theme change interpolates the registered palette variables on the root.
+   Apps that register @property get the fade; apps that do not change
+   instantly. data-no-theme-transition holds the first paint still, and
+   data-theme-transitioning keeps each element's own transitions out of the
+   variable fade. */
+html {
+  transition: --primary var(--m3-duration-theme) var(--m3-easing-theme),
+    --secondary var(--m3-duration-theme) var(--m3-easing-theme),
+    --accent var(--m3-duration-theme) var(--m3-easing-theme);
+}
+
+html[data-no-theme-transition] {
+  transition: none !important;
+}
+
+html[data-theme-transitioning] * {
+  transition-property: transform, opacity, max-height, max-width, width, height,
+    left, top, right, bottom, margin, padding, font-size, scale, rotate,
+    translate, visibility, grid-template-columns, grid-template-rows, gap,
+    flex-grow, flex-shrink, flex-basis, aspect-ratio, outline-width,
+    border-width, border-spacing, letter-spacing, line-height, word-spacing,
+    z-index, order !important;
+}
+
+@layer components {
+  /* ---------------------------------------------------------------------
+     State feedback
+     Hover is instant by decision: no state, hover or selection colour is
+     allowed to transition. The classes stay as markers for the motion scan
+     and for tests; the motion lives in press, layout and surfaces.
+     --------------------------------------------------------------------- */
+  .m-state,
+  .m-state-slow {
+    transition: none;
+  }
+
+  /* Press feedback: shrink in place, never translate or resize. Scale is the
+     only transitioned property, so a control that also changes colour on
+     hover still answers a hover instantly. */
+  .m-press {
+    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
+  }
+  .m-press:active {
+    scale: 0.95;
+  }
+
+  .m-press-row {
+    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
+  }
+  .m-press-row:active {
+    scale: 0.99;
+  }
+
+  .m-press-card {
+    transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
+  }
+  .m-press-card:active {
+    scale: 0.97;
+  }
+
+  /* ---------------------------------------------------------------------
+     Direct manipulation
+     The only place a spatial spring is allowed. The overshoot is M3's, not
+     a decorative bounce.
+     --------------------------------------------------------------------- */
+  .m-indicator {
+    transition: translate var(--m3-duration-switch) var(--m3-easing-spring),
+      scale var(--m3-duration-switch) var(--m3-easing-spring),
+      rotate var(--m3-duration-switch) var(--m3-easing-spring);
+  }
+
+  /* A switch handle stretches while it is held, the way M3's handle does. */
+  .m-switch-thumb {
+    transition: translate var(--m3-duration-switch) var(--m3-easing-spring),
+      scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);
+  }
+  .m-switch:active .m-switch-thumb {
+    scale: 1.08 0.94;
+  }
+
+  /* ---------------------------------------------------------------------
+     Late content and expansion
+     `m-late` is for content that arrives after the page is already visible.
+     Never put it on first-paint content.
+     --------------------------------------------------------------------- */
+  .m-late {
+    transition: opacity var(--m3-duration-feedback) var(--m3-easing-standard-decelerate),
+      translate var(--m3-duration-feedback) var(--m3-easing-emphasized-decelerate);
+  }
+  @starting-style {
+    .m-late {
+      opacity: 0;
+      translate: 0 4px;
+    }
+  }
+
+  /* Late content that belongs below where it lands: a control bar dropping in
+     from above, a panel replacing one that left upward. */
+  .m-late-down {
+    transition: opacity var(--m3-duration-feedback) var(--m3-easing-standard-decelerate),
+      translate var(--m3-duration-feedback) var(--m3-easing-emphasized-decelerate);
+  }
+  @starting-style {
+    .m-late-down {
+      opacity: 0;
+      translate: 0 -4px;
+    }
+  }
+
+  /*
+   * `m-expand` is a grid with one child. The child needs `overflow: clip`.
+   * Toggle `data-open`. Height auto glides because grid rows animate between
+   * 0fr and 1fr, with no measurement and no interpolate-size dependency.
+   */
+  .m-expand {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+  .m-expand[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  .m-expand > * {
+    overflow: clip;
+    min-height: 0;
+  }
+
+  .m-chevron {
+    transition: rotate var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+  .m-chevron[data-open="true"] {
+    rotate: 180deg;
+  }
+
+  /* ---------------------------------------------------------------------
+     Surfaces
+     Every surface carries `data-state="open|closed"`. The component keeps it
+     mounted until the closed transition ends (usePresence).
+     --------------------------------------------------------------------- */
+
+  /* Dialog: fade through with a small scale, 200ms in, 150ms out.
+     Keyframes, not transitions: the final frame is `none`, so no transform
+     or containing block survives the entrance. */
+  .m-dialog[data-state="open"] {
+    animation: m3-dialog-in var(--m3-duration-surface-enter) var(--m3-easing-emphasized-decelerate) backwards;
+  }
+  .m-dialog[data-state="closed"] {
+    animation: m3-dialog-out var(--m3-duration-surface-exit) var(--m3-easing-emphasized-accelerate) both;
+  }
+
+  /* Scrim: opacity only, never a transform (backdrop blurs re-render). */
+  .m-scrim[data-state="open"] {
+    animation: m3-fade-in var(--m3-duration-surface-enter) var(--m3-easing-standard-decelerate) backwards;
+  }
+  .m-scrim[data-state="closed"] {
+    animation: m3-fade-out var(--m3-duration-surface-exit) var(--m3-easing-standard-accelerate) both;
+  }
+
+  /* Sheet (mobile full screen or bottom): shared axis Y. */
+  .m-sheet[data-state="open"] {
+    animation: m3-sheet-in var(--m3-duration-page) var(--m3-easing-emphasized-decelerate) backwards;
+  }
+  .m-sheet[data-state="closed"] {
+    animation: m3-sheet-out var(--m3-duration-resize) var(--m3-easing-emphasized-accelerate) both;
+  }
+
+  /* Menu and popover: anchored scale, 150ms in, 100ms out. The caller sets
+     --m-origin from the trigger (default top center). */
+  .m-menu {
+    transform-origin: var(--m-origin, top center);
+  }
+  .m-menu[data-state="open"] {
+    animation: m3-menu-in var(--m3-duration-feedback) var(--m3-easing-emphasized-decelerate) backwards;
+  }
+  .m-menu[data-state="closed"] {
+    animation: m3-menu-out var(--m3-duration-short2) var(--m3-easing-emphasized-accelerate) both;
+  }
+
+  /* Tooltip: fade only, no travel. */
+  .m-tooltip[data-state="open"] {
+    animation: m3-fade-in var(--m3-duration-state) var(--m3-easing-standard-decelerate) backwards;
+  }
+  .m-tooltip[data-state="closed"] {
+    animation: m3-fade-out var(--m3-duration-state) var(--m3-easing-standard-accelerate) both;
+  }
+
+  /* Toast: rise and fade in, fall and fade out. Uses translate/scale, which
+     compose with the inline transform the swipe gesture writes. */
+  .m-toast[data-state="open"] {
+    animation: m3-toast-in var(--m3-duration-surface-enter) var(--m3-easing-emphasized-decelerate) backwards;
+  }
+  .m-toast[data-state="open"][data-entered="true"] {
+    animation: none;
+  }
+  .m-toast[data-state="closed"] {
+    animation: m3-toast-out var(--m3-duration-surface-exit) var(--m3-easing-emphasized-accelerate) both;
+  }
+  /* A hand on the toast owns the transform; the entrance or exit stops so the
+     inline drag offset is not fought by a keyframe. */
+  .m-toast[data-dragging="true"] {
+    animation: none;
+  }
+
+  /* A toast row leaving: its height folds away so the stack closes up. */
+  .m-toast-row {
+    display: grid;
+    grid-template-rows: 1fr;
+    margin-bottom: 10px;
+    transition: grid-template-rows var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      opacity var(--m3-duration-surface-exit) var(--m3-easing-standard),
+      margin-bottom var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate);
+  }
+  .m-toast-row[data-state="closed"] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    margin-bottom: 0;
+  }
+  .m-toast-row > * {
+    overflow: clip;
+    min-height: 0;
+  }
+
+  /* A measured max-height clamp, for text that expands in place. */
+  .m-clamp {
+    transition: max-height var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate);
+  }
+  .m-clamp-fade {
+    transition: max-height var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+
+  /* Opacity only: a label swapping, a spinner appearing. */
+  .m-fade {
+    transition: opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+
+  /* A fullscreen layer: fade only, never a scale (scaling a viewport-sized
+     layer stutters while the page is busy). */
+  .m-layer {
+    opacity: 1;
+    transition: opacity var(--m3-duration-surface-enter) var(--m3-easing-standard-decelerate);
+  }
+  @starting-style {
+    .m-layer {
+      opacity: 0;
+    }
+  }
+  .m-layer[data-state="closed"] {
+    opacity: 0;
+    transition-duration: var(--m3-duration-surface-exit);
+    transition-timing-function: var(--m3-easing-standard-accelerate);
+  }
+
+  /* A transform-driven progress fill (scaleX), for a bar redrawn per tick. */
+  .m-progress-scale {
+    transition: transform var(--m3-duration-state) var(--m3-easing-standard);
+  }
+
+  /* A chip that collapses its own width and margin out of a row. */
+  .m-collapse-x {
+    transition: max-width var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      margin var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+
+  /* A panel hand-off: one view leaves while the next arrives. */
+  .m-handoff {
+    transition: opacity var(--m3-duration-feedback) var(--m3-easing-standard),
+      translate var(--m3-duration-feedback) var(--m3-easing-emphasized-decelerate);
+  }
+
+  /* Late text that rises a few pixels as it fades in. */
+  .m-rise {
+    transition: opacity var(--m3-duration-feedback) var(--m3-easing-standard-decelerate),
+      translate var(--m3-duration-feedback) var(--m3-easing-emphasized-decelerate);
+  }
+
+  /* A decoration that is allowed to take its time (the not-found moon line). */
+  .m-slow-fade {
+    transition: opacity var(--m3-duration-long4) var(--m3-easing-standard),
+      transform var(--m3-duration-long4) var(--m3-easing-standard);
+  }
+
+  /* A dock that lifts above another bar. */
+  .m-position-y {
+    transition: bottom var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate);
+  }
+
+  /* A side panel's own width, with its visibility flipping after the glide. */
+  .m-resize-x {
+    transition: width var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      visibility 0s linear var(--m3-duration-resize);
+  }
+
+  /* A side panel's contents entering on the shared axis X. */
+  .m-panel-in {
+    transition: translate var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      scale var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+
+  /* A search field that widens when it is in use. */
+  .m-flex-resize {
+    transition: flex-grow var(--m3-duration-page) var(--m3-easing-emphasized-decelerate),
+      width var(--m3-duration-page) var(--m3-easing-emphasized-decelerate);
+  }
+
+  /* A status word conveyor: the old words leave and the new ones arrive. */
+  .m-swap-in {
+    animation: m3-swap-in var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate) backwards;
+  }
+  .m-swap-out {
+    animation: m3-swap-out var(--m3-duration-resize) var(--m3-easing-emphasized-accelerate) both;
+  }
+  .m-swap-in-back {
+    animation: m3-swap-in-back var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate) backwards;
+  }
+  .m-swap-out-back {
+    animation: m3-swap-out-back var(--m3-duration-resize) var(--m3-easing-emphasized-accelerate) both;
+  }
+
+  /* A measured height change, for a results list that grows and shrinks. */
+  .m-resize-y {
+    transition: height var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate);
+  }
+
+  /* A folding section that also pulls its bottom margin in (the page column
+     gap). Set --m-expand-margin to the gap being closed. */
+  .m-expand-margin {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    margin-bottom: var(--m-expand-margin, 0);
+    transition: grid-template-rows var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard),
+      margin-bottom var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate);
+  }
+  .m-expand-margin[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    margin-bottom: 0;
+  }
+  .m-expand-margin > * {
+    overflow: clip;
+    min-height: 0;
+  }
+
+  /* A one-axis collapse inside a flex row or column. The caller sets the
+     grid template and the negative gap margin inline. */
+  .m-slide {
+    transition: grid-template-rows var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      grid-template-columns var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      margin var(--m3-duration-resize) var(--m3-easing-emphasized-decelerate),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+
+  /* A rotating busy glyph, for a refresh or sync icon that is working. */
+  .m-spin {
+    animation: m3-spin 1s linear infinite;
+  }
+
+  /* The time ring around a toast's icon. Its duration is set inline from the
+     toast's own lifetime; this is progress, not decoration. */
+  .m-toast-ring {
+    animation: m3-toast-ring 3000ms linear forwards;
+  }
+
+  /* ---------------------------------------------------------------------
+     Page and segment changes
+     Gate these on a change, never on the initial mount.
+     --------------------------------------------------------------------- */
+
+  /* A route opening: fade through. Opacity only on a whole page; scaling a
+     full page blurs text and forces a full-surface layer every frame. */
+  .m-page-enter {
+    animation: m3-page-enter var(--m3-duration-page) var(--m3-easing-standard-decelerate) backwards;
+  }
+
+  /* A segment or drill-down: shared axis X. Set --m-axis-from to 30px for
+     forward, -30px for back. The caller animates only the entering page. */
+  .m-axis-x {
+    animation: m3-axis-x var(--m3-duration-page) var(--m3-easing-emphasized-decelerate) backwards;
+  }
+
+  /* ---------------------------------------------------------------------
+     Progress and loading
+     --------------------------------------------------------------------- */
+  .m-progress-fill {
+    transition: width var(--m3-duration-page) var(--m3-easing-standard),
+      scale var(--m3-duration-page) var(--m3-easing-standard);
+    transform-origin: left center;
+  }
+
+  .m-progress-bar {
+    width: 100%;
+    will-change: transform;
+  }
+  .m-progress-bar-1 {
+    animation: m3-progress-bar-1 2s cubic-bezier(0.65, 0.815, 0.735, 0.395) infinite both;
+  }
+  .m-progress-bar-2 {
+    animation: m3-progress-bar-2 2s cubic-bezier(0.165, 0.84, 0.44, 1) 1s infinite both;
+  }
+
+  /* The comet spinner keeps its 3x3 identity; its chase is one compositor
+     animation per dot, and it must be paused when the button is idle. */
+  .m-comet {
+    display: inline-grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    gap: 12.5%;
+    place-content: center;
+    color: inherit;
+  }
+  .m-comet-dot,
+  .m-comet-center {
+    display: block;
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: 9999px;
+    background-color: currentColor;
+  }
+  .m-comet-center {
+    opacity: 0.1;
+  }
+  .m-comet-dot {
+    opacity: 0.14;
+    animation: m3-comet-trail 720ms linear infinite;
+    animation-delay: calc(var(--m-comet-i, 0) * -90ms);
+  }
+
+  /* A loading placeholder. Only while the data is actually loading. */
+  .m-skeleton {
+    animation: m3-skeleton 1.6s var(--m3-easing-standard) infinite;
+  }
+
+  /* Step dots: the active dot stretches into a pill while the others shrink. */
+  .m-dot {
+    transition: width var(--m3-duration-page) var(--m3-easing-emphasized-decelerate),
+      height var(--m3-duration-page) var(--m3-easing-emphasized-decelerate),
+      background-color var(--m3-duration-state) var(--m3-easing-standard);
+  }
+
+  /* A shape that morphs: the mobile menu's lines, the user's name rising in. */
+  .m-morph {
+    transition: translate var(--m3-duration-direct) var(--m3-easing-expressive-fast-spatial),
+      rotate var(--m3-duration-direct) var(--m3-easing-expressive-fast-spatial),
+      scale var(--m3-duration-direct) var(--m3-easing-expressive-fast-spatial),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+
+  /* A typing cursor. Decoration, so it may run longer than a job animation. */
+  .m-caret {
+    animation: m3-caret 1s step-end infinite;
+  }
+
+  /* A tick or dot appearing inside a choice control. */
+  .m-tick {
+    transition: scale var(--m3-duration-feedback) var(--m3-easing-expressive-fast-effects),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+
+  /* A check or tick arriving. */
+  .m-check {
+    visibility: visible;
+    transition: scale var(--m3-duration-feedback) var(--m3-easing-expressive-fast-effects),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard);
+  }
+  .m-check[data-checked="false"] {
+    scale: 0.6;
+    opacity: 0;
+    visibility: hidden;
+    transition: scale var(--m3-duration-feedback) var(--m3-easing-expressive-fast-effects),
+      opacity var(--m3-duration-feedback) var(--m3-easing-standard),
+      visibility 0s linear var(--m3-duration-feedback);
+  }
+}
+
+@keyframes m3-page-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes m3-axis-x {
+  from {
+    opacity: 0;
+    translate: var(--m-axis-from, 30px) 0;
+  }
+  to {
+    opacity: 1;
+    translate: none;
+  }
+}
+
+@keyframes m3-progress-bar-1 {
+  0% {
+    transform: translate3d(-35%, 0, 0) scaleX(0.35);
+  }
+  60%,
+  100% {
+    transform: translate3d(100%, 0, 0) scaleX(0.9);
+  }
+}
+
+@keyframes m3-progress-bar-2 {
+  0% {
+    transform: translate3d(-200%, 0, 0) scaleX(2);
+  }
+  60%,
+  100% {
+    transform: translate3d(107%, 0, 0) scaleX(0.01);
+  }
+}
+
+@keyframes m3-comet-trail {
+  0%,
+  100% {
+    opacity: 0.14;
+  }
+  8% {
+    opacity: 1;
+  }
+  20% {
+    opacity: 0.55;
+  }
+  36% {
+    opacity: 0.22;
+  }
+}
+
+@keyframes m3-swap-in {
+  from {
+    translate: 0 175%;
+  }
+  to {
+    translate: none;
+  }
+}
+
+@keyframes m3-swap-out {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: 0 -175%;
+  }
+}
+
+@keyframes m3-swap-in-back {
+  from {
+    translate: 0 -175%;
+  }
+  to {
+    translate: none;
+  }
+}
+
+@keyframes m3-swap-out-back {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: 0 175%;
+  }
+}
+
+@keyframes m3-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+@keyframes m3-caret {
+  0%,
+  50% {
+    opacity: 1;
+  }
+  51%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes m3-skeleton {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+@keyframes m3-toast-ring {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 75.4;
+  }
+}
+
+
+@keyframes m3-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes m3-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes m3-dialog-in {
+  from {
+    opacity: 0;
+    scale: 0.92;
+  }
+  to {
+    opacity: 1;
+    scale: none;
+  }
+}
+
+@keyframes m3-dialog-out {
+  from {
+    opacity: 1;
+    scale: none;
+  }
+  to {
+    opacity: 0;
+    scale: 0.96;
+  }
+}
+
+@keyframes m3-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes m3-sheet-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+
+@keyframes m3-menu-in {
+  from {
+    opacity: 0;
+    scale: 0.95;
+    translate: 0 -4px;
+  }
+  to {
+    opacity: 1;
+    scale: none;
+    translate: none;
+  }
+}
+
+@keyframes m3-menu-out {
+  from {
+    opacity: 1;
+    scale: none;
+    translate: none;
+  }
+  to {
+    opacity: 0;
+    scale: 0.97;
+    translate: 0 -2px;
+  }
+}
+
+@keyframes m3-toast-in {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+  }
+  to {
+    opacity: 1;
+    translate: none;
+  }
+}
+
+@keyframes m3-toast-out {
+  from {
+    opacity: 1;
+    translate: none;
+  }
+  to {
+    opacity: 0;
+    translate: 0 8px;
+  }
+}
+
+/* A large surface can hold its entrance until the first frame has painted.
+   The component sets data-motion-pending on an ancestor for one frame. */
+[data-motion-pending] .m-dialog,
+[data-motion-pending] .m-scrim {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-state,
+  .m-state-slow,
+  .m-press,
+  .m-press-row,
+  .m-press-card,
+  .m-indicator,
+  .m-switch-thumb,
+  .m-morph,
+  .m-late,
+  .m-late-down,
+  .m-expand,
+  .m-expand-margin,
+  .m-chevron,
+  .m-dot,
+  .m-toast-row,
+  .m-clamp,
+  .m-clamp-fade,
+  .m-slide,
+  .m-resize-y,
+  .m-resize-x,
+  .m-layer,
+  .m-progress-scale,
+  .m-collapse-x,
+  .m-handoff,
+  .m-rise,
+  .m-slow-fade,
+  .m-position-y,
+  .m-panel-in,
+  .m-flex-resize,
+  .m-fade,
+  .m-progress-fill,
+  .m-tick,
+  .m-check {
+    transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
+  }
+
+  .m-dialog,
+  .m-scrim,
+  .m-sheet,
+  .m-menu,
+  .m-tooltip,
+  .m-toast,
+  .m-page-enter,
+  .m-axis-x,
+  .m-progress-bar-1,
+  .m-progress-bar-2,
+  .m-comet-dot,
+  .m-swap-in,
+  .m-swap-out,
+  .m-swap-in-back,
+  .m-swap-out-back,
+  .m-spin,
+  .m-toast-ring,
+  .m-caret,
+  .m-skeleton {
+    animation: none !important;
+  }
+
+  /* Without the exit animation, a closing surface must go invisible now:
+     a toast stays mounted until its owner removes it, and a dialog may wait
+     a frame for its presence timer. */
+  .m-dialog[data-state="closed"],
+  .m-scrim[data-state="closed"],
+  .m-sheet[data-state="closed"],
+  .m-menu[data-state="closed"],
+  .m-tooltip[data-state="closed"],
+  .m-toast[data-state="closed"] {
+    opacity: 0 !important;
+  }
+
+  .m-comet-dot {
+    opacity: 0.35;
+  }
+  .m-comet-dot:nth-child(1),
+  .m-comet-dot:nth-child(2),
+  .m-comet-dot:nth-child(3) {
+    opacity: 0.9;
+  }
+
+  /* A theme change is colour only, and reduced motion makes it instant. */
+  html {
+    transition: none;
+  }
+}

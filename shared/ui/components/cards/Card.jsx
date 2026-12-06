@@ -37,7 +37,7 @@ function Card({
 }) {
   const { outerRef, innerRef } = useAnimatedHeight(!noHeightAnim);
 
-  const animationClass = late ? "pop-in" : "";
+  const animationClass = late ? "m-late" : "";
 
   const surfaceClasses =
     surface === "primary"

@@ -64,7 +64,7 @@ describe("ModalCard", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByRole("dialog").closest("[data-slot=dialog-overlay]").querySelector("[data-slot=dialog-scrim]"))
-      .toHaveClass("animate-out");
+      .toHaveAttribute("data-state", "closed");
 
     act(() => {
       vi.advanceTimersByTime(EXIT_ANIMATION_MS);
@@ -121,7 +121,7 @@ describe("ModalCard", () => {
 
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByRole("dialog").closest("[data-slot=dialog-overlay]").querySelector("[data-slot=dialog-scrim]"))
-      .toHaveClass("animate-out");
+      .toHaveAttribute("data-state", "closed");
     expect(onClose).not.toHaveBeenCalled();
 
     act(() => {
@@ -141,7 +141,7 @@ describe("ModalCard", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("hides scroller overflow as soon as close starts pop-out", () => {
+  it("hides scroller overflow as soon as close starts", () => {
     vi.useFakeTimers();
     const { callbacks, setMeasureHeight, bindMeasure } = stubMeasureHeight(500);
     const onClose = vi.fn();
@@ -174,7 +174,7 @@ describe("ModalCard", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(scroller).toHaveClass("overflow-hidden");
     expect(scroller).not.toHaveClass("overflow-y-auto");
-    expect(screen.getByRole("dialog")).toHaveClass("pop-out");
+    expect(screen.getByRole("dialog")).toHaveAttribute("data-state", "closed");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
 
     act(() => {
@@ -221,7 +221,7 @@ describe("ModalCard", () => {
     expect(scroller).toHaveClass("overflow-hidden");
     expect(scroller).not.toHaveClass("overflow-y-auto");
     expect(screen.getByRole("dialog").closest("[data-slot=dialog-overlay]").querySelector("[data-slot=dialog-scrim]"))
-      .toHaveClass("animate-out");
+      .toHaveAttribute("data-state", "closed");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
@@ -382,19 +382,16 @@ describe("ModalCard", () => {
       </ModalCard>,
     );
     const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveClass("modal-pop-in");
-    // One animation on the dialog's own layer; nothing nested re-animates it.
-    expect(dialog.querySelector("[data-slot=card]")).not.toHaveClass("pop-in");
+    expect(dialog).toHaveClass("m-dialog");
+    // One transition on the dialog's own layer; nothing nested re-animates it.
+    expect(dialog.querySelector("[data-slot=card]")).not.toHaveClass("m-late");
     const overlay = dialog.closest("[data-slot=dialog-overlay]");
-    expect(overlay).not.toHaveClass("pop-in");
-    expect(overlay).not.toHaveClass("animate-in");
-    // The blurred layer may fade, but scaling it re-blurs the whole page for
-    // every frame, which is what made the old overlay animation choppy.
+    expect(overlay).not.toHaveClass("m-dialog");
+    // The blurred layer fades, but never scales: scaling a backdrop-filter
+    // re-blurs the whole page for every frame.
     const blur = overlay.querySelector("[data-slot=dialog-blur]");
-    expect(blur).toHaveClass("animate-in");
-    expect(blur).toHaveClass("fade-in");
-    expect(blur).not.toHaveClass("pop-in");
-    expect(blur).not.toHaveClass("zoom-in-95");
+    expect(blur).toHaveClass("m-scrim");
+    expect(blur.className).not.toMatch(/scale-/);
   });
 
   it("applies overlayClassName on the fixed overlay for stacking", () => {
@@ -421,9 +418,8 @@ describe("ModalCard", () => {
     expect(measure).toBeTruthy();
     expect(scroller?.contains(measure)).toBe(true);
     expect(measure).not.toBe(scroller);
-    expect(dialog.className).toMatch(/transition-\[.*height.*\]/);
-    expect(dialog.className).toMatch(/transition-\[.*max-width.*\]/);
-    expect(dialog.className).toMatch(/motion-reduce:transition-none/);
+    expect(dialog).toHaveClass("m-dialog");
+    expect(dialog.className).not.toMatch(/transition-\[/);
   });
 
   it("uses a viewport-absolute max-height instead of max-h-full", () => {

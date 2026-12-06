@@ -16,20 +16,20 @@ const CATEGORY_TITLES = {
 function SettingsContent({ category }) {
   const CategoryComponent = CATEGORY_COMPONENTS[category] || CATEGORY_COMPONENTS.appearance;
   const title = CATEGORY_TITLES[category] || "Settings";
-  // The first category is part of the page, so it just appears. Switching
-  // category is a change, so the new one fades in.
+  // A category picked from the rail is a content change, not a page slide:
+  // the rail is a list, not a segmented control. The first category is part of
+  // the page and stays still; a later one fades through.
   const [shown, setShown] = useState(category);
   const [switched, setSwitched] = useState(false);
   if (category !== shown) {
     setShown(category);
     setSwitched(true);
   }
-  const enter = switched ? "motion-safe:animate-in motion-safe:fade-in duration-150" : "";
-
+  const enter = switched ? "m-page-enter" : "";
   return (
     <div data-slot="settings-content" className="space-y-4">
       <div className="sticky top-0 z-10 surface-primary pt-1 flex items-center justify-between">
-        <h1 className={`text-2xl font-mono font-normal text-secondary ${enter}`}>
+        <h1 className="text-2xl font-mono font-normal text-secondary">
           {title}
         </h1>
       </div>

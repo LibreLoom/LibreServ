@@ -72,17 +72,17 @@ function LicenseModal({ entry, onClose }) {
           {entry.licenseFile ? (
             text.isLoading ? (
               <div className="space-y-2 py-2" aria-hidden="true">
-                <div className="h-3 w-full rounded-pill bg-primary/20 animate-pulse" />
-                <div className="h-3 w-5/6 rounded-pill bg-primary/20 animate-pulse" />
-                <div className="h-3 w-2/3 rounded-pill bg-primary/20 animate-pulse" />
+                <div className="h-3 w-full rounded-pill bg-primary/20 m-skeleton" />
+                <div className="h-3 w-5/6 rounded-pill bg-primary/20 m-skeleton" />
+                <div className="h-3 w-2/3 rounded-pill bg-primary/20 m-skeleton" />
               </div>
             ) : text.isError ? (
-              <p className="text-sm text-error">
+              <p className="m-late text-sm text-error">
                 Couldn't load the license text. It's bundled with Luna at{" "}
                 <InlinePill>{entry.licenseFile}</InlinePill>.
               </p>
             ) : (
-              <pre className="max-h-[45vh] overflow-y-auto rounded-large-element border border-primary/20 bg-primary/5 p-4 font-mono text-xs leading-relaxed text-primary whitespace-pre-wrap">
+              <pre className="m-late max-h-[45vh] overflow-y-auto rounded-large-element border border-primary/20 bg-primary/5 p-4 font-mono text-xs leading-relaxed text-primary whitespace-pre-wrap">
                 {text.data}
               </pre>
             )

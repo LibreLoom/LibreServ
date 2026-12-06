@@ -58,7 +58,7 @@ const STEP = {
 // field with a primary-toned border; text is primary (inverted to match the card).
 // Same constant as Sol's SetupPage so the two wizards read identically.
 const WIZARD_INPUT_CLASS =
-  "w-full px-5 py-3.5 rounded-pill border border-primary/20 bg-transparent text-primary font-mono text-sm focus:outline-none focus:border-primary/50 motion-safe:transition-colors motion-safe:duration-150";
+  "w-full px-5 py-3.5 rounded-pill border border-primary/20 bg-transparent text-primary font-mono text-sm focus:outline-none focus:border-primary/50 m-state";
 
 // ─── Full-screen shell (bg-primary = page background) ────────────────────────
 function SetupShell({ children }) {
@@ -70,40 +70,28 @@ function SetupShell({ children }) {
 }
 SetupShell.propTypes = { children: PropTypes.node.isRequired };
 
-// One-shot slide-in wrapper. Chrome can replay CSS animations on :focus / style
-// recalculation while animation-name is still set, so we drop the animate-in /
-// slide-in-from-*-pop classes after the entrance finishes. Remount via `key`
-// (step or substep) to play again on the next transition.
-const ONE_SHOT_SLIDE_MS = 150;
+// The step content slides on the M3 shared axis X. The first step is still;
+// SetupCard passes animate={false} until the step key changes. The class is
+// dropped once the entrance ends: Chrome can replay a live animation when a
+// focused input inside it changes style, which made the card jump.
+const SLIDE_MS = 340;
 
-function OneShotSlide({ children, className = "", direction = "right", enabled = true }) {
-  const [done, setDone] = useState(false);
-  const reducedMotion = useReducedMotion();
-  const animating = enabled && !done && !reducedMotion;
-
-  // Timeout fallback matches ModalCard: animationend can be skipped (reduced
-  // motion, jsdom) and must not leave animation-name live permanently.
+function OneShotSlide({ children, className = "", direction = "right", animate = true }) {
+  const [done, setDone] = useState(!animate);
   useEffect(() => {
-    if (!animating) return undefined;
-    const id = window.setTimeout(() => setDone(true), ONE_SHOT_SLIDE_MS);
-    return () => window.clearTimeout(id);
-  }, [animating]);
-
+    if (!animate || done) return undefined;
+    const timer = window.setTimeout(() => setDone(true), SLIDE_MS);
+    return () => window.clearTimeout(timer);
+  }, [animate, done]);
+  const playing = animate && !done;
   return (
     <div
       data-slot="one-shot-slide"
-      className={cn(
-        className,
-        animating && "animate-in duration-150",
-        animating && (direction === "left" ? "slide-in-from-left-pop" : "slide-in-from-right-pop"),
-      )}
-      // backwards (not both): drop the transform after the slide so focused
-      // inputs inside don't jump on a leftover compositing layer.
-      style={animating ? { animationFillMode: "backwards" } : undefined}
+      data-animating={playing ? "true" : "false"}
+      className={cn(className, playing && "m-axis-x")}
+      style={playing ? /** @type {any} */ ({ "--m-axis-from": direction === "left" ? "-16px" : "16px" }) : undefined}
       onAnimationEnd={(event) => {
-        // Ignore bubbled animationend from children (fade-ins, etc.).
-        if (event.target !== event.currentTarget) return;
-        setDone(true);
+        if (event.target === event.currentTarget) setDone(true);
       }}
     >
       {children}
@@ -114,7 +102,7 @@ OneShotSlide.propTypes = {
   children:  PropTypes.node.isRequired,
   className: PropTypes.string,
   direction: PropTypes.oneOf(["left", "right"]),
-  enabled:   PropTypes.bool,
+  animate:   PropTypes.bool,
 };
 
 // ─── Card surface (bg-secondary = inverted, high contrast) ───────────────────
@@ -131,12 +119,14 @@ OneShotSlide.propTypes = {
 //
 // While `loading`, the card holds its (invisible) content so it is already the
 // size of the first step, and a dot-matrix wave fills it. When loading ends the
-// wave fades out over the content, which cascades in on its own.
-const LOADER_FADE_MS = 500;
+// wave fades out over the content.
+const LOADER_FADE_MS = 200;
 
 function SetupCard({ children, className = "", header = null, loading = false }) {
   const { outerRef, innerRef } = useAnimatedHeight();
   const { key: tKey, direction } = useContext(StepTransitionContext);
+  const firstKey = useRef(tKey);
+  const animateStep = tKey !== firstKey.current;
   const [loaderGone, setLoaderGone] = useState(false);
   const reducedMotion = useReducedMotion();
 
@@ -150,7 +140,7 @@ function SetupCard({ children, className = "", header = null, loading = false })
   return (
     <div
       ref={outerRef}
-      className="relative w-full max-w-md surface-secondary rounded-large-element shadow-[0_32px_80px_rgba(0,0,0,0.12)] overflow-hidden"
+      className="relative w-full max-w-md surface-secondary rounded-large-element overflow-hidden"
     >
       <div
         ref={innerRef}
@@ -159,17 +149,16 @@ function SetupCard({ children, className = "", header = null, loading = false })
         inert={loading || undefined}
       >
         {header}
-        <OneShotSlide key={tKey} className={className} direction={direction}>
+        <OneShotSlide key={tKey} className={className} direction={direction} animate={animateStep}>
           {children}
         </OneShotSlide>
       </div>
       {(loading || (!reducedMotion && !loaderGone)) && (
         <div
           className={cn(
-            "absolute inset-0 z-10 surface-secondary motion-safe:transition-opacity ease-out",
+            "m-fade absolute inset-0 z-10 surface-secondary",
             loading ? "opacity-100" : "opacity-0 pointer-events-none",
           )}
-          style={{ transitionDuration: `${LOADER_FADE_MS}ms` }}
         >
           {/* Inset so the wave stays on the card and clear of its rounded edge. */}
           <div className="absolute inset-6">
@@ -189,7 +178,7 @@ SetupCard.propTypes = {
 
 // ─── Step progress dots (on the card, so use primary colors) ─────────────────
 // The shared indicator across both products: a plain row of dots — active is
-// a wider pill (smoothly stretched via transition-all, no entrance cascade,
+// a wider pill (smoothly stretched, no entrance cascade,
 // no breathe) — plus Sol's "N / M" step counter on the right.
 // Shown on every step, including Welcome.
 const VISIBLE_STEPS = [
@@ -209,7 +198,7 @@ function StepDots({ current }) {
         <div
           key={s.id}
           className={cn(
-            "rounded-full motion-safe:transition-all motion-safe:duration-300",
+            "m-dot rounded-full",
             i === idx
               ? "w-5 h-2 surface-primary"
               : i < idx
@@ -220,7 +209,7 @@ function StepDots({ current }) {
           aria-label={s.label}
         />
       ))}
-      <span className="ml-auto text-[11px] font-mono text-primary pop-in">
+      <span className="ml-auto text-[11px] font-mono text-primary">
         {idx + 1} / {VISIBLE_STEPS.length}
       </span>
     </div>
@@ -240,46 +229,30 @@ LogoMark.propTypes = { size: PropTypes.number };
 // with the dots header) around the current step, so the card and the dot row
 // survive step changes and the active dot's width smoothly transitions.
 //
-// `cascade` is true once loading finishes: each element then fades up in turn.
-// Until then the elements just hold their place (the card is invisible).
-const CASCADE_STEP_MS = 90;
-
-function cascadeProps(cascade, index) {
-  if (!cascade) return { className: "", style: undefined };
-  return {
-    className: "",
-    style: { animationDelay: `${index * CASCADE_STEP_MS}ms`, animationFillMode: "backwards" },
-  };
-}
-
-function WelcomeStep({ onBegin, cascade = false, advancing = false }) {
-  const logo = cascadeProps(cascade, 1);
-  const title = cascadeProps(cascade, 2);
-  const lead = cascadeProps(cascade, 3);
-  const begin = cascadeProps(cascade, 4);
+function WelcomeStep({ onBegin, advancing = false }) {
   return (
     <div className="flex flex-col items-center text-center">
-      <div className={cn("mb-10", logo.className)} style={logo.style}>
+      <div className="mb-10">
         <LogoMark size={120} />
       </div>
 
-      <h1 className={cn("font-mono text-5xl font-normal text-primary mb-4", title.className)} style={title.style}>
+      <h1 className="font-mono text-5xl font-normal text-primary mb-4">
         Welcome.
       </h1>
 
-      <p className={cn("text-primary text-xl leading-[1.65] mb-12 max-w-[22rem]", lead.className)} style={lead.style}>
+      <p className="text-primary text-xl leading-[1.65] mb-12 max-w-[22rem]">
         Let&rsquo;s get Luna set up for you.
       </p>
 
-      <div className={begin.className} style={begin.style}>
+      <div>
         <Button
           variant="primary"
           onClick={onBegin}
           loading={advancing}
-          className="group px-9 py-4 font-mono hover:scale-[1.03]"
+          className="group px-9 py-4 font-mono"
         >
           Begin setup
-          <ArrowRight className="w-4 h-4 motion-safe:transition-transform motion-safe:duration-200 group-hover:translate-x-0.5" />
+          <ArrowRight className="w-4 h-4" />
         </Button>
       </div>
     </div>
@@ -287,7 +260,6 @@ function WelcomeStep({ onBegin, cascade = false, advancing = false }) {
 }
 WelcomeStep.propTypes = {
   onBegin: PropTypes.func.isRequired,
-  cascade: PropTypes.bool,
   advancing: PropTypes.bool,
 };
 
@@ -309,7 +281,7 @@ function FormField({ id, label, hint, children, error, shake, loading = false })
       <label
         htmlFor={id}
         className={cn(
-          "block text-primary font-sans text-sm text-left translate-x-5 mb-1 motion-safe:transition-colors duration-300",
+          "block text-primary font-sans text-sm text-left translate-x-5 mb-1 m-state",
           labelError && "text-error",
         )}
       >
@@ -577,10 +549,10 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
                 if (isAdmin) onContinue();
                 else navigate("/");
               }}
-              className="group px-9 py-4 font-mono hover:scale-[1.03]"
+              className="group px-9 py-4 font-mono"
             >
               {isAdmin ? "Continue" : "Go to Home"}
-              <ArrowRight className="w-4 h-4 motion-safe:transition-transform motion-safe:duration-200 group-hover:translate-x-0.5" />
+              <ArrowRight className="w-4 h-4" />
             </Button>
           </div>
         </div>
@@ -643,7 +615,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
           {authFields.map((f, i) => (
             <div key={f.id} className="flex-1 h-1 rounded-full bg-primary/15 overflow-hidden">
               <div
-                className="h-full surface-primary motion-safe:transition-[width] motion-safe:duration-500 motion-safe:ease-[cubic-bezier(0.05,0.7,0.1,1)]"
+                className="m-progress-fill h-full surface-primary "
                 style={{ width: i <= authSubStep ? "100%" : "0%" }}
               />
             </div>
@@ -655,7 +627,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
         <ShakeTarget shake={fieldError}>
           <OneShotSlide
             key={`register-${authSubStep}`}
-            enabled={animateAuthSub}
+            animate={animateAuthSub}
             direction={authSubDir}
           >
             <label
@@ -689,7 +661,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
                     haptic("light");
                     setShowPw((v) => !v);
                   }}
-                  className="absolute right-4 top-1/2 -translate-y-1/2 text-primary hover:text-primary motion-safe:transition-colors motion-safe:duration-150"
+                  className="absolute right-4 top-1/2 -translate-y-1/2 text-primary hover:text-primary m-state"
                   aria-label={showPw ? "Hide password" : "Show password"}
                 >
                   {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -747,7 +719,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
         </ShakeTarget>
 
         {fieldError && fieldError !== currentAuthField.inlineError && (
-          <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 mt-6 pop-in">
+          <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 mt-6 m-late">
             <AlertCircle className="w-4 h-4 text-error flex-shrink-0 mt-0.5" />
             <p className="text-sm text-primary">{fieldError}</p>
           </div>
@@ -772,14 +744,14 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
             fullWidth
             loading={(submitting && isLastAuthSubStep) || breach.checkingFor(pw)}
             disabled={!currentAuthField.valid || submitting}
-            className="group py-4 font-mono hover:scale-[1.02]"
+            className="group py-4 font-mono"
           >
             {isLastAuthSubStep ? (
               submitting ? "Creating account…" : "Create account"
             ) : (
               <>
                 Continue
-                <ArrowRight className="w-4 h-4 motion-safe:transition-transform motion-safe:duration-200 group-hover:translate-x-0.5" />
+                <ArrowRight className="w-4 h-4" />
               </>
             )}
           </Button>
@@ -855,7 +827,7 @@ function NameStep({ initialName, onFinish }) {
 
           {/* Inline error */}
           {error && (
-            <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 pop-in">
+            <div className="flex items-start gap-2.5 p-4 rounded-card border border-error/25 bg-error/10 m-late">
               <AlertCircle className="w-4 h-4 text-error flex-shrink-0 mt-0.5" />
               <p className="text-sm text-primary">{error}</p>
             </div>
@@ -869,14 +841,14 @@ function NameStep({ initialName, onFinish }) {
               fullWidth
               loading={saving}
               disabled={!name.trim() || saving}
-              className="group py-4 font-mono hover:scale-[1.02]"
+              className="group py-4 font-mono"
             >
               {saving ? (
                 "Finishing…"
               ) : (
                 <>
                   Finish setup
-                  <ArrowRight className="w-4 h-4 motion-safe:transition-transform motion-safe:duration-200 group-hover:translate-x-0.5" />
+                  <ArrowRight className="w-4 h-4" />
                 </>
               )}
             </Button>
@@ -930,10 +902,10 @@ function DoneStep({ name, onGoDashboard }) {
             haptic("medium");
             onGoDashboard();
           }}
-          className="group px-9 py-4 font-mono hover:scale-[1.03]"
+          className="group px-9 py-4 font-mono"
         >
           Go to dashboard
-          <ArrowRight className="w-4 h-4 motion-safe:transition-transform motion-safe:duration-200 group-hover:translate-x-0.5" />
+          <ArrowRight className="w-4 h-4" />
         </Button>
       </div>
     </div>
@@ -1168,7 +1140,7 @@ export default function SetupPage() {
 
   let renderedStep;
   if (shownStep === STEP.WELCOME) {
-    renderedStep = <WelcomeStep onBegin={handleBegin} cascade={!loading} advancing={advancing} />;
+    renderedStep = <WelcomeStep onBegin={handleBegin} advancing={advancing} />;
   } else if (shownStep === STEP.PREFLIGHT) {
     renderedStep = <PreflightStep onPass={handlePreflightPass} advancing={advancing} />;
   } else if (shownStep === STEP.ACCOUNT) {
@@ -1189,7 +1161,7 @@ export default function SetupPage() {
 
   // One persistent shell for the whole wizard. Because the SetupShell +
   // SetupCard (and thus the dot row in the header) survive step changes, the
-  // active dot's width smoothly transitions (transition-all) and the card
+  // active dot's width smoothly transitions (m-dot) and the card
   // resizes smoothly (useAnimatedHeight) as you move between steps — only the
   // inner content remounts and slides. Each step is content-only for this.
   return (

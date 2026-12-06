@@ -320,20 +320,19 @@ export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectP
       aria-hidden={!open}
       className={cn(
         "shrink-0 overflow-hidden",
-        "motion-safe:transition-[width,visibility] motion-safe:duration-200 motion-safe:ease-[var(--motion-easing-emphasized-decelerate)]",
-        open ? "w-[22.5rem]" : "w-0 invisible pointer-events-none",
+        "m-resize-x",
+        open ? "w-[22.5rem]" : "w-0 pointer-events-none",
       )}
     >
       <div
         className={cn(
           // The aside clips at this exact width. Pad every side so the card's
           // ring, which paints outside the card, is not cut off on the left.
-          "h-full w-[22.5rem] p-3 origin-right will-change-transform",
-          "motion-safe:transition-[transform,opacity] motion-safe:duration-200 motion-safe:ease-[var(--motion-easing-emphasized-decelerate)]",
+          "m-panel-in h-full w-[22.5rem] origin-right p-3",
           open ? "translate-x-0 scale-100 opacity-100" : "translate-x-3 scale-[0.98] opacity-0",
         )}
       >
-        <div className="h-full overflow-y-auto rounded-large-element surface-secondary p-3.5 ring-2 ring-accent shadow-xl">
+        <div className="h-full overflow-y-auto rounded-large-element surface-secondary p-3.5 ring-2 ring-accent">
         <div className="mb-3 flex items-center justify-between gap-2">
           <h2 className="font-mono text-sm">About this photo</h2>
           <Button

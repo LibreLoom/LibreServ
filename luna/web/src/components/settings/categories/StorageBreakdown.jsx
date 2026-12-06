@@ -56,7 +56,7 @@ export default function StorageBreakdown({ enabled = true }) {
 
   if (storage.isLoading && !storage.data) {
     return (
-      <div className="mt-3 space-y-2 animate-pulse" aria-hidden="true">
+      <div className="mt-3 space-y-2 m-skeleton" aria-hidden="true">
         {[0, 1, 2].map((i) => (
           <div key={i} className="h-3 rounded-pill bg-primary/10" />
         ))}
@@ -67,7 +67,7 @@ export default function StorageBreakdown({ enabled = true }) {
   if (!storage.data) {
     if (!storage.error) return null;
     return (
-      <p className="mt-3 flex items-start gap-2 text-xs" role="alert">
+      <p className="m-late mt-3 flex items-start gap-2 text-xs" role="alert">
         <TriangleAlert
           size={ICON_SIZE.sm}
           className="mt-0.5 shrink-0 text-error"
@@ -91,7 +91,7 @@ export default function StorageBreakdown({ enabled = true }) {
   return (
     <CollapsibleSection title="Storage details" size="xs" className="mt-1">
       <div
-        className="surface-primary rounded-large-element p-4 space-y-3"
+        className="m-late surface-primary rounded-large-element p-4 space-y-3"
         data-slot="storage-breakdown"
       >
         <p className="text-sm text-secondary">

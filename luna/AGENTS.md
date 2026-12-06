@@ -87,14 +87,19 @@ live in `connect/deploy/` — note `deploy.sh` resolves repo root three levels u
 
 ## Motion in the web UI
 
-Motion explains a change; it never decorates an arrival.
+Motion explains a change; it never decorates an arrival. The full contract,
+token table and surface map are in `docs/motion/plan.md`; every recipe lives in
+`shared/ui/motion/motion.css`.
 
-1. **First paint is still.** Whatever is on the page when it opens (header, cards, rows, grids) never animates in. `Card` does not pop in by default.
+1. **First paint is still.** Whatever is on the page when it opens (header, cards, rows, grids, route shells) never animates in. `Card` does not pop in by default; `late` is opt-in.
 2. **Everything after that animates.**
-   - Content that arrives late (results, async cards, notices) fades in quickly.
-   - Anything that grows, shrinks, appears, disappears or moves slides to its new size or place. Nothing snaps, and layout shifts are always smooth.
-   - Interactive surfaces (modals, menus, toasts, drawers) animate in and out.
-   - Motion that does a job is quick: about 150ms (`--motion-duration-short3`; resizes and dialogs 200ms). Late content and notices grow their height open from 0 (`interpolate-size`, scoped to those entrances only), so what is below glides down. Only plain decoration (greetings, pigeons) may run longer.
+   - Content that arrives late (results, async cards, notices) fades in quickly with `m-late`.
+   - Anything that grows, shrinks, appears, disappears or moves uses `m-expand`, `m-slide`, `m-resize-x/y` or `useFlipList`; nothing snaps.
+   - Interactive surfaces (modals, menus, tooltips, toasts, sheets) use `m-dialog`, `m-menu`, `m-tooltip`, `m-toast` or `m-sheet` with `data-state` and `usePresence`.
+   - Motion that does a job is quick: 100-200ms for effects and surfaces, 250-300ms for resizes and page changes, 400ms only for a large container transform. Only plain decoration (greetings, pigeons) may run longer.
+3. **Use the vocabulary, not a new animation.** A surface asks for a recipe. It never writes a keyframe, a raw millisecond value, `transition-*`, `duration-*`, `ease-*`, `animate-*`, `motion-safe:` or `will-change`. `npm run scan:motion` (in the CI static checks) rejects the old tokens.
+4. **Motion is a tool, not decoration.** Hover never moves, resizes or transitions an element: hover colour changes are instant. Press shrinks it in place. Direct manipulation (switch, segment, drag, swipe) uses the shared switch spring. A page switched by a multiselector uses `SlidePages` on the M3 page curve, 400ms, fully opaque; a page opened from a sidebar or list fades. Box shadows are banned: use a border or a ring. Everything else uses the standard or emphasized curves.
+5. **Motion is opt-out.** `prefers-reduced-motion` makes every recipe instant in `motion.css`; JS paths call `motionIsInstant()`. The `Motion` library stays only for the three surfaces that need layout or gesture choreography (slide pages, file ops, forms).
 
 ## Key Notes
 

@@ -26,14 +26,14 @@ import { photoSelectionKey } from "../../hooks/useMultiSelect.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import useDialogFocus from "@libreloom/ui/hooks/useDialogFocus.js";
 import { useShortcut } from "@libreloom/ui/context/ShortcutsContext.jsx";
-import { cn } from "@libreloom/ui/lib/utils.js";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 
 const PhotoInfoPanel = lazy(() => import("./PhotoInfoPanel.jsx"));
 
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
-/** Match `file-viewer-out` duration in index.css. */
-const FULLSCREEN_EXIT_MS = 250;
+/** Matches the m-layer exit, with a frame to spare. */
+const FULLSCREEN_EXIT_MS = 200;
 /** Breathing room between panes so neighbors peek in like a carousel. */
 const PANE_GAP_PX = 12;
 /**
@@ -62,9 +62,7 @@ const AXIS_LOCK_PX = 8;
 const RUBBER_BAND_C = 0.55;
 
 function prefersReducedMotion() {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return motionIsInstant();
 }
 
 /** Full-screen photos lightbox layer. Modals opened from it must stack higher. */
@@ -769,10 +767,8 @@ export default function PhotoLightbox({
       aria-label={photo.name}
       data-slot="photo-lightbox"
       data-mode={mode}
-      className={cn(
-        `fixed inset-0 ${LIGHTBOX_Z_CLASS} flex flex-col overscroll-none surface-primary`,
-        isClosing ? "file-viewer-exit" : "file-viewer-enter",
-      )}
+      className={`m-layer fixed inset-0 ${LIGHTBOX_Z_CLASS} flex flex-col overscroll-none surface-primary`}
+      data-state={isClosing ? "closed" : "open"}
     >
       <div className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="min-w-0">
@@ -875,7 +871,7 @@ export default function PhotoLightbox({
             <div
               ref={trackElRef}
               data-slot="photo-lightbox-track"
-              className="flex h-full w-full will-change-transform"
+              className="flex h-full w-full"
               // transform is owned entirely by the imperative path (drag writes,
               // spring ticks, and the window-shift compensation effect) — React
               // must never write it, or a mid-flight prop write teleports the track.

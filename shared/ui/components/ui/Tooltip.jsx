@@ -65,6 +65,8 @@ import { Info } from "lucide-react";
 import PropTypes from "prop-types";
 import { cn } from "../../lib/utils";
 import { haptic } from "../../utils/haptics.js";
+import { usePresence } from "../../motion/usePresence.js";
+import { M3_EXIT } from "../../motion/index.js";
 
 /** Above ModalCard (z-50/90), PhotoLightbox (z-80), Dropdown (z-100), Navbar menu (z-2000). */
 const POPUP_Z = "z-[3000]";
@@ -296,6 +298,7 @@ function HintShell({
   const openTimer = useRef(null);
   const closeTimer = useRef(null);
   const [open, setOpen] = useState(false);
+  const { present: popupPresent, state: popupState } = usePresence(open, { exit: M3_EXIT.tooltip });
   const [pinned, setPinned] = useState(false);
   const textClass = surface === "primary" ? "text-secondary" : "text-primary";
 
@@ -338,7 +341,7 @@ function HintShell({
     }, 120);
   }, [clearTimers]);
 
-  const position = usePopupPosition({ open, triggerRef, popupRef, content, onLost: hide });
+  const position = usePopupPosition({ open: open && popupPresent, triggerRef, popupRef, content, onLost: hide });
   useExclusiveOpen(open, tooltipId, hide);
 
   // Hover-opened popups close when the pointer is anywhere else, even if
@@ -414,20 +417,20 @@ function HintShell({
         onBlur,
         textClass,
       })}
-      {open &&
+      {popupPresent &&
         createPortal(
           <div
             ref={popupRef}
             id={tooltipId}
             role="tooltip"
             data-slot="tooltip-popup"
+            data-state={popupState}
             onPointerEnter={show}
             onPointerLeave={pinned ? undefined : scheduleHide}
             style={{ position: "fixed", top: position.top, left: position.left }}
             className={cn(
               POPUP_Z,
-              "surface-secondary ring-2 ring-inset ring-accent",
-              "motion-safe:transition-opacity motion-safe:duration-150",
+              "m-tooltip surface-secondary ring-2 ring-inset ring-accent",
               popupClassName,
             )}
           >
@@ -490,7 +493,7 @@ export function InfoHint({ content, surface = "secondary", delayMs, className, t
             "inline-flex items-center justify-center size-5 rounded-pill shrink-0",
             "cursor-help no-focus-outline",
             "focus-visible:ring-2 focus-visible:ring-accent",
-            "hover:bg-current/15 motion-safe:transition-[color,background-color,scale] motion-safe:duration-150",
+            "hover:bg-current/15 m-state m-press",
             textClass,
             triggerClassName,
           )}
@@ -929,6 +932,7 @@ function TooltipController({ content, delayMs, popupClassName, triggerRef, handl
   const keyboardFocusRef = useRef(false);
 
   const open = group ? group.activeId === localId : soloOpen;
+  const { present: popupPresent, state: popupState } = usePresence(open, { exit: M3_EXIT.tooltip });
   const resolvedDelay = delayMs ?? group?.delayMs ?? 400;
 
   const clearTimers = useCallback(() => {
@@ -984,7 +988,7 @@ function TooltipController({ content, delayMs, popupClassName, triggerRef, handl
     }, 120);
   }, [clearTimers, hideNow, isActivelyArmed]);
 
-  const position = usePopupPosition({ open, triggerRef, popupRef, content, onLost: hideNow });
+  const position = usePopupPosition({ open: open && popupPresent, triggerRef, popupRef, content, onLost: hideNow });
   useExclusiveOpen(open, tooltipId, hideNow);
 
   // pointerleave can be skipped (re-render, modal opens over the button, the
@@ -1078,13 +1082,14 @@ function TooltipController({ content, delayMs, popupClassName, triggerRef, handl
     else if (wake === "focus") handlersRef.current?.focus();
   }, [handlersRef, wakeRef]);
 
-  if (!open) return null;
+  if (!popupPresent) return null;
   return createPortal(
     <div
       ref={popupRef}
       id={tooltipId}
       role="tooltip"
       data-slot="tooltip-popup"
+      data-state={popupState}
       onPointerEnter={() => {
         popupInsideRef.current = true;
         showNow();
@@ -1096,9 +1101,8 @@ function TooltipController({ content, delayMs, popupClassName, triggerRef, handl
       style={{ position: "fixed", top: position.top, left: position.left }}
       className={cn(
         POPUP_Z,
-        "surface-secondary ring-2 ring-inset ring-accent",
+        "m-tooltip surface-secondary ring-2 ring-inset ring-accent",
         "max-w-xs rounded-large-element px-3 py-1.5 text-xs leading-snug pointer-events-auto",
-        "motion-safe:transition-opacity motion-safe:duration-150",
         popupClassName,
       )}
     >

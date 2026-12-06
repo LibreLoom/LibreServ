@@ -24,7 +24,7 @@ export default function CollapsibleSection({
   const onPage = surface === "primary";
   const wrapperClass = pill
     ? cn(
-        "border rounded-large-element motion-safe:transition-colors motion-safe:duration-150",
+        "m-state border rounded-large-element",
         onPage
           ? cn("bg-secondary/5", open ? "border-secondary/35 bg-secondary/10" : "border-secondary/20 hover:border-secondary/35")
           : cn("bg-primary/5", open ? "border-primary/35 bg-primary/10" : "border-primary/20 hover:border-primary/35"),
@@ -43,7 +43,7 @@ export default function CollapsibleSection({
           onOpenChange?.(next);
         }}
         className={cn(
-          "flex items-center gap-1.5 motion-safe:transition-[scale] w-full cursor-pointer active:motion-safe:scale-[0.99]",
+          "m-press-row flex items-center gap-1.5 w-full cursor-pointer",
           "focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 rounded-pill",
           sizeClass,
           pill ? cn(onPage ? "text-secondary" : "text-primary", "font-medium py-2 px-3") : "text-inherit py-1",
@@ -54,7 +54,8 @@ export default function CollapsibleSection({
       >
         <ChevronDown
           size={size === "xs" ? ICON_SIZE.xs : size === "md" ? ICON_SIZE.lg : ICON_SIZE.sm}
-          className={cn("motion-safe:transition-transform duration-200", open ? "rotate-180" : "rotate-0")}
+          className="m-chevron"
+          data-open={open ? "true" : "false"}
           aria-hidden="true"
         />
         <span>{title}</span>
@@ -63,18 +64,11 @@ export default function CollapsibleSection({
         id={contentId}
         aria-hidden={!open}
         inert={!open}
-        className={cn(
-          "grid motion-safe:transition-[grid-template-rows,opacity] motion-safe:duration-200 motion-safe:ease-[var(--motion-easing-emphasized)]",
-          open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
-        )}
+        className="m-expand"
+        data-open={open ? "true" : "false"}
       >
         <div className="min-h-0 overflow-hidden">
-          <div
-            className={cn(
-              pill ? "px-3 pb-2" : "pt-2 pl-6",
-              open && "motion-safe:animate-alert-enter"
-            )}
-          >
+          <div className={pill ? "px-3 pb-2" : "pt-2 pl-6"}>
             {children}
           </div>
         </div>

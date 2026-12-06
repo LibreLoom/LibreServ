@@ -181,7 +181,7 @@ describe("BackupsLine", () => {
 
   it("does not animate on its own", () => {
     const { container } = renderLine(rowsOf([backup()]), [{ id: "u1", username: "max", display_name: "Max" }]);
-    expect(container.querySelector(".pop-in")).toBeNull();
+    expect(container.querySelector(".m-late")).toBeNull();
   });
 
   it("opens the all backups modal", async () => {

@@ -183,7 +183,7 @@ describe("PhotosToolbar", () => {
 
     fireEvent.keyDown(document, { key: "Escape" });
     // Menu enters closing animation
-    expect(screen.getByRole("menu", { name: /More options/i }).closest("[data-slot=dropdown-menu]")).toHaveClass("animate-dropdown-close");
+    expect(screen.getByRole("menu", { name: /More options/i }).closest("[data-slot=dropdown-menu]")).toHaveAttribute("data-state", "closed");
   });
 
   it("offers Rescan drives in the More menu and triggers rescan without closing the menu", async () => {
@@ -223,7 +223,7 @@ describe("PhotosToolbar", () => {
     rerender(<PhotosToolbar {...props} rescanPending={true} />);
     expect(screen.getByRole("menuitem", { name: /Rescanning drives/i })).toBeDisabled();
     // The menu is portaled to document.body — query there, not `container`
-    expect(document.querySelector(".animate-rescan-swap-out")).toBeTruthy();
+    expect(document.querySelector(".m-swap-out")).toBeTruthy();
 
     // Resolved: "Scan started" shows but the row stays locked
     resolveRescan?.();
@@ -237,7 +237,7 @@ describe("PhotosToolbar", () => {
     await waitFor(
       () => {
         expect(screen.getByRole("menuitem", { name: /Rescan drives/i })).toBeEnabled();
-        expect(document.querySelector(".animate-rescan-swap-out-back")).toBeTruthy();
+        expect(document.querySelector(".m-swap-out-back")).toBeTruthy();
       },
       { timeout: 3000 }
     );
@@ -250,6 +250,6 @@ describe("PhotosToolbar", () => {
     expect(screen.getByRole("menu", { name: /More options/i })).toBeInTheDocument();
 
     fireEvent.mouseDown(document.body);
-    expect(screen.getByRole("menu", { name: /More options/i }).closest("[data-slot=dropdown-menu]")).toHaveClass("animate-dropdown-close");
+    expect(screen.getByRole("menu", { name: /More options/i }).closest("[data-slot=dropdown-menu]")).toHaveAttribute("data-state", "closed");
   });
 });

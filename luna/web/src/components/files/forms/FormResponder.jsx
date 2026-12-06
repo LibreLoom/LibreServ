@@ -4,6 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { AnimatePresence, MotionConfig, motion as Motion } from "motion/react";
 import { ArrowLeft, CheckCircle2, Send, Upload, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import CopyableValue from "@libreloom/ui/components/ui/CopyableValue.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
@@ -531,7 +532,7 @@ function responsePreview(entry, questions) {
  */
 export default function FormResponder(props) {
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion="user" transition={SPRING}>
       <Responder {...props} />
     </MotionConfig>
   );
@@ -1010,7 +1011,7 @@ function Responder({
     setErrors(found);
     const first = items.find((q) => found[q.id]);
     const el = first ? document.getElementById(`q-${first.id}`) : null;
-    el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    el?.scrollIntoView?.({ behavior: motionIsInstant() ? "auto" : "smooth", block: "center" });
     const field = el?.querySelector?.("input, textarea, select, button");
     if (field instanceof HTMLElement) field.focus();
     // shakeElement fires the error haptic with the shake.
@@ -1216,13 +1217,13 @@ function Responder({
               <PageProgress current={progressCurrent} total={progressTotal} />
 
               {shown.length === 0 ? (
-                <p className="text-sm text-secondary">
+                <p className="m-late text-sm text-secondary">
                   This form has no questions yet. Check back later.
                 </p>
               ) : (
                 <>
                   {pageSection && (pageSection.label || pageSection.help) ? (
-                    <div className="rounded-large-element surface-secondary p-5">
+                    <div key={pageSection.id} className="m-late rounded-large-element surface-secondary p-5">
                       <SectionHeader title={fill(pageSection.label)} description={fill(pageSection.help)} />
                     </div>
                   ) : null}
@@ -1338,7 +1339,7 @@ function Responder({
                       <Motion.span
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
-                        transition={{ duration: 0.15 }}
+                        transition={SPRING}
                         className="inline-flex rounded-pill surface-secondary px-3 py-1 text-xs text-primary"
                       >
                         Draft saved on this device
@@ -1376,7 +1377,7 @@ function LayoutItem({ question, token, layoutRevision, className = "" }) {
       id={`q-${question.id}`}
       initial={{ opacity: 0, height: 0, y: -8 }}
       animate={{ opacity: 1, height: "auto", y: 0 }}
-      exit={{ opacity: 0, height: 0, transition: { duration: 0.18 } }}
+      exit={{ opacity: 0, height: 0, transition: { duration: 0.15, ease: EXIT_EASE } }}
       transition={SPRING}
       className={cn("overflow-hidden", className)}
     >
@@ -1441,7 +1442,7 @@ const ResponseQuestion = memo(/**
       id={`q-${question.id}`}
       initial={{ opacity: 0, height: 0, y: -8 }}
       animate={{ opacity: 1, height: "auto", y: 0 }}
-      exit={{ opacity: 0, height: 0, transition: { duration: 0.18 } }}
+      exit={{ opacity: 0, height: 0, transition: { duration: 0.15, ease: EXIT_EASE } }}
       transition={SPRING}
       className={cn("overflow-hidden", className)}
     >
@@ -1493,7 +1494,11 @@ const ResponseQuestion = memo(/**
 
 
 /** @type {import("motion/react").Transition} */
-const SPRING = { type: "spring", stiffness: 520, damping: 42, mass: 0.9 };
+/** @type {[number, number, number, number]} */
+const ENTER_EASE = [0.05, 0.7, 0.1, 1];
+/** @type {[number, number, number, number]} */
+const EXIT_EASE = [0.3, 0, 0.8, 0.15];
+const SPRING = { duration: 0.25, ease: ENTER_EASE };
 
 /** Screens cross-fade and rise when the stage changes. */
 function StageMotion({ children, className = "flex min-h-0 flex-1 flex-col" }) {
@@ -1502,7 +1507,7 @@ function StageMotion({ children, className = "flex min-h-0 flex-1 flex-col" }) {
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -8 }}
-      transition={{ duration: 0.22, ease: [0.2, 0, 0, 1] }}
+      transition={SPRING}
       className={className}
     >
       {children}
@@ -1547,7 +1552,7 @@ function DoneScreen({
         <Motion.div
           initial={{ scale: 0.4, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
-          transition={{ type: "spring", stiffness: 420, damping: 18, delay: 0.05 }}
+          transition={SPRING}
         >
           {/* Hero mark for the done screen, sized per page (above the shared ICON_SIZE scale). */}
           <CheckCircle2 size={64} className="mx-auto text-success" aria-hidden="true" />
@@ -1646,7 +1651,7 @@ function ResponsePicker({ responses, questions, onPick, onBack }) {
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: Math.min(i * 0.04, 0.3) }}
                 whileTap={{ scale: 0.98 }}
-                className="flex w-full flex-col gap-1 rounded-large-element surface-secondary p-4 text-left motion-safe:transition-transform hover:motion-safe:translate-x-0.5 focus-visible:ring-2 focus-visible:ring-accent no-focus-outline"
+                className="flex w-full flex-col gap-1 rounded-large-element surface-secondary p-4 text-left m-state focus-visible:ring-2 focus-visible:ring-accent no-focus-outline"
                 onClick={() => {
                   haptic("selection");
                   onPick(entry);
@@ -1691,7 +1696,7 @@ function ChoiceMark({ multi, checked }) {
     <span
       aria-hidden="true"
       className={cn(
-        "flex size-5 shrink-0 items-center justify-center border-2 motion-safe:transition-colors motion-safe:duration-200",
+        "flex size-5 shrink-0 items-center justify-center border-2 m-state",
         multi ? "rounded-md" : "rounded-full",
         checked ? "border-secondary surface-secondary" : "border-secondary/50",
       )}
@@ -1701,7 +1706,7 @@ function ChoiceMark({ multi, checked }) {
           viewBox="0 0 12 12"
           fill="none"
           className={cn(
-            "size-3 motion-safe:transition-transform motion-safe:duration-200",
+            "size-3 m-tick",
             checked ? "scale-100" : "scale-0",
           )}
         >
@@ -1710,7 +1715,7 @@ function ChoiceMark({ multi, checked }) {
       ) : (
         <span
           className={cn(
-            "size-2 rounded-full surface-primary motion-safe:transition-transform motion-safe:duration-200",
+            "size-2 rounded-full surface-primary m-tick",
             checked ? "scale-100" : "scale-0",
           )}
         />
@@ -1735,7 +1740,7 @@ function ChoicePill({ multi = false, checked, onClick, children }) {
       aria-checked={checked}
       whileTap={{ scale: 0.98 }}
       className={cn(
-        "flex w-full items-center gap-3 rounded-pill border-2 px-4 py-3 text-left text-base motion-safe:transition-colors",
+        "flex w-full items-center gap-3 rounded-pill border-2 px-4 py-3 text-left text-base m-state",
         "focus-visible:ring-2 focus-visible:ring-accent no-focus-outline",
         "surface-primary",
         checked ? "border-accent" : "border-secondary/30 hover:border-secondary",
@@ -1821,7 +1826,7 @@ function QuestionField({
   }
 
   function focusField(e) {
-    e.currentTarget.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    e.currentTarget.scrollIntoView?.({ block: "center", behavior: motionIsInstant() ? "auto" : "smooth" });
   }
 
   async function onFile(file) {

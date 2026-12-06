@@ -13,7 +13,7 @@ function ReqChip({ ok, label, surface = "secondary" }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 font-mono text-xs px-2 py-0.5 rounded-chip border motion-safe:transition-[background-color,border-color,color] motion-safe:duration-200",
+        "m-state inline-flex items-center gap-1 font-mono text-xs px-2 py-0.5 rounded-chip border",
         textTone,
         ok ? "bg-success/20 border-success/30" : cn("bg-transparent", borderTone),
       )}
@@ -38,7 +38,7 @@ function PasswordStrengthBar({ score, surface = "secondary" }) {
         <div
           key={lvl}
           className={cn(
-            "h-1 flex-1 rounded-full motion-safe:transition-all motion-safe:duration-300",
+            "m-progress-fill h-1 flex-1 rounded-full",
             lvl <= score ? STRENGTH_COLOR[score] : empty,
           )}
         />
@@ -74,7 +74,7 @@ export default function PasswordStrengthChecklist({
 
   return (
     <div
-      className={cn("mt-1", className)}
+      className={cn("m-late mt-1", className)}
       data-slot="password-strength-checklist"
       aria-live="polite"
     >

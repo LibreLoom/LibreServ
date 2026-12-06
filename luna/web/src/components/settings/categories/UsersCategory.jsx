@@ -222,7 +222,7 @@ export default function UsersCategory() {
 
         {ownerlessCount > 0 && (
           <section className="mb-4" aria-label="Private folders without an owner">
-            <Card surface="primary" padding>
+            <Card late surface="primary" padding>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h2 className="font-mono text-secondary text-sm">
@@ -282,7 +282,7 @@ export default function UsersCategory() {
 
         {(orphans.length > 0 || orphanOffline.length > 0) && (
           <section className="mb-4" aria-label="Private folders left behind">
-            <Card surface="primary" padding>
+            <Card late surface="primary" padding>
               <h2 className="font-mono text-secondary text-sm">Private folders left behind</h2>
               {orphanOffline.length > 0 && (
                 <p className="text-secondary text-sm mt-2">
@@ -352,7 +352,7 @@ export default function UsersCategory() {
           />
         )}
             {showList && (
-              <div className="overflow-x-auto">
+              <div className="m-late overflow-x-auto">
                 <Table
                   columns={[
                     {

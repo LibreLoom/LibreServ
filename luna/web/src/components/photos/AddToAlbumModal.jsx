@@ -244,7 +244,7 @@ export default function AddToAlbumModal({
                         disabled={applying || (photoKeys.length > 0 && !membership?.has(key))}
                         onClick={() => toggle(key)}
                         className={cn(
-                          "w-full flex items-center gap-2.5 rounded-pill px-3 py-1.5 text-left motion-safe:transition-colors",
+                          "w-full flex items-center gap-2.5 rounded-pill px-3 py-1.5 text-left m-state",
                           "outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-primary",
                           "disabled:opacity-50 disabled:cursor-not-allowed",
                           checked
@@ -254,7 +254,7 @@ export default function AddToAlbumModal({
                       >
                         <span
                           className={cn(
-                            "size-5 shrink-0 rounded-full border-2 flex items-center justify-center motion-safe:transition-[background-color,border-color]",
+                            "size-5 shrink-0 rounded-full border-2 flex items-center justify-center m-state",
                             checked || state === "mixed"
                               ? "border-secondary surface-secondary"
                               : "border-secondary/50",

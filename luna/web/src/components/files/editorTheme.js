@@ -118,6 +118,7 @@ export const editorBaseTheme = EditorView.theme({
     borderRadius: "9999px",
     color: "var(--primary)",
     opacity: "0",
+    // motion-scan: ignore-next-line -- CodeMirror theme, not a component style
     transition: "opacity 150ms",
     whiteSpace: "nowrap",
     zIndex: "20",

@@ -55,7 +55,7 @@ export default function RecentsCard({ items, drives = [] }) {
             <li key={`${item.kind}:${item.driveId}:${item.path}`}>
               <Link
                 to={recentItemHref(item)}
-                className="block rounded-large-element surface-primary p-4 no-focus-outline motion-safe:transition-shadow hover:ring-2 hover:ring-accent focus-visible:ring-2 focus-visible:ring-accent"
+                className="block rounded-large-element surface-primary p-4 no-focus-outline m-state hover:ring-2 hover:ring-accent focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 items-start gap-3">

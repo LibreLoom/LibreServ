@@ -22,7 +22,7 @@ export default function SoftwareUpdatePill() {
       onClick={() => haptic("light")}
       data-slot="software-update-pill"
       data-header-item
-      className="rounded-pill no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 motion-safe:transition-transform active:motion-safe:scale-95"
+      className="rounded-pill no-focus-outline focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 m-press"
       aria-label={`Software update ${version} available. Open Settings to install.`}
     >
       <Pill variant="warning" className="hover:brightness-110">

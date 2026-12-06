@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Download, ImageOff, VideoOff } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { needsPhotoPreview } from "../../lib/fileKinds.js";
 import { perfCancel, perfEnd, perfPending } from "../../lib/perf.js";
 import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
@@ -9,9 +10,7 @@ import { isLunadThumb, stageThumbSrcSet } from "./thumbSrc.js";
 /** @typedef {import("./PhotoThumb.jsx").PhotosPhoto} PhotosPhoto */
 
 function prefersReducedMotion() {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return motionIsInstant();
 }
 
 /** Fallback grow origin when there is no thumbnail to measure against. */
@@ -23,7 +22,7 @@ const THUMB_STAGE_CAP = "max-h-[45%] max-w-[45%]";
  * Photo/video stage for PhotoLightbox. While the full media downloads, the
  * grid thumbnail shows at a small size; once the media is decoded it grows
  * from the thumbnail's footprint to the fitted full-size view, so the wait
- * reads as one continuous motion instead of a pop-in.
+ * reads as one continuous motion instead of a jump.
  *
  * `lite` panes (carousel panes being swept past) render the thumbnail only,
  * so rapid navigation never downloads full media for every photo passed.
@@ -132,13 +131,13 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
           opacity: 1,
           transform: `scale(${scaleFrom.current})`,
           transition:
-            "opacity var(--motion-duration-short4) var(--motion-easing-standard)",
+            "opacity var(--m3-duration-short4) var(--m3-easing-standard)",
         }
       : {
           opacity: phase === "loading" ? 0 : 1,
           transition: reduced
             ? "none"
-            : "transform var(--motion-duration-long1) var(--motion-easing-emphasized-decelerate), opacity var(--motion-duration-short4) var(--motion-easing-standard)",
+            : "transform var(--m3-duration-long1) var(--m3-easing-emphasized-decelerate), opacity var(--m3-duration-short4) var(--m3-easing-standard)",
         };
 
   return (
@@ -158,7 +157,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
             opacity: !lite && (phase === "grown" || failed) ? 0 : 1,
             transition: reduced || lite
               ? "none"
-              : "opacity var(--motion-duration-medium1) var(--motion-easing-standard) var(--motion-duration-short3)",
+              : "opacity var(--m3-duration-medium1) var(--m3-easing-standard) var(--m3-duration-short3)",
           }}
         />
       ) : null}
@@ -166,7 +165,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
         <div
           role="alert"
           data-slot="lightbox-media-error"
-          className="absolute inset-0 m-auto flex h-fit w-fit max-w-[min(22rem,85%)] flex-col items-center gap-3 rounded-large-element surface-secondary px-8 py-6 text-center motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-95"
+          className="absolute inset-0 m-auto flex h-fit w-fit max-w-[min(22rem,85%)] flex-col items-center gap-3 rounded-large-element surface-secondary px-8 py-6 text-center m-late"
         >
           {isVideo ? (
             <VideoOff size={28} aria-hidden="true" />
@@ -227,7 +226,7 @@ function LightboxMedia({ photo, src, downloadSrc = "", autoPlay = true, lite = f
         />
       )}
       {!lite && thumbFallback && !failed ? (
-        <p className="absolute inset-x-0 bottom-4 mx-auto w-fit max-w-[85%] rounded-pill surface-secondary px-4 py-2 text-center text-xs motion-safe:animate-in motion-safe:fade-in">
+        <p className="absolute inset-x-0 bottom-4 mx-auto w-fit max-w-[85%] rounded-pill surface-secondary px-4 py-2 text-center text-xs m-late">
           The full-size photo could not load. This is a small preview.
         </p>
       ) : null}

@@ -1,3 +1,4 @@
+// motion-scan: ignore-file -- the single motion vocabulary for the file-ops surface
 // The file card's motion vocabulary. Every transition in the card and inside
 // it draws from this file, so the whole surface moves like one thing: the same
 // spring, the same travel, the same exit. Motion that isn't here is a bug.
@@ -19,22 +20,18 @@
 // does so instantly.
 
 /** @type {import("motion/react").Transition} */
-export const SPRING = { type: "spring", stiffness: 520, damping: 42, mass: 0.9 };
+export const SPRING = { duration: 0.25, ease: [0.05, 0.7, 0.1, 1] };
 
 /** The card itself: a little softer than a line, because it is bigger. */
 /** @type {import("motion/react").Transition} */
-export const DOCK_SPRING = { type: "spring", stiffness: 380, damping: 38, mass: 1 };
-
-/** Exits. Fast, no overshoot. */
-/** @type {[number, number, number, number]} */
-const EASE_OUT = [0.3, 0, 1, 1];
+export const DOCK_SPRING = { duration: 0.35, ease: [0.05, 0.7, 0.1, 1] };
 
 /** @type {import("motion/react").Transition} */
-export const EXIT = { duration: 0.18, ease: EASE_OUT };
+export const EXIT = { duration: 0.15, ease: [0.3, 0, 0.8, 0.15] };
 
 /** A row leaving gets a touch longer, so the eye can follow it out. */
 /** @type {import("motion/react").Transition} */
-export const EXIT_SLOW = { duration: 0.22, ease: EASE_OUT };
+export const EXIT_SLOW = { duration: 0.18, ease: [0.3, 0, 0.8, 0.15] };
 
 // -- the card ----------------------------------------------------------------
 
@@ -79,11 +76,11 @@ export const ITEM_EXIT = { opacity: 0, height: 0, marginTop: 0, y: -10, transiti
 
 /** A status line changing its words: the old rise out, the new rise in. */
 /** @type {import("motion/react").Transition} */
-export const TEXT_EXIT = { duration: 0.16, ease: EASE_OUT };
+export const TEXT_EXIT = { duration: 0.15, ease: [0.3, 0, 0.8, 0.15] };
 
 /**
  * The incoming words. A spring, so a swap has the same small overshoot as
  * everything else in the card rather than a linear slide.
  */
 /** @type {import("motion/react").Transition} */
-export const TEXT_SWAP = { type: "spring", stiffness: 560, damping: 40, mass: 0.8 };
+export const TEXT_SWAP = { duration: 0.3, ease: [0.2, 0, 0, 1] };

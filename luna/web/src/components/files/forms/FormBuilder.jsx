@@ -16,6 +16,7 @@ import {
   Upload,
 } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
+import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import { CollabDocSync } from "../collabDocSync.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import CardButton from "@libreloom/ui/components/ui/CardButton.jsx";
@@ -187,13 +188,17 @@ const TEXT_CARRY_KEYS = ["placeholder", "maxLength"];
 
 /** Cards and options spring into place; shared so everything moves alike. */
 /** @type {import("motion/react").Transition} */
-const SPRING = { type: "spring", stiffness: 520, damping: 42, mass: 0.9 };
+/** @type {[number, number, number, number]} */
+const ENTER_EASE = [0.05, 0.7, 0.1, 1];
+/** @type {[number, number, number, number]} */
+const EXIT_EASE = [0.3, 0, 0.8, 0.15];
+const SPRING = { duration: 0.25, ease: ENTER_EASE };
 const CARD_ENTER = { opacity: 0, scale: 0.97 };
 const CARD_SHOWN = { opacity: 1, scale: 1 };
-const CARD_EXIT = { opacity: 0, scale: 0.94, transition: { duration: 0.18 } };
+const CARD_EXIT = { opacity: 0, scale: 0.94, transition: { duration: 0.15, ease: EXIT_EASE } };
 const ROW_ENTER = { opacity: 0, height: 0, y: -6 };
 const ROW_SHOWN = { opacity: 1, height: "auto", y: 0 };
-const ROW_EXIT = { opacity: 0, height: 0, transition: { duration: 0.16 } };
+const ROW_EXIT = { opacity: 0, height: 0, transition: { duration: 0.15, ease: EXIT_EASE } };
 
 /**
  * Fullscreen WYSIWYG form builder — the `.lunaform` editor. Mounts inside
@@ -216,7 +221,7 @@ const ROW_EXIT = { opacity: 0, height: 0, transition: { duration: 0.16 } };
  */
 export default function FormBuilder(props) {
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion="user" transition={SPRING}>
       <BuilderSession key={`${props.driveId}:${props.path}`} {...props} />
     </MotionConfig>
   );
@@ -867,7 +872,7 @@ function BuilderSession({
                 <span
                   key={peer.peer_id}
                   className="-ml-1.5 flex h-6 w-6 items-center justify-center rounded-full surface-primary text-[0.65rem] ring-2 ring-primary first:ml-0"
-                  style={{ boxShadow: `inset 0 0 0 2px ${peer.color}` }}
+                  style={{ outline: `2px solid ${peer.color}`, outlineOffset: "-2px" }}
                   aria-hidden="true"
                 >
                   {String(peer.username || "?").slice(0, 1).toUpperCase()}
@@ -892,7 +897,7 @@ function BuilderSession({
         </div>
       </div>
       {connNote ? (
-        <p className="truncate border-b border-secondary/15 px-3 py-1 text-xs" role="status">
+        <p className="m-late truncate border-b border-secondary/15 px-3 py-1 text-xs" role="status">
           {connNote}
         </p>
       ) : null}
@@ -1271,6 +1276,7 @@ function BuilderSession({
 
                     {keyStatus && (
                       <PaymentKeyCard
+                        late
                         status={keyStatus}
                         canWrite={canWrite}
                         saving={keySaving}
@@ -1320,9 +1326,9 @@ function BuilderSession({
         </Suspense>
       )}
 
-      {sharing && !source.guest && (
+      {!source.guest && (
         <ShareSheet
-          open
+          open={Boolean(sharing)}
           startWithNewLink={sharing === "link"}
           subject={{ kind: "path", driveId, path }}
           overlayClassName={NESTED_OVERLAY_CLASS}
@@ -1573,7 +1579,7 @@ function QuestionCard({
     if (!autoFocus) return;
     const t = setTimeout(() => {
       labelRef.current?.focus({ preventScroll: true });
-      cardRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      cardRef.current?.scrollIntoView?.({ behavior: motionIsInstant() ? "auto" : "smooth", block: "center" });
       onFocused?.();
     }, 60);
     return () => clearTimeout(t);
@@ -1700,7 +1706,7 @@ function QuestionCard({
               e.preventDefault();
               dragControls.start(e);
             }}
-            className="-ml-1 flex h-8 w-6 touch-none cursor-grab items-center justify-center rounded-pill active:cursor-grabbing motion-safe:transition-colors hover:text-primary focus-visible:ring-2 focus-visible:ring-accent no-focus-outline"
+            className="-ml-1 flex h-8 w-6 touch-none cursor-grab items-center justify-center rounded-pill active:cursor-grabbing m-state hover:text-primary focus-visible:ring-2 focus-visible:ring-accent no-focus-outline"
             aria-label={`Drag to reorder question ${index + 1}. You can also use the arrow buttons.`}
             title="Drag to reorder"
             tabIndex={-1}
@@ -1918,10 +1924,10 @@ function QuestionCard({
       ) : null}
       {typeOptions && canWrite ? (
         // The panel is the page colour: the grid's row and column cards (drawn as cards) sit on it, and so do the field options.
-        <div className="rounded-large-element surface-primary p-3">{typeOptions}</div>
+        <div className="m-late rounded-large-element surface-primary p-3">{typeOptions}</div>
       ) : null}
       {canWrite ? (
-        <div className="rounded-large-element surface-primary p-3">
+        <div className="m-late rounded-large-element surface-primary p-3">
           <GeneralOptions question={question} canWrite={canWrite} onPatch={onPatch} />
         </div>
       ) : null}
@@ -2701,7 +2707,7 @@ function AddQuestionButton({ onAdd }) {
           <Plus
             size={ICON_SIZE.sm}
             aria-hidden="true"
-            className={cn("motion-safe:transition-transform motion-safe:duration-300", open && "rotate-45")}
+            className={cn("m-indicator ", open && "rotate-45")}
           />
           Add a question
         </Button>

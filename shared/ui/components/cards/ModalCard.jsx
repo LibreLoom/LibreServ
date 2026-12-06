@@ -5,6 +5,9 @@ import { X } from "lucide-react";
 import { cn } from "../../lib/utils.js";
 import Card from "../../components/cards/Card.jsx";
 import { useAnimatedHeight } from "../../hooks/useAnimatedHeight.jsx";
+import { motionIsInstant } from "../../lib/motionPreference.js";
+import { usePresence } from "../../motion/usePresence.js";
+import { M3_EXIT, M3_TIME, PRESENCE_SLACK_MS } from "../../motion/index.js";
 import { haptic } from "../../utils/haptics.js";
 import { lockBodyScroll } from "../../utils/bodyScrollLock.js";
 import { useShortcut } from "../../context/shortcutsRegistry.js";
@@ -23,25 +26,16 @@ export function useModalClose() {
 }
 
 /** Close to unmount in ms: the exit animation plus slack for a late frame. */
-export const EXIT_ANIMATION_MS = 200;
+export const EXIT_ANIMATION_MS = M3_EXIT.dialog + PRESENCE_SLACK_MS;
 
-/** How long the dialog, dim and blur take to leave. */
-const EXIT_DURATION_MS = 160;
-
-/** Dialog `.pop-in` duration in `index.css` (fallback if `animationend` is skipped). */
-export const POP_IN_ANIMATION_MS = 200;
+/** Dialog entrance, used for the scroll-ready fallback. */
+export const POP_IN_ANIMATION_MS = M3_TIME.surfaceEnter;
 
 /** Raise a second ModalCard above the default `z-50` overlay (same layer as lightbox-over dialogs). */
 export const NESTED_OVERLAY_CLASS = "z-[90]";
 
 /** Present overlays, last entry is topmost for Escape / Tab / overflow. */
 const overlayStack = [];
-
-function prefersReducedMotion() {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
 
 /**
  * @typedef {object} ModalCardProps
@@ -51,7 +45,7 @@ function prefersReducedMotion() {
  * @property {() => void} [onCloseStart] Called when the person dismisses the dialog, before the animation.
  * @property {boolean} [open] Controlled visibility. When set to false, plays the exit
  *   animation then unmounts. Prefer `<ModalCard open={!!x} onClose={() => setX(null)}>`
- *   over `{x && <ModalCard>}` so parents that clear state still get animate-out.
+ *   over `{x && <ModalCard>}` so parents that clear state still get the exit.
  *   Defaults to true when omitted (legacy always-mounted / conditionally rendered usage).
  * @property {boolean} [showCloseButton]
  * @property {string} [size]
@@ -83,9 +77,11 @@ export default function ModalCard({
   overlayClassName = "",
   openHaptic = "medium",
 }) {
-  const [isClosing, setIsClosing] = useState(false);
-  const [present, setPresent] = useState(open);
-  const [scrollReady, setScrollReady] = useState(() => prefersReducedMotion());
+  const [userClosing, setUserClosing] = useState(false);
+  const [scrollReady, setScrollReady] = useState(() => motionIsInstant());
+  const visible = open && !userClosing;
+  const { present, state } = usePresence(visible, { exit: M3_EXIT.dialog });
+  const isClosing = state === "closed";
   const titleId = useId();
   const dialogRef = useRef(null);
   const closeButtonRef = useRef(null);
@@ -116,102 +112,59 @@ export default function ModalCard({
   onCloseStartRef.current = onCloseStart;
   const openHapticRef = useRef(openHaptic);
   openHapticRef.current = openHaptic;
-  const isClosingRef = useRef(false);
-  // A close the person started (X, footer, Escape) while `open` is still
-  // true. The dialog is in the page from its first render, before the open
-  // effect below runs; a click in that gap must not be undone by it.
-  const userClosingRef = useRef(false);
-  const exitTimerRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
+  const closeNotifiedRef = useRef(false);
 
   const setRefs = useCallback((node) => {
     dialogRef.current = node;
     outerRef.current = node;
   }, [outerRef]);
 
-  const clearExitTimer = useCallback(() => {
-    if (exitTimerRef.current != null) {
-      clearTimeout(exitTimerRef.current);
-      exitTimerRef.current = null;
-    }
-  }, []);
-
-  const finishExit = useCallback((notify) => {
-    clearExitTimer();
-    setPresent(false);
-    setIsClosing(false);
-    isClosingRef.current = false;
-    userClosingRef.current = false;
-    if (notify) onCloseRef.current?.();
-  }, [clearExitTimer]);
-
-  /** @param {boolean} notify Whether to call onClose after the exit animation. */
-  const beginExit = useCallback((notify) => {
-    if (isClosingRef.current) return;
-    isClosingRef.current = true;
-    userClosingRef.current = notify;
-    if (notify) {
-      haptic("light");
-      onCloseStartRef.current?.();
-    }
-    if (prefersReducedMotion()) {
-      finishExit(notify);
-      return;
-    }
-    setIsClosing(true);
-    setScrollReady(false);
-    exitTimerRef.current = setTimeout(() => {
-      finishExit(notify);
-    }, EXIT_ANIMATION_MS);
-  }, [finishExit]);
-
   const handleClose = useCallback(() => {
-    beginExit(true);
-  }, [beginExit]);
+    if (!open || userClosing) return;
+    haptic("light");
+    onCloseStartRef.current?.();
+    setUserClosing(true);
+  }, [open, userClosing]);
 
-  useLayoutEffect(() => {
-    if (open) {
-      if (!prevOpenRef.current && openHapticRef.current) {
-        haptic(openHapticRef.current);
-      }
-      const wasOpen = prevOpenRef.current;
-      prevOpenRef.current = true;
-      // Still open and the person already asked to close: let that finish.
-      if (!wasOpen && userClosingRef.current) return;
-      clearExitTimer();
-      userClosingRef.current = false;
-      isClosingRef.current = false;
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- props/open seed draft UI state
-      setIsClosing(false);
-      setScrollReady(prefersReducedMotion());
-      setPresent(true);
-      return;
-    }
-    prevOpenRef.current = false;
-    if (present && !isClosingRef.current) {
-      beginExit(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  // A new open clears the local close and starts the scroll guard again.
+  useEffect(() => {
+    if (!open) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- props/open seed draft UI state
+    setUserClosing(false);
+    setScrollReady(motionIsInstant());
   }, [open]);
 
-  useEffect(() => () => clearExitTimer(), [clearExitTimer]);
+  useLayoutEffect(() => {
+    if (open && !prevOpenRef.current && openHapticRef.current) {
+      haptic(openHapticRef.current);
+    }
+    prevOpenRef.current = open;
+  }, [open, openHaptic]);
+
+  // Tell the parent only once the leave has finished, so a controlled
+  // `open` does not unmount the dialog mid-transition.
+  useEffect(() => {
+    if (!userClosing) {
+      closeNotifiedRef.current = false;
+      return;
+    }
+    if (present || closeNotifiedRef.current) return;
+    closeNotifiedRef.current = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the exit is finished
+    setUserClosing(false);
+    onCloseRef.current?.();
+  }, [userClosing, present]);
 
   useEffect(() => {
-    if (!present || scrollReady || isClosing) return undefined;
-    if (prefersReducedMotion()) {
+    if (!present || isClosing) return undefined;
+    if (motionIsInstant()) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- sync when motion is off
       setScrollReady(true);
       return undefined;
     }
-    const id = window.setTimeout(() => setScrollReady(true), POP_IN_ANIMATION_MS);
+    const id = window.setTimeout(() => setScrollReady(true), M3_TIME.surfaceEnter);
     return () => window.clearTimeout(id);
-  }, [present, scrollReady, isClosing]);
-
-  const handlePopInEnd = useCallback((event) => {
-    const name = String(event.animationName || event.nativeEvent?.animationName || "");
-    if (event.target !== event.currentTarget || isClosingRef.current || name.includes("pop-out")) return;
-    if (name && !name.includes("pop-in")) return;
-    setScrollReady(true);
-  }, []);
+  }, [present, isClosing]);
 
   // Memoized so the dialog's own animation state (closing, scroll-ready, the
   // scroll flag) never rebuilds the content: those flips land on the first
@@ -328,11 +281,6 @@ export default function ModalCard({
   // The blur and the dim fade together; the blur is never transformed or
   // scaled, because Chrome re-blurs the whole page for every frame that a
   // backdrop-filter layer changes shape.
-  const backdropMotion = isClosing ? "animate-out fade-out motion-reduce:animate-none" : "animate-in fade-in motion-reduce:animate-none";
-  // Closing is one quick beat: the shared pop-out / animate-out timings are
-  // too leisurely for a modal that the person has already dismissed.
-  const exitTiming = isClosing ? { animationDuration: `${EXIT_DURATION_MS}ms` } : undefined;
-
   return createPortal(
     <div
       data-slot="dialog-overlay"
@@ -345,44 +293,36 @@ export default function ModalCard({
     >
       {/*
         Two backdrop layers, both fading: the blur and the dim. They only ever
-        change opacity — the dialog animates its own fade, rise and scale — so
-        Chrome can reuse the blurred backdrop instead of re-blurring the page
-        every frame, which is what made the old full-overlay scale choppy.
+        change opacity — the dialog animates its own fade and scale — so Chrome
+        can reuse the blurred backdrop instead of re-blurring the page every
+        frame.
       */}
       <div
         data-slot="dialog-blur"
+        data-state={state}
         aria-hidden="true"
-        className={cn("absolute inset-0 -z-10 backdrop-blur-sm", backdropMotion)}
-        style={exitTiming}
+        className="m-scrim absolute inset-0 -z-10 backdrop-blur-sm"
       />
       <div
         data-slot="dialog-scrim"
+        data-state={state}
         aria-hidden="true"
-        className={cn("absolute inset-0 -z-10 bg-primary/60", backdropMotion)}
-        style={exitTiming}
+        className="m-scrim absolute inset-0 -z-10 bg-primary/60"
       />
       <div
         ref={setRefs}
         data-slot="dialog-content"
+        data-state={state}
         role="dialog"
         aria-modal="true"
         aria-busy={loading || undefined}
         aria-labelledby={titleId}
         className={cn(
-          "relative w-full overflow-hidden rounded-large-element surface-secondary",
-          // One animation for the whole dialog, on its own layer: the surface
-          // and everything on it fade, rise and scale together. `pop-in` ends at
-          // `transform: none`, so no compositing layer is left behind; the
-          // backdrop blur lives outside this element and never moves.
-          isClosing ? "pop-out" : "modal-pop-in",
-          // Height is animated by useAnimatedHeight; only the size presets ease here.
-          "transition-[max-width,max-height,width] ease-[var(--motion-easing-emphasized-decelerate)] motion-reduce:transition-none",
+          "m-dialog relative w-full overflow-hidden rounded-large-element surface-secondary",
           widthClasses,
           maxHeightClasses
         )}
-        style={{ transitionDuration: "var(--motion-duration-short4)", ...exitTiming }}
         onClick={(event) => event.stopPropagation()}
-        onAnimationEnd={handlePopInEnd}
       >
         {/*
           Scroller carries viewport max-height + overflow. Measure target is a
@@ -416,8 +356,7 @@ export default function ModalCard({
                     data-slot="dialog-close"
                     onClick={handleClose}
                     className={cn(
-                      "absolute top-5 right-5 p-2 rounded-pill text-primary cursor-pointer",
-                      "motion-safe:transition-[background-color,color] hover:bg-primary hover:text-secondary",
+                      "m-state m-press absolute top-5 right-5 p-2 rounded-pill text-primary cursor-pointer hover:bg-primary hover:text-secondary",
                       "focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2",
                       "focus-visible:ring-offset-secondary no-focus-outline"
                     )}
@@ -436,13 +375,13 @@ export default function ModalCard({
 
                 {loading ? (
                   <div className="p-5 space-y-4" aria-hidden="true">
-                    <div className="h-4 w-3/4 rounded-pill bg-primary/20 animate-pulse" />
-                    <div className="h-4 w-full rounded-pill bg-primary/20 animate-pulse" />
-                    <div className="h-4 w-2/3 rounded-pill bg-primary/20 animate-pulse" />
-                    <div className="h-10 w-full rounded-pill bg-primary/20 animate-pulse" />
+                    <div className="m-skeleton h-4 w-3/4 rounded-pill bg-primary/20" />
+                    <div className="m-skeleton h-4 w-full rounded-pill bg-primary/20" />
+                    <div className="m-skeleton h-4 w-2/3 rounded-pill bg-primary/20" />
+                    <div className="m-skeleton h-10 w-full rounded-pill bg-primary/20" />
                     <div className="flex gap-3 pt-2">
-                      <div className="h-10 flex-1 rounded-pill bg-primary/20 animate-pulse" />
-                      <div className="h-10 flex-1 rounded-pill bg-primary/20 animate-pulse" />
+                      <div className="m-skeleton h-10 flex-1 rounded-pill bg-primary/20" />
+                      <div className="m-skeleton h-10 flex-1 rounded-pill bg-primary/20" />
                     </div>
                   </div>
                 ) : (

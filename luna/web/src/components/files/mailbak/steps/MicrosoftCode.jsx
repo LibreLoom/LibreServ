@@ -112,7 +112,7 @@ export default function MicrosoftCode({ file, onValid }) {
               <Pill variant="info">
                 <RefreshCw
                   size={ICON_SIZE.xs}
-                  className="motion-safe:animate-spin"
+                  className="m-spin"
                   aria-hidden="true"
                 />
                 Waiting for you to sign in

@@ -164,7 +164,7 @@ export function ExposedInfoCard({ info }) {
             <span
               className={cn("pointer-events-none absolute inset-0 hidden md:flex items-center justify-center px-4", "transition-[opacity,transform] duration-300 ease-out", isVisible ? "opacity-0 scale-95" : "opacity-100 scale-100")}
             >
-              <span className="rounded-full bg-primary/65 px-2 py-0.5 font-mono text-[10px] tracking-wide text-secondary shadow-sm">
+              <span className="rounded-full bg-primary/65 px-2 py-0.5 font-mono text-[10px] tracking-wide text-secondary ring-1 ring-secondary/20">
                 hover to reveal
               </span>
             </span>

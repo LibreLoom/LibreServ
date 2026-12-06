@@ -22,6 +22,7 @@ const SELECTED_BG = "bg-[color-mix(in_oklab,currentColor_14%,var(--secondary))]"
  *   meta?: import("react").ReactNode,
  *   trailing?: import("react").ReactNode,
  *   struck?: boolean,
+ *   flipKey?: string,
  *   className?: string,
  * }} props
  */
@@ -34,19 +35,21 @@ export default function ListRow({
   meta,
   trailing,
   struck = false,
+  flipKey,
   className = "",
 }) {
   return (
     <button
       type="button"
       data-slot="list-row"
+      data-flip-key={flipKey}
       aria-current={selected ? "true" : undefined}
       onClick={(event) => {
         haptic("selection");
         onClick?.(event);
       }}
       className={cn(
-        "flex w-full items-center gap-3 rounded-large-element border-2 border-transparent px-3 py-2 text-left motion-safe:transition-colors active:scale-[0.99]",
+        "flex w-full items-center gap-3 rounded-large-element border-2 border-transparent px-3 py-2 text-left m-state m-press-row",
         selected ? cn(SELECTED_BG, "text-primary") : "surface-secondary",
         className,
       )}

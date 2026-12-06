@@ -1,9 +1,11 @@
+import { useRef } from "react";
 import { Circle, Mail, Paperclip, X } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import EmptyState from "@libreloom/ui/components/common/EmptyState.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import Pill from "@libreloom/ui/components/common/Pill.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
+import { useFlipList } from "@libreloom/ui/motion/useFlip.js";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -53,6 +55,8 @@ export default function ConversationList({
   const { addToast } = useToast();
 
   const items = (q.data?.pages || []).flatMap((page) => page.items || []);
+  const listRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  useFlipList(listRef, items.map((item) => `${item.folder}:${item.id}`).join("\u0000"));
   const pendingIds = deletes.data?.message_ids || [];
   const filtered = Boolean(filters.q || filters.from || filters.year || folder);
 
@@ -110,7 +114,7 @@ export default function ConversationList({
       <PendingBanner count={deletes.data?.count || 0} onUndo={pendingIds.length ? undo : undefined} />
 
       {q.isPending ? (
-        <div className="flex min-h-[30vh] items-center justify-center">
+        <div className="m-late flex min-h-[30vh] items-center justify-center">
           <Spinner size="md" decorative />
         </div>
       ) : q.isError ? (
@@ -133,13 +137,14 @@ export default function ConversationList({
           }
         />
       ) : (
-        <div className="flex flex-col gap-2">
+        <div ref={listRef} className="m-late flex flex-col gap-2">
           {items.map((item) => {
             const person = item.people?.[0];
             const name = person?.name || person?.addr || "";
             return (
               <ListRow
                 key={`${item.folder}:${item.id}`}
+                flipKey={`${item.folder}:${item.id}`}
                 selected={item.id === selectedId}
                 onClick={() => onSelect?.(item.id)}
                 struck={Boolean(item.pending_delete)}

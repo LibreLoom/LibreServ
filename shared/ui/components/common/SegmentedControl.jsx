@@ -53,17 +53,13 @@ export default function SegmentedControl({
     >
       <div
         data-slot="segmented-control-indicator"
-        className="absolute top-[3px] bottom-[3px] left-[3px] transition-transform ease-[var(--motion-easing-spring)] will-change-transform"
+        className="m-indicator absolute top-[3px] bottom-[3px] left-[3px]"
         style={{
           width: `calc((100% - 6px) / ${options.length})`,
-          transform: `translateX(${selectedIndex * 100}%)`,
-          transitionDuration: "var(--motion-duration-short4)",
+          translate: `${selectedIndex * 100}% 0`,
         }}
       >
-        <div
-          key={selectedIndex}
-          className={cn("h-full w-full rounded-pill animate-segmented-settle", indicatorClass)}
-        />
+        <div className={cn("h-full w-full rounded-pill", indicatorClass)} />
       </div>
       {options.map(({ value: optValue, icon: Icon, label, disabled, title }) => (
         <button
@@ -79,15 +75,14 @@ export default function SegmentedControl({
             onChange(optValue);
           }}
           className={cn(
-            "relative z-10 flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-pill min-w-0",
-            "text-xs font-medium transition-[color,background-color,scale] ease-[var(--motion-easing-standard)]",
+            "m-state m-press-row relative z-10 flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-pill min-w-0",
+            "text-xs font-medium",
             disabled
               ? cn(idleTextClass, "opacity-50 cursor-not-allowed")
               : value === optValue
                 ? selectedTextClass
                 : idleTextClass
           )}
-          style={{ transitionDuration: "var(--motion-duration-short2)" }}
           role="radio"
           // The selected button sits on the sliding indicator, a sibling —
           // say so for the contrast check (shared/ui/test/contrast.js).

@@ -14,15 +14,15 @@ export default function PdfViewer({ driveId, path, fill = false }) {
 
   const textTone = fill ? "text-secondary" : "text-primary";
   if (result?.error) {
-    return <p className={`${textTone} text-sm`}>{apiErrorMessage(result.error, "Luna couldn't open this PDF. Try downloading it.")}</p>;
+    return <p className={`m-late ${textTone} text-sm`}>{apiErrorMessage(result.error, "Luna couldn't open this PDF. Try downloading it.")}</p>;
   }
-  if (!url) return <p className={`${textTone} text-sm`}>Opening PDF…</p>;
+  if (!url) return <p className={`m-late ${textTone} text-sm`}>Opening PDF…</p>;
 
   return (
     <iframe
       title="PDF preview"
       src={url}
-      className={`w-full rounded-large-element surface-primary border-2 border-secondary/20 ${
+      className={`m-late w-full rounded-large-element surface-primary border-2 border-secondary/20 ${
         fill ? "min-h-0 flex-1" : "h-[65vh]"
       }`}
       sandbox="allow-scripts allow-same-origin"

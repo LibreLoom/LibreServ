@@ -23,6 +23,10 @@ async function start() {
     const { bootMock } = await import("./dev/boot.js");
     bootMock();
     startShareEarly();
+    if (new URLSearchParams(window.location.search).has("__motionAudit")) {
+      const { installMotionAudit } = await import("./dev/motionAudit.js");
+      installMotionAudit();
+    }
   }
   createRoot(document.getElementById("root")).render(
     <StrictMode>

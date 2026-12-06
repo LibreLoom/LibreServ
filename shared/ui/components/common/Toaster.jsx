@@ -5,6 +5,8 @@ import { useToast, useToastList } from "../../context/ToastContext";
 import { useDocumentVisible } from "../../hooks/useDocumentVisible.js";
 import { cn } from "../../lib/utils.js";
 import { ICON_SIZE } from "../../lib/ui-tokens.js";
+import { motionIsInstant } from "../../lib/motionPreference.js";
+import { M3_EASING, M3_TIME } from "../../motion/index.js";
 import { haptic } from "../../utils/haptics.js";
 
 const TYPE_CONFIG = {
@@ -26,22 +28,7 @@ const DRAG_START_PX = 6;
 const DISMISS_DISTANCE_PX = 88;
 const FLICK_DISTANCE_PX = 24;
 const FLICK_VELOCITY_PX_PER_MS = 0.5;
-const SNAP_BACK_MS = 220;
-
-/**
- * `.animate-toast-enter` is a keyframe whose 0% frame is `opacity: 0` with
- * `animation-fill-mode: both`, so while it is applied the toast's *visible*
- * state belongs to the animation timeline. A timeline that never advances —
- * a throttled or occluded tab, a phone compositor starved mid-scroll, the
- * state gallery running the app in an iframe — then leaves the toast mounted,
- * correctly stacked, and fully transparent for its whole life: the success
- * toast nobody sees. So the class is applied for one entrance and then
- * dropped; the element's resting styles are visible on their own, and this
- * wall-clock fallback drops it even when the animation never reports finishing.
- * Keep in step with the 380ms in index.css.
- */
-const ENTER_MS = 380;
-const ENTER_FALLBACK_MS = ENTER_MS + 40;
+const SNAP_BACK_MS = M3_TIME.resize;
 
 function Toast({ toast, onDismiss, onPause, onResume }) {
   const config = TYPE_CONFIG[toast.type] || TYPE_CONFIG.info;
@@ -54,11 +41,11 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
   const snapTimerRef = useRef(null);
   const suppressClickRef = useRef(false);
 
-  const [entering, setEntering] = useState(!toast.exiting);
   const [mouseHovering, setMouseHovering] = useState(false);
   const [touchHeld, setTouchHeld] = useState(false);
   const [focusWithin, setFocusWithin] = useState(false);
   const [clickedOpen, setClickedOpen] = useState(false);
+  const [entered, setEntered] = useState(false);
   const [isTruncated, setIsTruncated] = useState(false);
   const [fullHeight, setFullHeight] = useState(0);
   // `drag` is null at rest. While set it holds the live pointer offset; on
@@ -68,18 +55,20 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
   const [swipedOut, setSwipedOut] = useState(false);
   const msgRef = useRef(null);
 
-  useEffect(() => {
-    if (!entering) return undefined;
-    const timer = setTimeout(() => setEntering(false), ENTER_FALLBACK_MS);
-    return () => clearTimeout(timer);
-  }, [entering]);
-
   useEffect(
     () => () => {
       clearTimeout(snapTimerRef.current);
     },
     []
   );
+
+  // A stalled animation timeline must not leave the toast transparent for its
+  // whole life. Dropping the entrance animation after a wall-clock beat puts
+  // the resting (visible) styles back even when no animation frame ran.
+  useEffect(() => {
+    const timer = setTimeout(() => setEntered(true), M3_TIME.surfaceEnter + 80);
+    return () => clearTimeout(timer);
+  }, []);
 
   // Compact by default; springs open on hover/click when the message overflows.
   const expanded = clickedOpen || (mouseHovering && isTruncated);
@@ -143,8 +132,6 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
     if (event.pointerType === "mouse" && event.button !== 0) return;
 
     if (event.pointerType !== "mouse") setTouchHeld(true);
-    // Hand transform back from the entrance keyframes to the drag style.
-    setEntering(false);
     dragRef.current = {
       id: event.pointerId,
       x: event.clientX,
@@ -226,8 +213,9 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
     ...(drag
       ? { opacity: swipedOut ? 0 : Math.max(0.35, 1 - dragDistance / 260) }
       : {}),
-    transition: snapping
-      ? `transform ${SNAP_BACK_MS}ms cubic-bezier(0.2,0,0,1), opacity ${SNAP_BACK_MS}ms ease-out`
+    // motion-scan: ignore-next-line -- the drag snap-back uses the M3 JS constants
+    transition: snapping && !motionIsInstant()
+      ? `transform ${SNAP_BACK_MS}ms ${M3_EASING.emphasizedDecelerate}, opacity ${SNAP_BACK_MS}ms ${M3_EASING.standard}`
       : "none",
   };
 
@@ -243,15 +231,12 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
         "pointer-events-auto relative flex items-center gap-3 overflow-hidden touch-none",
         "min-w-[220px] max-w-[380px]",
         "surface-secondary",
-        "rounded-large-element border border-primary/10 shadow-lg",
-        "py-2.5 pl-3 pr-2.5 origin-top-right",
-        toast.exiting ? !swipedOut && "animate-toast-exit" : entering && "animate-toast-enter",
+        "rounded-large-element border-2 border-primary/30",
+        "m-toast py-2.5 pl-3 pr-2.5",
         isTruncated && "cursor-pointer",
       )}
-      // The entrance ends here too, so a stalled timeline still drops the class.
-      onAnimationEnd={(event) => {
-        if (event.target === event.currentTarget && entering) setEntering(false);
-      }}
+      data-state={toast.exiting ? "closed" : "open"}
+      data-entered={entered ? "true" : undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={finishDrag}
@@ -298,10 +283,11 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
             r="12"
             strokeWidth="2"
             strokeLinecap="round"
-            className={cn(hasTimer && "toast-ring", config.ring)}
+            className={cn(hasTimer && "m-toast-ring", config.ring)}
             strokeDasharray={RING_CIRC}
             style={
               hasTimer
+                // motion-scan: ignore-next-line -- the time ring's duration is the toast's lifetime
                 ? { animationDuration: `${toast.duration}ms`, animationPlayState: paused ? "paused" : "running" }
                 : undefined
             }
@@ -312,7 +298,7 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
 
       <div className="flex-1 min-w-0">
         <div
-          className="min-w-0 overflow-hidden motion-safe:transition-[max-height] motion-safe:duration-300 motion-safe:ease-[cubic-bezier(0.2,0,0,1)]"
+          className="m-clamp min-w-0 overflow-hidden"
           style={{ maxHeight: expanded ? (fullHeight ? `${fullHeight}px` : "none") : COLLAPSED_H }}
         >
           <p ref={msgRef} className="font-mono text-sm text-primary leading-snug">
@@ -335,8 +321,7 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
           }}
           className={cn(
             "flex-shrink-0 h-8 rounded-pill surface-primary px-3 text-xs font-mono",
-            "hover:bg-secondary hover:text-primary hover:ring-2 hover:ring-primary",
-            "motion-safe:transition-all active:motion-safe:scale-95",
+            "m-state m-press hover:bg-secondary hover:text-primary hover:ring-2 hover:ring-primary",
             "focus-visible:ring-2 focus-visible:ring-accent no-focus-outline",
           )}
         >
@@ -353,16 +338,14 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
             onClick={toggleExpanded}
             className={cn(
               "flex h-8 w-8 items-center justify-center rounded-pill",
-              "hover:bg-primary/10 motion-safe:transition-colors",
+              "m-state m-press hover:bg-primary/10",
               "focus-visible:ring-2 focus-visible:ring-accent no-focus-outline",
             )}
           >
             <ChevronDown
               size={ICON_SIZE.sm}
-              className={cn(
-                "motion-safe:transition-transform motion-safe:duration-200",
-                expanded && "rotate-180",
-              )}
+              className="m-chevron"
+              data-open={expanded ? "true" : "false"}
               aria-hidden="true"
             />
           </button>
@@ -376,8 +359,7 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
           }}
           className={cn(
             "flex h-8 w-8 items-center justify-center rounded-pill",
-            "hover:text-primary hover:bg-primary/10",
-            "motion-safe:transition-colors",
+            "m-state m-press hover:text-primary hover:bg-primary/10",
             "focus-visible:ring-2 focus-visible:ring-accent no-focus-outline",
           )}
           aria-label="Dismiss notification"
@@ -421,15 +403,9 @@ export default function Toaster() {
       aria-label="Notifications"
     >
       {toasts.map((toast) => (
-        // Grid row collapses 1fr->0fr on exit so siblings glide up smoothly.
-        <div
-          key={toast.id}
-          className={cn(
-            "grid motion-safe:transition-[grid-template-rows,margin] motion-safe:duration-300 motion-safe:ease-[cubic-bezier(0.3,0,0,1)]",
-            toast.exiting ? "grid-rows-[0fr] mb-0" : "grid-rows-[1fr] mb-2.5",
-          )}
-        >
-          <div className={cn("min-h-0", toast.exiting && "overflow-hidden")}>
+        // The row folds its height away on exit so siblings glide up.
+        <div key={toast.id} className="m-toast-row" data-state={toast.exiting ? "closed" : "open"}>
+          <div className="min-h-0">
             <Toast
               toast={toast}
               onDismiss={dismissToast}

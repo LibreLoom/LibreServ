@@ -334,7 +334,7 @@ function PublicShareSession() {
   // Respond links take over the whole page — the form, as the editor laid it out.
   if (formDoc && !needPassword) {
     return (
-      <div className="flex min-h-screen flex-col surface-primary">
+      <div className="m-late flex min-h-screen flex-col surface-primary">
         {error && (
           <div className="p-4">
             <PageNotice variant="error">{error}</PageNotice>
@@ -427,7 +427,7 @@ function PublicShareSession() {
                   }
                 />
               ) : (
-                <div className="grid grid-cols-3 gap-1 sm:grid-cols-4 md:grid-cols-5">
+                <div className="m-late grid grid-cols-3 gap-1 sm:grid-cols-4 md:grid-cols-5">
                   {albumItems.map((photo) => (
                     <PhotoThumb
                       key={photoSelectionKey(photo) || `${photo.drive_id}/${photo.path}`}
@@ -488,7 +488,7 @@ function PublicShareSession() {
         {uploadError && !isDropbox && <PageNotice variant="error" className="mb-4">{uploadError}</PageNotice>}
 
         {needPassword && (
-          <Card icon={Lock} title="This link is locked">
+          <Card late icon={Lock} title="This link is locked">
             <p className="text-primary text-sm">
               The person who sent this chose a password. Type it to open the link.
             </p>
@@ -517,6 +517,7 @@ function PublicShareSession() {
         )}
 
         {isDropbox && meta && !needPassword && !loading && (
+          <div className="m-late">
           <UploadFilesPanel
             onUploadFiles={addFiles}
             error={uploadError || null}
@@ -525,9 +526,11 @@ function PublicShareSession() {
               <p className="text-primary text-sm mt-3">Files uploaded.</p>
             )}
           </UploadFilesPanel>
+          </div>
         )}
 
         {driveLike && meta && !needPassword && !loading && (
+          <div className="m-late">
           <FileSourceProvider source={source}>
             <DriveFileExplorer
               driveId={token || ""}
@@ -544,6 +547,7 @@ function PublicShareSession() {
               fileHref={shareFileHref}
             />
           </FileSourceProvider>
+          </div>
         )}
       </Page>
     </div>

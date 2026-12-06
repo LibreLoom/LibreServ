@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import MailbakShell from "./MailbakShell.jsx";
 
 vi.mock("./SettingsView.jsx", () => ({
@@ -91,7 +91,7 @@ afterEach(() => {
 });
 
 describe("MailbakShell", () => {
-  it("renders every view tab and switches views", () => {
+  it("renders every view tab and switches views", async () => {
     renderShell();
 
     expect(screen.getByTestId("mail-view")).toBeInTheDocument();
@@ -100,20 +100,21 @@ describe("MailbakShell", () => {
     fireEvent.click(screen.getByRole("tab", { name: "People" }));
 
     expect(screen.getByTestId("people-view")).toBeInTheDocument();
-    expect(screen.queryByTestId("mail-view")).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId("mail-view")).toBeNull());
   });
 
-  it("opens Settings from the gear and returns with its back arrow", () => {
+  it("opens Settings from the gear and returns with its back arrow", async () => {
     renderShell();
 
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
 
     expect(screen.getByTestId("settings-view")).toBeInTheDocument();
-    expect(screen.queryByRole("tablist")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("tablist")).toBeNull());
 
     fireEvent.click(screen.getByRole("button", { name: "Back to mail" }));
 
     expect(screen.getByTestId("mail-view")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId("settings-view")).toBeNull());
     expect(screen.getByRole("tablist")).toBeInTheDocument();
   });
 
@@ -145,19 +146,20 @@ describe("MailbakShell", () => {
     });
 
     expect(await screen.findByTestId("mail-view")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId("people-view")).toBeNull());
     expect(
       within(screen.getByTestId("mail-view")).getByText("search:kitchen"),
     ).toBeInTheDocument();
   });
 
-  it("opens a view from the Settings link", () => {
+  it("opens a view from the Settings link", async () => {
     renderShell();
 
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     fireEvent.click(screen.getByRole("button", { name: "Moved or deleted link" }));
 
     expect(screen.getByTestId("left-view")).toBeInTheDocument();
-    expect(screen.queryByTestId("settings-view")).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId("settings-view")).toBeNull());
   });
 
   it("renders the bottom bar and More sheet on a phone", async () => {

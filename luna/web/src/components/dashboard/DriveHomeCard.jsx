@@ -103,7 +103,7 @@ function DriveHomeCard({
     // Anyone who can see the drive may unlock it, so the prompt is right here,
     // and the shelf stays empty: the password field is the action.
     body = (
-      <div className="space-y-3">
+      <div className="m-late space-y-3">
         <h3 className="font-mono text-lg font-normal">Unlock this drive</h3>
         <UnlockPrompt driveId={drive.id} surface="primary" />
       </div>
@@ -133,7 +133,7 @@ function DriveHomeCard({
     );
   } else if (summary.isError) {
     body = (
-      <div className="space-y-3">
+      <div className="m-late space-y-3">
         <p className="text-sm">Luna could not load the details of this drive.</p>
         {seeAllButton ? <div className="flex flex-wrap gap-2">{seeAllButton}</div> : null}
       </div>
@@ -143,7 +143,7 @@ function DriveHomeCard({
     if (!isAdmin && entryGrant) shelf = { label: openLabel, to: openHref };
   } else {
     body = (
-      <div className="space-y-4">
+      <div className="m-late space-y-4">
         <DriveStorageBar summary={summary} quiet />
 
         {shortcuts.length > 0 ? (

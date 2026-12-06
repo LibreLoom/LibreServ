@@ -34,7 +34,7 @@ export default function InlineError({
       id={id}
       role="alert"
       className={cn(
-        "flex items-start gap-2 text-sm",
+        "m-late flex items-start gap-2 text-sm",
         surface === "primary" ? "text-secondary" : "text-primary",
         className,
       )}

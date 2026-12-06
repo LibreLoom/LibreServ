@@ -86,7 +86,10 @@ async function cmReplace(text) {
 
 /** Waits for the fullscreen exit animation to finish, however long it takes. */
 async function waitForExitAnimation() {
-  await waitFor(() => expect(document.querySelector(".file-viewer-exit")).toBeNull());
+  await waitFor(() => {
+    expect(document.querySelector('[data-slot="file-viewer-overlay"]')).toBeNull();
+    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toBeNull();
+  });
 }
 
 /** @type {typeof Image | undefined} */
@@ -167,12 +170,13 @@ describe("FileViewer image preview", () => {
 
     const exitBtn = screen.getByRole("button", { name: "Exit full view" });
     expect(exitBtn).toBeInTheDocument();
-    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toHaveClass("file-viewer-enter");
+    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toHaveClass("m-layer");
+    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toHaveAttribute("data-state", "open");
     expect(screen.queryByRole("button", { name: "Normal size" })).not.toBeInTheDocument();
 
     fireEvent.click(exitBtn);
     // Exit animation keeps the overlay mounted until it finishes.
-    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toHaveClass("file-viewer-exit");
+    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toHaveAttribute("data-state", "closed");
     expect(screen.getByRole("button", { name: "Exit full view" })).toBeInTheDocument();
 
     await waitForExitAnimation();
@@ -199,7 +203,7 @@ describe("FileViewer image preview", () => {
     expect(screen.getByRole("button", { name: "Exit full view" })).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toHaveClass("file-viewer-exit");
+    expect(document.querySelector('[data-slot="file-viewer-fullview"]')).toHaveAttribute("data-state", "closed");
 
     await waitForExitAnimation();
     expect(screen.queryByRole("button", { name: "Exit full view" })).not.toBeInTheDocument();
@@ -239,7 +243,7 @@ describe("FileViewer image preview", () => {
     rerender(<FileViewer open={false} driveId="drive-2" path="" onClose={onClose} />);
 
     const cinema = document.querySelector('[data-slot="file-viewer-fullview"]');
-    expect(cinema).toHaveClass("file-viewer-exit");
+    expect(cinema).toHaveAttribute("data-state", "closed");
     expect(cinema?.querySelector("img")).toHaveAttribute(
       "src", "/api/v1/drives/drive-1/files/content?path=%2FPhotos%2Fvacation.jpg",
     );
@@ -791,7 +795,8 @@ describe("FileViewer fullscreen office overlay", () => {
     );
 
     const overlay = await findFullscreenOverlay();
-    expect(overlay).toHaveClass("file-viewer-enter");
+    expect(overlay).toHaveClass("m-layer");
+    expect(overlay).toHaveAttribute("data-state", "open");
     expect(screen.getByTestId("office-editor")).toBeInTheDocument();
 
     // The close button asks the parent to close; unmount waits for the exit.
@@ -803,7 +808,7 @@ describe("FileViewer fullscreen office overlay", () => {
 
     const closing = document.querySelector('[data-slot="file-viewer-overlay"]');
     expect(closing).toBeInTheDocument();
-    expect(closing).toHaveClass("file-viewer-exit");
+    expect(closing).toHaveAttribute("data-state", "closed");
 
     await waitForExitAnimation();
     expect(document.querySelector('[data-slot="file-viewer-overlay"]')).not.toBeInTheDocument();
@@ -823,7 +828,7 @@ describe("FileViewer fullscreen office overlay", () => {
       <FileViewer open={false} driveId="d1" path="docs/report.docx" onClose={onClose} />,
     );
 
-    expect(document.querySelector('[data-slot="file-viewer-overlay"]')).toHaveClass("file-viewer-exit");
+    expect(document.querySelector('[data-slot="file-viewer-overlay"]')).toHaveAttribute("data-state", "closed");
     await waitForExitAnimation();
     expect(document.querySelector('[data-slot="file-viewer-overlay"]')).not.toBeInTheDocument();
   });
@@ -842,7 +847,7 @@ describe("FileViewer fullscreen office overlay", () => {
 
     rerender(<FileViewer open={false} driveId="d1" path="" onClose={onClose} />);
 
-    expect(document.querySelector('[data-slot="file-viewer-overlay"]')).toHaveClass("file-viewer-exit");
+    expect(document.querySelector('[data-slot="file-viewer-overlay"]')).toHaveAttribute("data-state", "closed");
     expect(screen.getByTestId("office-editor")).toBeInTheDocument();
     expect(officeMocks.editorProps.path).toBe("docs/report.docx");
 

@@ -308,14 +308,14 @@ export default function RecoveryPhraseCard() {
 
   let body;
   if (status.isPending) {
-    body = <p className="px-4 py-3 text-primary text-sm">Loading your recovery phrase details…</p>;
+    body = <p className="m-late px-4 py-3 text-primary text-sm">Loading your recovery phrase details…</p>;
   } else if (status.isError) {
-    body = <p className="px-4 py-3 text-primary text-sm">Could not load your recovery phrase details. Try again later.</p>;
+    body = <p className="m-late px-4 py-3 text-primary text-sm">Could not load your recovery phrase details. Try again later.</p>;
   } else if (!isSet) {
     // A phrase is only needed for cloud backups, so this is the ordinary state until someone
     // sets one up. Nothing blocks the app on it.
     body = (
-      <div className="px-5 py-4 space-y-3">
+      <div className="m-late px-5 py-4 space-y-3">
         <p className="text-primary text-sm">
           Cloud backups of your files can start once you set one up.
         </p>
@@ -337,7 +337,7 @@ export default function RecoveryPhraseCard() {
       .join(" · ");
     body = (
       <>
-        <div className="px-5 py-4 space-y-3">
+        <div className="m-late px-5 py-4 space-y-3">
           <p className="text-primary text-sm">{setLine}</p>
           <div className="flex flex-wrap items-center gap-2">
             {checkDue ? (
@@ -365,6 +365,7 @@ export default function RecoveryPhraseCard() {
         </div>
         {oldCopies?.count > 0 && (
           <SettingsRow
+            className="m-late"
             stack
             label="Old phrase backups"
             description={oldCopiesLine}

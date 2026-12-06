@@ -61,9 +61,9 @@ export function BytesLoader({ driveId, path, children, loadingLabel = "Openingâ€
 
   const textTone = surface === "primary" ? "text-secondary" : "text-primary";
   if (result?.error) {
-    return <p className={`${textTone} text-sm`}>{apiErrorMessage(result.error, "Luna couldn't open this file. Try downloading it.")}</p>;
+    return <p className={`m-late ${textTone} text-sm`}>{apiErrorMessage(result.error, "Luna couldn't open this file. Try downloading it.")}</p>;
   }
-  if (!result?.bytes) return <p className={`${textTone} text-sm`}>{loadingLabel}</p>;
+  if (!result?.bytes) return <p className={`m-late ${textTone} text-sm`}>{loadingLabel}</p>;
   return children({ bytes: result.bytes });
 }
 

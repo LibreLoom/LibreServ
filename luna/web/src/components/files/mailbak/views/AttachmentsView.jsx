@@ -288,7 +288,7 @@ export default function AttachmentsView({ file, canWrite: _canWrite, initialFrom
                     }
                   }}
                   className={cn(
-                    "flex w-full cursor-pointer flex-col overflow-hidden rounded-large-element border-2 border-transparent text-left motion-safe:transition-colors active:scale-[0.99]",
+                    "flex w-full cursor-pointer flex-col overflow-hidden rounded-large-element border-2 border-transparent text-left m-state m-press-row",
                     isSelected
                       ? cn(SELECTED_BG, "border-secondary text-primary")
                       : "surface-secondary",

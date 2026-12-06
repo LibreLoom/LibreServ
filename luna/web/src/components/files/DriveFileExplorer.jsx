@@ -773,10 +773,11 @@ export default function DriveFileExplorer({
   return (
     <>
       {!guest && !isAdmin && access.isPending ? (
-        <div className="flex justify-center py-16">
+        <div className="m-late flex justify-center py-16">
           <Spinner size="sm" decorative className="text-primary" />
         </div>
       ) : !canView && folderCanUpload ? (
+        <div className="m-late">
         <UploadFilesPanel
           onUploadFiles={(input) => uploadFiles(input, path)}
           onMovePaths={
@@ -805,6 +806,7 @@ export default function DriveFileExplorer({
           }
           error={actionError}
         />
+        </div>
       ) : (
       <FileSourceProvider source={inBackups ? bSource : source}>
       <FileBrowser

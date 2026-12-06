@@ -465,7 +465,7 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
         </div>
 
         <div className="space-y-3">
-          <section className="rounded-large-element surface-primary p-4 space-y-3 motion-safe:transition-[box-shadow,transform] motion-safe:duration-200">
+          <section className="rounded-large-element surface-primary p-4 space-y-3 m-state ">
             <DestinationHeader icon={HardDrive} title="On other drives" on={drivesOn} paused={drivesPaused} waiting={drivesWaiting}>
               <p className="text-sm">Copies this {thingLabel} onto other drives plugged into Luna.</p>
             </DestinationHeader>

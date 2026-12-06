@@ -235,19 +235,19 @@ export default function SystemUpdatesCard({ index = 0 }) {
           <div className="flex items-center gap-3 mb-4">
             <div className="text-sm">Status:</div>
             {notChecked && (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-chip text-xs font-medium surface-primary">
+              <span className="m-late inline-flex items-center gap-1.5 px-3 py-1 rounded-chip text-xs font-medium surface-primary">
                 <Info size={ICON_SIZE.xs} aria-hidden="true" />
                 Not checked yet
               </span>
             )}
             {isUpToDate && (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-chip text-xs font-medium bg-success/20 border-2 border-success/30 text-primary">
+              <span className="m-late inline-flex items-center gap-1.5 px-3 py-1 rounded-chip text-xs font-medium bg-success/20 border-2 border-success/30 text-primary">
                 <CheckCircle size={ICON_SIZE.xs} aria-hidden="true" />
                 Up to date
               </span>
             )}
             {hasUpdate && (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-chip text-xs font-medium bg-warning/20 border-2 border-warning/30 text-primary">
+              <span className="m-late inline-flex items-center gap-1.5 px-3 py-1 rounded-chip text-xs font-medium bg-warning/20 border-2 border-warning/30 text-primary">
                 <AlertCircle size={ICON_SIZE.xs} aria-hidden="true" />
                 {updateInfo.latest_version} available
               </span>
@@ -255,7 +255,7 @@ export default function SystemUpdatesCard({ index = 0 }) {
           </div>
 
           {hasUpdate && fromNewSource && (
-            <p className="mb-4 text-sm">
+            <p className="m-late mb-4 text-sm">
               You changed where Luna gets its updates. This is the version from that source.
               {olderThanRunning ? " It is older than the version Luna runs now." : ""}
             </p>
@@ -306,13 +306,13 @@ export default function SystemUpdatesCard({ index = 0 }) {
           )}
 
           {checkMessage && !error && (
-            <p className="mb-4 text-sm" role="status">
+            <p className="m-late mb-4 text-sm" role="status">
               {checkMessage}
             </p>
           )}
 
           {error && (
-            <div className="mb-4 p-3 bg-error/20 border-2 border-error/30 rounded-large-element">
+            <div className="m-late mb-4 p-3 bg-error/20 border-2 border-error/30 rounded-large-element">
               <div className="flex items-start gap-2">
                 <AlertCircle size={ICON_SIZE.md} className="text-error flex-shrink-0 mt-0.5" aria-hidden="true" />
                 <span className="text-sm text-error">{error}</span>
@@ -324,7 +324,7 @@ export default function SystemUpdatesCard({ index = 0 }) {
               <div
                 role="status"
                 data-slot="update-installing"
-                className="mb-4 flex items-center gap-3 rounded-large-element surface-primary p-4"
+                className="m-late mb-4 flex items-center gap-3 rounded-large-element surface-primary p-4"
               >
                 <Spinner decorative size="md" className="shrink-0" />
                 <p className="text-sm">
@@ -336,7 +336,7 @@ export default function SystemUpdatesCard({ index = 0 }) {
           )}
 
           {hasUpdate && (
-            <div className="space-y-3">
+            <div className="m-late space-y-3">
               <Button
                 variant="primary"
                 onClick={() => setShowReleaseNotesModal(true)}
@@ -409,8 +409,8 @@ export default function SystemUpdatesCard({ index = 0 }) {
         loading={updating}
       />
 
-      {showReleaseNotesModal && (
-        <ModalCard
+      <ModalCard
+          open={showReleaseNotesModal}
           title={`${olderThanRunning ? "What's in" : "What's new in"} ${updateInfo?.latest_version}`}
           onClose={() => setShowReleaseNotesModal(false)}
           size="lg"
@@ -455,8 +455,7 @@ export default function SystemUpdatesCard({ index = 0 }) {
               </div>
             </div>
           </div>
-        </ModalCard>
-      )}
+      </ModalCard>
     </div>
   );
 }

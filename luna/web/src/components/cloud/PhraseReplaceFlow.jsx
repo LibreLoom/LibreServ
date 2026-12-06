@@ -40,7 +40,7 @@ function Answer({ label, lines, onPick, caution = false }) {
         onPick();
       }}
       className={cn(
-        "flex h-full w-full flex-col rounded-large-element border-2 p-4 text-left motion-safe:transition-colors",
+        "flex h-full w-full flex-col rounded-large-element border-2 p-4 text-left m-state",
         caution ? "border-accent/40 hover:border-accent" : "border-transparent",
         "surface-primary hover:ring-2 hover:ring-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
       )}
@@ -276,7 +276,7 @@ export default function PhraseReplaceFlow({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="off"
-              className="w-full rounded-pill surface-primary border border-transparent px-4 py-2 text-sm outline-none focus:border-accent motion-safe:transition-colors"
+              className="w-full rounded-pill surface-primary border border-transparent px-4 py-2 text-sm outline-none focus:border-accent m-state"
             />
           </label>
           {shownError && <InlineError>{shownError}</InlineError>}

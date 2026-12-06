@@ -112,48 +112,51 @@ describe("PhotoLightbox fullscreen animations", () => {
   it("applies the unified fullscreen enter animation on open", () => {
     renderLightbox();
     const dialog = screen.getByRole("dialog", { name: "one.jpg" });
-    expect(dialog).toHaveClass("file-viewer-enter");
+    expect(dialog).toHaveClass("m-layer");
+      expect(dialog).toHaveAttribute("data-state", "open");
   });
 
-  it("animates out with fullscreen exit class and invokes onClose after 250ms on Close click", () => {
+  it("animates out with fullscreen exit class and invokes onClose after the exit on Close click", () => {
     vi.useFakeTimers();
     try {
       const onClose = vi.fn();
       renderLightbox({ onClose });
 
       const dialog = screen.getByRole("dialog", { name: "one.jpg" });
-      expect(dialog).toHaveClass("file-viewer-enter");
+      expect(dialog).toHaveClass("m-layer");
+      expect(dialog).toHaveAttribute("data-state", "open");
 
       fireEvent.click(screen.getByLabelText("Close"));
 
-      expect(dialog).toHaveClass("file-viewer-exit");
+      expect(dialog).toHaveAttribute("data-state", "closed");
       expect(onClose).not.toHaveBeenCalled();
 
       // Scroll lock must remain held while exit animation is playing
       expect(document.documentElement.hasAttribute("data-scroll-lock")).toBe(true);
 
-      vi.advanceTimersByTime(250);
+      vi.advanceTimersByTime(200);
       expect(onClose).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("animates out with fullscreen exit class and invokes onClose after 250ms on Escape", () => {
+  it("animates out with fullscreen exit class and invokes onClose after the exit on Escape", () => {
     vi.useFakeTimers();
     try {
       const onClose = vi.fn();
       renderLightbox({ onClose });
 
       const dialog = screen.getByRole("dialog", { name: "one.jpg" });
-      expect(dialog).toHaveClass("file-viewer-enter");
+      expect(dialog).toHaveClass("m-layer");
+      expect(dialog).toHaveAttribute("data-state", "open");
 
       fireEvent.keyDown(window, { key: "Escape" });
 
-      expect(dialog).toHaveClass("file-viewer-exit");
+      expect(dialog).toHaveAttribute("data-state", "closed");
       expect(onClose).not.toHaveBeenCalled();
 
-      vi.advanceTimersByTime(250);
+      vi.advanceTimersByTime(200);
       expect(onClose).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
@@ -177,7 +180,8 @@ describe("PhotoLightbox fullscreen animations", () => {
       );
 
       const dialog = screen.getByRole("dialog", { name: "one.jpg" });
-      expect(dialog).toHaveClass("file-viewer-enter");
+      expect(dialog).toHaveClass("m-layer");
+      expect(dialog).toHaveAttribute("data-state", "open");
 
       rerender(
         <MemoryRouter>
@@ -191,10 +195,10 @@ describe("PhotoLightbox fullscreen animations", () => {
         </MemoryRouter>,
       );
 
-      expect(dialog).toHaveClass("file-viewer-exit");
+      expect(dialog).toHaveAttribute("data-state", "closed");
       expect(onClose).not.toHaveBeenCalled();
 
-      vi.advanceTimersByTime(250);
+      vi.advanceTimersByTime(200);
       expect(onClose).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
@@ -215,12 +219,12 @@ describe("PhotoLightbox fullscreen animations", () => {
       );
       const { rerender } = render(view(true, 0));
       rerender(view(false, 0));
-      expect(screen.getByRole("dialog")).toHaveClass("file-viewer-exit");
+      expect(screen.getByRole("dialog")).toHaveAttribute("data-state", "closed");
       rerender(view(true, 1));
-      act(() => { vi.advanceTimersByTime(250); });
+      act(() => { vi.advanceTimersByTime(200); });
 
       expect(onClose).not.toHaveBeenCalled();
-      expect(screen.getByRole("dialog", { name: "two.jpg" })).toHaveClass("file-viewer-enter");
+      expect(screen.getByRole("dialog", { name: "two.jpg" })).toHaveAttribute("data-state", "open");
     } finally {
       vi.useRealTimers();
     }

@@ -104,7 +104,7 @@ describe("DriveFileExplorer rename", () => {
     expect(toast).toHaveTextContent("Renamed.");
 
     await waitFor(
-      () => expect(toast).not.toHaveClass("animate-toast-enter"),
+      () => expect(toast).toHaveAttribute("data-entered", "true"),
       { timeout: 2000 },
     );
     // Still on screen and readable once the animation is done with it.

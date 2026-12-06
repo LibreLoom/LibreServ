@@ -33,7 +33,7 @@ export default function FileOpProgress({ pct, surface = "primary", label = "Prog
       className={cn("h-2 w-full overflow-hidden rounded-pill border", track, className)}
     >
       <div
-        className={cn("h-full w-full origin-left rounded-r-pill motion-safe:transition-transform duration-100 ease-out", fill)}
+        className={cn("h-full w-full origin-left rounded-r-pill m-progress-scale", fill)}
         style={{ transform: `scaleX(${value / 100})` }}
       />
     </div>

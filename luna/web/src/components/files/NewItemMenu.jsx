@@ -107,7 +107,7 @@ export default function NewItemMenu({ onPick, ids, allowPrivate = false, surface
             size={ICON_SIZE.sm}
             aria-hidden="true"
             className={cn(
-              "motion-safe:transition-transform motion-safe:duration-300",
+              "m-indicator ",
               isOpen ? "rotate-180" : "rotate-0",
             )}
           />
