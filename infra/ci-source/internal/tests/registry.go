@@ -536,7 +536,7 @@ func addConnectWebTests() {
 	DefaultRegistry.Add(&Test{
 		ID: "connect-deploy-test", Name: "Connect deployment tests",
 		Description: "Shared Connect feed, signature, download and staging checks",
-		Type:        TestTypeUnit, Container: "alpine:3.23",
+		Type:        TestTypeUnit, Container: "golang:1.27-alpine",
 		Command: "apk add --no-cache bash curl jq minisign python3 && bash test.sh",
 		WorkDir: "/repo/infra/connect-deploy", Timeout: 5 * time.Minute,
 	})

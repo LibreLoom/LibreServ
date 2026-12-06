@@ -34,7 +34,6 @@ func SlotKey(id ID) string { return "minisign-key:" + string(id) }
 var oldPasswordSlots = []string{
 	"minisign-password",
 	"minisign-password:" + string(SolSigning),
-	"minisign-password:" + string(LunaSigning),
 	"android-store-password",
 	"android-key-password",
 }
@@ -60,8 +59,6 @@ func OldPasswordOwner(slot string) ID {
 		return AndroidKeystore
 	case "minisign-password:" + string(SolSigning):
 		return SolSigning
-	case "minisign-password:" + string(LunaSigning):
-		return LunaSigning
 	}
 	return "" // the shared one: any signing key
 }
@@ -71,13 +68,19 @@ func OldPasswordOwner(slot string) ID {
 func CanRemember(slot string) bool { return validSlot(slot) }
 
 func allSlots() []SlotInfo {
-	return []SlotInfo{
+	out := []SlotInfo{
 		{Slot: SlotForgejoToken, Label: "Forgejo token"},
 		{Slot: SlotKey(SolSigning), Label: "Sol signing key (pasted text, encrypted)"},
-		{Slot: SlotKey(LunaSigning), Label: "Luna signing key (pasted text, encrypted)"},
 		{Slot: SlotAndroidKeystore, Label: "Android keystore (base64)"},
 		{Slot: SlotAndroidAlias, Label: "Android key alias"},
 	}
+	for _, p := range products {
+		if p.ID == SolSigning {
+			continue
+		}
+		out = append(out, SlotInfo{Slot: SlotKey(p.ID), Label: p.Label + " (pasted text, encrypted)"})
+	}
+	return out
 }
 
 func validSlot(s string) bool {

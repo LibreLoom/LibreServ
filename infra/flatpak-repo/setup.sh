@@ -19,9 +19,12 @@ if ! runuser -u "$USER_NAME" -- env GNUPGHOME="$HOME_DIR/gnupg" gpg --list-secre
 	echo "GPG secret key $FPR not found in $HOME_DIR/gnupg." >&2
 	exit 1
 fi
-for tool in flatpak ostree minisign jq curl flock; do
+for tool in flatpak ostree jq curl flock go; do
 	command -v "$tool" >/dev/null || { echo "$tool is not installed." >&2; exit 1; }
 done
+install -d -m 0755 /usr/local/bin
+(cd "$HERE/../../infra/ci-source" && go build -o /usr/local/bin/lunafeed ./cmd/lunafeed) \
+	|| { echo "Could not build lunafeed." >&2; exit 1; }
 flatpak build-import-bundle --help | grep -q -- '--no-update-summary' ||
 	echo "warning: this flatpak lacks build-import-bundle --no-update-summary" >&2
 flatpak build-update-repo --help | grep -q -- '--prune-depth' ||

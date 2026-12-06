@@ -1,14 +1,14 @@
 #!/bin/bash
 # Tests for infra/connect-deploy/deploy.sh: semver, signature/feed/part/download
 # checks against infra/feed-testdata/cases.json, and stage-only runs of the real
-# script against signed throwaway feeds. Needs bash, curl, jq, minisign, python3.
+# script against signed throwaway feeds. Needs bash, curl, jq, minisign, go, python3.
 #
 #   bash infra/connect-deploy/test.sh        (TMPDIR picks the scratch location)
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATA="$(cd "$HERE/../feed-testdata" && pwd)"
-for tool in curl jq minisign python3; do
+for tool in curl jq minisign go python3; do
     command -v "$tool" >/dev/null 2>&1 || { echo "missing tool: $tool"; exit 2; }
 done
 
@@ -17,6 +17,11 @@ source "$HERE/deploy.sh"
 set +e   # deploy.sh turned on -e; checks below handle failures themselves
 
 WORK="$(mktemp -d)"
+(cd "$HERE/../../infra/ci-source" && CGO_ENABLED=0 go build -o "$WORK/luna-feed-sign" ./cmd/lunafeed) \
+    || { echo "could not build the Luna PQ signer"; exit 2; }
+PQ_BIN="$WORK/luna-feed-sign"; export PQ_BIN
+PQKEY="$WORK/luna"; "$PQ_BIN" keygen "$WORK" luna >/dev/null || { echo "lunafeed keygen failed"; exit 2; }
+OTHERPQ="$WORK/other-luna"; "$PQ_BIN" keygen "$WORK" other-luna >/dev/null || { echo "lunafeed keygen failed"; exit 2; }
 SERVER_PID=""
 cleanup() { [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null; rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -127,6 +132,8 @@ make_release() {
     tar -czf "$d/$unit-web.tar.gz" -C "$w" admin customer
 }
 sign() { minisign -S -s "${2:-$TKEY.key}" -m "$1" -x "$1.minisig" >/dev/null 2>&1; }
+sign_pq() { "$PQ_BIN" sign "$PQKEY.key" "$1" >/dev/null 2>&1; }
+sign_pq_other() { "$PQ_BIN" sign "$OTHERPQ.key" "$1" >/dev/null 2>&1; }
 # make_feed OUTDIR UNIT CHANNEL VERSION PUBLISHED [url-mode]  (feed at OUTDIR/<unit>/<channel>.json)
 make_feed() {
     local out="$1" unit="$2" chan="$3" ver="$4" pub="$5" mode="${6:-}" d="$WWW/pkg/$2/$4"
@@ -148,8 +155,10 @@ make_feed() {
           {name: "server", os: "linux", arch: "amd64", file: $sfile, size: $ssz, sha256: $ssha, urls: $surls},
           {name: "web", os: "any", arch: "any", file: $wfile, size: $wsz, sha256: $wsha, urls: [$wu]}]}' \
         >"$out/$unit/$chan.json"
-    sign "$out/$unit/$chan.json"
+    if [[ "$unit" == luna-connect ]]; then sign_pq "$out/$unit/$chan.json"; else sign "$out/$unit/$chan.json"; fi
 }
+
+key_for() { case "$1" in luna-connect) echo "$PQKEY.pub" ;; *) echo "$TKEY.pub" ;; esac; }
 
 make_release sol-connect 0.2.0
 make_release sol-connect 0.3.0
@@ -160,7 +169,7 @@ FEEDS="$WWW/feeds"
 stage() {
     local unit="$1"; shift
     local sd="$WORK/stage-$RANDOM" st="${STATE:-$WORK/state-$RANDOM}"
-    OUT="$(env STAGE_ONLY=1 STAGE_DIR="$sd" STATE_DIR="$st" KEY_FILE="${KEYF:-$TKEY.pub}" \
+    OUT="$(env STAGE_ONLY=1 STAGE_DIR="$sd" STATE_DIR="$st" KEY_FILE="${KEYF:-$(key_for "$unit")}" \
         FEED_BASE="$BASE/feeds" PACKAGE_BASE="$BASE/pkg" "$HERE/deploy.sh" "$unit" "$@" 2>&1)"
     RC=$?; LASTSTAGE="$sd"
 }
@@ -196,8 +205,8 @@ mkdir -p "$FEEDS/t1/sol-connect"; cp "$FEEDS/sol-connect/stable.json" "$FEEDS/t1
 cp "$FEEDS/sol-connect/stable.json.minisig" "$FEEDS/t1/sol-connect/stable.json.minisig"
 sed -i 's/"t"/"tampered"/' "$FEEDS/t1/sol-connect/stable.json"
 stage_fb() { # FEEDSUBDIR unit args...
-    local sub="$1"; shift; local sd="$WORK/stage-$RANDOM" st="${STATE:-$WORK/state-$RANDOM}"
-    OUT="$(env STAGE_ONLY=1 STAGE_DIR="$sd" STATE_DIR="$st" KEY_FILE="${KEYF:-$TKEY.pub}" \
+    local sub="$1"; shift; local unit="$1" sd="$WORK/stage-$RANDOM" st="${STATE:-$WORK/state-$RANDOM}"
+    OUT="$(env STAGE_ONLY=1 STAGE_DIR="$sd" STATE_DIR="$st" KEY_FILE="${KEYF:-$(key_for "$unit")}" \
         FEED_BASE="$BASE/feeds/$sub" PACKAGE_BASE="$BASE/pkg" "$HERE/deploy.sh" "$@" 2>&1)"; RC=$?; LASTSTAGE="$sd"
 }
 check_fb() { local name="$1" pat="$2"; if [ "$RC" -ne 0 ] && grep -q -- "$pat" <<<"$OUT"; then ok "$name"; else bad "$name" "rc=$RC: $(tail -3 <<<"$OUT")"; fi; }
@@ -206,10 +215,19 @@ STATE=""; stage_fb t1 sol-connect; check_fb "feed: tampered feed rejected (bad s
 make_feed "$FEEDS/t2" sol-connect stable 0.3.0 2026-10-12T14:03:00Z; sign "$FEEDS/t2/sol-connect/stable.json" "$WORK/other.key"
 STATE=""; stage_fb t2 sol-connect; check_fb "feed: feed signed by another key rejected" "Signature check failed"
 
-# wrong unit: a luna-connect feed served as sol-connect's
+# wrong unit: a luna-connect feed served as sol-connect's, signed for sol
 mkdir -p "$FEEDS/t3/sol-connect"; cp "$FEEDS/luna-connect/stable.json" "$FEEDS/t3/sol-connect/stable.json"
-cp "$FEEDS/luna-connect/stable.json.minisig" "$FEEDS/t3/sol-connect/stable.json.minisig"
+sign "$FEEDS/t3/sol-connect/stable.json"
 STATE=""; stage_fb t3 sol-connect; check_fb "feed: wrong unit rejected" "different unit"
+
+# luna-connect: a tampered feed and one signed by another PQ key
+mkdir -p "$FEEDS/tl/luna-connect"; cp "$FEEDS/luna-connect/stable.json" "$FEEDS/tl/luna-connect/stable.json"
+cp "$FEEDS/luna-connect/stable.json.pq" "$FEEDS/tl/luna-connect/stable.json.pq"
+sed -i 's/"t"/"tampered"/' "$FEEDS/tl/luna-connect/stable.json"
+STATE=""; stage_fb tl luna-connect; check_fb "feed: tampered luna-connect feed rejected" "Signature check failed"
+make_feed "$FEEDS/tlo" luna-connect stable 0.2.0 2026-10-12T14:03:00Z
+sign_pq_other "$FEEDS/tlo/luna-connect/stable.json"
+STATE=""; stage_fb tlo luna-connect; check_fb "feed: luna-connect feed signed by another PQ key rejected" "Signature check failed"
 
 # replay: a newer published time already seen
 STATE="$WORK/state-replay"; mkdir -p "$STATE/sol-connect"; echo 2026-10-13T00:00:00Z >"$STATE/sol-connect/published-stable"
@@ -247,10 +265,11 @@ mkdir -p "$WWW/pkg/sol-connect/0.2.0"
 write_sums() { # unit ver [extra decoy lines]
     local d="$WWW/pkg/$1/$2"
     ( cd "$d" && { sha256sum "$1-server-linux-amd64" "$1-web.tar.gz"; echo "$(printf y | sha256sum | cut -d' ' -f1)  old-$1-server-linux-amd64"; } >SHA256SUMS.txt )
-    sign "$d/SHA256SUMS.txt"
+    if [[ "$1" == luna-connect ]]; then sign_pq "$d/SHA256SUMS.txt"; else sign "$d/SHA256SUMS.txt"; fi
 }
 write_sums sol-connect 0.2.0
 write_sums sol-connect 0.3.0
+write_sums luna-connect 0.2.0
 STATE=""; expect_ok "version: exact 0.2.0 via SHA256SUMS" sol-connect --version 0.2.0
 [ "$(tail -1 <<<"$OUT" | sed 's/\x1b\[[0-9;]*m//g')" = "0.2.0" ] && [ -x "$LASTSTAGE/server" ] && ok "version: staged 0.2.0" || bad "version: staged 0.2.0" "$OUT"
 STATE="$WORK/state-v"; mkdir -p "$STATE/sol-connect"; echo 0.3.0 >"$STATE/sol-connect/installed-version"
@@ -258,6 +277,7 @@ stage sol-connect --version 0.2.0; check_fb "version: older than installed needs
 expect_ok "version: --allow-downgrade permits the older version" sol-connect --version 0.2.0 --allow-downgrade
 stage sol-connect --version 0.3.0; check_fb "version: same as installed needs --allow-downgrade" "allow-downgrade"
 STATE=""; stage sol-connect --version v0.2.0; check_fb "version: invalid version string rejected" "not a valid version"
+STATE=""; expect_ok "version: luna-connect exact 0.2.0 via PQ SHA256SUMS" luna-connect --version 0.2.0
 stage sol-connect --version 9.9.9; check_fb "version: unknown version fails to download" "Could not download"
 # bad signature on the sums
 cp "$WWW/pkg/sol-connect/0.2.0/SHA256SUMS.txt" "$WORK/sums.bak"; echo "x" >>"$WWW/pkg/sol-connect/0.2.0/SHA256SUMS.txt"

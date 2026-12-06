@@ -111,9 +111,9 @@ func (f *fakeSecrets) SetValueOpt(slot, v string, remember bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.values = append(f.values, fmt.Sprintf("%s remember=%v len=%d", slot, remember, len(v)))
-	// A pasted Luna key proves it.
-	if slot == secrets.SlotKey(secrets.LunaSigning) {
-		f.status[secrets.LunaSigning] = secrets.Status{ID: secrets.LunaSigning, Label: "Luna release signing key", State: secrets.Proven, Summary: "Signs as key 4C1F."}
+	// A pasted Sol key proves it.
+	if slot == secrets.SlotKey(secrets.SolSigning) {
+		f.status[secrets.SolSigning] = secrets.Status{ID: secrets.SolSigning, Label: "Sol release signing key", State: secrets.Proven, Summary: "Signs as key 4C1F."}
 	}
 	return nil
 }
@@ -151,11 +151,9 @@ type fakeBackend struct {
 func newFake(br *Bridge) *fakeBackend {
 	f := &fakeBackend{br: br, store: &fakeStore{mode: secrets.ModeSystem, sysOK: true}}
 	f.sec = &fakeSecrets{status: map[secrets.ID]secrets.Status{
-		secrets.SolSigning: {ID: secrets.SolSigning, Label: "LibreServ release signing key", State: secrets.Proven, Summary: "Signs as key AB12.",
-			Candidates: []secrets.Candidate{{Where: "file ~/.minisign/sol.key", Outcome: secrets.Used, Detail: "key ID matches"}}},
-		secrets.LunaSigning: {ID: secrets.LunaSigning, Label: "Luna release signing key", State: secrets.Failed, Summary: "Found signing key files, but no known password opens them.",
-			Candidates: []secrets.Candidate{{Where: "file ~/.minisign/luna.key", Outcome: secrets.Unusable, Reason: "none of the 3 known passwords opens it"},
-				{Where: "file ~/backup/old-luna.key", Outcome: secrets.Rejected, Reason: "key ID 4C1F matches no public key"}}},
+		secrets.SolSigning: {ID: secrets.SolSigning, Label: "Sol release signing key", State: secrets.Failed, Summary: "Found signing key files, but no known password opens them.",
+			Candidates: []secrets.Candidate{{Where: "file ~/.minisign/sol.key", Outcome: secrets.Unusable, Reason: "none of the 3 known passwords opens it"},
+				{Where: "file ~/backup/old-sol.key", Outcome: secrets.Rejected, Reason: "key ID 4C1F matches no public key"}}},
 		secrets.ForgejoToken: {ID: secrets.ForgejoToken, Label: "Forgejo token", State: secrets.Proven, Summary: "fj CLI login, user plainskill",
 			Candidates: []secrets.Candidate{{Where: "fj CLI login", Outcome: secrets.Used}}},
 		secrets.AndroidKeystore: {ID: secrets.AndroidKeystore, Label: "Android release keystore", State: secrets.Missing, Summary: "No keystore found."},
@@ -223,15 +221,15 @@ func (f *fakeBackend) NotesDraft(context.Context, string) (app.NotesDraft, error
 }
 func (f *fakeBackend) Preflight(ctx context.Context, r app.CutRequest) *app.PreflightReport {
 	if f.preflightAsk {
-		ans, _ := f.br.Ask(ctx, secrets.Question{Slot: secrets.SlotKey(secrets.LunaSigning), Label: "Luna release signing key", Secret: true})
+		ans, _ := f.br.Ask(ctx, secrets.Question{Slot: secrets.SlotKey(secrets.SolSigning), Label: "Sol release signing key", Secret: true})
 		if !ans.Skip {
-			f.sec.SetValueOpt(secrets.SlotKey(secrets.LunaSigning), ans.Value, ans.Remember)
+			f.sec.SetValueOpt(secrets.SlotKey(secrets.SolSigning), ans.Value, ans.Remember)
 		}
 	}
 	rep := &app.PreflightReport{Unit: r.Unit, Channel: r.Channel, Current: "0.4.0", Version: "0.4.1"}
 	rep.Checks = append(rep.Checks, app.Check{Name: "version", State: app.CheckOK, Detail: "0.4.1 on stable (current 0.4.0)"},
 		app.Check{Name: "git", State: app.CheckOK, Detail: "main, clean, tag luna/v0.4.1 free"})
-	st := f.sec.Status(ctx, secrets.LunaSigning)
+	st := f.sec.Status(ctx, secrets.SolSigning)
 	rep.Secrets = append(rep.Secrets, st)
 	state := app.CheckOK
 	if st.State != secrets.Proven {

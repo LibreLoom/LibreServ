@@ -26,7 +26,8 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # All of these can be overridden from the environment (tests do).
 FEED_BASE=${FEED_BASE:-https://gt.plainskill.net/LibreLoom/LibreServ/raw/branch/feeds}
-KEY_FILE=${KEY_FILE:-$HERE/../../keys/luna.minisign.pub}
+KEY_FILE=${KEY_FILE:-$HERE/../../keys/luna-feed.pub}
+LUNAFEED=${LUNAFEED:-/usr/local/bin/lunafeed}
 GPG_PUBKEY_FILE=${GPG_PUBKEY_FILE:-$HERE/../../keys/luna-desktop-flatpak.gpg}
 ROOT=${ROOT:-/srv/luna-flatpak}
 REPO=${REPO:-$ROOT/repo}
@@ -234,7 +235,7 @@ process_channel() {
 	rm -rf "$dir"
 	mkdir -p "$dir"
 	feed=$dir/feed.json
-	sig=$dir/feed.json.minisig
+	sig=$dir/feed.json.pq
 	url=$FEED_BASE/$UNIT/$channel.json
 
 	code=$(curl -sS --proto '=https,http' --retry 2 --connect-timeout 20 --max-time 60 \
@@ -248,13 +249,13 @@ process_channel() {
 		return 1
 	fi
 	code=$(curl -sS --proto '=https,http' --retry 2 --connect-timeout 20 --max-time 60 \
-		-o "$sig" -w '%{http_code}' "$url.minisig") || { err "$channel: could not reach $url.minisig"; return 1; }
+		-o "$sig" -w '%{http_code}' "$url.pq") || { err "$channel: could not reach $url.pq"; return 1; }
 	if [[ $code != 200 ]]; then
-		err "$channel: signature $url.minisig answered HTTP $code"
+		err "$channel: signature $url.pq answered HTTP $code"
 		return 1
 	fi
 	# Signature first, over the exact bytes; only then parse.
-	if ! minisign -Vm "$feed" -x "$sig" -p "$KEY_FILE" >/dev/null 2>&1; then
+	if ! "$LUNAFEED" verify "$KEY_FILE" "$feed" "$sig" >/dev/null 2>&1; then
 		err "$channel: feed signature is NOT valid. Ignoring this feed."
 		return 1
 	fi
@@ -337,10 +338,11 @@ process_channel() {
 
 main() {
 	local tool
-	for tool in flatpak ostree minisign jq curl flock sha256sum base64; do
+	for tool in flatpak ostree jq curl flock sha256sum base64; do
 		command -v "$tool" >/dev/null || { err "$tool is not installed"; exit 1; }
 	done
-	[[ -f $KEY_FILE ]] || { err "minisign key $KEY_FILE not found"; exit 1; }
+	[[ -x $LUNAFEED ]] || { err "lunafeed not found at $LUNAFEED"; exit 1; }
+	[[ -f $KEY_FILE ]] || { err "signing key $KEY_FILE not found"; exit 1; }
 	[[ -f $GPG_PUBKEY_FILE ]] || { err "GPG public key $GPG_PUBKEY_FILE not found"; exit 1; }
 
 	mkdir -p "$STATE_DIR" "$ROOT/bundles" "$STAGING"

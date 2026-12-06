@@ -235,7 +235,7 @@ func TestProtonReadsAttachment(t *testing.T) {
 	p := NewProton(ProtonConfig{Enabled: true, Refs: map[string]string{
 		SlotAndroidKeystore:  "pass://V/I/file:k.key",
 		SlotKey(SolSigning):  "pass://V/I/file:k.key",
-		SlotKey(LunaSigning): "pass://V/I/file:missing",
+		SlotKey(testSigning): "pass://V/I/file:missing",
 	}}, run)
 	vals, err := p.Lookup(context.Background(), SlotAndroidKeystore)
 	if err != nil || len(vals) != 1 || vals[0] != "AAEC+g==" {
@@ -245,7 +245,7 @@ func TestProtonReadsAttachment(t *testing.T) {
 	if err != nil || len(vals) != 1 || vals[0] != "\x00\x01\x02\xfa" {
 		t.Fatalf("key = %q, %v", vals, err)
 	}
-	if _, err := p.Lookup(context.Background(), SlotKey(LunaSigning)); err == nil || !strings.Contains(err.Error(), "no attached file") {
+	if _, err := p.Lookup(context.Background(), SlotKey(testSigning)); err == nil || !strings.Contains(err.Error(), "no attached file") {
 		t.Fatalf("missing file err = %v", err)
 	}
 	if downloads != 2 {

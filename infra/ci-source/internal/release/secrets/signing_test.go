@@ -13,7 +13,7 @@ func setupKeys(t *testing.T) (*testEnv, testKey, testKey, testKey) {
 	e := newTestEnv(t)
 	lib, luna, other := genKey(t), genKey(t), genKey(t)
 	e.writePub("sol.minisign.pub", lib)
-	e.writePub("luna.minisign.pub", luna)
+	e.writePub("test.minisign.pub", luna)
 	// Names deliberately swapped: contents decide, not names.
 	e.write(filepath.Join(e.home, ".minisign", "sol.key"), e.encrypted(luna, "pw-luna"))
 	e.write(filepath.Join(e.home, ".minisign", "luna.key"), e.encrypted(lib, "pw-lib"))
@@ -27,14 +27,14 @@ func TestSigningPairsByContentsAndCaches(t *testing.T) {
 	e.pr = passphrases("pw-lib", "pw-luna")
 	m := e.manager(func(o *Options) { o.NoHomeScan = true })
 	ctx := context.Background()
-	if err := m.Unlock(ctx, SolSigning, LunaSigning); err != nil {
+	if err := m.Unlock(ctx, SolSigning, testSigning); err != nil {
 		t.Fatal(err)
 	}
 	sg, st := m.Signing(ctx, SolSigning)
 	if st.State != Proven || sg == nil || sg.KeyID != keyIDString(lib.pub.ID()) {
 		t.Fatalf("sol: %+v", st)
 	}
-	sl, st := m.Signing(ctx, LunaSigning)
+	sl, st := m.Signing(ctx, testSigning)
 	if st.State != Proven || sl.KeyID != keyIDString(luna.pub.ID()) {
 		t.Fatalf("luna: %+v", st)
 	}
@@ -105,21 +105,21 @@ func TestUnlockOnePassphraseOpensEveryKeyAndWipe(t *testing.T) {
 	e := newTestEnv(t)
 	lib, luna := genKey(t), genKey(t)
 	e.writePub("sol.minisign.pub", lib)
-	e.writePub("luna.minisign.pub", luna)
+	e.writePub("test.minisign.pub", luna)
 	e.write(filepath.Join(e.home, ".minisign", "a.key"), e.encrypted(lib, "one passphrase"))
 	e.write(filepath.Join(e.home, ".minisign", "b.key"), e.encrypted(luna, "one passphrase"))
 	typed := []byte("one passphrase")
 	e.pr = &fakePrompter{passes: [][]byte{typed}}
 	m := e.manager(func(o *Options) { o.NoHomeScan = true })
 	ctx := context.Background()
-	if err := m.Unlock(ctx, SolSigning, LunaSigning); err != nil {
+	if err := m.Unlock(ctx, SolSigning, testSigning); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(e.pr.passQuestions()); n != 1 {
 		t.Fatalf("asked %d times, want once: %+v", n, e.pr.asked)
 	}
 	sg, _ := m.Signing(ctx, SolSigning)
-	sl, _ := m.Signing(ctx, LunaSigning)
+	sl, _ := m.Signing(ctx, testSigning)
 	if sg == nil || sl == nil {
 		t.Fatal("not both unlocked")
 	}
@@ -145,14 +145,14 @@ func TestUnlockAsksAgainNamingTheKey(t *testing.T) {
 	e := newTestEnv(t)
 	lib, luna := genKey(t), genKey(t)
 	e.writePub("sol.minisign.pub", lib)
-	e.writePub("luna.minisign.pub", luna)
+	e.writePub("test.minisign.pub", luna)
 	e.write(filepath.Join(e.home, ".minisign", "sol.key"), e.encrypted(lib, "release"))
 	e.write(filepath.Join(e.home, ".minisign", "luna.key"), e.encrypted(luna, "older"))
 	// Release passphrase, then a wrong try, then the Luna key's own.
 	e.pr = passphrases("release", "wrong", "older")
 	m := e.manager(func(o *Options) { o.NoHomeScan = true })
 	ctx := context.Background()
-	if err := m.Unlock(ctx, SolSigning, LunaSigning); err != nil {
+	if err := m.Unlock(ctx, SolSigning, testSigning); err != nil {
 		t.Fatal(err)
 	}
 	qs := e.pr.passQuestions()
@@ -165,7 +165,7 @@ func TestUnlockAsksAgainNamingTheKey(t *testing.T) {
 	if !strings.Contains(qs[2].Label, "either") {
 		t.Fatalf("a retry must say the last one failed: %q", qs[2].Label)
 	}
-	for _, id := range []ID{SolSigning, LunaSigning} {
+	for _, id := range []ID{SolSigning, testSigning} {
 		if st := m.Status(ctx, id); st.State != Proven {
 			t.Fatalf("%s: %+v", id, st)
 		}
@@ -229,7 +229,7 @@ func TestSigningMissingAndScan(t *testing.T) {
 	e := newTestEnv(t)
 	lib, luna := genKey(t), genKey(t)
 	e.writePub("sol.minisign.pub", lib)
-	e.writePub("luna.minisign.pub", luna)
+	e.writePub("test.minisign.pub", luna)
 	e.write(filepath.Join(e.home, "Documents", "stuff", "backup.txt"), e.encrypted(lib, "pw"))
 
 	m := e.manager(func(o *Options) { o.NoHomeScan = true })
@@ -244,7 +244,7 @@ func TestSigningMissingAndScan(t *testing.T) {
 	if err := m.Unlock(context.Background(), SolSigning); err != nil {
 		t.Fatal(err)
 	}
-	if st := m.Status(context.Background(), LunaSigning); st.State != Missing {
+	if st := m.Status(context.Background(), testSigning); st.State != Missing {
 		t.Fatalf("luna: %+v", st)
 	}
 }
@@ -253,16 +253,16 @@ func TestSigningEnvFormsAndAddPath(t *testing.T) {
 	e := newTestEnv(t)
 	lib, luna := genKey(t), genKey(t)
 	e.writePub("sol.minisign.pub", lib)
-	e.writePub("luna.minisign.pub", luna)
+	e.writePub("test.minisign.pub", luna)
 	// Luna key as pasted text; sol key in a user-added folder.
-	e.env["LUNA_RELEASE_MINISIG_PK"] = e.encrypted(luna, "p1")
+	e.env["TEST_SIGNING_PK"] = e.encrypted(luna, "p1")
 	extra := filepath.Join(e.home, "vault")
 	e.write(filepath.Join(extra, "k", "x.bin"), e.encrypted(lib, "p1"))
 	e.pr = passphrases("p1")
 
 	m := e.manager(func(o *Options) { o.NoHomeScan = true })
 	ctx := context.Background()
-	if err := m.Unlock(ctx, LunaSigning); err != nil {
+	if err := m.Unlock(ctx, testSigning); err != nil {
 		t.Fatalf("luna from env: %v", err)
 	}
 	if st := m.Status(ctx, SolSigning); st.State != Missing {
@@ -294,7 +294,7 @@ func TestSigningSwappedPublicKeyRejected(t *testing.T) {
 	e := newTestEnv(t)
 	lib, other := genKey(t), genKey(t)
 	e.writePub("sol.minisign.pub", lib)
-	e.writePub("luna.minisign.pub", genKey(t))
+	e.writePub("test.minisign.pub", genKey(t))
 	e.write(filepath.Join(e.home, ".minisign", "sol.key"), e.encrypted(other, "pw"))
 	e.pr = passphrases("pw")
 	m := e.manager(func(o *Options) { o.NoHomeScan = true })
@@ -323,7 +323,7 @@ func TestPromptScopedToTheUnitAndSkipRemembered(t *testing.T) {
 	// First cut teaches the pairing cache which file is which key.
 	e.pr = passphrases("pw-lib", "pw-luna")
 	m := e.manager(func(o *Options) { o.NoHomeScan = true })
-	if err := m.Unlock(ctx, SolSigning, LunaSigning); err != nil {
+	if err := m.Unlock(ctx, SolSigning, testSigning); err != nil {
 		t.Fatal(err)
 	}
 	// Second cut, Sol only: a wrong release passphrase, then the user skips.

@@ -8,8 +8,8 @@
 # Units: sol-connect, luna-connect (settings in units/<unit>.conf).
 #
 # Feed and --version paths download the prebuilt server binary and web bundle
-# and check them (minisign signature, size, sha256); nothing is built on the
-# server. Both then swap blue/green: drain one instance, swap binary + web
+# and check them (minisign for Sol, ML-DSA/SLH-DSA for Luna; size and sha256);
+# nothing is built on the server. Both then swap blue/green: drain one instance, swap binary + web
 # bundle, start, health-check (roll back on failure), then the other.
 #
 # Options:
@@ -27,7 +27,7 @@
 # Environment (all optional; mainly for tests):
 #   FEED_BASE     default https://gt.plainskill.net/LibreLoom/LibreServ/raw/branch/feeds
 #   PACKAGE_BASE  default https://gt.plainskill.net/api/packages/LibreLoom/generic
-#   KEY_FILE      minisign public key; default keys/<unit key> in this checkout
+#   KEY_FILE      public key; default keys/<unit key> in this checkout
 #   STATE_DIR     default /var/lib/connect-deploy (<unit>/installed-version, <unit>/published-<channel>)
 #   STAGE_DIR     default <install dir>/.deploy-stage (must share a filesystem with the install dir)
 #   STAGE_ONLY=1  same as --stage-only
@@ -129,19 +129,43 @@ rewrite_url() {
 
 http_get() { curl -fsSL --retry 2 --connect-timeout 15 --max-time 600 -o "$2" "$1"; }
 
-# fetch_signed URL OUT: URL -> OUT and URL.minisig -> OUT.minisig
+# fetch_signed URL OUT: URL -> OUT and URL$SIG_EXT -> OUT$SIG_EXT
 fetch_signed() {
     LAST_ERROR=""
-    if ! http_get "$1" "$2" || ! http_get "$1.minisig" "$2.minisig"; then
+    local ext="${SIG_EXT:-.minisig}"
+    if ! http_get "$1" "$2" || ! http_get "$1$ext" "$2$ext"; then
         LAST_ERROR="fetch-failed"
-        log_error "Could not download $1 (and its .minisig)"
+        log_error "Could not download $1 (and its $ext)"
         return 1
     fi
 }
 
-# verify_sig FILE SIG KEYFILE: minisign over the exact bytes of FILE.
+# verify_sig FILE SIG KEYFILE: the unit's signature over the exact bytes of FILE.
+# Sol and its Connect server use minisign; Luna's own units use the PQ envelope.
 verify_sig() {
     LAST_ERROR=""
+    local kind="${SIG_VERIFIER:-minisign}" bin
+    if [ "$kind" = pq ]; then
+        bin="${PQ_BIN:-${STAGE_DIR:-${TMPDIR:-/tmp}}/lunafeed-verify}"
+        if [ ! -x "$bin" ]; then
+            if ! command -v go >/dev/null 2>&1; then
+                LAST_ERROR="no-go"
+                log_error "Go is required to verify Luna's PQ feed signature"
+                return 1
+            fi
+            if ! (cd "$REPO_ROOT/infra/ci-source" && go build -o "$bin" ./cmd/lunafeed) >/dev/null 2>&1; then
+                LAST_ERROR="no-verifier"
+                log_error "Could not build the Luna feed verifier"
+                return 1
+            fi
+        fi
+        if ! "$bin" verify "$3" "$1" "$2" >/dev/null 2>&1; then
+            LAST_ERROR="bad-signature"
+            log_error "Signature check failed for $(basename "$1")"
+            return 1
+        fi
+        return 0
+    fi
     if ! command -v minisign >/dev/null 2>&1; then
         LAST_ERROR="no-minisign"
         log_error "minisign is not installed"
@@ -271,6 +295,8 @@ load_unit() {
     # shellcheck source=/dev/null
     source "$SCRIPT_DIR/units/$UNIT.conf"
     KEY_FILE="${KEY_FILE:-$REPO_ROOT/keys/$KEY_NAME}"
+    SIG_EXT="${SIG_EXT:-.minisig}"
+    SIG_VERIFIER="${SIG_VERIFIER:-minisign}"
     STAGE_DIR="${STAGE_DIR:-$INSTALL_DIR/.deploy-stage}"
 }
 
@@ -318,7 +344,7 @@ stage_from_feed() {
     local channel="$1" feed="$STAGE_DIR/feed.json" seen pub version installed
     log_step "Fetching ${UNIT} ${channel} feed"
     fetch_signed "$FEED_BASE/$UNIT/$channel.json" "$feed" || return 1
-    verify_sig "$feed" "$feed.minisig" "$KEY_FILE" || return 1
+    verify_sig "$feed" "$feed$SIG_EXT" "$KEY_FILE" || return 1
     seen="$(read_state "published-$channel")"
     check_feed "$UNIT" "$channel" "$feed" "$seen" || return 1
     version="$(jq -r .version "$feed")"
@@ -358,7 +384,7 @@ stage_from_version() {
     base="$PACKAGE_BASE/$UNIT/$version"
     sums="$STAGE_DIR/SHA256SUMS.txt"
     fetch_signed "$base/SHA256SUMS.txt" "$sums" || return 1
-    verify_sig "$sums" "$sums.minisig" "$KEY_FILE" || return 1
+    verify_sig "$sums" "$sums$SIG_EXT" "$KEY_FILE" || return 1
     for want in "$UNIT-server-linux-amd64" "$UNIT-web.tar.gz"; do
         sha="$(sums_lookup "$want" "$sums")"
         if ! [[ "$sha" =~ ^[0-9a-f]{64}$ ]]; then

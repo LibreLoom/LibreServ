@@ -37,6 +37,14 @@ fi
 
 # 4. The committed Luna key is the PQ key, and Luna's code embeds that file.
 test -s keys/luna-feed.pub || fail "keys/luna-feed.pub is missing"
+test ! -e keys/luna.minisign.pub || fail "keys/luna.minisign.pub is back"
+grep -q 'KEY_NAME="luna-feed.pub"' infra/connect-deploy/units/luna-connect.conf \
+	|| fail "luna-connect does not trust keys/luna-feed.pub"
+grep -q 'SIG_VERIFIER="pq"' infra/connect-deploy/units/luna-connect.conf \
+	|| fail "luna-connect does not use the PQ verifier"
+if grep -RIn 'luna\.minisign\.pub' infra/connect-deploy; then
+	fail "luna-connect's deploy path still names the old minisign key"
+fi
 if grep -RIn 'luna\.minisign\.pub' \
 	luna/crates luna/desktop/src luna/desktop/packaging luna/os/build; then
 	fail "Luna still embeds or packages the old minisign key"

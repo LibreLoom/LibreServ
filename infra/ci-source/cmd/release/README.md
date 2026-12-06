@@ -127,8 +127,8 @@ a failed cut on the same commit.
 
 Found and proven automatically, not "configured with fallbacks":
 
-1. **Identify by contents, never by name or place.** A file is the Sol or
-   `luna-connect` minisign key only if it pairs with its committed public key;
+1. **Identify by contents, never by name or place.** A file is the Sol
+   minisign key only if it pairs with its committed public key;
    a token is the
    Forgejo token only if the forge accepts it with the right rights; a keystore
    only if it holds the pinned certificate.
@@ -145,8 +145,8 @@ Found and proven automatically, not "configured with fallbacks":
    `SOL_RELEASE_MINISIG_PK` and `MINISIGN_SECRET_KEY` keep working. Signing-key
    passwords are never read from the environment.
 
-   Luna's own units (`luna`, `luna-desktop`, `luna-android`) do **not** use
-   minisign discovery. Their secret is the JSON file named by
+   Luna's units (`luna`, `luna-desktop`, `luna-android`, `luna-connect`) do
+   **not** use minisign discovery. Their secret is the JSON file named by
    `LUNA_FEED_KEY` (written by `go run ./cmd/lunafeed keygen`); a cut for those
    units fails clearly when it is unset. Proton
    Pass is an optional source (`pass-cli item view "pass://<vault>/<item>/<field>"`;

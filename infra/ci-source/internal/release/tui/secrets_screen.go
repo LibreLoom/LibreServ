@@ -18,14 +18,12 @@ type secretsListMsg struct {
 
 var usedBy = map[secrets.ID]string{
 	secrets.SolSigning:      "sol, sol-connect",
-	secrets.LunaSigning:     "luna*",
 	secrets.ForgejoToken:    "every cut",
 	secrets.AndroidKeystore: "luna-android",
 }
 
 var mustMatch = map[secrets.ID]string{
 	secrets.SolSigning:      "must match keys/sol.minisign.pub",
-	secrets.LunaSigning:     "must match keys/luna.minisign.pub",
 	secrets.ForgejoToken:    "the forge must accept it",
 	secrets.AndroidKeystore: "must open and hold the pinned certificate",
 }

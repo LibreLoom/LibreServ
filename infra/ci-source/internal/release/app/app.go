@@ -246,22 +246,20 @@ func signingID(unit string) secrets.ID {
 	if unit == "sol" || unit == "sol-connect" {
 		return secrets.SolSigning
 	}
-	return secrets.LunaSigning
+	// Every other unit now uses the PQ signer; no minisign product is requested.
+	return ""
 }
 
 // pqUnit reports whether a unit uses Luna's PQ feed/key pair. `luna-connect`
 // stays on the shared minisign deploy path until that server is replaced.
 func pqUnit(unit string) bool {
-	return unit == "luna" || unit == "luna-desktop" || unit == "luna-android"
+	return unit == "luna" || unit == "luna-desktop" || unit == "luna-android" || unit == "luna-connect"
 }
 
 // PublicKeyFile is the keys/ file whose key pins a unit's signatures.
 func PublicKeyFile(unit string) string {
 	if pqUnit(unit) {
 		return "luna-feed.pub"
-	}
-	if unit == "luna-connect" {
-		return "luna.minisign.pub"
 	}
 	return "sol.minisign.pub"
 }

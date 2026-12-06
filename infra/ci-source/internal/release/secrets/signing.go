@@ -26,8 +26,6 @@ type product struct {
 var products = []product{
 	{SolSigning, "Sol release signing key", "sol.minisign.pub",
 		[]string{"SOL_RELEASE_MINISIG_PK", "MINISIGN_SECRET_KEY"}},
-	{LunaSigning, "Luna release signing key", "luna.minisign.pub",
-		[]string{"LUNA_RELEASE_MINISIG_PK", "MINISIGN_SECRET_KEY"}},
 }
 
 func productOf(id ID) (product, bool) {

@@ -1,5 +1,6 @@
-// Package secrets finds, pairs and proves the secrets a release needs: the
-// two minisign signing keys, the Forgejo token and the Android keystore.
+// Package secrets finds, pairs and proves the secrets a minisign release needs:
+// the Sol signing key, the Forgejo token and the Android keystore. Luna's PQ
+// key is read directly from LUNA_FEED_KEY by the release tool.
 //
 // Secrets are identified by their contents, never by file name or place.
 // Every candidate is gathered and tested; the ones that prove themselves are
@@ -26,15 +27,14 @@ import (
 type ID string
 
 const (
-	SolSigning      ID = "sol-signing"  // keys/sol.minisign.pub
-	LunaSigning     ID = "luna-signing" // keys/luna.minisign.pub
+	SolSigning      ID = "sol-signing" // keys/sol.minisign.pub
 	ForgejoToken    ID = "forgejo-token"
 	AndroidKeystore ID = "android-keystore"
 )
 
 // AllIDs lists every secret in display order.
 func AllIDs() []ID {
-	return []ID{SolSigning, LunaSigning, ForgejoToken, AndroidKeystore}
+	return []ID{SolSigning, ForgejoToken, AndroidKeystore}
 }
 
 // State is the outcome for one secret.
@@ -498,11 +498,7 @@ func (m *Manager) Wipe() {
 		wipeBytes(p.Value)
 	}
 	m.passes = nil
-	for _, id := range []ID{SolSigning, LunaSigning, AndroidKeystore} {
-		r, ok := m.memo[id]
-		if !ok {
-			continue
-		}
+	for id, r := range m.memo {
 		switch v := r.value.(type) {
 		case *Signer:
 			v.wipe()
@@ -580,15 +576,17 @@ func (m *Manager) resolveLocked(ctx context.Context, id ID) *resolved {
 	}
 	m.srcNotes = nil
 	defer func() { m.attachSourceNotes(id) }()
-	switch id {
-	case SolSigning, LunaSigning:
+	if _, ok := productOf(id); ok {
 		m.resolveSigning(ctx, id)
-	case ForgejoToken:
-		m.memo[id] = m.resolveForgejo(ctx)
-	case AndroidKeystore:
-		m.memo[id] = m.resolveAndroid(ctx)
-	default:
-		m.memo[id] = &resolved{status: Status{ID: id, Label: string(id), State: Missing, Summary: "Unknown secret."}}
+	} else {
+		switch id {
+		case ForgejoToken:
+			m.memo[id] = m.resolveForgejo(ctx)
+		case AndroidKeystore:
+			m.memo[id] = m.resolveAndroid(ctx)
+		default:
+			m.memo[id] = &resolved{status: Status{ID: id, Label: string(id), State: Missing, Summary: "Unknown secret."}}
+		}
 	}
 	return m.memo[id]
 }

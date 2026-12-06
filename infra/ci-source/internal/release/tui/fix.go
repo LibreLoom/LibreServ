@@ -66,7 +66,7 @@ func newFixer(sh *shared, st secrets.Status) *fixer {
 func (x *fixer) menu() []fixItem {
 	var it []fixItem
 	switch x.st.ID {
-	case secrets.SolSigning, secrets.LunaSigning:
+	case secrets.SolSigning:
 		// No password item: key passwords are never saved; the release
 		// passphrase is asked in the terminal when a cut is about to sign.
 		it = append(it,
@@ -103,7 +103,7 @@ func (x *fixer) menu() []fixItem {
 func slotsFor(id secrets.ID) map[string]bool {
 	m := map[string]bool{}
 	switch id {
-	case secrets.SolSigning, secrets.LunaSigning:
+	case secrets.SolSigning:
 		m[secrets.SlotKey(id)] = true
 	case secrets.ForgejoToken:
 		m[secrets.SlotForgejoToken] = true
@@ -118,9 +118,9 @@ func (x *fixer) rememberedSlots() []secrets.SlotInfo {
 	var out []secrets.SlotInfo
 	for _, s := range x.sh.slots {
 		// Passwords an earlier version saved show here so they can be
-		// forgotten (the shared minisign one under both signing keys).
+		// forgotten (the shared minisign one).
 		old := s.Old && (secrets.OldPasswordOwner(s.Slot) == x.st.ID ||
-			(secrets.OldPasswordOwner(s.Slot) == "" && (x.st.ID == secrets.SolSigning || x.st.ID == secrets.LunaSigning)))
+			(secrets.OldPasswordOwner(s.Slot) == "" && x.st.ID == secrets.SolSigning))
 		if s.Set && (mine[s.Slot] || old) {
 			out = append(out, s)
 		}

@@ -3,15 +3,13 @@
 Sol and Luna have **separate** trust roots. A leaked Luna key must not be able
 to ship a trusted Sol update, and vice versa.
 
-Luna's own units (`luna`, `luna-desktop`, `luna-android`) use an
-**ML-DSA-65 + SLH-DSA-SHA2-256s** envelope. `luna-connect` still uses the
-legacy minisign key because its shared deploy script has not moved yet.
+Luna's units (`luna`, `luna-desktop`, `luna-android`, `luna-connect`) use an
+**ML-DSA-65 + SLH-DSA-SHA2-256s** envelope.
 
 | Product | Public key (committed) | Secret (never in git) | Release secret |
 |---|---|---|---|
 | Sol | `keys/sol.minisign.pub` (`48EB64CB69EA36CD`) | `~/.minisign/sol.key` | `SOL_RELEASE_MINISIG_PK` + `SOL_RELEASE_MINISIG_PW` |
-| Luna OS, desktop, Android | `keys/luna-feed.pub` (`bf38409c205ae538`) | `keys/luna-feed.key` (gitignored) or `LUNA_FEED_KEY` | `LUNA_FEED_KEY` (path to the JSON secret) |
-| Luna Connect server | `keys/luna.minisign.pub` (`7AA9417DBF891F5E`) | `~/.minisign/luna.key` | `LUNA_RELEASE_MINISIG_PK` + `LUNA_RELEASE_MINISIG_PW` |
+| Luna OS, desktop, Android, Connect | `keys/luna-feed.pub` (`bf38409c205ae538`) | `keys/luna-feed.key` (gitignored) or `LUNA_FEED_KEY` | `LUNA_FEED_KEY` (path to the JSON secret) |
 
 Also used for non-interactive cuts: `FORGEJO_TOKEN`.
 
@@ -41,7 +39,7 @@ go run ./cmd/lunafeed sign ../../keys/luna-feed.key /path/stable.json
 go run ./cmd/lunafeed verify ../../keys/luna-feed.pub /path/stable.json /path/stable.json.pq
 ```
 
-## Sol and Luna Connect minisign keys
+## Sol minisign key
 
 `./release` picks the product pub from the unit, signs `SHA256SUMS.txt`, and
 **refuses to publish** if the signature does not verify against that pub.
@@ -53,16 +51,13 @@ go run ./cmd/lunafeed verify ../../keys/luna-feed.pub /path/stable.json /path/st
 | `SOL_RELEASE_MINISIG_PK` | Sol minisign **secret** key line (starts with `RWRT…`), or the full secret-key file text |
 | `SOL_RELEASE_MINISIG_PW` | Password that encrypts that Sol secret |
 | `LUNA_FEED_KEY` | Path to `keys/luna-feed.key` on the release machine |
-| `LUNA_RELEASE_MINISIG_PK` | Luna Connect minisign **secret** key line (or full file text) |
-| `LUNA_RELEASE_MINISIG_PW` | Password that encrypts that Luna Connect secret |
 | `FORGEJO_TOKEN` | Forgejo API token with `write:repository` / `write:release` |
 
 Public keys are committed in git — do **not** put `.pub` contents in Cursor secrets.
 
 ## Ownership
 
-- **Luna** owns `bf38409c205ae538` (`keys/luna-feed.pub`) for its own units.
-- **Luna Connect** owns `7AA9417DBF891F5E` (`keys/luna.minisign.pub`).
+- **Luna** owns `bf38409c205ae538` (`keys/luna-feed.pub`) for every Luna unit.
 - **Sol** owns `48EB64CB69EA36CD` (`keys/sol.minisign.pub`).
 
 ## Where the public keys are baked in
@@ -75,8 +70,7 @@ Public keys are committed in git — do **not** put `.pub` contents in Cursor se
 | `keys/luna-feed.pub` | canonical Luna PQ pub |
 | `luna/crates/lunad/src/system/updates.rs` `PINNED_PUB` | Luna embed (`include_str!`) |
 | `luna/desktop/src/update.rs` `FEED_KEY` | Luna Desktop embed |
-| `keys/luna.minisign.pub` | Luna Connect legacy pub |
-| `luna/connect/deploy` / `infra/connect-deploy/deploy.sh` | reads the legacy pub from this checkout |
+| `infra/connect-deploy/units/luna-connect.conf` | uses `keys/luna-feed.pub` and the PQ verifier |
 
 A Sol unit test fails if the embed drifts from `keys/sol.minisign.pub`.
 
@@ -86,10 +80,7 @@ A Sol unit test fails if the embed drifts from `keys/sol.minisign.pub`.
 # Sol release
 minisign -Vm SHA256SUMS.txt -p keys/sol.minisign.pub
 
-# Luna Connect release
-minisign -Vm SHA256SUMS.txt -p keys/luna.minisign.pub
-
-# Luna OS/desktop: the feed envelope is the authority; check it with lunafeed
+# Luna OS/desktop/Connect: the feed envelope is the authority; check it with lunafeed
 cd infra/ci-source
 go run ./cmd/lunafeed verify ../../keys/luna-feed.pub /path/stable.json
 ```

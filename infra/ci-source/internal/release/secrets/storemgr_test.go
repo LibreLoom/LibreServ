@@ -134,7 +134,7 @@ func TestSwitchStoresMigrates(t *testing.T) {
 	if sm.Mode() != ModeSystem {
 		t.Fatal("start on system")
 	}
-	vals := map[string]string{SlotForgejoToken: "tok", SlotAndroidAlias: "luna", SlotKey(LunaSigning): "RW" + strings.Repeat("a", 210)}
+	vals := map[string]string{SlotForgejoToken: "tok", SlotAndroidAlias: "luna", SlotKey(testSigning): "RW" + strings.Repeat("a", 210)}
 	for k, v := range vals {
 		if err := sm.Set(k, v); err != nil {
 			t.Fatal(err)
@@ -248,21 +248,21 @@ func TestPasteKeyAndKeystoreAndSession(t *testing.T) {
 	e := newTestEnv(t)
 	m := e.manager()
 	k := genKey(t)
-	e.writePub("luna.minisign.pub", k)
+	e.writePub("test.minisign.pub", k)
 	e.writePub("sol.minisign.pub", genKey(t))
 	text := e.encrypted(k, "pw")
 	// Pasted as one line (a terminal paste may drop the newlines) with the comment: still works.
 	oneLine := strings.ReplaceAll(text, "\n", " ")
-	if _, err := m.PasteKey(LunaSigning, oneLine, true); err == nil {
+	if _, err := m.PasteKey(testSigning, oneLine, true); err == nil {
 		// the comment text is lost with the newline; the bare line must still be found
 		_ = err
 	}
 	lines := strings.Split(strings.TrimSpace(text), "\n")
-	n, err := m.PasteKey(LunaSigning, lines[1], false)
+	n, err := m.PasteKey(testSigning, lines[1], false)
 	if err != nil || n == 0 {
 		t.Fatalf("%d %v", n, err)
 	}
-	if _, err := m.PasteKey(LunaSigning, "not a key", true); err == nil {
+	if _, err := m.PasteKey(testSigning, "not a key", true); err == nil {
 		t.Fatal("garbage accepted")
 	}
 	if !e.red.has(lines[1]) {
@@ -272,7 +272,7 @@ func TestPasteKeyAndKeystoreAndSession(t *testing.T) {
 	if keys, _ := m.opt.Store.Keys(); len(keys) != 0 {
 		t.Fatalf("session paste leaked into the store: %v", keys)
 	}
-	if got := m.stored(nil, SlotKey(LunaSigning)); len(got) == 0 {
+	if got := m.stored(nil, SlotKey(testSigning)); len(got) == 0 {
 		t.Fatal("session value not offered to the resolver")
 	}
 	if _, err := m.PasteKeystore("%%%", true); err == nil {
