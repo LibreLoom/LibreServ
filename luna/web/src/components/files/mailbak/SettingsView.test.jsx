@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   syncNow: vi.fn(),
   stopSyncing: vi.fn(),
   setCredentials: vi.fn(),
+  setupTest: vi.fn(),
+  checkAddress: vi.fn(),
 }));
 
 vi.mock("./api.js", () => ({
@@ -24,6 +26,8 @@ vi.mock("./api.js", () => ({
   syncNow: mocks.syncNow,
   stopSyncing: mocks.stopSyncing,
   setCredentials: mocks.setCredentials,
+  setupTest: mocks.setupTest,
+  checkAddress: mocks.checkAddress,
 }));
 
 const FILE = { driveId: "d1", path: "Fastmail.lunamailbak" };
@@ -86,6 +90,8 @@ beforeEach(() => {
   mocks.compact.mockResolvedValue({ freed_bytes: 1181116006 });
   mocks.stopSyncing.mockResolvedValue({ ok: true });
   mocks.setCredentials.mockResolvedValue({ ok: true });
+  mocks.setupTest.mockResolvedValue({ steps: [], folders: [] });
+  mocks.checkAddress.mockResolvedValue({ help: null, warning: null });
 });
 
 describe("SettingsView", () => {
@@ -95,7 +101,7 @@ describe("SettingsView", () => {
     expect(await screen.findByText("maria@chenfamily.example")).toBeTruthy();
     expect(screen.getByText("Connected")).toBeTruthy();
     expect(screen.getByText("Fastmail")).toBeTruthy();
-    expect(screen.getByText("Last checked")).toBeTruthy();
+    expect(screen.getByText("Last successful check")).toBeTruthy();
     expect(screen.getByText("12.4 GB")).toBeTruthy();
     expect(screen.getByText("48,212")).toBeTruthy();
     expect(screen.getByText("214")).toBeTruthy();
@@ -127,6 +133,22 @@ describe("SettingsView", () => {
     );
   });
 
+  it("shows a failed check as needs attention, not connected", async () => {
+    renderSettings({
+      status: {
+        ...STATUS,
+        problem: {
+          code: "cannot_reach_server",
+          message: "Could not reach imap.fastmail.example.",
+        },
+      },
+    });
+
+    expect(await screen.findByText("Needs attention")).toBeInTheDocument();
+    expect(screen.getByText("Could not reach imap.fastmail.example.")).toBeInTheDocument();
+    expect(screen.queryByText("Connected")).toBeNull();
+  });
+
   it("hides every mutating control from a Read-only person", async () => {
     renderSettings({ canWrite: false });
     await screen.findByText("maria@chenfamily.example");
@@ -151,11 +173,56 @@ describe("SettingsView", () => {
       target: { value: "new-app-pass" },
     });
     const save = within(dialog).getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Test connection" }));
     await waitFor(() => expect(save).toBeEnabled());
     fireEvent.click(save);
 
     await waitFor(() =>
       expect(mocks.setCredentials).toHaveBeenCalledWith(FILE, { password: "new-app-pass" }),
+    );
+  });
+
+  it("does not save a password the server refused", async () => {
+    mocks.setupTest.mockRejectedValueOnce(
+      Object.assign(new Error("The server said no. Check the password."), {
+        code: "sign_in_refused",
+        data: { steps: [] },
+      }),
+    );
+    renderSettings();
+    await screen.findByText("maria@chenfamily.example");
+
+    fireEvent.click(screen.getByRole("button", { name: "Change app password" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("App password"), {
+      target: { value: "wrong" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Test connection" }));
+
+    expect(await within(dialog).findByText(/server said no/i)).toBeInTheDocument();
+    expect(mocks.setCredentials).not.toHaveBeenCalled();
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("does not resume a stopped backup when another setting changes", async () => {
+    mocks.stopSyncing.mockImplementation(async () => {
+      mocks.getSettings.mockResolvedValue({ ...SETTINGS, paused: true });
+      return { ok: true };
+    });
+    renderSettings();
+    await screen.findByText("maria@chenfamily.example");
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop syncing" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop syncing" }));
+    await waitFor(() => expect(mocks.stopSyncing).toHaveBeenCalledWith(FILE));
+
+    fireEvent.click(screen.getByRole("switch", { name: "Read text in attachments" }));
+    await waitFor(() => expect(mocks.putSettings).toHaveBeenCalled());
+    expect(mocks.putSettings).toHaveBeenLastCalledWith(
+      FILE,
+      expect.objectContaining({ paused: true, index_ocr: false }),
     );
   });
 

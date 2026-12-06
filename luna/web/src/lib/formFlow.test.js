@@ -7,7 +7,7 @@ import vectors from "./formFlow.vectors.json";
 /** @returns {any} */
 const eq = (questionId, value) => ({ type: "condition", questionId, op: "equals", value });
 /** @returns {any} */
-const group = (operator, ...children) => ({ type: "group", operator, children });
+const group = (operator, ...items) => ({ type: "group", operator, items });
 
 describe("evaluateGroup", () => {
   it("joins children with and or or", () => {

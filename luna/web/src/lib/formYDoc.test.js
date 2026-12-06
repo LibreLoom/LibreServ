@@ -1288,4 +1288,39 @@ describe("formYDoc", () => {
       two.destroy();
     });
   });
+
+  describe("collab adapter", () => {
+    it("matches the exact seed and can clear the form", () => {
+      const adapter = formCollabAdapter();
+      const doc = new Y.Doc();
+      const raw = serializeFormDocument(blankFormDocument("Hi"));
+      adapter.seed(doc, raw);
+      expect(adapter.matchesSeed(doc, raw)).toBe(true);
+      setFormTitle(doc, "Changed");
+      expect(adapter.matchesSeed(doc, raw)).toBe(false);
+      adapter.clear(doc);
+      expect(formIsEmpty(doc)).toBe(true);
+      doc.destroy();
+    });
+
+    it("merges a seed by question id instead of replacing the list", () => {
+      const doc = new Y.Doc();
+      seedForm(doc, JSON.stringify({ questions: [
+        { id: "a", type: "short_text", label: "A" },
+      ] }));
+      addFormQuestion(doc, { v: 1, id: "b", type: "short_text", label: "B" });
+      seedForm(doc, JSON.stringify({ questions: [
+        { id: "a", type: "short_text", label: "A from disk" },
+        { id: "c", type: "short_text", label: "C" },
+      ] }));
+      const read = readForm(doc);
+      expect(read.questions.map((question) => question.id)).toEqual(["a", "b", "c"]);
+      expect(read.questions.find((question) => question.id === "a").label).toBe("A");
+      doc.destroy();
+    });
+
+    it("does not seed beside peers", () => {
+      expect(formCollabAdapter().seedBesidePeers).toBe(false);
+    });
+  });
 });

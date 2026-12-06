@@ -78,19 +78,22 @@ the drive's permissions and whatever encryption the drive provides.
 
 ## Identity, credentials and state
 
-`file_id` identifies the backup to two places outside the file: the credential
-store and the drive registry. It is created on the first write that needs one,
-which is Microsoft's code start or `/setup/finish`. A file copied to another
-Luna keeps the id but arrives without the secret, so it opens to Reconnect. Two
-copies on one Luna share the id and therefore the credential; the newest path
-owns the registry row, as `registry::register` documents.
+`file_id` identifies the backup inside the file. The credential store keys a
+secret by the drive, path and file id, and the drive registry keys a row by
+path. It is created on the first write that needs one, which is Microsoft's
+code start or `/setup/finish`. A file copied to another Luna keeps the id but
+arrives without the secret, so it opens to Reconnect. A copy on the same Luna
+also opens to Reconnect, because its path is different; it never inherits the
+original's sign-in. Renaming or moving a backup carries its credential to the
+new key. A different file placed at the old path starts without the old secret.
 
-Credentials live in `{data_dir}/mail-credentials/<file id>`, in a private
-folder, written atomically with mode 0600. Two kinds exist: `password` (an app
-password and an ordinary mail server password are the same IMAP `LOGIN`
-secret) and `microsoft_refresh`. Both are zeroized on drop and hidden from
-`Debug` output. Deleting a backup through the Files API removes the credential;
-`POST /stop` removes it and pauses, keeping every message already in the file.
+Credentials live in `{data_dir}/mail-credentials/`, named by a hash of the
+drive, path and file id, in a private folder, written atomically with mode
+0600. Two kinds exist: `password` (an app password and an ordinary mail server
+password are the same IMAP `LOGIN` secret) and `microsoft_refresh`. Both are
+zeroized on drop and hidden from `Debug` output. Deleting a backup through the
+Files API removes the credential for that path; `POST /stop` removes it and
+pauses, keeping every message already in the file.
 
 `Store::state` answers the four states in this order:
 
@@ -114,15 +117,18 @@ drive schema, so an older drive gains it on the next mount. The table is a
 find-me index for the scheduler, not the truth: the file's own `meta` remains
 authoritative after a copy or a restart.
 
-- `register` on finish, and on a manual sync whose row was lost (a copy or a
-  fresh drive). The scheduler's rebuild is the other way a row appears.
+- `register` on finish, and on a manual sync whose row was lost (a fresh
+  drive). The path is the key: a copy at another path gets its own row and no
+  credential, so it opens to Reconnect instead of taking over. The scheduler's
+  rebuild is the other way a row appears.
 - `on_moved` follows a file or a folder it sits in, on the same drive or onto
-  another connected drive. It is best effort; the move already happened.
+  another connected drive, and moves the saved credential with it. It is best
+  effort; the move already happened.
 - `forget` drops every row at or under a path that left Files, with its
-  credentials. `delete` does the same for one file id.
+  credentials. `delete` does the same for one path.
 - `rebuild_from_scan` walks a drive for `.lunamailbak` files, reads their
-  `file_id`, registers them and drops rows whose file is gone. The scheduler
-  runs it once per drive it has not seen in this process.
+  `file_id`, registers them by path and drops rows whose file is gone. The
+  scheduler runs it once per drive it has not seen in this process.
 
 `mailbak/scheduler.rs` starts in `main.rs` beside the drive-backup loop and
 ticks every 60 seconds. A tick rebuilds new registries, then asks each row

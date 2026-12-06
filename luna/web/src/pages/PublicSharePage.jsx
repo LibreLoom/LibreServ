@@ -345,6 +345,7 @@ function PublicShareSession() {
             token={token}
             form={formDoc.form && typeof formDoc.form === "object" ? formDoc.form : {}}
             sharePassword={submittedPassword}
+            version={typeof formDoc.form_version === "string" ? formDoc.form_version : ""}
             accepting={formDoc.accepting !== false}
             full={formDoc.full === true}
             closedMessage={typeof formDoc.closed_message === "string" ? formDoc.closed_message : ""}

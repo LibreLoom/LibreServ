@@ -465,6 +465,21 @@ fn ensure_search_fts(conn: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// True when `column` is part of `table`'s primary key. Used to spot a table
+/// whose key shape predates the current schema.
+fn table_primary_key_is(conn: &Connection, table: &str, column: &str) -> anyhow::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        let pk: i64 = row.get(5)?;
+        if name == column {
+            return Ok(pk > 0);
+        }
+    }
+    Ok(false)
+}
+
 fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> anyhow::Result<()> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -482,6 +497,12 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> an
 }
 
 pub fn migrate_schema(conn: &Connection) -> anyhow::Result<()> {
+    // No backcompat: the mailbaks table used to be keyed by file id, which let
+    // a byte copy share the original's row and credential. Drop the old shape
+    // and let the scan rebuild the rows by path.
+    if table_exists(conn, "mailbaks") && !table_primary_key_is(conn, "mailbaks", "rel_path")? {
+        conn.execute("DROP TABLE mailbaks", [])?;
+    }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS identity (
             id TEXT PRIMARY KEY NOT NULL,
@@ -602,16 +623,16 @@ pub fn migrate_schema(conn: &Connection) -> anyhow::Result<()> {
          -- what the scheduler needs to decide a sync is due without opening
          -- the file; the account and folders stay inside the backup itself.
          CREATE TABLE IF NOT EXISTS mailbaks (
-            file_id TEXT PRIMARY KEY,
-            rel_path TEXT NOT NULL,
+            rel_path TEXT COLLATE NOCASE PRIMARY KEY,
+            file_id TEXT NOT NULL,
             created_by TEXT NOT NULL,
             schedule TEXT NOT NULL DEFAULT '1h',
             paused INTEGER NOT NULL DEFAULT 0,
             last_result TEXT,
             last_error TEXT
          );
-         CREATE INDEX IF NOT EXISTS mailbaks_path
-            ON mailbaks(rel_path COLLATE NOCASE);",
+         CREATE INDEX IF NOT EXISTS mailbaks_file
+            ON mailbaks(file_id);",
     )?;
     ensure_search_fts(conn)?;
     crate::files::content::store::ensure_schema(conn)?;
@@ -790,8 +811,8 @@ mod tests {
         assert_eq!(
             columns,
             vec![
-                "file_id",
                 "rel_path",
+                "file_id",
                 "created_by",
                 "schedule",
                 "paused",
@@ -799,6 +820,7 @@ mod tests {
                 "last_error"
             ]
         );
+        assert!(table_primary_key_is(&conn, "mailbaks", "rel_path").unwrap());
     }
 
     #[test]

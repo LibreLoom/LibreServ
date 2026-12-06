@@ -41,8 +41,8 @@ use crate::drives::layout::Layout;
 
 /// Current schema version; stored in `PRAGMA user_version`. Version 2 added
 /// the `counters` table; version 3 adds `responses.payment_id`; version 4 adds
-/// `spent_payments`. There are no migrations: a sidecar written by an older
-/// version is recreated empty the next time Luna opens it.
+/// `spent_payments`. An older sidecar is refused and left untouched: this
+/// build has no backcompat migration.
 const SCHEMA_VERSION: i64 = 4;
 
 /// Largest database the browser editor will load. The API can still read a
@@ -108,6 +108,14 @@ pub fn db_path_for_root(root: &Path, form_path: &Path) -> Option<PathBuf> {
 /// Remove the database and every SQLite sidecar it may have left behind.
 pub fn remove_db_files(path: &Path) {
     remove_live_db_files(path);
+    let mut backup = path.as_os_str().to_os_string();
+    backup.push(".bak");
+    let _ = std::fs::remove_file(PathBuf::from(backup));
+}
+
+/// Remove the editor's `<db>.bak` restore copy. Used after auto-delete has
+/// purged old answers, so the retention setting cannot leave a full copy.
+pub fn remove_db_backup(path: &Path) {
     let mut backup = path.as_os_str().to_os_string();
     backup.push(".bak");
     let _ = std::fs::remove_file(PathBuf::from(backup));
@@ -493,22 +501,12 @@ impl FormStore {
         // Only effective before the first table exists; a database created
         // without it still works, and `clear` falls back to a full VACUUM.
         let _ = conn.pragma_update(None, "auto_vacuum", "INCREMENTAL");
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap_or(0);
-        if version > SCHEMA_VERSION {
-            return Err(anyhow!(
-                "form answers database is newer than this Luna (version {version})"
-            ));
-        }
-        if version < SCHEMA_VERSION {
-            bring_current(&conn)?;
-        }
+        ensure_current_or_create(&conn)?;
         Ok(Self { conn })
     }
 
-    /// Open an existing database for reading only. A read-only drive still
-    /// lets people see answers; nothing here changes the file or its journal.
+    /// Open an existing database for reading. An older sidecar is refused and
+    /// left untouched: there is no backcompat migration.
     pub fn open_read(path: &Path) -> Result<Self> {
         if std::fs::symlink_metadata(path)
             .map(|m| m.file_type().is_symlink())
@@ -531,20 +529,7 @@ impl FormStore {
         })
         .with_context(|| format!("open form answers {}", path.display()))?;
         conn.busy_timeout(Duration::from_secs(5))?;
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap_or(0);
-        if version > SCHEMA_VERSION {
-            return Err(anyhow!(
-                "form answers database is newer than this Luna (version {version})"
-            ));
-        }
-        // A sidecar from an older Luna has no `payment_id` column, so every
-        // read of it would fail. It is recreated empty, like `open` does; on
-        // a read-only drive that cannot be done and the open fails.
-        if version < SCHEMA_VERSION {
-            bring_current(&conn)?;
-        }
+        ensure_current_or_create(&conn)?;
         let _ = conn.pragma_update(None, "foreign_keys", "ON");
         Ok(Self { conn })
     }
@@ -588,6 +573,50 @@ impl FormStore {
     /// deleted, purged or cleared: the id then names a response that is gone.
     pub fn find_by_payment(&self, payment_id: &str) -> Result<Option<String>> {
         spent_payment(&self.conn, payment_id)
+    }
+
+    /// Does any answer to one of `question_ids` name this attachment? Used to
+    /// let a Read-only member open a file answer without opening every other
+    /// file in the form's folder.
+    pub fn has_attachment(&self, name: &str, question_ids: &[String]) -> Result<bool> {
+        if question_ids.is_empty() {
+            return Ok(false);
+        }
+        let ids = serde_json::to_string(question_ids)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT value FROM answers
+              WHERE question_id IN (SELECT value FROM json_each(?1))
+                AND value LIKE '%' || ?2 || '%'",
+        )?;
+        let rows = stmt.query_map(params![ids, name], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            let text = row?;
+            let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let found = match value {
+                Value::String(stored) => stored == name,
+                Value::Array(items) => items.iter().any(|item| item.as_str() == Some(name)),
+                _ => false,
+            };
+            if found {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Question ids that still have answers but are no longer in the form.
+    /// Kept in exports so a removed question's column is not silently lost.
+    pub fn unknown_question_ids(&self, known: &[String]) -> Result<Vec<String>> {
+        let ids = serde_json::to_string(known)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT question_id FROM answers
+              WHERE question_id NOT IN (SELECT value FROM json_each(?1))
+              ORDER BY question_id",
+        )?;
+        let rows = stmt.query_map(params![ids], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// One live response by id, or `None` when it was deleted.
@@ -952,26 +981,33 @@ impl FormStore {
         Ok(removed)
     }
 
-    /// Remove every response sent before `cutoff_unix` and its answers,
-    /// soft-deleted rows included, in one transaction with a single revision
-    /// bump. Returns the removed records so the caller can delete their
-    /// attachments. Auto-number counters are kept, so later responses never
-    /// reuse a number. Paid responses (those with a payment id) are never
-    /// purged: the owner keeps the proof that each respondent paid.
+    /// Remove up to `limit` responses sent before `cutoff_unix` and their
+    /// answers, soft-deleted rows included, in one transaction with a single
+    /// revision bump. Returns the removed records so the caller can delete
+    /// their attachments and call again for the next batch. Auto-number
+    /// counters are kept, so later responses never reuse a number. Paid
+    /// responses (those with a payment id) are never purged: the owner keeps
+    /// the proof that each respondent paid.
     /// Does nothing and leaves the revision alone when no response is old
     /// enough.
-    pub fn purge_older_than(&mut self, cutoff_unix: i64) -> Result<Vec<StoredResponse>> {
+    pub fn purge_older_than(
+        &mut self,
+        cutoff_unix: i64,
+        limit: usize,
+    ) -> Result<Vec<StoredResponse>> {
+        let limit = limit.min(i64::MAX as usize) as i64;
         let tx = self.conn.unchecked_transaction()?;
         let heads: Vec<(String, String, i64, i64, Option<String>)> = {
             let mut stmt = tx
                 .prepare(
                     "SELECT id, edit_hash, sent_at, changed_at, payment_id FROM responses
                      WHERE sent_at < ?1 AND payment_id IS NULL
-                     ORDER BY sent_at, id",
+                     ORDER BY sent_at, id
+                     LIMIT ?2",
                 )
                 .context("prepare form purge")?;
             let rows = stmt
-                .query_map(params![cutoff_unix], |row| {
+                .query_map(params![cutoff_unix, limit], |row| {
                     Ok((
                         row.get(0)?,
                         row.get(1)?,
@@ -1035,6 +1071,7 @@ impl FormStore {
 
     /// Write every live response as JSONL, for a backup or an export. The
     /// writer is not buffered here so the caller can stream it.
+    #[cfg(test)]
     pub fn export_jsonl(&self, mut out: impl Write) -> Result<()> {
         let mut stmt = self
             .conn
@@ -1197,42 +1234,34 @@ fn spent_payments_of(path: &Path) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// Replace a database from an older Luna with an empty current one. There
-/// are no migrations. The version is read again inside the write lock, so two
-/// openers racing on the same stale file cannot wipe each other's new rows.
-fn bring_current(conn: &Connection) -> Result<()> {
-    conn.execute_batch("BEGIN IMMEDIATE")
-        .context("lock form answers for upgrade")?;
-    let result = (|| -> Result<()> {
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap_or(0);
-        if version >= SCHEMA_VERSION {
-            return Ok(());
-        }
-        if version > 0 {
-            conn.execute_batch(
-                "DROP TABLE IF EXISTS answers;
-                 DROP TABLE IF EXISTS responses;
-                 DROP TABLE IF EXISTS counters;
-                 DROP TABLE IF EXISTS spent_payments;
-                 DROP TABLE IF EXISTS form_meta;",
-            )
-            .context("remove old form answers tables")?;
-        }
-        init_schema(conn)?;
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        Ok(())
-    })();
-    match result {
-        Ok(()) => conn
-            .execute_batch("COMMIT")
-            .context("commit form answers upgrade"),
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
+/// A fresh sidecar gets the current schema. A sidecar with any other version,
+/// or an unversioned file that already has tables, is refused and left alone.
+fn ensure_current_or_create(conn: &Connection) -> Result<()> {
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap_or(0);
+    if version == SCHEMA_VERSION {
+        return Ok(());
     }
+    if version != 0 {
+        return Err(anyhow!(
+            "form answers database is from another Luna version ({version}); this Luna only reads version {SCHEMA_VERSION}"
+        ));
+    }
+    let tables: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master
+          WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        [],
+        |row| row.get(0),
+    )?;
+    if tables > 0 {
+        return Err(anyhow!(
+            "form answers database has no version and is not empty; this Luna will not guess its shape"
+        ));
+    }
+    init_schema(conn)?;
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
 }
 
 fn init_schema(conn: &Connection) -> Result<()> {
@@ -1527,6 +1556,53 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_attachment_is_found_only_under_its_question() {
+        let (_dir, mut store) = number_store();
+        store
+            .insert_with_numbers(
+                "r1",
+                "h",
+                1,
+                &answers(&[("f", json!(["0123456789abcdef.png"]))]),
+                &[],
+            )
+            .unwrap();
+        assert!(
+            store
+                .has_attachment("0123456789abcdef.png", &["f".to_string()])
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_attachment("0123456789abcdef.png", &["other".to_string()])
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_attachment("fedcba9876543210.png", &["f".to_string()])
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn removed_questions_still_have_export_columns() {
+        let (_dir, mut store) = number_store();
+        store
+            .insert_with_numbers("r1", "h", 1, &answers(&[("gone", json!("yes"))]), &[])
+            .unwrap();
+        assert_eq!(
+            store.unknown_question_ids(&["kept".to_string()]).unwrap(),
+            vec!["gone".to_string()]
+        );
+        assert!(
+            store
+                .unknown_question_ids(&["gone".to_string()])
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn purge_removes_only_older_rows_and_returns_their_ids() {
         let (_dir, mut store) = number_store();
         let q = vec!["num".to_string()];
@@ -1541,7 +1617,7 @@ mod tests {
             .unwrap();
 
         // The cutoff is strict: a response sent exactly at it stays.
-        let purged = purged_ids(store.purge_older_than(20).unwrap());
+        let purged = purged_ids(store.purge_older_than(20, 10_000).unwrap());
         assert_eq!(purged, vec!["r1".to_string()]);
         assert!(store.get("r1").unwrap().is_none());
         assert_eq!(answer_rows(&store, "r1"), 0);
@@ -1549,11 +1625,29 @@ mod tests {
         assert!(store.get("r3").unwrap().is_some());
         assert_eq!(store.live_count().unwrap(), 2);
 
-        let purged = purged_ids(store.purge_older_than(25).unwrap());
+        let purged = purged_ids(store.purge_older_than(25, 10_000).unwrap());
         assert_eq!(purged, vec!["r2".to_string()]);
         assert_eq!(answer_rows(&store, "r2"), 0);
         assert_eq!(answer_rows(&store, "r3"), 2);
         assert_eq!(store.live_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn purge_removes_one_bounded_batch_at_a_time() {
+        let (_dir, mut store) = number_store();
+        let q = vec!["num".to_string()];
+        for (i, id) in ["r1", "r2", "r3"].iter().enumerate() {
+            store
+                .insert_with_numbers(id, "h", i as i64, &answers(&[("a", json!(1))]), &q)
+                .unwrap();
+        }
+
+        let first = store.purge_older_than(100, 2).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(store.live_count().unwrap(), 1);
+        let second = store.purge_older_than(100, 2).unwrap();
+        assert_eq!(second.len(), 1);
+        assert!(store.purge_older_than(100, 2).unwrap().is_empty());
     }
 
     #[test]
@@ -1568,18 +1662,18 @@ mod tests {
             .unwrap();
 
         let before = store.revision().unwrap();
-        assert!(store.purge_older_than(5).unwrap().is_empty());
+        assert!(store.purge_older_than(5, 10_000).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), before);
         assert_eq!(store.live_count().unwrap(), 2);
 
         assert_eq!(
-            purged_ids(store.purge_older_than(20).unwrap()),
+            purged_ids(store.purge_older_than(20, 10_000).unwrap()),
             vec!["r1".to_string()]
         );
         let after = store.revision().unwrap();
         assert_eq!(after, before + 1, "one bump for the whole purge");
 
-        assert!(store.purge_older_than(20).unwrap().is_empty());
+        assert!(store.purge_older_than(20, 10_000).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), after);
         assert_eq!(store.live_count().unwrap(), 1);
     }
@@ -1594,7 +1688,7 @@ mod tests {
                 .unwrap();
         }
         let before = store.revision().unwrap();
-        let purged = store.purge_older_than(100).unwrap();
+        let purged = store.purge_older_than(100, 10_000).unwrap();
         assert_eq!(purged.len(), 3);
         assert_eq!(store.revision().unwrap(), before + 1);
         assert_eq!(store.live_count().unwrap(), 0);
@@ -1675,7 +1769,7 @@ mod tests {
             .conn
             .execute("UPDATE responses SET deleted = 1 WHERE id = 'r1'", [])
             .unwrap();
-        let purged = store.purge_older_than(20).unwrap();
+        let purged = store.purge_older_than(20, 10_000).unwrap();
         assert_eq!(purged.len(), 1);
         assert_eq!(purged[0].answers.get("name"), Some(&json!("Ada")));
         assert_eq!(answer_rows(&store, "r1"), 0);
@@ -1703,7 +1797,7 @@ mod tests {
             .insert_with_numbers("r2", "h2", 2, &answers(&[]), &["num".to_string()])
             .unwrap();
         assert_eq!(
-            purged_ids(store.purge_older_than(100).unwrap()),
+            purged_ids(store.purge_older_than(100, 10_000).unwrap()),
             vec!["r2".to_string()]
         );
         assert!(store.get("r1").unwrap().is_some());
@@ -1719,7 +1813,7 @@ mod tests {
         store
             .insert_with_numbers("r2", "h2", 2, &answers(&[]), &q)
             .unwrap();
-        assert_eq!(store.purge_older_than(10).unwrap().len(), 2);
+        assert_eq!(store.purge_older_than(10, 10_000).unwrap().len(), 2);
         assert_eq!(store.live_count().unwrap(), 0);
 
         let next = store
@@ -1899,7 +1993,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_sidecar_is_recreated_on_open_and_read() {
+    fn an_older_sidecar_is_refused_and_left_untouched() {
         for read in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let form = form_path(dir.path(), "rsvp.lunaform");
@@ -1909,24 +2003,31 @@ mod tests {
                 "CREATE TABLE responses (id TEXT PRIMARY KEY, edit_hash TEXT NOT NULL,
                     sent_at INTEGER NOT NULL, changed_at INTEGER NOT NULL,
                     deleted INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE answers (response_id TEXT NOT NULL, question_id TEXT NOT NULL,
+                    value TEXT NOT NULL, PRIMARY KEY (response_id, question_id));
+                 CREATE TABLE form_meta (id INTEGER PRIMARY KEY CHECK (id = 1),
+                    revision INTEGER NOT NULL);
                  INSERT INTO responses VALUES ('old', 'h', 1, 1, 0);
-                 PRAGMA user_version = 2;",
+                 INSERT INTO answers VALUES ('old', 'q_1', '\"yes\"');
+                 INSERT INTO form_meta VALUES (1, 1);
+                 PRAGMA user_version = 1;",
             )
             .unwrap();
             drop(conn);
-            let store = if read {
-                FormStore::open_read(&db).unwrap()
+
+            let result = if read {
+                FormStore::open_read(&db)
             } else {
-                FormStore::open(&db).unwrap()
+                FormStore::open(&db)
             };
-            assert_eq!(store.live_count().unwrap(), 0);
-            assert!(store.get("old").unwrap().is_none());
-            drop(store);
-            let mut store = FormStore::open(&db).unwrap();
-            store
-                .insert_paid("r1", "h", 1, &answers(&[]), &[], "pi_1")
+            assert!(result.is_err(), "an old sidecar must be refused");
+
+            // The old rows are still there for an export or a manual look.
+            let conn = Connection::open(&db).unwrap();
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM responses", [], |row| row.get(0))
                 .unwrap();
-            assert_eq!(store.live_count().unwrap(), 1);
+            assert_eq!(count, 1);
         }
     }
 

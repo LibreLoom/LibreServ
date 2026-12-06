@@ -138,6 +138,64 @@ async fn respond_get_serves_the_form_not_the_bytes() {
 }
 
 #[tokio::test]
+async fn a_frozen_form_answers_against_the_version_the_person_loaded() {
+    let mount = tempfile::tempdir().unwrap();
+    let path = mount.path().join("rsvp.lunaform");
+    let base = FORM_DOC.replace("\"responseLimit\": \"one\", ", "");
+    std::fs::write(&path, &base).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "rsvp.lunaform", crate::access::CAP_RESPOND);
+
+    let res = call(&app, req(Method::GET, &format!("/s/{token}"), "")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let loaded = body_json(res).await;
+    let version = loaded["form_version"].as_str().unwrap().to_string();
+    assert!(!version.is_empty());
+
+    // The owner adds a required question after the person loaded the form.
+    let changed = base.replace(
+        "\"questions\": [",
+        "\"questions\": [ { \"id\": \"q_new\", \"type\": \"short_text\", \"label\": \"New required\", \"required\": true },",
+    );
+    std::fs::write(&path, changed).unwrap();
+
+    // The frozen version still accepts the answers the person saw.
+    let body = format!(r#"{{"answers":{{"q_1":"Yes"}},"form_version":"{version}"}}"#);
+    let res = call(
+        &app,
+        req(Method::POST, &format!("/s/{token}/respond"), &body),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "{:?}", body_json(res).await);
+
+    // A tampered version token is refused, not silently replaced.
+    let mut bad = version.into_bytes();
+    if let Some(first) = bad.first_mut() {
+        *first = if *first == b'A' { b'B' } else { b'A' };
+    }
+    let bad = String::from_utf8(bad).unwrap();
+    let body = format!(r#"{{"answers":{{"q_1":"Yes"}},"form_version":"{bad}"}}"#);
+    let res = call(
+        &app,
+        req(Method::POST, &format!("/s/{token}/respond"), &body),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    // Without the version, the current form requires the new question.
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{token}/respond"),
+            r#"{"answers":{"q_1":"Yes"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn respond_stores_sqlite_and_edits_reuse_the_id() {
     let mount = tempfile::tempdir().unwrap();
     std::fs::write(mount.path().join("rsvp.lunaform"), FORM_DOC).unwrap();
@@ -2073,6 +2131,23 @@ async fn answers_can_be_filtered_exported_and_deleted_in_bulk() {
     assert_eq!(csv.lines().count(), 2, "{csv}");
     assert!(csv.contains(",No"), "{csv}");
 
+    // JSONL honors the same filter instead of exporting every response.
+    let res = call(
+        &app,
+        req(
+            Method::GET,
+            &format!("/s/{manage}/export?filter=q_1%3Aequals%3Ano&format=jsonl"),
+            "",
+        ),
+    )
+    .await;
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let jsonl = String::from_utf8(bytes.to_vec()).unwrap();
+    assert_eq!(jsonl.lines().count(), 1, "{jsonl}");
+    assert!(jsonl.contains("No"), "{jsonl}");
+
     let res = call(
         &app,
         req(Method::GET, &format!("/s/{manage}/export?format=xlsx"), ""),
@@ -2110,7 +2185,7 @@ async fn answers_can_be_filtered_exported_and_deleted_in_bulk() {
     );
     assert_eq!(
         res.headers()["content-disposition"],
-        "attachment; filename=\"answers.xlsx\""
+        "attachment; filename=\"rsvp-responses.xlsx\""
     );
     let filtered = axum::body::to_bytes(res.into_body(), 1 << 20)
         .await
@@ -3324,6 +3399,54 @@ async fn an_edit_keeps_the_payment_it_was_made_with_and_guests_never_see_it() {
     );
 }
 
+#[tokio::test]
+async fn a_closed_form_refuses_an_edit_to_a_paid_response() {
+    let mount = tempfile::tempdir().unwrap();
+    let form = mount.path().join("trip.lunaform");
+    std::fs::write(&form, PAID_FORM).unwrap();
+    let (_dir, app, state) = test_app(mount.path());
+    let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
+
+    let edit_secret = "edit-secret-for-a-closed-paid-response";
+    let db = super::store::db_path_for(&form).unwrap();
+    let mut store = super::store::FormStore::open(&db).unwrap();
+    let saved = json!({ "q_1": "Ada", "p_1": "pi_saved_1" })
+        .as_object()
+        .unwrap()
+        .clone();
+    let edit_hash = blake3::hash(edit_secret.as_bytes()).to_hex().to_string();
+    store
+        .insert_paid("r_paid", &edit_hash, 1, &saved, &[], "pi_saved_1")
+        .unwrap();
+    drop(store);
+
+    let closed = std::fs::read_to_string(&form)
+        .unwrap()
+        .replace("\"collecting\": true", "\"collecting\": false");
+    std::fs::write(&form, closed).unwrap();
+
+    let res = call(
+        &app,
+        req(
+            Method::POST,
+            &format!("/s/{token}/respond"),
+            &format!(
+                r#"{{"answers":{{"q_1":"Grace","p_1":"pi_saved_1"}},"edit_token":"{edit_secret}","response_id":"r_paid"}}"#
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        body_json(res).await["error"],
+        "This form isn't collecting answers anymore."
+    );
+    let store = super::store::FormStore::open(&db).unwrap();
+    let rec = store.get("r_paid").unwrap().unwrap();
+    assert_eq!(rec.answers["q_1"], "Ada");
+    assert_eq!(store.live_count().unwrap(), 1);
+}
+
 #[test]
 fn a_retried_payment_finds_the_response_it_already_saved() {
     // The store side of a retry: the same payment id arriving a second time
@@ -3625,6 +3748,23 @@ async fn a_verified_payment_is_saved_even_if_the_form_filled_up_meanwhile() {
     assert_eq!(live_responses(&form), 2);
 }
 
+#[tokio::test]
+async fn a_verified_payment_is_saved_even_if_the_form_closed_meanwhile() {
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, None);
+
+    // The owner stopped collecting after this respondent started paying. The
+    // money has already moved, so the response must still be saved.
+    let doc = std::fs::read_to_string(&form)
+        .unwrap()
+        .replace("\"collecting\": true", "\"collecting\": false");
+    std::fs::write(&form, doc).unwrap();
+
+    let res = submit_paid(&app, &token, "Ada").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(live_responses(&form), 1);
+}
+
 async fn intent_request(app: &axum::Router, token: &str, body: &str) -> axum::response::Response {
     call(
         app,
@@ -3653,6 +3793,42 @@ async fn payment_intent_hands_back_a_payment_already_made_at_the_same_price() {
     let v = body_json(res).await;
     assert_eq!(v["id"], STUB_PAYMENT);
     assert_eq!(v["paid"], true);
+}
+
+#[tokio::test]
+async fn payment_intent_rehydrates_a_paid_payment_after_the_form_closes() {
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, None);
+    let closed = PAID_FORM.replace("\"collecting\": true", "\"collecting\": false");
+    std::fs::write(&form, closed).unwrap();
+
+    let res = intent_request(
+        &app,
+        &token,
+        &format!(r#"{{"answers":{{"q_1":"Ada"}},"intent_id":"{STUB_PAYMENT}"}}"#),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res).await;
+    assert_eq!(v["id"], STUB_PAYMENT);
+    assert_eq!(v["paid"], true);
+}
+
+#[tokio::test]
+async fn payment_intent_rehydrates_a_paid_payment_after_the_form_fills() {
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, _form) = paid_form_with_stripe(&url, Some(1));
+    let filled = submit_paid(&app, &token, "Ada").await;
+    assert_eq!(filled.status(), StatusCode::OK);
+
+    let res = intent_request(
+        &app,
+        &token,
+        &format!(r#"{{"answers":{{"q_1":"Ada"}},"intent_id":"{STUB_PAYMENT}"}}"#),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await["paid"], true);
 }
 
 #[tokio::test]
@@ -3754,7 +3930,7 @@ async fn a_payment_the_logic_hides_gets_no_payment_started() {
     let hidden = PAID_FORM.replace(
         "\"label\": \"Pay\",",
         r#""label": "Pay", "logic": { "actions": ["show"], "conditions": {
-            "type": "group", "operator": "and", "children": [
+            "type": "group", "operator": "and", "items": [
               { "type": "condition", "questionId": "q_1", "op": "equals", "value": "Never" } ] } },"#,
     );
     let url = stripe_stand_in(

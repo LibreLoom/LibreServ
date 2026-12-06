@@ -87,19 +87,22 @@ function nextRun(mb) {
 function pendingIds(mb) {
   const ids = new Set(mb.staged);
   if (mb.staged_left) for (const m of mb.messages) if (m.left_folder_at) ids.add(m.id);
-  if (mb.staged_senders.length) {
-    const senders = new Set(mb.staged_senders);
-    for (const m of mb.messages) if (senders.has(m.from_addr)) ids.add(m.id);
+  for (const key of mb.staged_senders) {
+    const sub = mb.subscriptions.find((s) => s.key === key);
+    const addr = sub ? sub.addr : key;
+    for (const m of mb.messages) {
+      if (m.from_addr === addr || m.list_id === key) ids.add(m.id);
+    }
   }
   return ids;
 }
 
-function senderTotal(mb, addr) {
-  const sub = mb.subscriptions.find((s) => s.addr === addr);
+function senderTotal(mb, key) {
+  const sub = mb.subscriptions.find((s) => s.key === key || s.addr === key);
   if (sub) return { count: sub.count, bytes: sub.bytes };
-  const row = mb.sender_rows.find((r) => r.key === addr);
+  const row = mb.sender_rows.find((r) => r.key === key);
   if (row) return { count: row.count, bytes: row.bytes };
-  const held = mb.messages.filter((m) => m.from_addr === addr);
+  const held = mb.messages.filter((m) => m.from_addr === key);
   return { count: held.length, bytes: held.reduce((total, m) => total + m.size, 0) };
 }
 
@@ -109,9 +112,11 @@ function stagedSummary(mb) {
   let count = ids.size;
   let bytes = 0;
   for (const m of mb.messages) if (ids.has(m.id)) bytes += m.size;
-  for (const addr of mb.staged_senders) {
-    const total = senderTotal(mb, addr);
-    const held = mb.messages.filter((m) => m.from_addr === addr);
+  for (const key of mb.staged_senders) {
+    const sub = mb.subscriptions.find((s) => s.key === key);
+    const addr = sub ? sub.addr : key;
+    const total = senderTotal(mb, key);
+    const held = mb.messages.filter((m) => m.from_addr === addr || m.list_id === key);
     count += Math.max(0, total.count - held.length);
     bytes += Math.max(0, total.bytes - held.reduce((sum, m) => sum + m.size, 0));
   }
@@ -547,6 +552,13 @@ get("/api/v1/mailbak/message", ({ world, user, query }) => {
     left_folder: m.left_folder_at ? { folder: m.folder, at: m.left_folder_at } : null,
     pending_delete: pending.has(m.id),
     thread_ids: thread.map((x) => x.id),
+    thread: thread.map((x) => ({
+      id: x.id,
+      subject: x.subject,
+      from: { name: x.from_name, addr: x.from_addr },
+      date: x.date,
+      folder: x.folder,
+    })),
   };
 });
 
@@ -692,7 +704,8 @@ get("/api/v1/mailbak/subscriptions", ({ world, user, query }) => {
     key: sub.key, name: sub.name, addr: sub.addr, count: sub.count, bytes: sub.bytes,
     last: sub.last || nowS() - (sub.ago || HOUR),
     unsubscribe_url: sub.unsubscribe_url,
-    pending_delete: mb.staged_senders.includes(sub.addr),
+    pending_delete:
+      mb.staged_senders.includes(sub.key) || mb.staged_senders.includes(sub.addr),
   }));
   const sort = String(query.sort || "space");
   rows.sort((a, b) => {

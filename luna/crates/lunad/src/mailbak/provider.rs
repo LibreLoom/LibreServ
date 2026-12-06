@@ -175,6 +175,20 @@ pub fn by_id(id: &str) -> Option<Provider> {
     PROVIDERS.iter().copied().find(|provider| provider.id == id)
 }
 
+/// The provider whose built-in IMAP server this host is, when it is one of
+/// the table's own servers. A certificate failure there is a network or clock
+/// problem, not a self-hosted server, so Luna never offers to pin it.
+pub fn known_host(host: &str) -> Option<Provider> {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    PROVIDERS
+        .iter()
+        .copied()
+        .find(|provider| provider.imap_host.eq_ignore_ascii_case(&host))
+}
+
 /// The ChatGPT help link for an unknown provider.
 ///
 /// Only the domain is used: if a full address is passed by mistake, just the
@@ -223,6 +237,17 @@ mod tests {
         assert_eq!(json, "\"microsoft\"");
         let json = serde_json::to_string(&SigninMethod::Password).expect("serialises");
         assert_eq!(json, "\"password\"");
+    }
+
+    #[test]
+    fn built_in_server_hosts_are_known() {
+        assert_eq!(known_host("imap.gmail.com").map(|p| p.id), Some("gmail"));
+        assert_eq!(
+            known_host("IMAP.FASTMAIL.COM.").map(|p| p.id),
+            Some("fastmail")
+        );
+        assert!(known_host("mail.example.com").is_none());
+        assert!(known_host("").is_none());
     }
 
     #[test]

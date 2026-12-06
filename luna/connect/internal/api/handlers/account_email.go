@@ -44,11 +44,20 @@ var errMailNotConfigured = lunamail.ErrNotConfigured
 // mailNotSetUpMessage answers a send that failed because this site has no email provider.
 const mailNotSetUpMessage = "Email is not set up on this Luna Connect site. Contact support."
 
-// emailRateLimitOK enforces max 3 token emails per account per 60s. Both
-// purposes share the budget so neither can be used to flood an inbox. Stored in
-// guess_attempts so blue/green instances share it and a restart does not reset it.
+// emailRateLimitOK enforces one token email per account per 60s. The resend,
+// step-up and update-email routes share the budget so none can be used to
+// flood an inbox. Stored in guess_attempts so blue/green instances share it
+// and a restart does not reset it.
 func emailRateLimitOK(db *database.DB, accountID string) bool {
-	return allowGuess(db, "email-token:"+accountID, 3, 60)
+	return allowGuess(db, "email-token:"+accountID, 1, 60)
+}
+
+// registrationMailAllowed also caps how many first verification emails one
+// network can cause. A registration gets a fresh account id, so the per-account
+// cooldown alone lets a script fill arbitrary mailboxes from one address.
+func registrationMailAllowed(db *database.DB, accountID, ip string) bool {
+	return allowGuess(db, "signup-mail:"+strings.ToLower(strings.TrimSpace(ip)), 10, 60) &&
+		emailRateLimitOK(db, accountID)
 }
 
 // RequireVerifiedEmail blocks product routes until the account email is confirmed.
@@ -461,7 +470,11 @@ func emailTokenTTL(purpose string) time.Duration {
 // delivery failure instead of failing the account action that triggered it.
 func (h AccountHandler) sendVerificationEmail(email, token, source string) {
 	if err := h.sendEmailTokenSync(email, token, emailPurposeVerify, source); err != nil {
-		slog.Error("failed to send verification email", "error", err, "email", email)
+		domain := ""
+		if at := strings.LastIndex(email, "@"); at >= 0 {
+			domain = email[at+1:]
+		}
+		slog.Error("failed to send verification email", "error", err, "email_domain", domain)
 	}
 }
 

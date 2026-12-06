@@ -300,6 +300,10 @@ pub fn inspect_identity(
     let source = mapper_path(&temporary_id);
     let mut look = read_identity(manager, &source, &target, true);
     if look.needs_a_write() {
+        tracing::warn!(
+            partition,
+            "a read-only identity check failed; mounting read-write so the journal can replay"
+        );
         if manager.mounter().is_mounted(&target) {
             let _ = manager.mounter().unmount(&target);
         }

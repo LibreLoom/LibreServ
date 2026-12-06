@@ -248,6 +248,31 @@ describe("CollabDocSync", () => {
     expect(sync.serialize()).toBe("from disk");
   });
 
+  it("does not broadcast a fallback seed when the adapter forbids it", () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    const sync = new CollabDocSync({
+      driveId: "d1",
+      path: "docs/a.lunaform",
+      socket,
+      adapter: {
+        isEmpty: (ydoc) => ydoc.getMap("form").size === 0,
+        seed: (ydoc, content) => ydoc.getMap("form").set("title", content),
+        serialize: (ydoc) => ydoc.getMap("form").get("title") || "",
+        matchesSeed: () => false,
+        clear: () => {},
+        seedBesidePeers: false,
+      },
+    });
+    sync.connect();
+    socket.welcome({ others: [PEER_B] });
+    sync.adoptContent("from disk");
+    vi.advanceTimersByTime(5000);
+    expect(sync.serialize()).toBe("");
+    expect(sync.hydrated).toBe(false);
+    sync.destroy();
+  });
+
   it("wakes the editor when the file arrives after the room fallback timer", async () => {
     vi.useFakeTimers();
     const socket = new FakeSocket();

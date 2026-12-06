@@ -62,35 +62,51 @@ function AttachmentLinks({ file, attachments, surface = "secondary" }) {
 }
 
 /**
- * An older message in the same conversation, collapsed under a sender and
- * date line. It fetches its own body once when it mounts, so the newest
- * message shows without waiting on the rest of the thread.
+ * An older message in the same conversation. Its header is already in the
+ * selected message, so the folded line needs no request; the body loads only
+ * when the person opens the fold.
  *
- * @param {{ file: { driveId: string, path: string }, id: number }} props
+ * @param {{
+ *   file: { driveId: string, path: string },
+ *   header: { id: number, from?: { name?: string, addr?: string }, date?: number },
+ * }} props
  */
-function ThreadMessage({ file, id }) {
-  const q = useMessage(file, id);
+function ThreadMessage({ file, header }) {
+  const [open, setOpen] = useState(false);
+  const q = useMessage(file, open ? header.id : null);
+  const sender = header.from?.name || header.from?.addr || "Older message";
+  const title = header.date ? `${sender}, ${formatWithTime(header.date)}` : sender;
 
-  if (q.isPending) return null;
-  if (q.isError) {
-    return (
+  let body = null;
+  if (open && q.isPending) {
+    body = (
+      <div className="flex justify-center py-4">
+        <Spinner size="sm" decorative />
+      </div>
+    );
+  } else if (open && q.isError) {
+    body = (
       <PageNotice variant="error" surface="primary">
         {apiErrorMessage(q.error, "Couldn't load this message in the conversation.")}
       </PageNotice>
     );
+  } else if (open && q.data) {
+    const attachments = (q.data.attachments || []).filter(
+      (attachment) => attachment.inline !== true,
+    );
+    body = (
+      <div className="space-y-2">
+        <MessageBody html={q.data.html} text={q.data.text} />
+        <AttachmentLinks file={file} attachments={attachments} surface="primary" />
+      </div>
+    );
   }
-
-  const message = q.data;
-  const sender = message.from?.name || message.from?.addr || "";
 
   return (
     <Card surface="primary" padding={false}>
       <div className="p-3">
-        <CollapsibleSection title={`${sender}, ${formatWithTime(message.date)}`}>
-          <div className="space-y-2">
-            <MessageBody html={message.html} text={message.text} />
-            <AttachmentLinks file={file} attachments={message.attachments} surface="primary" />
-          </div>
+        <CollapsibleSection title={title} onOpenChange={setOpen}>
+          {body}
         </CollapsibleSection>
       </div>
     </Card>
@@ -152,9 +168,16 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
   const message = q.data;
   const sender = message.from || {};
   const senderName = sender.name || sender.addr || "";
-  const attachments = message.attachments || [];
+  // Inline images belong to the message body, not the attachment list. The
+  // virtual tree and the Attachments view already leave them out.
+  const attachments = (message.attachments || []).filter(
+    (attachment) => attachment.inline !== true,
+  );
   const threadIds = Array.isArray(message.thread_ids) ? message.thread_ids : [];
-  const older = threadIds.filter((threadId) => threadId !== message.id);
+  const thread = Array.isArray(message.thread)
+    ? message.thread
+    : threadIds.map((id) => ({ id }));
+  const older = thread.filter((header) => header.id !== message.id);
 
   const stageConversation = () => {
     const ids = threadIds.length ? threadIds : [message.id];
@@ -193,6 +216,13 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
     }
   };
 
+  const recipients = [...(message.to || []), ...(message.cc || [])]
+    .map((person) => person?.name || person?.addr)
+    .filter(Boolean);
+  const sentByMe = String(message.folder || "").toLowerCase().includes("sent");
+  const recipientLine =
+    sentByMe && recipients.length ? `to ${recipients.join(", ")}` : "to you";
+
   return (
     <>
       <Card padding={false}>
@@ -228,7 +258,7 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
                   ) : null}
                 </div>
                 <div className="text-sm">
-                  to you, {formatWithTime(message.date)}, {message.folder}
+                  {recipientLine}, {formatWithTime(message.date)}, {message.folder}
                 </div>
                 {message.left_folder ? (
                   <Pill variant="warning">
@@ -268,8 +298,8 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
             ) : null}
           </div>
 
-          {older.map((threadId) => (
-            <ThreadMessage key={threadId} file={file} id={threadId} />
+          {older.map((header) => (
+            <ThreadMessage key={header.id} file={file} header={header} />
           ))}
         </div>
       </Card>

@@ -1269,11 +1269,13 @@ pub(crate) fn serve_virtual_bytes(
             .body(Body::empty())
             .unwrap());
     }
+    // A virtual file is served whole from the backup. Never advertise byte
+    // ranges that this path does not honour: a player or PDF reader that asks
+    // for one would otherwise get the full body under a 200.
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
         .header(header::CONTENT_LENGTH, bytes.len().to_string())
-        .header(header::ACCEPT_RANGES, "bytes")
         .header(header::ETAG, etag)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CACHE_CONTROL, "private, no-store")

@@ -50,6 +50,29 @@ const INSERT_BATCH: usize = 200;
 /// The contract's page ceiling. A caller asking for more still gets this many.
 const MAX_PAGE: i64 = 200;
 
+/// Read budgets for an uploaded or copied `.lunamailbak`. A real mailbox stays
+/// far below these; a crafted database that defines views or compact rows
+/// cannot make one index pass read without end.
+pub const MAX_FOLDERS: usize = 10_000;
+/// Messages listed in one virtual folder. The content indexer still reads
+/// every message over passes; this bounds a single folder listing.
+pub const MAX_FOLDER_MESSAGES: usize = 200_000;
+/// Attachment rows one message may carry.
+pub const MAX_MESSAGE_ATTACHMENTS: usize = 10_000;
+/// Messages one conversation may carry.
+pub const MAX_THREAD_MESSAGES: usize = 10_000;
+/// The compressed bytes one stored message may hold. Real sync caps a literal
+/// at 64 MiB; the margin covers zstd framing, while a crafted multi-gigabyte
+/// blob is refused before it is loaded into memory.
+pub const MAX_STORED_MESSAGE_BYTES: u64 = 65 * 1024 * 1024;
+
+/// The refusal for a backup above one of the limits above. The detail stays
+/// in the log; the indexers defer the work to a later pass.
+fn over_budget(kind: &str) -> MailbakError {
+    tracing::debug!(kind, "email backup reached a read budget");
+    MailbakError::OverBudget
+}
+
 const DEFAULT_CONVERSATIONS: i64 = 50;
 const DEFAULT_ATTACHMENTS: i64 = 60;
 const DEFAULT_LEFT: i64 = 50;
@@ -173,6 +196,9 @@ pub struct StoredMessage {
     pub thread: String,
     pub message_id: String,
     pub subject: String,
+    /// The stored two-line preview, so a search merge never decompresses the
+    /// message again just for a snippet.
+    pub snippet: String,
     pub from: Person,
     pub to: Vec<Person>,
     pub cc: Vec<Person>,
@@ -445,7 +471,12 @@ pub struct RemoveResult {
 pub enum DeleteSelector {
     MessageIds(Vec<i64>),
     Sender(String),
-    Left,
+    /// Messages that left their folder, optionally narrowed to one folder and
+    /// one year so the staged set matches what the person is looking at.
+    Left {
+        folder: String,
+        year: i64,
+    },
 }
 
 /// What [`Store::mark_left`] changed in one folder.
@@ -725,18 +756,27 @@ impl Store {
     /// Every folder on the account, selected or not, with its held and unread
     /// counts.
     pub fn folders(&self) -> Result<Vec<Folder>, MailbakError> {
-        self.query_folders("", &[])
+        let folders = self.query_folders("", &[], MAX_FOLDERS + 1)?;
+        if folders.len() > MAX_FOLDERS {
+            return Err(over_budget("folder"));
+        }
+        Ok(folders)
     }
 
     /// One folder by its server name.
     pub fn folder(&self, name: &str) -> Result<Option<Folder>, MailbakError> {
         Ok(self
-            .query_folders("WHERE f.name = ?1", &[Value::Text(name.to_string())])?
+            .query_folders("WHERE f.name = ?1", &[Value::Text(name.to_string())], 1)?
             .into_iter()
             .next())
     }
 
-    fn query_folders(&self, filter: &str, binds: &[Value]) -> Result<Vec<Folder>, MailbakError> {
+    fn query_folders(
+        &self,
+        filter: &str,
+        binds: &[Value],
+        limit: usize,
+    ) -> Result<Vec<Folder>, MailbakError> {
         let sql = format!(
             "SELECT f.id, f.name, f.role, f.uidvalidity, f.last_uid, f.selected,
                     f.server_count, COUNT(m.id),
@@ -747,7 +787,8 @@ impl Store {
                  ON m.folder_id = f.id AND m.left_folder_at IS NULL
                {filter}
               GROUP BY f.id
-              ORDER BY f.id"
+              ORDER BY f.id
+              LIMIT {limit}"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(binds.iter()), |row| {
@@ -1115,7 +1156,8 @@ impl Store {
                         f.name, m.flags, m.size, m.has_attachments, m.list_id,
                         m.list_unsubscribe, m.left_folder_at,
                         EXISTS (SELECT 1 FROM pending_deletes p
-                                 WHERE p.message_id = m.id)
+                                 WHERE p.message_id = m.id),
+                        m.snippet
                    FROM messages m JOIN folders f ON f.id = m.folder_id
                   WHERE m.id = ?1",
                 params![id],
@@ -1125,6 +1167,7 @@ impl Store {
                         thread: row.get(1)?,
                         message_id: row.get(2)?,
                         subject: row.get(3)?,
+                        snippet: row.get(17)?,
                         from: Person {
                             name: row.get(4)?,
                             addr: row.get(5)?,
@@ -1156,14 +1199,25 @@ impl Store {
 
     /// The compressed raw message, for the raw download and the MIME parser.
     pub fn raw_message(&self, id: i64) -> Result<Option<Vec<u8>>, MailbakError> {
-        Ok(self
+        let len = self
             .conn
             .query_row(
-                "SELECT raw_zstd FROM messages WHERE id = ?1",
+                "SELECT length(raw_zstd) FROM messages WHERE id = ?1",
                 params![id],
-                |row| row.get(0),
+                |row| row.get::<_, i64>(0),
             )
-            .optional()?)
+            .optional()?;
+        let Some(len) = len else {
+            return Ok(None);
+        };
+        if len < 0 || len as u64 > MAX_STORED_MESSAGE_BYTES {
+            return Err(over_budget("stored message"));
+        }
+        Ok(Some(self.conn.query_row(
+            "SELECT raw_zstd FROM messages WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?))
     }
 
     /// Remember messages sync could not download because they are above the
@@ -1204,17 +1258,47 @@ impl Store {
         Ok(uids)
     }
 
+    /// How many messages one folder holds, including messages that left it.
+    /// A folder stat needs the number, not every row.
+    pub fn folder_message_count(&self, folder: &str) -> Result<usize, MailbakError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM messages m JOIN folders f ON f.id = m.folder_id
+              WHERE f.name = ?1",
+            params![folder],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
     /// Every message in one folder, newest first, including messages that
-    /// left it. The container reader uses this to list a folder's virtual
-    /// children without paging through the UI conversation query.
+    /// left it. Syncing uses this to match held mail by Message-ID.
     pub fn folder_messages(&self, folder: &str) -> Result<Vec<MessageHeader>, MailbakError> {
-        let mut stmt = self.conn.prepare(
+        self.folder_messages_with(folder, None)
+    }
+
+    /// One folder's messages with a ceiling for the virtual tree. A folder
+    /// above the limit is refused rather than silently indexed in part.
+    pub fn folder_messages_capped(
+        &self,
+        folder: &str,
+        limit: usize,
+    ) -> Result<Vec<MessageHeader>, MailbakError> {
+        self.folder_messages_with(folder, Some(limit))
+    }
+
+    fn folder_messages_with(
+        &self,
+        folder: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<MessageHeader>, MailbakError> {
+        let limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT m.id, f.name, m.subject, m.from_name, m.from_addr, m.date,
                     m.size, m.has_attachments, m.left_folder_at
                FROM messages m JOIN folders f ON f.id = m.folder_id
               WHERE f.name = ?1
-              ORDER BY m.date DESC, m.id DESC",
-        )?;
+              ORDER BY m.date DESC, m.id DESC{limit}"
+        ))?;
         let rows = stmt.query_map(params![folder], |row| {
             Ok(MessageHeader {
                 id: row.get(0)?,
@@ -1232,25 +1316,69 @@ impl Store {
     }
 
     /// Every held message in a thread, newest first.
+    /// The headers of every held message in a thread, newest first. The
+    /// reading pane shows these while a folded message's body is still
+    /// unread.
+    pub fn thread_headers(&self, thread_key: &str) -> Result<Vec<MessageHeader>, MailbakError> {
+        let limit = MAX_THREAD_MESSAGES + 1;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT m.id, f.name, m.subject, m.from_name, m.from_addr, m.date,
+                    m.size, m.has_attachments, m.left_folder_at
+               FROM messages m JOIN folders f ON f.id = m.folder_id
+              WHERE m.thread_key = ?1 AND m.left_folder_at IS NULL
+              ORDER BY m.date DESC, m.id DESC
+              LIMIT {limit}"
+        ))?;
+        let rows = stmt.query_map(params![thread_key], |row| {
+            Ok(MessageHeader {
+                id: row.get(0)?,
+                folder: row.get(1)?,
+                subject: row.get(2)?,
+                from_name: row.get(3)?,
+                from_addr: row.get(4)?,
+                date: row.get(5)?,
+                size: row.get(6)?,
+                has_attachments: row.get::<_, i64>(7)? != 0,
+                left_folder_at: row.get(8)?,
+            })
+        })?;
+        let headers = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        if headers.len() > MAX_THREAD_MESSAGES {
+            return Err(over_budget("conversation"));
+        }
+        Ok(headers)
+    }
+
     pub fn thread_ids(&self, thread_key: &str) -> Result<Vec<i64>, MailbakError> {
-        let mut stmt = self.conn.prepare(
+        let limit = MAX_THREAD_MESSAGES + 1;
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT id FROM messages
               WHERE thread_key = ?1 AND left_folder_at IS NULL
-              ORDER BY date DESC, id DESC",
-        )?;
+              ORDER BY date DESC, id DESC
+              LIMIT {limit}"
+        ))?;
         let ids = stmt
             .query_map(params![thread_key], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<i64>>>()?;
+        if ids.len() > MAX_THREAD_MESSAGES {
+            return Err(over_budget("conversation"));
+        }
         Ok(ids)
     }
 
     pub fn attachments_of(&self, message_id: i64) -> Result<Vec<StoredAttachment>, MailbakError> {
-        let mut stmt = self.conn.prepare(
+        let limit = MAX_MESSAGE_ATTACHMENTS + 1;
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT id, message_id, part_path, name, mime, size, blake3, inline
-               FROM attachments WHERE message_id = ?1 ORDER BY id",
-        )?;
+               FROM attachments WHERE message_id = ?1 ORDER BY id
+               LIMIT {limit}"
+        ))?;
         let rows = stmt.query_map(params![message_id], stored_attachment)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let attachments = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        if attachments.len() > MAX_MESSAGE_ATTACHMENTS {
+            return Err(over_budget("attachment"));
+        }
+        Ok(attachments)
     }
 
     /// One attachment index row, for a download or a save-to-Files action.
@@ -1872,7 +2000,7 @@ impl Store {
         })
     }
 
-    /// Stage a group of messages. Staging by sender or by left-your-folders
+    /// Stage a group of messages. Staging by sender or by moved-or-deleted
     /// expands to the message ids at this moment, so the pending table always
     /// holds exactly the rows Save will remove.
     pub fn stage_deletes(
@@ -1890,18 +2018,34 @@ impl Store {
                     params![ids, at],
                 )?
             }
-            DeleteSelector::Sender(addr) => self.conn.execute(
+            DeleteSelector::Sender(sender) => self.conn.execute(
+                // A subscription row is keyed by its List-ID, which can span
+                // several sender addresses; a plain sender still matches by
+                // address. Callers send the row's key.
                 "INSERT OR IGNORE INTO pending_deletes (message_id, staged_at)
                  SELECT m.id, ?2 FROM messages m
-                  WHERE lower(m.from_addr) = lower(?1)",
-                params![addr, at],
+                  WHERE lower(m.from_addr) = lower(?1) OR m.list_id = ?1",
+                params![sender, at],
             )?,
-            DeleteSelector::Left => self.conn.execute(
-                "INSERT OR IGNORE INTO pending_deletes (message_id, staged_at)
-                 SELECT m.id, ?1 FROM messages m
-                  WHERE m.left_folder_at IS NOT NULL",
-                params![at],
-            )?,
+            DeleteSelector::Left { folder, year } => {
+                let mut sql = String::from(
+                    "INSERT OR IGNORE INTO pending_deletes (message_id, staged_at)
+                     SELECT m.id, ? FROM messages m
+                       JOIN folders f ON f.id = m.folder_id
+                      WHERE m.left_folder_at IS NOT NULL",
+                );
+                let mut values = vec![Value::Integer(at)];
+                if !folder.trim().is_empty() {
+                    sql.push_str(" AND f.name = ?");
+                    values.push(Value::Text(folder.trim().to_string()));
+                }
+                if let Some((start, end)) = year_bounds_of(*year) {
+                    sql.push_str(" AND m.left_folder_at >= ? AND m.left_folder_at < ?");
+                    values.push(Value::Integer(start));
+                    values.push(Value::Integer(end));
+                }
+                self.conn.execute(&sql, params_from_iter(values.iter()))?
+            }
         };
         let pending = self.pending_deletes()?;
         Ok(StageResult {
@@ -1925,23 +2069,35 @@ impl Store {
                     params![ids],
                 )?;
             }
-            DeleteSelector::Sender(addr) => {
+            DeleteSelector::Sender(sender) => {
                 self.conn.execute(
                     "DELETE FROM pending_deletes
                       WHERE message_id IN (
                           SELECT id FROM messages
-                           WHERE lower(from_addr) = lower(?1))",
-                    params![addr],
+                           WHERE lower(from_addr) = lower(?1) OR list_id = ?1)",
+                    params![sender],
                 )?;
             }
-            DeleteSelector::Left => {
-                self.conn.execute(
+            DeleteSelector::Left { folder, year } => {
+                let mut sql = String::from(
                     "DELETE FROM pending_deletes
                       WHERE message_id IN (
-                          SELECT id FROM messages
-                           WHERE left_folder_at IS NOT NULL)",
-                    [],
-                )?;
+                          SELECT m.id FROM messages m
+                            JOIN folders f ON f.id = m.folder_id
+                           WHERE m.left_folder_at IS NOT NULL",
+                );
+                let mut values: Vec<Value> = Vec::new();
+                if !folder.trim().is_empty() {
+                    sql.push_str(" AND f.name = ?");
+                    values.push(Value::Text(folder.trim().to_string()));
+                }
+                if let Some((start, end)) = year_bounds_of(*year) {
+                    sql.push_str(" AND m.left_folder_at >= ? AND m.left_folder_at < ?");
+                    values.push(Value::Integer(start));
+                    values.push(Value::Integer(end));
+                }
+                sql.push(')');
+                self.conn.execute(&sql, params_from_iter(values.iter()))?;
             }
         }
         let pending = self.pending_deletes()?;
@@ -3150,29 +3306,26 @@ mod tests {
         );
         assert!(!brief.pending_delete);
 
+        // The subscription view sends its key, which is the List-ID, so every
+        // sender address on the list is staged together.
         let outcome = store
-            .stage_deletes(&DeleteSelector::Sender(
-                "news@dailybrief.example".to_string(),
-            ))
+            .stage_deletes(&DeleteSelector::Sender("dailybrief.example".to_string()))
             .unwrap();
-        assert_eq!(outcome.added, 1);
+        assert_eq!(outcome.added, 2);
         assert!(
-            !store
+            store
                 .subscriptions("space")
                 .unwrap()
                 .iter()
                 .find(|sub| sub.key == "dailybrief.example")
                 .unwrap()
-                .pending_delete,
-            "one of two list messages is staged, so the list is not fully staged"
+                .pending_delete
         );
         store
-            .stage_deletes(&DeleteSelector::Sender(
-                "briefs@dailybrief.example".to_string(),
-            ))
+            .unstage_deletes(&DeleteSelector::Sender("dailybrief.example".to_string()))
             .unwrap();
         assert!(
-            store
+            !store
                 .subscriptions("space")
                 .unwrap()
                 .iter()
@@ -3321,14 +3474,24 @@ mod tests {
         assert_eq!(staged.added, 1, "the other spam message was not staged");
         assert_eq!(staged.count, 2);
 
-        let staged = store.stage_deletes(&DeleteSelector::Left).unwrap();
+        let staged = store
+            .stage_deletes(&DeleteSelector::Left {
+                folder: String::new(),
+                year: 0,
+            })
+            .unwrap();
         assert_eq!(staged.count, 3);
 
         let removed = store
             .unstage_deletes(&DeleteSelector::Sender("spam@example".to_string()))
             .unwrap();
         assert_eq!(removed.count, 1, "only the left message remains staged");
-        let removed = store.unstage_deletes(&DeleteSelector::Left).unwrap();
+        let removed = store
+            .unstage_deletes(&DeleteSelector::Left {
+                folder: String::new(),
+                year: 0,
+            })
+            .unwrap();
         assert_eq!(removed.count, 0);
 
         store
@@ -3412,9 +3575,15 @@ mod tests {
         assert_eq!(by_year.total, 1);
         assert_eq!(by_year.items[0].subject, "Old plan");
 
-        store.stage_deletes(&DeleteSelector::Left).unwrap();
-        let all = store.left(&LeftQuery::default()).unwrap();
-        assert!(all.items.iter().all(|item| item.pending_delete));
+        // A filtered "delete all" stages only what the person is looking at.
+        let staged = store
+            .stage_deletes(&DeleteSelector::Left {
+                folder: "Archive".to_string(),
+                year: 2025,
+            })
+            .unwrap();
+        assert_eq!(staged.added, 1);
+        assert_eq!(store.pending_deletes().unwrap().message_ids, vec![second]);
         store.clear_pending_deletes().unwrap();
         assert_eq!(store.pending_deletes().unwrap().count, 0);
     }

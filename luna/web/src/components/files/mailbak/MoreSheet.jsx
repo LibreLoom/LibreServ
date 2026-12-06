@@ -11,7 +11,7 @@ const MORE_VIEWS = [
   { id: "subscriptions", label: "Subscriptions", icon: Newspaper },
   { id: "calendar", label: "Calendar", icon: CalendarDays },
   { id: "storage", label: "Storage", icon: HardDrive },
-  { id: "left", label: "Left your folders", icon: Ghost },
+  { id: "left", label: "Moved or deleted", icon: Ghost },
 ];
 
 /**

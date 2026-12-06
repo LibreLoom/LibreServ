@@ -62,8 +62,10 @@ pub struct OpenedFile {
     /// The file on the drive, already resolved through the path jail.
     pub abs_path: PathBuf,
     pub drive_id: String,
-    /// The file's path as the API spells it.
+    /// The file's path as the API spells it, for credentials and the registry.
     pub path: String,
+    /// The real path on the drive, for the scheduler and its run keys.
+    pub rel: String,
     pub store: Store,
     /// The person may change settings, stage deletes and sync.
     pub can_edit: bool,
@@ -104,7 +106,7 @@ pub fn open_file(
             "This file is not an email backup.",
         ));
     }
-    let (abs_path, can_edit) = {
+    let (abs_path, rel, can_edit) = {
         let conn = state.db.lock().map_err(|_| {
             json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -123,15 +125,21 @@ pub fn open_file(
         }
         let (abs_path, _) = crate::files::file_path(&conn, drive_id, path)
             .map_err(crate::api::files::map_files_err)?;
+        let rel = crate::files::real_rel_path(&conn, drive_id, path)
+            .map_err(crate::api::files::map_files_err)?;
         let can_edit = crate::auth::has_cap(user, &conn, drive_id, path, CAP_EDIT);
-        (abs_path, can_edit)
+        (abs_path, rel, can_edit)
     };
     // The drive's database lock is released before the backup is opened: the
     // store has its own connection and may wait on a sync's transaction.
-    // A zero-byte file is a brand-new backup, and opening it is what builds
-    // the tables, so it goes through the writing open even for a read.
+    // A zero-byte file is a brand-new backup: a writer builds its tables, and
+    // a reader gets the plain "not set up" answer instead of making a shared
+    // file change under a Read cap.
     let empty = std::fs::metadata(&abs_path).is_ok_and(|meta| meta.len() == 0);
-    let store = if empty || cap & CAP_EDIT == CAP_EDIT {
+    if empty && cap & CAP_EDIT != CAP_EDIT {
+        return Err(mailbak_error(MailbakError::NotSetUp));
+    }
+    let store = if cap & CAP_EDIT == CAP_EDIT {
         Store::open(&abs_path)
     } else {
         Store::open_readonly(&abs_path)
@@ -141,6 +149,7 @@ pub fn open_file(
         abs_path,
         drive_id: drive_id.to_string(),
         path: path.to_string(),
+        rel,
         store,
         can_edit,
     })

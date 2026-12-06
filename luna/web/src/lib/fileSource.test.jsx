@@ -81,7 +81,16 @@ describe("shareSource", () => {
     vi.stubGlobal("fetch", vi.fn(async (url) => {
       calls.push(String(url));
       if (String(url).startsWith("/s/abc/summary")) {
-        return json({ total: 4, questions: [{ id: "q1", answered: 4, values: [] }] });
+        return json({
+          total: 4,
+          questions: [{
+            id: "q1",
+            answered: 4,
+            values: [],
+            matrix: { rows: [{ label: "A", counts: [1, 3] }] },
+            ranking: { rows: [{ label: "A", total: 6 }] },
+          }],
+        });
       }
       return json({ responses: [{ id: "r3" }], total: 4, next_offset: 3 });
     }));
@@ -92,6 +101,8 @@ describe("shareSource", () => {
     expect(calls[0]).toBe("/s/abc/responses?path=docs%2Frsvp.lunaform&offset=2&limit=1");
     const summary = await source.formSummary("ignored", "docs/rsvp.lunaform");
     expect(summary.questions[0].answered).toBe(4);
+    expect(summary.questions[0].matrix).toEqual({ rows: [{ label: "A", counts: [1, 3] }] });
+    expect(summary.questions[0].ranking).toEqual({ rows: [{ label: "A", total: 6 }] });
     expect(calls[1]).toBe("/s/abc/summary?path=docs%2Frsvp.lunaform");
     // The manager link exports from the server too, never in browser memory.
     expect(source.formExportUrl("ignored", "docs/rsvp.lunaform")).toBe(

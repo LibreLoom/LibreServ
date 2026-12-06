@@ -68,19 +68,21 @@ pub fn list(conn: &Connection) -> anyhow::Result<Vec<Entry>> {
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// One row, when the drive knows this file.
-pub fn get(conn: &Connection, file_id: &str) -> anyhow::Result<Option<Entry>> {
+/// One row, when the drive knows this path.
+pub fn get(conn: &Connection, rel_path: &str) -> anyhow::Result<Option<Entry>> {
+    let wanted = normalize_subject_path(rel_path);
     Ok(list(conn)?
         .into_iter()
-        .find(|entry| entry.file_id == file_id))
+        .find(|entry| normalize_subject_path(&entry.rel_path) == wanted))
 }
 
-/// Add a backup, or follow it when it was opened at a new path.
+/// Add a backup, or update the row at the same path.
 ///
-/// A file copied from another drive keeps its `file_id`, so the second copy
-/// shares the row and the newest path wins. The creator, schedule and paused
-/// state are left alone on an existing row: opening a backup never resets how
-/// it syncs.
+/// The path is the key, not the file id: a byte copy at another path is a
+/// separate row with no credential, so it opens to Reconnect instead of
+/// taking over the original. Reopening the same file keeps its creator,
+/// schedule and paused state; a different file at the same path replaces the
+/// row and starts without the old credential.
 pub fn register(
     conn: &Connection,
     file_id: &str,
@@ -94,7 +96,12 @@ pub fn register(
     let rel_path = clean_rel(rel_path).ok_or_else(|| anyhow::anyhow!("invalid backup path"))?;
     conn.execute(
         "INSERT INTO mailbaks (file_id, rel_path, created_by) VALUES (?1, ?2, ?3)
-         ON CONFLICT(file_id) DO UPDATE SET rel_path = excluded.rel_path",
+         ON CONFLICT(rel_path) DO UPDATE SET
+             created_by = CASE
+                 WHEN mailbaks.file_id = excluded.file_id THEN mailbaks.created_by
+                 ELSE excluded.created_by
+             END,
+             file_id = excluded.file_id",
         params![file_id, rel_path, created_by],
     )?;
     Ok(())
@@ -103,20 +110,22 @@ pub fn register(
 /// The schedule the file should sync on. The file's own meta stays the
 /// source of truth; the scheduler reads this copy so it does not have to open
 /// every backup every minute.
-pub fn set_schedule(conn: &Connection, file_id: &str, schedule: &str) -> anyhow::Result<()> {
+pub fn set_schedule(conn: &Connection, rel_path: &str, schedule: &str) -> anyhow::Result<()> {
+    let rel_path = clean_rel(rel_path).ok_or_else(|| anyhow::anyhow!("invalid backup path"))?;
     conn.execute(
-        "UPDATE mailbaks SET schedule = ?2 WHERE file_id = ?1",
-        params![file_id, schedule],
+        "UPDATE mailbaks SET schedule = ?2 WHERE rel_path = ?1",
+        params![rel_path, schedule],
     )?;
     Ok(())
 }
 
 /// Pause or resume a backup without changing anything else.
-pub fn set_paused(conn: &Connection, file_id: &str, paused: bool) -> anyhow::Result<()> {
+pub fn set_paused(conn: &Connection, rel_path: &str, paused: bool) -> anyhow::Result<()> {
+    let rel_path = clean_rel(rel_path).ok_or_else(|| anyhow::anyhow!("invalid backup path"))?;
     let paused = if paused { 1i64 } else { 0i64 };
     conn.execute(
-        "UPDATE mailbaks SET paused = ?2 WHERE file_id = ?1",
-        params![file_id, paused],
+        "UPDATE mailbaks SET paused = ?2 WHERE rel_path = ?1",
+        params![rel_path, paused],
     )?;
     Ok(())
 }
@@ -125,13 +134,14 @@ pub fn set_paused(conn: &Connection, file_id: &str, paused: bool) -> anyhow::Res
 /// `reconnect`, and `error` carries the plain-language reason when it failed.
 pub fn record_result(
     conn: &Connection,
-    file_id: &str,
+    rel_path: &str,
     result: &str,
     error: Option<&str>,
 ) -> anyhow::Result<()> {
+    let rel_path = clean_rel(rel_path).ok_or_else(|| anyhow::anyhow!("invalid backup path"))?;
     conn.execute(
-        "UPDATE mailbaks SET last_result = ?2, last_error = ?3 WHERE file_id = ?1",
-        params![file_id, result, error],
+        "UPDATE mailbaks SET last_result = ?2, last_error = ?3 WHERE rel_path = ?1",
+        params![rel_path, result, error],
     )?;
     Ok(())
 }
@@ -176,13 +186,23 @@ fn move_inner(
     if rows.is_empty() {
         return Ok(());
     }
+    // The credential file is keyed by drive, path and file id, so a rename or
+    // move must carry it to the new key. A best-effort failure leaves the
+    // backup asking to sign in again, which is safe.
+    let data_dir = crate::secrets::root_for(conn).ok();
     if from_drive == to_drive {
-        let mut update = from.prepare("UPDATE mailbaks SET rel_path = ?2 WHERE file_id = ?1")?;
+        let mut update = from.prepare("UPDATE mailbaks SET rel_path = ?2 WHERE rel_path = ?1")?;
         for entry in rows {
-            update.execute(params![
-                entry.file_id,
-                repathed(&old_path, &new_path, &entry)
-            ])?;
+            let new_rel = repathed(&old_path, &new_path, &entry);
+            update.execute(params![entry.rel_path, new_rel])?;
+            move_credential(
+                data_dir.as_deref(),
+                from_drive,
+                &entry.rel_path,
+                to_drive,
+                &new_rel,
+                &entry.file_id,
+            );
         }
         return Ok(());
     }
@@ -194,14 +214,21 @@ fn move_inner(
     };
     let to = drive_db::open(&to_root)?;
     for entry in rows {
+        let new_rel = repathed(&old_path, &new_path, &entry);
         to.execute(
             "INSERT INTO mailbaks
                  (file_id, rel_path, created_by, schedule, paused, last_result, last_error)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(file_id) DO UPDATE SET rel_path = excluded.rel_path",
+             ON CONFLICT(rel_path) DO UPDATE SET
+                 file_id = excluded.file_id,
+                 created_by = excluded.created_by,
+                 schedule = excluded.schedule,
+                 paused = excluded.paused,
+                 last_result = excluded.last_result,
+                 last_error = excluded.last_error",
             params![
                 entry.file_id,
-                repathed(&old_path, &new_path, &entry),
+                new_rel,
                 entry.created_by,
                 entry.schedule,
                 entry.paused,
@@ -210,11 +237,38 @@ fn move_inner(
             ],
         )?;
         from.execute(
-            "DELETE FROM mailbaks WHERE file_id = ?1",
-            params![entry.file_id],
+            "DELETE FROM mailbaks WHERE rel_path = ?1",
+            params![entry.rel_path],
         )?;
+        move_credential(
+            data_dir.as_deref(),
+            from_drive,
+            &entry.rel_path,
+            to_drive,
+            &new_rel,
+            &entry.file_id,
+        );
     }
     Ok(())
+}
+
+/// Move the saved sign-in after a rename or move, when there is one.
+fn move_credential(
+    data_dir: Option<&Path>,
+    from_drive: &str,
+    from_path: &str,
+    to_drive: &str,
+    to_path: &str,
+    file_id: &str,
+) {
+    let Some(data_dir) = data_dir else {
+        return;
+    };
+    let from = crate::secrets::MailCredentialKey::new(from_drive, from_path, file_id);
+    let to = crate::secrets::MailCredentialKey::new(to_drive, to_path, file_id);
+    if let Err(err) = crate::secrets::move_mail_credential(data_dir, &from, &to) {
+        tracing::warn!(error = %err, "could not move an email backup's saved sign-in");
+    }
 }
 
 /// The row's new path after its prefix changed. `new_path` is empty when the
@@ -227,11 +281,51 @@ fn repathed(old_path: &str, new_path: &str, entry: &Entry) -> String {
 /// Drop a backup from the registry and remove its saved password.
 ///
 /// Called when the file itself is deleted or stops being a backup. Returns
-/// whether a row was there.
-pub fn delete(conn: &Connection, data_dir: &Path, file_id: &str) -> anyhow::Result<bool> {
-    let removed = conn.execute("DELETE FROM mailbaks WHERE file_id = ?1", params![file_id])? > 0;
-    remove_credential(data_dir, file_id);
+/// whether a row was there. Only this path's credential is removed: a copy at
+/// another path has its own row and its own (or no) credential.
+pub fn delete(
+    conn: &Connection,
+    data_dir: &Path,
+    drive_id: &str,
+    rel_path: &str,
+) -> anyhow::Result<bool> {
+    let Some(entry) = get(conn, rel_path)? else {
+        return Ok(false);
+    };
+    let removed = conn.execute(
+        "DELETE FROM mailbaks WHERE rel_path = ?1",
+        params![entry.rel_path],
+    )? > 0;
+    remove_credential(data_dir, drive_id, &entry.rel_path, &entry.file_id);
     Ok(removed)
+}
+
+/// Remove the saved sign-in for every backup a deleted account made. The
+/// backup files stay on their drives; the next person who opens one must sign
+/// in again instead of syncing the departed person's mailbox.
+///
+/// Best effort: a drive that is not mounted is skipped, and its credential is
+/// left for the next reset. User deletion must not fail because a stick is
+/// unplugged.
+pub fn remove_credentials_created_by(
+    data_dir: &Path,
+    user_id: &str,
+    conn: &Connection,
+) -> anyhow::Result<()> {
+    for drive in crate::db::list_drives(conn)? {
+        if drive.mount_point.is_empty() || drive.locked {
+            continue;
+        }
+        let Ok(drive_conn) = drive_db::open(Path::new(&drive.mount_point)) else {
+            continue;
+        };
+        for entry in list(&drive_conn)? {
+            if entry.created_by == user_id {
+                remove_credential(data_dir, &drive.id, &entry.rel_path, &entry.file_id);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The item at `rel_path` left Files (it was trashed): drop every backup at or
@@ -260,13 +354,13 @@ fn forget_inner(
         return Ok(());
     }
     let drive = drive_db::open(&root)?;
-    let ids: Vec<String> = list(&drive)?
+    let paths: Vec<String> = list(&drive)?
         .into_iter()
         .filter(|entry| path_contains(&rel_path, &normalize_subject_path(&entry.rel_path)))
-        .map(|entry| entry.file_id)
+        .map(|entry| entry.rel_path)
         .collect();
-    for id in ids {
-        delete(&drive, data_dir, &id)?;
+    for path in paths {
+        delete(&drive, data_dir, drive_id, &path)?;
     }
     Ok(())
 }
@@ -277,8 +371,8 @@ fn forget_inner(
 /// Modelled on `rebuild_from_manifests`: call it when a drive arrives and its
 /// microdb may be new or lost. A file that is zero bytes or not a readable
 /// backup yet is skipped, not an error; opening it registers it later.
-pub fn rebuild_from_scan(root: &Path, data_dir: &Path, created_by: &str) -> usize {
-    match rebuild_inner(root, data_dir, created_by) {
+pub fn rebuild_from_scan(root: &Path, drive_id: &str, data_dir: &Path, created_by: &str) -> usize {
+    match rebuild_inner(root, drive_id, data_dir, created_by) {
         Ok(found) => found,
         Err(err) => {
             tracing::warn!(error = %err, "could not rebuild the email backup registry");
@@ -287,7 +381,12 @@ pub fn rebuild_from_scan(root: &Path, data_dir: &Path, created_by: &str) -> usiz
     }
 }
 
-fn rebuild_inner(root: &Path, data_dir: &Path, created_by: &str) -> anyhow::Result<usize> {
+fn rebuild_inner(
+    root: &Path,
+    drive_id: &str,
+    data_dir: &Path,
+    created_by: &str,
+) -> anyhow::Result<usize> {
     let conn = drive_db::open(root)?;
     let mut found = 0;
     for (path, rel_path) in scan(root) {
@@ -307,10 +406,11 @@ fn rebuild_inner(root: &Path, data_dir: &Path, created_by: &str) -> anyhow::Resu
         let Some(rel_path) = clean_rel(&entry.rel_path) else {
             continue;
         };
-        match std::fs::symlink_metadata(root.join(&rel_path)) {
+        let disk = root.join(crate::private::disk_rel(root, &rel_path));
+        match std::fs::symlink_metadata(disk) {
             Ok(_) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                if let Err(err) = delete(&conn, data_dir, &entry.file_id) {
+                if let Err(err) = delete(&conn, data_dir, drive_id, &entry.rel_path) {
                     tracing::warn!(error = %err, "could not drop a missing email backup from the registry");
                 }
             }
@@ -383,11 +483,12 @@ fn read_file_id(path: &Path) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
-/// Drop the saved password for a backup. `secrets` checks that the file id
-/// (which comes from a file anyone can write) is a plain name before it joins
-/// it to the data directory.
-fn remove_credential(data_dir: &Path, file_id: &str) {
-    if let Err(err) = crate::secrets::remove_mail_credential(data_dir, file_id) {
+/// Drop the saved password for one backup at one path. `secrets` checks that
+/// the file id (which comes from a file anyone can write) is a plain name
+/// before it joins it to the data directory.
+fn remove_credential(data_dir: &Path, drive_id: &str, rel_path: &str, file_id: &str) {
+    let key = crate::secrets::MailCredentialKey::new(drive_id, rel_path, file_id);
+    if let Err(err) = crate::secrets::remove_mail_credential(data_dir, &key) {
         tracing::warn!(error = %err, "could not remove an email backup's saved password");
     }
 }
@@ -409,7 +510,7 @@ fn connected_root(conn: &Connection, drive_id: &str) -> anyhow::Result<Option<Pa
 
 /// A drive-relative path with no `.` or empty parts. `..` is refused: a row
 /// read from a microdb anyone can write must never leave the drive.
-fn clean_rel(rel_path: &str) -> Option<String> {
+pub(crate) fn clean_rel(rel_path: &str) -> Option<String> {
     let cleaned = rel_path.trim().trim_matches('/');
     if cleaned.is_empty() || cleaned.split('/').any(|part| part == "..") {
         return None;
@@ -420,14 +521,20 @@ fn clean_rel(rel_path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mailbak::auth::password::Credential;
     use luna_core::marker::{Marker, pick_prefix};
 
-    fn credential(data_dir: &Path, file_id: &str) -> PathBuf {
-        let dir = data_dir.join("mail-credentials");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(file_id);
-        std::fs::write(&path, b"secret").unwrap();
-        path
+    fn save_credential(data_dir: &Path, drive_id: &str, rel_path: &str, file_id: &str) {
+        let key = crate::secrets::MailCredentialKey::new(drive_id, rel_path, file_id);
+        crate::secrets::save_mail_credential(data_dir, &key, &Credential::password("secret"))
+            .unwrap();
+    }
+
+    fn has_credential(data_dir: &Path, drive_id: &str, rel_path: &str, file_id: &str) -> bool {
+        let key = crate::secrets::MailCredentialKey::new(drive_id, rel_path, file_id);
+        crate::secrets::load_mail_credential(data_dir, &key)
+            .unwrap()
+            .is_some()
     }
 
     fn new_drive(base: &Path, central: &Connection, label: &str) -> (String, PathBuf) {
@@ -490,28 +597,41 @@ mod tests {
     }
 
     #[test]
-    fn register_again_follows_the_file_without_resetting_it() {
+    fn register_at_a_new_path_is_a_copy_not_a_takeover() {
         let dir = tempfile::tempdir().unwrap();
         let central = crate::db::open(&dir.path().join("luna.db")).unwrap();
         let (_, root) = new_drive(dir.path(), &central, "Mail");
         let conn = open_registry(&root);
 
         register(&conn, "id-a", "Mail/A.lunamailbak", "u1").unwrap();
-        set_schedule(&conn, "id-a", "6h").unwrap();
-        set_paused(&conn, "id-a", true).unwrap();
-        record_result(&conn, "id-a", "error", Some("Could not reach the server.")).unwrap();
+        set_schedule(&conn, "Mail/A.lunamailbak", "6h").unwrap();
+        set_paused(&conn, "Mail/A.lunamailbak", true).unwrap();
+        record_result(
+            &conn,
+            "Mail/A.lunamailbak",
+            "error",
+            Some("Could not reach the server."),
+        )
+        .unwrap();
 
+        // The same file id at a second path is a byte copy. It gets its own
+        // row and must not repoint or reset the original.
         register(&conn, "id-a", "Archive/A.lunamailbak", "u2").unwrap();
-        let entry = get(&conn, "id-a").unwrap().unwrap();
-        assert_eq!(entry.rel_path, "Archive/A.lunamailbak");
-        assert_eq!(entry.created_by, "u1", "the maker keeps the row");
-        assert_eq!(entry.schedule, "6h");
-        assert!(entry.paused);
-        assert_eq!(entry.last_result.as_deref(), Some("error"));
+        let original = get(&conn, "Mail/A.lunamailbak").unwrap().unwrap();
+        assert_eq!(original.created_by, "u1", "the maker keeps the row");
+        assert_eq!(original.schedule, "6h");
+        assert!(original.paused);
+        assert_eq!(original.last_result.as_deref(), Some("error"));
         assert_eq!(
-            entry.last_error.as_deref(),
+            original.last_error.as_deref(),
             Some("Could not reach the server.")
         );
+
+        let copy = get(&conn, "Archive/A.lunamailbak").unwrap().unwrap();
+        assert_eq!(copy.file_id, "id-a");
+        assert_eq!(copy.created_by, "u2");
+        assert_eq!(copy.schedule, "1h");
+        assert!(!copy.paused);
     }
 
     #[test]
@@ -567,8 +687,12 @@ mod tests {
             "Mail/Maria.lunamailbak",
         );
 
+        assert!(get(&conn, "Mail/Fastmail.lunamailbak").unwrap().is_none());
         assert_eq!(
-            get(&conn, "id-a").unwrap().unwrap().rel_path,
+            get(&conn, "Mail/Maria.lunamailbak")
+                .unwrap()
+                .unwrap()
+                .rel_path,
             "Mail/Maria.lunamailbak"
         );
     }
@@ -581,12 +705,17 @@ mod tests {
         let (to, to_root) = new_drive(dir.path(), &central, "Shelf");
         let from_conn = open_registry(&from_root);
         register(&from_conn, "id-a", "Mail/Fastmail.lunamailbak", "u1").unwrap();
-        set_schedule(&from_conn, "id-a", "1d").unwrap();
+        set_schedule(&from_conn, "Mail/Fastmail.lunamailbak", "1d").unwrap();
 
         on_moved(&central, &from, "Mail", &to, "Backups/Mail");
 
         assert!(list(&from_conn).unwrap().is_empty());
-        let moved = get(&open_registry(&to_root), "id-a").unwrap().unwrap();
+        let moved = get(
+            &open_registry(&to_root),
+            "Backups/Mail/Fastmail.lunamailbak",
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(moved.rel_path, "Backups/Mail/Fastmail.lunamailbak");
         assert_eq!(moved.schedule, "1d");
     }
@@ -595,15 +724,72 @@ mod tests {
     fn delete_drops_the_row_and_the_saved_password() {
         let dir = tempfile::tempdir().unwrap();
         let central = crate::db::open(&dir.path().join("luna.db")).unwrap();
-        let (_, root) = new_drive(dir.path(), &central, "Mail");
+        let (drive, root) = new_drive(dir.path(), &central, "Mail");
         let conn = open_registry(&root);
         register(&conn, "id-a", "Mail/Fastmail.lunamailbak", "u1").unwrap();
-        let secret = credential(dir.path(), "id-a");
+        save_credential(dir.path(), &drive, "Mail/Fastmail.lunamailbak", "id-a");
 
-        assert!(delete(&conn, dir.path(), "id-a").unwrap());
+        assert!(delete(&conn, dir.path(), &drive, "Mail/Fastmail.lunamailbak").unwrap());
         assert!(list(&conn).unwrap().is_empty());
-        assert!(!secret.exists());
-        assert!(!delete(&conn, dir.path(), "id-a").unwrap());
+        assert!(!has_credential(
+            dir.path(),
+            &drive,
+            "Mail/Fastmail.lunamailbak",
+            "id-a"
+        ));
+        assert!(!delete(&conn, dir.path(), &drive, "Mail/Fastmail.lunamailbak").unwrap());
+    }
+
+    #[test]
+    fn a_copy_does_not_share_or_lose_the_original_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let central = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        let (drive, root) = new_drive(dir.path(), &central, "Mail");
+        let conn = open_registry(&root);
+        register(&conn, "id-a", "Mail/Fastmail.lunamailbak", "u1").unwrap();
+        register(&conn, "id-a", "Mail/Copy.lunamailbak", "u2").unwrap();
+        save_credential(dir.path(), &drive, "Mail/Fastmail.lunamailbak", "id-a");
+
+        assert!(
+            !has_credential(dir.path(), &drive, "Mail/Copy.lunamailbak", "id-a"),
+            "a copy must not inherit the original's sign-in"
+        );
+        assert!(delete(&conn, dir.path(), &drive, "Mail/Copy.lunamailbak").unwrap());
+        assert!(
+            has_credential(dir.path(), &drive, "Mail/Fastmail.lunamailbak", "id-a"),
+            "deleting the copy must not remove the original's sign-in"
+        );
+    }
+
+    #[test]
+    fn a_rename_moves_the_saved_password_with_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let central = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        let (drive, root) = new_drive(dir.path(), &central, "Mail");
+        let conn = open_registry(&root);
+        register(&conn, "id-a", "Mail/Fastmail.lunamailbak", "u1").unwrap();
+        save_credential(dir.path(), &drive, "Mail/Fastmail.lunamailbak", "id-a");
+
+        on_moved(
+            &central,
+            &drive,
+            "Mail/Fastmail.lunamailbak",
+            &drive,
+            "Mail/Maria.lunamailbak",
+        );
+
+        assert!(!has_credential(
+            dir.path(),
+            &drive,
+            "Mail/Fastmail.lunamailbak",
+            "id-a"
+        ));
+        assert!(has_credential(
+            dir.path(),
+            &drive,
+            "Mail/Maria.lunamailbak",
+            "id-a"
+        ));
     }
 
     #[test]
@@ -615,8 +801,9 @@ mod tests {
         register(&conn, "id-a", "Mail/A.lunamailbak", "u1").unwrap();
         register(&conn, "id-b", "Mail/Old/B.lunamailbak", "u1").unwrap();
         register(&conn, "id-c", "Elsewhere/C.lunamailbak", "u1").unwrap();
-        let a = credential(dir.path(), "id-a");
-        let b = credential(dir.path(), "id-b");
+        save_credential(dir.path(), &drive, "Mail/A.lunamailbak", "id-a");
+        save_credential(dir.path(), &drive, "Mail/Old/B.lunamailbak", "id-b");
+        save_credential(dir.path(), &drive, "Elsewhere/C.lunamailbak", "id-c");
 
         forget(&central, &drive, "Mail", dir.path());
 
@@ -626,15 +813,31 @@ mod tests {
             .map(|entry| entry.file_id)
             .collect();
         assert_eq!(left, vec!["id-c"]);
-        assert!(!a.exists());
-        assert!(!b.exists());
+        assert!(!has_credential(
+            dir.path(),
+            &drive,
+            "Mail/A.lunamailbak",
+            "id-a"
+        ));
+        assert!(!has_credential(
+            dir.path(),
+            &drive,
+            "Mail/Old/B.lunamailbak",
+            "id-b"
+        ));
+        assert!(has_credential(
+            dir.path(),
+            &drive,
+            "Elsewhere/C.lunamailbak",
+            "id-c"
+        ));
     }
 
     #[test]
     fn rebuild_finds_backups_and_reads_their_ids() {
         let dir = tempfile::tempdir().unwrap();
         let central = crate::db::open(&dir.path().join("luna.db")).unwrap();
-        let (_, root) = new_drive(dir.path(), &central, "Mail");
+        let (drive, root) = new_drive(dir.path(), &central, "Mail");
         write_backup(&root, "Mail/Fastmail.lunamailbak", "id-a");
         write_backup(&root, "Mail/Deep/Gmail.lunamailbak", "id-b");
         // Named like a backup but not a working one: skipped, not an error.
@@ -643,7 +846,7 @@ mod tests {
         let trash_name = Layout::detect(&root).unwrap().trash_name();
         write_backup(&root, &format!("{trash_name}/Old.lunamailbak"), "id-trash");
 
-        assert_eq!(rebuild_from_scan(&root, dir.path(), "u1"), 2);
+        assert_eq!(rebuild_from_scan(&root, &drive, dir.path(), "u1"), 2);
         let paths: Vec<String> = list(&open_registry(&root))
             .unwrap()
             .into_iter()
@@ -659,17 +862,49 @@ mod tests {
     fn rebuild_drops_rows_whose_file_left_the_drive() {
         let dir = tempfile::tempdir().unwrap();
         let central = crate::db::open(&dir.path().join("luna.db")).unwrap();
-        let (_, root) = new_drive(dir.path(), &central, "Mail");
+        let (drive, root) = new_drive(dir.path(), &central, "Mail");
         let path = write_backup(&root, "Mail/Fastmail.lunamailbak", "id-a");
         let conn = open_registry(&root);
         register(&conn, "id-a", "Mail/Fastmail.lunamailbak", "u1").unwrap();
-        let secret = credential(dir.path(), "id-a");
+        save_credential(dir.path(), &drive, "Mail/Fastmail.lunamailbak", "id-a");
         let trash = root.join(Layout::detect(&root).unwrap().trash_name());
         std::fs::create_dir_all(&trash).unwrap();
         std::fs::rename(&path, trash.join("1700000000-Fastmail.lunamailbak")).unwrap();
 
-        assert_eq!(rebuild_from_scan(&root, dir.path(), "u1"), 0);
+        assert_eq!(rebuild_from_scan(&root, &drive, dir.path(), "u1"), 0);
         assert!(list(&conn).unwrap().is_empty());
-        assert!(!secret.exists());
+        assert!(!has_credential(
+            dir.path(),
+            &drive,
+            "Mail/Fastmail.lunamailbak",
+            "id-a"
+        ));
+    }
+
+    #[test]
+    fn deleting_a_user_removes_only_their_mail_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let central = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        let (drive, root) = new_drive(dir.path(), &central, "Mail");
+        let conn = open_registry(&root);
+        register(&conn, "f-alice", "alice.lunamailbak", "alice").unwrap();
+        register(&conn, "f-bob", "bob.lunamailbak", "bob").unwrap();
+        save_credential(dir.path(), &drive, "alice.lunamailbak", "f-alice");
+        save_credential(dir.path(), &drive, "bob.lunamailbak", "f-bob");
+
+        remove_credentials_created_by(dir.path(), "alice", &central).unwrap();
+
+        assert!(!has_credential(
+            dir.path(),
+            &drive,
+            "alice.lunamailbak",
+            "f-alice"
+        ));
+        assert!(has_credential(
+            dir.path(),
+            &drive,
+            "bob.lunamailbak",
+            "f-bob"
+        ));
     }
 }

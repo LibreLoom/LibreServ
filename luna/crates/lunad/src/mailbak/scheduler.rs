@@ -21,6 +21,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -50,12 +51,18 @@ fn shared() -> &'static Shared {
     SHARED.get_or_init(Shared::default)
 }
 
+/// A backup's identity in the scheduler's memory. The file id is not enough:
+/// a copy at another path is a separate backup with its own run and plan.
+fn run_key(drive_id: &str, rel_path: &str) -> String {
+    format!("{drive_id}\0{rel_path}")
+}
+
 /// Is a sync running for this backup right now?
 ///
 /// `/status` asks this per file: a sync of another backup does not make this
 /// one busy, it only makes it wait for its turn.
-pub fn running(file_id: &str) -> bool {
-    shared().is_running_for(file_id)
+pub fn running(drive_id: &str, rel_path: &str) -> bool {
+    shared().is_running_for(&run_key(drive_id, rel_path))
 }
 
 /// When this backup is next due, in unix seconds, as the scheduler last
@@ -64,8 +71,8 @@ pub fn running(file_id: &str) -> bool {
 ///
 /// [`next_run_after`] answers the same question from the file's own settings,
 /// which is what the status route uses before the first tick.
-pub fn next_run(file_id: &str) -> Option<i64> {
-    shared().next_for(file_id)
+pub fn next_run(drive_id: &str, rel_path: &str) -> Option<i64> {
+    shared().next_for(&run_key(drive_id, rel_path))
 }
 
 /// The next time a backup with this last sync and schedule is due.
@@ -91,9 +98,9 @@ fn interval(schedule: &str) -> Option<i64> {
 /// The scheduler's memory for one process.
 #[derive(Clone, Default)]
 struct Shared {
-    /// The backup syncing right now, by file id. One at a time, everywhere.
+    /// The backup syncing right now, by drive and path. One at a time, everywhere.
     running: Arc<Mutex<Option<String>>>,
-    /// When each backup is next due, by file id, for `/status`.
+    /// When each backup is next due, by drive and path, for `/status`.
     plans: Arc<Mutex<HashMap<String, Plan>>>,
 }
 
@@ -105,12 +112,12 @@ struct Shared {
 /// the panic path release it too.
 struct SlotGuard {
     shared: Shared,
-    file_id: String,
+    key: String,
 }
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
-        self.shared.end(&self.file_id);
+        self.shared.end(&self.key);
     }
 }
 
@@ -124,18 +131,18 @@ struct Plan {
 }
 
 impl Shared {
-    fn try_begin(&self, file_id: &str) -> bool {
+    fn try_begin(&self, key: &str) -> bool {
         let mut running = lock(&self.running);
         if running.is_some() {
             return false;
         }
-        *running = Some(file_id.to_string());
+        *running = Some(key.to_string());
         true
     }
 
-    fn end(&self, file_id: &str) {
+    fn end(&self, key: &str) {
         let mut running = lock(&self.running);
-        if running.as_deref() == Some(file_id) {
+        if running.as_deref() == Some(key) {
             *running = None;
         }
     }
@@ -144,28 +151,28 @@ impl Shared {
         lock(&self.running).is_some()
     }
 
-    fn is_running_for(&self, file_id: &str) -> bool {
-        lock(&self.running).as_deref() == Some(file_id)
+    fn is_running_for(&self, key: &str) -> bool {
+        lock(&self.running).as_deref() == Some(key)
     }
 
-    fn plan(&self, file_id: &str) -> Option<Plan> {
-        lock(&self.plans).get(file_id).copied()
+    fn plan(&self, key: &str) -> Option<Plan> {
+        lock(&self.plans).get(key).copied()
     }
 
-    fn set_plan(&self, file_id: &str, plan: Option<Plan>) {
+    fn set_plan(&self, key: &str, plan: Option<Plan>) {
         let mut plans = lock(&self.plans);
         match plan {
             Some(plan) => {
-                plans.insert(file_id.to_string(), plan);
+                plans.insert(key.to_string(), plan);
             }
             None => {
-                plans.remove(file_id);
+                plans.remove(key);
             }
         }
     }
 
-    fn next_for(&self, file_id: &str) -> Option<i64> {
-        self.plan(file_id).map(|plan| plan.at)
+    fn next_for(&self, key: &str) -> Option<i64> {
+        self.plan(key).map(|plan| plan.at)
     }
 
     /// When this backup is due, and remember it for `/status`.
@@ -173,16 +180,16 @@ impl Shared {
     /// A stored retry wins over the schedule until it passes; otherwise the
     /// earlier of the schedule and the stored time wins, so shortening the
     /// schedule takes effect at once.
-    fn planned(&self, file_id: &str, last_sync_at: Option<i64>, seconds: i64, now: i64) -> i64 {
+    fn planned(&self, key: &str, last_sync_at: Option<i64>, seconds: i64, now: i64) -> i64 {
         let scheduled = last_sync_at.map_or(now, |at| at.saturating_add(seconds));
-        let stored = self.plan(file_id);
+        let stored = self.plan(key);
         let retry = stored.is_some_and(|plan| plan.retry);
         let at = match stored {
             Some(plan) if retry => plan.at,
             Some(plan) => scheduled.min(plan.at),
             None => scheduled,
         };
-        self.set_plan(file_id, Some(Plan { at, retry }));
+        self.set_plan(key, Some(Plan { at, retry }));
         at
     }
 }
@@ -201,13 +208,22 @@ struct Due {
 
 impl Due {
     fn path(&self) -> PathBuf {
-        self.root.join(&self.rel_path)
+        backup_path(&self.root, &self.rel_path)
     }
+}
+
+/// The real on-disk path for a registry row. A backup inside a private folder
+/// is stored under that item's `.luna-...` name; the row keeps the path people
+/// see. Every filesystem access must translate it, as the file layer does.
+fn backup_path(root: &Path, rel_path: &str) -> PathBuf {
+    root.join(crate::private::disk_rel(root, rel_path))
 }
 
 /// How a run fetches a backup. The daemon uses [`sync::sync_file`]; the
 /// tests replace it so a tick can be checked without a mail server.
-type RunFn = Arc<dyn Fn(&Path) -> Result<SyncResult, MailbakError> + Send + Sync>;
+type RunFn = Arc<
+    dyn Fn(&Path, &str, &str, &Arc<AtomicBool>) -> Result<SyncResult, MailbakError> + Send + Sync,
+>;
 
 #[derive(Clone)]
 struct Scheduler {
@@ -271,7 +287,12 @@ pub fn sync_now(
         }
         PathBuf::from(drive.mount_point)
     };
-    let store = Store::open_readonly(&root.join(rel_path))?;
+    let Some(rel_path) = registry::clean_rel(rel_path) else {
+        return Err(MailbakError::Internal(
+            "this email backup path is not valid".into(),
+        ));
+    };
+    let store = Store::open_readonly(&backup_path(&root, &rel_path))?;
     match store.state()? {
         "setup" => return Err(MailbakError::NotSetUp),
         "reconnect" => return Err(MailbakError::NeedsReconnect),
@@ -281,13 +302,13 @@ pub fn sync_now(
     // A manual sync of a backup whose registry row was lost (a copy, or a
     // fresh drive) puts the row back for the periodic tick.
     if let Ok(conn) = crate::drives::drive_db::open(&root) {
-        let _ = registry::register(&conn, file_id, rel_path, created_by);
+        let _ = registry::register(&conn, file_id, &rel_path, created_by);
     }
     let due = Due {
         drive_id: drive_id.to_string(),
         root,
         file_id: file_id.to_string(),
-        rel_path: rel_path.to_string(),
+        rel_path,
         created_by: created_by.to_string(),
         schedule: settings.schedule,
         due_at: crate::db::now_unix(),
@@ -302,8 +323,12 @@ pub fn sync_now(
 
 impl Scheduler {
     fn new(db: Arc<crate::Db>, data_dir: PathBuf, jobs: Arc<JobManager>) -> Self {
-        let context = SyncContext::new(data_dir.clone());
-        let runner: RunFn = Arc::new(move |path| sync::sync_file(&context, path));
+        let runner_data_dir = data_dir.clone();
+        let runner: RunFn = Arc::new(move |path, drive_id, rel_path, cancel| {
+            let context =
+                SyncContext::new(runner_data_dir.clone(), drive_id, rel_path, cancel.clone());
+            sync::sync_file(&context, path)
+        });
         Self {
             db,
             data_dir,
@@ -360,11 +385,17 @@ impl Scheduler {
     /// its next run meanwhile.
     fn inspect(&self, drive: &crate::db::DriveRow, entry: &Entry, now: i64) -> Option<Due> {
         let root = PathBuf::from(&drive.mount_point);
-        if !root.join(&entry.rel_path).is_file() {
-            self.shared.set_plan(&entry.file_id, None);
+        let Some(rel_path) = registry::clean_rel(&entry.rel_path) else {
+            self.shared
+                .set_plan(&run_key(&drive.id, &entry.rel_path), None);
+            return None;
+        };
+        let path = backup_path(&root, &rel_path);
+        if !path.is_file() {
+            self.shared.set_plan(&run_key(&drive.id, &rel_path), None);
             return None;
         }
-        let store = match Store::open_readonly(&root.join(&entry.rel_path)) {
+        let store = match Store::open_readonly(&path) {
             Ok(store) => store,
             Err(err) => {
                 debug!(
@@ -372,7 +403,7 @@ impl Scheduler {
                     error = %err,
                     "could not read an email backup this tick"
                 );
-                self.shared.set_plan(&entry.file_id, None);
+                self.shared.set_plan(&run_key(&drive.id, &rel_path), None);
                 return None;
             }
         };
@@ -380,7 +411,7 @@ impl Scheduler {
             Ok(settings) => settings,
             Err(err) => {
                 debug!(path = %entry.rel_path, error = %err, "could not read an email backup's settings");
-                self.shared.set_plan(&entry.file_id, None);
+                self.shared.set_plan(&run_key(&drive.id, &rel_path), None);
                 return None;
             }
         };
@@ -388,28 +419,28 @@ impl Scheduler {
             Ok("ready") => {}
             Ok(state) => {
                 debug!(path = %entry.rel_path, state, "email backup is not ready to sync");
-                self.shared.set_plan(&entry.file_id, None);
+                self.shared.set_plan(&run_key(&drive.id, &rel_path), None);
                 return None;
             }
             Err(err) => {
                 debug!(path = %entry.rel_path, error = %err, "could not read an email backup's state");
-                self.shared.set_plan(&entry.file_id, None);
+                self.shared.set_plan(&run_key(&drive.id, &rel_path), None);
                 return None;
             }
         }
         let Some(seconds) = interval(&settings.schedule) else {
-            self.shared.set_plan(&entry.file_id, None);
+            self.shared.set_plan(&run_key(&drive.id, &rel_path), None);
             return None;
         };
         let last_sync_at = store.last_sync_at().unwrap_or(None);
-        let due_at = self
-            .shared
-            .planned(&entry.file_id, last_sync_at, seconds, now);
+        let due_at =
+            self.shared
+                .planned(&run_key(&drive.id, &rel_path), last_sync_at, seconds, now);
         Some(Due {
             drive_id: drive.id.clone(),
             root,
             file_id: entry.file_id.clone(),
-            rel_path: entry.rel_path.clone(),
+            rel_path,
             created_by: entry.created_by.clone(),
             schedule: settings.schedule,
             due_at,
@@ -419,7 +450,8 @@ impl Scheduler {
     /// Start one due backup, holding the one-sync slot and recording a
     /// [`crate::jobs::MAILBAK_SYNC`] job for the jobs list.
     fn start(&self, due: Due) -> Result<(), MailbakError> {
-        if !self.shared.try_begin(&due.file_id) {
+        let key = run_key(&due.drive_id, &due.rel_path);
+        if !self.shared.try_begin(&key) {
             return Err(MailbakError::Busy);
         }
         let drive_id = due.drive_id.clone();
@@ -427,21 +459,36 @@ impl Scheduler {
         let file_id = due.file_id.clone();
         let created_by = due.created_by.clone();
         let scheduler = self.clone();
-        let outcome =
-            self.jobs
-                .spawn_mailbak_sync(&drive_id, &rel_path, &file_id, &created_by, move || {
-                    let _slot = SlotGuard {
-                        shared: scheduler.shared.clone(),
-                        file_id: due.file_id.clone(),
-                    };
-                    let runner = scheduler.runner.clone();
-                    let result = (*runner)(&due.path());
-                    scheduler.finish(&due, &result)
+        let outcome = self.jobs.spawn_mailbak_sync(
+            &drive_id,
+            &rel_path,
+            &file_id,
+            &created_by,
+            move |cancel| {
+                let _slot = SlotGuard {
+                    shared: scheduler.shared.clone(),
+                    key: run_key(&due.drive_id, &due.rel_path),
+                };
+                let runner = scheduler.runner.clone();
+                // A panic must still record a result. Otherwise the file's
+                // last sync never moves and the next tick retries every
+                // minute instead of waiting for the normal retry window.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    (*runner)(&due.path(), &due.drive_id, &due.rel_path, &cancel)
+                }))
+                .unwrap_or_else(|_| {
+                    warn!(drive = %due.drive_id, "email backup sync panicked");
+                    Err(MailbakError::Internal(
+                        "the email backup sync stopped unexpectedly".into(),
+                    ))
                 });
+                scheduler.finish(&due, &result)
+            },
+        );
         match outcome {
             Ok(_) => Ok(()),
             Err(JobError::Busy) => {
-                self.shared.end(&file_id);
+                self.shared.end(&key);
                 Err(MailbakError::Busy)
             }
             Err(err) => {
@@ -458,6 +505,7 @@ impl Scheduler {
         let (result, error) = match outcome {
             Ok(result) if result.paused => ("paused", None),
             Ok(_) => ("ok", None),
+            Err(MailbakError::Cancelled) => ("paused", None),
             Err(MailbakError::NeedsReconnect) => {
                 ("reconnect", Some(MailbakError::NeedsReconnect.message()))
             }
@@ -478,23 +526,25 @@ impl Scheduler {
             ),
         }
         if let Ok(conn) = crate::drives::drive_db::open(&due.root)
-            && let Err(err) = registry::record_result(&conn, &due.file_id, result, error.as_deref())
+            && let Err(err) =
+                registry::record_result(&conn, &due.rel_path, result, error.as_deref())
         {
             warn!(error = %err, "could not record an email backup's last sync");
         }
+        let key = run_key(&due.drive_id, &due.rel_path);
         match result {
             // A run that needs the person waits for them: the file's state
             // stays `reconnect` until a credential clears the problem.
-            "paused" | "reconnect" => self.shared.set_plan(&due.file_id, None),
+            "paused" | "reconnect" => self.shared.set_plan(&key, None),
             "ok" => self.shared.set_plan(
-                &due.file_id,
+                &key,
                 interval(&due.schedule).map(|seconds| Plan {
                     at: now.saturating_add(seconds),
                     retry: false,
                 }),
             ),
             _ => self.shared.set_plan(
-                &due.file_id,
+                &key,
                 Some(Plan {
                     at: now.saturating_add(RETRY.as_secs() as i64),
                     retry: true,
@@ -523,6 +573,7 @@ impl Scheduler {
             }
             let found = registry::rebuild_from_scan(
                 Path::new(&drive.mount_point),
+                &drive.id,
                 &self.data_dir,
                 &created_by,
             );
@@ -540,6 +591,9 @@ impl Scheduler {
 /// The drives whose files this Luna can read right now, in the order the
 /// drive list gives them.
 fn usable_drives(db: &crate::Db) -> Vec<crate::db::DriveRow> {
+    /// A sync writes as it fetches. Starting one on a drive with almost no
+    /// room only logs in and then fails on the first commit.
+    const MIN_FREE_BYTES: u64 = 64 * 1024 * 1024;
     let Ok(conn) = db.lock() else {
         return Vec::new();
     };
@@ -549,7 +603,9 @@ fn usable_drives(db: &crate::Db) -> Vec<crate::db::DriveRow> {
         .filter(|drive| {
             !drive.locked
                 && !drive.mount_point.is_empty()
-                && (drive.state == "as_is" || drive.state == "readonly")
+                && drive.state == "as_is"
+                && crate::drives::summary::disk_space(Path::new(&drive.mount_point))
+                    .is_none_or(|space| space.free_bytes > MIN_FREE_BYTES)
         })
         .collect()
 }
@@ -626,10 +682,12 @@ mod tests {
     fn scheduler(env: &Env) -> (Scheduler, Shared, Arc<AtomicUsize>) {
         let runs = Arc::new(AtomicUsize::new(0));
         let counter = runs.clone();
-        let runner: RunFn = Arc::new(move |_path| -> Result<SyncResult, MailbakError> {
-            counter.fetch_add(1, Ordering::SeqCst);
-            Ok(SyncResult::default())
-        });
+        let runner: RunFn = Arc::new(
+            move |_path, _drive_id, _rel_path, _cancel| -> Result<SyncResult, MailbakError> {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(SyncResult::default())
+            },
+        );
         let shared = Shared::default();
         let scheduler = Scheduler {
             db: env.db.clone(),
@@ -642,9 +700,9 @@ mod tests {
         (scheduler, shared, runs)
     }
 
-    fn last_result(root: &Path, file_id: &str) -> Option<String> {
+    fn last_result(root: &Path, rel_path: &str) -> Option<String> {
         let conn = crate::drives::drive_db::open(root).unwrap();
-        registry::get(&conn, file_id).unwrap().unwrap().last_result
+        registry::get(&conn, rel_path).unwrap().unwrap().last_result
     }
 
     /// The sync worker has finished, row update included, so the next tick may
@@ -657,6 +715,18 @@ mod tests {
             .unwrap()
             .iter()
             .all(|job| job.kind != crate::jobs::MAILBAK_SYNC || job.state != "running")
+    }
+
+    #[test]
+    fn a_read_only_drive_is_not_scheduled() {
+        let env = env();
+        assert_eq!(usable_drives(&env.db).len(), 1);
+        env.db
+            .lock()
+            .unwrap()
+            .execute("UPDATE drives SET state = 'readonly' WHERE id = 'd1'", [])
+            .unwrap();
+        assert!(usable_drives(&env.db).is_empty());
     }
 
     #[test]
@@ -694,8 +764,13 @@ mod tests {
                 .any(|job| job.kind == crate::jobs::MAILBAK_SYNC && job.state == "done")
         }));
 
-        assert_eq!(last_result(&env.root, "id-a").as_deref(), Some("ok"));
-        let next = shared.next_for("id-a").expect("a next run");
+        assert_eq!(
+            last_result(&env.root, "Mail/Fastmail.lunamailbak").as_deref(),
+            Some("ok")
+        );
+        let next = shared
+            .next_for(&run_key("d1", "Mail/Fastmail.lunamailbak"))
+            .expect("a next run");
         assert!(next > crate::db::now_unix());
     }
 
@@ -717,8 +792,16 @@ mod tests {
         scheduler.tick();
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(runs.load(Ordering::SeqCst), 0);
-        assert!(shared.next_for("id-manual").is_none());
-        assert!(shared.next_for("id-paused").is_none());
+        assert!(
+            shared
+                .next_for(&run_key("d1", "Mail/Manual.lunamailbak"))
+                .is_none()
+        );
+        assert!(
+            shared
+                .next_for(&run_key("d1", "Mail/Paused.lunamailbak"))
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -750,16 +833,18 @@ mod tests {
         register(&env.root, "Mail/Fastmail.lunamailbak", "id-a");
         let runs = Arc::new(AtomicUsize::new(0));
         let counter = runs.clone();
-        let runner: RunFn = Arc::new(move |path| -> Result<SyncResult, MailbakError> {
-            counter.fetch_add(1, Ordering::SeqCst);
-            // What `sync_file` does when the credential is refused: the file
-            // itself records why the scheduler must wait for the person.
-            if let Ok(mut store) = Store::open(path) {
-                let _ =
-                    store.set_problem("needs_reconnect", &MailbakError::NeedsReconnect.message());
-            }
-            Err(MailbakError::NeedsReconnect)
-        });
+        let runner: RunFn = Arc::new(
+            move |path, _drive_id, _rel_path, _cancel| -> Result<SyncResult, MailbakError> {
+                counter.fetch_add(1, Ordering::SeqCst);
+                // What `sync_file` does when the credential is refused: the file
+                // itself records why the scheduler must wait for the person.
+                if let Ok(mut store) = Store::open(path) {
+                    let _ = store
+                        .set_problem("needs_reconnect", &MailbakError::NeedsReconnect.message());
+                }
+                Err(MailbakError::NeedsReconnect)
+            },
+        );
         let shared = Shared::default();
         let scheduler = Scheduler {
             db: env.db.clone(),
@@ -772,9 +857,14 @@ mod tests {
 
         scheduler.tick();
         assert!(wait_until(Duration::from_secs(5), || !shared.is_running()));
-        assert_eq!(last_result(&env.root, "id-a").as_deref(), Some("reconnect"));
+        assert_eq!(
+            last_result(&env.root, "Mail/Fastmail.lunamailbak").as_deref(),
+            Some("reconnect")
+        );
         assert!(
-            shared.next_for("id-a").is_none(),
+            shared
+                .next_for(&run_key("d1", "Mail/Fastmail.lunamailbak"))
+                .is_none(),
             "a reconnect has no retry"
         );
         assert!(wait_until(Duration::from_secs(5), || sync_finished(
@@ -804,12 +894,14 @@ mod tests {
         register(&env.root, "Mail/Fastmail.lunamailbak", "id-a");
         let runs = Arc::new(AtomicUsize::new(0));
         let counter = runs.clone();
-        let runner: RunFn = Arc::new(move |_path| -> Result<SyncResult, MailbakError> {
-            counter.fetch_add(1, Ordering::SeqCst);
-            Err(MailbakError::CannotReachServer {
-                host: "imap.fastmail.com".to_string(),
-            })
-        });
+        let runner: RunFn = Arc::new(
+            move |_path, _drive_id, _rel_path, _cancel| -> Result<SyncResult, MailbakError> {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Err(MailbakError::CannotReachServer {
+                    host: "imap.fastmail.com".to_string(),
+                })
+            },
+        );
         let shared = Shared::default();
         let scheduler = Scheduler {
             db: env.db.clone(),
@@ -825,8 +917,13 @@ mod tests {
         assert!(wait_until(Duration::from_secs(5), || sync_finished(
             &env.db
         )));
-        assert_eq!(last_result(&env.root, "id-a").as_deref(), Some("error"));
-        let plan = shared.plan("id-a").expect("a retry");
+        assert_eq!(
+            last_result(&env.root, "Mail/Fastmail.lunamailbak").as_deref(),
+            Some("error")
+        );
+        let plan = shared
+            .plan(&run_key("d1", "Mail/Fastmail.lunamailbak"))
+            .expect("a retry");
         assert!(plan.retry);
         let now = crate::db::now_unix();
         assert!(plan.at >= now + RETRY.as_secs() as i64 - 5);
@@ -851,6 +948,10 @@ mod tests {
             &env.db
         )));
         let conn = crate::drives::drive_db::open(&env.root).unwrap();
-        assert!(registry::get(&conn, "id-a").unwrap().is_some());
+        assert!(
+            registry::get(&conn, "Mail/Fastmail.lunamailbak")
+                .unwrap()
+                .is_some()
+        );
     }
 }

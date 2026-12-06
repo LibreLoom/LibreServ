@@ -18,7 +18,7 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { InfoHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
 import { apiErrorMessage } from "../../../lib/api.js";
-import { putSettings, setCredentials, stopSyncing as stopSync } from "./api.js";
+import { checkAddress, putSettings, setCredentials, stopSyncing as stopSync } from "./api.js";
 import { invalidateAll, useCompact, useSettings, useStorage } from "./queries.js";
 import { formatAgo, formatBytes } from "./format.js";
 import FoldersStep from "./steps/FoldersStep.jsx";
@@ -76,6 +76,7 @@ function credentialsBody(draft) {
       port: draft.port === "" || draft.port == null ? undefined : Number(draft.port),
       security: draft.security,
       username: draft.username,
+      trust_fingerprint: draft.trust_fingerprint ?? undefined,
     };
   }
   return { password: draft.password };
@@ -91,7 +92,7 @@ function SettingsHeader({ onBack }) {
         variant="ghost"
         size="icon"
         surface="primary"
-        aria-label="Back to mail"
+        aria-label="Back"
         onClick={onBack}
       >
         <ChevronLeft size={ICON_SIZE.lg} aria-hidden="true" />
@@ -201,10 +202,12 @@ function SettingsBody({
   const compact = useCompact(file);
   const [draft, setDraft] = useState(initialSettings);
   const [connectionOpen, setConnectionOpen] = useState(false);
+  const [connectionTestOnly, setConnectionTestOnly] = useState(false);
   const [connectionDraft, setConnectionDraft] = useState(null);
   const [connectionError, setConnectionError] = useState(null);
   const [savingConnection, setSavingConnection] = useState(false);
   const [signInValid, setSignInValid] = useState(false);
+  const [connectionTested, setConnectionTested] = useState(false);
   const [stopOpen, setStopOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState(null);
@@ -256,6 +259,16 @@ function SettingsBody({
     [saveLater],
   );
 
+  // Stop syncing and another tab both change `paused` on the server. Keep the
+  // switch in step without discarding the other draft fields.
+  useEffect(() => {
+    const paused = initialSettings.paused === true;
+    if (draftRef.current.paused === paused) return;
+    const next = { ...draftRef.current, paused };
+    draftRef.current = next;
+    setDraft(next);
+  }, [initialSettings.paused]);
+
   // Leaving the view must not drop the last toggle that is still waiting.
   flushRef.current = () => {
     if (!timerRef.current) return;
@@ -277,13 +290,22 @@ function SettingsBody({
   const reclaimable = Number(storage?.reclaimable_bytes) || 0;
   const isGmail = status?.provider === "gmail";
   const needsSignIn = status?.state === "reconnect";
+  const needsAttention =
+    !needsSignIn && status?.state !== "paused" && Boolean(status?.problem?.code);
   const signInAction = SIGNIN_ACTIONS[status?.signin] || SIGNIN_ACTIONS.app_password;
 
   const stepCtx = { file, canWrite, mode: SETTINGS_MODE };
+  const forgetCertificate = Boolean(
+    status?.cert_fingerprint && connectionDraft?.trust_fingerprint === "",
+  );
+  const connectionReady =
+    connectionDraft?.signin === "microsoft" ? signInValid : connectionTested;
 
-  const openConnection = () => {
+  const openConnection = (testOnly = false) => {
     setConnectionError(null);
     setSignInValid(false);
+    setConnectionTested(false);
+    setConnectionTestOnly(testOnly);
     setConnectionDraft({
       address: status?.address || "",
       provider: status?.provider || "",
@@ -294,13 +316,36 @@ function SettingsBody({
       port: status?.port ? String(status.port) : "",
       security: status?.security || "tls",
       username: status?.username || status?.address || "",
+      trust_fingerprint: status?.cert_fingerprint || "",
     });
     setConnectionOpen(true);
+    // The wizard gets the provider's help link and warning from the address
+    // check. Fetch the same answer here so changing a password keeps them.
+    if (!testOnly && status?.signin === "app_password" && status.address) {
+      checkAddress(file, status.address)
+        .then((answer) => {
+          setConnectionDraft((current) =>
+            current && !current.check
+              ? { ...current, check: { ...answer, address: status.address } }
+              : current,
+          );
+        })
+        .catch(() => {});
+    }
   };
 
   const closeConnection = () => {
     setConnectionOpen(false);
+    setConnectionTestOnly(false);
     setConnectionError(null);
+    setConnectionTested(false);
+  };
+
+  /** Any edit invalidates the last successful test. */
+  const changeConnection = (patch) => {
+    setConnectionTested(false);
+    setConnectionError(null);
+    setConnectionDraft((current) => ({ ...current, ...patch }));
   };
 
   const saveConnection = async () => {
@@ -310,7 +355,13 @@ function SettingsBody({
     try {
       await setCredentials(file, credentialsBody(connectionDraft));
       await invalidateAll(queryClient, file);
-      addToast({ type: "success", message: "Signed in again." });
+      addToast({
+        type: "success",
+        message:
+          status?.cert_fingerprint && connectionDraft.trust_fingerprint === ""
+            ? "Certificate forgotten."
+            : "Signed in again.",
+      });
       closeConnection();
     } catch (err) {
       setConnectionError(apiErrorMessage(err, "Could not save the sign-in."));
@@ -348,6 +399,15 @@ function SettingsBody({
     setStopError(null);
     try {
       await stopSync(file);
+      // A queued settings save must not send the old `paused: false` and
+      // resume the backup right after Stop.
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      const next = { ...draftRef.current, paused: true };
+      draftRef.current = next;
+      setDraft(next);
       await invalidateAll(queryClient, file);
       addToast({ type: "success", message: "Stopped syncing." });
       closeStop();
@@ -367,11 +427,28 @@ function SettingsBody({
           <SettingsCard title="Account" index={0}>
             <SettingsRow label={status?.address || "This backup"}>
               <Pill
-                variant={needsSignIn ? "error" : status?.state === "paused" ? "muted" : "success"}
+                variant={
+                  needsSignIn
+                    ? "error"
+                    : status?.state === "paused"
+                      ? "muted"
+                      : needsAttention
+                        ? "warning"
+                        : "success"
+                }
               >
-                {needsSignIn ? "Needs sign-in" : status?.state === "paused" ? "Paused" : "Connected"}
+                {needsSignIn
+                  ? "Needs sign-in"
+                  : status?.state === "paused"
+                    ? "Paused"
+                    : needsAttention
+                      ? "Needs attention"
+                      : "Connected"}
               </Pill>
             </SettingsRow>
+            {needsAttention && status?.problem?.message ? (
+              <SettingsRow label="Problem">{status.problem.message}</SettingsRow>
+            ) : null}
             <SettingsRow label="Provider">{status?.provider_name || "Unknown"}</SettingsRow>
             {status?.provider === "generic" && status?.host ? (
               <SettingsRow label="Server">
@@ -390,15 +467,15 @@ function SettingsBody({
                 another way.
               </div>
             )}
-            <SettingsRow label="Last checked">
+            <SettingsRow label="Last successful check">
               {status?.last_sync_at ? formatAgo(status.last_sync_at) : "Not yet"}
             </SettingsRow>
             {canWrite && (
               <div className="flex flex-wrap gap-2 px-4 py-3">
-                <Button variant="outline" size="sm" onClick={openConnection}>
+                <Button variant="outline" size="sm" onClick={() => openConnection(true)}>
                   Test connection
                 </Button>
-                <Button variant="outline" size="sm" onClick={openConnection}>
+                <Button variant="outline" size="sm" onClick={() => openConnection(false)}>
                   {signInAction}
                 </Button>
               </div>
@@ -427,7 +504,7 @@ function SettingsBody({
             <SettingsRow label="Attachments">
               {(Number(counts.attachments) || 0).toLocaleString()}
             </SettingsRow>
-            <SettingsRow label="Left your folders">
+            <SettingsRow label="Moved or deleted">
               {typeof goTo === "function" ? (
                 <Button
                   variant="ghost"
@@ -484,40 +561,69 @@ function SettingsBody({
       <ModalCard
         open={connectionOpen}
         onClose={closeConnection}
-        title="Sign in"
+        title={connectionTestOnly ? "Test connection" : "Sign in"}
         overlayClassName={NESTED_OVERLAY_CLASS}
         footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={closeConnection} disabled={savingConnection}>
-              Cancel
-            </Button>
-            <Button
-              onClick={saveConnection}
-              loading={savingConnection}
-              disabled={!signInValid}
-            >
-              Save
-            </Button>
-          </div>
+          connectionTestOnly ? (
+            <div className="flex justify-end">
+              <Button variant="outline" onClick={closeConnection}>
+                Close
+              </Button>
+            </div>
+          ) : (
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={closeConnection} disabled={savingConnection}>
+                Cancel
+              </Button>
+              <Button
+                onClick={saveConnection}
+                loading={savingConnection}
+                disabled={!connectionReady && !forgetCertificate}
+              >
+                Save
+              </Button>
+            </div>
+          )
         }
       >
-        {connectionDraft && (
+        {connectionDraft && connectionTestOnly ? (
+          <TestStep
+            value={connectionDraft}
+            onChange={changeConnection}
+            ctx={{ ...stepCtx, autoTest: true, allowTrust: false }}
+          />
+        ) : connectionDraft ? (
           <div className="space-y-4">
             <SignInStep
               value={connectionDraft}
-              onChange={(patch) => setConnectionDraft((current) => ({ ...current, ...patch }))}
+              onChange={changeConnection}
               ctx={{ ...stepCtx, onValid: setSignInValid }}
             />
             <TestStep
               value={connectionDraft}
-              onChange={(patch) => setConnectionDraft((current) => ({ ...current, ...patch }))}
-              ctx={stepCtx}
+              onChange={changeConnection}
+              ctx={{ ...stepCtx, onValid: setConnectionTested }}
             />
+            {connectionDraft.trust_fingerprint && (
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-sm">This backup trusts one saved certificate.</p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  surface="secondary"
+                  onClick={() =>
+                    setConnectionDraft((current) => ({ ...current, trust_fingerprint: "" }))
+                  }
+                >
+                  Forget certificate
+                </Button>
+              </div>
+            )}
             {connectionError && (
               <InlineError surface="secondary">{connectionError}</InlineError>
             )}
           </div>
-        )}
+        ) : null}
       </ModalCard>
 
       <ConfirmModal

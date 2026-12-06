@@ -127,6 +127,9 @@ pub struct JobManager {
     /// mailbox connection and writes hundreds of bursts, so the scheduler and
     /// a manual sync share this one slot.
     mailbak: Arc<Mutex<Option<String>>>,
+    /// Stop flags for running email backup syncs, by file id. Stop sets the
+    /// flag; the sync engine checks it between folders and batches.
+    mailbak_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +171,7 @@ impl JobManager {
             queue: Arc::new(Mutex::new(VecDeque::new())),
             running: Arc::new(AtomicUsize::new(0)),
             mailbak: Arc::new(Mutex::new(None)),
+            mailbak_cancels: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -303,10 +307,14 @@ impl JobManager {
         work: F,
     ) -> Result<String, JobError>
     where
-        F: FnOnce() -> Option<String> + Send + 'static,
+        F: FnOnce(Arc<AtomicBool>) -> Option<String> + Send + 'static,
     {
         if !self.begin_mailbak_sync(file_id) {
             return Err(JobError::Busy);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut cancels) = self.mailbak_cancels.lock() {
+            cancels.insert(file_id.to_string(), cancel.clone());
         }
         let id = Uuid::new_v4().to_string();
         let inserted = {
@@ -333,18 +341,24 @@ impl JobManager {
         };
         if let Err(err) = inserted {
             self.end_mailbak_sync(file_id);
+            if let Ok(mut cancels) = self.mailbak_cancels.lock() {
+                cancels.remove(file_id);
+            }
             return Err(JobError::Db(err));
         }
 
         let db = self.db.clone();
         let slot = self.mailbak.clone();
+        let cancels = self.mailbak_cancels.clone();
         let job_id = id.clone();
         let file_id = file_id.to_string();
+        let cancel_for_work = cancel;
         tokio::task::spawn_blocking(move || {
             // A panic in the sync must still give the slot back and leave a
             // finished row, or no backup ever syncs again until a restart.
-            let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .unwrap_or_else(|_| Some(MAILBAK_JOB_PANIC.to_string()));
+            let error =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(cancel_for_work)))
+                    .unwrap_or_else(|_| Some(MAILBAK_JOB_PANIC.to_string()));
             if let Ok(conn) = db.lock() {
                 match error {
                     Some(text) => {
@@ -360,8 +374,20 @@ impl JobManager {
             if slot.as_deref() == Some(file_id.as_str()) {
                 *slot = None;
             }
+            if let Ok(mut cancels) = cancels.lock() {
+                cancels.remove(&file_id);
+            }
         });
         Ok(id)
+    }
+
+    /// Ask a running email backup sync to stop at its next folder or batch.
+    pub fn cancel_mailbak_sync(&self, file_id: &str) {
+        if let Ok(cancels) = self.mailbak_cancels.lock()
+            && let Some(flag) = cancels.get(file_id)
+        {
+            flag.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Take the one mailbak sync slot. False while any backup is syncing.

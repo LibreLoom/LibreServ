@@ -23,6 +23,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tracing::{debug, info, warn};
@@ -41,6 +43,12 @@ use crate::secrets;
 /// Messages fetched per IMAP command. Small enough that one stalled message
 /// cannot hold a huge literal and a killed run only re-reads a little.
 const BATCH: usize = 50;
+
+/// Message bodies to ask for in one `FETCH`. The client refuses a reply above
+/// 256 MiB, so a count-only batch of 50 large messages can wedge a folder. The
+/// size pass splits it by bytes first; this leaves room for the reply's lines
+/// and for a server whose reported size is a little low.
+const FETCH_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Below this much free memory a batch waits instead of starting.
 const MIN_FREE_BYTES: u64 = 320 * 1024 * 1024;
@@ -74,13 +82,32 @@ const STORED_FLAGS: u32 = 0b111;
 pub struct SyncContext {
     /// The data directory holding `mail-credentials/`.
     pub data_dir: PathBuf,
+    /// The drive the backup is on, part of its credential key.
+    pub drive_id: String,
+    /// The backup's drive-relative path, part of its credential key.
+    pub rel_path: String,
+    /// Set by Stop. Checked between folders and batches, so a run gives the
+    /// slot back promptly instead of finishing the whole mailbox.
+    pub cancel: Arc<AtomicBool>,
 }
 
 impl SyncContext {
-    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+    pub fn new(
+        data_dir: impl Into<PathBuf>,
+        drive_id: impl Into<String>,
+        rel_path: impl Into<String>,
+        cancel: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             data_dir: data_dir.into(),
+            drive_id: drive_id.into(),
+            rel_path: rel_path.into(),
+            cancel,
         }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
     }
 }
 
@@ -106,9 +133,9 @@ pub struct SyncResult {
 /// Bring one backup file up to date.
 ///
 /// `path` is the file on its mounted drive. The credential is read from
-/// `ctx.data_dir` under the id stored in the file's `meta` table, so a restored
-/// file correctly asks to sign in again instead of using another backup's
-/// secret.
+/// `ctx.data_dir` under the drive, path and file id in `ctx`, so a copy or a
+/// restored file correctly asks to sign in again instead of using another
+/// backup's secret.
 pub fn sync_file(ctx: &SyncContext, path: &Path) -> Result<SyncResult, MailbakError> {
     sync_file_with(ctx, path, |host, port, policy| {
         Client::connect(host, port, policy, CONNECT_TIMEOUT)
@@ -145,6 +172,9 @@ where
     T: Transport,
     C: FnOnce(&str, u16, &TlsPolicy) -> Result<Client<T>, MailbakError>,
 {
+    if ctx.cancelled() {
+        return Err(MailbakError::Cancelled);
+    }
     // A file that vanished (a drive pulled out, a file trashed) must not be
     // recreated as a fresh empty backup: that would sync the whole account
     // again into a new file while the real backup is somewhere else.
@@ -242,7 +272,12 @@ fn read_config(
         username.to_string()
     };
 
-    let credential = match secrets::load_mail_credential(&ctx.data_dir, &file_id) {
+    let key = secrets::MailCredentialKey::new(
+        ctx.drive_id.as_str(),
+        ctx.rel_path.as_str(),
+        file_id.as_str(),
+    );
+    let credential = match secrets::load_mail_credential(&ctx.data_dir, &key) {
         Ok(Some(credential)) => credential,
         Ok(None) => return Err(MailbakError::NeedsReconnect),
         Err(err) => {
@@ -303,6 +338,9 @@ fn sync_session<T: Transport>(
     let mut result = SyncResult::default();
     let mut first_error: Option<MailbakError> = None;
     for name in &config.folders {
+        if ctx.cancelled() {
+            return Err(MailbakError::Cancelled);
+        }
         let Some(folder) = folders.get(name) else {
             debug!(folder = %name, "a selected folder is no longer on the account");
             continue;
@@ -311,7 +349,15 @@ fn sync_session<T: Transport>(
             debug!(folder = %name, "a selected folder cannot be opened");
             continue;
         }
-        match sync_folder(store, client, folder.id, name, folder.role, &mut result) {
+        match sync_folder(
+            store,
+            client,
+            ctx,
+            folder.id,
+            name,
+            folder.role,
+            &mut result,
+        ) {
             Ok(()) => result.folders += 1,
             Err(err) if is_credential_error(&err) => return Err(err),
             Err(err) => {
@@ -346,7 +392,12 @@ fn authenticate<T: Transport>(
             Err(err) => Err(err),
         },
         Credential::MicrosoftRefresh(token) => {
-            let sign_in = MicrosoftSignIn::new(&ctx.data_dir, config.file_id.as_str());
+            let key = secrets::MailCredentialKey::new(
+                ctx.drive_id.as_str(),
+                ctx.rel_path.as_str(),
+                config.file_id.as_str(),
+            );
+            let sign_in = MicrosoftSignIn::new(&ctx.data_dir, key);
             let access = sign_in.refresh(token.as_str())?;
             let sasl = microsoft::xoauth2_string(&config.username, access.token());
             client.authenticate_xoauth2(sasl.as_str())
@@ -362,11 +413,15 @@ fn authenticate<T: Transport>(
 fn sync_folder<T: Transport>(
     store: &mut Store,
     client: &mut Client<T>,
+    ctx: &SyncContext,
     folder_id: i64,
     name: &str,
     role: &str,
     result: &mut SyncResult,
 ) -> Result<(), MailbakError> {
+    if ctx.cancelled() {
+        return Err(MailbakError::Cancelled);
+    }
     let previous = store
         .folder(name)?
         .ok_or_else(|| MailbakError::Internal(format!("folder row for {name} is missing")))?;
@@ -407,14 +462,14 @@ fn sync_folder<T: Transport>(
         .into_iter()
         .filter(|uid| !rematched.contains(uid))
         .collect();
-    fetch_and_store(store, client, folder_id, &new_uids, result)?;
+    fetch_and_store(store, client, ctx, folder_id, &new_uids, result)?;
 
     // A flag fetch also answers which of the held messages the server still
     // has: a UID it no longer knows gets no FETCH line. That is the list
     // mark_left compares against, without a SEARCH whose line could grow past
     // the wire cap on a large folder.
     let checked = held_uids(store, name)?;
-    let present = refresh_flags(store, client, folder_id, &checked)?;
+    let present = refresh_flags(store, client, ctx, folder_id, &checked)?;
     let left = store.mark_left(folder_id, &present, unix_now())?;
     result.left += left.marked as i64;
 
@@ -606,41 +661,114 @@ fn rebase_by_message_id<T: Transport>(
 fn fetch_and_store<T: Transport>(
     store: &mut Store,
     client: &mut Client<T>,
+    ctx: &SyncContext,
     folder_id: i64,
     uids: &[u32],
     result: &mut SyncResult,
 ) -> Result<(), MailbakError> {
     for batch in uids.chunks(BATCH) {
+        if ctx.cancelled() {
+            return Err(MailbakError::Cancelled);
+        }
         pause_between_batches();
-        let report = client.uid_fetch_body_report(batch)?;
-        // Sync moves past these UIDs, so write them down: the file is the only
-        // place that can say these messages are missing from the backup.
-        if !report.too_large.is_empty() {
-            store.record_skipped(folder_id, &report.too_large, unix_now())?;
-            result.too_large += report.too_large.len();
-        }
-        let fetches = report.fetched;
-        let returned: HashSet<u32> = fetches.iter().map(|fetch| fetch.uid).collect();
-        // The client leaves a message above the literal cap out of the answer.
-        result.skipped += batch.iter().filter(|uid| !returned.contains(uid)).count();
-        let mut messages: Vec<NewMessage> = Vec::with_capacity(fetches.len());
-        for fetch in &fetches {
-            let mut message = new_message(folder_id, fetch);
-            if message.date == 0 {
-                // No Date header: the server's INTERNALDATE is the only date
-                // there is. One extra tiny fetch, only for such a message.
-                message.date = internal_date(client, fetch.uid).unwrap_or(0);
+        let sizes = match client.uid_fetch_sizes(batch) {
+            Ok(sizes) => sizes,
+            Err(MailbakError::ReplyTooLarge) => {
+                // The size answer itself was too large. Record the batch as
+                // missing and move past it, so the next run cannot ask for the
+                // same bytes again.
+                let skipped: Vec<(u32, u64)> = batch.iter().map(|uid| (*uid, 0)).collect();
+                store.record_skipped(folder_id, &skipped, unix_now())?;
+                if let Some(last) = batch.iter().copied().max() {
+                    store.set_last_uid(folder_id, last)?;
+                }
+                return Err(MailbakError::ReplyTooLarge);
             }
-            messages.push(message);
+            Err(err) => return Err(err),
+        };
+        // A UID the server did not answer is not fetched; it is missing from
+        // the backup and the count below records it.
+        let known: HashSet<u32> = sizes.iter().map(|(uid, _)| *uid).collect();
+        result.skipped += batch.iter().filter(|uid| !known.contains(uid)).count();
+        for group in byte_batches(&sizes, FETCH_BYTES) {
+            if ctx.cancelled() {
+                return Err(MailbakError::Cancelled);
+            }
+            pause_between_batches();
+            let report = match client.uid_fetch_body_report(&group) {
+                Ok(report) => report,
+                Err(MailbakError::ReplyTooLarge) => {
+                    let skipped: Vec<(u32, u64)> = sizes
+                        .iter()
+                        .filter(|(uid, _)| group.contains(uid))
+                        .copied()
+                        .collect();
+                    store.record_skipped(folder_id, &skipped, unix_now())?;
+                    if let Some(last) = group.iter().copied().max() {
+                        store.set_last_uid(folder_id, last)?;
+                    }
+                    return Err(MailbakError::ReplyTooLarge);
+                }
+                Err(err) => return Err(err),
+            };
+            // Sync moves past these UIDs, so write them down: the file is the
+            // only place that can say these messages are missing from the
+            // backup.
+            if !report.too_large.is_empty() {
+                store.record_skipped(folder_id, &report.too_large, unix_now())?;
+                result.too_large += report.too_large.len();
+            }
+            let fetches = report.fetched;
+            let returned: HashSet<u32> = fetches.iter().map(|fetch| fetch.uid).collect();
+            // The client leaves a message above the literal cap out of the
+            // answer.
+            result.skipped += group.iter().filter(|uid| !returned.contains(uid)).count();
+            let mut messages: Vec<NewMessage> = Vec::with_capacity(fetches.len());
+            for fetch in &fetches {
+                let mut message = new_message(folder_id, fetch);
+                if message.date == 0 {
+                    // No Date header: the server's INTERNALDATE is the only
+                    // date there is. One extra tiny fetch, only for such a
+                    // message.
+                    message.date = internal_date(client, fetch.uid).unwrap_or(0);
+                }
+                messages.push(message);
+            }
+            let ids = store.insert_messages(&messages)?;
+            let inserted = ids.iter().filter(|id| id.is_some()).count();
+            // `None` means the message is tombstoned: the person deleted it
+            // from this backup, so it must not come back.
+            result.skipped += messages.len() - inserted;
+            result.fetched += inserted;
         }
-        let ids = store.insert_messages(&messages)?;
-        let inserted = ids.iter().filter(|id| id.is_some()).count();
-        // `None` means the message is tombstoned: the person deleted it from
-        // this backup, so it must not come back.
-        result.skipped += messages.len() - inserted;
-        result.fetched += inserted;
     }
     Ok(())
+}
+
+/// Split one count-sized batch into groups whose reported body bytes fit in
+/// `budget`. An unknown size is fetched alone, so a server that omits
+/// `RFC822.SIZE` cannot recreate the aggregate overrun.
+fn byte_batches(sizes: &[(u32, u64)], budget: u64) -> Vec<Vec<u32>> {
+    let mut groups = Vec::new();
+    let mut current = Vec::new();
+    let mut bytes = 0u64;
+    for (uid, size) in sizes {
+        let size = if *size == 0 {
+            budget.saturating_add(1)
+        } else {
+            *size
+        };
+        if !current.is_empty() && bytes.saturating_add(size) > budget {
+            groups.push(std::mem::take(&mut current));
+            bytes = 0;
+        }
+        current.push(*uid);
+        bytes = bytes.saturating_add(size);
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
 }
 
 /// Ask the server when it received one message, for mail with no Date header.
@@ -665,11 +793,15 @@ fn internal_date<T: Transport>(client: &mut Client<T>, uid: u32) -> Option<i64> 
 fn refresh_flags<T: Transport>(
     store: &mut Store,
     client: &mut Client<T>,
+    ctx: &SyncContext,
     folder_id: i64,
     uids: &[u32],
 ) -> Result<Vec<u32>, MailbakError> {
     let mut present = Vec::with_capacity(uids.len());
     for batch in uids.chunks(BATCH) {
+        if ctx.cancelled() {
+            return Err(MailbakError::Cancelled);
+        }
         pause_between_batches();
         let fetches = client.uid_fetch_flags(batch)?;
         let updates: Vec<(i64, u32, u8)> = fetches
@@ -1026,15 +1158,51 @@ mod tests {
     }
 
     fn save_credential(dir: &Path) {
-        secrets::save_mail_credential(dir, FILE_ID, &Credential::app_password("secret")).unwrap();
+        let key = secrets::MailCredentialKey::new("d1", "Fastmail.lunamailbak", FILE_ID);
+        secrets::save_mail_credential(dir, &key, &Credential::app_password("secret")).unwrap();
     }
 
     fn context(dir: &Path) -> SyncContext {
-        SyncContext::new(dir)
+        SyncContext::new(
+            dir,
+            "d1",
+            "Fastmail.lunamailbak",
+            Arc::new(AtomicBool::new(false)),
+        )
     }
 
     fn open_scripted(server: &FakeServer) -> Result<Client<TcpStream>, MailbakError> {
         Ok(server.client())
+    }
+
+    #[test]
+    fn a_cancelled_run_stops_before_opening_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Fastmail.lunamailbak");
+        std::fs::write(&path, b"").unwrap();
+        let ctx = SyncContext::new(
+            dir.path(),
+            "d1",
+            "Fastmail.lunamailbak",
+            Arc::new(AtomicBool::new(true)),
+        );
+        assert!(matches!(
+            sync_file(&ctx, &path),
+            Err(MailbakError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn body_fetches_are_split_by_reported_bytes() {
+        let sizes = [(1, 60), (2, 60), (3, 60), (4, 200)];
+        assert_eq!(
+            byte_batches(&sizes, 128),
+            vec![vec![1, 2], vec![3], vec![4]]
+        );
+
+        // An unknown size is fetched alone, so it cannot hide an overrun.
+        let sizes = [(1, 0), (2, 60), (3, 60)];
+        assert_eq!(byte_batches(&sizes, 128), vec![vec![1], vec![2, 3]]);
     }
 
     #[test]

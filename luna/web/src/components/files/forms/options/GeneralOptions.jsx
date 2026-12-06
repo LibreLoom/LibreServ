@@ -6,7 +6,7 @@ import Toggle from "@libreloom/ui/components/common/Toggle.jsx";
 import FormInput from "../../../common/forms/FormInput.jsx";
 import { answerOptions } from "../questionTypes.js";
 
-const NO_PREFILL = new Set(["file", "multi_file", "signature", "uuid", "auto_id", "matrix", "ranking"]);
+const NO_PREFILL = new Set(["file", "multi_file", "signature", "uuid", "auto_id", "matrix", "ranking", "password"]);
 const CHOICE_PREFILL = new Set(["choice", "multi_choice", "dropdown", "yes_no"]);
 const SHUFFLE = new Set(["choice", "multi_choice", "dropdown", "ranking"]);
 const DATE = new Set(["date", "date_range"]);

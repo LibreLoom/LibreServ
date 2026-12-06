@@ -32,10 +32,10 @@ function storedResponses() {
   return JSON.parse(localStorage.getItem(STORE_KEY) || "[]");
 }
 
-function renderResponder(form = FORM, entry = "/s/tok") {
+function renderResponder(form = FORM, entry = "/s/tok", props = {}) {
   return render(
     <MemoryRouter initialEntries={[entry]}>
-      <FormResponder token="tok" form={form} />
+      <FormResponder token="tok" form={form} {...props} />
     </MemoryRouter>,
   );
 }
@@ -67,6 +67,29 @@ beforeEach(() => {
 });
 
 describe("FormResponder", () => {
+  it("sends the frozen form version with a submission", async () => {
+    const fetchMock = vi.fn(async () => okJson({ ok: true, id: "r_1" }));
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(FORM, "/s/tok", { version: "frozen-1" });
+
+    await answerFlowAndSend();
+    expect(lastPost(fetchMock).form_version).toBe("frozen-1");
+  });
+
+  it("sends a share password as UTF-8 base64", async () => {
+    const fetchMock = vi.fn(async () => okJson({ ok: true, id: "r_1" }));
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(FORM, "/s/tok", { sharePassword: "tea ☕" });
+
+    await answerFlowAndSend();
+    const options = fetchMock.mock.calls.at(-1)[1];
+    const expected = btoa(
+      String.fromCharCode(...new TextEncoder().encode("tea ☕")),
+    );
+    expect(options.headers["X-Share-Password-Utf8"]).toBe(expected);
+    expect(options.headers["X-Share-Password"]).toBeUndefined();
+  });
+
   it("edit links open every question on one page and save through the respond endpoint", async () => {
     const fetchMock = vi.fn(async (_url, options = {}) => {
       if (options.method === "POST") {
@@ -1194,6 +1217,39 @@ describe("FormResponder payments", () => {
     expect(respondPost(fetchMock).answers).toEqual({ q_pay: "pi_123" });
   });
 
+  it("sends the frozen form version when starting a payment", async () => {
+    mockStripe();
+    const fetchMock = payFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    renderResponder(PAY_FORM, "/s/tok", { version: "frozen-pay" });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Pay $12.50" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pay now" }));
+    await screen.findByText("Paid");
+
+    expect(JSON.parse(intentCalls(fetchMock)[0][1].body).form_version).toBe("frozen-pay");
+  });
+
+  it("ignores a paid intent left by another browser session", async () => {
+    localStorage.setItem(
+      "lunaform_payments_tok",
+      JSON.stringify({
+        q_pay: {
+          intentId: "pi_other",
+          paid: true,
+          amount: "$12.50",
+          session: "another-tab",
+        },
+      }),
+    );
+    mockStripe();
+    vi.stubGlobal("fetch", payFetch());
+    renderResponder(PAY_FORM);
+
+    expect(await screen.findByRole("button", { name: "Pay $12.50" })).toBeInTheDocument();
+    expect(screen.queryByText("Paid")).toBeNull();
+  });
+
   it("remembers a payment across a reload and does not ask to pay again", async () => {
     mockStripe();
     const fetchMock = payFetch();
@@ -1206,6 +1262,79 @@ describe("FormResponder payments", () => {
     expect(await screen.findByText("Paid")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Submit/i })).toBeEnabled();
     expect(intentCalls(fetchMock)).toHaveLength(1);
+  });
+
+  it("shows a formula price in whole currency units", async () => {
+    const form = {
+      ...FORM,
+      questions: [
+        { id: "q_n", type: "number", label: "Tickets" },
+        {
+          ...PAY,
+          config: {
+            ...PAY.config,
+            amountMode: "formula",
+            amountFormula: "{q_n} * 5",
+          },
+        },
+      ],
+    };
+    renderResponder(form);
+    fireEvent.change(screen.getByLabelText("Tickets"), { target: { value: "3" } });
+
+    expect(await screen.findByText(/15[.,]00/)).toBeInTheDocument();
+    expect(screen.queryByText(/0[.,]15/)).toBeNull();
+  });
+
+  it("lets a paid answer send after the form closes", async () => {
+    mockStripe();
+    const fetchMock = payFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const first = renderResponder(PAY_FORM);
+    await payNow();
+    first.unmount();
+
+    renderResponder(PAY_FORM, "/s/tok", { accepting: false });
+    expect(
+      await screen.findByText("Your payment went through. Send your answers to finish."),
+    ).toBeInTheDocument();
+    const submit = screen.getByRole("button", { name: /Submit/i });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await screen.findByText(/Response submitted/i);
+  });
+
+  it("reopens a closed form to finish a redirect payment", async () => {
+    mockStripe();
+    const fetchMock = payFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const first = renderResponder(PAY_FORM);
+    fireEvent.click(await screen.findByRole("button", { name: "Pay $12.50" }));
+    await screen.findByRole("button", { name: "Pay now" });
+    first.unmount();
+
+    renderResponder(PAY_FORM, "/s/tok?payment_return=1", { accepting: false });
+    expect(
+      await screen.findByText("Finish your payment to send your answers."),
+    ).toBeInTheDocument();
+  });
+
+  it("lets a paid answer send after the form fills", async () => {
+    mockStripe();
+    const fetchMock = payFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const first = renderResponder(PAY_FORM);
+    await payNow();
+    first.unmount();
+
+    renderResponder(PAY_FORM, "/s/tok", { full: true });
+    expect(
+      await screen.findByText("Your payment went through. Send your answers to finish."),
+    ).toBeInTheDocument();
+    const submit = screen.getByRole("button", { name: /Submit/i });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await screen.findByText(/Response submitted/i);
   });
 
   it("clears the payment when the price changes after paying", async () => {
@@ -1228,12 +1357,12 @@ describe("FormResponder payments", () => {
     await waitFor(() => expect(screen.queryByText("Paid")).toBeNull());
   });
 
-  it("does not hold Submit for an optional payment", async () => {
+  it("holds Submit for a visible payment even when the builder marks it optional", async () => {
     mockStripe();
     vi.stubGlobal("fetch", payFetch());
     renderResponder({ ...FORM, questions: [{ ...PAY, required: false }] });
-    expect(await screen.findByRole("button", { name: /Submit/i })).toBeEnabled();
-    expect(screen.queryByText("Pay above to send.")).toBeNull();
+    expect(await screen.findByText("Pay above to send.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Submit/i })).toBeDisabled();
   });
 
   it("does not ask to pay again when editing a sent response", async () => {

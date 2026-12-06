@@ -258,7 +258,7 @@ export function deletes(file) {
 }
 
 /**
- * Stage messages, a sender's mail or everything in Left your folders.
+ * Stage messages, a sender's mail or everything in Moved or deleted.
  * @param {MailbakFile} file
  * @param {{ message_ids?: number[], sender?: string, left?: boolean }} body
  */

@@ -783,13 +783,17 @@ export function SqliteEditorSession({
         );
       }
       const result = await onSave(bytes, revisionRef.current);
+      // The server accepted these bytes, so the next save must send its
+      // revision even when a later edit landed while this one was in flight.
+      if (result && result.revision !== undefined) {
+        revisionRef.current = result.revision;
+      }
       // The file now holds what was exported, whatever else changed meanwhile.
       client.markSaved?.(result?.revision ?? "");
       if (mutationVersionRef.current !== version) {
-        throw new Error("A change was made while saving. Save again.");
-      }
-      if (result && result.revision !== undefined) {
-        revisionRef.current = result.revision;
+        // The newer edit is still in memory and unsaved. Leave the editor
+        // dirty; the next autosave sends it with the revision just accepted.
+        return false;
       }
       markSaved();
       return true;

@@ -170,7 +170,9 @@ export default function SubscriptionsView({ file, canWrite = false, goTo }) {
 
   function confirmDelete() {
     if (!subject) return;
-    stage.mutate({ sender: subject.addr }, {
+    // The row's key is its List-ID when it has one, so every address on the
+    // list is staged, not only the newest sender's messages.
+    stage.mutate({ sender: subject.key }, {
       onSuccess: () => setSubject(null),
     });
   }
@@ -178,7 +180,7 @@ export default function SubscriptionsView({ file, canWrite = false, goTo }) {
   async function undoStaged() {
     try {
       for (const row of pendingRows) {
-        await unstage.mutateAsync({ sender: row.addr });
+        await unstage.mutateAsync({ sender: row.key });
       }
     } catch {
       addToast({

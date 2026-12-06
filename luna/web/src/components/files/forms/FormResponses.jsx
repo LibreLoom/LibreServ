@@ -204,6 +204,7 @@ export default function FormResponses({
   onOpenDatabase,
   onPageChange,
   onRefresh,
+  refreshRound = 0,
   onDeleteResponse,
   onDeleteResponses = null,
   onClearResponses,
@@ -278,7 +279,12 @@ export default function FormResponses({
   // Identifies the search this render is showing. Answers and failures carry
   // the key of the request that produced them.
   const requestKey = searchActive
-    ? JSON.stringify({ ...applied, offset: searchOffset, round: searchRound })
+    ? JSON.stringify({
+        ...applied,
+        offset: searchOffset,
+        round: searchRound,
+        refresh: refreshRound,
+      })
     : "";
 
   // Fetch the filtered page whenever the applied search, the page or a
@@ -299,7 +305,7 @@ export default function FormResponses({
           message: apiErrorMessage(err, "Luna couldn't search the answers. Try again."),
         });
       });
-  }, [searchActive, applied, searchOffset, searchRound, requestKey, source, driveId, formPath, pageSize]);
+  }, [searchActive, applied, searchOffset, searchRound, refreshRound, requestKey, source, driveId, formPath, pageSize]);
 
   // The filtered page for exactly this search, page and round. A page from
   // an earlier search is never shown for a newer one.
@@ -525,12 +531,16 @@ export default function FormResponses({
     setBulkError("");
     const ids = bulkIds;
     try {
-      await onDeleteResponses(ids);
+      const result = await onDeleteResponses(ids);
+      const deleted = Number(result?.deleted ?? ids.length);
       setConfirmBulk(false);
       setBulkIds([]);
       markRemoved(ids);
       if (searchActive) setSearchRound((n) => n + 1);
-      addToast({ type: "success", message: ids.length === 1 ? "Response deleted" : `${ids.length} responses deleted` });
+      addToast({
+        type: "success",
+        message: deleted === 1 ? "Response deleted" : `${deleted} responses deleted`,
+      });
     } catch (err) {
       setBulkError(apiErrorMessage(err, "Luna couldn't delete those responses. Try again."));
     } finally {
@@ -958,6 +968,7 @@ FormResponses.propTypes = {
   openingDatabase: PropTypes.bool,
   onOpenDatabase: PropTypes.func,
   onRefresh: PropTypes.func,
+  refreshRound: PropTypes.number,
   onDeleteResponse: PropTypes.func,
   onDeleteResponses: PropTypes.func,
   onClearResponses: PropTypes.func,
@@ -1085,7 +1096,10 @@ function structuredSummary(question, entry) {
 function StructuredSummary({ question, entry }) {
   const summary = useMemo(() => (entry ? structuredSummary(question, entry) : null), [question, entry]);
   if (!entry) return null;
-  if (!summary || !summary.answered) return <p className="text-sm">No answers yet.</p>;
+  if (!summary) {
+    return <p className="text-sm">{entry.answered > 0 ? "Answers are in the table below." : "No answers yet."}</p>;
+  }
+  if (!summary.answered) return <p className="text-sm">No answers yet.</p>;
   return <SummaryBody summary={summary} />;
 }
 

@@ -84,6 +84,71 @@ describe("ReadingPane", () => {
     expect(screen.getByRole("link", { name: "Export .eml" })).toBeInTheDocument();
   });
 
+  it("loads an older message only when its fold opens", async () => {
+    const olderHeader = {
+      id: 980,
+      subject: "Earlier note",
+      from: { name: "Dev Patel", addr: "dev@patel.example" },
+      date: 1764220000,
+      folder: "Inbox",
+    };
+    mocks.message.mockImplementation(async (_file, id) =>
+      id === 980
+        ? {
+            ...MESSAGE,
+            id: 980,
+            subject: "Earlier note",
+            from: olderHeader.from,
+            text: "The first draft.",
+            attachments: [],
+          }
+        : {
+            ...MESSAGE,
+            thread_ids: [981, 980],
+            thread: [
+              { id: 981, from: MESSAGE.from, date: MESSAGE.date, folder: "Inbox" },
+              olderHeader,
+            ],
+          },
+    );
+    renderPane();
+
+    await screen.findByRole("heading", { name: "Kitchen quote and timeline" });
+    expect(mocks.message).toHaveBeenCalledTimes(1);
+    expect(mocks.message).not.toHaveBeenCalledWith(file, 980);
+
+    fireEvent.click(screen.getByRole("button", { name: /Dev Patel/ }));
+    await waitFor(() => expect(mocks.message).toHaveBeenCalledWith(file, 980));
+    expect(await screen.findByText("The first draft.")).toBeInTheDocument();
+  });
+
+  it("does not list an inline image as a downloadable attachment", async () => {
+    mocks.message.mockResolvedValue({
+      ...MESSAGE,
+      attachments: [
+        ...MESSAGE.attachments,
+        { id: 56, name: "logo.png", mime: "image/png", size: 10, inline: true },
+      ],
+    });
+    renderPane();
+
+    await screen.findByRole("heading", { name: "Kitchen quote and timeline" });
+    expect(screen.getByText("quote-v2.pdf")).toBeInTheDocument();
+    expect(screen.queryByText("logo.png")).toBeNull();
+  });
+
+  it("names the recipients on a Sent message", async () => {
+    mocks.message.mockResolvedValue({
+      ...MESSAGE,
+      folder: "Sent",
+      to: [{ name: "Dev Patel", addr: "dev@patel.example" }],
+    });
+    renderPane();
+
+    expect(await screen.findByText(/to Dev Patel,/)).toBeInTheDocument();
+    expect(screen.queryByText(/to you,/)).toBeNull();
+  });
+
   it("stages the conversation for deletion", async () => {
     renderPane();
 

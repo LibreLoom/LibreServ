@@ -54,6 +54,7 @@ function isSecureContext() {
  *   value?: string,
  *   intentId?: string,
  *   amountLabel?: string,
+ *   resume?: boolean,
  *   createIntent: (opts: { intentId: string }) => Promise<{ id?: string, paid?: boolean, client_secret: string, publishable_key: string, amount_label?: string }>,
  *   onIntent?: (intentId: string) => void,
  *   onPaid: (intentId: string) => void,
@@ -64,6 +65,7 @@ export default function PaymentInput({
   value = "",
   intentId = "",
   amountLabel = "",
+  resume = false,
   createIntent,
   onIntent,
   onPaid,
@@ -98,9 +100,24 @@ export default function PaymentInput({
     };
   }, [destroy]);
 
+  // The amount is part of the Stripe element. If an answer changes the price
+  // after Pay was pressed, throw the mounted element away so the old amount
+  // cannot be confirmed; the next Pay asks lunad for an intent at the new one.
+  const amountRef = useRef(amountLabel);
+  useEffect(() => {
+    if (amountRef.current === amountLabel) return;
+    amountRef.current = amountLabel;
+    if (phase === "ready" || phase === "loading") {
+      destroy();
+      setPhase("idle");
+      setServerLabel("");
+    }
+  }, [amountLabel, phase, destroy]);
+
   const start = useCallback(async () => {
     if (busyRef.current) return;
     busyRef.current = true;
+    const labelAtStart = amountRef.current;
     try {
       setError("");
       setPhase("loading");
@@ -110,6 +127,12 @@ export default function PaymentInput({
       } catch (err) {
         if (!aliveRef.current) return;
         setError(/** @type {any} */ (err)?.message || "Luna could not start the payment. Try again.");
+        setPhase("idle");
+        return;
+      }
+      // An answer changed the price while the intent was being made. Drop the
+      // answer; the next Pay asks for the new amount.
+      if (!aliveRef.current || amountRef.current !== labelAtStart) {
         setPhase("idle");
         return;
       }
@@ -148,6 +171,16 @@ export default function PaymentInput({
       busyRef.current = false;
     }
   }, [createIntent, intentId, onIntent, onPaid]);
+
+  // A redirect payment method returns to this page with the intent saved in
+  // storage. Ask the server about it once, so a finished payment fills the
+  // answer and an open one can still be completed.
+  const resumedRef = useRef(false);
+  useEffect(() => {
+    if (!resume || resumedRef.current || !intentId || value) return;
+    resumedRef.current = true;
+    start();
+  }, [resume, intentId, value, start]);
 
   // Mount once the container div exists (phase "ready" renders it).
   useEffect(() => {
@@ -242,6 +275,7 @@ PaymentInput.propTypes = {
   value: PropTypes.string,
   intentId: PropTypes.string,
   amountLabel: PropTypes.string,
+  resume: PropTypes.bool,
   createIntent: PropTypes.func.isRequired,
   onIntent: PropTypes.func,
   onPaid: PropTypes.func.isRequired,

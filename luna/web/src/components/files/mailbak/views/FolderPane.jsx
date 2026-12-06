@@ -52,7 +52,7 @@ export default function FolderPane({ file, folder = "", onPick, className = "" }
           />
         ))
       )}
-      <p className="px-2 pt-2 text-sm">Only the folders you picked in settings are listed.</p>
+      <p className="px-2 pt-2 text-sm">Only the folders you picked in Settings are listed.</p>
     </div>
   );
 }

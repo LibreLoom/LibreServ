@@ -109,21 +109,34 @@ describe("LeftView", () => {
     renderView();
 
     expect(await screen.findByText("Landlord")).toBeInTheDocument();
-    expect(screen.getByText("214 messages left your backed-up folders")).toBeInTheDocument();
-    expect(screen.getByText("Deleted or moved on the server. They are safe here.")).toBeInTheDocument();
+    expect(screen.getByText("214 messages moved or deleted")).toBeInTheDocument();
+    expect(
+      screen.getByText("Removed from a folder on the server. They are safe here."),
+    ).toBeInTheDocument();
     expect(screen.getByText("Notice of rent change")).toBeInTheDocument();
     expect(screen.getByText("Dev Patel")).toBeInTheDocument();
     expect(screen.getByText("Archive")).toBeInTheDocument();
     expect(screen.getByText("1 message will be deleted when you save")).toBeInTheDocument();
   });
 
-  it("shows the empty state when nothing has left", async () => {
+  it("shows the empty state when nothing moved or was deleted", async () => {
     mocks.left.mockResolvedValue({ total: 0, items: [] });
     renderView();
 
-    expect(await screen.findByText("Nothing has left your folders")).toBeInTheDocument();
+    expect(await screen.findByText("Nothing moved or deleted")).toBeInTheDocument();
     expect(
-      screen.getByText("Mail that is deleted or moved on the server shows up here."),
+      screen.getByText("Mail you move or delete on the server shows up here."),
+    ).toBeInTheDocument();
+  });
+
+  it("uses a filtered empty state", async () => {
+    mocks.left.mockResolvedValue({ total: 0, items: [] });
+    renderView();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Folder" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Archive" }));
+    expect(
+      await screen.findByText("Nothing moved or deleted in this view"),
     ).toBeInTheDocument();
   });
 
@@ -156,7 +169,33 @@ describe("LeftView", () => {
     const confirm = await screen.findByRole("dialog", { name: "Delete from backup?" });
     fireEvent.click(within(confirm).getByRole("button", { name: "Delete from backup" }));
 
-    await waitFor(() => expect(mocks.stageDeletes).toHaveBeenCalledWith(FILE, { left: true }));
+    await waitFor(() =>
+      expect(mocks.stageDeletes).toHaveBeenCalledWith(FILE, {
+        left: true,
+        folder: "",
+        year: 0,
+      }),
+    );
+  });
+
+  it("deletes only the filtered view", async () => {
+    renderView();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Folder" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Archive" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete all in this view" }));
+
+    const confirm = await screen.findByRole("dialog", { name: "Delete from backup?" });
+    expect(within(confirm).getByText(/All 214 messages in this view/)).toBeInTheDocument();
+    fireEvent.click(within(confirm).getByRole("button", { name: "Delete from backup" }));
+
+    await waitFor(() =>
+      expect(mocks.stageDeletes).toHaveBeenCalledWith(FILE, {
+        left: true,
+        folder: "Archive",
+        year: 0,
+      }),
+    );
   });
 
   it("takes the staged deletes back out from the banner", async () => {

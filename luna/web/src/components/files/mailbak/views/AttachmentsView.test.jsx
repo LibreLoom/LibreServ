@@ -68,6 +68,15 @@ describe("AttachmentsView", () => {
     expect(screen.getByText("Files attached to your mail show up here.")).toBeInTheDocument();
   });
 
+  it("falls back to the type mark when a thumbnail cannot load", async () => {
+    const { container } = renderView();
+    await screen.findByText("layout.png");
+    const image = container.querySelector("img");
+    expect(image).not.toBeNull();
+    fireEvent.error(image);
+    expect(await screen.findByText("PNG")).toBeInTheDocument();
+  });
+
   it("selects a tile and opens its message in Mail", async () => {
     const goTo = vi.fn();
     renderView({ goTo });
@@ -76,6 +85,30 @@ describe("AttachmentsView", () => {
     expect(await screen.findByText("1 selected")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show messages" }));
     expect(goTo).toHaveBeenCalledWith("mail", { messageId: 981 });
+  });
+
+  it("uses a filter-aware empty state", async () => {
+    vi.mocked(api.attachments)
+      .mockResolvedValueOnce({ total: 0, items: [] })
+      .mockResolvedValueOnce({ total: 0, items: [] });
+    renderView();
+    expect(await screen.findByText("No attachments")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "PDFs" }));
+    expect(await screen.findByText("No attachments match")).toBeInTheDocument();
+  });
+
+  it("opens the selected attachment from the selection bar", async () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: /quote-v2\.pdf/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(open).toHaveBeenCalledWith(
+      "/api/v1/mailbak/attachment?id=55",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    open.mockRestore();
   });
 
   it("opens a tile in a new tab on double click", async () => {

@@ -34,13 +34,24 @@ const MODES = [
   { value: "agenda", label: "Agenda" },
 ];
 
-const MONTH_YEAR = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
+// Event times are stored as the wall clock written in the invite. Show that
+// clock, not the browser's, so a 09:30 Oslo event reads 09:30 everywhere.
+const MONTH_YEAR = new Intl.DateTimeFormat(undefined, {
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
 const WEEKDAY_MONTH_DAY = new Intl.DateTimeFormat(undefined, {
   weekday: "short",
   month: "short",
   day: "numeric",
+  timeZone: "UTC",
 });
-const TIME = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const TIME = new Intl.DateTimeFormat(undefined, {
+  hour: "numeric",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
 
 /** A stable empty list, so an empty month does not rebuild the memos. */
 const NO_EVENTS = [];
@@ -58,25 +69,33 @@ const NO_EVENTS = [];
  * }} MailbakEvent
  */
 
-/** Midnight where the reader is, so days compare by calendar day. */
+/** The event's calendar date: its stored wall clock is UTC, so use UTC parts. */
 function startOfDay(date) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
 }
 
-/** A local date moved by whole days. */
+/** The viewer's own calendar date, placed at UTC midnight so day keys compare. */
+function localToday() {
+  const now = new Date();
+  return new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+}
+
+/** A calendar date moved by whole days. */
 function addDays(date, days) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+  return new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + days),
+  );
 }
 
 /** The Monday on or before the first of the month: the grid's first cell. */
 function gridStart(month) {
-  const first = new Date(month.getFullYear(), month.getMonth(), 1);
-  return addDays(first, -((first.getDay() + 6) % 7));
+  const first = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), 1));
+  return addDays(first, -((first.getUTCDay() + 6) % 7));
 }
 
-/** A local day key (`2026-11-6`), so two events on one day group together. */
+/** A calendar day key (`2026-11-6`), so two events on one day group together. */
 function dayKey(date) {
-  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+  return `${date.getUTCFullYear()}-${date.getUTCMonth()}-${date.getUTCDate()}`;
 }
 
 /** `Fri Nov 6`, with no comma between the weekday and the month. */
@@ -120,9 +139,11 @@ function eventDayKey(event) {
  */
 export default function CalendarView({ file, canWrite: _canWrite, goTo }) {
   const isMdUp = useIsMdUp();
-  const today = startOfDay(new Date());
+  const today = localToday();
   const todayKey = dayKey(today);
-  const [month, setMonth] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1));
+  const [month, setMonth] = useState(
+    () => new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1)),
+  );
   const [mode, setMode] = useState("month");
   const [selectedDay, setSelectedDay] = useState(
     /** @type {Date | null} */ (today),
@@ -134,8 +155,8 @@ export default function CalendarView({ file, canWrite: _canWrite, goTo }) {
     /** @type {MailbakEvent | null} */ (null),
   );
 
-  const monthStart = new Date(month.getFullYear(), month.getMonth(), 1);
-  const nextMonth = new Date(month.getFullYear(), month.getMonth() + 1, 1);
+  const monthStart = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), 1));
+  const nextMonth = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 1));
   const eventsQuery = useEvents(
     file,
     Math.floor(monthStart.getTime() / 1000),
@@ -176,15 +197,18 @@ export default function CalendarView({ file, canWrite: _canWrite, goTo }) {
   const selectedDayEvents = selectedKey ? byDay.get(selectedKey) || NO_EVENTS : NO_EVENTS;
 
   function goToday() {
-    const now = startOfDay(new Date());
-    setMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+    const now = localToday();
+    setMonth(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
     setSelectedDay(now);
     setSelectedEvent(null);
     setMode("month");
   }
 
   function stepMonth(delta) {
-    setMonth((current) => new Date(current.getFullYear(), current.getMonth() + delta, 1));
+    setMonth(
+      (current) =>
+        new Date(Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + delta, 1)),
+    );
     setSelectedDay(null);
     setSelectedEvent(null);
   }
@@ -356,15 +380,15 @@ function MonthGrid({ month, byDay, todayKey, selectedKey, isMdUp, onPickDay }) {
         ))}
         {cells.map((cell) => {
           const key = dayKey(cell);
-          const inMonth = cell.getMonth() === month.getMonth()
-            && cell.getFullYear() === month.getFullYear();
+          const inMonth = cell.getUTCMonth() === month.getUTCMonth()
+            && cell.getUTCFullYear() === month.getUTCFullYear();
           if (!inMonth) {
             return (
               <div
                 key={key}
                 className={cn("rounded-chip border-2 border-primary/10 p-1 text-sm", height)}
               >
-                {cell.getDate()}
+                {cell.getUTCDate()}
               </div>
             );
           }
@@ -388,7 +412,7 @@ function MonthGrid({ month, byDay, todayKey, selectedKey, isMdUp, onPickDay }) {
                 isSelected && cn(SELECTED_BG, "text-primary"),
               )}
             >
-              <span className="text-sm">{cell.getDate()}</span>
+              <span className="text-sm">{cell.getUTCDate()}</span>
               {isMdUp ? (
                 <>
                   {dayEvents.slice(0, 2).map((event) => (

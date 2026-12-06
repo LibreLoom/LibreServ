@@ -24,11 +24,16 @@ pub enum MailbakError {
     )]
     CannotReachServer { host: String },
     /// The server presented a chain Luna does not trust. The fingerprint lets
-    /// the person trust this one certificate for this file.
+    /// the person trust this one certificate for this file, when the server is
+    /// one they run themselves. A known provider's server never offers that
+    /// bypass.
     #[error(
         "This server's certificate isn't from a company Luna trusts. If it is your own server, you can trust it."
     )]
-    CertificateNotTrusted { fingerprint: String },
+    CertificateNotTrusted {
+        fingerprint: String,
+        can_trust: bool,
+    },
     /// The server said NO to LOGIN.
     #[error(
         "The server said no. Check the password, and that it is an app password, not your usual one."
@@ -54,6 +59,18 @@ pub enum MailbakError {
     /// A sync or commit already holds the file.
     #[error("Luna is already working on this backup. Try again in a moment.")]
     Busy,
+    /// The person pressed Stop while this run was working.
+    #[error("This backup was stopped.")]
+    Cancelled,
+    /// The server answered one command with more bytes than Luna buffers.
+    /// The run stops, but the caller records the batch as skipped and moves
+    /// the folder's mark past it so the same batch is not retried forever.
+    #[error("the mail server sent an answer larger than Luna accepts")]
+    ReplyTooLarge,
+    /// The backup asked for more entries or bytes in one pass than Luna
+    /// reads. The work is deferred and picked up on a later pass.
+    #[error("This email backup is larger than Luna reads in one pass.")]
+    OverBudget,
     /// A failure Luna has no plain explanation for. The detail stays in
     /// `Display` for the log; [`MailbakError::message`] answers the person.
     #[error("{0}")]
@@ -75,7 +92,8 @@ impl MailbakError {
             Self::NotSetUp => "not_set_up",
             Self::NeedsReconnect => "needs_reconnect",
             Self::Busy => "busy",
-            Self::Internal(_) => "internal",
+            Self::Cancelled => "cancelled",
+            Self::ReplyTooLarge | Self::OverBudget | Self::Internal(_) => "internal",
         }
     }
 
@@ -92,8 +110,12 @@ impl MailbakError {
             | Self::AppPasswordsOff
             | Self::YahooUseAppPassword
             | Self::TokenExpired => StatusCode::UNAUTHORIZED,
-            Self::NotSetUp | Self::NeedsReconnect | Self::Busy => StatusCode::CONFLICT,
-            Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::NotSetUp | Self::NeedsReconnect | Self::Busy | Self::Cancelled => {
+                StatusCode::CONFLICT
+            }
+            Self::ReplyTooLarge | Self::OverBudget | Self::Internal(_) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
         }
     }
 
@@ -102,7 +124,15 @@ impl MailbakError {
     /// log and answer with a plain sentence here.
     pub fn message(&self) -> String {
         match self {
-            Self::Internal(_) => INTERNAL_ERROR_MSG.to_string(),
+            Self::ReplyTooLarge | Self::OverBudget | Self::Internal(_) => {
+                INTERNAL_ERROR_MSG.to_string()
+            }
+            Self::CertificateNotTrusted {
+                can_trust: false, ..
+            } => {
+                "Luna could not verify this server. Check that this Luna is online and its date is right."
+                    .to_string()
+            }
             _ => self.to_string(),
         }
     }
@@ -133,7 +163,7 @@ mod tests {
     use super::*;
 
     /// Every variant, with the code and status from the contract.
-    fn samples() -> [(MailbakError, &'static str, u16); 12] {
+    fn samples() -> [(MailbakError, &'static str, u16); 15] {
         [
             (
                 MailbakError::NoMailServers {
@@ -157,6 +187,7 @@ mod tests {
             (
                 MailbakError::CertificateNotTrusted {
                     fingerprint: "4F:A1".into(),
+                    can_trust: true,
                 },
                 "certificate_not_trusted",
                 502,
@@ -172,6 +203,9 @@ mod tests {
             (MailbakError::NotSetUp, "not_set_up", 409),
             (MailbakError::NeedsReconnect, "needs_reconnect", 409),
             (MailbakError::Busy, "busy", 409),
+            (MailbakError::Cancelled, "cancelled", 409),
+            (MailbakError::ReplyTooLarge, "internal", 500),
+            (MailbakError::OverBudget, "internal", 500),
             (MailbakError::Internal("disk full".into()), "internal", 500),
         ]
     }

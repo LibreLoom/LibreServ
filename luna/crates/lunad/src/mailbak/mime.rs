@@ -17,6 +17,9 @@
 //! - [`extract_ics`] reads the `text/calendar` parts into the event table.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+
+use base64::Engine;
 
 use mail_parser::{
     AddressList, Headers, Message as MimeMessage, MessageParser, MessagePart, PartKind, TextList,
@@ -127,7 +130,8 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
     };
     let headers = headers_of(&message);
     let text = text_of(&message);
-    let html = html_of(&message).map(|html| sanitize_html(&html));
+    let inline = inline_images(&message);
+    let html = html_of(&message).map(|html| sanitize_html_with_images(&html, &inline));
     let attachments = attachments_of(&message);
     let events = events_of(&message);
     let thread_key = thread_key(&headers);
@@ -249,9 +253,18 @@ fn part_bytes(part: MessagePart<'_>) -> Cow<'_, [u8]> {
 /// every other remote source (video, audio, backgrounds) is dropped as an
 /// attribute.
 ///
-/// `cid:` and relative images stay, because the frame resolves them from the
-/// message's own parts.
+/// `cid:` and relative images stay; [`parse`] replaces a `cid:` source whose
+/// part it found with an inline `data:` URI, so the frame never asks the
+/// network for a message's own image.
 pub fn sanitize_html(html: &str) -> String {
+    sanitize_html_with_images(html, &HashMap::new())
+}
+
+/// [`sanitize_html`] plus the message's own inline images, keyed by
+/// Content-ID. A `cid:` source with a match becomes a `data:` URI, so an
+/// inline logo renders without a network request; an unmatched one stays as
+/// it was and simply shows nothing.
+fn sanitize_html_with_images(html: &str, images: &HashMap<String, String>) -> String {
     let bytes = html.as_bytes();
     let mut budget = ScanBudget::new(bytes.len());
     let mut out = String::with_capacity(html.len());
@@ -326,7 +339,7 @@ pub fn sanitize_html(html: &str) -> String {
                 i = next;
             }
             _ => {
-                out.push_str(&scrub_tag(tag));
+                out.push_str(&scrub_tag(tag, images));
                 i = next;
             }
         }
@@ -550,6 +563,48 @@ fn attachment_of(part: MessagePart<'_>) -> Option<AttachmentMeta> {
         blake3: blake3::hash(&bytes).to_hex().to_string(),
         inline: part.is_inline(),
     })
+}
+
+/// Inline images the HTML body can render without asking the network. Keys
+/// are Content-IDs without their angle brackets; values are `data:` URIs.
+const MAX_INLINE_IMAGE_BYTES: usize = 1024 * 1024;
+const MAX_INLINE_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+
+fn inline_images(message: &MimeMessage<'_>) -> HashMap<String, String> {
+    let mut images = HashMap::new();
+    let mut total = 0usize;
+    for part in message.attachments() {
+        let mime = mime_type(&part);
+        if !mime.starts_with("image/") {
+            continue;
+        }
+        let Some(content_id) = part.content_id() else {
+            continue;
+        };
+        let key = content_id
+            .trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .to_string();
+        if key.is_empty() || images.contains_key(&key) {
+            continue;
+        }
+        let bytes = part_bytes(part);
+        if bytes.len() > MAX_INLINE_IMAGE_BYTES
+            || total.saturating_add(bytes.len()) > MAX_INLINE_TOTAL_BYTES
+        {
+            continue;
+        }
+        total += bytes.len();
+        images.insert(
+            key,
+            format!(
+                "data:{mime};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(&bytes)
+            ),
+        );
+    }
+    images
 }
 
 fn mime_type(part: &MessagePart<'_>) -> String {
@@ -1043,7 +1098,7 @@ fn attributes(tag: &str) -> Vec<Attr<'_>> {
     attrs
 }
 
-fn scrub_tag(tag: &str) -> String {
+fn scrub_tag(tag: &str, images: &HashMap<String, String>) -> String {
     let bytes = tag.as_bytes();
     let mut i = 1;
     if bytes.get(i) == Some(&b'/') {
@@ -1068,6 +1123,21 @@ fn scrub_tag(tag: &str) -> String {
         };
         let trimmed = value.trim();
         if is_script_url(trimmed) {
+            continue;
+        }
+        let cid = trimmed
+            .get(..4)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("cid:"))
+            .map(|_| &trimmed[4..]);
+        if lower == "src"
+            && let Some(cid) = cid
+            && let Some(data) = images.get(cid.trim().trim_start_matches('<').trim_end_matches('>'))
+        {
+            out.push(' ');
+            out.push_str(attr.name);
+            out.push_str("=\"");
+            out.push_str(data);
+            out.push('"');
             continue;
         }
         if matches!(lower.as_str(), "src" | "poster" | "background" | "data")
@@ -1202,7 +1272,12 @@ fn is_script_url(url: &str) -> bool {
 }
 
 /// Decode just enough HTML entities to see through a hidden URL scheme.
+///
+/// An entity name is short. The scan is bounded to a small window so a value
+/// made of thousands of bare `&` characters cannot make every `&` search the
+/// rest of the string (a quadratic stall on one crafted message).
 fn decode_entities(value: &str) -> String {
+    const MAX_ENTITY_BYTES: usize = 64;
     let mut out = String::with_capacity(value.len());
     let bytes = value.as_bytes();
     let mut i = 0usize;
@@ -1215,7 +1290,12 @@ fn decode_entities(value: &str) -> String {
             i += ch.len_utf8();
             continue;
         }
-        let Some(semicolon) = value[i..].find(';').map(|offset| i + offset) else {
+        let window_end = (i + 1 + MAX_ENTITY_BYTES).min(bytes.len());
+        let semicolon = bytes[i + 1..window_end]
+            .iter()
+            .position(|&byte| byte == b';')
+            .map(|offset| i + 1 + offset);
+        let Some(semicolon) = semicolon else {
             out.push('&');
             i += 1;
             continue;
@@ -1263,10 +1343,7 @@ mod tests {
         assert_eq!(export_eml(&packed), raw.to_vec());
         let frame = || zstd::stream::Decoder::new(&packed[..]).unwrap();
         assert!(decode_capped(frame(), 8).is_none());
-        assert_eq!(
-            decode_capped(frame(), 4096).unwrap(),
-            raw.to_vec()
-        );
+        assert_eq!(decode_capped(frame(), 4096).unwrap(), raw.to_vec());
         // A blob that is not zstd is assumed to already be the message.
         assert_eq!(export_eml(raw), raw.to_vec());
     }
@@ -1331,6 +1408,40 @@ mod tests {
         );
         assert!(!clean.contains("Maria"), "the signature is cut: {clean}");
         assert!(snippet(&parsed).chars().count() <= SNIPPET_CHARS);
+    }
+
+    #[test]
+    fn an_inline_image_is_rendered_from_the_message_itself() {
+        let raw = concat!(
+            "From: Maria <maria@chenbuilds.example>\r\n",
+            "To: Jo <jo@example.com>\r\n",
+            "Subject: Logo\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/related; boundary=\"m\"\r\n",
+            "\r\n",
+            "--m\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n",
+            "\r\n",
+            "<p>Hello <img src=\"cid:logo@chenbuilds\"></p>\r\n",
+            "--m\r\n",
+            "Content-Type: image/png\r\n",
+            "Content-ID: <logo@chenbuilds>\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "iVBORw0KGgo=\r\n",
+            "--m--\r\n",
+        );
+
+        let parsed = parse(raw.as_bytes());
+        let html = parsed.html.as_deref().expect("an HTML part");
+        assert!(
+            html.contains("data:image/png;base64,"),
+            "the inline image is embedded: {html}"
+        );
+        assert!(
+            !html.contains("cid:logo"),
+            "the cid URL is replaced: {html}"
+        );
     }
 
     #[test]
@@ -1615,5 +1726,12 @@ mod tests {
             parse(one.as_bytes()).thread_key,
             parse(two.as_bytes()).thread_key
         );
+    }
+
+    #[test]
+    fn bare_ampersands_do_not_scan_the_rest_of_the_value() {
+        let value = "&".repeat(100_000);
+        let decoded = decode_entities(&value);
+        assert_eq!(decoded.len(), value.len());
     }
 }

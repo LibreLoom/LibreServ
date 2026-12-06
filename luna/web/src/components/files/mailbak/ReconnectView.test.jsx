@@ -7,11 +7,13 @@ import ReconnectView from "./ReconnectView.jsx";
 const mocks = vi.hoisted(() => ({
   checkAddress: vi.fn(),
   setCredentials: vi.fn(),
+  setupTest: vi.fn(),
 }));
 
 vi.mock("./api.js", () => ({
   checkAddress: mocks.checkAddress,
   setCredentials: mocks.setCredentials,
+  setupTest: mocks.setupTest,
 }));
 
 const FILE = { driveId: "d1", path: "Fastmail.lunamailbak" };
@@ -52,8 +54,10 @@ function renderReconnect(props = {}) {
 beforeEach(() => {
   mocks.checkAddress.mockReset();
   mocks.setCredentials.mockReset();
+  mocks.setupTest.mockReset();
   mocks.checkAddress.mockResolvedValue(CHECK);
   mocks.setCredentials.mockResolvedValue({ ok: true });
+  mocks.setupTest.mockResolvedValue({ steps: [], folders: [] });
 });
 
 describe("ReconnectView", () => {
@@ -78,6 +82,46 @@ describe("ReconnectView", () => {
     await waitFor(() =>
       expect(mocks.setCredentials).toHaveBeenCalledWith(FILE, { password: "fresh-app-pass" }),
     );
+  });
+
+  it("starts a generic server with the details already saved", async () => {
+    renderReconnect({
+      status: {
+        ...STATUS,
+        signin: "password",
+        provider: "generic",
+        host: "mail.chenfamily.example",
+        port: 143,
+        security: "starttls",
+        username: "maria@chenfamily.example",
+      },
+    });
+
+    expect(
+      await screen.findByText(
+        "The server details saved with this backup. Change anything that is wrong.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Server")).toHaveValue("mail.chenfamily.example");
+    expect(screen.getByLabelText("Port")).toHaveValue(143);
+  });
+
+  it("does not save a password the server refused", async () => {
+    mocks.setupTest.mockRejectedValueOnce(
+      Object.assign(new Error("The server said no. Check the password."), {
+        code: "sign_in_refused",
+        data: { steps: [] },
+      }),
+    );
+    renderReconnect();
+
+    fireEvent.change(await screen.findByLabelText("App password"), {
+      target: { value: "wrong" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    expect(await screen.findByText(/server said no/i)).toBeInTheDocument();
+    expect(mocks.setCredentials).not.toHaveBeenCalled();
   });
 
   it("asks a Read-only person to get help instead of showing a form", () => {

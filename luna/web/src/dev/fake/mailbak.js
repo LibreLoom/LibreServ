@@ -446,7 +446,7 @@ function buildEvents(mb) {
 const MB = 1024 * 1024;
 
 const SUBSCRIPTIONS = [
-  { key: "news@dailybrief.example", name: "The Daily Brief", addr: "news@dailybrief.example", count: 1840, bytes: 212 * MB, last: null, ago: 2 * HOUR, unsubscribe_url: "https://example/unsub" },
+  { key: "dailybrief.example", name: "The Daily Brief", addr: "news@dailybrief.example", count: 1840, bytes: 212 * MB, last: null, ago: 2 * HOUR, unsubscribe_url: "https://example/unsub" },
   { key: "offers@shopright.example", name: "ShopRight Deals", addr: "offers@shopright.example", count: 1203, bytes: 388 * MB, last: null, ago: DAY + 2 * HOUR, unsubscribe_url: "https://shopright.example/unsubscribe" },
   { key: "hello@climbgym.example", name: "Climbing Gym", addr: "hello@climbgym.example", count: 311, bytes: 24 * MB, last: at(11, 20, 8, 0), ago: 0, unsubscribe_url: "https://climbgym.example/unsubscribe" },
   { key: "noreply@github.example", name: "GitHub notifications", addr: "noreply@github.example", count: 2790, bytes: 96 * MB, last: null, ago: 5 * HOUR, unsubscribe_url: null },

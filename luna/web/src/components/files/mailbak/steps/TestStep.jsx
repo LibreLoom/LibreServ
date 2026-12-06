@@ -44,7 +44,7 @@ function testBody(draft, trustFingerprint) {
 export default function TestStep({ value, onChange, ctx }) {
   const [steps, setSteps] = useState([]);
   const [failure, setFailure] = useState(null);
-  const [running, setRunning] = useState(ctx.mode === "wizard");
+  const [running, setRunning] = useState(ctx.mode === "wizard" || ctx.autoTest === true);
 
   const fileRef = useRef(ctx.file);
   fileRef.current = ctx.file;
@@ -77,6 +77,7 @@ export default function TestStep({ value, onChange, ctx }) {
         code: err?.code || "",
         message: apiErrorMessage(err, "The test didn't pass."),
         fingerprint: typeof data.fingerprint === "string" ? data.fingerprint : null,
+        canTrust: data.can_trust !== false,
       });
       onValidRef.current?.(false);
     } finally {
@@ -89,18 +90,19 @@ export default function TestStep({ value, onChange, ctx }) {
     setRunning(true);
     setFailure(null);
     setSteps([]);
-    // Keep the trusted pin in the draft so /setup/finish saves it; otherwise
-    // the first sync refuses the same certificate again.
-    if (trustFingerprint && modeRef.current === "wizard") {
+    // Keep the trusted pin in the draft so the save that follows stores it;
+    // otherwise the first sync refuses the same certificate again.
+    if (trustFingerprint) {
       onChangeRef.current?.({ trust_fingerprint: trustFingerprint });
     }
     perform(trustFingerprint);
   };
 
-  // The wizard tests as soon as the step opens; Settings asks first.
+  // The wizard tests as soon as the step opens; Settings asks first, unless
+  // the Account card's Test connection opened this as a test-only view.
   useEffect(() => {
-    if (ctx.mode === "wizard") perform();
-  }, [ctx.mode, perform]);
+    if (ctx.mode === "wizard" || ctx.autoTest === true) perform();
+  }, [ctx.mode, ctx.autoTest, perform]);
 
   const fingerprint = failure?.fingerprint || null;
   const showResults = running || steps.length > 0 || Boolean(fingerprint);
@@ -149,16 +151,19 @@ export default function TestStep({ value, onChange, ctx }) {
       {failure && !running && <SignInFailure error={failure.message} />}
 
       <div className="flex flex-wrap gap-2">
-        {failure?.code === "certificate_not_trusted" && fingerprint && (
-          <Button
-            variant="outline"
-            size="sm"
-            surface="secondary"
-            onClick={() => run(fingerprint)}
-          >
-            Trust this certificate
-          </Button>
-        )}
+        {failure?.code === "certificate_not_trusted" &&
+          fingerprint &&
+          failure.canTrust !== false &&
+          ctx.allowTrust !== false && (
+            <Button
+              variant="outline"
+              size="sm"
+              surface="secondary"
+              onClick={() => run(fingerprint)}
+            >
+              Trust this certificate
+            </Button>
+          )}
         {failure && (
           <Button variant="outline" size="sm" surface="secondary" onClick={() => run()}>
             Try again
@@ -181,6 +186,8 @@ TestStep.propTypes = {
     file: PropTypes.shape({ driveId: PropTypes.string, path: PropTypes.string }).isRequired,
     canWrite: PropTypes.bool,
     mode: PropTypes.oneOf(["wizard", "settings"]),
+    autoTest: PropTypes.bool,
+    allowTrust: PropTypes.bool,
     onValid: PropTypes.func,
     onTest: PropTypes.func,
   }).isRequired,

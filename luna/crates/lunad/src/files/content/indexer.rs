@@ -271,6 +271,9 @@ fn pass(
             store::retry_unavailable(&conn, drive_id, Format::Image)?;
         }
     }
+    // A backup stopped at its per-pass read budget is picked up here, with a
+    // fresh budget, instead of staying failed forever.
+    requeue_budget_deferred(&conn, drive_id)?;
     // Photo search can release camera photos to OCR, so a second round
     // reads those.
     let mut containers = Containers::default();
@@ -586,6 +589,9 @@ fn read_virtual(
     let entry = match tree.stat(inner) {
         Ok(Some(entry)) => entry,
         Ok(None) => return save(State::Skipped, "no longer in the backup", None),
+        Err(crate::mailbak::errors::MailbakError::OverBudget) => {
+            return save(State::Deferred, "read budget", None);
+        }
         Err(e) => return save(State::Failed, &format!("read: {e}"), None),
     };
     match entry.kind {
@@ -620,6 +626,9 @@ fn read_message(
     }
     let raw = match tree.read(inner) {
         Ok(raw) => raw,
+        Err(crate::mailbak::errors::MailbakError::OverBudget) => {
+            return save(State::Deferred, "read budget", None);
+        }
         Err(e) => return save(State::Failed, &format!("open: {e}"), None),
     };
     let parsed = mail::parse(&raw);
@@ -673,6 +682,9 @@ fn read_attachment(
     }
     let bytes = match tree.read(inner) {
         Ok(bytes) => bytes,
+        Err(crate::mailbak::errors::MailbakError::OverBudget) => {
+            return save(State::Deferred, "read budget", None);
+        }
         Err(e) => return save(State::Failed, &format!("open: {e}"), None),
     };
     let outcome = match extract_bytes(&bytes, format, &entry.name) {
@@ -815,6 +827,17 @@ fn ocr_wait_with(
 
 /// Photos that waited for Photos (or for photo search) get another
 /// look once that has caught up.
+/// Make entries stopped at the per-pass read budget pending again. Called
+/// once per pass, before the containers are opened.
+fn requeue_budget_deferred(conn: &Connection, drive_id: &str) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE content_docs SET version = 0
+         WHERE drive_id = ?1 AND state = 'deferred' AND detail = 'read budget'",
+        params![drive_id],
+    )?;
+    Ok(())
+}
+
 fn requeue_photos_deferred(conn: &Connection, drive_id: &str) -> anyhow::Result<()> {
     conn.execute(
         "UPDATE content_docs SET version = 0

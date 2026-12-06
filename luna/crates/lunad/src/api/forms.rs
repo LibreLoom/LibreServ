@@ -29,7 +29,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use serde::Deserialize;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::io::Write;
 use std::net::SocketAddr;
@@ -77,6 +78,26 @@ const FORM_DOC_VERSION: i64 = 4;
 
 /// A form is a hand-editable JSON file — refuse absurdly large ones.
 const MAX_FORM_BYTES: u64 = 1024 * 1024;
+
+/// A respondent gets the exact form they loaded for this long. The token is
+/// sealed to this Luna and bound to the link, so a version is not a reusable
+/// capability for another form.
+const FORM_VERSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
+/// Small clock allowance when checking a token's issue time.
+const FORM_VERSION_SKEW_SECS: i64 = 5 * 60;
+/// Snapshots live twice the token window, so a token issued near the end of
+/// the window still finds the file it names. The token itself still expires
+/// after [`FORM_VERSION_TTL_SECS`].
+const FORM_VERSION_SNAPSHOT_TTL_SECS: i64 = FORM_VERSION_TTL_SECS * 2;
+/// Folder inside the form's own files folder holding frozen versions.
+const FORM_VERSION_DIR: &str = ".versions";
+/// Cap the snapshots per form even if a form is edited very often. The byte
+/// cap matters more for a large form: a respondent cannot mint versions, but
+/// an editor scripting saves must not grow the folder without end.
+const FORM_VERSION_MAX_FILES: usize = 64;
+const FORM_VERSION_MAX_BYTES: u64 = 32 * 1024 * 1024;
+/// Seal purpose for a frozen form version.
+const FORM_VERSION_PURPOSE: &str = "form-version";
 /// Answer payloads are small — a long-text essay is still kilobytes.
 const RESPOND_BODY_BYTES: usize = 256 * 1024;
 /// One text answer, in bytes. Far past any real essay; a submission is not a
@@ -469,13 +490,25 @@ fn read_form_document(path: &FsPath) -> Result<Map<String, Value>, (StatusCode, 
             "This form file is too large for Luna to open.",
         ));
     }
-    let text = std::fs::read_to_string(path).map_err(|_| {
+    let bytes = std::fs::read(path).map_err(|_| {
         json_error(
             StatusCode::NOT_FOUND,
             "This form isn't available right now.",
         )
     })?;
-    let doc: Value = serde_json::from_str(&text).map_err(|_| {
+    parse_form_bytes(&bytes)
+}
+
+/// Parse and validate one form document, whether it came from the live file
+/// or from a frozen version snapshot.
+fn parse_form_bytes(bytes: &[u8]) -> Result<Map<String, Value>, (StatusCode, Json<Value>)> {
+    if bytes.len() > MAX_FORM_BYTES as usize {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "This form file is too large for Luna to open.",
+        ));
+    }
+    let doc: Value = serde_json::from_slice(bytes).map_err(|_| {
         json_error(
             StatusCode::BAD_REQUEST,
             "This form file is damaged. Ask the person who shared it to check it.",
@@ -497,6 +530,219 @@ fn read_form_document(path: &FsPath) -> Result<Map<String, Value>, (StatusCode, 
         ));
     }
     Ok(obj)
+}
+
+/// A signed reference to one frozen form document.
+#[derive(Debug, Serialize, Deserialize)]
+struct FormVersion {
+    link_id: String,
+    hash: String,
+    /// The form's payment tag at issue time. Empty when it had no key. A
+    /// payment route refuses an old version after the key changes.
+    form_tag: String,
+    issued_at: i64,
+}
+
+fn form_version_dir(form: &FormLoc) -> PathBuf {
+    form.files.join(FORM_VERSION_DIR)
+}
+
+fn form_version_gone() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::CONFLICT,
+        "This form changed. Reload it and try again.",
+    )
+}
+
+fn form_payment_changed() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::CONFLICT,
+        "This form's payment setup changed. Reload it and try again.",
+    )
+}
+
+fn internal_form_error() -> (StatusCode, Json<Value>) {
+    json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Luna could not open this form right now. Try again.",
+    )
+}
+
+/// Freeze one form document. The file is addressed by its own hash and is
+/// never overwritten; a missing or corrupt snapshot fails closed.
+fn save_form_version(
+    form: &FormLoc,
+    hash: &str,
+    bytes: &[u8],
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let dir = form_version_dir(form);
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        tracing::warn!(error = %e, path = %dir.display(), "could not create the form version folder");
+        internal_form_error()
+    })?;
+    let path = dir.join(format!("{hash}.json"));
+    if let Ok(meta) = std::fs::symlink_metadata(&path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(internal_form_error());
+    }
+    // Refresh an unchanged snapshot at most hourly, so a form that stays the
+    // same for a long time does not get pruned out from under a fresh token.
+    let fresh = std::fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age < std::time::Duration::from_secs(60 * 60));
+    if !fresh {
+        crate::secrets::write_private_file(&path, bytes).map_err(|e| {
+            tracing::warn!(error = %e, path = %path.display(), "could not write a form version");
+            internal_form_error()
+        })?;
+        // Prune on a write, not on every page load: a shared link can be
+        // fetched by anyone, and each fetch must not scan the folder.
+        prune_form_versions(&dir);
+    }
+    Ok(())
+}
+
+/// Best effort: drop snapshots past the retention window, then the oldest
+/// files above the per-form count or byte cap, always keeping the newest.
+/// The live version is re-saved on the next load.
+fn prune_form_versions(dir: &FsPath) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let cutoff = std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(
+        FORM_VERSION_SNAPSHOT_TTL_SECS as u64,
+    ));
+    let mut kept: Vec<(std::time::SystemTime, PathBuf, u64)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if cutoff.is_some_and(|cutoff| modified < cutoff) {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        kept.push((modified, path, meta.len()));
+    }
+    if kept.len() <= 1 {
+        return;
+    }
+    kept.sort_by_key(|(modified, _, _)| *modified);
+    let mut excess = kept.len().saturating_sub(FORM_VERSION_MAX_FILES);
+    let mut total: u64 = kept.iter().map(|(_, _, size)| size).sum();
+    for (_, path, size) in &kept {
+        if excess == 0 && total <= FORM_VERSION_MAX_BYTES {
+            break;
+        }
+        // Never remove the newest snapshot: its token is the one just issued.
+        if total <= *size && excess == 0 {
+            break;
+        }
+        let _ = std::fs::remove_file(path);
+        total = total.saturating_sub(*size);
+        excess = excess.saturating_sub(1);
+    }
+}
+
+/// A sealed token naming one frozen form version for one respond link.
+fn form_version_token(
+    state: &AppState,
+    link: &db::AccessLinkRow,
+    hash: &str,
+    form_tag: &str,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let payload = FormVersion {
+        link_id: link.id.clone(),
+        hash: hash.to_string(),
+        form_tag: form_tag.to_string(),
+        issued_at: crate::db::now_unix(),
+    };
+    let bytes = serde_json::to_vec(&payload).map_err(|_| internal_form_error())?;
+    let sealed =
+        crate::secrets::seal(&state.data_dir, FORM_VERSION_PURPOSE, &bytes).map_err(|e| {
+            tracing::warn!(error = %e, "could not seal a form version");
+            internal_form_error()
+        })?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sealed))
+}
+
+/// Open a token and check it belongs to this link and is still inside the
+/// seven-day window. A forged, expired or foreign token is `None`.
+fn open_form_version(
+    state: &AppState,
+    link: &db::AccessLinkRow,
+    token: &str,
+) -> Result<Option<FormVersion>, (StatusCode, Json<Value>)> {
+    let Ok(sealed) =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token.trim().as_bytes())
+    else {
+        return Ok(None);
+    };
+    let opened =
+        crate::secrets::open(&state.data_dir, FORM_VERSION_PURPOSE, &sealed).map_err(|e| {
+            tracing::warn!(error = %e, "could not open a form version token");
+            internal_form_error()
+        })?;
+    let Some(opened) = opened else {
+        return Ok(None);
+    };
+    let Ok(version) = serde_json::from_slice::<FormVersion>(&opened) else {
+        return Ok(None);
+    };
+    if version.link_id != link.id {
+        return Ok(None);
+    }
+    let now = crate::db::now_unix();
+    if version.issued_at > now.saturating_add(FORM_VERSION_SKEW_SECS)
+        || version.issued_at < now.saturating_sub(FORM_VERSION_TTL_SECS)
+    {
+        return Ok(None);
+    }
+    Ok(Some(version))
+}
+
+/// Load the frozen document a token names. The hash is checked against the
+/// bytes, so a changed snapshot is refused rather than trusted.
+fn load_form_version(
+    form: &FormLoc,
+    version: &FormVersion,
+) -> Result<Map<String, Value>, (StatusCode, Json<Value>)> {
+    let well_formed =
+        version.hash.len() == 64 && version.hash.bytes().all(|b| b.is_ascii_hexdigit());
+    if !well_formed {
+        return Err(form_version_gone());
+    }
+    let path = form_version_dir(form).join(format!("{}.json", version.hash));
+    let meta = std::fs::symlink_metadata(&path).map_err(|_| form_version_gone())?;
+    if meta.file_type().is_symlink() {
+        return Err(form_version_gone());
+    }
+    let bytes = std::fs::read(&path).map_err(|_| form_version_gone())?;
+    let actual = blake3::hash(&bytes).to_hex().to_string();
+    if actual != version.hash {
+        return Err(form_version_gone());
+    }
+    parse_form_bytes(&bytes)
+}
+
+/// The current form's payment tag, or empty when it has no usable key.
+fn current_form_payment_tag(state: &AppState, form: &FormLoc) -> String {
+    match load_payment_key(state, form) {
+        Ok(Some(stored))
+            if stripe_key::key_mode(stored.key.as_str()) != stripe_key::KeyMode::Invalid =>
+        {
+            payment_form_tag(&stored.form_tag)
+        }
+        Ok(_) => String::new(),
+        Err(error) => {
+            tracing::warn!(error = ?error, "could not read a form's payment key while freezing its version");
+            String::new()
+        }
+    }
 }
 
 /// Whether the form is still accepting answers. Missing `settings.collecting`
@@ -642,6 +888,12 @@ fn hard_closed_message(doc: &Map<String, Value>) -> Option<String> {
 /// restart cannot lose or restart the wait.
 const AUTO_DELETE_SETTLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
+/// Answers removed per purge transaction. A form may hold the whole 512 MiB
+/// quota; loading every old answer at once can abort the daemon on a thin
+/// client. A batch keeps the peak to one small group and lets the next sweep
+/// finish the rest.
+const AUTO_DELETE_BATCH: usize = 50;
+
 /// Has this form file been left alone for at least [`AUTO_DELETE_SETTLE`]?
 fn auto_delete_settled(path: &FsPath, now: std::time::SystemTime) -> bool {
     std::fs::metadata(path)
@@ -675,17 +927,30 @@ fn apply_auto_delete(form: &FormLoc, now: std::time::SystemTime) -> usize {
     let Ok(Some(mut store)) = open_store(&form.db) else {
         return 0;
     };
-    match store.purge_older_than(cutoff) {
-        Ok(removed) => {
-            for record in &removed {
-                let names = record_attachments(&doc, &response_json(record));
-                remove_attachments(&doc, &form.files, names.iter());
+    let mut removed_count = 0;
+    loop {
+        match store.purge_older_than(cutoff, AUTO_DELETE_BATCH) {
+            Ok(removed) if removed.is_empty() => {
+                if removed_count > 0 {
+                    store::remove_db_backup(&form.db);
+                }
+                return removed_count;
             }
-            removed.len()
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, path = %form.path.display(), "could not remove old form answers");
-            0
+            Ok(removed) => {
+                removed_count += removed.len();
+                for record in &removed {
+                    let names = record_attachments(&doc, &response_json(record));
+                    remove_attachments(&doc, &form.files, names.iter());
+                }
+                if removed.len() < AUTO_DELETE_BATCH {
+                    store::remove_db_backup(&form.db);
+                    return removed_count;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, path = %form.path.display(), "could not remove old form answers");
+                return removed_count;
+            }
         }
     }
 }
@@ -798,6 +1063,45 @@ fn strip_unsafe_publishable_keys(body: &mut Map<String, Value>) {
     }
 }
 
+/// A password question's starting answer is never published. The builder no
+/// longer offers one; this also covers a hand-edited form.
+fn strip_password_prefills(body: &mut Map<String, Value>) {
+    let Some(Value::Array(questions)) = body.get_mut("questions") else {
+        return;
+    };
+    for question in questions {
+        if let Some(obj) = question.as_object_mut()
+            && obj.get("type").and_then(Value::as_str) == Some("password")
+        {
+            obj.remove("prefill");
+        }
+    }
+}
+
+/// Can every payment question actually take money? It needs the saved secret
+/// key and the matching publishable key in the form document.
+fn payment_setup_ready(body: &Map<String, Value>, form_tag: &str) -> bool {
+    if form_tag.is_empty() {
+        return false;
+    }
+    let Some(Value::Array(questions)) = body.get("questions") else {
+        return false;
+    };
+    let mut payments = questions
+        .iter()
+        .filter(|question| question.get("type").and_then(Value::as_str) == Some("payment"))
+        .peekable();
+    if payments.peek().is_none() {
+        return false;
+    }
+    payments.all(|question| {
+        question
+            .pointer("/config/publishableKey")
+            .and_then(Value::as_str)
+            .is_some_and(stripe_key::publishable_key_ok)
+    })
+}
+
 /// `GET /s/{token}` for a respond link: hand the SPA the form document as
 /// `kind: "form"`. Never response data, never edit hashes — the form file
 /// doesn't contain them and we whitelist the envelope keys anyway. Call this
@@ -805,8 +1109,7 @@ fn strip_unsafe_publishable_keys(body: &mut Map<String, Value>) {
 pub fn public_form_document(
     state: &AppState,
     ip: &str,
-    drive_id: &str,
-    path: &str,
+    link: &db::AccessLinkRow,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     // Every open re-reads the answers to count them, so a page-refresh loop is
     // bounded per address like the answer routes themselves.
@@ -820,9 +1123,19 @@ pub fn public_form_document(
                 "Luna couldn't open this form right now. Try again.",
             )
         })?;
-        resolve_form(&conn, drive_id, path)?
+        resolve_form(&conn, &link.drive_id, &link.path)?
     };
-    let doc = read_form_document(&form.path)?;
+    let bytes = std::fs::read(&form.path).map_err(|_| {
+        json_error(
+            StatusCode::NOT_FOUND,
+            "This form isn't available right now.",
+        )
+    })?;
+    let doc = parse_form_bytes(&bytes)?;
+    let hash = blake3::hash(&bytes).to_hex().to_string();
+    save_form_version(&form, &hash, &bytes)?;
+    let form_tag = current_form_payment_tag(state, &form);
+    let form_version = form_version_token(state, link, &hash, &form_tag)?;
     let mut body = Map::new();
     for key in [
         "version",
@@ -837,6 +1150,7 @@ pub fn public_form_document(
         }
     }
     strip_unsafe_publishable_keys(&mut body);
+    strip_password_prefills(&mut body);
     let count = open_store_read(&form.db)?
         .map(|store| store.live_count())
         .transpose()
@@ -844,10 +1158,18 @@ pub fn public_form_document(
         .unwrap_or(0);
     let closed = hard_closed_message(&doc);
     let full = form_max_responses(&doc).is_some_and(|max| count >= max);
+    let has_payment = !question_ids_of_type(&doc, "payment").is_empty();
+    if closed.is_none() && has_payment && !payment_setup_ready(&body, &form_tag) {
+        return Err(json_error(
+            StatusCode::CONFLICT,
+            "This form isn't ready to take payments. Ask the person who shared it to finish the Stripe setup.",
+        ));
+    }
     Ok(Json(json!({
         "kind": "form",
         "permission": PERMISSION_RESPOND,
         "form": Value::Object(body),
+        "form_version": form_version,
         "accepting": closed.is_none(),
         "full": full,
         "closed_message": closed.unwrap_or_else(|| {
@@ -1224,7 +1546,7 @@ async fn member_form_sqlite(
     );
     h.insert(
         header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=\"answers.sqlite\""),
+        export_attachment(&form.path, "sqlite"),
     );
     h.insert(
         header::HeaderName::from_static("x-form-revision"),
@@ -1892,6 +2214,39 @@ fn no_store_headers(mut res: Response) -> Response {
 /// A single download is capped so one export cannot exhaust a 2 GiB box.
 const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
 
+/// A per-form download name: the form's file stem, kept to plain ASCII, then
+/// the export kind. A folder with several forms no longer fills with
+/// `answers (1).csv`.
+fn export_file_name(form_path: &FsPath, extension: &str) -> String {
+    let stem = form_path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy())
+        .unwrap_or_default();
+    let mut safe = String::with_capacity(stem.len());
+    for ch in stem.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+            safe.push(ch);
+        } else {
+            safe.push('-');
+        }
+    }
+    let safe = safe.trim_matches(|ch| ch == '-' || ch == '.');
+    let stem = if safe.is_empty() {
+        "form"
+    } else {
+        &safe[..safe.len().min(60)]
+    };
+    format!("{stem}-responses.{extension}")
+}
+
+fn export_attachment(form_path: &FsPath, extension: &str) -> HeaderValue {
+    HeaderValue::from_str(&format!(
+        "attachment; filename=\"{}\"",
+        export_file_name(form_path, extension)
+    ))
+    .unwrap_or_else(|_| HeaderValue::from_static("attachment"))
+}
+
 /// CSV or JSONL download of every live answer. The CSV columns follow the
 /// form document; removed questions keep their answers in JSONL but have no
 /// label here. Large exports are bounded by the form's storage quota.
@@ -1909,13 +2264,27 @@ fn export_response(
     };
     let jsonl = format.is_some_and(|f| f.eq_ignore_ascii_case("jsonl"));
     if jsonl {
+        let total = store.live_count().map_err(|_| answers_io_err())? as usize;
+        let today = local_ymd(crate::db::now_unix());
         let mut out = Vec::new();
-        store.export_jsonl(&mut out).map_err(|_| answers_io_err())?;
-        if out.len() > MAX_EXPORT_BYTES {
-            return Err(json_error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "This form is too large for one download. Delete some answers and try again.",
-            ));
+        let mut offset = 0usize;
+        while offset < total {
+            let page = store.page(offset, 500).map_err(|_| answers_io_err())?;
+            if page.is_empty() {
+                break;
+            }
+            offset += page.len();
+            for rec in query.retain(page, &today) {
+                serde_json::to_writer(&mut out, &response_json(&rec))
+                    .map_err(|_| answers_io_err())?;
+                out.push(b'\n');
+            }
+            if out.len() > MAX_EXPORT_BYTES {
+                return Err(json_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "This form is too large for one download. Delete some answers and try again.",
+                ));
+            }
         }
         let mut res = axum::response::Response::new(axum::body::Body::from(out));
         res.headers_mut().insert(
@@ -1924,13 +2293,13 @@ fn export_response(
         );
         res.headers_mut().insert(
             header::CONTENT_DISPOSITION,
-            HeaderValue::from_static("attachment; filename=\"answers.jsonl\""),
+            export_attachment(form_path, "jsonl"),
         );
         return Ok(no_store_headers(res));
     }
 
     let doc = read_form_document(form_path)?;
-    let questions: Vec<(String, String, Value)> = form_questions(&doc)
+    let mut questions: Vec<(String, String, Value)> = form_questions(&doc)
         .into_iter()
         .filter(|q| is_input_item(q))
         .filter_map(|q| {
@@ -1943,6 +2312,15 @@ fn export_response(
             Some((id, label, q.clone()))
         })
         .collect();
+    // A question removed from the form still has answers in old responses.
+    // Keep its column instead of dropping it from every export.
+    let known: Vec<String> = questions.iter().map(|(id, _, _)| id.clone()).collect();
+    for id in store
+        .unknown_question_ids(&known)
+        .map_err(|_| answers_io_err())?
+    {
+        questions.push((id.clone(), format!("Removed question ({id})"), Value::Null));
+    }
     let total = store.live_count().map_err(|_| answers_io_err())? as usize;
     let today = local_ymd(crate::db::now_unix());
     // The table, header first, holding only the rows the query keeps.
@@ -2008,7 +2386,7 @@ fn export_response(
         );
         res.headers_mut().insert(
             header::CONTENT_DISPOSITION,
-            HeaderValue::from_static("attachment; filename=\"answers.xlsx\""),
+            export_attachment(form_path, "xlsx"),
         );
         return Ok(no_store_headers(res));
     }
@@ -2025,7 +2403,7 @@ fn export_response(
     );
     res.headers_mut().insert(
         header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=\"answers.csv\""),
+        export_attachment(form_path, "csv"),
     );
     Ok(no_store_headers(res))
 }
@@ -2405,26 +2783,92 @@ fn answers_payload_len(answers: &Map<String, Value>) -> usize {
         .unwrap_or(usize::MAX)
 }
 
+/// The size and shape limits shared by submit and the payment-intent
+/// preflight. Both must refuse the same answers, or a respondent can pay for
+/// an answer the save will not take.
+fn check_answer_limits(answers: &Map<String, Value>) -> Result<(), (StatusCode, Json<Value>)> {
+    if answers.len() > MAX_ANSWER_KEYS
+        || !answers
+            .values()
+            .all(|value| answer_value_ok(value) || answer_object_ok(value))
+    {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Some answers are in a shape Luna can't store. Try again.",
+        ));
+    }
+    if answers_payload_len(answers) > MAX_ANSWER_PAYLOAD_BYTES {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Those answers are too long to save. Shorten them and try again.",
+        ));
+    }
+    Ok(())
+}
+
 /// `can_attach` decides whether this respondent may name a file in a file
 /// answer (their own pending upload, or one already on the answer they're
 /// editing). `None` skips that check — shape only.
+/// The flow states for `answers`, after removing answers to questions the
+/// flow hides, disables or never reaches. Variables are recomputed each round,
+/// so an answer that only exists to hide a required question cannot keep doing
+/// it. The set only shrinks, so this settles in at most one round per answer.
+fn visible_answers(
+    doc: &Map<String, Value>,
+    answers: &mut Map<String, Value>,
+    today: &str,
+) -> std::collections::HashMap<String, logic::QuestionState> {
+    let owned = form_questions(doc);
+    let defs = doc
+        .get("variables")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let max_rounds = answers.len().saturating_add(1);
+    let mut rounds = 0;
+    let mut states;
+    loop {
+        let variables = formula::evaluate_variables(defs, answers, today);
+        states = logic::compute_flow(&owned, answers, &variables, today);
+        let before = answers.len();
+        answers.retain(|id, _| {
+            states
+                .get(id.as_str())
+                .is_none_or(|state| state.visible && state.enabled)
+        });
+        rounds += 1;
+        if answers.len() == before || rounds >= max_rounds {
+            break;
+        }
+    }
+    let variables = formula::evaluate_variables(defs, answers, today);
+    logic::compute_flow(&owned, answers, &variables, today)
+}
+
 #[cfg(test)]
 fn validate_answers(
     doc: &Map<String, Value>,
     answers: &Map<String, Value>,
     can_attach: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    check_answers(doc, answers, can_attach, false)
+    let mut answers = answers.clone();
+    check_answers(doc, &mut answers, can_attach, false, true)
 }
 
 /// [`validate_answers`], with `awaiting_payment` set while the respondent has
 /// not paid yet (the payment intent route). A visible payment question is then
 /// not required, and a payment answer is not checked as paid.
+///
+/// Hidden, unreachable or disabled answers are removed before variables are
+/// evaluated. A crafted submit could otherwise send an answer to a hidden
+/// question, let a variable read it, and hide a required question or a
+/// payment. The client already sends only shown, enabled answers.
 fn check_answers(
     doc: &Map<String, Value>,
-    answers: &Map<String, Value>,
+    answers: &mut Map<String, Value>,
     can_attach: Option<&dyn Fn(&str) -> bool>,
     awaiting_payment: bool,
+    enforce_required: bool,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     let owned = form_questions(doc);
     let known: std::collections::HashMap<&str, &Value> = owned
@@ -2436,17 +2880,9 @@ fn check_answers(
     // cost them everything they typed.
     debug_assert!(answers.keys().all(|k| known.contains_key(k.as_str())));
     let today = local_ymd(crate::db::now_unix());
-    // Variables are computed once from every answer, then read by the
-    // conditions in `compute_flow`, the same way the browser does it.
-    let variable_defs = doc
-        .get("variables")
-        .and_then(|v| v.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let variables = formula::evaluate_variables(variable_defs, answers, &today);
     // `compute_flow` also hides every block on a page the respondent never
     // reaches, so `visible` below already means "reachable".
-    let states = logic::compute_flow(&owned, answers, &variables, &today);
+    let states = visible_answers(doc, answers, &today);
     for question in &owned {
         let Some(id) = question.get("id").and_then(|i| i.as_str()) else {
             continue;
@@ -2478,8 +2914,10 @@ fn check_answers(
         let payment_due = qtype == "payment" && !awaiting_payment;
         // While the respondent is on the way to paying, the payment itself
         // is never what is missing, even when the form marks it required.
-        let required = state.required && !(qtype == "payment" && awaiting_payment);
-        let enforced = state.visible && state.enabled && (required || payment_due);
+        let required =
+            enforce_required && state.required && !(qtype == "payment" && awaiting_payment);
+        let enforced =
+            state.visible && state.enabled && (required || (enforce_required && payment_due));
         let value = answers.get(id);
         let answered = is_answered(question, value);
         if enforced && !answered {
@@ -2656,11 +3094,27 @@ async fn verify_new_payment(
     form: &FormLoc,
     doc: &Map<String, Value>,
     answers: &Map<String, Value>,
+    fallback_payment: Option<&str>,
 ) -> Result<Option<String>, (StatusCode, Json<Value>)> {
     let shown = visible_payments(doc, answers);
-    let question = match shown.as_slice() {
-        [] => return Ok(None),
-        [only] => *only,
+    let (question, payment_id) = match shown.as_slice() {
+        [] => match fallback_payment {
+            // The owner removed the payment question while the person was
+            // paying. The intent still belongs to this form; keep it.
+            Some(payment) => (None, payment.to_string()),
+            None => return Ok(None),
+        },
+        [only] => {
+            let question = *only;
+            let question_id = question.get("id").and_then(Value::as_str).unwrap_or("");
+            let payment = answers
+                .get(question_id)
+                .and_then(Value::as_str)
+                .filter(|id| is_payment_id(id))
+                .ok_or_else(could_not_confirm)?
+                .to_string();
+            (Some(question), payment)
+        }
         _ => {
             return Err(json_error(
                 StatusCode::BAD_REQUEST,
@@ -2668,20 +3122,6 @@ async fn verify_new_payment(
             ));
         }
     };
-    let question_id = question.get("id").and_then(Value::as_str).unwrap_or("");
-    let payment_id = answers
-        .get(question_id)
-        .and_then(Value::as_str)
-        .filter(|id| is_payment_id(id))
-        .ok_or_else(could_not_confirm)?
-        .to_string();
-    // The price comes from the answers that are shown, as the intent route
-    // works it out. Hidden answers are kept on the response but never priced.
-    let mut priced = answers.clone();
-    drop_hidden_answers(doc, &mut priced);
-    let today = local_ymd(crate::db::now_unix());
-    let (amount, currency) = payment_amount(question, doc, &priced, &today)
-        .map_err(|message| json_error(StatusCode::BAD_REQUEST, message))?;
     let stored = load_payment_key(state, form)?
         .filter(|s| stripe_key::key_mode(s.key.as_str()) != stripe_key::KeyMode::Invalid)
         .ok_or_else(no_payment_key)?;
@@ -2696,11 +3136,91 @@ async fn verify_new_payment(
         tracing::warn!(error = ?err, "could not fetch a form payment");
         could_not_confirm()
     })?;
-    stripe::check_intent(&intent, amount, &currency, &tag).map_err(|why| {
-        tracing::warn!(reason = ?why, "a form payment did not match its form");
+    if let Some(question) = question {
+        // The price comes from the answers that are shown, as the intent route
+        // works it out. Hidden answers are kept on the response but never
+        // priced.
+        let mut priced = answers.clone();
+        drop_hidden_answers(doc, &mut priced);
+        let today = local_ymd(crate::db::now_unix());
+        let (amount, currency) = payment_amount(question, doc, &priced, &today)
+            .map_err(|message| json_error(StatusCode::BAD_REQUEST, message))?;
+        stripe::check_intent(&intent, amount, &currency, &tag).map_err(|why| {
+            tracing::warn!(reason = ?why, "a form payment did not match its form");
+            could_not_confirm()
+        })?;
+    } else if intent.status != "succeeded" || intent.form.as_deref() != Some(tag.as_str()) {
+        return Err(could_not_confirm());
+    }
+    Ok(Some(payment_id))
+}
+
+/// Check the payment a saved response was made with before an edit writes new
+/// answers. The price is recomputed from the edited answers; a change that no
+/// longer matches the charge is refused instead of silently underpaying.
+async fn verify_saved_payment(
+    state: &AppState,
+    link: &db::AccessLinkRow,
+    form: &FormLoc,
+    doc: &Map<String, Value>,
+    answers: &Map<String, Value>,
+    payment_id: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if !is_payment_id(payment_id) {
+        return Err(could_not_confirm());
+    }
+    // The durable row is per form path. A copied form carries the same sealed
+    // key and tag, but it must not reuse the original's saved payment.
+    let recorded = {
+        let conn = state.db.lock().map_err(|_| index_busy())?;
+        crate::db::get_form_payment(&conn, payment_id).map_err(|_| save_err())?
+    };
+    let Some(recorded) = recorded else {
+        return Err(could_not_confirm());
+    };
+    if recorded.drive_id != link.drive_id || recorded.path != link.path {
+        return Err(could_not_confirm());
+    }
+    let stored = load_payment_key(state, form)?
+        .filter(|s| stripe_key::key_mode(s.key.as_str()) != stripe_key::KeyMode::Invalid)
+        .ok_or_else(no_payment_key)?;
+    let tag = payment_form_tag(&stored.form_tag);
+    let key = stored.key;
+    let fetch_id = payment_id.to_string();
+    let fetched =
+        tokio::task::spawn_blocking(move || stripe::fetch_intent(key.as_str(), &fetch_id))
+            .await
+            .map_err(|_| could_not_confirm())?;
+    let intent = fetched.map_err(|err| {
+        tracing::warn!(error = ?err, "could not fetch a saved form payment");
         could_not_confirm()
     })?;
-    Ok(Some(payment_id))
+    let shown = visible_payments(doc, answers);
+    if let [only] = shown.as_slice() {
+        let question = *only;
+        let mut priced = answers.clone();
+        drop_hidden_answers(doc, &mut priced);
+        let today = local_ymd(crate::db::now_unix());
+        let (amount, currency) = payment_amount(question, doc, &priced, &today)
+            .map_err(|message| json_error(StatusCode::BAD_REQUEST, message))?;
+        stripe::check_intent(&intent, amount, &currency, &tag).map_err(|why| {
+            if matches!(
+                why,
+                stripe::PayCheck::AmountChanged | stripe::PayCheck::CurrencyChanged
+            ) {
+                json_error(
+                    StatusCode::BAD_REQUEST,
+                    "This change changes the price. Start a new payment.",
+                )
+            } else {
+                tracing::warn!(reason = ?why, "a saved form payment did not match its form");
+                could_not_confirm()
+            }
+        })?;
+    } else if intent.status != "succeeded" || intent.form.as_deref() != Some(tag.as_str()) {
+        return Err(could_not_confirm());
+    }
+    Ok(())
 }
 
 /// The answer to a paid submit whose payment a response already holds. Only
@@ -2804,6 +3324,10 @@ struct RespondSubmit {
     edit_token: Option<String>,
     /// Present when the respondent is re-editing a known response.
     response_id: Option<String>,
+    /// The frozen form the browser loaded. When present, answers are checked
+    /// against this version, not the current file.
+    #[serde(default)]
+    form_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2857,9 +3381,27 @@ async fn respond_submit_inner(
         resolve_form(&conn, &link.drive_id, &link.path)?
     };
     let form_path = form.path.clone();
-    let doc = read_form_document(&form_path)?;
-    if let Some(message) = hard_closed_message(&doc) {
-        return Err(json_error(StatusCode::FORBIDDEN, message));
+    let current_doc = read_form_document(&form_path)?;
+    let version = match body
+        .form_version
+        .as_deref()
+        .filter(|token| !token.trim().is_empty())
+    {
+        Some(token) => match open_form_version(state, link, token)? {
+            Some(version) => Some(version),
+            None => return Err(form_version_gone()),
+        },
+        None => None,
+    };
+    let doc = match &version {
+        Some(version) => load_form_version(&form, version)?,
+        None => current_doc.clone(),
+    };
+    if let Some(version) = &version
+        && !version.form_tag.is_empty()
+        && current_form_payment_tag(state, &form) != version.form_tag
+    {
+        return Err(form_payment_changed());
     }
     let allow_edits = form_allows_edits(&doc);
     // When the form disallows changes, anything that smells like an edit —
@@ -2880,6 +3422,16 @@ async fn respond_submit_inner(
             "This form doesn't let you change answers after you send them.",
         ));
     }
+    // Keep the payment id even if the owner removed its question: the charge
+    // already happened, and the response must still record it.
+    let fallback_payment = body.answers.as_object().and_then(|map| {
+        map.values().find_map(|value| {
+            value
+                .as_str()
+                .filter(|text| is_payment_id(text))
+                .map(str::to_string)
+        })
+    });
     let mut answers = match body.answers {
         Value::Object(map) => map,
         _ => {
@@ -2889,23 +3441,9 @@ async fn respond_submit_inner(
             ));
         }
     };
-    if answers.len() > MAX_ANSWER_KEYS
-        || !answers
-            .values()
-            .all(|v| answer_value_ok(v) || answer_object_ok(v))
-    {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "Some answers are in a shape Luna can't store. Try again.",
-        ));
-    }
+    check_answer_limits(&answers)?;
     keep_known_answers(&doc, &mut answers);
-    if answers_payload_len(&answers) > MAX_ANSWER_PAYLOAD_BYTES {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "Those answers are too long to save. Shorten them and try again.",
-        ));
-    }
+    check_answer_limits(&answers)?;
 
     // A presented secret only ever identifies an existing answer to amend —
     // a new submission always gets a fresh server-minted secret, so a client
@@ -2933,6 +3471,11 @@ async fn respond_submit_inner(
     };
     if let Some(rec) = &pre_edit {
         keep_saved_payment(&doc, &mut answers, rec.payment_id.as_deref());
+        // Refuse an edit to a closed form before re-checking its payment: the
+        // owner stopped collecting, so a saved paid answer stays as it was.
+        if let Some(message) = hard_closed_message(&current_doc) {
+            return Err(json_error(StatusCode::FORBIDDEN, message));
+        }
     }
     // A paid response that is already saved answers a retry before anything
     // else: its attachments moved out of the pending folder the first time,
@@ -2950,14 +3493,35 @@ async fn respond_submit_inner(
         .unwrap_or_default();
     let pre_can_attach =
         |name: &str| pre_previous.contains(name) || regular_file(&pending.join(name));
-    // An edit never pays again: its payment answer is set from the saved
-    // response above, and a response saved without one has none to ask for.
-    check_answers(&doc, &answers, Some(&pre_can_attach), pre_edit.is_some())?;
-    let verified_payment = if pre_edit.is_some() {
-        None
+    // An edit keeps the payment its saved response already holds, and the
+    // check below re-verifies that charge against the edited price.
+    check_answers(
+        &doc,
+        &mut answers,
+        Some(&pre_can_attach),
+        pre_edit.is_some(),
+        true,
+    )?;
+    let verified_payment = if let Some(saved) = &pre_edit {
+        match saved.payment_id.as_deref() {
+            Some(payment) => {
+                verify_saved_payment(state, link, &form, &doc, &answers, payment).await?;
+                Some(payment.to_string())
+            }
+            None => None,
+        }
     } else {
-        verify_new_payment(state, &form, &doc, &answers).await?
+        verify_new_payment(state, &form, &doc, &answers, fallback_payment.as_deref()).await?
     };
+    // A new Stripe-confirmed response is the one exception to "not
+    // collecting": the money has already moved. An edit is not an exception:
+    // the owner has stopped collecting, so even a paid saved response stays
+    // as it was sent.
+    if let Some(message) = hard_closed_message(&current_doc)
+        && (pre_edit.is_some() || verified_payment.is_none())
+    {
+        return Err(json_error(StatusCode::FORBIDDEN, message));
+    }
     // Cap check, secret match, attachment claim and write are one step under
     // this form's lock. Other forms never wait on it.
     let (response_id, edit_token, is_new, revision, generated) = {
@@ -2994,11 +3558,11 @@ async fn respond_submit_inner(
         // the form is full, so only a payment started earlier gets past it.
         if is_new
             && verified_payment.is_none()
-            && let Some(max) = form_max_responses(&doc)
+            && let Some(max) = form_max_responses(&current_doc)
         {
             let live = store.live_count().map_err(|_| save_err())?;
             if live >= max {
-                return Err(json_error(StatusCode::FORBIDDEN, full_text(&doc)));
+                return Err(json_error(StatusCode::FORBIDDEN, full_text(&current_doc)));
             }
         }
         let (response_id, edit_hash, edit_token) = match editing_id.clone() {
@@ -3027,7 +3591,13 @@ async fn respond_submit_inner(
         }
         let can_attach =
             |name: &str| previous_files.contains(name) || regular_file(&pending.join(name));
-        check_answers(&doc, &answers, Some(&can_attach), editing.is_some())?;
+        check_answers(
+            &doc,
+            &mut answers,
+            Some(&can_attach),
+            editing.is_some(),
+            true,
+        )?;
         let new_files = attachments_in(&doc, &answers);
         claims_fit_questions(&doc, &answers, &previous_files, &pending)?;
         check_form_room(&form, answers_payload_len(&answers) as u64)?;
@@ -3104,10 +3674,16 @@ async fn respond_submit_inner(
             return Err(save_err());
         }
         if let Some(existing) = replayed {
+            if let Some(payment) = verified_payment.as_deref() {
+                link_form_payment(state, payment, &existing);
+            }
             // The attachments this retry claimed belong to no saved answer,
             // so they go back to waiting and expire with the rest.
             release(&claimed);
             return replay_response(&store, &doc, &existing, &answers);
+        }
+        if let Some(payment) = verified_payment.as_deref() {
+            link_form_payment(state, payment, &response_id);
         }
         // An edit that swapped or removed a file drops the old one.
         let dropped: Vec<String> = previous_files.difference(&new_files).cloned().collect();
@@ -3766,10 +4342,13 @@ type PickedUpload = (String, Vec<u8>);
 /// and unsent uploads — stays under the form quota, and the drive keeps a
 /// reserve.
 fn check_form_room(form: &FormLoc, incoming: u64) -> Result<(), (StatusCode, Json<Value>)> {
+    // Pending uploads are anonymous and expire; counting them here let one
+    // visitor's half-finished attempt close the form for everyone. The pending
+    // folder has its own byte cap, and a claimed attachment is counted once it
+    // lands in the form's files folder.
     let used = store::live_bytes(&form.db)
         .saturating_add(store::backup_bytes(&form.db))
-        .saturating_add(dir_file_bytes(&form.files))
-        .saturating_add(dir_file_bytes(&form.files.join(PENDING_DIR)));
+        .saturating_add(dir_file_bytes(&form.files));
     check_quota(form, used, incoming)
 }
 
@@ -3988,6 +4567,25 @@ async fn member_form_file(
     if question_images(&doc).contains(name) {
         return serve_form_file(&form, name);
     }
+    // A file answer is part of reading the answers, so Read access is enough.
+    // Only a name that really appears in an answer is served this way; any
+    // other file in the form folder still needs Write.
+    let file_questions: Vec<String> = form_questions(&doc)
+        .into_iter()
+        .filter(|question| {
+            matches!(
+                question.get("type").and_then(Value::as_str),
+                Some("file" | "multi_file" | "signature")
+            )
+        })
+        .filter_map(|question| question.get("id").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    if let Ok(Some(store)) = open_store_read(&form.db)
+        && store.has_attachment(name, &file_questions).unwrap_or(false)
+    {
+        return serve_form_file(&form, name);
+    }
     let form = member_managed_form(&state, &user, &q.drive_id, &q.path)?;
     serve_form_file(&form, name)
 }
@@ -4098,6 +4696,23 @@ fn save_payment_key(
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "That does not look like a Stripe key. It should start with rk_live_ or rk_test_.",
+        ));
+    }
+    // The browser key on the payment question must be the same mode as the
+    // secret key, or the card widget cannot confirm the intent this Luna makes.
+    let doc = read_form_document(&form.path)?;
+    if let Some(publishable) = form_questions(&doc)
+        .into_iter()
+        .find(|question| question.get("type").and_then(Value::as_str) == Some("payment"))
+        .and_then(|question| question.pointer("/config/publishableKey"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|key| stripe_key::publishable_key_ok(key))
+        && stripe_key::publishable_mode(publishable) != stripe_key::key_mode(key)
+    {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "That Stripe key is for a different mode than the publishable key on this form. Use the matching test or live key.",
         ));
     }
     {
@@ -4297,6 +4912,104 @@ fn payment_form_tag(form_tag: &str) -> String {
         .to_string()
 }
 
+/// Record a Stripe intent before the respondent can pay it. The row is the
+/// durable part: a closed, filled or even deleted form cannot lose the charge.
+fn link_form_payment(state: &AppState, intent_id: &str, response_id: &str) {
+    let Ok(conn) = state.db.lock() else {
+        return;
+    };
+    if let Err(error) =
+        crate::db::set_form_payment_response(&conn, intent_id, response_id, "succeeded")
+    {
+        tracing::warn!(error = %error, "could not tie a form payment to its response");
+    }
+}
+
+fn record_form_payment(
+    state: &AppState,
+    drive_id: &str,
+    path: &str,
+    intent: &stripe::Intent,
+    tag: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let now = crate::db::now_unix();
+    let payment = crate::db::FormPayment {
+        intent_id: intent.id.clone(),
+        form_tag: tag.to_string(),
+        drive_id: drive_id.to_string(),
+        path: path.to_string(),
+        amount: intent.amount,
+        currency: intent.currency.clone(),
+        status: intent.status.clone(),
+        response_id: None,
+        created_at: now,
+        updated_at: now,
+    };
+    let conn = state.db.lock().map_err(|_| index_busy())?;
+    crate::db::save_form_payment(&conn, &payment).map_err(|error| {
+        tracing::warn!(error = %error, "could not record a form payment");
+        save_err()
+    })
+}
+
+/// Where Stripe sends a redirect payment method back to. The form page
+/// rehydrates the saved intent and finishes the answer.
+fn payment_return_url(
+    headers: &HeaderMap,
+    token: &str,
+    secure: bool,
+    session: Option<&str>,
+) -> Option<String> {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())?
+        .trim();
+    if host.is_empty()
+        || host.bytes().any(|byte| {
+            matches!(
+                byte,
+                b'/' | b'\\' | b'?' | b'#' | b' ' | b'\t' | b'\r' | b'\n'
+            )
+        })
+    {
+        return None;
+    }
+    let scheme = if secure { "https" } else { "http" };
+    let mut url = format!(
+        "{scheme}://{host}/s/{}?payment_return=1",
+        urlencoding_encode(token)
+    );
+    if let Some(session) = session.filter(|value| payment_session_ok(value)) {
+        url.push_str("&payment_session=");
+        url.push_str(&urlencoding_encode(session));
+    }
+    Some(url)
+}
+
+/// A tab's payment-session name: a short opaque token the browser made. It is
+/// not a secret, only a storage namespace, so a plain charset is enough.
+fn payment_session_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// The token is URL-safe already; this keeps a hand-made link from breaking
+/// the return URL without pulling in a new dependency.
+fn urlencoding_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 /// True when the request reached Luna over https, or the page was opened on
 /// this machine (`localhost`), where a secure page is not needed to try a payment.
 fn payment_link_is_secure(headers: &HeaderMap) -> bool {
@@ -4341,6 +5054,14 @@ struct PaymentIntentBody {
     /// open at the same price, it is handed back instead of starting a second.
     #[serde(default)]
     intent_id: Option<String>,
+    /// The frozen form the browser loaded, so the price is the one it showed.
+    #[serde(default)]
+    form_version: Option<String>,
+    /// A random name for this tab's saved payments. The Stripe return URL
+    /// carries it, so a redirect payment finds its intent even if the tab's
+    /// session storage did not survive the trip.
+    #[serde(default)]
+    payment_session: Option<String>,
 }
 
 /// `POST /s/{token}/payment-intent` — start a Stripe payment for this respond
@@ -4359,14 +5080,116 @@ async fn respond_payment_intent(
         Ok((link, proof)) => {
             let ip = respondent_ip(&addr, &headers);
             let secure = payment_link_is_secure(&headers);
-            let res =
-                payment_intent_inner(&state, &ip, &link, secure, body.answers, body.intent_id)
-                    .await
-                    .map(IntoResponse::into_response);
+            let return_url =
+                payment_return_url(&headers, &token, secure, body.payment_session.as_deref());
+            let res = payment_intent_inner(
+                &state,
+                &ip,
+                &link,
+                secure,
+                body.answers,
+                body.intent_id,
+                body.form_version,
+                return_url,
+            )
+            .await
+            .map(IntoResponse::into_response);
             (link.id.clone(), proof, res)
         }
     };
     crate::api::access::finish_public(res, &link_id, proof, &headers)
+}
+
+/// A fresh payment is only started while the form is collecting and has room.
+/// An intent the browser already holds is rehydrated before this check.
+fn check_new_payment_allowed(
+    current_doc: &Map<String, Value>,
+    content_doc: &Map<String, Value>,
+    form: &FormLoc,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if let Some(message) = hard_closed_message(current_doc) {
+        return Err(json_error(StatusCode::FORBIDDEN, message));
+    }
+    // The frozen version decides whether it has a payment question; the live
+    // form only decides whether it is still collecting and has room.
+    if question_ids_of_type(content_doc, "payment").is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "This form has no payment.",
+        ));
+    }
+    if let Some(max) = form_max_responses(current_doc) {
+        let count = open_store_read(&form.db)?
+            .map(|store| store.live_count())
+            .transpose()
+            .map_err(|_| answers_io_err())?
+            .unwrap_or(0);
+        // Nobody has paid yet, so a full form refuses here. A payment started
+        // before the form filled is still saved by the submit (see there).
+        if count >= max {
+            return Err(json_error(StatusCode::FORBIDDEN, full_text(current_doc)));
+        }
+    }
+    Ok(())
+}
+
+/// A paid intent can come back even when the payment question was removed
+/// from the form. The central record says it belongs to this form, and Stripe
+/// says it was paid; the client needs no Stripe element to finish.
+async fn rehydrate_paid_intent(
+    state: &AppState,
+    link: &db::AccessLinkRow,
+    form: &FormLoc,
+    intent_id: Option<&str>,
+) -> Result<Option<Json<Value>>, (StatusCode, Json<Value>)> {
+    let Some(earlier) = intent_id.filter(|id| is_payment_id(id)) else {
+        return Ok(None);
+    };
+    let recorded = {
+        let conn = state.db.lock().map_err(|_| index_busy())?;
+        crate::db::get_form_payment(&conn, earlier).map_err(|_| save_err())?
+    };
+    let Some(recorded) = recorded else {
+        return Ok(None);
+    };
+    let stored = match load_payment_key(state, form)? {
+        Some(stored)
+            if stripe_key::key_mode(stored.key.as_str()) != stripe_key::KeyMode::Invalid =>
+        {
+            stored
+        }
+        _ => return Ok(None),
+    };
+    let tag = payment_form_tag(&stored.form_tag);
+    if recorded.form_tag != tag || recorded.drive_id != link.drive_id || recorded.path != link.path
+    {
+        return Ok(None);
+    }
+    let key = stored.key;
+    let fetch_id = earlier.to_string();
+    let fetched =
+        tokio::task::spawn_blocking(move || stripe::fetch_intent(key.as_str(), &fetch_id))
+            .await
+            .map_err(|_| could_not_confirm())?;
+    let found = match fetched {
+        Ok(found) => found,
+        Err(stripe::StripeError::Unexpected | stripe::StripeError::BadPaymentId) => {
+            return Ok(None);
+        }
+        Err(err) => return Err(stripe_error(err)),
+    };
+    if found.status != "succeeded" {
+        return Ok(None);
+    }
+    record_form_payment(state, &link.drive_id, &link.path, &found, &tag)?;
+    Ok(Some(Json(json!({
+        "id": found.id,
+        "paid": true,
+        "client_secret": found.client_secret,
+        "amount": found.amount,
+        "currency": found.currency,
+        "publishable_key": "",
+    }))))
 }
 
 async fn payment_intent_inner(
@@ -4376,6 +5199,8 @@ async fn payment_intent_inner(
     secure: bool,
     answers: Value,
     intent_id: Option<String>,
+    form_version: Option<String>,
+    return_url: Option<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if !state
         .form_respond_limiter
@@ -4398,44 +5223,81 @@ async fn payment_intent_inner(
     }
     let form = {
         let conn = state.db.lock().map_err(|_| index_busy())?;
-        resolve_form(&conn, &link.drive_id, &link.path)?
-    };
-    let doc = read_form_document(&form.path)?;
-    if let Some(message) = hard_closed_message(&doc) {
-        return Err(json_error(StatusCode::FORBIDDEN, message));
-    }
-    // A form with no payment question has nothing to charge, whatever the
-    // answers are, so say that before anything about the answers.
-    if question_ids_of_type(&doc, "payment").is_empty() {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "This form has no payment.",
-        ));
-    }
-    if let Some(max) = form_max_responses(&doc) {
-        let count = open_store_read(&form.db)?
-            .map(|store| store.live_count())
-            .transpose()
-            .map_err(|_| answers_io_err())?
-            .unwrap_or(0);
-        // Nobody has paid yet, so a full form refuses here. A payment started
-        // before the form filled is still saved by the submit (see there).
-        if count >= max {
-            return Err(json_error(StatusCode::FORBIDDEN, full_text(&doc)));
+        match resolve_form(&conn, &link.drive_id, &link.path) {
+            Ok(form) => form,
+            Err(err) => {
+                // The form was deleted while a payment was open. The charge is
+                // already in the central record; say so instead of pretending
+                // nothing happened.
+                if intent_id.as_deref().is_some_and(is_payment_id)
+                    && let Ok(Some(_)) =
+                        crate::db::get_form_payment(&conn, intent_id.as_deref().unwrap_or(""))
+                {
+                    return Err(json_error(
+                        StatusCode::GONE,
+                        "This form is no longer available. Your payment was recorded; the form owner can find it in Stripe.",
+                    ));
+                }
+                return Err(err);
+            }
         }
+    };
+    let current_doc = read_form_document(&form.path)?;
+    let version = match form_version
+        .as_deref()
+        .filter(|token| !token.trim().is_empty())
+    {
+        Some(token) => match open_form_version(state, link, token)? {
+            Some(version) => Some(version),
+            None => return Err(form_version_gone()),
+        },
+        None => None,
+    };
+    let doc = match &version {
+        Some(version) => load_form_version(&form, version)?,
+        None => current_doc.clone(),
+    };
+    if let Some(version) = &version
+        && !version.form_tag.is_empty()
+        && current_form_payment_tag(state, &form) != version.form_tag
+    {
+        return Err(form_payment_changed());
+    }
+    let has_earlier = intent_id.as_deref().is_some_and(is_payment_id);
+    // A payment this browser already started may be rehydrated even after the
+    // form closes or fills. Only a fresh payment is refused here.
+    if !has_earlier {
+        check_new_payment_allowed(&current_doc, &doc, &form)?;
     }
     let mut answers = match answers {
         Value::Object(map) => map,
         _ => Map::new(),
     };
+    check_answer_limits(&answers)?;
     keep_known_answers(&doc, &mut answers);
+    check_answer_limits(&answers)?;
     // The same checks and hidden-answer removal the submit uses, so the price
-    // shown here is the one a submit works out from these answers.
-    check_answers(&doc, &answers, None, true)?;
+    // shown here is the one a submit works out from these answers. Required
+    // answers on later pages are not enforced yet: the person is only starting
+    // the payment, and a required payment before those pages must not deadlock.
+    let pending = form.files.join(PENDING_DIR);
+    sweep_pending(&pending);
+    let can_attach = |name: &str| regular_file(&pending.join(name));
+    check_answers(&doc, &mut answers, Some(&can_attach), true, false)?;
+    claims_fit_questions(&doc, &answers, &std::collections::HashSet::new(), &pending)?;
+    check_form_room(&form, answers_payload_len(&answers) as u64)?;
+    // Fail before the charge if the answer database cannot be opened for
+    // writing. A payment must never buy a response the save will refuse.
+    drop(open_store_or_create(&form.db)?);
     // Only a payment the respondent's logic shows can be charged: the submit
     // asks for no payment for a hidden one.
     let question = match visible_payments(&doc, &answers).as_slice() {
         [] => {
+            if let Some(answer) =
+                rehydrate_paid_intent(state, link, &form, intent_id.as_deref()).await?
+            {
+                return Ok(answer);
+            }
             return Err(json_error(
                 StatusCode::BAD_REQUEST,
                 "This form takes no payment for these answers.",
@@ -4502,6 +5364,7 @@ async fn payment_intent_inner(
                     "requires_payment_method" | "requires_confirmation" | "requires_action"
                 );
                 if paid || open {
+                    record_form_payment(state, &link.drive_id, &link.path, &found, &tag)?;
                     return Ok(Json(json!({
                         "id": found.id,
                         "paid": paid,
@@ -4514,9 +5377,20 @@ async fn payment_intent_inner(
             }
         }
     }
+    // The earlier intent did not fit (or was not usable). A new one needs the
+    // form to still be collecting and have room.
+    check_new_payment_allowed(&current_doc, &doc, &form)?;
     let idempotency = new_uuid();
+    let create_tag = tag.clone();
     let intent = tokio::task::spawn_blocking(move || {
-        stripe::create_intent(key.as_str(), amount, &currency, &tag, &idempotency)
+        stripe::create_intent(
+            key.as_str(),
+            amount,
+            &currency,
+            &create_tag,
+            &idempotency,
+            return_url.as_deref(),
+        )
     })
     .await
     .map_err(|_| {
@@ -4526,6 +5400,7 @@ async fn payment_intent_inner(
         )
     })?
     .map_err(stripe_error)?;
+    record_form_payment(state, &link.drive_id, &link.path, &intent, &tag)?;
     Ok(Json(json!({
         "id": intent.id,
         "paid": false,
@@ -4715,6 +5590,48 @@ mod tests;
 
 #[cfg(test)]
 mod http_tests;
+
+#[cfg(test)]
+mod payment_return_tests {
+    use super::{payment_return_url, payment_session_ok};
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    fn headers(host: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static(host));
+        headers
+    }
+
+    #[test]
+    fn a_return_url_names_the_form_and_the_tab() {
+        let url = payment_return_url(&headers("luna.example:8443"), "abc", true, Some("tab-1"));
+        assert_eq!(
+            url.as_deref(),
+            Some("https://luna.example:8443/s/abc?payment_return=1&payment_session=tab-1")
+        );
+    }
+
+    #[test]
+    fn a_bad_host_or_session_is_left_out() {
+        assert_eq!(
+            payment_return_url(&headers("evil.example/x"), "abc", true, None),
+            None
+        );
+        let url = payment_return_url(&headers("luna.example"), "abc", false, Some("bad session"));
+        assert_eq!(
+            url.as_deref(),
+            Some("http://luna.example/s/abc?payment_return=1")
+        );
+    }
+
+    #[test]
+    fn session_names_are_short_and_plain() {
+        assert!(payment_session_ok("0f8c-4a2e_9b1d.7"));
+        assert!(!payment_session_ok(""));
+        assert!(!payment_session_ok("has space"));
+        assert!(!payment_session_ok(&"a".repeat(129)));
+    }
+}
 
 #[cfg(test)]
 mod payment_amount_tests {

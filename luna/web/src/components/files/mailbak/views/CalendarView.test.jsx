@@ -22,10 +22,10 @@ const MONTH_LABEL = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
 }).format(TODAY);
 
-/** Unix seconds for a time on a day of the current month. */
+/** Unix seconds for an invite's wall-clock time on the current month. */
 function at(day, hour, minute = 0) {
   return Math.floor(
-    new Date(TODAY.getFullYear(), TODAY.getMonth(), day, hour, minute).getTime() / 1000,
+    Date.UTC(TODAY.getFullYear(), TODAY.getMonth(), day, hour, minute) / 1000,
   );
 }
 
@@ -164,6 +164,23 @@ describe("CalendarView", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open the message" }));
     expect(goTo).toHaveBeenCalledWith("mail", { messageId: 981 });
+  });
+
+  it("shows an invite's own wall-clock time, not the browser's", async () => {
+    const starts = Math.floor(
+      Date.UTC(TODAY.getFullYear(), TODAY.getMonth(), 6, 9, 30) / 1000,
+    );
+    mocks.events.mockResolvedValue([
+      { id: 8, title: "Oslo standup", starts, all_day: false },
+    ]);
+    renderView();
+
+    const wallClock = new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+      timeZone: "UTC",
+    }).format(new Date(starts * 1000));
+    expect((await screen.findAllByText(wallClock)).length).toBeGreaterThan(0);
   });
 
   it("switches to the agenda and opens one of its events", async () => {

@@ -673,8 +673,12 @@ pub(crate) fn mailbak_virtual(rel: &str) -> Option<(&str, &str)> {
 /// merely ends in `.lunamailbak` is an ordinary folder, not a backup.
 pub(crate) fn mailbak_virtual_at<'a>(root: &Path, rel: &'a str) -> Option<(&'a str, &'a str)> {
     let (container_rel, inner) = mailbak_virtual(rel)?;
-    let disk = crate::private::disk_rel(root, container_rel);
-    let meta = std::fs::metadata(root.join(disk)).ok()?;
+    // A backup is user content and may be a symlink on a prepared drive. The
+    // rest of the file layer refuses to follow one; this path must too, or a
+    // link named `notes.lunamailbak` would expose another drive's mailbox
+    // under this folder's access rules.
+    let path = luna_core::path::resolve_child_nofollow(root, container_rel).ok()?;
+    let meta = std::fs::metadata(&path).ok()?;
     meta.is_file().then_some((container_rel, inner))
 }
 
@@ -682,8 +686,8 @@ pub(crate) fn mailbak_virtual_at<'a>(root: &Path, rel: &'a str) -> Option<(&'a s
 /// virtual path is `""`), because listing it gives the backup's folders.
 fn mailbak_listable_at<'a>(root: &Path, rel: &'a str) -> Option<(&'a str, &'a str)> {
     let (container_rel, inner) = container::split_ref(rel)?;
-    let disk = crate::private::disk_rel(root, container_rel);
-    let meta = std::fs::metadata(root.join(disk)).ok()?;
+    let path = luna_core::path::resolve_child_nofollow(root, container_rel).ok()?;
+    let meta = std::fs::metadata(&path).ok()?;
     meta.is_file().then_some((container_rel, inner))
 }
 
@@ -717,21 +721,23 @@ fn virtual_stat(root: &Path, container_rel: &str, inner: &str) -> Result<FileSta
                 "not a virtual file",
             ))
         })?;
+    // A backup's root holds mail folders; a mail folder holds messages. The
+    // container's own count is enough, so a stat never builds the message
+    // list just to throw it away.
     let children = if entry.kind.is_dir() {
-        let listing = container.list(inner).map_err(mailbak_files_err)?;
-        let mut counts = ChildCounts {
-            dirs: 0,
-            files: 0,
-            other: 0,
-        };
-        for child in listing {
-            if child.kind == container::VirtualKind::Folder {
-                counts.dirs += 1;
-            } else {
-                counts.files += 1;
-            }
+        if inner.trim_matches('/').is_empty() {
+            Some(ChildCounts {
+                dirs: entry.children as u64,
+                files: 0,
+                other: 0,
+            })
+        } else {
+            Some(ChildCounts {
+                dirs: 0,
+                files: entry.children as u64,
+                other: 0,
+            })
         }
-        Some(counts)
     } else {
         None
     };

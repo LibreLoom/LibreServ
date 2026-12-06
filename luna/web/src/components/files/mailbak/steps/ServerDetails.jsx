@@ -34,6 +34,9 @@ export default function ServerDetails({ value, onChange }) {
   const providerName = value.provider_name || check.provider_name || "your mail provider";
   const help = value.help || check.help || null;
   const seeded = useRef(false);
+  // Whether the form opened with server details from the backup, rather than
+  // a guess from the address or a blank form.
+  const prefilled = useRef(Boolean(value.host && value.port));
 
   // Fill the guess from the address check once, then leave every field alone:
   // the person may deliberately change a value and must not have it reset.
@@ -61,7 +64,11 @@ export default function ServerDetails({ value, onChange }) {
   return (
     <div className="space-y-3">
       <p className="text-sm">
-        Luna's best guess from your domain. Change anything that is wrong.
+        {prefilled.current
+          ? "The server details saved with this backup. Change anything that is wrong."
+          : server.host
+            ? "Luna's best guess from your domain. Change anything that is wrong."
+            : "Enter the server details for your mail."}
       </p>
 
       <div className="flex gap-3">

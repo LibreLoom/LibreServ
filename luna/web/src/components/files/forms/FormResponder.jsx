@@ -47,7 +47,7 @@ const COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // a year
 /** Types whose option list can be shown in a random order. */
 const SHUFFLED_TYPES = new Set(["choice", "multi_choice", "dropdown", "ranking"]);
 /** Types answered in a one-line text box, which take a prefilled text as is. */
-const PREFILL_TEXT_TYPES = new Set(["short_text", "long_text", "email", "phone", "url", "password"]);
+const PREFILL_TEXT_TYPES = new Set(["short_text", "long_text", "email", "phone", "url"]);
 /** Types answered with a number, which take a prefilled number. */
 const PREFILL_NUMBER_TYPES = new Set(["number", "rating", "scale", "slider"]);
 
@@ -213,21 +213,71 @@ function paymentStorageName(token) {
   return `lunaform_payments_${token}`;
 }
 
+const PAYMENT_SESSION_KEY = "lunaform_payment_session";
+let fallbackPaymentSession = "";
+
+/** One tab's payment session. A reload keeps it; a new tab does not. */
+function paymentSession() {
+  try {
+    let id = sessionStorage.getItem(PAYMENT_SESSION_KEY);
+    if (!id) {
+      id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+      sessionStorage.setItem(PAYMENT_SESSION_KEY, id);
+    }
+    return id;
+  } catch {
+    if (!fallbackPaymentSession) {
+      fallbackPaymentSession =
+        globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+    }
+    return fallbackPaymentSession;
+  }
+}
+
+/**
+ * Use the session named by a Stripe return URL. A redirect payment that came
+ * back in a fresh tab must still find the intent it saved.
+ * @param {string} id
+ */
+function adoptPaymentSession(id) {
+  if (!id) return;
+  fallbackPaymentSession = id;
+  try {
+    sessionStorage.setItem(PAYMENT_SESSION_KEY, id);
+  } catch {
+    // the in-memory fallback above covers this page
+  }
+}
+
 /**
  * The payments this browser started on one form, by question id.
  * `paid` is true once Stripe said it went through; `amount` is the price shown at that moment.
+ * Entries from another tab or another person are ignored: an unsent paid
+ * intent must not become the next person's answer.
  * @param {string} token
- * @returns {Record<string, { intentId: string, paid: boolean, amount: string }>}
+ * @returns {Record<string, { intentId: string, paid: boolean, amount: string, session: string }>}
  */
 function readPayments(token) {
   try {
     const parsed = JSON.parse(localStorage.getItem(paymentStorageName(token)) || "null");
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    /** @type {Record<string, { intentId: string, paid: boolean, amount: string }>} */
+    const session = paymentSession();
+    /** @type {Record<string, { intentId: string, paid: boolean, amount: string, session: string }>} */
     const out = {};
     for (const [id, v] of Object.entries(parsed)) {
-      if (v && typeof v === "object" && typeof v.intentId === "string" && v.intentId) {
-        out[id] = { intentId: v.intentId, paid: v.paid === true, amount: typeof v.amount === "string" ? v.amount : "" };
+      if (
+        v &&
+        typeof v === "object" &&
+        typeof v.intentId === "string" &&
+        v.intentId &&
+        v.session === session
+      ) {
+        out[id] = {
+          intentId: v.intentId,
+          paid: v.paid === true,
+          amount: typeof v.amount === "string" ? v.amount : "",
+          session,
+        };
       }
     }
     return out;
@@ -296,24 +346,49 @@ function saveStoredResponse(token, entry) {
 }
 
 /**
+ * Put a share password on a request without assuming it is Latin-1. `fetch`
+ * rejects a raw header value outside that range, so the bytes go through
+ * base64, the same way the file source sends it.
+ * @param {Record<string, string>} headers
+ * @param {string} [password]
+ */
+function setSharePassword(headers, password) {
+  if (!password) return;
+  const bytes = new TextEncoder().encode(password);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  headers["X-Share-Password-Utf8"] = btoa(binary);
+}
+
+/**
  * Starts a Stripe payment for this respond link. The answers go along so lunad
  * can work out a formula amount itself; the amount on screen is only an estimate.
  * @param {string} token
  * @param {Record<string, unknown>} answers
  * @param {string} [sharePassword]
  * @param {string} [intentId] a payment this browser already started; lunad hands it back when it still fits
+ * @param {string} [version] the frozen form this browser loaded
  * @returns {Promise<{ id?: string, paid?: boolean, client_secret: string, publishable_key: string, amount_label?: string }>}
  */
-async function createPaymentIntent(token, answers, sharePassword = "", intentId = "") {
+async function createPaymentIntent(
+  token,
+  answers,
+  sharePassword = "",
+  intentId = "",
+  version = "",
+) {
   const headers = withCsrfHeaders("POST", {
     "Content-Type": "application/json",
     Accept: "application/json",
   });
-  if (sharePassword) headers["X-Share-Password"] = sharePassword;
+  setSharePassword(headers, sharePassword);
+  const body = { answers, payment_session: paymentSession() };
+  if (intentId) body.intent_id = intentId;
+  if (version) body.form_version = version;
   const res = await fetch(`/s/${encodeURIComponent(token)}/payment-intent`, {
     method: "POST",
     headers,
-    body: JSON.stringify(intentId ? { answers, intent_id: intentId } : { answers }),
+    body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.client_secret) {
@@ -335,21 +410,29 @@ function paymentAmountLabel(question, answers, variableValues) {
   const config = question.config || {};
   const code = typeof config.currency === "string" ? config.currency.trim() : "";
   if (!code) return "";
+  const formula = config.amountMode === "formula";
   /** @type {unknown} */
-  let minor = null;
-  if (config.amountMode === "formula") {
+  let value = null;
+  if (formula) {
     const src = typeof config.amountFormula === "string" ? config.amountFormula.trim().replace(/^=/, "") : "";
     const parsed = src ? parseFormula(src) : null;
     if (!parsed?.ok) return "";
-    minor = evaluateFormula(parsed.ast, { answers, variables: variableValues, today: localToday() });
+    value = evaluateFormula(parsed.ast, { answers, variables: variableValues, today: localToday() });
   } else {
-    minor = config.amountMinor;
+    value = config.amountMinor;
   }
-  if (typeof minor !== "number" || !isValidAmountMinor(minor)) return "";
+  if (typeof value !== "number" || !Number.isFinite(value)) return "";
   try {
     const format = new Intl.NumberFormat(undefined, { style: "currency", currency: code });
     const digits = format.resolvedOptions().maximumFractionDigits ?? 2;
-    return format.format(minor / 10 ** digits);
+    if (formula) {
+      // The server reads a formula result as whole currency units and scales
+      // it to minor units for Stripe. The button must show the same whole
+      // amount, not divide it a second time.
+      const minor = Math.round(value * 10 ** digits);
+      return isValidAmountMinor(minor) ? format.format(value) : "";
+    }
+    return isValidAmountMinor(value) ? format.format(value / 10 ** digits) : "";
   } catch {
     return "";
   }
@@ -440,6 +523,7 @@ function responsePreview(entry, questions) {
  *   token: string,
  *   form: { title?: string, description?: string, questions?: object[], settings?: object },
  *   sharePassword?: string,
+ *   version?: string,
  *   accepting?: boolean,
  *   full?: boolean,
  *   closedMessage?: string,
@@ -457,6 +541,7 @@ FormResponder.propTypes = {
   token: PropTypes.string.isRequired,
   form: PropTypes.object.isRequired,
   sharePassword: PropTypes.string,
+  version: PropTypes.string,
   accepting: PropTypes.bool,
   full: PropTypes.bool,
   closedMessage: PropTypes.string,
@@ -466,6 +551,7 @@ function Responder({
   token,
   form,
   sharePassword = "",
+  version = "",
   accepting = true,
   full = false,
   closedMessage = "",
@@ -506,6 +592,7 @@ function Responder({
   );
 
   const urlEdit = (searchParams.get("edit") || searchParams.get("edit_token") || "").trim();
+  const paymentReturn = searchParams.get("payment_return") === "1";
   // Captured before the scrub effect strips it — the token is a secret and
   // shouldn't linger in the address bar or history (same as setup's ?token=).
   const [editLinkToken] = useState(urlEdit);
@@ -610,11 +697,12 @@ function Responder({
   );
   // Send waits on the last page until every payment shown on it has been paid.
   // PageNav only reads its `submitting` prop to disable Submit, so passing payDue there holds Submit too.
-  // Only a payment the person can make and has to make holds it: enabled and required, as validate() counts. An edit never pays again.
+  // A visible, enabled payment is always required, matching the server. The
+  // builder's Required toggle does not make a payment optional. An edit never
+  // pays again.
   const payDue = !isEdit && isLast && pageItems.some((q) => {
     if (q.type !== "payment" || answers[q.id]) return false;
-    const st = stateOf(states, q);
-    return st.enabled && st.required;
+    return stateOf(states, q).enabled;
   });
   const formRef = useRef(/** @type {HTMLFormElement | null} */ (null));
   // A new page starts at its top, not wherever the last page was scrolled to.
@@ -633,7 +721,11 @@ function Responder({
   );
 
   /** The payments this browser started, kept in storage so a reload or a second try asks for the same one. */
-  const [payments, setPayments] = useState(() => (editLinkToken ? {} : readPayments(token)));
+  const [payments, setPayments] = useState(() => {
+    if (editLinkToken) return {};
+    if (paymentReturn) adoptPaymentSession(searchParams.get("payment_session") || "");
+    return readPayments(token);
+  });
   const updatePayments = useCallback((change) => {
     setPayments((prev) => {
       const next = change(prev);
@@ -648,6 +740,19 @@ function Responder({
     ),
     [questions, answers, variableValues],
   );
+  /** A payment that went through, or a redirect return to finish one. */
+  const anyPaid = useMemo(
+    () => [...paymentIds].some((id) => payments[id]?.paid === true),
+    [paymentIds, payments],
+  );
+  const resumePending = useMemo(
+    () =>
+      paymentReturn &&
+      !anyPaid &&
+      [...paymentIds].some((id) => Boolean(payments[id]?.intentId)),
+    [paymentReturn, anyPaid, paymentIds, payments],
+  );
+  const paidPending = !isEdit && (anyPaid || resumePending);
   /** Forgets that a payment was made here, keeping its id so paying again asks lunad for the same one. */
   const unsettlePayments = useCallback((ids) => {
     setAnswers((prev) => {
@@ -727,7 +832,7 @@ function Responder({
     const request = new AbortController();
     let cancelled = false;
     const headers = { Accept: "application/json" };
-    if (sharePassword) headers["X-Share-Password"] = sharePassword;
+    setSharePassword(headers, sharePassword);
     fetch(
       `/s/${encodeURIComponent(token)}/respond?edit_token=${encodeURIComponent(editLinkToken)}`,
       { headers, signal: request.signal },
@@ -862,7 +967,7 @@ function Responder({
       const state = stateOf(states, q);
       if (!state.enabled) continue;
       const value = answerFor(q, answers);
-      if (state.required && !isAnswered(q, value)) {
+      if ((state.required || q.type === "payment") && !isAnswered(q, value)) {
         next[q.id] = "This one needs an answer.";
         continue;
       }
@@ -932,8 +1037,9 @@ function Responder({
         "Content-Type": "application/json",
         Accept: "application/json",
       });
-      if (sharePassword) headers["X-Share-Password"] = sharePassword;
+      setSharePassword(headers, sharePassword);
       const payload = { answers: answersToSend() };
+      if (version) payload.form_version = version;
       if (allowEdits) {
         payload.edit_token = tokenToUse;
         if (responseId) payload.response_id = responseId;
@@ -1009,7 +1115,7 @@ function Responder({
 
   const sendLabel = isEdit ? "Save changes" : submitText || "Submit";
 
-  if (!accepting) {
+  if (!accepting && !paidPending) {
     return (
       <StageCard
         title={form?.title || "This form"}
@@ -1059,7 +1165,7 @@ function Responder({
             onRespondAgain={respondAgain}
           />
         </StageMotion>
-      ) : full && !isEdit ? (
+      ) : full && !isEdit && !paidPending ? (
         <StageMotion key="full">
           <StageCard
             title={form?.title || "This form"}
@@ -1081,6 +1187,13 @@ function Responder({
           >
             <div className="mx-auto w-full max-w-2xl space-y-4 p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:p-6">
               {editNotice && <PageNotice variant="warning">{editNotice}</PageNotice>}
+              {paidPending && (!accepting || full) ? (
+                <PageNotice variant="info">
+                  {anyPaid
+                    ? "Your payment went through. Send your answers to finish."
+                    : "Finish your payment to send your answers."}
+                </PageNotice>
+              ) : null}
               <div className="rounded-large-element surface-secondary p-5 space-y-2">
                 {isEdit ? (
                   <p className="font-mono text-xs font-normal">
@@ -1145,15 +1258,31 @@ function Responder({
                             onAnswer={setAnswer}
                             onUploadBusy={onUploadBusy}
                             payment={question.type === "payment" ? {
-                              createIntent: ({ intentId } = { intentId: "" }) => createPaymentIntent(token, answersToSend(), sharePassword, intentId),
+                              createIntent: ({ intentId } = { intentId: "" }) => createPaymentIntent(token, answersToSend(), sharePassword, intentId, version),
                               amountLabel: paymentLabels[question.id] || "",
                               intentId: payments[question.id]?.intentId || "",
+                              resume: paymentReturn,
                               onIntent: (intentId) => updatePayments((prev) => (
-                                prev[question.id]?.intentId === intentId ? prev : { ...prev, [question.id]: { intentId, paid: false, amount: "" } }
+                                prev[question.id]?.intentId === intentId
+                                  ? prev
+                                  : {
+                                      ...prev,
+                                      [question.id]: {
+                                        intentId,
+                                        paid: false,
+                                        amount: paymentLabels[question.id] || "",
+                                        session: paymentSession(),
+                                      },
+                                    }
                               )),
                               onPaid: (intentId) => updatePayments((prev) => ({
                                 ...prev,
-                                [question.id]: { intentId, paid: true, amount: paymentLabels[question.id] || "" },
+                                [question.id]: {
+                                  intentId,
+                                  paid: true,
+                                  amount: paymentLabels[question.id] || "",
+                                  session: paymentSession(),
+                                },
                               })),
                             } : undefined}
                           />
@@ -2041,7 +2170,7 @@ async function uploadAnswerFile(token, sharePassword, questionId, file) {
   body.append("question_id", questionId);
   body.append("file", file, /** @type {File} */ (file).name || "signature.png");
   const headers = withCsrfHeaders("POST");
-  if (sharePassword) headers["X-Share-Password"] = sharePassword;
+  setSharePassword(headers, sharePassword);
   const res = await fetch(`/s/${encodeURIComponent(token)}/respond-file`, {
     method: "POST",
     headers,

@@ -921,6 +921,9 @@ impl DavFileSystem for JailedFs {
                     to_rel.trim_matches('/'),
                 )
                 .map_err(|_| FsError::GeneralFailure)?;
+                // A form's answers and files folder are named after the file,
+                // so a case-only rename must carry them too.
+                crate::api::forms::repath_form_files(&self.root, &src, &self.root, &dest);
                 return Ok(());
             }
             // A private item keeps its `.luna-` disk name; its real name
@@ -946,6 +949,9 @@ impl DavFileSystem for JailedFs {
                 true => {
                     crate::private::repath(&self.root, from_real, to_real)
                         .map_err(|_| FsError::GeneralFailure)?;
+                    // A form's answers and files folder follow the file through
+                    // WebDAV too, or a new form with the old name inherits them.
+                    crate::api::forms::repath_form_files(&self.root, &src, &self.root, &dest);
                     Ok(())
                 }
                 // A move inside one jail root cannot be cross-device.
@@ -963,6 +969,11 @@ impl DavFileSystem for JailedFs {
             }
             check_dav_name(&self.root, &to_rel)?;
             let src = resolve_child_nofollow(&self.root, &from_rel).map_err(Self::map_err)?;
+            if src.file_name().and_then(|name| name.to_str()) == Some(".stripe-key") {
+                // The sealed Stripe key is deliberately left out of every
+                // copy; a WebDAV copy must not hand a new form the old key.
+                return Err(FsError::Forbidden);
+            }
             let dest = resolve_for_create_nofollow(&self.root, &to_rel).map_err(Self::map_err)?;
             // A copy of a private file is a private file: its own row and
             // disk name, owned by whoever copied it.
@@ -1562,6 +1573,33 @@ mod tests {
         let mut paths = member_paths(&fx, "sam");
         paths.sort();
         assert_eq!(paths, vec!["moved".to_string(), "moved/sub".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_dav_rename_carries_a_forms_sidecars() {
+        let fx = fixture();
+        let old = fx.root.join("rsvp.lunaform");
+        std::fs::write(&old, b"form").unwrap();
+        let old_files = crate::api::forms::files_dir_for(&fx.root, &old).unwrap();
+        std::fs::create_dir_all(&old_files).unwrap();
+        std::fs::write(old_files.join("picture.png"), b"png").unwrap();
+        let old_db = crate::api::forms::responses_db_for(&fx.root, &old).unwrap();
+        std::fs::write(&old_db, b"answers").unwrap();
+
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+        fs.rename(&davpath("rsvp.lunaform"), &davpath("party.lunaform"))
+            .await
+            .unwrap();
+
+        let new = fx.root.join("party.lunaform");
+        assert!(new.exists());
+        assert!(!old.exists());
+        let new_files = crate::api::forms::files_dir_for(&fx.root, &new).unwrap();
+        assert!(new_files.join("picture.png").exists());
+        assert!(!old_files.exists());
+        let new_db = crate::api::forms::responses_db_for(&fx.root, &new).unwrap();
+        assert!(new_db.exists());
+        assert!(!old_db.exists());
     }
 
     /// `MKCOL .luna-trash` (at any depth) would create a real dir shadowing

@@ -64,6 +64,9 @@ function fromB64(b64) {
  * @property {(ydoc: Y.Doc) => string} serialize
  * @property {(ydoc: Y.Doc, seed: string) => boolean} matchesSeed
  * @property {(ydoc: Y.Doc) => void} clear
+ * @property {boolean} [seedBesidePeers] Allow the late fallback seed while
+ *   other peers are in the room. Forms set this false: their question list is
+ *   one whole Y.Array key, so a fallback seed can replace another editor's.
  */
 
 /**
@@ -154,6 +157,7 @@ export class CollabDocSync {
         const text = ydoc.getText("file");
         if (text.length) text.delete(0, text.length);
       },
+      seedBesidePeers: true,
     };
     this._synced = false;
     this._pendingContent = null;
@@ -423,11 +427,13 @@ export class CollabDocSync {
       }, SYNC_RETRY_MS);
       // If nobody answers (dead peers, foreign clients), fall back to the
       // file content rather than sitting on an empty document.
-      if (!this._synced) this._seedTimer = setTimeout(() => {
-        this._seedTimer = null;
-        this._seedFallbackElapsed = true;
-        this._maybeSeed();
-      }, SEED_FALLBACK_MS);
+      if (!this._synced && this._adapter.seedBesidePeers !== false) {
+        this._seedTimer = setTimeout(() => {
+          this._seedTimer = null;
+          this._seedFallbackElapsed = true;
+          this._maybeSeed();
+        }, SEED_FALLBACK_MS);
+      }
     } else {
       this._maybeSeed();
     }
@@ -493,7 +499,8 @@ export class CollabDocSync {
     if (this._destroyed || this._synced || !this._adapter.isEmpty(this.ydoc)) return;
     const alone = this.otherPeers().length === 0;
     const allowed = this._welcomed || this._offline;
-    if (!allowed || (!alone && !this._seedFallbackElapsed)) return;
+    const fallback = this._seedFallbackElapsed && this._adapter.seedBesidePeers !== false;
+    if (!allowed || (!alone && !fallback)) return;
     const content = this._pendingContent;
     if (content == null) return;
     this._pendingContent = null;

@@ -1,6 +1,6 @@
 // Owned by task C5.
 //! The view routes of a `.lunamailbak` file: People, Attachments,
-//! Subscriptions, Calendar, Storage and Left your folders.
+//! Subscriptions, Calendar, Storage and Moved or deleted.
 //!
 //! These are thin translations of the contract into the store's queries. The
 //! store owns the SQL and the grouping; this module reads the query
@@ -326,7 +326,7 @@ async fn storage(
     .await
 }
 
-// ── Left your folders ──────────────────────────────────────────────────────
+// ── Moved or deleted ──────────────────────────────────────────────────────
 
 /// `GET /left` — messages that disappeared from a backed-up folder.
 async fn left(

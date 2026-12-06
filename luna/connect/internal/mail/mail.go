@@ -116,7 +116,11 @@ func (c *Client) deliver(to, subject, html, text string, required bool) error {
 		if required {
 			return ErrNotConfigured
 		}
-		slog.Info("luna connect mail skipped: no email provider configured", "to", to, "subject", subject)
+		domain := ""
+		if at := strings.LastIndex(to, "@"); at >= 0 {
+			domain = to[at+1:]
+		}
+		slog.Info("luna connect mail skipped: no email provider configured", "to_domain", domain)
 		return nil
 	}
 
@@ -139,26 +143,38 @@ func (c *Client) deliver(to, subject, html, text string, required bool) error {
 	if err != nil {
 		return fmt.Errorf("nightmail: encode request: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPost, base+"/v1/emails/send", bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("nightmail: create request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	// Nightmail asks direct HTTP callers to identify with an application
-	// User-Agent instead of a default script one.
-	req.Header.Set("User-Agent", "LibreLoom-LunaConnect/1.0 (+https://connect.luna.libreloom.org)")
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequest(http.MethodPost, base+"/v1/emails/send", bytes.NewReader(body))
+		if err != nil {
+			return fmt.Errorf("nightmail: create request: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		// Nightmail asks direct HTTP callers to identify with an application
+		// User-Agent instead of a default script one.
+		req.Header.Set("User-Agent", "LibreLoom-LunaConnect/1.0 (+https://connect.luna.libreloom.org)")
 
-	res, err := c.HTTP.Do(req)
-	if err != nil {
-		return fmt.Errorf("nightmail: request failed: %w", err)
-	}
-	defer res.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	// 202 means queued, not delivered; that is success for our purposes.
-	if res.StatusCode >= 300 {
-		return apiError(res.StatusCode, raw)
+		res, err := c.HTTP.Do(req)
+		if err != nil {
+			return fmt.Errorf("nightmail: request failed: %w", err)
+		}
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		res.Body.Close()
+		// 202 means queued, not delivered; that is success for our purposes.
+		if res.StatusCode < 300 {
+			return nil
+		}
+		apiErr := apiError(res.StatusCode, raw)
+		var typed *APIError
+		if attempt == 0 && errors.As(apiErr, &typed) && typed.Retryable {
+			// One short retry covers a burst 429 or a transient 5xx. A request
+			// that already reached Nightmail is still safe: the same recipient
+			// and subject make a duplicate harmless.
+			time.Sleep(300 * time.Millisecond)
+			continue
+		}
+		return apiErr
 	}
 	return nil
 }

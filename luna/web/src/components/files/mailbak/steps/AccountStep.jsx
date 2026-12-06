@@ -155,8 +155,19 @@ export default function AccountStep({ value, onChange, ctx }) {
       {!error && found && generic && (
         <Card surface="primary" padding={false}>
           <div className="px-4 py-3">
-            <p>We couldn't tell who hosts this mail.</p>
-            <p className="text-sm">You can enter the server details next.</p>
+            {found.provider === "generic" ? (
+              <>
+                <p>We couldn't tell who hosts this mail.</p>
+                <p className="text-sm">You can enter the server details next.</p>
+              </>
+            ) : (
+              <>
+                <p>Set up your own server details.</p>
+                <p className="text-sm">
+                  The detected provider wasn't right. Enter your server details next.
+                </p>
+              </>
+            )}
           </div>
         </Card>
       )}

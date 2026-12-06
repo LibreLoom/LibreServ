@@ -18,7 +18,7 @@ import * as api from "./api.js";
 const CONVERSATION_PAGE = 50;
 /** Attachments are shown as tiles, so a page is a little larger. */
 const ATTACHMENT_PAGE = 60;
-/** Left your folders is a list like mail. */
+/** Moved or deleted is a list like mail. */
 const LEFT_PAGE = 50;
 /** While a sync runs the pill and counts move, so ask often. */
 const RUNNING_POLL_MS = 5_000;

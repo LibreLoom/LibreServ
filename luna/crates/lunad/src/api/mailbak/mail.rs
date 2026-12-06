@@ -36,7 +36,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::access::{CAP_EDIT, CAP_UPLOAD, CAP_VIEW};
+use crate::access::{CAP_UPLOAD, CAP_VIEW};
 use crate::api::response::json_error;
 use crate::auth::{self, CurrentUser};
 use crate::files::search::KindFilter;
@@ -201,6 +201,21 @@ async fn message(
                 "at": at,
             })
         });
+        let thread: Vec<Value> = file
+            .store
+            .thread_headers(&stored.thread)
+            .map_err(mailbak_error)?
+            .into_iter()
+            .map(|header| {
+                json!({
+                    "id": header.id,
+                    "subject": header.subject,
+                    "from": { "name": header.from_name, "addr": header.from_addr },
+                    "date": header.date,
+                    "folder": header.folder,
+                })
+            })
+            .collect();
         Ok(Json(json!({
             "id": stored.id,
             "thread": stored.thread,
@@ -216,6 +231,7 @@ async fn message(
             "left_folder": left_folder,
             "pending_delete": stored.pending_delete,
             "thread_ids": stored.thread_ids,
+            "thread": thread,
         })))
     })
     .await
@@ -298,7 +314,9 @@ async fn save_attachment(
     Json(body): Json<SaveAttachmentBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     off_thread(move || {
-        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_EDIT)?;
+        // Saving an attachment is an export, not a change to the backup: Read
+        // access on the backup and Write access on the destination are enough.
+        let file = open_file(&state, &user, &params.drive_id, &params.path, CAP_VIEW)?;
         ready(&file.store)?;
         let stored = attachment_row(&file.store, body.id)?;
         let data = attachment_data(&file.store, &stored).map_err(|_| missing_attachment())?;
@@ -480,21 +498,25 @@ fn indexed_message_ids(
     ids
 }
 
-/// The message an indexed path belongs to. D1 names every virtual entry under
-/// the backup's path and puts the message's numeric id in a path segment; an
-/// attachment sits one level below its message. Taking the last numeric
-/// segment works for both shapes and for a plain message entry.
+/// The message an indexed path belongs to. Every virtual entry sits under the
+/// backup path as `<backup>/<folder>/<id>` or `<backup>/<folder>/<id>/<file>`.
+/// Only the second inner segment is the message id: an attachment called
+/// `123` must not turn the path into message 123.
 fn message_id_under(parent: &str, name: &str, file_path: &str) -> Option<i64> {
-    let prefix = file_path.trim_end_matches('/');
-    let rest = parent.strip_prefix(prefix)?;
-    if !rest.is_empty() && !rest.starts_with('/') {
+    let rel = if parent.is_empty() {
+        name.to_string()
+    } else {
+        format!("{parent}/{name}")
+    };
+    let (container, inner) = crate::files::container::split_ref(&rel)?;
+    if container != file_path.trim_matches('/') {
         return None;
     }
-    parent
-        .split('/')
-        .chain(std::iter::once(name))
-        .filter_map(|part| part.parse::<i64>().ok())
-        .next_back()
+    let parts: Vec<&str> = inner.trim_matches('/').split('/').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    parts.get(1)?.parse().ok()
 }
 
 /// Whether an indexed message still answers the list's filters. `q` is the
@@ -539,7 +561,7 @@ fn conversation_item(
             id: hit.id,
             thread: hit.thread.clone(),
             subject: hit.subject.clone(),
-            snippet: snippet_of(store, hit.id),
+            snippet: hit.snippet.clone(),
             people: people_of(hit, owner),
             count: 1,
             date: hit.date,
@@ -559,7 +581,7 @@ fn conversation_item(
         id: newest.id,
         thread: newest.thread.clone(),
         subject: newest.subject.clone(),
-        snippet: snippet_of(store, newest.id),
+        snippet: newest.snippet.clone(),
         people: people_of(newest, owner),
         count: hit.thread_ids.len().max(1) as i64,
         date: newest.date,
@@ -586,14 +608,6 @@ fn people_of(message: &StoredMessage, owner: &str) -> Vec<Person> {
         }
     }
     people
-}
-
-/// The clean opening text of one stored message, for a list row.
-fn snippet_of(store: &Store, id: i64) -> String {
-    let Ok(Some(raw)) = store.raw_message(id) else {
-        return String::new();
-    };
-    mime::snippet(&mime::parse(&mime::export_eml(&raw)))
 }
 
 /// The UTC year of a unix timestamp, matching the store's `strftime(..., 'unixepoch')`
@@ -922,6 +936,15 @@ mod tests {
         );
         assert_eq!(
             message_id_under("Fastmail.lunamailbak/Inbox", "981", "Fastmail.lunamailbak"),
+            Some(981)
+        );
+        // An attachment named like a message still belongs to its message.
+        assert_eq!(
+            message_id_under(
+                "Fastmail.lunamailbak/Inbox/981",
+                "123",
+                "Fastmail.lunamailbak"
+            ),
             Some(981)
         );
         // Another backup, or a path with no message id at all, is not ours.

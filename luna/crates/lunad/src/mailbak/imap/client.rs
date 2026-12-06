@@ -276,6 +276,20 @@ impl<T: Transport> Client<T> {
         Ok(self.uid_fetch_body_report(uids)?.fetched)
     }
 
+    /// Fetch only `RFC822.SIZE` for `uids`, so the caller can group a body
+    /// fetch by bytes before asking for the bodies themselves.
+    pub fn uid_fetch_sizes(&mut self, uids: &[u32]) -> Result<Vec<(u32, u64)>, MailbakError> {
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let command = format!("UID FETCH {} (UID RFC822.SIZE)", uid_set(uids));
+        let reply = self.ok_command(&command, "UID FETCH sizes")?;
+        Ok(fetches(reply)
+            .into_iter()
+            .map(|fetch| (fetch.uid, fetch.size))
+            .collect())
+    }
+
     /// [`Self::uid_fetch_body`], plus the messages that were left out for being
     /// above the literal cap, so the caller can record that they are missing.
     pub fn uid_fetch_body_report(&mut self, uids: &[u32]) -> Result<BodyFetch, MailbakError> {
@@ -548,7 +562,7 @@ struct Reply {
 
 /// The refusal for a server that answers with more than one reply may hold.
 fn reply_too_large() -> MailbakError {
-    MailbakError::Internal("the mail server sent an answer larger than Luna accepts".into())
+    MailbakError::ReplyTooLarge
 }
 
 fn attach_literal(lines: &mut [ReplyLine], data: Vec<u8>) {

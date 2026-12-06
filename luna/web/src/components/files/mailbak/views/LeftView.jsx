@@ -1,4 +1,4 @@
-// Left your folders: mail that was deleted or moved on the server after it was
+// Moved or deleted: mail that was moved or deleted on the server after it was
 // backed up. Nothing here is lost, and none of it is removed until Save. A row
 // opens the stored message in a dialog so the list keeps its full width.
 import { useMemo, useState } from "react";
@@ -57,7 +57,7 @@ const YEAR_OPTIONS = [
  */
 
 /**
- * Left your folders: the messages sync noticed leaving a folder it backs up.
+ * Moved or deleted: the messages sync noticed leaving a folder it backs up.
  * The summary deletes the whole list in one staged action; each row opens the
  * stored message, where one message can be saved, exported or deleted alone.
  *
@@ -108,14 +108,17 @@ export default function LeftView({ file, canWrite = false }) {
   };
 
   const deleteAll = () => {
-    stage.mutate({ left: true }, {
-      onSuccess: () => setDeleteAllOpen(false),
-      onError: () => addToast({
-        type: "error",
-        message: "Couldn't delete the messages from the backup.",
-        description: "Try again.",
-      }),
-    });
+    stage.mutate(
+      { left: true, folder, year: year ? Number(year) : 0 },
+      {
+        onSuccess: () => setDeleteAllOpen(false),
+        onError: () => addToast({
+          type: "error",
+          message: "Couldn't delete the messages from the backup.",
+          description: "Try again.",
+        }),
+      },
+    );
   };
 
   if (query.isPending) {
@@ -131,7 +134,7 @@ export default function LeftView({ file, canWrite = false }) {
       <PageNotice variant="error">
         <div className="flex flex-wrap items-center gap-3">
           <p className="min-w-0 flex-1">
-            {apiErrorMessage(query.error, "Couldn't load messages that left your folders.")}
+            {apiErrorMessage(query.error, "Couldn't load messages that moved or were deleted.")}
           </p>
           <Button variant="outline" surface="primary" size="sm" onClick={() => query.refetch()}>
             Retry
@@ -144,12 +147,12 @@ export default function LeftView({ file, canWrite = false }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto surface-primary">
       <ViewHeader
-        title={`${total.toLocaleString()} message${total === 1 ? "" : "s"} left your backed-up folders`}
-        subtitle="Deleted or moved on the server. They are safe here."
+        title={`${total.toLocaleString()} message${total === 1 ? "" : "s"} moved or deleted`}
+        subtitle="Removed from a folder on the server. They are safe here."
         actions={canWrite && total > 0 ? (
           <Button variant="outline" size="sm" onClick={() => setDeleteAllOpen(true)}>
             <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
-            Delete all from backup
+            {folder || year ? "Delete all in this view" : "Delete all from backup"}
           </Button>
         ) : null}
       />
@@ -178,8 +181,12 @@ export default function LeftView({ file, canWrite = false }) {
       {items.length === 0 ? (
         <EmptyState
           icon={Ghost}
-          title="Nothing has left your folders"
-          description="Mail that is deleted or moved on the server shows up here."
+          title={folder || year ? "Nothing moved or deleted in this view" : "Nothing moved or deleted"}
+          description={
+            folder || year
+              ? "Try another folder or year."
+              : "Mail you move or delete on the server shows up here."
+          }
         />
       ) : (
         <div className="flex flex-col gap-2">
@@ -194,7 +201,7 @@ export default function LeftView({ file, canWrite = false }) {
               meta={(
                 <Pill variant="warning">
                   <Ghost size={ICON_SIZE.xs} aria-hidden="true" />
-                  Left {formatWhen(item.left_at)}
+                  Moved or deleted {formatWhen(item.left_at)}
                 </Pill>
               )}
               trailing={<span className="text-sm">{item.folder}</span>}
@@ -229,8 +236,8 @@ export default function LeftView({ file, canWrite = false }) {
         loading={stage.isPending}
         title="Delete from backup?"
       >
-        All {total.toLocaleString()} messages will be deleted from this backup when you save. Your
-        email account is not touched.
+        All {total.toLocaleString()} messages{folder || year ? " in this view" : ""} will be deleted
+        from this backup when you save. Your email account is not touched.
       </DeleteConfirm>
 
       <MessageDialog

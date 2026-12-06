@@ -1400,6 +1400,22 @@ describe("FileViewer guest office bridge", () => {
     expect(officeMocks.editorProps.canWrite).toBe(false);
   });
 
+  it("tells a link guest that an email backup needs a sign-in", async () => {
+    render(
+      <FileSourceProvider source={guestSource()}>
+        <FileViewer
+          open
+          driveId="tok"
+          path="Fastmail.lunamailbak"
+          canWrite={false}
+          onClose={() => {}}
+        />
+      </FileSourceProvider>,
+    );
+    expect(await screen.findByText(/Email backups open only/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
+  });
+
   it("mounts the real office frame for a full link guest with write", async () => {
     render(
       <FileSourceProvider source={guestSource()}>
