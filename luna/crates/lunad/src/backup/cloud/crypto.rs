@@ -111,15 +111,11 @@ fn split_public(public: &SealPublic) -> (&[u8; X25519_LEN], &[u8; MLKEM_PUBLIC_L
     )
 }
 
-/// Derive the user's keys from recovery phrase entropy: 32 bytes (24 words). 16 bytes is kept
-/// only for historical test fixtures; the UI, the API and `newEntropy` never create it, because
-/// 12 words leave only 64 bits against Grover.
+/// Derive the user's keys from the 32-byte (24-word) recovery phrase entropy. Every key comes
+/// from the same entropy, so the phrase's 256 bits caps the strength of all of them; 12 words
+/// would leave only 64 bits against Grover.
 pub fn derive(entropy: &[u8], luna_id: &str) -> UserKeys {
-    assert_eq!(
-        entropy.len(),
-        32,
-        "recovery phrase entropy is 32 bytes"
-    );
+    assert_eq!(entropy.len(), 32, "recovery phrase entropy is 32 bytes");
     let x25519_secret = hkdf_32(entropy, Some(DERIVE_SALT), &derive_info(b"x25519", luna_id));
     let mlkem_seed =
         hkdf_n::<MLKEM_SEED_LEN>(entropy, Some(DERIVE_SALT), &derive_info(b"mlkem", luna_id));
