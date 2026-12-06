@@ -87,17 +87,16 @@ function mlkemKeys(seed) {
 }
 
 /**
- * Derive the user's keys from the 32-byte (24-word) recovery phrase entropy. The 16-byte path is
- * kept only so old test fixtures can be read; new phrases are always 24 words.
- * Every key comes from the same entropy, so the phrase's strength (128 or 256 bits) caps the
- * strength of all of them.
- * @param {Bytes} entropy 16 or 32 bytes
+ * Derive the user's keys from the 32-byte (24-word) recovery phrase entropy.
+ * Every key comes from the same entropy, so the phrase's 256 bits caps the strength of all of
+ * them.
+ * @param {Bytes} entropy 32 bytes
  * @param {string} lunaId
  * @returns {UserKeys}
  */
 export function derive(entropy, lunaId) {
-	if (entropy.length !== 16 && entropy.length !== 32) {
-		throw new Error('Recovery phrase entropy must be 16 or 32 bytes.');
+	if (entropy.length !== 32) {
+		throw new Error('Recovery phrase entropy must be 32 bytes.');
 	}
 	const x25519Secret = hkdf32(entropy, DERIVE_SALT, deriveInfo(utf8ToBytes('x25519'), lunaId));
 	const mlkemSeed = hkdf(sha256, entropy, DERIVE_SALT, deriveInfo(utf8ToBytes('mlkem'), lunaId), MLKEM_SEED_LEN);

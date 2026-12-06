@@ -854,7 +854,7 @@ mod tests {
     }
 
     fn user_keys(name: &str) -> crypto::UserKeys {
-        let entropy: [u8; 16] = std::array::from_fn(|i| name.as_bytes()[i % name.len()] ^ i as u8);
+        let entropy: [u8; 32] = std::array::from_fn(|i| name.as_bytes()[i % name.len()] ^ i as u8);
         crypto::derive(&entropy, LUNA)
     }
 

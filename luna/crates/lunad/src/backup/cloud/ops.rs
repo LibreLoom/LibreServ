@@ -1741,20 +1741,20 @@ mod tests {
 
     /// A real sealing public key (X25519 and ML-KEM), which the run code checks before sealing to it.
     fn real_seal_public(seed: u8) -> Vec<u8> {
-        crypto::derive(&[seed; 16], "luna-test")
+        crypto::derive(&[seed; 32], "luna-test")
             .seal_public
             .to_vec()
     }
 
     /// A real signing public key (Ed25519 and ML-DSA) for a recovery phrase made of `seed` bytes.
     fn real_auth_public(seed: u8) -> Vec<u8> {
-        crypto::derive(&[seed; 16], "luna-test")
+        crypto::derive(&[seed; 32], "luna-test")
             .auth_public
             .to_vec()
     }
 
     fn owner_keys(seed: u8) -> db::UserKeys {
-        let keys = crypto::derive(&[seed; 16], "luna-test");
+        let keys = crypto::derive(&[seed; 32], "luna-test");
         db::UserKeys {
             user_id: "owner".into(),
             seal_public: keys.seal_public.to_vec(),

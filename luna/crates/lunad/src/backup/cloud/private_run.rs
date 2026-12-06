@@ -288,7 +288,7 @@ mod tests {
         db::insert_user(&conn, "admin", "admin", "Admin", "x", "admin").unwrap();
         identity::load_or_create(&conn, 1).unwrap();
         if owner_keys {
-            let keys = crypto::derive(&[7u8; 16], "luna-test");
+            let keys = crypto::derive(&[7u8; 32], "luna-test");
             db::set_user_keys(
                 &conn,
                 &db::UserKeys {
@@ -384,7 +384,7 @@ mod tests {
             .unwrap();
 
         // The owner's phrase opens the scope's secret key, and only that key opens the packs.
-        let keys = crypto::derive(&[7u8; 16], "luna-test");
+        let keys = crypto::derive(&[7u8; 32], "luna-test");
         let owner_secret = keys.seal_secret;
         let scope_row = db::get_private_scope(&conn, &scope).unwrap().unwrap();
         let secret = private::open_scope_secret(
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(first.problem, None);
         let old_scope = active_scope(&db);
 
-        let new_keys = crypto::derive(&[9u8; 16], "luna-test");
+        let new_keys = crypto::derive(&[9u8; 32], "luna-test");
         {
             let conn = lock(&db);
             db::set_user_keys(
@@ -498,7 +498,7 @@ mod tests {
         assert_eq!(still.state, "active");
         assert_eq!(
             still.seal_public,
-            crypto::derive(&[7u8; 16], "luna-test").seal_public.to_vec()
+            crypto::derive(&[7u8; 32], "luna-test").seal_public.to_vec()
         );
         assert_ne!(new_keys.seal_public.to_vec(), still.seal_public);
     }

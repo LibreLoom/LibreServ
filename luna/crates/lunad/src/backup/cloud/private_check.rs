@@ -219,7 +219,7 @@ mod tests {
         let conn = db::open(&dir.join("luna.db")).unwrap();
         db::insert_user(&conn, "owner", "owner", "Owner", "x", "member").unwrap();
         identity::load_or_create(&conn, 1).unwrap();
-        let keys = crypto::derive(&[7u8; 16], "luna-test");
+        let keys = crypto::derive(&[7u8; 32], "luna-test");
         db::set_user_keys(
             &conn,
             &db::UserKeys {

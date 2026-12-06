@@ -994,7 +994,7 @@ mod tests {
         let conn = db::open(&dir.join("luna.db")).unwrap();
         db::insert_user(&conn, "owner", "owner", "Owner", "x", "admin").unwrap();
         identity::load_or_create(&conn, 1).unwrap();
-        let keys = crypto::derive(&[7u8; 16], "luna-test");
+        let keys = crypto::derive(&[7u8; 32], "luna-test");
         db::set_user_keys(
             &conn,
             &db::UserKeys {
@@ -1307,7 +1307,7 @@ mod tests {
         assert!(store.list_records("snapshots").unwrap().is_empty());
         assert!(store.list_records("keys").unwrap().is_empty());
 
-        let keys = crypto::derive(&[8u8; 16], "luna-test");
+        let keys = crypto::derive(&[8u8; 32], "luna-test");
         db::set_user_keys(
             &lock(&db),
             &db::UserKeys {

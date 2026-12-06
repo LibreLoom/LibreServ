@@ -115,9 +115,10 @@ fn split_public(public: &SealPublic) -> (&[u8; X25519_LEN], &[u8; MLKEM_PUBLIC_L
 /// only for historical test fixtures; the UI, the API and `newEntropy` never create it, because
 /// 12 words leave only 64 bits against Grover.
 pub fn derive(entropy: &[u8], luna_id: &str) -> UserKeys {
-    assert!(
-        matches!(entropy.len(), 16 | 32),
-        "recovery phrase entropy is 16 or 32 bytes"
+    assert_eq!(
+        entropy.len(),
+        32,
+        "recovery phrase entropy is 32 bytes"
     );
     let x25519_secret = hkdf_32(entropy, Some(DERIVE_SALT), &derive_info(b"x25519", luna_id));
     let mlkem_seed =
@@ -528,11 +529,11 @@ pub fn phrase_to_entropy(words: &str) -> Result<Vec<u8>> {
     Ok(mnemonic.to_entropy())
 }
 
-/// The English words for 16 or 32 bytes of entropy. Only 32 bytes is user-facing; 16 exists for
-/// the historical fixtures, whose phrases the 24-word parser deliberately refuses.
+/// The 24 English words for 32 bytes of entropy.
 pub fn entropy_to_phrase(entropy: &[u8]) -> String {
+    assert_eq!(entropy.len(), 32, "recovery phrase entropy is 32 bytes");
     Mnemonic::from_entropy_in(Language::English, entropy)
-        .expect("16 or 32 bytes is a valid BIP39 entropy length")
+        .expect("32 bytes is a valid BIP39 entropy length")
         .to_string()
 }
 
@@ -805,7 +806,7 @@ mod tests {
     #[test]
     fn a_copy_needs_both_secrets_to_open() {
         let k = derive(&entropy(), LUNA_ID);
-        let other = derive(&[9u8; 16], LUNA_ID);
+        let other = derive(&[9u8; 32], LUNA_ID);
         let sealed = seal(&k.seal_public, b"aad", b"hello").unwrap();
         // Right X25519 secret with someone else's ML-KEM seed, and the other way round.
         let mut only_x = k.seal_secret;
@@ -827,7 +828,7 @@ mod tests {
     #[test]
     fn open_rejects_wrong_key_aad_and_tampering() {
         let k = derive(&entropy(), LUNA_ID);
-        let other = derive(&[9u8; 16], LUNA_ID);
+        let other = derive(&[9u8; 32], LUNA_ID);
         let sealed = seal(&k.seal_public, b"aad", b"hello").unwrap();
         assert!(open(&other.seal_secret, b"aad", &sealed).is_err());
         assert!(open(&k.seal_secret, b"other", &sealed).is_err());

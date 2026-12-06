@@ -433,7 +433,7 @@ mod tests {
     use crate::backup::cloud::store::MemoryStore;
 
     fn keys() -> crypto::UserKeys {
-        crypto::derive(&[0u8; 16], "luna-x")
+        crypto::derive(&[0u8; 32], "luna-x")
     }
 
     fn sample_meta() -> BackupMeta {
@@ -557,7 +557,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open(&dir.path().join("luna.db")).unwrap();
         let first_keys = keys();
-        let other_keys = crypto::derive(&[1u8; 16], "luna-x");
+        let other_keys = crypto::derive(&[1u8; 32], "luna-x");
 
         let (first, is_new) =
             ensure_scope(&conn, "luna-x", "owner", &first_keys.seal_public, 1_000).unwrap();
@@ -581,7 +581,7 @@ mod tests {
     #[test]
     fn scope_secret_opens_only_with_the_owners_key() {
         let owner = keys();
-        let other = crypto::derive(&[1u8; 16], "luna-x");
+        let other = crypto::derive(&[1u8; 32], "luna-x");
         let (scope_secret, _) = crypto::scope_keys_from_seed(&[7u8; 32]);
         let scope = scope_of(&[3u8; 32]).1;
         let sealed =

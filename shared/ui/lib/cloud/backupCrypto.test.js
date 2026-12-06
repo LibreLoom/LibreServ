@@ -95,7 +95,7 @@ describe('vectors.json (byte for byte)', () => {
 	});
 
 	it('refuses entropy of any other length', () => {
-		expect(() => derive(new Uint8Array(20), LUNA_ID)).toThrow('16 or 32 bytes');
+		expect(() => derive(new Uint8Array(20), LUNA_ID)).toThrow('32 bytes');
 	});
 
 	it('reproduces the encrypt vector', () => {
@@ -113,7 +113,7 @@ describe('seal and open', () => {
 	});
 
 	it('rejects the wrong key, wrong aad, tampering and short input', () => {
-		const other = derive(new Uint8Array(16).fill(9), LUNA_ID);
+		const other = derive(new Uint8Array(32).fill(9), LUNA_ID);
 		const aad = utf8ToBytes('aad');
 		const sealed = seal(KEYS.sealPublic, aad, utf8ToBytes('hello'));
 		expect(() => open(other.sealSecret, aad, sealed)).toThrow(
@@ -151,7 +151,7 @@ describe('seal and open', () => {
 	});
 
 	it('needs both secrets to open a copy', () => {
-		const other = derive(new Uint8Array(16).fill(9), LUNA_ID);
+		const other = derive(new Uint8Array(32).fill(9), LUNA_ID);
 		const aad = utf8ToBytes('aad');
 		const sealed = seal(KEYS.sealPublic, aad, utf8ToBytes('hello'));
 		const onlyX = KEYS.sealSecret.slice();
