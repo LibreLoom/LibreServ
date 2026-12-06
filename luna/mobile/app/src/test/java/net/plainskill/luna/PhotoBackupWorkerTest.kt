@@ -293,7 +293,7 @@ class PhotoBackupWorkerTest {
         signInReady()
         assertEquals(ListenableWorker.Result.failure(), run())
         assertTrue(requests.isEmpty())
-        assertEquals("Upload could not finish.", BackupProgress.snapshot.heading)
+        assertEquals("Backup could not finish.", BackupProgress.snapshot.heading)
         assertEquals(BackupConfig.photosDeniedMessage(), BackupProgress.snapshot.lastError)
     }
 
@@ -305,7 +305,7 @@ class PhotoBackupWorkerTest {
         assertEquals(ListenableWorker.Result.retry(), run())
         assertTrue(requests.none { it.startsWith("POST /api/v1/uploads") })
         val note = BackupProgress.snapshot.lastError
-        assertTrue(note, note.contains("This drive is locked"))
+        assertTrue(note, note.contains("Vault is locked"))
         assertTrue("an Admin is not told to ask an Admin", !note.contains("Ask an Admin"))
     }
 

@@ -10,37 +10,78 @@
     <string name="sign_out">Sign out</string>
 
     <!-- Navigation -->
-    <string name="nav_backup">Backup</string>
+    <string name="nav_media_backup">Media backup</string>
+    <string name="nav_contacts_backup">Contacts backup</string>
     <string name="nav_settings">Settings</string>
 
-    <!-- Backup page -->
-    <string name="backup_automatically">Upload automatically</string>
-    <string name="backup_now">Upload now</string>
-    <string name="last_upload_label">Last upload</string>
+    <!-- Media backup page -->
+    <string name="backup_automatically">Back up automatically</string>
+    <string name="backup_now">Back up now</string>
+    <string name="last_upload_label">Last backup</string>
     <string name="last_upload_none">None yet</string>
     <string name="photo_access_title">Only some photos and videos</string>
     <string name="photo_access_allow">Allow all photos and videos</string>
-    <string name="background_label">Background upload</string>
-    <string name="background_allowed">Allowed</string>
-    <string name="background_allow">Allow</string>
-    <string name="status_idle_hint">Tap Upload now to look for new photos and videos.</string>
-    <string name="status_paused_hint">Upload is paused. Turn on Upload automatically to resume.</string>
+    <string name="status_idle_hint">Tap Back up now to look for new photos and videos.</string>
+    <string name="status_paused_hint">Backup is paused. Turn on Back up automatically to resume.</string>
+    <string name="media_state_not_set_up">Not backed up yet.</string>
+    <string name="media_state_detail_not_set_up">Keep a copy of your photos and videos on Luna.</string>
+    <string name="media_setup">Set up media backup</string>
 
-    <!-- Settings page -->
-    <string name="when_to_backup">When to upload</string>
+    <!-- Contacts backup page -->
+    <string name="contacts_count_label">contacts on this phone</string>
+    <string name="contacts_count_label_one">contact on this phone</string>
+    <string name="contacts_state_idle">Up to date.</string>
+    <string name="contacts_state_running">Copying to Luna...</string>
+    <string name="contacts_state_off">Backup is off.</string>
+    <string name="contacts_state_failed">Last backup failed.</string>
+    <string name="contacts_state_attention">Backup needs attention.</string>
+    <string name="contacts_state_not_set_up">Not backed up yet.</string>
+    <string name="contacts_state_detail_not_set_up">Keep a copy on Luna.</string>
+    <string name="contacts_state_none">No contacts on this phone.</string>
+    <string name="contacts_state_detail_none">Nothing to back up.</string>
+    <string name="contacts_state_denied">Contacts can\'t be backed up yet.</string>
+    <string name="contacts_state_detail_denied">Luna needs access to your contacts.</string>
+    <string name="contacts_running_detail">This can take a minute.</string>
+    <string name="contacts_last_backup_fmt">Last backup %1$s</string>
+    <string name="contacts_last_backup_none">No backup yet.</string>
+    <string name="contacts_restore_heading">Restore</string>
+    <string name="contacts_restore_body">Put back a copy you already have on Luna.</string>
+    <string name="contacts_restore_no_copy">No copy in this folder yet.</string>
+    <string name="contacts_restore_from_luna">Restore contacts from Luna</string>
+    <string name="contacts_setup">Set up contacts backup</string>
+    <string name="contacts_restore">Restore contacts</string>
+    <string name="contacts_saved_to">Saved to %1$s - %2$s</string>
+    <string name="contacts_private">Private</string>
+    <string name="contacts_shared">Shared</string>
+    <string name="contacts_permission_title">Luna can\'t see your contacts.</string>
+    <string name="contacts_permission_body">Allow access so Luna can copy them.</string>
+    <string name="contacts_permission_allow">Allow access</string>
+    <string name="contacts_unnamed">Unnamed contact</string>
+
+    <!-- Settings -->
+    <string name="settings_media">Media backup</string>
+    <string name="settings_contacts">Contacts backup</string>
+    <string name="this_phone">This phone</string>
+    <string name="settings_status_on">On</string>
+    <string name="settings_status_off">Off</string>
+    <string name="settings_status_unset">Not set up</string>
+    <string name="settings_background_use">Background use</string>
+    <string name="settings_notifications">Notifications</string>
+    <string name="settings_allowed">Allowed</string>
+    <string name="settings_not_allowed">Not allowed</string>
+    <string name="settings_allow">Allow</string>
+    <string name="settings_choose_drive_folder">Choose drive and folder</string>
     <string name="require_wifi">Wi-Fi only</string>
     <string name="require_wifi_help">Wait for Wi-Fi so mobile data isn\'t used.</string>
     <string name="require_charging">Only while charging</string>
     <string name="require_charging_help">Wait until this phone is plugged in.</string>
-    <string name="upload_now_ignores">Upload now ignores these two settings.</string>
-    <string name="where_to_save">Where to save</string>
     <string name="drive_label">Drive</string>
     <string name="folder_label">Folder</string>
     <string name="drive_root">Drive root</string>
-    <string name="folder_help">Items go into year and month folders, like 2026/08.</string>
-    <string name="choose_folder">Choose drive and folder</string>
 
-    <!-- Setup: drive -->
+    <!-- Setup: media -->
+    <string name="setup_media_title">Media backup</string>
+    <string name="setup_media_body">Choose where new photos and videos go.</string>
     <string name="setup_drive_title">Choose a drive</string>
     <string name="setup_drive_help">Pick the drive on Luna for your photos and videos. You choose the folder next.</string>
     <string name="tap_a_drive">Select a drive, then tap Continue.</string>
@@ -50,7 +91,7 @@
     <string name="no_drives">No drives found on Luna. Make sure the drive is plugged in, or ask an Admin for access to a drive.</string>
     <string name="loading_drives">Loading drives from Luna…</string>
 
-    <!-- Setup: permissions -->
+    <!-- Setup: media permissions -->
     <string name="setup_perm_title">Allow on this phone</string>
     <string name="perm_required">Required</string>
     <string name="perm_optional">Optional</string>
@@ -59,23 +100,114 @@
     <string name="photos_selected_body">Luna copies just the ones you picked. New photos are not copied until you allow all.</string>
     <string name="perm_location_title">Photo locations</string>
     <string name="perm_location_body">Keeps where each photo was taken.</string>
-    <string name="perm_notify_title">Notifications</string>
-    <string name="perm_notify_body">Tells you if an upload stops.</string>
-    <string name="perm_battery_title">Background use</string>
-    <string name="perm_battery_body">Lets uploads continue when the app is closed.</string>
     <string name="perm_continue">Allow access</string>
     <string name="asking_permissions">This phone is asking for access…</string>
-    <string name="asking_battery">On the next screen, let Luna run in the background. Then come back to Luna.</string>
     <string name="checking_folder">Checking that Luna can save here…</string>
 
-    <!-- Location prompt for people who set up before it existed -->
-    <string name="location_prompt_title">Keep photo locations</string>
-    <string name="location_prompt_body">Without this permission, uploaded photos and videos lose the place they were taken. Allow it on the next screen.</string>
-    <string name="location_prompt_ok">Continue</string>
-    <string name="location_prompt_later">Not now</string>
+    <!-- Setup: contacts -->
+    <string name="setup_contacts_title">Contacts</string>
+    <string name="setup_contacts_body">Keep a copy of your address book on Luna, or put back a copy you already have.</string>
+    <string name="setup_contacts_found">A copy from %1$s is on Luna.</string>
+    <string name="setup_backup_contacts">Back up contacts</string>
+    <string name="setup_backup_contacts_body">Copy this phone\'s contacts to a private folder on Luna.</string>
+    <string name="setup_restore_contacts">Restore contacts</string>
+    <string name="setup_restore_contacts_body">Put back a copy from Luna. People already on this phone are merged, not duplicated.</string>
+    <string name="setup_skip_media">Skip media for now</string>
+    <string name="setup_not_now">Not now</string>
+    <string name="setup_change">Change</string>
+    <string name="setup_backup_this_phone">Back up this phone instead</string>
+    <string name="setup_backup_this_phone_body">Keep a copy of this phone\'s contacts on Luna.</string>
+    <string name="setup_this_phone_title">This phone</string>
+    <string name="setup_this_phone_body">Luna needs these to keep backups running.</string>
+    <string name="setup_this_phone_notify_body">Tells you when a backup stops.</string>
+    <string name="setup_this_phone_background_body">Lets backups run when Luna is closed.</string>
+    <string name="setup_where_to_save">Where to save</string>
+    <string name="setup_private_folder_note">Luna creates this folder for you. Only you can see it.</string>
+    <string name="setup_shared_folder_warning">Anyone with access to this folder can see your contacts.</string>
+    <string name="setup_choose_another">Choose another</string>
+    <string name="setup_looking">Looking for a copy on Luna...</string>
+
+    <!-- Shared notices -->
+    <string name="notice_background_off">Background use is off, so backups stop when Luna is closed.</string>
+    <string name="notice_open_settings">Open Settings</string>
+
+    <!-- Restore -->
+    <string name="restore_choose_copy">Choose a copy</string>
+    <string name="restore_found_copies">Luna found these copies.</string>
+    <string name="restore_finding">Looking for a copy on Luna...</string>
+    <string name="restore_found_none">No copy found.</string>
+    <string name="restore_found_none_body">If your copy is on a drive that isn\'t plugged in, plug it in and try again.</string>
+    <string name="restore_copy_writing">This copy is still being written. Try again in a minute.</string>
+    <string name="restore_copy_damaged">This copy looks damaged. Try again, or make a new backup.</string>
+    <string name="restore_access_lost">Luna lost access to your contacts. Allow it again, then run the restore.</string>
+    <string name="restore_choose_folder">Choose a folder</string>
+    <string name="restore_from_device">From %1$s, %2$s.</string>
+    <string name="restore_confirm_bare">Restore contacts?</string>
+    <string name="restore_from_file">From Luna, %1$s.</string>
+    <string name="restore_size_unknown">Unknown</string>
+    <string name="restore_photos_missing">Not included</string>
+    <string name="restore_no_vcard">There is no contacts.vcf in that folder.</string>
+    <string name="restore_size_label">Size</string>
+    <string name="restore_account_label">Save new contacts to</string>
+    <string name="restore_already_label">Already on this phone</string>
+    <string name="restore_already_value">Kept, and merged, not duplicated</string>
+    <string name="restore_photos_label">Contact photos</string>
+    <string name="restore_photos_value">Included</string>
+    <string name="restore_note">Nothing on this phone is changed or removed.</string>
+    <string name="restore_permission_note">Luna needs to see and change contacts on this phone to restore them.</string>
+    <string name="restore_progress_notification">Restoring contacts... %1$d of %2$d</string>
+    <string name="restore_leave_screen">You can leave this screen.</string>
+    <string name="restore_restoring">Restoring contacts...</string>
+    <string name="restore_stop">Stop</string>
+    <string name="restore_stop_title">Stop restoring?</string>
+    <string name="restore_stop_keep">Keep going</string>
+    <string name="restore_added">Added</string>
+    <string name="restore_merged">Merged into contacts already here</string>
+    <string name="restore_left">Left alone</string>
+    <string name="restore_show_names">Show names</string>
+    <string name="restore_hide_names">Hide names</string>
+    <string name="restore_left_help">These matched more than one person on this phone, or the phone wouldn\'t let Luna change them.</string>
+    <string name="restore_and_more">and %1$d more</string>
+    <string name="restore_keep">Keep backing up contacts</string>
+    <string name="restore_keep_body">Luna will copy this phone\'s contacts to %1$s.</string>
+    <string name="restore_open_contacts">Open Contacts</string>
+    <string name="done">Done</string>
+    <string name="restore_partial_body">Luna lost the connection. Run it again; the rest will be added.</string>
+    <string name="restore_stopped_body">Stopped. Run it again; the rest will be added.</string>
+    <string name="restore_failed_title">Luna couldn\'t restore your contacts.</string>
+    <string name="restore_try_again">Try again</string>
+    <string name="account_dialog_title">Save new contacts to</string>
+    <string name="account_this_phone">This phone only</string>
+    <string name="account_this_phone_body">Keeps contacts on this phone.</string>
+
+    <plurals name="restore_confirm_title">
+        <item quantity="one">Restore %1$d contact?</item>
+        <item quantity="other">Restore %1$d contacts?</item>
+    </plurals>
+    <plurals name="restore_progress_count">
+        <item quantity="one">%1$d of %2$d contact</item>
+        <item quantity="other">%1$d of %2$d contacts</item>
+    </plurals>
+    <plurals name="restore_stop_body">
+        <item quantity="one">Luna has added %1$d contact so far. You can run it again later.</item>
+        <item quantity="other">Luna has added %1$d contacts so far. You can run it again later.</item>
+    </plurals>
+    <plurals name="restore_result_title">
+        <item quantity="one">%1$d contact restored.</item>
+        <item quantity="other">%1$d contacts restored.</item>
+    </plurals>
+    <plurals name="restore_partial_title">
+        <item quantity="one">Restored %1$d of %2$d.</item>
+        <item quantity="other">Restored %1$d of %2$d.</item>
+    </plurals>
+    <plurals name="restore_left_count">
+        <item quantity="one">%1$d left alone</item>
+        <item quantity="other">%1$d left alone</item>
+    </plurals>
 
     <!-- Folder picker -->
     <string name="setup_folder_title">Choose a folder</string>
+    <string name="setup_folder_title_contacts">Choose the folder with your contacts copy</string>
     <string name="use_this_folder">Use this folder</string>
     <string name="new_folder">New folder</string>
     <string name="new_folder_help">Type only the folder name. You cannot type a path.</string>
@@ -96,4 +228,10 @@
     <string name="tap_a_folder">Tap a folder to open it, or tap Use this folder to choose the folder you are in.</string>
     <string name="folder_empty">No folders here. You can still use this folder, or create a new one.</string>
     <string name="sign_in_again">You are not signed in. Tap Sign out, then sign in with an access token from Luna -> Settings -> Security.</string>
+
+    <!-- Location prompt for people who set up before it existed -->
+    <string name="location_prompt_title">Keep photo locations</string>
+    <string name="location_prompt_body">Without this permission, uploaded photos and videos lose the place they were taken. Allow it on the next screen.</string>
+    <string name="location_prompt_ok">Continue</string>
+    <string name="location_prompt_later">Not now</string>
 </resources>

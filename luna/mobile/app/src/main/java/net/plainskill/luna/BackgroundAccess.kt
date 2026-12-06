@@ -10,7 +10,7 @@ import android.provider.Settings
 
 /**
  * Android's battery saver ("optimization") defers or kills background work.
- * Media backup needs Luna set to Unrestricted / Don't optimize, or WorkManager
+ * Luna's backups need it set to Unrestricted / Don't optimize, or WorkManager
  * may not run for hours — or at all on some phones.
  */
 object BackgroundAccess {

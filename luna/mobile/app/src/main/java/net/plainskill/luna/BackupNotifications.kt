@@ -10,8 +10,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
 /**
- * Quiet media-backup notifications. Progress is silent and updates in place.
- * Alerts fire only when backup cannot continue (expired token, unmatched
+ * Quiet backup notifications. Progress is silent and updates in place.
+ * Features share the channels but use their own notification ids.
+ * Alerts fire only when a backup cannot continue (expired token, unmatched
  * version, or last retry), and repeated runs update the same notice instead of
  * alerting again.
  */
@@ -29,10 +30,10 @@ class BackupNotifications(private val context: Context) {
         if (!allowed()) return
         val note = NotificationCompat.Builder(context, PROGRESS_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Uploading media")
+            .setContentTitle("Copying media to Luna")
             .setContentText(
-                if (remaining == 1) "Uploading 1 item to Luna…"
-                else "Uploading $remaining items to Luna…"
+                if (remaining == 1) "Copying 1 item to Luna…"
+                else "Copying $remaining items to Luna…"
             )
             .setProgress(0, 0, true)
             .setOngoing(true)
@@ -52,7 +53,7 @@ class BackupNotifications(private val context: Context) {
         if (!allowed()) return
         val note = NotificationCompat.Builder(context, ALERT_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_error)
-            .setContentTitle("Media upload stopped")
+            .setContentTitle("Media backup stopped")
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -96,20 +97,20 @@ class BackupNotifications(private val context: Context) {
             manager.createNotificationChannel(
                 NotificationChannel(
                     PROGRESS_CHANNEL,
-                    "Media upload progress",
+                    "Backup progress",
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
-                    description = "Quiet progress while media uploads to Luna"
+                    description = "Quiet progress while Luna backs up or restores"
                     setShowBadge(false)
                 }
             )
             manager.createNotificationChannel(
                 NotificationChannel(
                     ALERT_CHANNEL,
-                    "Media upload alerts",
+                    "Backup alerts",
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply {
-                    description = "When media upload stops and needs you to act"
+                    description = "When a backup or restore stops and needs you"
                 }
             )
         }

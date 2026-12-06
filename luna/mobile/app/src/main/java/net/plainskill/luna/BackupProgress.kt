@@ -1,8 +1,9 @@
 package net.plainskill.luna
 
 /**
- * In-memory snapshot of the current backup. Status page polls this the way
- * desktop reads the live session list.
+ * In-memory snapshot of the current backup, one per feature. The pages poll
+ * this the way desktop reads the live session list. Media and contacts never
+ * overwrite each other's status.
  */
 object BackupProgress {
     data class Snapshot(
@@ -13,26 +14,57 @@ object BackupProgress {
         val updatedAtMs: Long,
     )
 
-    @Volatile
-    var snapshot: Snapshot = Snapshot(
+    private fun idleSnapshot(heading: String) = Snapshot(
         running = false,
-        // Nothing has run since the app started, so claim nothing about the photos.
-        heading = "No upload is running.",
+        heading = heading,
         detail = "",
         lastError = "",
         updatedAtMs = 0L,
     )
-        private set
 
-    fun set(running: Boolean, heading: String, detail: String = "", lastError: String = "") {
-        snapshot = Snapshot(running, heading, detail, lastError, System.currentTimeMillis())
+    @Volatile
+    private var media: Snapshot = idleSnapshot("No backup is running.")
+
+    @Volatile
+    private var contacts: Snapshot = idleSnapshot("Up to date.")
+
+    fun snapshot(feature: BackupFeature): Snapshot = when (feature) {
+        BackupFeature.MEDIA -> media
+        BackupFeature.CONTACTS -> contacts
     }
 
-    fun idle(heading: String = "Everything is up to date.", lastError: String = "") {
-        set(false, heading, "", lastError)
+    fun set(
+        feature: BackupFeature,
+        running: Boolean,
+        heading: String,
+        detail: String = "",
+        lastError: String = "",
+    ) {
+        val next = Snapshot(running, heading, detail, lastError, System.currentTimeMillis())
+        when (feature) {
+            BackupFeature.MEDIA -> media = next
+            BackupFeature.CONTACTS -> contacts = next
+        }
     }
 
-    fun fail(message: String) {
-        idle("Upload could not finish.", message)
+    fun idle(
+        feature: BackupFeature,
+        heading: String = "Everything is up to date.",
+        lastError: String = "",
+    ) = set(feature, false, heading, "", lastError)
+
+    fun fail(feature: BackupFeature, message: String) {
+        idle(feature, if (feature == BackupFeature.MEDIA) "Backup could not finish." else "Last backup failed.", message)
     }
+
+    // Media keeps the original one-argument calls its worker and tests use.
+    val snapshot: Snapshot get() = media
+
+    fun set(running: Boolean, heading: String, detail: String = "", lastError: String = "") =
+        set(BackupFeature.MEDIA, running, heading, detail, lastError)
+
+    fun idle(heading: String = "Everything is up to date.", lastError: String = "") =
+        idle(BackupFeature.MEDIA, heading, lastError)
+
+    fun fail(message: String) = fail(BackupFeature.MEDIA, message)
 }

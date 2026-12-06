@@ -17,7 +17,7 @@
             android:layout_height="wrap_content"
             android:background="@color/luna_page"
             app:navigationIcon="@drawable/ic_menu"
-            app:title="@string/nav_backup"
+            app:title="@string/nav_media_backup"
             app:titleTextColor="@color/luna_ink" />
 
         <FrameLayout
@@ -47,7 +47,7 @@
             android:textSize="22sp" />
 
         <TextView
-            android:id="@+id/navBackup"
+            android:id="@+id/navMedia"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginStart="12dp"
@@ -58,7 +58,23 @@
             android:paddingTop="14dp"
             android:paddingEnd="20dp"
             android:paddingBottom="14dp"
-            android:text="@string/nav_backup"
+            android:text="@string/nav_media_backup"
+            android:textColor="@color/luna_choice_on"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/navContacts"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/luna_choice_bg"
+            android:paddingStart="20dp"
+            android:paddingTop="14dp"
+            android:paddingEnd="20dp"
+            android:paddingBottom="14dp"
+            android:text="@string/nav_contacts_backup"
             android:textColor="@color/luna_choice_on"
             android:textSize="16sp" />
 

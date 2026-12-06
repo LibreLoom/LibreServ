@@ -36,6 +36,8 @@ class FolderPickerActivity : AppCompatActivity() {
     private var driveLabel: String = ""
     private var path: String = ""
     private var pickingDrive = false
+    private var pickForRestore = false
+    private var customTitle: String? = null
     private var drives: List<LunaApi.Drive> = emptyList()
     private var folders: List<LunaApi.FileEntry> = emptyList()
     private var busy = false
@@ -48,6 +50,8 @@ class FolderPickerActivity : AppCompatActivity() {
         driveLabel = intent.getStringExtra(EXTRA_DRIVE_LABEL).orEmpty()
         path = intent.getStringExtra(EXTRA_START_PATH).orEmpty()
         pickingDrive = intent.getBooleanExtra(EXTRA_PICK_DRIVE, false) || driveId.isBlank()
+        pickForRestore = intent.getBooleanExtra(EXTRA_PICK_FOR_RESTORE, false)
+        customTitle = intent.getStringExtra(EXTRA_TITLE)
 
         if (baseUrl.isBlank() || token.isBlank()) {
             setResult(Activity.RESULT_CANCELED)
@@ -67,10 +71,22 @@ class FolderPickerActivity : AppCompatActivity() {
         useFolder = findViewById(R.id.folderUse)
 
         toolbar.setNavigationOnClickListener { finish() }
-        upButton.setOnClickListener { goUp() }
-        newFolder.setOnClickListener { promptNewFolder(isPrivate = false) }
-        newPrivateFolder.setOnClickListener { promptNewFolder(isPrivate = true) }
-        useFolder.setOnClickListener { useCurrentFolder() }
+        upButton.setOnClickListener { button ->
+            Haptics.tap(button)
+            goUp()
+        }
+        newFolder.setOnClickListener { button ->
+            Haptics.tap(button)
+            promptNewFolder(isPrivate = false)
+        }
+        newPrivateFolder.setOnClickListener { button ->
+            Haptics.tap(button)
+            promptNewFolder(isPrivate = true)
+        }
+        useFolder.setOnClickListener { button ->
+            Haptics.tap(button)
+            useCurrentFolder()
+        }
         list.setOnItemClickListener { _, _, position, _ -> onRow(position) }
 
         if (pickingDrive) {
@@ -97,7 +113,7 @@ class FolderPickerActivity : AppCompatActivity() {
 
     private fun showFolderStep() {
         pickingDrive = false
-        toolbar.title = getString(R.string.setup_folder_title)
+        toolbar.title = customTitle ?: getString(R.string.setup_folder_title)
         upButton.visibility = View.VISIBLE
         newFolder.visibility = View.VISIBLE
         newPrivateFolder.visibility = View.VISIBLE
@@ -127,6 +143,7 @@ class FolderPickerActivity : AppCompatActivity() {
     private fun onRow(position: Int) {
         if (busy || pickingDrive) return
         val name = folders.getOrNull(position)?.name ?: return
+        Haptics.select(list)
         path = LunaApi.joinPath(path, name)
         loadFolders()
     }
@@ -209,7 +226,14 @@ class FolderPickerActivity : AppCompatActivity() {
         val chosenLabel = driveLabel
         val chosenPath = path
         thread {
-            val result = BackupConfig.test(baseUrl, token, chosenDrive, chosenPath)
+            // A restore only reads from the folder; the write check belongs to
+            // choosing a backup destination, not to picking a copy.
+            val result = if (pickForRestore) {
+                BackupConfig.Result(true, "")
+            } else {
+                BackupConfig.test(baseUrl, token, chosenDrive, chosenPath)
+            }
+            val isPrivate = resolvePrivacy(chosenDrive, chosenPath)
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
                 if (!result.ok) {
@@ -222,10 +246,25 @@ class FolderPickerActivity : AppCompatActivity() {
                     Intent()
                         .putExtra(RESULT_DRIVE_ID, chosenDrive)
                         .putExtra(RESULT_DRIVE_LABEL, chosenLabel)
-                        .putExtra(RESULT_FOLDER, chosenPath),
+                        .putExtra(RESULT_FOLDER, chosenPath)
+                        .putExtra(RESULT_PRIVATE, isPrivate),
                 )
                 finish()
             }
+        }
+    }
+
+    /** Whether the chosen folder is private, from the listing of its parent. */
+    private fun resolvePrivacy(drive: String, folder: String): Boolean {
+        if (folder.isEmpty()) return false
+        return try {
+            val parent = LunaApi.parentPath(folder)
+            val name = folder.substringAfterLast('/')
+            LunaApi.listFiles(baseUrl, token, drive, parent)
+                .firstOrNull { it.name == name }
+                ?.let { it.isPrivate || it.inPrivate } == true
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -299,7 +338,7 @@ class FolderPickerActivity : AppCompatActivity() {
                 val entry = getItem(position)
                 view.findViewById<TextView>(R.id.rowLabel).text = entry?.name.orEmpty()
                 view.findViewById<View>(R.id.rowLock).visibility =
-                    if (entry?.isPrivate == true) View.VISIBLE else View.GONE
+                    if (entry?.isPrivate == true || entry?.inPrivate == true) View.VISIBLE else View.GONE
                 return view
             }
         }
@@ -320,6 +359,7 @@ class FolderPickerActivity : AppCompatActivity() {
         driveChoices.setOnCheckedChangeListener { group, checkedId ->
             val row = group.findViewById<RadioButton>(checkedId) ?: return@setOnCheckedChangeListener
             val drive = drives.firstOrNull { it.id == row.tag } ?: return@setOnCheckedChangeListener
+            Haptics.select(driveChoices)
             driveId = drive.id
             driveLabel = drive.label
             useFolder.isEnabled = !busy
@@ -334,9 +374,12 @@ class FolderPickerActivity : AppCompatActivity() {
         const val EXTRA_DRIVE_LABEL = "drive_label"
         const val EXTRA_START_PATH = "start_path"
         const val EXTRA_PICK_DRIVE = "pick_drive"
+        const val EXTRA_PICK_FOR_RESTORE = "pick_for_restore"
+        const val EXTRA_TITLE = "title"
         const val RESULT_DRIVE_ID = "drive_id"
         const val RESULT_DRIVE_LABEL = "drive_label"
         const val RESULT_FOLDER = "folder"
+        const val RESULT_PRIVATE = "private"
 
         fun intent(
             activity: Activity,
@@ -344,6 +387,8 @@ class FolderPickerActivity : AppCompatActivity() {
             driveId: String? = BackupPrefs.driveId(activity),
             driveLabel: String? = BackupPrefs.driveLabel(activity),
             startPath: String = BackupPrefs.folderPrefix(activity),
+            pickForRestore: Boolean = false,
+            title: String? = null,
         ): Intent {
             return Intent(activity, FolderPickerActivity::class.java)
                 .putExtra(EXTRA_URL, BackupPrefs.baseUrl(activity))
@@ -352,6 +397,8 @@ class FolderPickerActivity : AppCompatActivity() {
                 .putExtra(EXTRA_DRIVE_LABEL, driveLabel.orEmpty())
                 .putExtra(EXTRA_START_PATH, startPath)
                 .putExtra(EXTRA_PICK_DRIVE, pickDrive)
+                .putExtra(EXTRA_PICK_FOR_RESTORE, pickForRestore)
+                .apply { if (title != null) putExtra(EXTRA_TITLE, title) }
         }
     }
 }

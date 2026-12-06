@@ -1,5 +1,6 @@
 package net.plainskill.luna
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.widget.TextView
@@ -16,13 +17,14 @@ class ShellActivity : AppCompatActivity() {
 
     private lateinit var drawer: DrawerLayout
     private lateinit var toolbar: MaterialToolbar
-    private lateinit var navBackup: TextView
+    private lateinit var navMedia: TextView
+    private lateinit var navContacts: TextView
     private lateinit var navSettings: TextView
     private lateinit var accountLabel: TextView
 
     private val requestMedia = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
-    private var currentPage = PAGE_BACKUP
+    private var currentPage = PAGE_MEDIA
     private var pendingPage: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -32,8 +34,8 @@ class ShellActivity : AppCompatActivity() {
             finish()
             return
         }
-        if (!BackupPrefs.setupComplete(this)) {
-            startActivity(Intent(this, SetupActivity::class.java))
+        if (!BackupPrefs.wizardDone(this)) {
+            startActivity(SetupActivity.intent(this, SetupActivity.Mode.FIRST_RUN))
             finish()
             return
         }
@@ -42,7 +44,8 @@ class ShellActivity : AppCompatActivity() {
 
         drawer = findViewById(R.id.drawer)
         toolbar = findViewById(R.id.toolbar)
-        navBackup = findViewById(R.id.navBackup)
+        navMedia = findViewById(R.id.navMedia)
+        navContacts = findViewById(R.id.navContacts)
         navSettings = findViewById(R.id.navSettings)
         accountLabel = findViewById(R.id.accountLabel)
 
@@ -50,7 +53,8 @@ class ShellActivity : AppCompatActivity() {
         accountLabel.text = BackupPrefs.displayName(this) ?: ""
         refreshDisplayName()
 
-        navBackup.setOnClickListener { requestPage(PAGE_BACKUP) }
+        navMedia.setOnClickListener { requestPage(PAGE_MEDIA) }
+        navContacts.setOnClickListener { requestPage(PAGE_CONTACTS) }
         navSettings.setOnClickListener { requestPage(PAGE_SETTINGS) }
         findViewById<TextView>(R.id.signOutButton).setOnClickListener { signOut() }
 
@@ -60,7 +64,10 @@ class ShellActivity : AppCompatActivity() {
             }
         })
 
-        currentPage = savedInstanceState?.getString(STATE_PAGE)?.takeIf { it in PAGES } ?: PAGE_BACKUP
+        val requested = intent.getStringExtra(EXTRA_PAGE)
+        currentPage = savedInstanceState?.getString(STATE_PAGE)?.takeIf { it in PAGES }
+            ?: requested?.takeIf { it in PAGES }
+            ?: PAGE_MEDIA
         if (savedInstanceState == null) {
             showPage(currentPage)
         }
@@ -98,8 +105,8 @@ class ShellActivity : AppCompatActivity() {
             finish()
             return
         }
-        if (!BackupPrefs.setupComplete(this)) {
-            startActivity(Intent(this, SetupActivity::class.java))
+        if (!BackupPrefs.wizardDone(this)) {
+            startActivity(SetupActivity.intent(this, SetupActivity.Mode.FIRST_RUN))
             finish()
             return
         }
@@ -108,9 +115,11 @@ class ShellActivity : AppCompatActivity() {
 
     /**
      * People who set up before videos and photo locations were backed up never
-     * saw those prompts. Ask once, with a reason first.
+     * saw those prompts. Ask once, with a reason first. Contacts-only setups
+     * are left alone.
      */
     private fun askForMissingMedia() {
+        if (!BackupPrefs.configured(this, BackupFeature.MEDIA)) return
         if (BackupPrefs.askedMediaExtras(this)) return
         val missing = BackupConfig.missingMediaPermissions(this)
         // Without photo access the worker already tells the person what to do.
@@ -122,6 +131,11 @@ class ShellActivity : AppCompatActivity() {
             .setPositiveButton(R.string.location_prompt_ok) { _, _ -> requestMedia.launch(missing.toTypedArray()) }
             .setNegativeButton(R.string.location_prompt_later, null)
             .show()
+    }
+
+    /** Used by the quiet background notice on either backup page. */
+    fun openSettings() {
+        requestPage(PAGE_SETTINGS)
     }
 
     private fun requestPage(page: String) {
@@ -170,18 +184,21 @@ class ShellActivity : AppCompatActivity() {
     }
 
     private fun createPage(page: String): Fragment = when (page) {
+        PAGE_CONTACTS -> ContactsFragment()
         PAGE_SETTINGS -> SettingsFragment()
-        else -> StatusFragment()
+        else -> MediaFragment()
     }
 
     private fun titleFor(page: String): String = when (page) {
+        PAGE_CONTACTS -> getString(R.string.nav_contacts_backup)
         PAGE_SETTINGS -> getString(R.string.nav_settings)
-        else -> getString(R.string.nav_backup)
+        else -> getString(R.string.nav_media_backup)
     }
 
     private fun highlight(page: String) {
         val items = listOf(
-            PAGE_BACKUP to navBackup,
+            PAGE_MEDIA to navMedia,
+            PAGE_CONTACTS to navContacts,
             PAGE_SETTINGS to navSettings,
         )
         for ((id, view) in items) {
@@ -191,15 +208,22 @@ class ShellActivity : AppCompatActivity() {
 
     private fun signOut() {
         WorkScheduler.cancel(this)
+        ContactsRestoreProgress.clear()
         BackupPrefs.clearSession(this)
         startActivity(Intent(this, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
         finish()
     }
 
     companion object {
-        const val PAGE_BACKUP = "backup"
+        const val PAGE_MEDIA = "media"
+        const val PAGE_CONTACTS = "contacts"
         const val PAGE_SETTINGS = "settings"
+        const val EXTRA_PAGE = "page"
         private const val STATE_PAGE = "page"
-        private val PAGES = listOf(PAGE_BACKUP, PAGE_SETTINGS)
+        private val PAGES = listOf(PAGE_MEDIA, PAGE_CONTACTS, PAGE_SETTINGS)
+
+        /** Opens the shell on a page; used after setup to land on what was just configured. */
+        fun intent(context: Context, page: String): Intent =
+            Intent(context, ShellActivity::class.java).putExtra(EXTRA_PAGE, page)
     }
 }

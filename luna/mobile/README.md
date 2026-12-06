@@ -1,8 +1,9 @@
 # Luna Mobile (Android)
 
-Media backup for Luna. Sign in with an **access token** (paste, or scan the
-QR code from Luna -> Settings -> Security). Photos and videos then back up
-in the background through Luna's resumable chunked upload API.
+Media and contacts backup for Luna. Sign in with an **access token** (paste,
+or scan the QR code from Luna -> Settings -> Security). Photos and videos
+then back up in the background through Luna's resumable chunked upload API,
+and contacts become one vCard snapshot in a private folder.
 
 This app backs up media to your Luna. First-time Luna setup uses
 the Ethernet cable and the address on the screen (or luna.local).
@@ -28,15 +29,30 @@ included until that is allowed.
 
 ## Background backup
 
-Android's battery saver pauses apps. That stops media backup. After sign-in,
+Android's battery saver pauses apps. That stops backups. After sign-in,
 Luna asks Android to leave this app **Unrestricted** (Don't optimize). If that
-prompt is dismissed, open **Backup** and tap **Allow** next to
-**Background upload**.
+prompt is dismissed, open **Settings -> This phone** and tap **Allow** next to
+**Background use**.
 
-The backup worker also runs as a short **foreground data-sync** job while
-media is uploading, so Android does not kill the transfer.
+The backup workers also run as short **foreground data-sync** jobs while they
+copy, so Android does not kill the transfer.
 
 When and where media saves (Wi-Fi, charging, drive, folder) is in Settings.
+
+## Contacts backup
+
+Contacts is its own feature with its own tab, folder, switches and worker.
+It saves one `contacts.vcf` with photos, plus a small `contacts.json` sidecar,
+to a private folder (by default `Phone/Contacts`). A six-hourly check skips the
+export when the phone's contact timestamps have not changed.
+
+**Restore** finds `contacts.vcf` on Luna, reads the sidecar, and merges the
+copy back into the phone: people already there are matched by phone number or
+email and receive only the values they are missing. Nothing is overwritten or
+deleted, so a restore can be run again after a stop.
+
+The first-run wizard can set up media, contacts, or both. Either feature can
+also be set up later from its own page.
 
 
 ## Rapid development

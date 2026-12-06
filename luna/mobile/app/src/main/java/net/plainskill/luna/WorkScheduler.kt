@@ -11,48 +11,101 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
 
+/**
+ * Two independent periodic jobs, one per feature, each with its own
+ * constraints. Turning a feature off cancels only its own work.
+ */
 object WorkScheduler {
-    private const val UNIQUE = "luna-photo-backup"
-    private const val UNIQUE_NOW = "luna-photo-backup-now"
+    /** Input flag: Back up now runs even when automatic backup is switched off. */
+    const val KEY_MANUAL = "manual"
+
+    private const val MEDIA = "luna-photo-backup"
+    private const val MEDIA_NOW = "luna-photo-backup-now"
+    private const val CONTACTS = "luna-contacts-backup"
+    private const val CONTACTS_NOW = "luna-contacts-backup-now"
 
     fun sync(context: Context) = schedule(context)
 
     fun schedule(context: Context) {
+        schedule(context, BackupFeature.MEDIA)
+        schedule(context, BackupFeature.CONTACTS)
+    }
+
+    fun schedule(context: Context, feature: BackupFeature) {
         val wm = WorkManager.getInstance(context)
-        if (!BackupPrefs.setupComplete(context)) {
-            wm.cancelUniqueWork(UNIQUE)
+        val unique = periodicName(feature)
+        // A paused or unconfigured feature does not need a job that wakes up
+        // every six hours only to say it cannot run.
+        if (!BackupPrefs.configured(context, feature) || !BackupPrefs.enabled(context, feature)) {
+            wm.cancelUniqueWork(unique)
             return
         }
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(
-                if (BackupPrefs.requireUnmetered(context)) NetworkType.UNMETERED else NetworkType.CONNECTED,
+                if (BackupPrefs.requireUnmetered(context, feature)) NetworkType.UNMETERED else NetworkType.CONNECTED,
             )
-            .setRequiresCharging(BackupPrefs.requireCharging(context))
+            .setRequiresCharging(BackupPrefs.requireCharging(context, feature))
             .build()
-        val request = PeriodicWorkRequestBuilder<PhotoBackupWorker>(6, TimeUnit.HOURS)
-            .setConstraints(constraints)
-            .build()
-        wm.enqueueUniquePeriodicWork(UNIQUE, ExistingPeriodicWorkPolicy.UPDATE, request)
+        val request = when (feature) {
+            BackupFeature.MEDIA -> PeriodicWorkRequestBuilder<PhotoBackupWorker>(6, TimeUnit.HOURS)
+                .setConstraints(constraints)
+                .build()
+            BackupFeature.CONTACTS -> PeriodicWorkRequestBuilder<ContactsBackupWorker>(6, TimeUnit.HOURS)
+                .setConstraints(constraints)
+                .build()
+        }
+        wm.enqueueUniquePeriodicWork(unique, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
-    /** Start a backup now. No Wi-Fi/charging wait. */
-    fun runSoon(context: Context) {
-        if (!BackupPrefs.setupComplete(context)) return
-        BackupProgress.set(true, "Starting upload…", "Checking for new media")
-        val request = OneTimeWorkRequestBuilder<PhotoBackupWorker>()
+    /** Start one feature now, ignoring its Wi-Fi and charging settings. */
+    fun runSoon(context: Context, feature: BackupFeature) {
+        if (!BackupPrefs.configured(context, feature)) return
+        if (feature == BackupFeature.CONTACTS) {
+            if (BackupPrefs.contactsRestoring(context) || ContactsRestoreProgress.active) {
+                ContactsBackupWorker.markSkippedForRestore()
+                return
+            }
+            BackupProgress.set(feature, true, "Copying to Luna...", "Starting")
+        } else {
+            BackupProgress.set(true, "Starting backup…", "Checking for new media")
+        }
+        val builder = if (feature == BackupFeature.MEDIA) {
+            OneTimeWorkRequestBuilder<PhotoBackupWorker>()
+        } else {
+            OneTimeWorkRequestBuilder<ContactsBackupWorker>()
+        }
+        val request = builder
+            .setInputData(androidx.work.workDataOf(KEY_MANUAL to true))
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
-            UNIQUE_NOW,
+            nowName(feature),
             ExistingWorkPolicy.REPLACE,
             request,
         )
         schedule(context)
     }
 
+    fun runSoon(context: Context) = runSoon(context, BackupFeature.MEDIA)
+
     fun cancel(context: Context) {
         val wm = WorkManager.getInstance(context)
-        wm.cancelUniqueWork(UNIQUE)
-        wm.cancelUniqueWork(UNIQUE_NOW)
+        wm.cancelUniqueWork(MEDIA)
+        wm.cancelUniqueWork(MEDIA_NOW)
+        wm.cancelUniqueWork(CONTACTS)
+        wm.cancelUniqueWork(CONTACTS_NOW)
+        wm.cancelUniqueWork(ContactsRestoreWorker.WORK)
     }
+
+    fun cancel(context: Context, feature: BackupFeature) {
+        val wm = WorkManager.getInstance(context)
+        wm.cancelUniqueWork(periodicName(feature))
+        wm.cancelUniqueWork(nowName(feature))
+    }
+
+    internal fun periodicName(feature: BackupFeature): String =
+        if (feature == BackupFeature.MEDIA) MEDIA else CONTACTS
+
+    internal fun nowName(feature: BackupFeature): String =
+        if (feature == BackupFeature.MEDIA) MEDIA_NOW else CONTACTS_NOW
 }

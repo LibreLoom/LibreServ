@@ -17,6 +17,12 @@ internal object JsonFields {
         return pattern.find(json)?.groupValues?.get(1)?.toIntOrNull()
     }
 
+    /** A whole-number field that may exceed Int (sizes and Unix timestamps). */
+    fun long(json: String, key: String): Long? {
+        val pattern = Regex("\"${Regex.escape(key)}\"\\s*:\\s*(\\d{1,18})\\s*(?:[,}]|$)")
+        return pattern.find(json)?.groupValues?.get(1)?.toLongOrNull()
+    }
+
     /** A true/false field, or null if absent or not a boolean. */
     fun bool(json: String, key: String): Boolean? {
         val pattern = Regex("\"${Regex.escape(key)}\"\\s*:\\s*(true|false)\\b")
