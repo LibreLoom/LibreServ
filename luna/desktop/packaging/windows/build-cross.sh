@@ -8,7 +8,8 @@
 # makensis, curl, zstd/tar, glib-compile-schemas
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"   # luna/
+HERE="$(cd "$(dirname "$0")" && pwd)"             # packaging/windows
+ROOT="$(cd "$HERE/../../.." && pwd)"              # luna/
 DESKTOP="$ROOT/desktop"
 OUT_DIR="${OUT_DIR:-$DESKTOP/release}"
 # The app's version is baked in from desktop/VERSION (build.rs). The installer
@@ -52,13 +53,16 @@ mkdir -p "$PKG_DIR" "$OUT_DIR" "$STAGE"
 # gtk4 hard-imports the gstreamer media stack — without it the app cannot
 # even launch (B1). Only the linked libs ship: gst runtime plugins are
 # dlopen'd on demand and the UI does not play media.
-MANIFEST="$(cd "$(dirname "$0")" && pwd)/msys2-manifest.txt"
+MANIFEST="$HERE/msys2-manifest.txt"
 
 ensure_sysroot() {
   if [ -f "$SYSROOT/mingw64/lib/pkgconfig/gtk4.pc" ] \
     && [ -f "$SYSROOT/mingw64/lib/pkgconfig/libadwaita-1.pc" ] \
     && [ -f "$SYSROOT/mingw64/lib/pkgconfig/gstreamer-1.0.pc" ] \
-    && [ -f "$SYSROOT/mingw64/bin/libgstplay-1.0-0.dll" ]; then
+    && [ -f "$SYSROOT/mingw64/bin/libgstplay-1.0-0.dll" ] \
+    && [ -f "$SYSROOT/mingw64/bin/libgcc_s_seh-1.dll" ] \
+    && [ -f "$SYSROOT/mingw64/bin/libstdc++-6.dll" ] \
+    && [ -f "$SYSROOT/mingw64/bin/libwinpthread-1.dll" ]; then
     echo "==> reusing MSYS2 sysroot at $SYSROOT"
     return 0
   fi
@@ -235,6 +239,11 @@ copy_runtime_data() {
   if [ -d "$m/lib/gdk-pixbuf-2.0" ]; then
     cp -a "$m/lib/gdk-pixbuf-2.0/." "$STAGE/lib/gdk-pixbuf-2.0/"
   fi
+  # MSYS2 builds loaders.cache in a pacman post-install hook, and extracting
+  # the pinned tarballs does not run hooks. Without the cache gdk-pixbuf loads
+  # no images at all (including the icon theme), so install the matching one.
+  cp "$HERE/loaders.cache" \
+    "$STAGE/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
   # glib schemas — must be compiled or the first GSettings-backed widget
   # (folder picker) crashes the app with "No GSettings schemas are installed".
   mkdir -p "$STAGE/share/glib-2.0/schemas"
@@ -349,7 +358,8 @@ EOF
 # Fail the build if the staged tree cannot actually launch on a clean box:
 # re-walk the PE import closure of EVERY shipped exe/dll (exe, top-level DLLs,
 # gdk-pixbuf loaders) and require each import to resolve inside the stage or
-# be a known system DLL. Also assert gschemas.compiled exists.
+# be a known system DLL, and each imported symbol to be exported by the staged
+# DLL that provides it. Also assert gschemas.compiled exists.
 verify_stage() {
   echo "==> verifying staged runtime"
   python3 - "$STAGE" <<'PY'
@@ -373,11 +383,15 @@ sys_dlls = {
     "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-crt-runtime-l1-1-0.dll",
 }
 
-pat = re.compile(r"DLL Name:\s+(\S+)", re.I)
+dll_pat = re.compile(r"DLL Name:\s+(\S+)", re.I)
+export_name_pat = re.compile(r"^\s*\[\s*\d+\]\s+(\S+)")
+hex_pat = re.compile(r"^[0-9a-fA-F]+$")
 staged = {p.name.lower() for p in stage.rglob("*.dll")}
 staged |= {p.name.lower() for p in stage.rglob("*.exe")}
 
 missing = {}
+imported = []
+exports = {}
 for pe in stage.rglob("*"):
     if pe.suffix.lower() not in (".exe", ".dll"):
         continue
@@ -386,7 +400,32 @@ for pe in stage.rglob("*"):
             ["x86_64-w64-mingw32-objdump", "-p", str(pe)], text=True, errors="replace")
     except subprocess.CalledProcessError:
         continue
-    for name in pat.findall(out):
+    dll = None
+    in_exports = False
+    for line in out.splitlines():
+        m = dll_pat.search(line)
+        if m:
+            dll = m.group(1).lower()
+            in_exports = False
+            continue
+        if "[Ordinal/Name Pointer] Table" in line:
+            dll = None
+            in_exports = True
+            continue
+        if in_exports:
+            m = export_name_pat.match(line)
+            if m:
+                exports.setdefault(pe.name.lower(), set()).add(m.group(1))
+            continue
+        if dll and line.startswith("\t"):
+            # Import rows are "\tvma\thint  member-name [bound-to]". The
+            # import address table that follows them has more columns.
+            parts = line.split()
+            if (len(parts) in (3, 4) and hex_pat.match(parts[0])
+                    and hex_pat.match(parts[1])):
+                imported.append((dll, parts[2], str(pe.relative_to(stage))))
+
+    for name in dll_pat.findall(out):
         low = name.lower()
         # api-ms-win-crt-* are UCRT stubs Windows 10+ ships in System32.
         if low in sys_dlls or low in staged or low.startswith("api-ms-win-crt-"):
@@ -399,9 +438,52 @@ if missing:
     print("FATAL: staged runtime has unresolved DLL imports", file=sys.stderr)
     sys.exit(1)
 
+# A DLL can be present and still be the wrong build: the import table only
+# names it, while the symbol table is what Windows resolves at load time. The
+# GTK stack imports clock_gettime64, _ZSt15__get_once_callv and
+# _ZSt19__get_once_callablev, which older MinGW runtimes do not export; a
+# bundle with those would load the DLLs by name and then fail every one of
+# them with "procedure entry point not found".
+for runtime in ("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"):
+    if runtime not in staged:
+        print(f"FATAL: {runtime} was not staged", file=sys.stderr)
+        sys.exit(1)
+
+bad_symbols = {}
+for dll, symbol, importer in imported:
+    if dll in exports and symbol not in exports[dll]:
+        bad_symbols.setdefault(dll, []).append((symbol, importer))
+
+if bad_symbols:
+    for dll, uses in sorted(bad_symbols.items()):
+        for symbol, importer in sorted(set(uses)):
+            print(f"  MISSING SYMBOL {symbol} from {dll} (imported by {importer})",
+                  file=sys.stderr)
+    print("FATAL: staged DLLs do not export every imported symbol", file=sys.stderr)
+    sys.exit(1)
+
 schemas = stage / "share/glib-2.0/schemas/gschemas.compiled"
 if not schemas.is_file():
     print("FATAL: share/glib-2.0/schemas/gschemas.compiled missing", file=sys.stderr)
+    sys.exit(1)
+
+cache = stage / "lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
+if not cache.is_file():
+    print("FATAL: lib/gdk-pixbuf-2.0/2.10.0/loaders.cache missing", file=sys.stderr)
+    sys.exit(1)
+listed = set()
+for rel in re.findall(r'^"([^"]+\.dll)"$', cache.read_text(errors="replace"), re.M):
+    rel = rel.replace("\\\\", "\\").replace("\\", "/")
+    listed.add(Path(rel).name)
+    if not (stage / rel).is_file():
+        print(f"FATAL: loaders.cache names a missing loader: {rel}", file=sys.stderr)
+        sys.exit(1)
+loaders_dir = stage / "lib/gdk-pixbuf-2.0/2.10.0/loaders"
+actual = {p.name for p in loaders_dir.glob("*.dll")}
+if actual != listed:
+    print("FATAL: loaders.cache does not match the shipped loaders "
+          f"(unlisted: {sorted(actual - listed)}, missing: {sorted(listed - actual)})",
+          file=sys.stderr)
     sys.exit(1)
 
 exe = stage / "luna-desktop.exe"
@@ -416,25 +498,13 @@ if "subsystem" in sub.lower() and not re.search(r"Subsystem\s+.*Windows GUI", su
     m = re.search(r"Subsystem\s+\S+.*", sub)
     print(f"WARN: unexpected subsystem line: {m.group(0) if m else '?'}", file=sys.stderr)
 
-print(f"stage OK: {len(staged)} PE files, all imports resolved, schemas compiled")
+print(f"stage OK: {len(staged)} PE files, imports and symbols resolved, "
+      "schemas compiled, pixbuf loaders cached")
 PY
 }
 
 build_installer() {
   echo "==> NSIS $INSTALLER_NAME"
-  # Fix loaders.cache: gdk often records absolute MSYS paths; MODULEDIR is set at runtime.
-  if [ -f "$STAGE/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache" ]; then
-    python3 - "$STAGE" <<'PY'
-import re, sys
-from pathlib import Path
-cache = Path(sys.argv[1]) / "lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
-if cache.is_file():
-    text = cache.read_text(errors="replace")
-    text = re.sub(r'"[^"]+/loaders/([^"]+)"', r'"\1"', text)
-    cache.write_text(text)
-    print("rewrote loaders.cache")
-PY
-  fi
   makensis -V2 "$OUT_DIR/luna-desktop.nsi"
   [ -f "$OUT_DIR/$INSTALLER_NAME" ] || die "installer missing"
   ls -lh "$OUT_DIR/$INSTALLER_NAME"

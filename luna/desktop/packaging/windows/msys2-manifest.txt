@@ -2,6 +2,13 @@
 # Each line is 'sha256  filename' (sha256sum -c format), resolved from the
 # repo.msys2.org pacman database (mingw64.db) on 2026-10-04.
 #
+# The MinGW runtime is part of the sysroot on purpose. The GTK stack is built
+# against MSYS2's libwinpthread/libstdc++, which export symbols (clock_gettime64,
+# _ZSt15__get_once_callv) that older host toolchains do not. Collecting the
+# runtime from the build host produces a bundle whose DLLs load but cannot
+# resolve those symbols, so Windows reports a broken entry point for every GTK
+# import.
+#
 # To bump: download https://repo.msys2.org/mingw/mingw64/mingw64.db,
 # untar (zstd), and for each package dir read %NAME%/%FILENAME%/%SHA256SUM%
 # from its desc file. Only the packages listed here are fetched and
@@ -9,6 +16,10 @@
 abb37b5b27893cc7572c46c29a2e5d535378c7f177f4f804621d7cc8f5b39807  mingw-w64-x86_64-gtk4-4.24.1-1-any.pkg.tar.zst
 79e63f2d17a2c19721deb065ae80ef78c7d9c62c5f4dec6ccfa3da454aa551e8  mingw-w64-x86_64-libadwaita-1.10.0-1-any.pkg.tar.zst
 34361784125c950f84bfbd137c6056e0023783238b6659ce24b0d5440655fcdf  mingw-w64-x86_64-glib2-2.90.0-1-any.pkg.tar.zst
+# The compiler runtime these packages were built against (libgcc, libstdc++)
+# and the thread library they import; see the header comment.
+f8e25ea67bb796e7f65550f0dca9fce4cdde8aaa3dadafe4d13c6a8233c8de26  mingw-w64-x86_64-gcc-libs-16.2.0-3-any.pkg.tar.zst
+30df09628da49b41a9332fb4c222cd410755c4a41914a0ec3ae5aabc21aa24c9  mingw-w64-x86_64-libwinpthread-14.0.0.r409.g6de5d3b4d-1-any.pkg.tar.zst
 937a911b5efd6388b4ed8e6e268bbc4985db2f897648fb60de57ae4bc7fac7d6  mingw-w64-x86_64-cairo-1.18.6-2-any.pkg.tar.zst
 6aa68db02f6158dba802da406d25b29650011beb2d5d1b0a0050081e19874e57  mingw-w64-x86_64-pango-1.58.2-1-any.pkg.tar.zst
 8ca07a6ba0abc968597cd2915ac7bfc5d0588af4ad5d52cbeaa86f10a5ab7d23  mingw-w64-x86_64-gdk-pixbuf2-2.44.7-1-any.pkg.tar.zst

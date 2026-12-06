@@ -103,10 +103,8 @@ pub fn ensure_runtime_env() {
     );
     let pixbuf = dir.join("lib").join("gdk-pixbuf-2.0").join("2.10.0");
     set("GDK_PIXBUF_MODULEDIR", pixbuf.join("loaders"));
-    set(
-        "GDK_PIXBUF_MODULE_FILE",
-        pixbuf.join("loaders").join("loaders.cache"),
-    );
+    // The cache sits beside the loaders directory, not inside it.
+    set("GDK_PIXBUF_MODULE_FILE", pixbuf.join("loaders.cache"));
     // Bundled Adwaita/hicolor icon themes under share/icons.
     set("XDG_DATA_DIRS", dir.join("share"));
     // The loaders are DLLs in `lib/…` whose own dependencies live next to the
