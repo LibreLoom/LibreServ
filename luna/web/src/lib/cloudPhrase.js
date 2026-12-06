@@ -124,7 +124,7 @@ export function savePhrase(body) {
 /**
  * Ask the server for a fresh challenge (single use, so never reused) and sign it with the
  * auth key that `entropy` derives, under `domain`. Returns the base64 signature.
- * @param {Uint8Array} entropy 16 or 32 bytes of phrase entropy (12 or 24 words)
+ * @param {Uint8Array} entropy 32 bytes of phrase entropy (24 words)
  * @param {string} lunaId
  * @param {string | AbortSignal} [domainOrSignal] A signing domain, or an abort signal for restore cancellation.
  * @returns {Promise<string>}
@@ -350,7 +350,7 @@ export function replaceErrorMessage(err, proofKind) {
  * this Luna, this user, and the purpose. Luna only checks that the field is non-empty
  * base64; it does not open it.
  *
- * @param {Uint8Array} entropy 16 or 32 bytes of phrase entropy (12 or 24 words)
+ * @param {Uint8Array} entropy 32 bytes of phrase entropy (24 words)
  * @param {{ lunaId: string, userId: string, signingPublic: Uint8Array | string }} opts
  *   `signingPublic` is the signing public key (Ed25519 and ML-DSA), or its base64.
  */
@@ -371,7 +371,7 @@ export function buildPhraseBody(entropy, { lunaId, userId, signingPublic }) {
       auth_public: toBase64(keys.authPublic),
       self_sealed: toBase64(encrypt(keys.selfKey, aad, signingBytes)),
       // Lets the check show exactly the right number of boxes. Luna keeps it; Connect never gets it.
-      words: entropy.length === 32 ? 24 : 12,
+      words: 24,
     };
   } finally {
     keys.sealSecret.fill(0);
@@ -401,7 +401,7 @@ export function splitPhraseText(text) {
 /** Every word on the recovery phrase list. */
 export const WORD_SET = new Set(wordlist);
 
-/** Room for the longest phrase. Only the first 12 or 24 boxes show. */
+/** Room for the longest phrase. Only the first 24 boxes show. */
 export const blankWords = () => Array(24).fill("");
 
 /**

@@ -631,7 +631,7 @@ func TestDevFeedsSignedWithDevKey(t *testing.T) {
 	}
 	for _, ch := range []string{"stable", "beta"} {
 		b, sig := get("/feeds/fake/"+ch+".json"), get("/feeds/fake/"+ch+".json.minisig")
-		f, err := publish.ParseFeed(key.Public, b, sig)
+		f, err := publish.ParseFeed(publish.MinisignKey{Pub: key.Public}, b, sig)
 		must(t, err)
 		// newest build wins (0.3.1-0.dev.20 > 0.3.1-0.dev.7)
 		if f.Version != "0.3.1-0.dev.20" || f.Channel != ch || len(f.Parts) != 2 {
@@ -653,7 +653,7 @@ func TestDevFeedsSignedWithDevKey(t *testing.T) {
 		}
 	}
 	// Verify-style check through the real client against the test server
-	if _, err := publish.VerifyFeed(ctx, nil, srv.URL+"/feeds/fake/stable.json", key.Public); err == nil {
+	if _, err := publish.VerifyFeed(ctx, nil, srv.URL+"/feeds/fake/stable.json", publish.MinisignKey{Pub: key.Public}); err == nil {
 		t.Log("note: URLs point at dev.test, so VerifyFeed cannot fetch them here")
 	}
 }

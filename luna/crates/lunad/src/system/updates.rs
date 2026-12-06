@@ -23,7 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::drives::mount::{MOUNT_TIMEOUT, UNMOUNT_TIMEOUT, run_bounded};
 
 use luna_feed::{self as feed, FeedError, Part};
-use minisign_verify::PublicKey;
+
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
@@ -44,8 +44,20 @@ const OS_FAILED_FILE: &str = "os-image.failed";
 /// Written by `luna-boot-ok` (OS image) once GRUB has been told this boot is
 /// good: holds the kernel boot id. `/run` is empty again after every reboot.
 const BOOT_OK_MARKER: &str = "/run/luna/boot-ok";
-/// Newest feed `published` seen per unit + channel (replay protection).
+/// Newest feed seen per unit + channel (replay protection and hash chain).
 const FEED_SEEN_FILE: &str = "update-feed-seen.json";
+
+/// The last accepted feed for one unit + channel. `published` is the old
+/// replay date; `seq` and `digest` extend it into an append-only chain.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FeedSeen {
+    #[serde(default)]
+    pub published: String,
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
+    pub digest: String,
+}
 /// 2026-11-01T00:00:00Z, before this build existed: a clock reading earlier
 /// is certainly wrong (an unset or drained RTC) and is not trusted to judge
 /// feed dates. See [`FeedDates`].
@@ -56,9 +68,9 @@ const FEED_CLOCK_SKEW_SECS: u64 = 24 * 3600;
 /// decompressed image) matches the 2048 MiB A/B slot plus a little headroom.
 const OS_IMAGE_MAX_BYTES: u64 = 2304 * 1024 * 1024;
 
-/// Committed Luna minisign public key (`keys/luna.minisign.pub`).
-/// This is Luna’s production trust root (separate from Sol).
-const PINNED_PUB: &str = include_str!("../../../../../keys/luna.minisign.pub");
+/// Committed Luna release key (`keys/luna-feed.pub`): ML-DSA-65 and
+/// SLH-DSA-SHA2-256s. This is Luna’s production trust root (separate from Sol).
+const PINNED_PUB: &str = include_str!("../../../../../keys/luna-feed.pub");
 
 /// Meta-table key for the persisted update-source settings.
 const SETTINGS_META_KEY: &str = "updates_config";
@@ -208,15 +220,15 @@ pub trait Installer: Send + Sync {
     /// it does nothing until the boot has a verdict.
     fn settle_os_boot(&self) {}
 
-    /// Newest feed `published` already seen for this unit + channel.
-    fn read_feed_seen(&self, _unit: &str, _channel: &str) -> Option<String> {
+    /// Newest feed already seen for this unit + channel.
+    fn read_feed_seen(&self, _unit: &str, _channel: &str) -> Option<FeedSeen> {
         None
     }
     fn write_feed_seen(
         &self,
         _unit: &str,
         _channel: &str,
-        _published: &str,
+        _seen: &FeedSeen,
     ) -> Result<(), UpdateError> {
         Ok(())
     }
@@ -402,9 +414,9 @@ impl Installer for DataDirInstaller {
         }
     }
 
-    fn read_feed_seen(&self, unit: &str, channel: &str) -> Option<String> {
+    fn read_feed_seen(&self, unit: &str, channel: &str) -> Option<FeedSeen> {
         let raw = std::fs::read_to_string(self.data_dir.join(FEED_SEEN_FILE)).ok()?;
-        let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&raw).ok()?;
+        let map: std::collections::BTreeMap<String, FeedSeen> = serde_json::from_str(&raw).ok()?;
         map.get(&format!("{unit}/{channel}")).cloned()
     }
 
@@ -412,14 +424,14 @@ impl Installer for DataDirInstaller {
         &self,
         unit: &str,
         channel: &str,
-        published: &str,
+        seen: &FeedSeen,
     ) -> Result<(), UpdateError> {
         let path = self.data_dir.join(FEED_SEEN_FILE);
-        let mut map: std::collections::BTreeMap<String, String> = std::fs::read_to_string(&path)
+        let mut map: std::collections::BTreeMap<String, FeedSeen> = std::fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
-        map.insert(format!("{unit}/{channel}"), published.to_string());
+        map.insert(format!("{unit}/{channel}"), seen.clone());
         std::fs::create_dir_all(&self.data_dir).map_err(|e| UpdateError::Other(e.to_string()))?;
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&map).unwrap_or_default())
@@ -1259,8 +1271,8 @@ fn find_esp_mount_or_temp() -> Result<EspGuard, UpdateError> {
 }
 
 /// Admin-visible update source: where Luna reads the signed update feed, which
-/// channel it follows, and which minisign public keys it trusts. Empty fields
-/// mean "use the built-in default" (env var if set, else the compiled-in value).
+/// channel it follows, and which Luna release keys it trusts. Empty fields mean
+/// "use the built-in default" (env var if set, else the compiled-in value).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct UpdateSettings {
     /// Folder that holds `luna/<channel>.json`, with no trailing slash.
@@ -1269,8 +1281,8 @@ pub struct UpdateSettings {
     /// `stable` or `beta`.
     #[serde(default)]
     pub channel: String,
-    /// Minisign public keys (base64 `RW…` lines). Empty means the compiled-in
-    /// release key.
+    /// Luna release key files (the JSON text of `keys/luna-feed.pub`). Empty
+    /// means the compiled-in release key.
     #[serde(default)]
     pub keys: Vec<String>,
 }
@@ -1311,7 +1323,7 @@ pub fn default_settings() -> UpdateSettings {
     UpdateSettings {
         feed_url: std::env::var("LUNA_UPDATES_FEED").unwrap_or_else(|_| DEFAULT_FEED_URL.into()),
         channel: std::env::var("LUNA_UPDATES_CHANNEL").unwrap_or_else(|_| DEFAULT_CHANNEL.into()),
-        keys: parse_minisign_pub(PINNED_PUB),
+        keys: vec![PINNED_PUB.to_string()],
     }
 }
 
@@ -1357,24 +1369,22 @@ pub fn save_settings(conn: &Connection, settings: &UpdateSettings) -> anyhow::Re
     crate::db::set_meta(conn, SETTINGS_META_KEY, &raw)
 }
 
-/// Normalize key input: accept whole pub-file text or single key lines, keep
-/// only `RW…` base64 lines, and verify each one decodes as a minisign key.
+/// Normalize key input: each entry is the whole JSON key file, exactly as
+/// `keys/luna-feed.pub` is written. Duplicate files are kept once.
 fn normalize_pub_keys(entries: &[String]) -> Result<Vec<String>, &'static str> {
     let mut keys = Vec::new();
     for entry in entries {
-        for line in entry.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with("untrusted comment") {
-                continue;
-            }
-            if !line.starts_with("RW") || PublicKey::from_base64(line).is_err() {
-                return Err(
-                    "One of those signing keys is not a valid minisign public key. Paste the key exactly as it appears in its .pub file (one line starting with RW).",
-                );
-            }
-            if !keys.contains(&line.to_string()) {
-                keys.push(line.to_string());
-            }
+        let text = entry.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if feed::validate_public_key_file(text).is_err() {
+            return Err(
+                "One of those signing keys is not a valid Luna signing key. Paste the whole contents of keys/luna-feed.pub, starting with {.",
+            );
+        }
+        if !keys.iter().any(|k: &String| k == text) {
+            keys.push(text.to_string());
         }
     }
     if keys.len() > MAX_KEYS {
@@ -1581,7 +1591,7 @@ impl UpdateService {
             installer,
             feed_url,
             channel,
-            parse_minisign_pub(PINNED_PUB),
+            vec![PINNED_PUB.to_string()],
         )
     }
 
@@ -1645,26 +1655,26 @@ impl UpdateService {
         }
     }
 
-    /// How many trusted signing keys actually decode as minisign keys. Zero
-    /// means no feed can pass verification.
+    /// How many trusted keys actually parse. Zero means no feed can pass
+    /// verification.
     pub fn usable_key_count(&self) -> usize {
         self.source()
             .keys
             .iter()
-            .filter(|k| PublicKey::from_base64(k).is_ok())
+            .filter(|k| feed::validate_public_key_file(k).is_ok())
             .count()
     }
 
     /// True when the trusted keys are still the compiled-in release key.
     pub fn using_default_keys(&self) -> bool {
-        self.source().keys == parse_minisign_pub(PINNED_PUB)
+        self.source().keys == [PINNED_PUB.to_string()]
     }
 
     /// Hot-swap the update source (admin saved new settings). Clears the
     /// cache so the next check goes to the new source.
     pub fn reconfigure(&self, feed_url: String, channel: String, keys: Vec<String>) {
         let keys = if keys.is_empty() {
-            parse_minisign_pub(PINNED_PUB)
+            vec![PINNED_PUB.to_string()]
         } else {
             keys
         };
@@ -1714,7 +1724,7 @@ impl UpdateService {
         }
         // A failed download stays a download error: only an answer without
         // the file means the signature is missing.
-        let (sig_status, sig) = self.http.get(&format!("{feed_path}.minisig"))?;
+        let (sig_status, sig) = self.http.get(&format!("{feed_path}.pq"))?;
         if sig_status != 200 {
             return Err(UpdateError::MissingSignature);
         }
@@ -1726,11 +1736,11 @@ impl UpdateService {
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
         );
-        let seen = dates.usable_seen(
-            self.installer
-                .read_feed_seen(UNIT, &src.channel)
-                .unwrap_or_default(),
-        );
+        let seen = self
+            .installer
+            .read_feed_seen(UNIT, &src.channel)
+            .unwrap_or_default();
+        let seen_published = dates.usable_seen(seen.published.clone());
         let adopt_state = self.adopt_source.lock().unwrap().clone();
         // A latch left by an earlier source (a check racing `reconfigure`)
         // says nothing about this one.
@@ -1746,7 +1756,9 @@ impl UpdateService {
         // The admin pointed Luna at a different feed address: don't hold its
         // first feed to the newest publish date recorded for the old one.
         // From then on that source is held to its own dates like any other.
-        let newest_seen = if pending { "" } else { seen.as_str() };
+        let newest_seen = if pending { "" } else { seen_published.as_str() };
+        let newest_seq = if pending { 0 } else { seen.seq };
+        let newest_digest = if pending { "" } else { seen.digest.as_str() };
         let verified = feed::check(
             &body,
             &sig,
@@ -1759,6 +1771,8 @@ impl UpdateService {
                 arch,
                 installed_version: current_version,
                 newest_published_seen: newest_seen,
+                newest_seq_seen: newest_seq,
+                newest_digest_seen: newest_digest,
             },
         )
         .map_err(map_feed_error)?;
@@ -1767,8 +1781,16 @@ impl UpdateService {
         }
 
         let mark = dates.mark(&verified.feed.published);
-        let marked = if pending || mark.as_str() > seen.as_str() {
-            match self.installer.write_feed_seen(UNIT, &src.channel, &mark) {
+        let next = FeedSeen {
+            published: mark,
+            seq: verified.feed.seq,
+            digest: verified.digest.clone(),
+        };
+        let marked = if pending
+            || next.published.as_str() > seen.published.as_str()
+            || next.seq > seen.seq
+        {
+            match self.installer.write_feed_seen(UNIT, &src.channel, &next) {
                 Ok(()) => true,
                 Err(e) => {
                     tracing::warn!(error = %e, "couldn't remember the newest update list");
@@ -1960,7 +1982,7 @@ fn map_feed_error(e: FeedError) -> UpdateError {
     match e {
         FeedError::BadSignature => UpdateError::BadSignature,
         FeedError::UnknownFormat(_) => UpdateError::UnknownFormat,
-        FeedError::Replayed => UpdateError::Replayed,
+        FeedError::Replayed | FeedError::BadChain => UpdateError::Replayed,
         FeedError::MissingPart => UpdateError::MissingPart,
         FeedError::WrongUnit
         | FeedError::WrongChannel
@@ -1974,30 +1996,45 @@ fn map_feed_error(e: FeedError) -> UpdateError {
 /// a source Luna does not control — loud in the log, flagged in System
 /// check via `using_default_keys`.
 fn warn_on_custom_keys(keys: &[String]) {
-    if keys != parse_minisign_pub(PINNED_PUB) {
+    if keys != [PINNED_PUB.to_string()] {
         tracing::warn!(
             "update source is signed with custom keys, not the built-in Luna release key"
         );
     }
 }
 
-fn parse_minisign_pub(text: &str) -> Vec<String> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with("untrusted comment"))
-        .filter(|l| l.starts_with("RW"))
-        .map(|s| s.to_string())
-        .collect()
+#[cfg(test)]
+impl DataDirInstaller {
+    fn seen_published(&self, unit: &str, channel: &str) -> Option<String> {
+        Installer::read_feed_seen(self, unit, channel).map(|s| s.published)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use minisign::KeyPair;
+    use luna_feed::sign::TestSigner;
     use sha2::{Digest, Sha256};
     use std::collections::HashMap;
-    use std::io::Cursor;
+    use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::{Arc, Mutex};
+
+    /// A fresh test key (the naming keeps the old tests readable).
+    struct KeyPair {
+        pk: String,
+        sk: TestSigner,
+    }
+
+    impl KeyPair {
+        fn generate_unencrypted_keypair() -> Result<Self, ()> {
+            static NEXT: AtomicU8 = AtomicU8::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let label = [b"lunad-updates-".as_slice(), &[n]].concat();
+            let sk = TestSigner::from_seed(&label);
+            let pk = sk.public_key_file();
+            Ok(Self { pk, sk })
+        }
+    }
 
     const FEED: &str = "http://feeds.test";
 
@@ -2018,7 +2055,7 @@ mod tests {
         os_hash: Mutex<Option<String>>,
         os_pending: Mutex<Option<String>>,
         os_failed: Mutex<Option<String>>,
-        seen: Mutex<HashMap<String, String>>,
+        seen: Mutex<HashMap<String, FeedSeen>>,
     }
 
     impl Installer for Arc<RecInstaller> {
@@ -2043,19 +2080,34 @@ mod tests {
         fn read_os_failed(&self) -> Option<String> {
             self.os_failed.lock().unwrap().clone()
         }
-        fn read_feed_seen(&self, unit: &str, channel: &str) -> Option<String> {
+        fn read_feed_seen(&self, unit: &str, channel: &str) -> Option<FeedSeen> {
             self.seen
                 .lock()
                 .unwrap()
                 .get(&format!("{unit}/{channel}"))
                 .cloned()
         }
-        fn write_feed_seen(&self, unit: &str, channel: &str, p: &str) -> Result<(), UpdateError> {
+        fn write_feed_seen(
+            &self,
+            unit: &str,
+            channel: &str,
+            seen: &FeedSeen,
+        ) -> Result<(), UpdateError> {
             self.seen
                 .lock()
                 .unwrap()
-                .insert(format!("{unit}/{channel}"), p.to_string());
+                .insert(format!("{unit}/{channel}"), seen.clone());
             Ok(())
+        }
+    }
+
+    impl RecInstaller {
+        fn seen_published(&self, unit: &str, channel: &str) -> Option<String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .get(&format!("{unit}/{channel}"))
+                .map(|s| s.published.clone())
         }
     }
 
@@ -2063,21 +2115,21 @@ mod tests {
         feed::hex_lower(&Sha256::digest(bytes))
     }
 
-    fn sign(bytes: &[u8], sk: &minisign::SecretKey) -> Vec<u8> {
-        minisign::sign(None, sk, Cursor::new(bytes), None, None)
-            .unwrap()
-            .to_string()
-            .into_bytes()
+    fn sign(bytes: &[u8], sk: &TestSigner) -> Vec<u8> {
+        sk.sign(bytes)
     }
 
     /// A feed with the one part a Luna release ships: the OS image, which
     /// carries the daemon and the editor packs inside it.
+    #[derive(Clone)]
     struct Release<'a> {
         version: &'a str,
         published: &'a str,
         channel: &'a str,
         unit: &'a str,
         os: &'a [u8],
+        seq: u64,
+        prev: String,
     }
 
     impl Default for Release<'_> {
@@ -2088,6 +2140,8 @@ mod tests {
                 channel: "stable",
                 unit: "luna",
                 os: b"os-image-v1",
+                seq: 1,
+                prev: String::new(),
             }
         }
     }
@@ -2101,11 +2155,13 @@ mod tests {
                 sha(self.os)
             )];
             format!(
-                r#"{{"format":1,"unit":"{}","channel":"{}","version":"{}","published":"{}","notes":"notes for {}","parts":[{}]}}"#,
+                r#"{{"format":1,"unit":"{}","channel":"{}","version":"{}","published":"{}","seq":{},"prev":"{}","notes":"notes for {}","parts":[{}]}}"#,
                 self.unit,
                 self.channel,
                 self.version,
                 self.published,
+                self.seq,
+                self.prev,
                 self.version,
                 parts.join(",")
             )
@@ -2114,19 +2170,19 @@ mod tests {
         /// The service, its trusted key, and the installer it records into.
         fn service(&self) -> (UpdateService, Arc<RecInstaller>) {
             let KeyPair { pk, sk } = KeyPair::generate_unencrypted_keypair().unwrap();
-            self.service_with(&sk, pk.to_base64())
+            self.service_with(&sk, pk)
         }
 
         fn service_with(
             &self,
-            sk: &minisign::SecretKey,
+            sk: &TestSigner,
             trusted: String,
         ) -> (UpdateService, Arc<RecInstaller>) {
             let body = self.feed_json().into_bytes();
             let sig = sign(&body, sk);
             let mut map = HashMap::new();
             map.insert(format!("{FEED}/luna/stable.json"), (200, body.clone()));
-            map.insert(format!("{FEED}/luna/stable.json.minisig"), (200, sig));
+            map.insert(format!("{FEED}/luna/stable.json.pq"), (200, sig));
             map.insert("http://dl.test/os".into(), (200, self.os.to_vec()));
             let installer = Arc::new(RecInstaller::default());
             let svc = UpdateService::with_keys(
@@ -2143,8 +2199,8 @@ mod tests {
     #[test]
     fn pinned_pub_parses() {
         assert!(
-            !parse_minisign_pub(PINNED_PUB).is_empty(),
-            "keys/luna.minisign.pub must contain an RW public key line"
+            feed::validate_public_key_file(PINNED_PUB).is_ok(),
+            "keys/luna-feed.pub must contain a version 1 key"
         );
         let dir = tempfile::tempdir().unwrap();
         assert!(
@@ -2229,7 +2285,7 @@ mod tests {
         let sig = sign(&body, &sk);
         let mut map = HashMap::new();
         map.insert(format!("{FEED}/luna/stable.json"), (200, body));
-        map.insert(format!("{FEED}/luna/stable.json.minisig"), (200, sig));
+        map.insert(format!("{FEED}/luna/stable.json.pq"), (200, sig));
         map.insert("http://dl.test/os".into(), (200, b"OS-IMAGE-V1".to_vec()));
         let installer = Arc::new(RecInstaller::default());
         // A box always records the image it runs; without one Luna never
@@ -2240,7 +2296,7 @@ mod tests {
             Box::new(installer.clone()),
             FEED.into(),
             "stable".into(),
-            vec![pk.to_base64()],
+            vec![pk],
         );
         assert_eq!(svc.apply("0.3.0").unwrap_err(), UpdateError::Checksum);
         assert!(installer.os.lock().unwrap().is_empty());
@@ -2249,10 +2305,7 @@ mod tests {
     #[test]
     fn untrusted_or_missing_signature_installs_nothing() {
         let r = Release::default();
-        let other = KeyPair::generate_unencrypted_keypair()
-            .unwrap()
-            .pk
-            .to_base64();
+        let other = KeyPair::generate_unencrypted_keypair().unwrap().pk;
         let KeyPair { sk, .. } = KeyPair::generate_unencrypted_keypair().unwrap();
         let (svc, inst) = r.service_with(&sk, other);
         assert_eq!(svc.apply("0.3.0").unwrap_err(), UpdateError::BadSignature);
@@ -2266,10 +2319,7 @@ mod tests {
                         (200, r.feed_json().into_bytes()),
                     ),
                     // The server answers, but has no signature file.
-                    (
-                        format!("{FEED}/luna/stable.json.minisig"),
-                        (404, Vec::new()),
-                    ),
+                    (format!("{FEED}/luna/stable.json.pq"), (404, Vec::new())),
                 ]),
             }),
             Box::new(Arc::new(RecInstaller::default())),
@@ -2312,13 +2362,13 @@ mod tests {
             Box::new(MapHttp {
                 map: HashMap::from([
                     (format!("{FEED}/luna/stable.json"), (200, body)),
-                    (format!("{FEED}/luna/stable.json.minisig"), (200, sig)),
+                    (format!("{FEED}/luna/stable.json.pq"), (200, sig)),
                 ]),
             }),
             Box::new(Arc::new(RecInstaller::default())),
             FEED.into(),
             "stable".into(),
-            vec![pk.to_base64()],
+            vec![pk],
         );
         assert_eq!(
             svc.check("0.3.0", true).unwrap_err(),
@@ -2332,22 +2382,29 @@ mod tests {
         // Nothing seen yet: accepted, and the date is remembered per unit+channel.
         svc.check("0.3.0", true).unwrap();
         assert_eq!(
-            inst.read_feed_seen("luna", "stable").as_deref(),
+            inst.seen_published("luna", "stable").as_deref(),
             Some("2026-10-12T14:03:00Z")
         );
         // Equal is fine.
         svc.check("0.3.0", true).unwrap();
         // A newer one seen elsewhere makes this feed a replay.
-        inst.write_feed_seen("luna", "stable", "2026-10-13T00:00:00Z")
-            .unwrap();
+        inst.write_feed_seen(
+            "luna",
+            "stable",
+            &FeedSeen {
+                published: "2026-10-13T00:00:00Z".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(svc.check("0.3.0", true).unwrap_err(), UpdateError::Replayed);
         // The date never moves backwards.
         assert_eq!(
-            inst.read_feed_seen("luna", "stable").as_deref(),
+            inst.seen_published("luna", "stable").as_deref(),
             Some("2026-10-13T00:00:00Z")
         );
         // Another channel's state is separate.
-        assert_eq!(inst.read_feed_seen("luna", "beta"), None);
+        assert_eq!(inst.seen_published("luna", "beta"), None);
     }
 
     #[test]
@@ -2788,18 +2845,32 @@ mod tests {
         inst.write_os_hash("abc123").unwrap();
         assert_eq!(inst.read_os_hash().as_deref(), Some("abc123"));
 
-        assert_eq!(inst.read_feed_seen("luna", "stable"), None);
-        inst.write_feed_seen("luna", "stable", "2026-10-12T14:03:00Z")
-            .unwrap();
-        inst.write_feed_seen("luna", "beta", "2026-10-14T00:00:00Z")
-            .unwrap();
+        assert_eq!(inst.seen_published("luna", "stable"), None);
+        inst.write_feed_seen(
+            "luna",
+            "stable",
+            &FeedSeen {
+                published: "2026-10-12T14:03:00Z".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        inst.write_feed_seen(
+            "luna",
+            "beta",
+            &FeedSeen {
+                published: "2026-10-14T00:00:00Z".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let again = DataDirInstaller::new(dir.path());
         assert_eq!(
-            again.read_feed_seen("luna", "stable").as_deref(),
+            again.seen_published("luna", "stable").as_deref(),
             Some("2026-10-12T14:03:00Z")
         );
         assert_eq!(
-            again.read_feed_seen("luna", "beta").as_deref(),
+            again.seen_published("luna", "beta").as_deref(),
             Some("2026-10-14T00:00:00Z")
         );
     }
@@ -2833,10 +2904,7 @@ mod tests {
     fn from_db_uses_stored_source_and_falls_back_to_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
-        let key = KeyPair::generate_unencrypted_keypair()
-            .unwrap()
-            .pk
-            .to_base64();
+        let key = KeyPair::generate_unencrypted_keypair().unwrap().pk;
         save_settings(
             &conn,
             &UpdateSettings {
@@ -2917,13 +2985,10 @@ mod tests {
             ..base.clone()
         };
         assert!(validate_settings(&public_http).is_err());
-        // A whole pub file (comment + key) is accepted, comment dropped.
-        let real = KeyPair::generate_unencrypted_keypair()
-            .unwrap()
-            .pk
-            .to_base64();
+        // A whole key file is accepted as-is (outer whitespace trimmed).
+        let real = KeyPair::generate_unencrypted_keypair().unwrap().pk;
         let file = UpdateSettings {
-            keys: vec![format!("untrusted comment: x\n{real}\n")],
+            keys: vec![format!("  {real}\n")],
             ..base
         };
         assert_eq!(validate_settings(&file).unwrap(), vec![real]);
@@ -2970,10 +3035,10 @@ mod tests {
         let beta_sig = sign(&beta_body, &sk);
         let mut map = HashMap::new();
         map.insert(format!("{FEED}/luna/stable.json"), (200, body));
-        map.insert(format!("{FEED}/luna/stable.json.minisig"), (200, sig));
+        map.insert(format!("{FEED}/luna/stable.json.pq"), (200, sig));
         map.insert("http://other.test/luna/beta.json".into(), (200, beta_body));
         map.insert(
-            "http://other.test/luna/beta.json.minisig".into(),
+            "http://other.test/luna/beta.json.pq".into(),
             (200, beta_sig),
         );
         let svc = UpdateService::with_keys(
@@ -2981,16 +3046,12 @@ mod tests {
             Box::new(Arc::new(RecInstaller::default())),
             FEED.into(),
             "stable".into(),
-            vec![pk.to_base64()],
+            vec![pk.clone()],
         );
         assert_eq!(svc.check("0.3.0", false).unwrap().latest_version, "0.4.0");
         // The hour-long cache holds that result.
         assert_eq!(svc.check("0.3.0", false).unwrap().latest_version, "0.4.0");
-        svc.reconfigure(
-            "http://other.test".into(),
-            "beta".into(),
-            vec![pk.to_base64()],
-        );
+        svc.reconfigure("http://other.test".into(), "beta".into(), vec![pk]);
         assert_eq!(
             svc.check("0.3.0", false).unwrap().latest_version,
             "0.5.0-beta.1"
@@ -3001,7 +3062,10 @@ mod tests {
     type Responses = HashMap<String, (u16, Vec<u8>)>;
 
     #[derive(Clone, Default)]
-    struct SharedHttp(Arc<Mutex<Responses>>);
+    struct SharedHttp(
+        Arc<Mutex<Responses>>,
+        Arc<Mutex<HashMap<String, (u64, String)>>>,
+    );
 
     impl HttpGet for SharedHttp {
         fn get(&self, url: &str) -> Result<(u16, Vec<u8>), UpdateError> {
@@ -3015,13 +3079,24 @@ mod tests {
     }
 
     impl SharedHttp {
-        /// Publish `r` as `<base>/luna/stable.json`, signed with `sk`.
-        fn publish(&self, base: &str, r: &Release<'_>, sk: &minisign::SecretKey) {
+        /// Publish `r` as `<base>/luna/stable.json`, signed with `sk`. Feeds on
+        /// one base form a chain: seq increments and prev is the last digest.
+        fn publish(&self, base: &str, r: &Release<'_>, sk: &TestSigner) {
+            let mut last = self.1.lock().unwrap();
+            let (seq, prev) = match last.get(base) {
+                Some((seq, digest)) => (seq + 1, digest.clone()),
+                None => (1, String::new()),
+            };
+            let mut r = r.clone();
+            r.seq = seq;
+            r.prev = prev;
             let body = r.feed_json().into_bytes();
+            let digest = sha(&body);
             let sig = sign(&body, sk);
             let mut map = self.0.lock().unwrap();
             map.insert(format!("{base}/luna/stable.json"), (200, body));
-            map.insert(format!("{base}/luna/stable.json.minisig"), (200, sig));
+            map.insert(format!("{base}/luna/stable.json.pq"), (200, sig));
+            last.insert(base.to_string(), (seq, digest));
             map.insert("http://dl.test/os".into(), (200, r.os.to_vec()));
         }
     }
@@ -3083,18 +3158,25 @@ mod tests {
             svc.check("0.3.0", true).unwrap_err(),
             UpdateError::FutureDated
         );
-        assert_eq!(inst.read_feed_seen("luna", "stable"), None);
+        assert_eq!(inst.seen_published("luna", "stable"), None);
     }
 
     #[test]
     fn a_future_date_already_on_record_does_not_block_genuine_feeds() {
         // Recorded before the date limit existed.
         let (svc, inst) = Release::default().service();
-        inst.write_feed_seen("luna", "stable", "9999-12-31T23:59:59Z")
-            .unwrap();
+        inst.write_feed_seen(
+            "luna",
+            "stable",
+            &FeedSeen {
+                published: "9999-12-31T23:59:59Z".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(svc.check("0.3.0", true).unwrap().update_available);
         assert_eq!(
-            inst.read_feed_seen("luna", "stable").as_deref(),
+            inst.seen_published("luna", "stable").as_deref(),
             Some("2026-10-12T14:03:00Z")
         );
     }
@@ -3119,21 +3201,21 @@ mod tests {
             Box::new(installer.clone()),
             FEED.into(),
             "stable".into(),
-            vec![pk.to_base64()],
+            vec![pk.clone()],
         );
         svc.check("0.3.0", true).unwrap();
         assert_eq!(
-            installer.read_feed_seen("luna", "stable").as_deref(),
+            installer.seen_published("luna", "stable").as_deref(),
             Some("2026-10-12T14:03:00Z")
         );
 
         // The admin picks another source. Its build is offered even though it
         // is older, and its own date replaces the old source's.
-        svc.reconfigure(OTHER.into(), "stable".into(), vec![pk.to_base64()]);
+        svc.reconfigure(OTHER.into(), "stable".into(), vec![pk]);
         let first = svc.check("0.3.0", true).unwrap();
         assert!(first.update_available && first.from_new_source);
         assert_eq!(
-            installer.read_feed_seen("luna", "stable").as_deref(),
+            installer.seen_published("luna", "stable").as_deref(),
             Some("2026-09-01T00:00:00Z")
         );
         // Checking again (as the page does) and installing still work.

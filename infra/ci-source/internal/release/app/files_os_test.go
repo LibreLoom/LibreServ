@@ -1,15 +1,14 @@
 package app
 
 import (
-	"crypto/rand"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"aead.dev/minisign"
-
+	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/feed"
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/release/publish"
 )
 
@@ -57,12 +56,12 @@ func TestLunaReleaseShipsImageAndInstaller(t *testing.T) {
 
 // released picks the newest version across both feeds and keeps the URL.
 func TestReleasedPicksNewestAcrossFeeds(t *testing.T) {
-	pub, priv, err := minisign.GenerateKey(rand.Reader)
+	priv, pub, err := feed.GeneratePQKey()
 	must(t, err)
 	repo := t.TempDir()
 	must(t, os.MkdirAll(filepath.Join(repo, "keys"), 0o755))
-	pt, _ := pub.MarshalText()
-	must(t, os.WriteFile(filepath.Join(repo, "keys", PublicKeyFile("luna")), append([]byte("untrusted comment: test\n"), pt...), 0o644))
+	pb, _ := json.Marshal(feed.PQPublicKeyFile{Version: 1, Keys: []feed.PQPublicKey{pub}})
+	must(t, os.WriteFile(filepath.Join(repo, "keys", PublicKeyFile("luna")), pb, 0o644))
 
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
@@ -73,7 +72,7 @@ func TestReleasedPicksNewestAcrossFeeds(t *testing.T) {
 		files := map[string]publish.FileInfo{"luna-os-x86_64.img.zst": {Size: 7, SHA256: "ab" + ver}}
 		f, err := publish.BuildFeed(rel, channel, files, func(v, file string) string { return srv.URL + "/api/packages/LibreLoom/generic/luna/" + v + "/" + file })
 		must(t, err)
-		out, err := publish.SignFeeds([]publish.FeedOut{{Channel: channel, Feed: f}}, publish.MinisignSigner{Key: priv})
+		out, err := publish.SignFeeds([]publish.FeedOut{{Channel: channel, Feed: f}}, publish.PQSigner{Key: priv})
 		must(t, err)
 		for _, o := range out {
 			data := o.Data
@@ -83,7 +82,7 @@ func TestReleasedPicksNewestAcrossFeeds(t *testing.T) {
 	feedFor("stable", "0.3.0")
 	feedFor("beta", "0.4.0-beta.2")
 
-	a, err := New(Config{Repo: repo, CacheDir: t.TempDir(), ForgejoURL: srv.URL, Signer: publish.MinisignSigner{Key: priv}})
+	a, err := New(Config{Repo: repo, CacheDir: t.TempDir(), ForgejoURL: srv.URL, Signer: publish.PQSigner{Key: priv}})
 	must(t, err)
 	lookup := a.newLookup("luna").released(t.Context())
 	r, ok := lookup("os")

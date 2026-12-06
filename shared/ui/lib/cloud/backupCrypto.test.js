@@ -51,8 +51,10 @@ describe('vectors.json (byte for byte)', () => {
 		const msg = utf8ToBytes('snapshot record');
 		expect(bytesToHex(signerPublic(seed))).toBe(vectors.signer_public);
 		const sig = sign(seed, 'snapshot', msg);
-		expect(bytesToHex(sig)).toBe(vectors.signature);
 		expect(verify(hex(vectors.signer_public), 'snapshot', msg, sig)).toBe(true);
+		const again = sign(seed, 'snapshot', msg);
+		expect(bytesToHex(again)).not.toBe(bytesToHex(sig));
+		expect(verify(hex(vectors.signer_public), 'snapshot', msg, again)).toBe(true);
 	});
 
 	it('computes chunk ids, pack ids and canonical bytes', () => {
@@ -198,8 +200,13 @@ describe('signatures', () => {
 		expect(verify(signerPublic(new Uint8Array(32).fill(4)), 'snapshot', msg, sig)).toBe(false);
 	});
 
-	it('are deterministic', () => {
-		expect(sign(seed, 'snapshot', msg)).toEqual(sign(seed, 'snapshot', msg));
+	it('are hedged: both verify and differ', () => {
+		const pub = signerPublic(seed);
+		const a = sign(seed, 'snapshot', msg);
+		const b = sign(seed, 'snapshot', msg);
+		expect(a).not.toEqual(b);
+		expect(verify(pub, 'snapshot', msg, a)).toBe(true);
+		expect(verify(pub, 'snapshot', msg, b)).toBe(true);
 	});
 
 	it('need both the Ed25519 and the ML-DSA half to verify', () => {
@@ -262,27 +269,24 @@ describe('recovery phrase', () => {
 	});
 
 	it('maps all-zero entropy to the BIP39 vector', () => {
-		const phrase = entropyToPhrase(new Uint8Array(16));
+		const phrase = entropyToPhrase(new Uint8Array(32));
 		expect(phrase).toBe(
-			'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
+			'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art',
 		);
-		expect(phraseToEntropy(phrase)).toEqual(new Uint8Array(16));
+		expect(phraseToEntropy(phrase)).toEqual(new Uint8Array(32));
 	});
 
 	it('gives plain error sentences', () => {
 		const unknown = vectors.phrase.replace('abandon', 'lunaxyz');
 		expect(() => phraseToEntropy(unknown)).toThrow("That word isn't on the recovery phrase list: lunaxyz");
 		expect(() => phraseToEntropy('abandon '.repeat(11) + 'abandon')).toThrow(
-			"These 12 words don't form a valid recovery phrase. Check each word.",
+			'Your recovery phrase has 12 words. It needs 24.',
 		);
-		expect(() => phraseToEntropy('abandon abandon')).toThrow('Your recovery phrase has 2 words. It needs 12 or 24.');
+		expect(() => phraseToEntropy('abandon abandon')).toThrow('Your recovery phrase has 2 words. It needs 24.');
 	});
 
-	it('makes 16 random bytes', () => {
-		expect(newEntropy()).toHaveLength(16);
-		expect(newEntropy(24)).toHaveLength(32);
-		// @ts-expect-error Invalid word counts are rejected by newEntropy at runtime.
-		expect(() => newEntropy(18)).toThrow('12 or 24');
+	it('makes 32 random bytes', () => {
+		expect(newEntropy()).toHaveLength(32);
 		expect(newEntropy()).not.toEqual(newEntropy());
 	});
 });

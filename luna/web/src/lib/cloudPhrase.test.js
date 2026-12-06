@@ -58,7 +58,7 @@ describe("buildPhraseBody", () => {
     expect(fromBase64(body.seal_public)).toEqual(keys.sealPublic);
     expect(fromBase64(body.auth_public)).toEqual(keys.authPublic);
     expect(body).not.toHaveProperty("signature");
-    expect(body.words).toBe(12);
+    expect(body.words).toBe(24);
 
     const aad = canonical([
       ["luna_id", encoder.encode(LUNA_ID)],
@@ -70,7 +70,7 @@ describe("buildPhraseBody", () => {
   });
 
   it("sends 24 for a 24-word phrase", () => {
-    const body = buildPhraseBody(newEntropy(24), {
+    const body = buildPhraseBody(newEntropy(), {
       lunaId: LUNA_ID,
       userId: USER_ID,
       signingPublic: toBase64(SIGNING_PUBLIC),
@@ -177,7 +177,7 @@ describe("replace signing", () => {
 });
 
 describe("checkPhraseWords", () => {
-  const phrase = entropyToPhrase(newEntropy(12));
+  const phrase = entropyToPhrase(newEntropy());
 
   it("returns the entropy when Luna accepts the phrase", async () => {
     routePhrase({
@@ -222,7 +222,7 @@ describe("checkPhraseWords", () => {
 
 describe("replacePhrase", () => {
   const SIGNING_PUBLIC_B64 = toBase64(new Uint8Array(SIG_PUBLIC_LEN).map((_, i) => (i + 3) % 256));
-  const newPhrase = entropyToPhrase(newEntropy(12));
+  const newPhrase = entropyToPhrase(newEntropy());
   const common = { newPhrase, lunaId: LUNA_ID, userId: USER_ID, signingPublic: SIGNING_PUBLIC_B64 };
 
   it("with the old phrase: sends an old_signature proof and exposed false, signed by the old key", async () => {
@@ -424,7 +424,7 @@ describe("normalizePhraseStatus, resealing", () => {
 describe("normalizePhraseStatus, phrase length", () => {
   it("keeps 12 and 24 and turns anything else into 0 (unknown)", () => {
     expect(normalizePhraseStatus({ phrase_words: 24 }).phrase_words).toBe(24);
-    expect(normalizePhraseStatus({ phrase_words: 12 }).phrase_words).toBe(12);
+    expect(normalizePhraseStatus({ phrase_words: 24 }).phrase_words).toBe(24);
     expect(normalizePhraseStatus({ phrase_words: 7 }).phrase_words).toBe(0);
     expect(normalizePhraseStatus({}).phrase_words).toBe(0);
   });

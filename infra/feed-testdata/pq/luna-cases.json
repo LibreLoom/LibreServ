@@ -1,0 +1,378 @@
+{
+  "cases": [
+    {
+      "expect": "update",
+      "feed": "pq/luna-stable.json",
+      "name": "update-newer",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.3.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-stable.json.pq"
+    },
+    {
+      "expect": "update",
+      "feed": "pq/luna-stable.json",
+      "name": "update-os-part",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.3.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "2026-10-01T00:00:00Z",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "os",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-stable.json.pq"
+    },
+    {
+      "expect": "no-update",
+      "feed": "pq/luna-stable.json",
+      "name": "no-update-same-version",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.4.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-stable.json.pq"
+    },
+    {
+      "expect": "no-update",
+      "feed": "pq/luna-stable.json",
+      "name": "no-update-lower-version",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.5.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-stable.json.pq"
+    },
+    {
+      "expect": "update",
+      "feed": "pq/luna-stable.json",
+      "name": "accepted-published-equal-to-seen",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.3.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "2026-10-12T14:03:00Z",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-stable.json.pq"
+    },
+    {
+      "expect": "reject:replayed",
+      "feed": "pq/luna-stable.json",
+      "name": "reject-replayed-older-published",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.3.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "2026-10-13T00:00:00Z",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-stable.json.pq"
+    },
+    {
+      "expect": "reject:wrong-unit",
+      "feed": "pq/luna-stable.json",
+      "name": "reject-wrong-unit",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.3.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "flatpak",
+        "unit": "luna-desktop"
+      },
+      "sig": "pq/luna-stable.json.pq"
+    },
+    {
+      "expect": "reject:wrong-channel",
+      "feed": "pq/luna-stable.json",
+      "name": "reject-wrong-channel",
+      "request": {
+        "arch": "amd64",
+        "channel": "beta",
+        "installed_version": "0.3.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-stable.json.pq"
+    },
+    {
+      "expect": "reject:missing-part",
+      "feed": "pq/luna-stable.json",
+      "name": "reject-missing-part",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.3.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "installer",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-stable.json.pq"
+    },
+    {
+      "expect": "download-ok",
+      "feed": "pq/luna-stable.json",
+      "name": "download-ok",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.3.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-stable.json.pq"
+    },
+    {
+      "expect": "update",
+      "feed": "pq/luna-stable-seq2.json",
+      "name": "accepted-chain-link",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.4.0",
+        "newest_digest_seen": "0d61f3fe3ec5bd3276366af1331725c0802b1e5ab365207bd99241902394f933",
+        "newest_published_seen": "",
+        "newest_seq_seen": 1,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-stable-seq2.json.pq"
+    },
+    {
+      "expect": "reject:bad-chain",
+      "feed": "pq/luna-stable-bad-chain.json",
+      "name": "reject-bad-chain",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.4.0",
+        "newest_digest_seen": "0d61f3fe3ec5bd3276366af1331725c0802b1e5ab365207bd99241902394f933",
+        "newest_published_seen": "",
+        "newest_seq_seen": 1,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-stable-bad-chain.json.pq"
+    },
+    {
+      "expect": "reject:bad-signature",
+      "feed": "pq/luna-stable.json",
+      "name": "reject-signature-from-other-key",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.3.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-stable.json.wrongkey.pq"
+    },
+    {
+      "expect": "reject:bad-signature",
+      "feed": "pq/luna-stable.tampered.json",
+      "name": "reject-tampered-feed",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.3.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-stable.json.pq"
+    },
+    {
+      "expect": "reject:unknown-format",
+      "feed": "pq/luna-format2.json",
+      "name": "reject-unknown-format",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.3.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-format2.json.pq"
+    },
+    {
+      "expect": "update",
+      "feed": "pq/luna-beta.json",
+      "name": "beta-2-to-beta-10",
+      "request": {
+        "arch": "amd64",
+        "channel": "beta",
+        "installed_version": "0.3.0-beta.2",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-beta.json.pq"
+    },
+    {
+      "expect": "no-update",
+      "feed": "pq/luna-beta.json",
+      "name": "beta-same",
+      "request": {
+        "arch": "amd64",
+        "channel": "beta",
+        "installed_version": "0.3.0-beta.10",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "linux",
+        "part": "lunad",
+        "unit": "luna"
+      },
+      "sig": "pq/luna-beta.json.pq"
+    },
+    {
+      "expect": "update",
+      "feed": "pq/luna-desktop-stable.json",
+      "name": "desktop-windows-update",
+      "request": {
+        "arch": "amd64",
+        "channel": "stable",
+        "installed_version": "0.3.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "windows",
+        "part": "windows",
+        "unit": "luna-desktop"
+      },
+      "sig": "pq/luna-desktop-stable.json.pq"
+    },
+    {
+      "expect": "update",
+      "feed": "pq/luna-android-stable.json",
+      "name": "android-any-arch",
+      "request": {
+        "arch": "arm64",
+        "channel": "stable",
+        "installed_version": "0.3.0",
+        "newest_digest_seen": "",
+        "newest_published_seen": "",
+        "newest_seq_seen": 0,
+        "os": "android",
+        "part": "apk",
+        "unit": "luna-android"
+      },
+      "sig": "pq/luna-android-stable.json.pq"
+    }
+  ],
+  "key": "pq/test-key.pub",
+  "semver": {
+    "ascending": [
+      "0.3.0-alpha",
+      "0.3.0-beta.2",
+      "0.3.0-beta.10",
+      "0.3.0",
+      "0.3.1",
+      "0.10.0",
+      "1.0.0-rc.1",
+      "1.0.0",
+      "2.0.0"
+    ],
+    "invalid": [
+      "v1.0.0",
+      "0.3",
+      "1",
+      "01.0.0",
+      "1.02.0",
+      "1.0.03",
+      "1.0.0-",
+      "1.0.0-beta.01",
+      "1.0.0-beta..1",
+      "1.2.3.4",
+      " 1.0.0",
+      "1.0.0 ",
+      ""
+    ]
+  },
+  "sums": {
+    "cases": [
+      {
+        "expect": "ccdec8aebf499ab0df2c4ff0d4b864c8fd99aa543884215794c86693b2ecb8bc",
+        "file": "lunad-linux-amd64-musl",
+        "name": "exact-name-found"
+      },
+      {
+        "expect": "dc7d0302646dc3c017f94ae2d72831c61b1998e7c9f7d46fbd372b3a089080a7",
+        "file": "luna-os-x86_64.img.zst",
+        "name": "exact-name-other-file"
+      },
+      {
+        "expect": "not-found",
+        "file": "linux-amd64-musl",
+        "name": "substring-is-not-a-match"
+      }
+    ],
+    "file": "pq/SHA256SUMS.txt",
+    "sig": "pq/SHA256SUMS.txt.pq"
+  },
+  "url_base": "http://feed-test.invalid"
+}

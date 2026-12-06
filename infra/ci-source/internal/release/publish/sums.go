@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"aead.dev/minisign"
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/feed"
@@ -23,6 +25,14 @@ type MinisignSigner struct{ Key minisign.PrivateKey }
 func (s MinisignSigner) Sign(msg []byte, trustedComment string) ([]byte, error) {
 	return feed.Sign(s.Key, msg, trustedComment)
 }
+
+func (s MinisignSigner) SignaturePath(base string) string { return base + ".minisig" }
+
+// MinisignKey verifies with a minisign public key.
+type MinisignKey struct{ Pub minisign.PublicKey }
+
+func (k MinisignKey) Verify(msg, sig []byte) bool { return feed.Verify(k.Pub, msg, sig) }
+func (k MinisignKey) SignatureExt() string        { return ".minisig" }
 
 // SumsComment is the trusted comment on a package version's SHA256SUMS.txt.
 func SumsComment(unit, version string) string {
@@ -43,7 +53,7 @@ func OutputFiles(dir string) ([]string, error) {
 	}
 	var names []string
 	for _, e := range ents {
-		if !e.Type().IsRegular() || e.Name() == SumsName || e.Name() == SumsSigName {
+		if !e.Type().IsRegular() || e.Name() == SumsName || strings.HasPrefix(e.Name(), SumsName+".") {
 			continue
 		}
 		names = append(names, e.Name())
@@ -87,10 +97,11 @@ func WriteSigned(dir, unit, version string, s Signer) (map[string]FileInfo, erro
 	if err != nil {
 		return nil, fmt.Errorf("sign %s: %w", SumsName, err)
 	}
+	sigName := path.Base(s.SignaturePath(SumsName))
 	if err := os.WriteFile(filepath.Join(dir, SumsName), content, 0o644); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, SumsSigName), sig, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, sigName), sig, 0o644); err != nil {
 		return nil, err
 	}
 	return files, nil

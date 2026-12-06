@@ -3,16 +3,10 @@ import PropTypes from "prop-types";
 import { AlertCircle } from "lucide-react";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import { cn } from "@libreloom/ui/lib/utils.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { blankWords, boxState, notOnListLine, splitPhraseText, WORD_SET } from "../../lib/cloudPhrase";
-
-const LENGTH_OPTIONS = [
-  { value: "12", label: "12 words" },
-  { value: "24", label: "24 words" },
-];
 
 const MAX_SUGGESTIONS = 5;
 
@@ -261,15 +255,12 @@ WordBox.propTypes = {
 };
 
 /**
- * The numbered word boxes for typing or pasting a recovery phrase. Controlled: `words` holds up to
- * 24 entries and the first `count` show. When the length is not known (`lengthKnown` false) a 12/24
- * switch shows, and pasting 12 or 24 words sets the count through `onCountChange`.
+ * The numbered word boxes for typing or pasting a 24-word recovery phrase. Controlled: `words`
+ * holds 24 entries and all of them show.
  * Its `ref` offers `focus()` (box 1), `focusBox(index)` and `firstEmpty()`. `strict` marks every unfinished word as not on the list, even in the box being typed in (used after a failed submit).
  * @param {{
- *   count: number,
  *   words: string[],
  *   onChange: (words: string[]) => void,
- *   onCountChange?: (count: number) => void,
  *   lengthKnown?: boolean,
  *   describedById?: string,
  *   strict?: boolean,
@@ -277,10 +268,8 @@ WordBox.propTypes = {
  * }} props
  */
 export default function PhraseWordsInput({
-  count,
   words,
   onChange,
-  onCountChange,
   lengthKnown = false,
   describedById,
   strict = false,
@@ -293,7 +282,8 @@ export default function PhraseWordsInput({
   const [focused, setFocused] = useState(-1);
   const [pasteProblem, setPasteProblem] = useState("");
 
-  const shown = words.slice(0, count);
+  const total = 24;
+  const shown = words.slice(0, total);
   const allComplete = shown.every((w) => WORD_SET.has(w));
   const invalid = shown
     .map((w, i) => (boxState(w, !strict && i === focused) === "invalid" ? i + 1 : 0))
@@ -319,22 +309,22 @@ export default function PhraseWordsInput({
   }
 
   function goTo(index) {
-    if (index >= 0 && index < count) boxes.current[index]?.focus();
+    if (index >= 0 && index < total) boxes.current[index]?.focus();
   }
 
   /**
-   * Put pasted words into the boxes. A whole phrase (12 or 24 words) fills from box 1; any other
+   * Put pasted words into the boxes. A whole 24-word phrase fills from box 1; any other
    * number fills from the box where it was pasted and never goes past the last box.
    */
   function spread(start, list) {
-    const whole = list.length === 12 || list.length === 24;
-    if (whole && lengthKnown && list.length !== count) {
-      setPasteProblem(`That's ${list.length} words. Your recovery phrase has ${count}.`);
+    const whole = list.length === 24;
+    if (whole && lengthKnown && list.length !== total) {
+      setPasteProblem(`That's ${list.length} words. Your recovery phrase has ${total}.`);
       return;
     }
-    setPasteProblem("");
-    const nextCount = whole ? list.length : count;
-    if (whole && list.length !== count) onCountChange?.(list.length);
+    setPasteProblem(list.length === 12 ? "A recovery phrase has 24 words." : "");
+    if (list.length === 12) return;
+    const nextCount = total;
     const from = whole ? 0 : start;
     const next = whole ? blankWords() : [...words];
     list.forEach((w, i) => {
@@ -346,18 +336,6 @@ export default function PhraseWordsInput({
 
   return (
     <div className="space-y-3">
-      {!lengthKnown && (
-        <SegmentedControl
-          aria-label="Number of words"
-          surface="secondary"
-          value={String(count)}
-          options={LENGTH_OPTIONS}
-          onChange={(value) => {
-            setPasteProblem("");
-            onCountChange?.(value === "24" ? 24 : 12);
-          }}
-        />
-      )}
       <ol className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         {shown.map((word, i) => (
           <WordBox
@@ -372,9 +350,9 @@ export default function PhraseWordsInput({
               const el = boxes.current[i - 1];
               if (el) el.setSelectionRange(el.value.length, el.value.length);
             } : undefined}
-            onNext={i < count - 1 ? () => goTo(i + 1) : undefined}
-            enterSubmits={i === count - 1 || allComplete}
-            enterKeyHint={i === count - 1 ? "done" : "next"}
+            onNext={i < total - 1 ? () => goTo(i + 1) : undefined}
+            enterSubmits={i === total - 1 || allComplete}
+            enterKeyHint={i === total - 1 ? "done" : "next"}
             describedById={lineId}
             forceInvalid={strict && word !== "" && !WORD_SET.has(word)}
             inputRef={(el) => {
@@ -395,10 +373,8 @@ export default function PhraseWordsInput({
 }
 
 PhraseWordsInput.propTypes = {
-  count: PropTypes.number.isRequired,
   words: PropTypes.arrayOf(PropTypes.string).isRequired,
   onChange: PropTypes.func.isRequired,
-  onCountChange: PropTypes.func,
   lengthKnown: PropTypes.bool,
   describedById: PropTypes.string,
   strict: PropTypes.bool,

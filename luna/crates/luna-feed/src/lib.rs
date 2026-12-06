@@ -1,7 +1,7 @@
 //! Signed update feeds, Format 1 (`infra/ci-source/internal/feed/README.md`).
 //!
 //! Receivers (lunad, Luna Desktop on Windows) fetch `<unit>/<channel>.json`
-//! and its `.minisig`, then call [`check`], which runs the spec's rules in
+//! and its `.pq` envelope, then call [`check`], which runs the spec's rules in
 //! order: signature, format, unit, channel, replay, part, version. Keys are
 //! always passed in, so tests can use a throwaway key and production code
 //! pins its own.
@@ -10,13 +10,30 @@
 //! rules and takes any way of opening a URL; [`download`] (feature
 //! `download`) plugs in a blocking HTTP client.
 
+#[cfg(feature = "test-sign")]
+pub mod sign;
+
 use std::io::{Read, Write};
 use std::path::Path;
 
-use minisign_verify::{PublicKey, Signature};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use ml_dsa::{
+    EncodedSignature, EncodedVerifyingKey, MlDsa65, Signature as MlDsaSignature,
+    VerifyingKey as MlDsaVerifyingKey,
+};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use slh_dsa::{
+    Sha2_256s, Signature as SlhDsaSignature, VerifyingKey as SlhDsaVerifyingKey,
+    signature::Verifier as _,
+};
+
+/// Domain prefix for both signatures over the exact feed bytes.
+const PQ_DOMAIN: &[u8] = b"luna-feed-v1\0";
+const PQ_ALGORITHM: &str = "ml-dsa-65+slh-dsa-sha2-256s";
+const PQ_ENVELOPE_VERSION: u64 = 1;
 
 /// The feed format this code understands.
 pub const FORMAT: u64 = 1;
@@ -37,6 +54,8 @@ pub enum FeedError {
     WrongChannel,
     #[error("the feed is older than one already seen")]
     Replayed,
+    #[error("the feed does not continue the chain already seen")]
+    BadChain,
     #[error("the feed has no file for this device")]
     MissingPart,
     #[error("not a valid version number: {0:?}")]
@@ -62,6 +81,7 @@ impl FeedError {
             FeedError::WrongUnit => "wrong-unit",
             FeedError::WrongChannel => "wrong-channel",
             FeedError::Replayed => "replayed",
+            FeedError::BadChain => "bad-chain",
             FeedError::MissingPart => "missing-part",
             FeedError::BadVersion(_) => "bad-version",
             FeedError::SizeMismatch => "size-mismatch",
@@ -80,6 +100,12 @@ pub struct Feed {
     pub version: String,
     /// UTC, exactly `YYYY-MM-DDTHH:MM:SSZ`, so string order is time order.
     pub published: String,
+    /// Position in the append-only feed chain; starts at 1.
+    #[serde(default)]
+    pub seq: u64,
+    /// SHA-256 of the previous feed's exact bytes; empty for the first feed.
+    #[serde(default)]
+    pub prev: String,
     #[serde(default)]
     pub notes: String,
     pub parts: Vec<Part>,
@@ -115,6 +141,11 @@ pub struct Request<'a> {
     pub installed_version: &'a str,
     /// Newest `published` seen for this unit + channel; empty for none.
     pub newest_published_seen: &'a str,
+    /// Newest feed `seq` seen for this unit + channel; 0 for none.
+    pub newest_seq_seen: u64,
+    /// SHA-256 of the newest feed's exact bytes seen for this unit + channel;
+    /// empty when no feed has been accepted yet.
+    pub newest_digest_seen: &'a str,
 }
 
 /// A feed that passed every rule.
@@ -122,6 +153,8 @@ pub struct Request<'a> {
 pub struct Verified {
     pub feed: Feed,
     pub part: Part,
+    /// SHA-256 of the exact accepted feed bytes, for the next chain link.
+    pub digest: String,
     /// The feed's version is strictly newer than the installed one. Receivers
     /// never install a lower or equal version.
     pub newer: bool,
@@ -130,37 +163,120 @@ pub struct Verified {
     pub older: bool,
 }
 
-/// Accepts a key as a bare `RW...` line or as the text of a whole `.pub` file.
-fn public_keys(keys: &[impl AsRef<str>]) -> Vec<PublicKey> {
-    let mut out = Vec::new();
-    for k in keys {
-        for line in k.as_ref().lines() {
-            let line = line.trim();
-            if line.starts_with("RW")
-                && let Ok(pk) = PublicKey::from_base64(line)
-            {
-                out.push(pk);
-            }
-        }
-    }
-    out
+/// One trusted release key: both public halves and the id that names them.
+#[derive(Debug, Clone, Deserialize)]
+struct TrustedKey {
+    key_id: String,
+    ml_dsa: String,
+    slh_dsa: String,
 }
 
-/// Verify minisign's prehashed (`ED`) signature over the exact feed bytes.
-/// Legacy (`Ed`) signatures are refused.
+#[derive(Debug, Deserialize)]
+struct PublicKeyFile {
+    v: u64,
+    keys: Vec<TrustedKey>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Envelope {
+    v: u64,
+    alg: String,
+    key_id: String,
+    ml_dsa: String,
+    slh_dsa: String,
+}
+
+fn decode_key_material(s: &str) -> Result<Vec<u8>, FeedError> {
+    BASE64.decode(s.trim()).map_err(|_| FeedError::BadSignature)
+}
+
+fn key_id(ml_dsa: &[u8], slh_dsa: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(ml_dsa);
+    h.update(slh_dsa);
+    format!("{:x}", h.finalize())[..16].to_string()
+}
+
+/// Trusted keys are JSON public-key files (`keys/luna-feed.pub`), so the
+/// Settings override accepts the same text as the committed file.
+fn trusted_keys(keys: &[impl AsRef<str>]) -> Result<Vec<TrustedKey>, FeedError> {
+    let mut out = Vec::new();
+    for text in keys {
+        let text = text.as_ref().trim();
+        if text.is_empty() {
+            continue;
+        }
+        let file: PublicKeyFile =
+            serde_json::from_str(text).map_err(|_| FeedError::BadSignature)?;
+        if file.v != 1 {
+            return Err(FeedError::BadSignature);
+        }
+        for key in file.keys {
+            let ml = decode_key_material(&key.ml_dsa)?;
+            let slh = decode_key_material(&key.slh_dsa)?;
+            if key_id(&ml, &slh) != key.key_id {
+                return Err(FeedError::BadSignature);
+            }
+            out.push(key);
+        }
+    }
+    if out.is_empty() {
+        return Err(FeedError::BadSignature);
+    }
+    Ok(out)
+}
+
+/// Validate one trusted-key file before Luna stores an admin-supplied key.
+pub fn validate_public_key_file(text: &str) -> Result<(), FeedError> {
+    trusted_keys(&[text]).map(|_| ())
+}
+
+/// Verify both signatures over `PQ_DOMAIN || exact feed bytes`. Both halves are
+/// required: a break in either algorithm alone cannot forge a feed.
 pub fn verify_signature(
     bytes: &[u8],
     sig: &[u8],
     keys: &[impl AsRef<str>],
 ) -> Result<(), FeedError> {
-    let sig = std::str::from_utf8(sig).map_err(|_| FeedError::BadSignature)?;
-    let sig = Signature::decode(sig).map_err(|_| FeedError::BadSignature)?;
-    for pk in public_keys(keys) {
-        if pk.verify(bytes, &sig, false).is_ok() {
-            return Ok(());
-        }
+    let envelope: Envelope = serde_json::from_slice(sig).map_err(|_| FeedError::BadSignature)?;
+    if envelope.v != PQ_ENVELOPE_VERSION || envelope.alg != PQ_ALGORITHM {
+        return Err(FeedError::BadSignature);
     }
-    Err(FeedError::BadSignature)
+    let key = trusted_keys(keys)?
+        .into_iter()
+        .find(|k| k.key_id == envelope.key_id)
+        .ok_or(FeedError::BadSignature)?;
+    let ml_public = decode_key_material(&key.ml_dsa)?;
+    let slh_public = decode_key_material(&key.slh_dsa)?;
+    if key_id(&ml_public, &slh_public) != key.key_id {
+        return Err(FeedError::BadSignature);
+    }
+    let ml_signature = decode_key_material(&envelope.ml_dsa)?;
+    let slh_signature = decode_key_material(&envelope.slh_dsa)?;
+
+    let mut signed = Vec::with_capacity(PQ_DOMAIN.len() + bytes.len());
+    signed.extend_from_slice(PQ_DOMAIN);
+    signed.extend_from_slice(bytes);
+
+    let encoded_key = EncodedVerifyingKey::<MlDsa65>::try_from(ml_public.as_slice())
+        .map_err(|_| FeedError::BadSignature)?;
+    let encoded_sig = EncodedSignature::<MlDsa65>::try_from(ml_signature.as_slice())
+        .map_err(|_| FeedError::BadSignature)?;
+    let ml_sig = MlDsaSignature::<MlDsa65>::decode(&encoded_sig).ok_or(FeedError::BadSignature)?;
+    if !MlDsaVerifyingKey::<MlDsa65>::decode(&encoded_key)
+        .verify_with_context(&signed, b"", &ml_sig)
+    {
+        return Err(FeedError::BadSignature);
+    }
+
+    let slh_key = SlhDsaVerifyingKey::<Sha2_256s>::try_from(slh_public.as_slice())
+        .map_err(|_| FeedError::BadSignature)?;
+    let slh_sig = SlhDsaSignature::<Sha2_256s>::try_from(slh_signature.as_slice())
+        .map_err(|_| FeedError::BadSignature)?;
+    if slh_key.verify(&signed, &slh_sig).is_err() {
+        return Err(FeedError::BadSignature);
+    }
+    Ok(())
 }
 
 /// Strict semver 2.0: no leading `v`, no leading zeros, no whitespace.
@@ -215,10 +331,30 @@ pub fn check(
             "published is not a UTC timestamp".into(),
         ));
     }
+    if feed.seq == 0 {
+        return Err(FeedError::Malformed("missing feed sequence".into()));
+    }
     // Equal is fine; older than the newest seen is a replayed old feed.
     if !req.newest_published_seen.is_empty() && feed.published.as_str() < req.newest_published_seen
     {
         return Err(FeedError::Replayed);
+    }
+    let digest = format!("{:x}", Sha256::digest(feed_bytes));
+    if req.newest_seq_seen > 0 {
+        if feed.seq < req.newest_seq_seen {
+            return Err(FeedError::Replayed);
+        }
+        if !req.newest_digest_seen.is_empty() {
+            // The same position must be the same bytes (a re-check); a new
+            // position must name the last accepted feed exactly. A gap means
+            // feeds were missed, so only the sequence can be checked there.
+            if feed.seq == req.newest_seq_seen && digest != req.newest_digest_seen {
+                return Err(FeedError::BadChain);
+            }
+            if feed.seq == req.newest_seq_seen + 1 && feed.prev != req.newest_digest_seen {
+                return Err(FeedError::BadChain);
+            }
+        }
     }
     let part = select_part(&feed.parts, req.part, req.os, req.arch)
         .cloned()
@@ -231,6 +367,7 @@ pub fn check(
         older: latest < installed,
         feed,
         part,
+        digest,
     })
 }
 

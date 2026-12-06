@@ -35,7 +35,6 @@ serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-minisign-verify.workspace = true
 tokio.workspace = true
 tower-http.workspace = true
 tokio-util.workspace = true
@@ -47,6 +46,7 @@ hashlink = "0.12.2"
 libc = "0.2"
 futures-util = "0.3"
 getrandom.workspace = true
+getrandom_04 = { package = "getrandom", version = "0.4" }
 zeroize = "1"
 uuid.workspace = true
 tar.workspace = true
@@ -81,7 +81,7 @@ name = "luna-console"
 path = "src/bin/luna-console.rs"
 
 [dev-dependencies]
-minisign = "0.7"
+luna-feed = { path = "../luna-feed", features = ["test-sign"] }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }
 # Statement tracing, to count database queries in a regression test.
 rusqlite = { workspace = true, features = ["trace"] }

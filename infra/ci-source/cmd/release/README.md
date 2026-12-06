@@ -30,8 +30,8 @@ draft is conventional commits since the unit's last tag, scoped to its paths.
 ## Outputs per release
 
 1. Registry files `generic/<unit>/<version>/<file>`, one per part.
-2. `SHA256SUMS.txt` + `ED` `.minisig` in that package version.
-3. `<unit>/<channel>.json` + `.minisig` on the `feeds` branch.
+2. `SHA256SUMS.txt` + its signature (`.minisig` for Sol/`luna-connect`, `.pq` for Luna).
+3. `<unit>/<channel>.json` + `.pq` (Luna) or `.minisig` (Sol/`luna-connect`) on the `feeds` branch.
 4. `chore(release): <unit> <version>` commit bumping `VERSION` (+ the copies
    toolchains need), then tag `<unit>/vX.Y.Z` pushed to Forgejo.
 
@@ -127,8 +127,9 @@ a failed cut on the same commit.
 
 Found and proven automatically, not "configured with fallbacks":
 
-1. **Identify by contents, never by name or place.** A file is the Luna signing
-   key only if its key ID matches `keys/luna.minisign.pub`; a token is the
+1. **Identify by contents, never by name or place.** A file is the Sol or
+   `luna-connect` minisign key only if it pairs with its committed public key;
+   a token is the
    Forgejo token only if the forge accepts it with the right rights; a keystore
    only if it holds the pinned certificate.
 2. **Gather every candidate, test all, use the one that proves itself.** Two
@@ -142,7 +143,12 @@ Found and proven automatically, not "configured with fallbacks":
    `LUNA_ANDROID_KEYSTORE(_B64)`. Env sources accept `NAME`, `NAME_B64`,
    `NAME_FILE`, `NAME_CMD`; `LUNA_RELEASE_MINISIG_PK`,
    `SOL_RELEASE_MINISIG_PK` and `MINISIGN_SECRET_KEY` keep working. Signing-key
-   passwords are never read from the environment. Proton
+   passwords are never read from the environment.
+
+   Luna's own units (`luna`, `luna-desktop`, `luna-android`) do **not** use
+   minisign discovery. Their secret is the JSON file named by
+   `LUNA_FEED_KEY` (written by `go run ./cmd/lunafeed keygen`); a cut for those
+   units fails clearly when it is unset. Proton
    Pass is an optional source (`pass-cli item view "pass://<vault>/<item>/<field>"`;
    needs a logged-in session, no TTY). A field written `file:<name>` reads an
    attached file of the item (keys and keystores), e.g.

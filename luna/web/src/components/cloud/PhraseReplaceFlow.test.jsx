@@ -16,7 +16,7 @@ function setup(props = {}) {
 }
 
 async function pasteOldPhrase(user) {
-  const phrase = entropyToPhrase(newEntropy(12));
+  const phrase = entropyToPhrase(newEntropy());
   await user.click(screen.getByLabelText("Word 1"));
   await user.paste(phrase);
   await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -96,13 +96,11 @@ describe("PhraseReplaceFlow, change", () => {
     expect(onSave).toHaveBeenCalledWith({ exposed: true, newPhrase });
   });
 
-  it("offers 12 or 24 words for the new phrase", async () => {
+  it("shows 24 words for the new phrase", async () => {
     const user = userEvent.setup();
     setup();
     await pasteOldPhrase(user);
     await user.click(await screen.findByRole("button", { name: /No, it's only mine/ }));
-    expect(screen.getAllByRole("listitem")).toHaveLength(12);
-    await user.click(screen.getByRole("radio", { name: "24 words" }));
     expect(screen.getAllByRole("listitem")).toHaveLength(24);
   });
 

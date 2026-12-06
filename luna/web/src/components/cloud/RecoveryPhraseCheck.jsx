@@ -14,7 +14,7 @@ const REFUSED = "That isn't the recovery phrase for your account. Check each wor
  * Asks for the recovery phrase, every word in order, and hands it to `verify`.
  * Props only: the caller decides how the phrase is proven (`verify` resolves true or false).
  * Success is always `onVerified(phrase)`; the caller closes the dialog (and toasts, when it is a check).
- * `words` is how many words the phrase has (12 or 24, or 0 when Luna doesn't know yet, which shows a switch).
+ * The phrase always has 24 words. `words` is accepted for older callers and ignored.
  * The phrase lives only in this component's state and is wiped when it closes or succeeds.
  */
 export default function RecoveryPhraseCheck({
@@ -27,12 +27,11 @@ export default function RecoveryPhraseCheck({
   error: externalError = "",
   title = "Check my phrase",
   submitLabel = "Check",
-  words: knownCount = 0,
+  // eslint-disable-next-line no-unused-vars -- older callers still pass it
+  words: _knownCount = 0,
   onLost = null,
 }) {
-  const lengthKnown = knownCount === 12 || knownCount === 24;
-  const [pickedCount, setPickedCount] = useState(12);
-  const count = lengthKnown ? knownCount : pickedCount;
+  const count = 24;
   const [typed, setTyped] = useState(blankWords);
   const [error, setError] = useState("");
   const [refused, setRefused] = useState(false);
@@ -49,7 +48,6 @@ export default function RecoveryPhraseCheck({
     setError("");
     setRefused(false);
     setStrict(false);
-    setPickedCount(12);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [open]);
 
@@ -115,22 +113,15 @@ export default function RecoveryPhraseCheck({
       <form ref={formRef} onSubmit={submit} noValidate className="space-y-4">
         <div className="flex items-start justify-between gap-3">
           <p className="text-primary text-sm">
-            {lengthKnown
-              ? `Type your ${count} words in order, from where you wrote them down.`
-              : "Type your recovery phrase in order, from where you wrote it down."}
+            {`Type your ${count} words in order, from where you wrote them down.`}
           </p>
           <span className="shrink-0 text-xs font-mono">{`${filled} of ${count}`}</span>
         </div>
         <PhraseWordsInput
           ref={inputRef}
-          count={count}
           words={typed}
           onChange={change}
-          onCountChange={(n) => {
-            setPickedCount(n);
-            setError("");
-          }}
-          lengthKnown={lengthKnown}
+          lengthKnown
           strict={strict}
         />
         {message && <InlineError>{message}</InlineError>}
@@ -158,6 +149,5 @@ RecoveryPhraseCheck.propTypes = {
   error: PropTypes.string,
   title: PropTypes.string,
   submitLabel: PropTypes.string,
-  words: PropTypes.number,
   onLost: PropTypes.func,
 };

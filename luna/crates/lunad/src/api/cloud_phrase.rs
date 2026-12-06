@@ -92,7 +92,7 @@ struct SetBody {
     /// For `old_signature`: each private scope's secret key, re-sealed to the new phrase (plan §5).
     #[serde(default)]
     rescoped: Vec<RescopedBody>,
-    /// How many words the phrase has: 12 or 24. Left out when unknown, which stores 0.
+    /// How many words the phrase has: 24. Left out when unknown, which stores 0.
     #[serde(default)]
     words: Option<u8>,
 }
@@ -209,7 +209,7 @@ async fn status(
         "check_due": phrase_check_due(keys.as_ref(), now),
         // 0 means the phrase has never been checked (or is not set).
         "last_checked_at": keys.as_ref().map_or(0, |k| k.last_checked_at),
-        // 12 or 24 once the phrase has been saved with its length; 0 when unknown.
+        // 24 once the phrase has been saved with its length; 0 when unknown.
         "phrase_words": keys.as_ref().map_or(0, |k| k.phrase_words),
         "old_phrase_copies": {
             "count": old_copies.count,
@@ -346,10 +346,10 @@ async fn set_phrase(
     Extension(user): Extension<CurrentUser>,
     Json(body): Json<SetBody>,
 ) -> ApiResult {
-    if !matches!(body.words, None | Some(12) | Some(24)) {
+    if body.words.is_some_and(|words| words != 24) {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
-            "A recovery phrase has 12 or 24 words.",
+            "A recovery phrase has 24 words.",
         ));
     }
     let seal_public: crypto::SealPublic = decode_key(&body.seal_public)?;
@@ -465,7 +465,7 @@ async fn set_phrase(
                 self_sealed,
                 phrase_set_at: now,
                 last_checked_at: 0,
-                phrase_words: i64::from(body.words.unwrap_or(0)),
+                phrase_words: 24,
             },
         )?;
         let mut marked = Vec::new();
@@ -2313,7 +2313,7 @@ mod tests {
         let body = status_of(&f.router, &f.admin_token).await;
         assert_eq!(body["set"], json!(true));
         assert_eq!(body["last_checked_at"], json!(0));
-        assert_eq!(body["phrase_words"], json!(0));
+        assert_eq!(body["phrase_words"], json!(24));
 
         // A passed check moves last_checked_at to the time of the check.
         let before = db::now_unix();
@@ -2370,7 +2370,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn words_other_than_12_or_24_are_refused() {
+    async fn words_other_than_24_are_refused() {
         let f = fixture();
         for words in [json!(0), json!(13), json!(11)] {
             let mut body = set_body(&Signer::generate(), None);
@@ -2384,10 +2384,7 @@ mod tests {
             )
             .await;
             assert_eq!(status, 400, "words {words} should be refused");
-            assert_eq!(
-                body["error"],
-                json!("A recovery phrase has 12 or 24 words.")
-            );
+            assert_eq!(body["error"], json!("A recovery phrase has 24 words."));
         }
         // Nothing was saved.
         let body = status_of(&f.router, &f.admin_token).await;
@@ -2541,7 +2538,7 @@ mod tests {
             self_sealed: vec![1; 48],
             phrase_set_at: 1,
             last_checked_at: 0,
-            phrase_words: 12,
+            phrase_words: 24,
         };
         assert!(super::stored_keys_usable(&good));
 

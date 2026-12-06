@@ -1242,7 +1242,7 @@ mod tests {
                     self_sealed: vec![3; 48],
                     phrase_set_at: 1,
                     last_checked_at: 0,
-                    phrase_words: 12,
+                    phrase_words: 24,
                 },
             )
             .unwrap();

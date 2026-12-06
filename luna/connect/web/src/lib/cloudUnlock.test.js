@@ -88,7 +88,7 @@ describe("unlockBackups", () => {
   });
 
   it("throws NO_BACKUPS for a valid phrase that opens nothing on this Luna", async () => {
-    const phrase = entropyToPhrase(new Uint8Array(16));
+    const phrase = entropyToPhrase(new Uint8Array(32));
     await expect(unlockBackups(fixtureSource(), phrase)).rejects.toThrow(NO_BACKUPS);
   });
 });

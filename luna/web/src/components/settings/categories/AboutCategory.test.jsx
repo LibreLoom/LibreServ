@@ -7,7 +7,8 @@ import { AuthProvider } from "../../../context/AuthContext";
 import AboutCategory from "./AboutCategory";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 
-const SHIPPED_KEY = "RWBUILTIN";
+const SHIPPED_KEY = '{"v":1,"keys":[{"key_id":"0000000000000000","ml_dsa":"AA==","slh_dsa":"AA=="}]}';
+const CUSTOM_KEY = '{"v":1,"keys":[{"key_id":"1111111111111111","ml_dsa":"AA==","slh_dsa":"AA=="}]}';
 const FEED_URL = "https://gt.plainskill.net/LibreLoom/LibreServ/raw/branch/feeds";
 const SOURCE_RESPONSE = {
   feed_url: FEED_URL,
@@ -212,8 +213,8 @@ describe("AboutCategory", () => {
     renderPage(stubFetch({
       ...SOURCE_RESPONSE,
       feed_url: "https://staging.feeds.test/feeds",
-      keys: ["RWCUSTOM"],
-      effective_keys: ["RWCUSTOM"],
+      keys: [CUSTOM_KEY],
+      effective_keys: [CUSTOM_KEY],
       default_keys: false,
     }));
     await openEditor(user);
@@ -274,6 +275,6 @@ describe("AboutCategory", () => {
     await user.type(keysField, "not-a-key");
     await user.click(screen.getByRole("button", { name: /Save changes/i }));
 
-    expect(await screen.findByText(/not a valid minisign public key/i)).toBeTruthy();
+    expect(await screen.findByText(/not a valid Luna signing key/i)).toBeTruthy();
   });
 });

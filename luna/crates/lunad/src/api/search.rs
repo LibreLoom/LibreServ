@@ -840,12 +840,7 @@ mod tests {
         let custom = UpdateSettings {
             feed_url: "https://feeds.example.test/luna".into(),
             channel: "beta".into(),
-            keys: vec![
-                minisign::KeyPair::generate_unencrypted_keypair()
-                    .unwrap()
-                    .pk
-                    .to_base64(),
-            ],
+            keys: vec![luna_feed::sign::TestSigner::from_seed(b"factory-reset").public_key_file()],
         };
         save_settings(&state.db.lock().unwrap(), &custom).unwrap();
         state.updates.reconfigure(

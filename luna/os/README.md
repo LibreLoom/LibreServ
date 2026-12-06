@@ -174,8 +174,8 @@ client). Luna does not store map tiles on disk.
 
 Lunad reads a **signed release feed** for the `luna` unit at
 `https://gt.plainskill.net/LibreLoom/LibreServ/raw/branch/feeds/luna/<channel>.json`
-(stable or beta) plus a matching `.json.minisig`, verified against the minisign
-public key embedded at build time from `keys/luna.minisign.pub`. The feed
+(stable or beta) plus a matching `.json.pq`, verified against the ML-DSA-65 and
+SLH-DSA public keys embedded at build time from `keys/luna-feed.pub`. The feed
 lists the files in the Forgejo generic package registry; Luna checks each one's
 size and sha256 before use. A missing feed means nothing is published yet.
 
@@ -205,7 +205,7 @@ packs: those are program files and they live in the image, replaced as a whole
 by an OS update. A binary that never changes is not data.
 
 Env overrides `LUNA_UPDATES_FEED` and `LUNA_UPDATES_CHANNEL` seed the defaults.
-An admin can instead set the feed address, channel, and trusted minisign keys in
+An admin can instead set the feed address, channel, and trusted signing keys in
 Settings -> About -> Advanced; that choice is stored in Luna's database, survives
 reboots, and wins over the env vars. Changing the keys without a matching signer
 breaks updates — the updater refuses a feed that no longer verifies against the

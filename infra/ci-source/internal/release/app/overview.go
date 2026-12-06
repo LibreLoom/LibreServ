@@ -120,7 +120,7 @@ func (a *App) FeedHeads(ctx context.Context, unit string) []FeedHead {
 				case err != nil:
 					h.Err = err.Error()
 				default:
-					sig, _, err := a.fetch(cctx, u+".minisig")
+					sig, _, err := a.fetch(cctx, u+pub.SignatureExt())
 					if err != nil {
 						h.Err = "no signature: " + err.Error()
 						break

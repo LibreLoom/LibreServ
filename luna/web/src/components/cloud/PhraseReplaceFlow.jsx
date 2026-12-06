@@ -71,7 +71,7 @@ Answer.propTypes = {
  * lost: say what is lost, ask the question, ask for the Luna password, new phrase, save.
  * `onProve(proof)` gets `{ phrase }` (change) or `{ password }` (lost) and may resolve false
  * to refuse it; `error` is the caller's inline message (wrong password, locked out, save failed).
- * `words` is the length of the phrase being replaced (12, 24 or 0 when unknown); `onLost` is the check's
+ * `words` is the length of the phrase being replaced (24 or 0 when unknown); `onLost` is the check's
  * "Lost your phrase?" button. The new phrase and the password live only in this component's state.
  * After a saved change with "Someone may have it" the caller sets `saved`, and the flow ends with
  * the optional "Delete older private versions" step: `onRetire()` deletes, `onClose` skips.

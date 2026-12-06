@@ -5,17 +5,20 @@ import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import UpdateSourceCard from "./UpdateSourceCard.jsx";
 
+const DEFAULT_KEY = '{"v":1,"keys":[{"key_id":"0000000000000000","ml_dsa":"AA==","slh_dsa":"AA=="}]}';
+const OTHER_KEY = '{"v":1,"keys":[{"key_id":"1111111111111111","ml_dsa":"AA==","slh_dsa":"AA=="}]}';
+
 const DEFAULTS = {
   feed_url: "https://feeds.example.net/feeds",
   channel: "stable",
-  keys: ["RWDEFAULTKEY"],
+  keys: [DEFAULT_KEY],
 };
 const SOURCE = {
   ...DEFAULTS,
   defaults: DEFAULTS,
   default_keys: true,
   keys: [],
-  effective_keys: ["RWDEFAULTKEY"],
+  effective_keys: [DEFAULT_KEY],
 };
 
 const json = (body, status = 200) =>
@@ -137,7 +140,7 @@ describe("UpdateSourceCard", () => {
     await user.clear(keys);
     await user.type(keys, "not a key");
     await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
-    expect(await within(dialog).findByText(/not a valid minisign public key/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/not a valid Luna signing key/)).toBeInTheDocument();
 
     expect(puts(fetchMock)).toHaveLength(0);
   });
@@ -176,10 +179,11 @@ describe("UpdateSourceCard", () => {
     const dialog = await openEditor(user);
     const keys = dialog.querySelector("#us-keys");
     await user.clear(keys);
-    await user.type(keys, "RWOTHERSIGNER");
+    await user.click(keys);
+    await user.paste(OTHER_KEY);
     await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(puts(fetchMock)).toHaveLength(1));
-    expect(JSON.parse(puts(fetchMock)[0][1].body).keys).toEqual(["RWOTHERSIGNER"]);
+    expect(JSON.parse(puts(fetchMock)[0][1].body).keys).toEqual([OTHER_KEY]);
   });
 
   it("keeps Save off until something changes, and Use defaults restores the shipped values", async () => {

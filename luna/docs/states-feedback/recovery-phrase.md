@@ -53,17 +53,17 @@ Backups to local drives don't use it.
 - **Where the card lives:** Settings -> Cloud backup, now shown to everyone all the time. With Connect off it shows the phrase card plus one line saying cloud backup needs Luna Connect.
   - Max questioned the phrase being under Security. The phrase only opens cloud backups. And "Settings -> Cloud backup" is already the copy in lunad (`NO_PHRASE`, the 409).
   - The other option is Security, next to the "You" card. Say so if you prefer it.
-- **The phrase length (12 or 24) is stored on Luna** (`phrase_words`). Then the check shows exactly the right number of boxes and needs no 12/24 switch. It shows only whether the phrase is 12 or 24 words, it stays in Luna's database, and Connect never gets it.
+- **The phrase length (24) is stored on Luna** (`phrase_words`). Then the check shows exactly the right number of boxes and needs no 24 switch. It shows only whether the phrase is 24 words, it stays in Luna's database, and Connect never gets it.
 
 ## 2. Design (a): the check modal
 
-**What's asked.** Every word, in order (1…12 or 1…24).
+**What's asked.** Every word, in order (1…24).
 - The check signs a challenge with a key made from the whole phrase, and Luna never sees any words. So Luna can't check 3 random words. Partial checks are only possible in the browser, while the new phrase is still on screen (setup confirm).
-- **Box count:** taken from `phrase_words`. If it's 0 (unknown), a 12/24 switch shows, starting at 12. Pasting 12 or 24 words sets the count.
+- **Box count:** taken from `phrase_words`. If it's 0 (unknown), a 24 switch shows, starting at 24. Pasting 24 words sets the count.
 
 **Layout.**
 - `ModalCard` size md, on `surface-secondary`.
-- One lead sentence, then a mono counter on the right (`7 of 12`).
+- One lead sentence, then a mono counter on the right (`7 of 24`).
 - A grid of numbered word boxes: `grid-cols-2 sm:grid-cols-3`, numbered across the rows in the same order the setup grid shows them.
 - Each box is a `surface-primary` pill input with `aria-label="Word N"`.
 - Suggestion chips go on their own row directly under the focused box, as today: outline `Button`s, `surface="secondary"`, at most 5.
@@ -97,7 +97,7 @@ Problems with the whole phrase (checksum, refused by Luna) never point at one wo
 - trims punctuation.
 
 Then:
-- 12 or 24 words fill from box 1. If the length is known and different, nothing is filled and the line says `That's 24 words. Your recovery phrase has 12.`
+- 24 words fill from box 1. If the length is known and different, nothing is filled and the line says `A recovery phrase has 24 words.`
 - Any other count fills from the current box and never goes past the last one.
 
 **Mobile.** `autoCapitalize="none"`, `autoCorrect="off"`, `spellCheck={false}`, `enterKeyHint="next"` (`"done"` on the last box). Box 1's placeholder is `Type or paste`; the other boxes have none.
@@ -106,7 +106,7 @@ Then:
 - The button is never disabled except while checking. There are no dead buttons.
 - Empty boxes: shake, focus the first empty one, line `Fill in word 5.`
 - A word not on the list: shake, focus it.
-- Checksum fails (checked in the browser before any network call): `These 12 words don't form a recovery phrase. A word may be wrong or out of order.`
+- Checksum fails (checked in the browser before any network call): `These 24 words don't form a recovery phrase. A word may be wrong or out of order.`
 - Luna refuses (403): `That isn't the recovery phrase for your account. Check each word against what you wrote down.` After a refusal, a ghost button `Lost your phrase?` appears, when the caller passes `onLost`.
 - Locked out (429): `Too many wrong tries. Wait a few minutes, then try again.` (`LOCKED_OUT_MESSAGE`)
 - Challenge expired (400): Luna's message, `That check took too long. Start it again.`
@@ -126,7 +126,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 
 **Copy:**
 - Title `Check my phrase`. The change flow keeps `Enter your current phrase` with button `Continue`.
-- Lead `Type your 12 words in order, from where you wrote them down.` (the length is filled in). When the length is unknown: `Type your recovery phrase in order, from where you wrote it down.`
+- Lead `Type your 24 words in order, from where you wrote them down.` (the length is filled in). When the length is unknown: `Type your recovery phrase in order, from where you wrote it down.`
 - Not on the list: `Word 4 isn't on the recovery phrase list. Check the spelling.` (several: `Words 4 and 9 aren't on…`)
 - Button `Check`.
 
@@ -148,8 +148,8 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
    - If that fails: Luna's message inline (`AlertCircle` + text), plus a `Try again` button.
    - Heading `Write down your recovery phrase`.
    - Lead `Your recovery phrase locks your cloud backups so only you can open them.` "cloud backups" is a `TermHint`: `Copies of your files kept online with Luna Connect. You can turn this on later.`
-   - Second line `Write these 12 words on paper, in order. If you lose them, no one can open your cloud backups for you, including us.`
-   - 12/24 switch with today's hint text, then the word grid.
+   - Second line `Write these 24 words on paper, in order. If you lose them, no one can open your cloud backups for you, including us.`
+   - 24 switch with today's hint text, then the word grid.
    - Buttons `Print`, `Download`, `Copy` (outline), and primary `I wrote it down`.
    - Small line `Leaving this page before you finish makes a new phrase.` This is true, and a `beforeunload` guard covers it until the save.
 2. **Confirm.**
@@ -212,7 +212,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
      - (b) register, sign in, seed the phrase, finish -> 200 and `step_data` cleared.
    - Add `finishing_setup_needs_the_admins_recovery_phrase`: a signed-in Admin without keys gets 409 `needs_phrase`; after `seed_phrase`, 200.
 3. **`cloud_phrase.rs`**
-   - `SetBody` gains `#[serde(default)] words: Option<u8>`. Anything other than `None`, 12 or 24 -> 400 `"A recovery phrase has 12 or 24 words."`
+   - `SetBody` gains `#[serde(default)] words: Option<u8>`. Anything other than `None`, 24 -> 400 `"A recovery phrase has 24 words."`
    - Save it as `phrase_words` (`None` -> 0).
    - `check` keeps it (`..keys` already does).
    - `status` adds `"phrase_words": keys.map_or(0, |k| k.phrase_words)`.
@@ -243,7 +243,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
    - `cloud_backups.rs` NEEDS_PHRASE message -> `"You need a recovery phrase first. Reload this page to set one up."`
    - `private_run.rs` `NO_PHRASE` -> `"This private item's owner hasn't set up a recovery phrase yet, so its cloud backup can't start."`
 8. **`os/iso/e2e/run.py`**
-   - Add `set_test_phrase(lu)`. It reads `luna/crates/lunad/src/backup/cloud/vectors.json`, turns the hex into base64, calls `lu.post("/api/v1/cloud/identity")`, then `lu.req("PUT", "/api/v1/cloud/phrase", {seal_public, auth_public, "self_sealed": "AA==", "words": 12})`, and checks for 200.
+   - Add `set_test_phrase(lu)`. It reads `luna/crates/lunad/src/backup/cloud/vectors.json`, turns the hex into base64, calls `lu.post("/api/v1/cloud/identity")`, then `lu.req("PUT", "/api/v1/cloud/phrase", {seal_public, auth_public, "self_sealed": "AA==", "words": 24})`, and checks for 200.
    - Call it right before every `setup_completed: True` POST (lines ~416, 906, 1253, 1505, 1603, 1737, 1768, 1837), after the Admin is signed in.
 
 **Acceptance:**
@@ -282,17 +282,17 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 
 **F1. Building blocks**
 - **`lib/cloudPhrase.js`:**
-  - `normalizePhraseStatus` adds `phrase_words` (12 or 24, otherwise 0) and drops `admin_has_phrase`.
+  - `normalizePhraseStatus` adds `phrase_words` (24, otherwise 0) and drops `admin_has_phrase`.
   - `REFUSED_STATUSES = new Set([403])`. Any other 4xx throws Luna's message through `apiErrorMessage`.
-  - `buildPhraseBody` adds `words: entropy.length === 32 ? 24 : 12`.
+  - `buildPhraseBody` adds `words: 24`.
   - New export `splitPhraseText(text)` as described in §2.
 - **`PhraseWordsInput.jsx`:** a controlled component, props `{ count, words, onChange(words), onCountChange?, lengthKnown, describedById }`. It holds every per-box state, keyboard rule, chip and paste rule from §2, and calls `haptic("selection")` when a chip is taken.
   - Also export a `WordBox` for a single box at a given position, used by the confirm step.
 - **`PhraseWriteDown.jsx`:** not a modal. Props `{ surface: "secondary", onSave(entropy): Promise, saveLabel, headingLevel, intro? }`.
-  - It owns making the phrase, the 12/24 switch, Print/Download/Copy (moved from `RecoveryPhraseSetup`), show -> confirm with 3 `WordBox`es, shake and inline errors, and the `beforeunload` guard until `onSave` resolves.
+  - It owns making the phrase, the 24 switch, Print/Download/Copy (moved from `RecoveryPhraseSetup`), show -> confirm with 3 `WordBox`es, shake and inline errors, and the `beforeunload` guard until `onSave` resolves.
   - Copy exactly as in §3.
 - **`RecoveryPhraseCheck.jsx`:** rebuilt on `PhraseWordsInput`.
-  - Props: `open`, `onClose`, `verify`, `onVerified`, `mode` (kept for compatibility), `error`, `title`, `submitLabel`, `words` (0, 12 or 24), `onLost`.
+  - Props: `open`, `onClose`, `verify`, `onVerified`, `mode` (kept for compatibility), `error`, `title`, `submitLabel`, `words` (0, 24), `onLost`.
   - The in-modal "Your phrase matches" notice goes: success is always `onVerified(phrase)`.
   - All the §2 copy and error messages.
   - Words are wiped on close and on success.
@@ -320,7 +320,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
   - With Connect off, skip the cloud-backups query and the restore cards.
 - **`RecoveryPhraseCard.jsx`:**
   - Remove the not-set branch, `openSetup`, `createIdentity`, the Member line and the `RecoveryPhraseSetup` import.
-  - The set line becomes `12 words · Set up on October 3, 2026 · Last checked October 10`. The length part is left out while `phrase_words` is 0.
+  - The set line becomes `24 words · Set up on October 3, 2026 · Last checked October 10`. The length part is left out while `phrase_words` is 0.
   - The check passes `words`, `onVerified` (fires the §2 toast, then closes) and `onLost={() => setDialog({ kind: "lost" })}`.
 - **`PhraseReplaceFlow.jsx`:** replace its own show and confirm screens with `PhraseWriteDown` inside its `ModalCard`. Keep the titles `Your new recovery phrase` / `Confirm your new phrase` and the `Save recovery phrase` label. Pass `words` and `onLost` through to the check step.
 - **`DashboardPage.jsx`:** the check gets `words={phrase.phrase_words}`, `onVerified` (fires the same toast, then `closeCheck()`), and `onLost={() => navigate("/settings#cloud_backup")}`.
@@ -333,7 +333,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 
 **Render tests to add or update.** Every new component gets one; the contrast check runs on whatever a test renders.
 - **`PhraseWordsInput.test.jsx`:**
-  - pasting `"1. abandon\n2. abandon … 12. about"` fills all 12 boxes;
+  - pasting `"1. abandon\n2. abandon … 24. art"` fills all 24 boxes;
   - pasting 24 words switches the count when the length is unknown, and is refused with the length line when it's known;
   - `zzzz` is invalid and gets its line;
   - `aban` highlights `abandon`, and Space takes it and moves focus;
@@ -383,7 +383,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 - `luna/web/src/dev/dev.test.js` (the id in the frame-URL example only)
 
 **Fake changes:**
-- **`world.js`:** the default phrase gets `phrase_words: 12, last_checked_at: 0`.
+- **`world.js`:** the default phrase gets `phrase_words: 24, last_checked_at: 0`.
 - **`core.js`:**
   - `GET /api/v1/auth/me` returns `{ ...user, phrase_set: world.phrase.set }`.
   - `POST /api/v1/setup` with `setup_completed: true` while `!world.phrase.set` returns `fail(409, "Set up your recovery phrase before you finish setup.", "needs_phrase")`.
@@ -413,7 +413,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 
 **What those scenarios are now (2 Nov 2026):** the four `setup/phrase-*` scenarios are gone with the step. `setup/finish-without-phrase` now checks that setup finishes without a phrase. `auth/member-needs-phrase` opens the app normally and checks the card's `Not set up` state. `settings/phrase-not-set` exists again (it is the card's new state). `files/protect-cloud-no-phrase` replaces `files/cloud-backup-no-phrase`: pressing "Back up to the cloud" asks for a phrase in a dialog, then starts the backup.
 - **`dashboard.scenarios.js`:**
-  - `dashboard/check-overdue` check lines become: "Check now opens Check my phrase with 12 numbered boxes", "Pasting `abandon` ×11 + `about` fills every box", "Check closes the dialog, toasts 'Your recovery phrase is correct.' and the row clears".
+  - `dashboard/check-overdue` check lines become: "Check now opens Check my phrase with 24 numbered boxes", "Pasting `abandon` ×23 + `art` fills every box", "Check closes the dialog, toasts 'Your recovery phrase is correct.' and the row clears".
   - Add `dashboard/check-paste-file`: pasting the downloaded file's numbered lines fills the boxes.
 - **`dev.test.js`:** swap `settings/phrase-not-set` in the frame-URL example for `settings/phrase-check-wrong`.
 

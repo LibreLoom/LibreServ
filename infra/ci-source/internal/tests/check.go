@@ -35,6 +35,7 @@ var checkIDs = map[string]bool{
 	"luna-web-motion":                true,
 	"luna-web-lint":                  true,
 	"luna-web-typecheck":             true,
+	"luna-pq-guardrails":             true,
 	"staticcheck":                    true,
 	"connect-staticcheck":            true,
 	"gosec":                          true,
@@ -86,14 +87,18 @@ var pathOverrides = map[string][]string{
 		"luna-web-colors", "luna-web-motion", "luna-web-recovery-login-test", "luna-web-e2e",
 	},
 	// The release keys are embedded into Sol and lunad at build time.
-	"keys": {"go-build", "luna-ci"},
+	"keys":                  {"go-build", "luna-ci", "luna-pq-guardrails"},
+	"luna/crates/luna-feed": {"luna-ci", "luna-pq-guardrails"},
+	"luna/desktop":          {"luna-ci", "luna-pq-guardrails"},
+	"shared/ui/lib/cloud":   {"luna-web-typecheck", "luna-pq-guardrails"},
 }
 
 // repoWideTests are the tests whose WorkDir is the repo root: any change can
 // affect them.
 var repoWideTests = map[string]bool{
-	"luna-ci":      true,
-	"podman-build": true,
+	"luna-ci":            true,
+	"podman-build":       true,
+	"luna-pq-guardrails": true,
 }
 
 // TestsForPaths returns the tests a set of changed repo-relative paths can

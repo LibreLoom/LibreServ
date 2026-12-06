@@ -18,12 +18,20 @@ import (
 	"strings"
 )
 
-// Signer signs bytes in minisign's prehashed "ED" form. The secrets package
-// plugs in the real keys; tests use MinisignSigner with a generated key.
+// Signer signs bytes for a release. Sol keeps minisign; Luna's own units use
+// the ML-DSA-65 + SLH-DSA envelope. SignaturePath names the sidecar so the
+// writer never has to guess which kind it holds.
 type Signer interface {
-	// Sign returns the complete .minisig file for msg. trustedComment is
-	// covered by the signature.
+	// Sign returns the complete signature file for msg. trustedComment is
+	// covered by minisign; the PQ envelope carries its metadata in the JSON.
 	Sign(msg []byte, trustedComment string) ([]byte, error)
+	SignaturePath(base string) string
+}
+
+// FeedKey verifies an existing feed and names its signature sidecar.
+type FeedKey interface {
+	Verify(feedBytes, sig []byte) bool
+	SignatureExt() string
 }
 
 // TokenSource hands out the Forgejo token. It is asked for the token on every

@@ -56,7 +56,7 @@ describe("privateNamespace", () => {
     expect(ns).toMatch(/^[0-9a-f]{32}$/);
     expect(ns).toBe(privateNamespace(k.authPublic));
     expect(ns).not.toContain(priv.owner_user_id);
-    const other = derive(new Uint8Array(16), fixture.luna_id);
+    const other = derive(new Uint8Array(32), fixture.luna_id);
     expect(privateNamespace(other.authPublic)).not.toBe(ns);
   });
 });

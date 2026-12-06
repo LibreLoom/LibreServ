@@ -398,7 +398,7 @@ export default function RecoveryPhraseCard() {
         headerActions={
           <InfoHint
             label="What the recovery phrase is"
-            content="The 12 or 24 words that open your cloud backups. Luna never sees them."
+            content="The 24 words that open your cloud backups. Luna never sees them."
           />
         }
       >

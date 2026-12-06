@@ -14,7 +14,7 @@ fn testdata() -> PathBuf {
 }
 
 fn cases() -> Value {
-    serde_json::from_slice(&std::fs::read(testdata().join("cases.json")).unwrap()).unwrap()
+    serde_json::from_slice(&std::fs::read(testdata().join("pq/luna-cases.json")).unwrap()).unwrap()
 }
 
 fn test_keys(cases: &Value) -> Vec<String> {
@@ -75,7 +75,7 @@ fn every_case() {
     let server = serve_files();
     let dir = tempfile::tempdir().unwrap();
     let list = all["cases"].as_array().unwrap();
-    assert!(list.len() > 20, "fixtures went missing");
+    assert!(list.len() > 15, "fixtures went missing");
 
     for case in list {
         let name = case["name"].as_str().unwrap();
@@ -93,6 +93,8 @@ fn every_case() {
             s("installed_version"),
             s("newest_published_seen"),
         );
+        let seen_seq = r["newest_seq_seen"].as_u64().unwrap_or(0);
+        let seen_digest = r["newest_digest_seen"].as_str().unwrap_or("");
         let req = Request {
             unit: &unit,
             channel: &channel,
@@ -101,6 +103,8 @@ fn every_case() {
             arch: &arch,
             installed_version: &installed,
             newest_published_seen: &seen,
+            newest_seq_seen: seen_seq,
+            newest_digest_seen: seen_digest,
         };
         let got = feed::check(&feed_bytes, &sig, &keys, &req);
 

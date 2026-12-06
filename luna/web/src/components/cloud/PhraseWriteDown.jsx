@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
-import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import InlinePill from "@libreloom/ui/components/common/InlinePill.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import { TermHint } from "@libreloom/ui/components/ui/Tooltip.jsx";
@@ -9,11 +8,6 @@ import { entropyToPhrase, newEntropy } from "@libreloom/ui/lib/cloud/backupCrypt
 import { shakeElement } from "@libreloom/ui/utils/shake.js";
 import { apiErrorMessage } from "../../lib/api";
 import { WordBox } from "./PhraseWordsInput.jsx";
-
-const LENGTH_OPTIONS = [
-  { value: "12", label: "12 words" },
-  { value: "24", label: "24 words" },
-];
 
 const SAVE_FAILED = "Could not save your recovery phrase. Try again.";
 
@@ -61,10 +55,10 @@ export default function PhraseWriteDown({
   error: externalError = "",
   onStepChange,
 }) {
-  const [entropy, setEntropy] = useState(() => newEntropy(12));
+  const [entropy] = useState(() => newEntropy());
   const words = useMemo(() => entropyToPhrase(entropy).split(" "), [entropy]);
   const [step, setStep] = useState("show");
-  const [positions, setPositions] = useState(() => pickCheckPositions(12));
+  const [positions] = useState(() => pickCheckPositions(24));
   const [answers, setAnswers] = useState(["", "", ""]);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
@@ -93,17 +87,6 @@ export default function PhraseWriteDown({
     setError("");
     setStep(next);
     onStepChange?.(next);
-  }
-
-  /** Make a new phrase of the chosen length. Nothing has been written down yet, so the old phrase is dropped. */
-  function chooseLength(value) {
-    const count = value === "24" ? 24 : 12;
-    if (count === words.length) return;
-    setEntropy(newEntropy(count));
-    setPositions(pickCheckPositions(count));
-    setAnswers(["", "", ""]);
-    setCopied(false);
-    setError("");
   }
 
   async function copyWords() {
@@ -184,20 +167,9 @@ export default function PhraseWriteDown({
           </TermHint>
           {`. Nobody can recover a lost phrase for you.`}
         </p>
-        <div className="flex flex-wrap items-center gap-3">
-          <SegmentedControl
-            aria-label="Number of words"
-            surface={surface}
-            value={String(words.length)}
-            options={LENGTH_OPTIONS}
-            onChange={chooseLength}
-          />
-          <p className="text-primary text-sm">
-            {words.length === 24
-              ? "24 words add extra protection for backups you keep for years. They take longer to write down."
-              : "12 words are enough for most people. Choose 24 for extra protection if you'll keep backups for years."}
-          </p>
-        </div>
+        <p className="text-primary text-sm">
+          24 words keep your backups safe for years, even against a future quantum computer.
+        </p>
         {/* Columns follow the card's own width, not the window's: these cards are
             narrower than the page on a wide screen, and three columns of words in one
             wrap onto two lines each. */}

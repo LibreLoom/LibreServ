@@ -154,7 +154,7 @@ describe("CloudBackupCategory", () => {
     stubApi({
       connected: true,
       backups: [sampleBackup],
-      phrase: { set: true, set_at: 1_700_000_000, last_checked_at: 1_700_500_000, luna_id: "luna-1", phrase_words: 12 },
+      phrase: { set: true, set_at: 1_700_000_000, last_checked_at: 1_700_500_000, luna_id: "luna-1", phrase_words: 24 },
     });
     renderCard();
 

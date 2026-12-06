@@ -30,11 +30,11 @@ const CHALLENGE: [u8; 32] = [0x44; 32];
 const PRIVATE_CREATED_AT: i64 = 1_760_000_000;
 const FIXTURE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/backup/cloud/fixture.json");
 
-fn alice_entropy() -> [u8; 16] {
+fn alice_entropy() -> [u8; 32] {
     std::array::from_fn(|i| i as u8)
 }
 
-fn bob_entropy() -> [u8; 16] {
+fn bob_entropy() -> [u8; 32] {
     std::array::from_fn(|i| 100 + i as u8)
 }
 
@@ -389,8 +389,8 @@ fn check_private(fx: &Value) -> Result<()> {
         private::scope_of(&dedup_key).1 == scope,
         "private scope does not match its dedup key"
     );
-    let alice = crypto::derive(&unhex32_16(field(fx, "alice_entropy")?)?, LUNA_ID);
-    let bob = crypto::derive(&unhex32_16(field(fx, "bob_entropy")?)?, LUNA_ID);
+    let alice = crypto::derive(&unhex32(field(fx, "alice_entropy")?)?, LUNA_ID);
+    let bob = crypto::derive(&unhex32(field(fx, "bob_entropy")?)?, LUNA_ID);
 
     // Scope record: signed by Luna, and its dedup key opens for alice only.
     let scope_record =
@@ -548,7 +548,7 @@ fn check(fx: &Value) -> Result<()> {
 
     // Key copies: alice and bob each open the same key.
     for (user, entropy_field) in [("alice", "alice_entropy"), ("bob", "bob_entropy")] {
-        let entropy: [u8; 16] = unhex(field(fx, entropy_field)?)?
+        let entropy: [u8; 32] = unhex(field(fx, entropy_field)?)?
             .try_into()
             .map_err(|_| anyhow!("bad entropy in fixture"))?;
         let user_keys = crypto::derive(&entropy, LUNA_ID);
@@ -641,7 +641,7 @@ fn check(fx: &Value) -> Result<()> {
     }
 
     // Self record: alice's copy holds Luna's signing public key.
-    let alice = crypto::derive(&unhex32_16(field(fx, "alice_entropy")?)?, LUNA_ID);
+    let alice = crypto::derive(&unhex32(field(fx, "alice_entropy")?)?, LUNA_ID);
     let self_record = record(fx, "self", &keys::user_record_part("alice"))?;
     ensure!(
         crypto::decrypt(&alice.self_key, &self_aad(), &self_record)? == luna_public,
@@ -657,12 +657,6 @@ fn check(fx: &Value) -> Result<()> {
 
     check_private(fx)?;
     Ok(())
-}
-
-fn unhex32_16(s: &str) -> Result<[u8; 16]> {
-    unhex(s)?
-        .try_into()
-        .map_err(|_| anyhow!("expected 16 bytes in fixture"))
 }
 
 /// Regenerate `fixture.json`. Run it deliberately, never as part of the suite:

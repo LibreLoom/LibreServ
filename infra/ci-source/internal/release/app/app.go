@@ -12,6 +12,7 @@ import (
 
 	"aead.dev/minisign"
 
+	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/feed"
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/release/engine"
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/release/parts"
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/release/publish"
@@ -248,28 +249,61 @@ func signingID(unit string) secrets.ID {
 	return secrets.LunaSigning
 }
 
+// pqUnit reports whether a unit uses Luna's PQ feed/key pair. `luna-connect`
+// stays on the shared minisign deploy path until that server is replaced.
+func pqUnit(unit string) bool {
+	return unit == "luna" || unit == "luna-desktop" || unit == "luna-android"
+}
+
 // PublicKeyFile is the keys/ file whose key pins a unit's signatures.
 func PublicKeyFile(unit string) string {
-	if signingID(unit) == secrets.SolSigning {
-		return "sol.minisign.pub"
+	if pqUnit(unit) {
+		return "luna-feed.pub"
 	}
-	return "luna.minisign.pub"
+	if unit == "luna-connect" {
+		return "luna.minisign.pub"
+	}
+	return "sol.minisign.pub"
 }
 
 // PublicKey reads the pinned public key of a unit from keys/.
-func (a *App) PublicKey(unit string) (minisign.PublicKey, error) {
+func (a *App) PublicKey(unit string) (publish.FeedKey, error) {
 	p := filepath.Join(a.cfg.Repo, "keys", PublicKeyFile(unit))
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return minisign.PublicKey{}, err
+		return nil, err
+	}
+	if pqUnit(unit) {
+		keys, err := feed.ParsePQPublicKeyFile(string(b))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		return publish.PQKey{Keys: keys}, nil
 	}
 	var pub minisign.PublicKey
-	// keys/*.pub files are minisign public key files: comment line + key.
+	// Sol's key files are minisign public keys: comment line + key.
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	if err := pub.UnmarshalText([]byte(strings.TrimSpace(lines[len(lines)-1]))); err != nil {
-		return minisign.PublicKey{}, fmt.Errorf("%s: %w", p, err)
+		return nil, fmt.Errorf("%s: %w", p, err)
 	}
-	return pub, nil
+	return publish.MinisignKey{Pub: pub}, nil
+}
+
+// lunaSigner is the PQ signer for Luna's own units. Tests and `--signer` use
+// cfg.Signer; production reads the secret named by LUNA_FEED_KEY.
+func (a *App) lunaSigner() (publish.Signer, error) {
+	if a.cfg.Signer != nil {
+		return a.cfg.Signer, nil
+	}
+	path := strings.TrimSpace(os.Getenv("LUNA_FEED_KEY"))
+	if path == "" {
+		return nil, errors.New("Luna releases need LUNA_FEED_KEY pointing at the secret written by `lunafeed keygen`")
+	}
+	s, err := publish.LoadPQSigner(path)
+	if err != nil {
+		return nil, fmt.Errorf("Luna signing key: %w", err)
+	}
+	return s, nil
 }
 
 // secretSigner adapts a proven secrets.Signer to publish.Signer.
@@ -278,6 +312,8 @@ type secretSigner struct{ s *secrets.Signer }
 func (s secretSigner) Sign(msg []byte, comment string) ([]byte, error) {
 	return s.s.SignWithComment(msg, comment)
 }
+
+func (s secretSigner) SignaturePath(base string) string { return base + ".minisig" }
 
 func (a *App) unitKnown(unit string) error {
 	for _, u := range a.cfg.Units() {

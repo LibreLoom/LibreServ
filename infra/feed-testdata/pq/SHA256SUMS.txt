@@ -1,0 +1,2 @@
+ccdec8aebf499ab0df2c4ff0d4b864c8fd99aa543884215794c86693b2ecb8bc  lunad-linux-amd64-musl
+dc7d0302646dc3c017f94ae2d72831c61b1998e7c9f7d46fbd372b3a089080a7  luna-os-x86_64.img.zst

@@ -935,7 +935,7 @@ def set_test_phrase(lu):
         "seal_public": b64(vectors["seal_public"]),
         "auth_public": b64(vectors["auth_public"]),
         "self_sealed": "AA==",
-        "words": 12,
+        "words": 24,
     })
     check("the admin's test recovery phrase is set", c == 200, f"{c} {b}")
 
@@ -2102,6 +2102,7 @@ UPD = f"{WORK}/upd"
 FEED_URL = "http://10.0.2.2:18900"
 _feed_srv = None
 _pub_clock = int(time.time())
+_feed_chain = {}
 
 
 def feed_server():
@@ -2116,13 +2117,13 @@ def feed_server():
     time.sleep(1)
 
 
-def minisign_keys(name):
-    """(public key line, secret key path). Passwordless test keys."""
+def pq_keys(name):
+    """(public key file text, secret key path). Passwordless test keys."""
     sec, pub = f"{UPD}/{name}.key", f"{UPD}/{name}.pub"
     if not os.path.exists(sec):
         os.makedirs(UPD, exist_ok=True)
-        sh(f"minisign -G -W -f -p {pub} -s {sec} >/dev/null")
-    return open(pub).read().strip().split("\n")[-1], sec
+        sh(f"/work/luna-feed-sign keygen {UPD} {name} >/dev/null")
+    return open(pub).read().strip(), sec
 
 
 def sha256_file(path):
@@ -2175,7 +2176,7 @@ def publish(version, os_img=None, key="good", published=None, tamper=False, note
     editor packs inside it. There is no daemon-only update any more.
     """
     feed_server()
-    pub, sec = minisign_keys(key)
+    pub, sec = pq_keys(key)
     parts = []
     if os_img:
         parts.append({"name": "os", "os": "linux", "arch": "amd64", "file": "luna-os-x86_64.img.zst",
@@ -2191,13 +2192,16 @@ def publish(version, os_img=None, key="good", published=None, tamper=False, note
     if published is None:
         _pub_clock = max(_pub_clock + 60, int(time.time()))
         published = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(_pub_clock))
+    seq, prev = _feed_chain.get(key, (0, ""))
+    seq += 1
     feed = {"format": 1, "unit": "luna", "channel": "stable", "version": version, "published": published,
-            "notes": notes, "parts": parts, "api": {"version": 1, "oldest_supported": 1}}
+            "seq": seq, "prev": prev, "notes": notes, "parts": parts, "api": {"version": 1, "oldest_supported": 1}}
     path = f"{UPD}/luna/stable.json"
     open(path, "w").write(json.dumps(feed, indent=1))
-    if os.path.exists(path + ".minisig"):
-        os.unlink(path + ".minisig")
-    sh(f"minisign -S -s {sec} -m {path} -x {path}.minisig -t 'e2e {version}'")
+    if os.path.exists(path + ".pq"):
+        os.unlink(path + ".pq")
+    sh(f"/work/luna-feed-sign sign {sec} {path}")
+    _feed_chain[key] = (seq, sha256_file(path))
     return feed
 
 
@@ -2253,8 +2257,8 @@ def stage_update():
     """Signed updates end to end: lunad-only, OS to the other slot, rollbacks, bad input."""
     say("-- updates")
     feed_server()
-    good_pub, _ = minisign_keys("good")
-    evil_pub, _ = minisign_keys("evil")
+    good_pub, _ = pq_keys("good")
+    evil_pub, _ = pq_keys("evil")
     golden = f"{WORK}/golden-sata.raw"
     g = f"{WORK}/update-golden.raw"
     sh(f"rm -f {g}; cp --sparse=always --reflink=auto {golden} {g}")
@@ -2278,7 +2282,7 @@ def stage_update():
     c, b = lu.req("PUT", "/api/v1/system/updates/source", {"feed_url": "https://example.com/feed", "channel": "nightly", "keys": [good_pub]})
     check("update source: an unknown channel is refused plainly", c == 400 and "Stable or Beta" in str(b), f"{c} {b}")
     c, b = lu.req("PUT", "/api/v1/system/updates/source", {"feed_url": FEED_URL, "channel": "stable", "keys": ["not a key"]})
-    check("update source: a malformed key is refused plainly", c == 400 and "minisign" in str(b), f"{c} {b}")
+    check("update source: a malformed key is refused plainly", c == 400 and "Luna signing key" in str(b), f"{c} {b}")
     c, b = lu.req("PUT", "/api/v1/system/updates/source", {"feed_url": "ftp://x", "channel": "stable", "keys": [good_pub]})
     check("update source: a non-web address is refused plainly", c == 400, f"{c} {b}")
     c, b = lu.req("PUT", "/api/v1/system/updates/source", {"feed_url": FEED_URL, "channel": "stable", "keys": [good_pub]})
@@ -2299,7 +2303,7 @@ def stage_update():
     say(f"-- updates: installed {installed}, feed versions from {fv(2)}")
 
     # nothing published
-    for f in ("stable.json", "stable.json.minisig"):
+    for f in ("stable.json", "stable.json.pq"):
         if os.path.exists(f"{UPD}/luna/{f}"):
             os.unlink(f"{UPD}/luna/{f}")
     c, b = api_check(lu)
@@ -2469,7 +2473,7 @@ def stage_update_powercut():
     """The power fails while an OS update is being written, at several moments."""
     say("-- power cut during an OS update")
     feed_server()
-    good_pub, _ = minisign_keys("good")
+    good_pub, _ = pq_keys("good")
     good_v4 = os_image_variant("v4", {})
     start_mock_connect()
     for cut in (2, 8, 16):

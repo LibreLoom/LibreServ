@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"time"
 
-	"aead.dev/minisign"
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/feed"
 )
 
@@ -150,7 +149,7 @@ func (f *Forgejo) mirrorMissing(ctx context.Context, g MirrorGoal) (string, erro
 // VerifyFeed is `release verify`: it fetches the feed and its signature,
 // checks the signature with pub, then downloads every URL of every part and
 // checks size and sha256.
-func VerifyFeed(ctx context.Context, c *http.Client, feedURL string, pub minisign.PublicKey) (*feed.Feed, error) {
+func VerifyFeed(ctx context.Context, c *http.Client, feedURL string, pub FeedKey) (*feed.Feed, error) {
 	if c == nil {
 		c = http.DefaultClient
 	}
@@ -173,7 +172,7 @@ func VerifyFeed(ctx context.Context, c *http.Client, feedURL string, pub minisig
 	if err != nil {
 		return nil, err
 	}
-	sig, err := body(feedURL + ".minisig")
+	sig, err := body(feedURL + pub.SignatureExt())
 	if err != nil {
 		return nil, err
 	}

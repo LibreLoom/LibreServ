@@ -119,7 +119,7 @@ put("/api/v1/cloud/phrase", ({ world, body }) => {
     world.passwordWrong = false; // refused once, so the next try can go through
     return fail(403, "That is not your Luna password");
   }
-  if (body?.words !== undefined && body.words !== null && body.words !== 12 && body.words !== 24) return fail(400, "A recovery phrase has 12 or 24 words.");
+  if (body?.words !== undefined && body.words !== null && body.words !== 24) return fail(400, "A recovery phrase has 24 words.");
   // A replacement leaves Luna moving the cloud backups to the new phrase in the background;
   // the very first save has nothing to move.
   const replacing = Boolean(world.phrase?.set);

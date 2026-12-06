@@ -1,0 +1,45 @@
+#!/bin/sh
+# Luna post-quantum guardrails. Static, fast, and deliberately scoped: Sol and
+# `luna-connect` still use their existing minisign deploy path.
+set -eu
+
+root=${1:-.}
+cd "$root"
+
+fail() {
+	echo "pq-guardrails: $*" >&2
+	exit 1
+}
+
+# 1. ring must not be in the build graph of either workspace. Cargo.lock keeps
+#    an optional `ring` stanza for rustls-webpki, so this checks what cargo
+#    actually resolves, not the lockfile text.
+for dir in luna luna/desktop; do
+	if (cd "$dir" && cargo tree -i ring 2>/dev/null | grep -q '^ring '); then
+		fail "$dir resolves ring; Luna TLS must stay on aws-lc-rs"
+	fi
+done
+
+# 2. Luna's feed crate and both receivers must not contain a minisign path.
+if grep -RInE 'minisign|\.minisig' \
+	luna/crates/luna-feed \
+	luna/crates/lunad/src/system/updates.rs \
+	luna/desktop/src/update.rs; then
+	fail "Luna's update path still mentions minisign"
+fi
+
+# 3. Recovery phrases are 24 words only on every creation path. (Reading a
+#    historical 16-byte fixture is allowed inside the Rust/JS test helpers.)
+if grep -RInE 'newEntropy\( *12 *\)|new_entropy\( *12 *\)' \
+	shared/ui/lib/cloud luna/web/src luna/crates/lunad/src/backup/cloud; then
+	fail "a 12-word recovery phrase creation path remains"
+fi
+
+# 4. The committed Luna key is the PQ key, and Luna's code embeds that file.
+test -s keys/luna-feed.pub || fail "keys/luna-feed.pub is missing"
+if grep -RIn 'luna\.minisign\.pub' \
+	luna/crates luna/desktop/src luna/desktop/packaging luna/os/build; then
+	fail "Luna still embeds or packages the old minisign key"
+fi
+
+echo "pq-guardrails: ok"

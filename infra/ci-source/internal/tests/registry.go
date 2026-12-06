@@ -780,6 +780,17 @@ func addLunaTests() {
 			Env:     []string{"CARGO_HOME=/cache/cargo-home", "GRADLE_USER_HOME=/cache/gradle", "ANDROID_USER_HOME=/cache/android", "npm_config_cache=/cache/npm", "LUNA_CONTRACT_RECORD=1"},
 		})
 	}
+	DefaultRegistry.Add(&Test{
+		ID:          "luna-pq-guardrails",
+		Name:        "Luna post-quantum guardrails",
+		Description: "Fail if ring, minisign or a 12-word phrase path returns to Luna",
+		Type:        TestTypeUnit,
+		Container:   LocalImagePrefix + "luna-ci",
+		Command:     "./infra/ci-source/scripts/pq-guardrails.sh",
+		WorkDir:     "/repo",
+		Timeout:     10 * time.Minute,
+		Env:         []string{"CARGO_HOME=/cache/cargo-home"},
+	})
 	// The edit/test loop: just the unit tests a change can break, in parallel
 	// (luna/ci-fast.sh). The gate (luna-ci) adds clippy, the musl and desktop
 	// builds, Android and the OS script checks.

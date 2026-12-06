@@ -5,21 +5,14 @@ import userEvent from "@testing-library/user-event";
 import { blankWords } from "../../lib/cloudPhrase";
 import PhraseWordsInput from "./PhraseWordsInput.jsx";
 
-const TWELVE = [...Array(11).fill("abandon"), "about"];
+const TWENTY_FOUR = [...Array(23).fill("abandon"), "art"];
 
-/** Holds the words and the count the way a dialog does, on a card. */
-function Harness({ initialCount = 12, lengthKnown = false }) {
-  const [count, setCount] = useState(initialCount);
+/** Holds the words the way a dialog does, on a card. */
+function Harness({ lengthKnown = false }) {
   const [words, setWords] = useState(blankWords);
   return (
     <div className="surface-secondary">
-      <PhraseWordsInput
-        count={count}
-        words={words}
-        onChange={setWords}
-        onCountChange={setCount}
-        lengthKnown={lengthKnown}
-      />
+      <PhraseWordsInput words={words} onChange={setWords} lengthKnown={lengthKnown} />
     </div>
   );
 }
@@ -32,30 +25,21 @@ async function pasteInto(user, index, text) {
 }
 
 describe("PhraseWordsInput", () => {
-  it("fills all 12 boxes from the downloaded file's numbered lines", async () => {
+  it("fills all 24 boxes from the downloaded file's numbered lines", async () => {
     const user = userEvent.setup();
     render(<Harness />);
-    const text = TWELVE.map((w, i) => `${i + 1}. ${w}`).join("\n");
+    const text = TWENTY_FOUR.map((w, i) => `${i + 1}. ${w}`).join("\n");
     await pasteInto(user, 1, text);
-    expect(values()).toEqual(TWELVE);
+    expect(values()).toEqual(TWENTY_FOUR);
   });
 
-  it("switches to 24 boxes when 24 words are pasted and the length is unknown", async () => {
-    const user = userEvent.setup();
-    render(<Harness />);
-    await pasteInto(user, 1, Array(24).fill("abandon").join(" "));
-    expect(screen.getAllByRole("textbox")).toHaveLength(24);
-    expect(screen.getByRole("radio", { name: "24 words" })).toBeChecked();
-  });
-
-  it("refuses 24 pasted words when the phrase is known to have 12, and says why", async () => {
+  it("refuses 12 pasted words and says why", async () => {
     const user = userEvent.setup();
     render(<Harness lengthKnown />);
-    await pasteInto(user, 1, Array(24).fill("abandon").join(" "));
-    expect(screen.getAllByRole("textbox")).toHaveLength(12);
+    await pasteInto(user, 1, Array(12).fill("abandon").join(" "));
+    expect(screen.getAllByRole("textbox")).toHaveLength(24);
     expect(values().every((v) => v === "")).toBe(true);
-    expect(screen.getByText("That's 24 words. Your recovery phrase has 12.")).toBeInTheDocument();
-    expect(screen.queryByRole("radio", { name: "24 words" })).not.toBeInTheDocument();
+    expect(screen.getByText("A recovery phrase has 24 words.")).toBeInTheDocument();
   });
 
   it("marks a word that is not on the list and says which one", async () => {

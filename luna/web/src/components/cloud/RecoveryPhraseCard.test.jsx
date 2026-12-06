@@ -92,9 +92,9 @@ describe("RecoveryPhraseCard", () => {
   });
 
   it("shows how many words the phrase has in the set line, and leaves it out while unknown", async () => {
-    stubStatus({ set: true, set_at: 1_700_000_000, last_checked_at: 1_700_500_000, luna_id: "luna-1", phrase_words: 12 });
+    stubStatus({ set: true, set_at: 1_700_000_000, last_checked_at: 1_700_500_000, luna_id: "luna-1", phrase_words: 24 });
     const { unmount } = renderCard();
-    expect(await screen.findByText(/^12 words · Set up on .+ · Last checked /)).toBeInTheDocument();
+    expect(await screen.findByText(/^24 words · Set up on .+ · Last checked /)).toBeInTheDocument();
     unmount();
 
     stubStatus({ set: true, set_at: 1_700_000_000, last_checked_at: 1_700_500_000, luna_id: "luna-1", phrase_words: 0 });
@@ -272,7 +272,7 @@ describe("RecoveryPhraseCard, change phrase", () => {
     const api = routePhraseApi({ check: [403, { error: "no" }] });
     renderCard();
     await user.click(await screen.findByRole("button", { name: "Change phrase" }));
-    await typePhraseAndContinue(user, entropyToPhrase(newEntropy(12)));
+    await typePhraseAndContinue(user, entropyToPhrase(newEntropy()));
 
     expect(await screen.findByText(/That isn't the recovery phrase for your account/)).toBeInTheDocument();
     expect(screen.queryByText("Could someone else have your phrase?")).toBeNull();
@@ -285,7 +285,7 @@ describe("RecoveryPhraseCard, change phrase", () => {
     const api = routePhraseApi({ check: [429, { error: "slow down" }] });
     renderCard();
     await user.click(await screen.findByRole("button", { name: "Change phrase" }));
-    await typePhraseAndContinue(user, entropyToPhrase(newEntropy(12)));
+    await typePhraseAndContinue(user, entropyToPhrase(newEntropy()));
 
     expect(await screen.findByText("Too many tries. Wait a few minutes, then try again.")).toBeInTheDocument();
     expect(api.calls.filter((c) => c.key === "POST /api/v1/cloud/phrase/check")).toHaveLength(1);
@@ -296,7 +296,7 @@ describe("RecoveryPhraseCard, change phrase", () => {
     const api = routePhraseApi();
     renderCard();
     await user.click(await screen.findByRole("button", { name: "Change phrase" }));
-    await typePhraseAndContinue(user, entropyToPhrase(newEntropy(12)));
+    await typePhraseAndContinue(user, entropyToPhrase(newEntropy()));
     await user.click(await screen.findByText("No, it's only mine"));
     await confirmShownPhrase(user);
 
@@ -314,7 +314,7 @@ describe("RecoveryPhraseCard, change phrase", () => {
     const api = routePhraseApi();
     renderCard();
     await user.click(await screen.findByRole("button", { name: "Change phrase" }));
-    await typePhraseAndContinue(user, entropyToPhrase(newEntropy(12)));
+    await typePhraseAndContinue(user, entropyToPhrase(newEntropy()));
     await user.click(await screen.findByText("Someone may have it"));
     await confirmShownPhrase(user);
 
@@ -327,7 +327,7 @@ describe("RecoveryPhraseCard, change phrase", () => {
     routePhraseApi({ put: [403, { error: "no" }] });
     renderCard();
     await user.click(await screen.findByRole("button", { name: "Change phrase" }));
-    await typePhraseAndContinue(user, entropyToPhrase(newEntropy(12)));
+    await typePhraseAndContinue(user, entropyToPhrase(newEntropy()));
     await user.click(await screen.findByText("No, it's only mine"));
     await confirmShownPhrase(user);
 
@@ -341,7 +341,7 @@ describe("RecoveryPhraseCard, change phrase", () => {
     routePhraseApi({ put: [429, { error: "slow down" }] });
     renderCard();
     await user.click(await screen.findByRole("button", { name: "Change phrase" }));
-    await typePhraseAndContinue(user, entropyToPhrase(newEntropy(12)));
+    await typePhraseAndContinue(user, entropyToPhrase(newEntropy()));
     await user.click(await screen.findByText("No, it's only mine"));
     await confirmShownPhrase(user);
 
@@ -433,7 +433,7 @@ describe("RecoveryPhraseCard, check my phrase", () => {
     routePhraseApi({ check: [403, { error: "no" }], status: { ...SET_STATUS, check_due: true } });
     renderCard();
     await user.click(await screen.findByRole("button", { name: "Check my phrase" }));
-    await typePhraseAndContinue(user, entropyToPhrase(newEntropy(12)), "Check");
+    await typePhraseAndContinue(user, entropyToPhrase(newEntropy()), "Check");
 
     expect(await screen.findByText(/That isn't the recovery phrase for your account/)).toBeInTheDocument();
     expect(screen.getByText("Check due")).toBeInTheDocument();
@@ -443,10 +443,10 @@ describe("RecoveryPhraseCard, check my phrase", () => {
 describe("RecoveryPhraseCard, check passes", () => {
   it("toasts that the phrase is correct, when it will be asked again, and closes the dialog", async () => {
     const user = userEvent.setup();
-    routePhraseApi({ status: { ...SET_STATUS, phrase_words: 12 } });
+    routePhraseApi({ status: { ...SET_STATUS, phrase_words: 24 } });
     renderCard();
     await user.click(await screen.findByRole("button", { name: "Check my phrase" }));
-    await typePhraseAndContinue(user, entropyToPhrase(newEntropy(12)), "Check");
+    await typePhraseAndContinue(user, entropyToPhrase(newEntropy()), "Check");
 
     expect(await screen.findByText("Your recovery phrase is correct.")).toBeInTheDocument();
     expect(screen.getByText("Luna will ask you to check it again in 90 days.")).toBeInTheDocument();
@@ -467,7 +467,7 @@ describe("RecoveryPhraseCard, check passes", () => {
     routePhraseApi({ check: [403, { error: "no" }] });
     renderCard();
     await user.click(await screen.findByRole("button", { name: "Check my phrase" }));
-    await typePhraseAndContinue(user, entropyToPhrase(newEntropy(12)), "Check");
+    await typePhraseAndContinue(user, entropyToPhrase(newEntropy()), "Check");
     await user.click(await screen.findByRole("button", { name: "Lost your phrase?" }));
 
     expect(await screen.findByRole("heading", { name: "Get a new phrase?" })).toBeInTheDocument();
@@ -478,7 +478,7 @@ describe("RecoveryPhraseCard, check passes", () => {
     routePhraseApi({ check: [400, { error: "That check took too long. Start it again." }] });
     renderCard();
     await user.click(await screen.findByRole("button", { name: "Check my phrase" }));
-    await typePhraseAndContinue(user, entropyToPhrase(newEntropy(12)), "Check");
+    await typePhraseAndContinue(user, entropyToPhrase(newEntropy()), "Check");
 
     expect(await screen.findByText("That check took too long. Start it again.")).toBeInTheDocument();
     expect(screen.queryByText(/That isn't the recovery phrase/)).toBeNull();
@@ -528,7 +528,7 @@ describe("RecoveryPhraseCard, signing key stays in memory", () => {
     routePhraseApi();
     renderCard();
     await user.click(await screen.findByRole("button", { name: "Change phrase" }));
-    await typePhraseAndContinue(user, entropyToPhrase(newEntropy(12)));
+    await typePhraseAndContinue(user, entropyToPhrase(newEntropy()));
     await user.click(await screen.findByText("No, it's only mine"));
     await confirmShownPhrase(user);
     await screen.findByText("Recovery phrase changed.");
@@ -538,7 +538,7 @@ describe("RecoveryPhraseCard, signing key stays in memory", () => {
 });
 
 describe("RecoveryPhraseCard, private scopes on a phrase change", () => {
-  const OLD_PHRASE = entropyToPhrase(newEntropy(12));
+  const OLD_PHRASE = entropyToPhrase(newEntropy());
 
   /** A scope secret sealed to the phrase's sealing key, as Luna holds it. */
   function sealedFor(phrase, scope, secret) {

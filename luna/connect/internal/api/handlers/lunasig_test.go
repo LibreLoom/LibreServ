@@ -48,7 +48,7 @@ func newHybridKey(t testing.TB) hybridKey {
 func (k hybridKey) sign(t testing.TB, domain string, msg []byte) []byte {
 	t.Helper()
 	signed := append([]byte("luna-sig-v2\x00"+domain+"\x00"), msg...)
-	ml, err := k.ml.SignDeterministic(signed, &mldsa.Options{})
+	ml, err := k.ml.Sign(nil, signed, &mldsa.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

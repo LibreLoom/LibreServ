@@ -241,18 +241,18 @@ func TestVerifyFeedEndToEnd(t *testing.T) {
 	}
 	pub := w.cfg.Signer.(MinisignSigner).Key.Public().(minisign.PublicKey)
 	f := w.cfg.Forge
-	fd, err := VerifyFeed(context.Background(), nil, f.RawFeedURL("luna", "stable"), pub)
+	fd, err := VerifyFeed(context.Background(), nil, f.RawFeedURL("luna", "stable"), MinisignKey{Pub: pub})
 	if err != nil || fd.Version != "0.4.0" {
 		t.Fatalf("%v %v", fd, err)
 	}
 	// wrong key
 	other, _, _ := minisign.GenerateKey(rand.Reader)
-	if _, err := VerifyFeed(context.Background(), nil, f.RawFeedURL("luna", "stable"), other); err == nil {
+	if _, err := VerifyFeed(context.Background(), nil, f.RawFeedURL("luna", "stable"), MinisignKey{Pub: other}); err == nil {
 		t.Fatal("wrong key accepted")
 	}
 	// corrupt a registry file
 	w.reg.files["/api/packages/LibreLoom/generic/luna/0.4.0/lunad-linux-amd64-musl"] = []byte("corrupt")
-	if _, err := VerifyFeed(context.Background(), nil, f.RawFeedURL("luna", "stable"), pub); err == nil {
+	if _, err := VerifyFeed(context.Background(), nil, f.RawFeedURL("luna", "stable"), MinisignKey{Pub: pub}); err == nil {
 		t.Fatal("corrupt part accepted")
 	}
 	_ = http.StatusOK

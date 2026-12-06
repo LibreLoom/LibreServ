@@ -35,28 +35,17 @@ afterEach(() => {
 });
 
 describe("PhraseWriteDown", () => {
-  it("shows 12 numbered words with the heading and the lead", () => {
+  it("shows 24 numbered words with the heading and the lead", () => {
     renderWriteDown();
     expect(screen.getByRole("heading", { name: "Write down your recovery phrase" })).toBeInTheDocument();
-    expect(shownWords()).toHaveLength(12);
+    expect(shownWords()).toHaveLength(24);
     expect(screen.getByText(/They open your/)).toBeInTheDocument();
     expect(screen.getByText("cloud backups")).toBeInTheDocument();
     expect(
-      screen.getByText(/Write these 12 words on paper, in order\./),
+      screen.getByText(/Write these 24 words on paper, in order\./),
     ).toBeInTheDocument();
-    expect(screen.getByText(/12 words are enough for most people/)).toBeInTheDocument();
+    expect(screen.getByText(/even against a future quantum computer/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "I wrote it down" })).toBeInTheDocument();
-  });
-
-  it("switches to a fresh 24-word phrase", async () => {
-    const user = userEvent.setup();
-    renderWriteDown();
-    const twelve = shownWords();
-    await user.click(screen.getByRole("radio", { name: "24 words" }));
-    const words = shownWords();
-    expect(words).toHaveLength(24);
-    expect(words.slice(0, 12)).not.toEqual(twelve);
-    expect(screen.getByText(/Write these 24 words on paper/)).toBeInTheDocument();
   });
 
   it("goes to the confirm step, which asks for three words by position", async () => {
@@ -151,7 +140,7 @@ describe("PhraseWriteDown", () => {
     await user.click(screen.getByRole("button", { name: "Download" }));
     const text = await createObjectURL.mock.calls[0][0].text();
     expect(text).toContain(`1. ${words[0]}`);
-    expect(text).toContain(`12. ${words[11]}`);
+    expect(text).toContain(`24. ${words[23]}`);
   });
 
   it("explains how to print when the browser blocks the print window", async () => {

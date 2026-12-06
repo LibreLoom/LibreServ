@@ -14,8 +14,6 @@ import (
 	"strings"
 	"sync"
 
-	"aead.dev/minisign"
-
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/feed"
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/release/engine"
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/release/publish"
@@ -286,7 +284,7 @@ func versionInURL(u, unit, file string) string {
 }
 
 // fetchFeed downloads and verifies one feed; a 404 is (nil, nil).
-func (a *App) fetchFeed(ctx context.Context, u string, pub minisign.PublicKey) (*feed.Feed, error) {
+func (a *App) fetchFeed(ctx context.Context, u string, pub publish.FeedKey) (*feed.Feed, error) {
 	get := func(u string) ([]byte, int, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
@@ -310,12 +308,12 @@ func (a *App) fetchFeed(ctx context.Context, u string, pub minisign.PublicKey) (
 	if code != http.StatusOK {
 		return nil, fmt.Errorf("%s: HTTP %d", u, code)
 	}
-	sig, code, err := get(u + ".minisig")
+	sig, code, err := get(u + pub.SignatureExt())
 	if err != nil {
 		return nil, err
 	}
 	if code != http.StatusOK {
-		return nil, fmt.Errorf("%s.minisig: HTTP %d", u, code)
+		return nil, fmt.Errorf("%s%s: HTTP %d", u, pub.SignatureExt(), code)
 	}
 	return publish.ParseFeed(pub, b, sig)
 }

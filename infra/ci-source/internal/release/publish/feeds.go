@@ -1,11 +1,12 @@
 package publish
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"path"
 
-	"aead.dev/minisign"
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/feed"
 )
 
@@ -134,6 +135,9 @@ func PlanFeeds(rel Release, files map[string]FileInfo, urlFor func(version, file
 			if c > 0 && i == 0 {
 				return nil, fmt.Errorf("%s feed is already at %s, newer than %s: feeds never go backwards", ch, cur.Version, rel.Version)
 			}
+			if c == 0 && cur.Published == rel.Published {
+				continue // resume: this cut already wrote this feed
+			}
 			if c >= 0 && i > 0 {
 				continue // beta is already as new (or this is the resume of the same cut)
 			}
@@ -144,6 +148,18 @@ func PlanFeeds(rel Release, files map[string]FileInfo, urlFor func(version, file
 		f, err := BuildFeed(rel, ch, files, urlFor)
 		if err != nil {
 			return nil, err
+		}
+		// Chain the feed to the one already on the branch. A first feed starts
+		// at seq 1 with no predecessor.
+		if cur != nil {
+			prev, err := MarshalFeed(*cur)
+			if err != nil {
+				return nil, err
+			}
+			sum := sha256.Sum256(prev)
+			f.Seq, f.Prev = cur.Seq+1, hex.EncodeToString(sum[:])
+		} else {
+			f.Seq, f.Prev = 1, ""
 		}
 		out = append(out, FeedOut{Channel: ch, Feed: f})
 	}
@@ -163,14 +179,14 @@ func SignFeeds(outs []FeedOut, s Signer) ([]FeedFile, error) {
 			return nil, fmt.Errorf("sign %s feed: %w", o.Channel, err)
 		}
 		p := FeedPath(o.Feed.Unit, o.Channel)
-		files = append(files, FeedFile{Path: p, Data: b}, FeedFile{Path: p + ".minisig", Data: sig})
+		files = append(files, FeedFile{Path: p, Data: b}, FeedFile{Path: s.SignaturePath(p), Data: sig})
 	}
 	return files, nil
 }
 
-// ParseFeed verifies sig over b with pub and decodes the feed (rule 1 first).
-func ParseFeed(pub minisign.PublicKey, b, sig []byte) (*feed.Feed, error) {
-	if !feed.Verify(pub, b, sig) {
+// ParseFeed verifies sig over b with key and decodes the feed (rule 1 first).
+func ParseFeed(key FeedKey, b, sig []byte) (*feed.Feed, error) {
+	if !key.Verify(b, sig) {
 		return nil, fmt.Errorf("feed signature does not verify")
 	}
 	var f feed.Feed

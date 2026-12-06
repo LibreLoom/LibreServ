@@ -289,7 +289,6 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use std::collections::HashMap;
-    use std::io::Cursor;
     use std::sync::Arc;
     use tower::ServiceExt;
 
@@ -302,7 +301,7 @@ mod tests {
     struct NoopInstall;
     impl Installer for NoopInstall {}
 
-    const FEED_JSON: &str = r#"{"format":1,"unit":"luna","channel":"stable","version":"0.9.0","published":"2026-10-12T14:03:00Z","notes":"hello luna","parts":[{"name":"os","os":"linux","arch":"ARCH","file":"luna-os-x86_64.img.zst","size":3,"sha256":"3a2d1f1ad8a24b0e0cbd9f1fae1f8bbd0c4b3c6c1d4b6f6c8b1a1d1f1f1f1f1f","urls":["http://dl.test/os"]}]}"#;
+    const FEED_JSON: &str = r#"{"format":1,"unit":"luna","channel":"stable","version":"0.9.0","seq":1,"prev":"","published":"2026-10-12T14:03:00Z","notes":"hello luna","parts":[{"name":"os","os":"linux","arch":"ARCH","file":"luna-os-x86_64.img.zst","size":3,"sha256":"3a2d1f1ad8a24b0e0cbd9f1fae1f8bbd0c4b3c6c1d4b6f6c8b1a1d1f1f1f1f1f","urls":["http://dl.test/os"]}]}"#;
 
     fn app() -> (axum::Router, String, crate::AppState) {
         let arch = match std::env::consts::ARCH {
@@ -311,26 +310,20 @@ mod tests {
             o => o,
         };
         let feed = FEED_JSON.replace("ARCH", arch).into_bytes();
-        let kp = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
-        let sig = minisign::sign(None, &kp.sk, Cursor::new(&feed), None, None)
-            .unwrap()
-            .to_string()
-            .into_bytes();
+        let signer = luna_feed::sign::TestSigner::from_seed(b"api-updates");
+        let sig = signer.sign(&feed);
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open(&dir.path().join("luna.db")).unwrap();
         let dm = std::sync::Arc::new(DriveManager::new(shared_mock(), dir.path()));
         let mut map = HashMap::new();
         map.insert("http://feeds.test/luna/stable.json".into(), (200, feed));
-        map.insert(
-            "http://feeds.test/luna/stable.json.minisig".into(),
-            (200, sig),
-        );
+        map.insert("http://feeds.test/luna/stable.json.pq".into(), (200, sig));
         let updates = Arc::new(UpdateService::with_keys(
             Box::new(MapHttp(map)),
             Box::new(NoopInstall),
             "http://feeds.test".into(),
             "stable".into(),
-            vec![kp.pk.to_base64()],
+            vec![signer.public_key_file()],
         ));
         let mut state = crate::AppState::new(conn, dm, dir.path());
         state.updates = updates;
@@ -425,23 +418,17 @@ mod tests {
                 },
             )
             .into_bytes();
-        let kp = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
-        let sig = minisign::sign(None, &kp.sk, Cursor::new(&feed), None, None)
-            .unwrap()
-            .to_string()
-            .into_bytes();
+        let signer = luna_feed::sign::TestSigner::from_seed(b"api-updates");
+        let sig = signer.sign(&feed);
         let mut map = HashMap::new();
         map.insert(format!("{}/luna/stable.json", src.feed_url), (200, feed));
-        map.insert(
-            format!("{}/luna/stable.json.minisig", src.feed_url),
-            (200, sig),
-        );
+        map.insert(format!("{}/luna/stable.json.pq", src.feed_url), (200, sig));
         state.updates = Arc::new(UpdateService::with_keys(
             Box::new(MapHttp(map)),
             Box::new(FailedInstall(std::sync::Mutex::new(Some("0.8.0".into())))),
             src.feed_url,
             "stable".into(),
-            vec![kp.pk.to_base64()],
+            vec![signer.public_key_file()],
         ));
         let router = axum::Router::new()
             .merge(super::router())
@@ -546,13 +533,13 @@ mod tests {
     async fn source_put_persists_and_reconfigures() {
         let (router, token, state) = app();
         // A key that is NOT the compiled-in release key.
-        let key = minisign::KeyPair::generate_unencrypted_keypair()
-            .unwrap()
-            .pk
-            .to_base64();
-        let body = format!(
-            r#"{{"feed_url":"https://staging.feeds.test/feeds/","channel":"beta","keys":["{key}"]}}"#
-        );
+        let key = luna_feed::sign::TestSigner::from_seed(b"api-source").public_key_file();
+        let body = serde_json::json!({
+            "feed_url": "https://staging.feeds.test/feeds/",
+            "channel": "beta",
+            "keys": [key],
+        })
+        .to_string();
         let response = router.oneshot(put(&token, &body)).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let v = json_of(response).await;

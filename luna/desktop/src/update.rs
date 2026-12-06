@@ -70,13 +70,10 @@ pub fn app_version() -> &'static str {
     })
 }
 
-/// Luna's release key, pinned into the build. Windows only: the Linux Flatpak
-/// build never reads the feed, and the file sits outside `luna/desktop`.
-#[cfg(windows)]
-pub const FEED_KEY: &str = include_str!("../../../keys/luna.minisign.pub");
-/// Never used off Windows (no check runs there); empty trusts nothing.
-#[cfg(not(windows))]
-pub const FEED_KEY: &str = "";
+/// Luna's release key, pinned into the build (ML-DSA-65 + SLH-DSA-SHA2-256s).
+/// Windows reads the feed; Linux gets updates from the Flatpak repo, but the
+/// same key is compiled in so the check code is identical everywhere.
+pub const FEED_KEY: &str = include_str!("../../../keys/luna-feed.pub");
 
 /// How often the background check runs.
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -107,6 +104,12 @@ pub struct Stored {
     /// never trips the replay rule.
     #[serde(default)]
     pub seen: BTreeMap<String, String>,
+    /// Newest feed sequence seen, keyed the same way.
+    #[serde(default)]
+    pub seen_seq: BTreeMap<String, u64>,
+    /// SHA-256 of the newest accepted feed, keyed the same way.
+    #[serde(default)]
+    pub seen_digest: BTreeMap<String, String>,
 }
 
 fn state_path() -> PathBuf {
@@ -259,6 +262,8 @@ fn decide_at(
             .map(String::as_str)
             .unwrap_or_default(),
     );
+    let seen_seq = stored.seen_seq.get(&key).copied().unwrap_or(0);
+    let seen_digest = stored.seen_digest.get(&key).cloned().unwrap_or_default();
     let verified = feed::check(
         feed_bytes,
         sig,
@@ -271,6 +276,8 @@ fn decide_at(
             arch: ARCH,
             installed_version,
             newest_published_seen: seen,
+            newest_seq_seen: seen_seq,
+            newest_digest_seen: &seen_digest,
         },
     )?;
     if dates.refuses(&verified.feed.published) {
@@ -278,7 +285,13 @@ fn decide_at(
     }
     let mark = dates.mark(&verified.feed.published);
     if mark > seen {
-        stored.seen.insert(key, mark.to_owned());
+        stored.seen.insert(key.clone(), mark.to_owned());
+    }
+    if verified.feed.seq > seen_seq {
+        stored.seen_seq.insert(key.clone(), verified.feed.seq);
+    }
+    if !verified.digest.is_empty() {
+        stored.seen_digest.insert(key, verified.digest.clone());
     }
     if !verified.newer {
         return Ok(None);
@@ -301,7 +314,7 @@ pub fn check_with(
 ) -> Result<Option<Available>, String> {
     let url = format!("{feed_base}/{}.json", channel.as_str());
     let body = fetch(&url)?;
-    let sig = fetch(&format!("{url}.minisig"))?;
+    let sig = fetch(&format!("{url}.pq"))?;
     decide(&body, &sig, keys, channel, installed_version, stored).map_err(|e| match e {
         CheckError::Feed(e) => plain_feed_error(&e),
         CheckError::FutureDated => {
@@ -356,7 +369,7 @@ pub fn plain_feed_error(e: &FeedError) -> String {
         FeedError::UnknownFormat(_) => {
             "The update list is from a newer kind than this app understands. Install the latest Luna Desktop by hand.".into()
         }
-        FeedError::WrongUnit | FeedError::WrongChannel | FeedError::Replayed => {
+        FeedError::WrongUnit | FeedError::WrongChannel | FeedError::Replayed | FeedError::BadChain => {
             "The update list didn't match what this app asked for, so it was ignored.".into()
         }
         FeedError::MissingPart => "There is no Windows update in the update list.".into(),
@@ -429,7 +442,7 @@ mod tests {
     }
 
     fn test_key() -> String {
-        std::fs::read_to_string(testdata().join("test-key.pub")).unwrap()
+        std::fs::read_to_string(testdata().join("pq/test-key.pub")).unwrap()
     }
 
     fn read(name: &str) -> Vec<u8> {
@@ -439,8 +452,8 @@ mod tests {
     fn windows_feed(installed: &str, stored: &mut Stored) -> Result<Option<Available>, CheckError> {
         let key = test_key();
         decide_at(
-            &read("luna-desktop-stable.json"),
-            &read("luna-desktop-stable.json.minisig"),
+            &read("pq/luna-desktop-stable.json"),
+            &read("pq/luna-desktop-stable.json.pq"),
             &[key.as_str()],
             Channel::Stable,
             installed,
@@ -521,8 +534,8 @@ mod tests {
         let key = test_key();
         let mut stored = Stored::default();
         let tampered = decide(
-            &read("luna-stable.tampered.json"),
-            &read("luna-stable.tampered.json.minisig"),
+            &read("pq/luna-stable.tampered.json"),
+            &read("pq/luna-stable.json.pq"),
             &[key.as_str()],
             Channel::Stable,
             "0.3.0",
@@ -534,13 +547,13 @@ mod tests {
         );
         // Signed by the test key, but not a key this build trusts.
         let other = std::fs::read_to_string(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../keys/luna.minisign.pub"),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../keys/luna-feed.pub"),
         )
         .unwrap();
         let other = other.as_str();
         let wrong = decide(
-            &read("luna-desktop-stable.json"),
-            &read("luna-desktop-stable.json.minisig"),
+            &read("pq/luna-desktop-stable.json"),
+            &read("pq/luna-desktop-stable.json.pq"),
             &[other],
             Channel::Stable,
             "0.3.0",
@@ -558,8 +571,8 @@ mod tests {
         let key = test_key();
         let mut stored = Stored::default();
         let r = decide(
-            &read("luna-stable.json"),
-            &read("luna-stable.json.minisig"),
+            &read("pq/luna-stable.json"),
+            &read("pq/luna-stable.json.pq"),
             &[key.as_str()],
             Channel::Stable,
             "0.3.0",
@@ -573,8 +586,8 @@ mod tests {
         let key = test_key();
         let mut stored = Stored::default();
         let r = decide(
-            &read("luna-desktop-stable.json"),
-            &read("luna-desktop-stable.json.minisig"),
+            &read("pq/luna-desktop-stable.json"),
+            &read("pq/luna-desktop-stable.json.pq"),
             &[key.as_str()],
             Channel::Beta,
             "0.3.0",
@@ -589,10 +602,10 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let fetch = |url: &str| -> Result<Vec<u8>, String> {
             asked.borrow_mut().push(url.to_string());
-            Ok(if url.ends_with(".minisig") {
-                read("luna-desktop-stable.json.minisig")
+            Ok(if url.ends_with(".pq") {
+                read("pq/luna-desktop-stable.json.pq")
             } else {
-                read("luna-desktop-stable.json")
+                read("pq/luna-desktop-stable.json")
             })
         };
         let mut stored = Stored::default();
@@ -610,7 +623,7 @@ mod tests {
             *asked.borrow(),
             vec![
                 "https://feeds.example/luna-desktop/stable.json".to_string(),
-                "https://feeds.example/luna-desktop/stable.json.minisig".to_string()
+                "https://feeds.example/luna-desktop/stable.json.pq".to_string()
             ]
         );
         let failing = |_: &str| -> Result<Vec<u8>, String> { Err("offline".into()) };

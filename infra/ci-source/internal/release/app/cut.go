@@ -335,7 +335,7 @@ func (a *App) preflight(ctx context.Context, req CutRequest, lk *feedLookup, unl
 	}
 
 	var need, keys []secrets.ID
-	if a.cfg.Signer == nil {
+	if a.cfg.Signer == nil && !pqUnit(req.Unit) {
 		keys = append(keys, signingID(req.Unit))
 	}
 	if req.Unit == "luna-android" {
@@ -400,8 +400,16 @@ func (a *App) Cut(ctx context.Context, req CutRequest) (*CutResult, error) {
 		}
 	}
 
-	var signer publish.Signer = a.cfg.Signer
-	if signer == nil {
+	var signer publish.Signer
+	if pqUnit(req.Unit) {
+		var err error
+		signer, err = a.lunaSigner()
+		if err != nil {
+			return nil, err
+		}
+	} else if a.cfg.Signer != nil {
+		signer = a.cfg.Signer
+	} else {
 		sg, _ := a.sec.Signing(ctx, signingID(req.Unit))
 		if sg == nil {
 			return nil, errors.New("signing key is not available")

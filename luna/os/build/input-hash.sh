@@ -40,7 +40,7 @@ export LC_ALL=C
 		cd "$OSDIR/../.."
 		find luna/crates luna/web shared/ui \( -name target -o -name node_modules -o -name dist \) -prune \
 			-o -type f ! -path 'luna/web/testing/*' -exec sha256sum {} \; | sort
-		sha256sum luna/Cargo.toml luna/Cargo.lock luna/VERSION keys/luna.minisign.pub
+		sha256sum luna/Cargo.toml luna/Cargo.lock luna/VERSION keys/luna-feed.pub
 	fi
 	cd "$OSDIR"
 	for f in build/Containerfile.os build/rootfs.sh build/image.sh build/validate-rootfs.sh build/kernel-build.sh clip/luna-clip.cpp lib/alpine-image.sh \

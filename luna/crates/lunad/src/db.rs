@@ -1770,7 +1770,7 @@ pub struct UserKeys {
     pub self_sealed: Vec<u8>,
     pub phrase_set_at: i64,
     pub last_checked_at: i64,
-    /// 12 or 24 words; 0 when unknown (phrases made before this was stored).
+    /// 24 words; 0 when unknown (phrases made before this was stored).
     pub phrase_words: i64,
 }
 
@@ -3877,7 +3877,7 @@ mod tests {
             self_sealed: vec![3; 48],
             phrase_set_at: 5,
             last_checked_at: 0,
-            phrase_words: 12,
+            phrase_words: 24,
         };
         set_user_keys(&conn, &keys).unwrap();
         assert_eq!(get_user_keys(&conn, "u1").unwrap(), Some(keys.clone()));

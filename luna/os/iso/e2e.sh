@@ -20,6 +20,9 @@ luna_need_podman
 IMAGE="$(luna_build_image qemu "$OSDIR/iso/Containerfile.qemu" "DEBIAN_IMAGE=${DEBIAN_IMAGE:-docker.io/library/debian:bookworm}")"
 WORK="$OSDIR/dist/e2e"
 mkdir -p "$WORK"
+# The feed signer runs on the host (the test image has no Go toolchain) and is
+# mounted into /work. It uses the same envelope as the release tool.
+(cd "$OSDIR/../../infra/ci-source" && go build -o "$WORK/luna-feed-sign" ./cmd/lunafeed)
 DEV=""
 [ -w /dev/kvm ] && DEV="--device /dev/kvm"
 # shellcheck disable=SC2086

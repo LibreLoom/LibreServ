@@ -351,8 +351,8 @@ export function signerPublic(seed) {
 }
 
 /**
- * Sign `msg` under `domain` with a 32-byte signing seed. Matches `Signer::sign` in Rust: both
- * signatures are deterministic, so the same input always gives the same bytes.
+ * Sign `msg` under `domain` with a 32-byte signing seed. Matches `Signer::sign` in Rust: Ed25519 is
+ * deterministic and ML-DSA is hedged, so two calls differ but both verify.
  * @param {Bytes} seed 32 bytes
  * @param {string} domain
  * @param {Bytes} msg
@@ -360,7 +360,7 @@ export function signerPublic(seed) {
  */
 export function sign(seed, domain, msg) {
 	const signed = signedBytes(domain, msg);
-	const mldsa = ml_dsa65.sign(signed, mldsaKeys(seed).secretKey, { extraEntropy: false });
+	const mldsa = ml_dsa65.sign(signed, mldsaKeys(seed).secretKey, { extraEntropy: randomBytes(32) });
 	return cat(ed25519.sign(signed, seed), mldsa);
 }
 
@@ -427,7 +427,9 @@ function lengthPrefixed(bytes) {
 }
 
 /**
- * Read 12 or 24 English recovery words (case and extra spaces ignored) into their 16 or 32 bytes of entropy.
+ * Read the 24 English recovery words (case and extra spaces ignored) into their
+ * 32 bytes of entropy. 12 words is no longer accepted: 128 bits leaves only 64
+ * bits against Grover, and every key in the backup scheme comes from this seed.
  * @param {string} words
  * @returns {Bytes}
  */
@@ -436,8 +438,8 @@ export function phraseToEntropy(words) {
 		.split(/\s+/)
 		.filter(Boolean)
 		.map((w) => w.toLowerCase());
-	if (list.length !== 12 && list.length !== 24) {
-		throw new Error(`Your recovery phrase has ${list.length} words. It needs 12 or 24.`);
+	if (list.length !== 24) {
+		throw new Error(`Your recovery phrase has ${list.length} words. It needs 24.`);
 	}
 	for (const word of list) {
 		if (!wordlist.includes(word)) {
@@ -446,28 +448,27 @@ export function phraseToEntropy(words) {
 	}
 	try {
 		const entropy = mnemonicToEntropy(list.join(' '), wordlist);
-		if (entropy.length === 16 || entropy.length === 32) return entropy;
+		if (entropy.length === 32) return entropy;
 	} catch {
 		// Fall through to the same plain sentence as a bad checksum.
 	}
-	throw new Error(`These ${list.length} words don't form a valid recovery phrase. Check each word.`);
+	throw new Error(`These 24 words don't form a valid recovery phrase. Check each word.`);
 }
 
 /**
- * The 12 or 24 English words for 16 or 32 bytes of entropy.
- * @param {Bytes} entropy 16 or 32 bytes
+ * The 24 English words for 32 bytes of entropy.
+ * @param {Bytes} entropy 32 bytes
  * @returns {string}
  */
 export function entropyToPhrase(entropy) {
+	if (entropy.length !== 32) throw new Error('A recovery phrase needs 32 bytes of entropy.');
 	return entropyToMnemonic(entropy, wordlist);
 }
 
 /**
- * Fresh recovery phrase entropy from the platform CSPRNG: 16 bytes (12 words) or 32 bytes (24 words).
- * @param {12 | 24} [words] how many words the phrase will have
+ * Fresh recovery phrase entropy from the platform CSPRNG: 32 bytes (24 words).
  * @returns {Bytes}
  */
-export function newEntropy(words = 12) {
-	if (words !== 12 && words !== 24) throw new Error('A recovery phrase has 12 or 24 words.');
-	return randomBytes(words === 24 ? 32 : 16);
+export function newEntropy() {
+	return randomBytes(32);
 }

@@ -24,9 +24,13 @@ type Feed struct {
 	Channel   string `json:"channel"`
 	Version   string `json:"version"`
 	Published string `json:"published"`
-	Notes     string `json:"notes"`
-	Parts     []Part `json:"parts"`
-	API       *API   `json:"api,omitempty"`
+	// Seq and Prev make an append-only chain of feeds. Seq starts at 1 and
+	// Prev is the SHA-256 of the previous feed's exact bytes.
+	Seq   uint64 `json:"seq,omitempty"`
+	Prev  string `json:"prev,omitempty"`
+	Notes string `json:"notes"`
+	Parts []Part `json:"parts"`
+	API   *API   `json:"api,omitempty"`
 }
 
 // Part is one downloadable file of a release.

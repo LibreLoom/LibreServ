@@ -62,5 +62,5 @@ modules:
         skip:
           - target
       - type: file
-        path: ../../../../keys/luna.minisign.pub
+        path: ../../../../keys/luna-feed.pub
         dest: keys

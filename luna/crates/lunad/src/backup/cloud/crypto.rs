@@ -111,9 +111,9 @@ fn split_public(public: &SealPublic) -> (&[u8; X25519_LEN], &[u8; MLKEM_PUBLIC_L
     )
 }
 
-/// Derive the user's keys from the recovery phrase entropy: 16 bytes (12 words) or 32 bytes (24 words).
-/// Every key comes from the same entropy, so the phrase's strength (128 or 256 bits) caps the
-/// strength of all of them.
+/// Derive the user's keys from recovery phrase entropy: 32 bytes (24 words). 16 bytes is kept
+/// only for historical test fixtures; the UI, the API and `newEntropy` never create it, because
+/// 12 words leave only 64 bits against Grover.
 pub fn derive(entropy: &[u8], luna_id: &str) -> UserKeys {
     assert!(
         matches!(entropy.len(), 16 | 32),
@@ -420,7 +420,8 @@ impl Signer {
     }
 
     /// Sign `msg` under `domain`. The signed bytes are `SIG_PREFIX ‖ domain ‖ 0x00 ‖ msg`.
-    /// Both signatures are deterministic, so the same input always gives the same bytes.
+    /// Ed25519 is deterministic by design; ML-DSA uses its randomized (hedged) mode so a single
+    /// faulty signature cannot leak the key. Two calls therefore differ, and both verify.
     pub fn sign(&self, domain: &str, msg: &[u8]) -> SigBytes {
         let signed = signed_bytes(domain, msg);
         let mut out = [0u8; SIG_LEN];
@@ -428,7 +429,7 @@ impl Signer {
         let mldsa = self
             .mldsa
             .expanded_key()
-            .sign_deterministic(&signed, b"")
+            .sign_randomized(&signed, b"", &mut getrandom_04::SysRng)
             .expect("an empty context is always allowed");
         out[ED_SIG_LEN..].copy_from_slice(&mldsa.encode());
         out
@@ -503,12 +504,14 @@ fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-/// Read 12 or 24 English recovery words (case and extra spaces ignored) into their 16 or 32 bytes of entropy.
+/// Read the 24 English recovery words (case and extra spaces ignored) into their 32 bytes of
+/// entropy. Twelve words is no longer accepted: it caps every key at 128 bits classical and 64
+/// bits against Grover.
 pub fn phrase_to_entropy(words: &str) -> Result<Vec<u8>> {
     let words: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
-    if words.len() != 12 && words.len() != 24 {
+    if words.len() != 24 {
         bail!(
-            "Your recovery phrase has {} words. It needs 12 or 24.",
+            "Your recovery phrase has {} words. It needs 24.",
             words.len()
         );
     }
@@ -525,9 +528,9 @@ pub fn phrase_to_entropy(words: &str) -> Result<Vec<u8>> {
     Ok(mnemonic.to_entropy())
 }
 
-/// The 12 or 24 English words for 16 or 32 bytes of entropy.
+/// The English words for 16 or 32 bytes of entropy. Only 32 bytes is user-facing; 16 exists for
+/// the historical fixtures, whose phrases the 24-word parser deliberately refuses.
 pub fn entropy_to_phrase(entropy: &[u8]) -> String {
-    // 16 and 32 bytes are valid BIP39 entropy lengths.
     Mnemonic::from_entropy_in(Language::English, entropy)
         .expect("16 or 32 bytes is a valid BIP39 entropy length")
         .to_string()
@@ -541,7 +544,7 @@ mod tests {
 
     const LUNA_ID: &str = "luna-test-1";
 
-    fn entropy() -> [u8; 16] {
+    fn entropy() -> [u8; 32] {
         std::array::from_fn(|i| i as u8)
     }
 
@@ -620,7 +623,6 @@ mod tests {
             ("protection", b"p1"),
             ("version", &[0, 0, 0, 2]),
         ]);
-        let record = b"snapshot record";
         let pack = encrypt_inner(
             &keys.self_key,
             [0x33; NONCE_LEN],
@@ -694,10 +696,11 @@ mod tests {
             "auth_public": hex(&keys.auth_public),
             "signer_seed": hex(&signer.seed()),
             "signer_public": hex(&signer.public()),
+            // A randomized ML-DSA signature is not reproducible; the JS test
+            // signs and verifies with this key instead of comparing bytes.
             "chunk_id": hex(&chunk_id(&dedup_key, b"luna chunk one")),
             "pack_id": hex(&pack_id(b"ciphertext bytes")),
             "canonical": hex(&canonical_bytes),
-            "signature": hex(&signer.sign("snapshot", record)),
             "seal": {
                 "ephemeral_secret": hex(&[0x11; 32]),
                 "mlkem_message": hex(&[0x55; 32]),
@@ -726,8 +729,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "prints one hedged signature for the Go interop vector"]
+    fn print_signature_vector() {
+        let signer = Signer::from_seed(std::array::from_fn(|i| 0x40 + i as u8));
+        println!("{}", hex(&signer.sign("snapshot", b"snapshot record")));
+    }
+
+    #[test]
     fn vectors_match_file() {
-        let file: Value = serde_json::from_str(include_str!("vectors.json")).unwrap();
+        let mut file: Value = serde_json::from_str(include_str!("vectors.json")).unwrap();
+        // A hedged signature is not reproducible; the Go interop test uses this
+        // one fixed value, while build_vectors covers every deterministic field.
+        if let Value::Object(map) = &mut file {
+            map.remove("signature");
+        }
         assert_eq!(build_vectors(), file);
     }
 
@@ -875,12 +890,13 @@ mod tests {
     }
 
     #[test]
-    fn signing_is_deterministic() {
+    fn signing_is_hedged() {
         let signer = Signer::from_seed([3u8; 32]);
-        assert_eq!(
-            signer.sign("snapshot", b"record"),
-            signer.sign("snapshot", b"record")
-        );
+        let a = signer.sign("snapshot", b"record");
+        let b = signer.sign("snapshot", b"record");
+        assert_ne!(a, b, "ML-DSA must mix fresh randomness into each signature");
+        assert!(verify(&signer.public(), "snapshot", b"record", &a));
+        assert!(verify(&signer.public(), "snapshot", b"record", &b));
         assert_eq!(signer.public(), Signer::from_seed([3u8; 32]).public());
     }
 
@@ -909,12 +925,12 @@ mod tests {
 
     #[test]
     fn all_zero_entropy_matches_bip39_vector() {
-        let phrase = entropy_to_phrase(&[0u8; 16]);
+        let phrase = entropy_to_phrase(&[0u8; 32]);
         assert_eq!(
             phrase,
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art"
         );
-        assert_eq!(phrase_to_entropy(&phrase).unwrap(), vec![0u8; 16]);
+        assert_eq!(phrase_to_entropy(&phrase).unwrap(), vec![0u8; 32]);
     }
 
     #[test]
@@ -931,7 +947,8 @@ mod tests {
         assert_eq!(phrase.split(' ').count(), 24);
         assert_eq!(phrase_to_entropy(&phrase).unwrap(), long.to_vec());
         let k = derive(&long, LUNA_ID);
-        let short = derive(&entropy(), LUNA_ID);
+        let other: [u8; 32] = std::array::from_fn(|i| (i as u8) ^ 0xff);
+        let short = derive(&other, LUNA_ID);
         assert_ne!(k.seal_public, short.seal_public);
         let sealed = seal(&k.seal_public, b"aad", b"hello").unwrap();
         assert_eq!(open(&k.seal_secret, b"aad", &sealed).unwrap(), b"hello");
@@ -947,7 +964,7 @@ mod tests {
         let eighteen = vec!["abandon"; 18].join(" ");
         assert_eq!(
             phrase_to_entropy(&eighteen).unwrap_err().to_string(),
-            "Your recovery phrase has 18 words. It needs 12 or 24."
+            "Your recovery phrase has 18 words. It needs 24."
         );
         let bad_long = vec!["abandon"; 24].join(" ");
         assert_eq!(
@@ -968,17 +985,11 @@ mod tests {
 
         let bad_checksum = "abandon ".repeat(11) + "abandon";
         let err = phrase_to_entropy(&bad_checksum).unwrap_err().to_string();
-        assert_eq!(
-            err,
-            "These 12 words don't form a valid recovery phrase. Check each word."
-        );
+        assert_eq!(err, "Your recovery phrase has 12 words. It needs 24.");
 
         let short = phrase_to_entropy("abandon abandon")
             .unwrap_err()
             .to_string();
-        assert_eq!(
-            short,
-            "Your recovery phrase has 2 words. It needs 12 or 24."
-        );
+        assert_eq!(short, "Your recovery phrase has 2 words. It needs 24.");
     }
 }

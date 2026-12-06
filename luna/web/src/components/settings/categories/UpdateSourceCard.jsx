@@ -31,14 +31,11 @@ function signingKeysForDisplay(source) {
 }
 
 /** Keys sent on save — empty means “keep Luna’s built-in release key”. */
-function signingKeysForSave(keyLines, source) {
+function signingKeysForSave(keyFiles, source) {
   const defaults = source?.defaults?.keys || [];
-  const trimmed = keyLines
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+  const trimmed = keyFiles.map((file) => file.trim()).filter((file) => file.length > 0);
   if (trimmed.length === 0) return [];
-  const defaultText = defaults.join("\n");
-  if (trimmed.join("\n") === defaultText) return [];
+  if (trimmed.join("\n\n") === defaults.join("\n\n")) return [];
   return trimmed;
 }
 
@@ -153,32 +150,32 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
   const s = useMemo(() => initial || {}, [initial]);
 
   const [feedUrl, setFeedUrl] = useState(s.feed_url || "");
-  const [keysText, setKeysText] = useState(signingKeysForDisplay(s).join("\n"));
+  const [keysText, setKeysText] = useState(signingKeysForDisplay(s).join("\n\n"));
   const [saveError, setSaveError] = useState(null);
 
   useEffect(() => {
     if (!open) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- props/open seed draft UI state
     setFeedUrl(s.feed_url || "");
-    setKeysText(signingKeysForDisplay(s).join("\n"));
+    setKeysText(signingKeysForDisplay(s).join("\n\n"));
     setSaveError(null);
   }, [open, s]);
 
-  const keyLines = keysText
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+  const keyFiles = keysText
+    .split(/\n\s*\n/)
+    .map((file) => file.trim())
+    .filter((file) => file.length > 0);
   const defaults = s.defaults || {};
-  const initialKeyLines = signingKeysForDisplay(s);
+  const initialKeyFiles = signingKeysForDisplay(s);
   const dirty =
-    feedUrl !== (s.feed_url || "") || keyLines.join("\n") !== initialKeyLines.join("\n");
+    feedUrl !== (s.feed_url || "") || keyFiles.join("\n\n") !== initialKeyFiles.join("\n\n");
 
   const save = useMutation({
     mutationFn: () =>
       putJson("/api/v1/system/updates/source", {
         feed_url: feedUrl.trim(),
         channel: s.channel || "stable",
-        keys: signingKeysForSave(keyLines, s),
+        keys: signingKeysForSave(keyFiles, s),
       }),
     onSuccess: (data) => {
       addToast({ type: "success", message: "Update source saved." });
@@ -198,14 +195,19 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
       setSaveError("The feed address must start with http:// or https://.");
       return;
     }
-    const badKey = keyLines.find(
-      (line) => !line.startsWith("RW") && !line.startsWith("untrusted comment"),
-    );
-    if (badKey) {
-      setSaveError(
-        "One of those signing keys is not a valid minisign public key. Paste the key exactly as it appears in its .pub file (one line starting with RW).",
-      );
-      return;
+    for (const file of keyFiles) {
+      let parsed;
+      try {
+        parsed = JSON.parse(file);
+      } catch {
+        parsed = null;
+      }
+      if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.keys)) {
+        setSaveError(
+          "One of those signing keys is not a valid Luna signing key. Paste the whole contents of keys/luna-feed.pub, starting with {.",
+        );
+        return;
+      }
     }
     setSaveError(null);
     save.mutate();
@@ -288,17 +290,17 @@ function UpdateSourceModal({ open = true, initial, onClose, onSaved }) {
                 id="us-keys"
                 value={keysText}
                 onChange={(e) => setKeysText(e.target.value)}
-                rows={3}
-                placeholder={(defaults.keys || []).join("\n") || "Luna's built-in release key"}
+                rows={6}
+                placeholder={(defaults.keys || []).join("\n\n") || "Luna's built-in release key"}
                 className="w-full min-w-0 rounded-large-element surface-primary px-4 py-2 font-mono text-sm"
               />
             </ShakeTarget>
             <p className="text-primary text-sm">
-              One{" "}
-              <TermHint content="A minisign public key is one line of text, starting with RW, that lets Luna check a signature. It is safe to share.">
-                signing key
-              </TermHint>{" "}
-              per line.
+              Paste the whole contents of keys/luna-feed.pub. Put a blank line between two
+              key files.{" "}
+              <TermHint content="A Luna signing key is a small JSON file holding an ML-DSA-65 and an SLH-DSA public key. It is safe to share.">
+                Luna signing key
+              </TermHint>.
               {s.default_keys
                 ? " This is the key that came with Luna. Keep it unless a different signer signs your updates."
                 : " Clear the field and save to go back to Luna's built-in release key."}

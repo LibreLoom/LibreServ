@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,9 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"aead.dev/minisign"
-
 	ciconfig "gt.plainskill.net/LibreLoom/LibreServ/ci/internal/config"
+	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/feed"
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/release/engine"
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/release/publish"
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/release/secrets"
@@ -45,10 +43,10 @@ func lookupApp(t *testing.T, h http.Handler, withKey bool) (*App, *httptest.Serv
 	repo := t.TempDir()
 	must(t, os.MkdirAll(filepath.Join(repo, "keys"), 0o755))
 	if withKey {
-		pub, _, err := minisign.GenerateKey(rand.Reader)
+		_, pub, err := feed.GeneratePQKey()
 		must(t, err)
-		pt, _ := pub.MarshalText()
-		must(t, os.WriteFile(filepath.Join(repo, "keys", PublicKeyFile("luna")), append([]byte("untrusted comment: t\n"), pt...), 0o644))
+		pb, _ := json.Marshal(feed.PQPublicKeyFile{Version: 1, Keys: []feed.PQPublicKey{pub}})
+		must(t, os.WriteFile(filepath.Join(repo, "keys", PublicKeyFile("luna")), pb, 0o644))
 	}
 	a, err := New(Config{Repo: repo, CacheDir: t.TempDir(), ForgejoURL: srv.URL, NoKeyring: true})
 	must(t, err)

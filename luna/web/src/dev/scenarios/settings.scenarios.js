@@ -293,7 +293,7 @@ export default [
     },
     check: [
       "Recovery phrase shows a 'Not set up' pill and a Set up button",
-      "Set up opens the phrase dialog with the 12/24 switch",
+      "Set up opens the phrase dialog with the 24 switch",
       "The dialog says why someone would choose 24 words before you pick",
       "Saving closes the dialog and the card says Ready",
     ],
@@ -310,7 +310,7 @@ export default [
       w.phrase = { ...w.phrase, check_due: true };
       w.phraseWrong = true;
     },
-    check: ["Any valid-looking 12 or 24 words are refused with a plain message", "The reminder stays until a check succeeds"],
+    check: ["Any valid-looking 24 words are refused with a plain message", "The reminder stays until a check succeeds"],
   },
   {
     id: "settings/phrase-24-words",
@@ -339,7 +339,7 @@ export default [
     check: [
       "The recovery phrase card shows a 'Check due' pill",
       "Check is the main button on the card",
-      "Check opens the check and accepts any 12 or 24 words",
+      "Check opens the check and accepts any 24 words",
     ],
   },
   {
@@ -350,7 +350,7 @@ export default [
     seed: (w) => { setPhrase(w); w.phraseWrong = true; },
     check: [
       "Change phrase asks for the current phrase first",
-      "Any 12 or 24 words are refused inline (That is not the recovery phrase set up on this Luna), and the dialog stays on the check",
+      "Any 24 words are refused inline (That is not the recovery phrase set up on this Luna), and the dialog stays on the check",
       "Nothing is saved and no toast appears",
     ],
   },

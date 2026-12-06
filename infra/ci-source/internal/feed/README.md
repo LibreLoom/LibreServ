@@ -60,7 +60,8 @@ Forgejo **generic package registry** (no Forgejo Releases):
 https://gt.plainskill.net/api/packages/LibreLoom/generic/<unit>/<version>/<file>
 ```
 
-Every package version also holds `SHA256SUMS.txt` + `SHA256SUMS.txt.minisig`,
+Every package version also holds `SHA256SUMS.txt` + its signature: `.minisig` for Sol and
+`luna-connect`, `.pq` for Luna's own units (see "PQ envelope" below).
 so an exact older version stays verifiable without the feed. File names carry
 no version.
 
@@ -71,7 +72,8 @@ release, written only by the release tool:
 
 ```
 https://gt.plainskill.net/LibreLoom/LibreServ/raw/branch/feeds/<unit>/<channel>.json
-                                                                   + .json.minisig
+                                                                   + .json.pq      (Luna)
+                                                                   + .json.minisig (Sol, luna-connect)
 ```
 
 Channels: `stable`, `beta`. A stable release also updates the beta feed when
@@ -87,6 +89,8 @@ its version is newer than beta's current one (else beta users never leave
   "channel": "stable",
   "version": "0.4.0",
   "published": "2026-10-12T14:03:00Z",
+  "seq": 1,
+  "prev": "",
   "notes": "markdown",
   "parts": [
     { "name": "os", "os": "linux", "arch": "amd64",
@@ -124,13 +128,16 @@ site files (`index.html` …) at the top for `luna-connect`
 
 ### Rules for every receiver
 
-1. Verify the `.minisig` over the exact feed bytes with the pinned key before
-   parsing. Signatures are minisign's prehashed `ED` form (the CLI default;
-   in Go, `aead.dev/minisign` `Reader.Sign`); receivers may refuse legacy `Ed`.
+1. Verify the signature over the exact feed bytes with the pinned key before
+   parsing. Luna's own units use the `.pq` envelope below; Sol and
+   `luna-connect` still use minisign's prehashed `ED` form (the CLI default).
+   Never parse a feed before its signature verifies.
 2. `unit` and `channel` must match the request; unknown `format` -> no update,
    plain message. Unknown JSON fields are ignored.
-3. Never go backwards: reject a feed whose `published` is older than the newest
-   seen (equal is fine). Receivers store the newest `published` **per unit +
+3. Never go backwards. Reject a feed whose `published` is older than the newest
+   seen (equal is fine), whose `seq` is lower than the newest seen, or (for the
+   immediately next `seq`) whose `prev` is not the SHA-256 of the last accepted
+   feed. Receivers store `published`, `seq` and the digest **per unit +
    channel**. Never install a lower `version`; bad releases are fixed forward.
 4. Pick the part whose `name` equals the request, whose `os` is the request's
    or `any`, and whose `arch` is the request's or `any`. Try `urls` in order;
@@ -145,12 +152,41 @@ is ever written to the data partition.
 6. In a package's `SHA256SUMS.txt`, match the file name field exactly, never as
    a substring.
 
+### PQ envelope (Luna)
+
+Luna's `luna`, `luna-desktop` and `luna-android` feeds and their
+`SHA256SUMS.txt` use a JSON sidecar instead of minisign:
+
+```json
+{
+  "v": 1,
+  "alg": "ml-dsa-65+slh-dsa-sha2-256s",
+  "key_id": "bf38409c205ae538",
+  "ml_dsa": "base64 ML-DSA-65 signature",
+  "slh_dsa": "base64 SLH-DSA-SHA2-256s signature"
+}
+```
+
+Both signatures cover `b"luna-feed-v1\\0"` followed by the exact payload bytes,
+so neither half can be replayed into another protocol. A receiver requires
+both to verify and looks the key up by `key_id` in `keys/luna-feed.pub`:
+
+```json
+{"v": 1, "keys": [{"key_id": "...", "ml_dsa": "base64", "slh_dsa": "base64"}]}
+```
+
+The list allows a rotation: sign one release with the old secret and add the
+next public key to the file. The release tool writes the sidecar with
+`cmd/lunafeed` or `publish.PQSigner`; `keys/luna-feed.pub` is the only trusted
+file for these units.
+
 ## Keys
 
 | Key | Signs | Lives |
 |---|---|---|
 | Sol minisign (`keys/sol.minisign.pub`) | `sol`, `sol-connect` feeds + sums | Release owner's machine; never in the repo |
-| Luna minisign (`keys/luna.minisign.pub`) | `luna*` feeds + sums | Release owner's machine; never in the repo |
+| Luna PQ (`keys/luna-feed.pub`) | `luna`, `luna-desktop`, `luna-android` feeds + sums | `LUNA_FEED_KEY`; never in the repo |
+| Luna Connect minisign (`keys/luna.minisign.pub`) | `luna-connect` feeds + sums | Release owner's machine; never in the repo |
 | Luna Desktop Flatpak GPG (`keys/luna-desktop-flatpak.gpg`) | Flatpak repo commits + summary | Generated on the Flatpak repo server, readable only by the watcher's user; backup and revocation certificate kept offline |
 
 ## Receiver notes

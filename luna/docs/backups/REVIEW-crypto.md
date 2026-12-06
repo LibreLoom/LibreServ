@@ -19,8 +19,8 @@ Files read:
 
 - Luna's signing key is **not derived from the phrase at all.** It is a random 32-byte seed from `OsRng` (`crypto.rs:398-402`, `Signer::generate`), stored as a plain BLOB in `cloud_identity.signing_seed` in `luna.db` (`identity.rs:70-71`, `db.rs:1577-1589`). Legacy copies on old drives are ignored and no longer written (`d4f33955`).
 - The ML-DSA seed is `HKDF-SHA256(ikm = seed, salt = none, info = "luna-mldsa-v1")` (`crypto.rs:385-387`). `Signer::from_seed` (`crypto.rs:404-409`) is the only constructor besides `generate`, and `generate` calls it. Every load, recovery and per-run path goes through it: `identity.rs:59`, `:123`, `run.rs:442`, `cloud_backups.rs:331`. The auth key uses the same constructor (`crypto.rs:129-130`). There is no second derivation.
-- Rust, browser and Connect agree. JS: `backupCrypto.js:340-342` (`mldsaKeys`, `hkdf32(seed, undefined, "luna-mldsa-v1")`). Go test helper: `lunasig_test.go:25-38`. `vectors.json` pins `signer_seed -> signer_public -> signature` (the public key contains the ML-DSA half, so a wrong seed rule would show). The JS test reproduces the signature byte for byte (`backupCrypto.test.js:47-55`), and `lunasig_test.go:93-118` has Connect accept the Rust signature.
-- Signing is deterministic on all three sides: Ed25519 (`crypto.rs:427`), ML-DSA `sign_deterministic` with empty context (`crypto.rs:428-432`), JS `{ extraEntropy: false }` (`backupCrypto.js:363`).
+- Rust, browser and Connect agree. JS: `backupCrypto.js:340-342` (`mldsaKeys`, `hkdf32(seed, undefined, "luna-mldsa-v1")`). Go test helper: `lunasig_test.go:25-38`. `vectors.json` pins `signer_seed -> signer_public` (the public key contains the ML-DSA half, so a wrong seed rule would show). The JS test signs and verifies with that key (`backupCrypto.test.js`), and `lunasig_test.go:93-118` has Connect accept the Rust signature.
+- Signing is hedged: Ed25519 is deterministic by design, ML-DSA uses `sign_randomized` with empty context (`crypto.rs`), and JS passes fresh entropy (`backupCrypto.js`). Two signatures differ and both verify.
 - Verification needs both halves everywhere: Rust `crypto.rs:439-466` (`ed_ok && mldsa_ok`, fixed-size arrays), JS `backupCrypto.js:376-388` (length check, then both), Go `private_open.go:69-82` (length check, then `edOK && mlOK`). A missing half cannot pass because the lengths are fixed.
 
 At `646748f2`, what was genuinely broken was the **plumbing around the key**: the request-signature encoding (C-01), registration and rebinding of the public key on Connect (C-02, C-04), the one-shot publish of key versions (C-03), and drive-copy adoption (C-05). C-03 and C-05 were fixed later on 2026-11-22; details follow.
@@ -43,7 +43,7 @@ Severity: **broken** = fails or is unsafe today; **weak** = works but is fragile
 | C-10 | weak | Phase 1 "new identity on changed link" leaves phrase keys bound to the old Luna id |
 | C-11 | weak | Test coverage gaps in `vectors.json` and the Go test |
 | C-12 | mismatch | Recipient and scope records put user ids in clear on Connect; plan says Connect never sees them |
-| C-13 | weak | Strictness of Ed25519 verification differs across Rust, JS and Go; deterministic ML-DSA |
+| C-13 | weak | Strictness of Ed25519 verification differs across Rust, JS and Go; ML-DSA is now hedged |
 | C-14 | weak | Seed handling: plaintext at rest, extra un-wiped copies in memory |
 | C-15 | mismatch | Stale comments, doc wording and mock tests |
 
@@ -130,7 +130,7 @@ The review below is the code at `646748f2`. `d4f33955` removed the drive-copy fu
 
 Does both sides read it? Yes: Rust `crypto.rs:566,730` (`include_str!`, the whole vector set is regenerated and compared), JS `backupCrypto.test.js:4` (imports the file), Go `lunasig_test.go:93-118` (reads it from disk). `fixture.json` is also read by three JS test files and by Go (`private_open_test.go:259`) for real record formats.
 
-What the vectors cover: labels `x25519`/`mlkem` (jointly, through `seal_secret`/`seal_public`), `self`, `auth` (12-word: secret and public; 24-word: public); both phrase lengths; the signing seed -> public key -> signature; seal, encrypt, chunk id, pack id, canonical; the private-scope seal chain.
+What the vectors cover: labels `x25519`/`mlkem` (jointly, through `seal_secret`/`seal_public`), `self`, `auth` (24-word: secret and public; 24-word: public); the 24-word phrase; the signing seed -> public key -> signature; seal, encrypt, chunk id, pack id, canonical; the private-scope seal chain.
 
 Gaps:
 
@@ -149,10 +149,10 @@ Fix: add a second vector set with a real-format id and non-ASCII user id, a `phr
 - Impact: Connect learns which Luna-internal user ids may read each backup version and when membership changed, and which id owns each private scope. Ids are opaque UUIDs, not names.
 - Fix: either update the plan sentence or encrypt the recipient list to the backup key (browsers could still verify the signature over the decrypted list) and drop `user_id` from the signed scope record in favour of the hash already used in names.
 
-### C-13 Verification strictness and deterministic ML-DSA — weak (informational)
+### C-13 Verification strictness and hedged ML-DSA — weak (informational)
 
 - Rust uses `verify_strict` (`crypto.rs:450-452`), JS `zip215: false` (`backupCrypto.js:380-382`), Go `ed25519.Verify` (`private_open.go:74`). They accept slightly different encodings of small-order or non-canonical points. Because the public key is chosen by Luna and the browser trusts only the self-sealed copy, this does not matter in practice, but the three do not "agree" in the strict sense.
-- ML-DSA is signed deterministically (`crypto.rs:430`, `backupCrypto.js:363`). FIPS 204 allows it and notes the hedged variant resists fault attacks; Luna's signer is not in an adversarial environment, so this is a note, not a request. The ML-DSA and ML-KEM crates are young (`ml-dsa 0.1.1`, `ml-kem 0.3.3` with `hazmat`, `@noble/post-quantum 0.7.1`); the hybrid with Ed25519/X25519 is the right hedge and the vectors catch a divergence.
+- ML-DSA now uses hedged signing in Rust (`sign_randomized`) and JS (`extraEntropy: randomBytes(32)`), and Go's feed signer uses `mldsa.Sign`. This is fault-attack hardening; the vectors verify rather than pin randomized bytes. The ML-DSA and ML-KEM crates are young (`ml-dsa 0.1.1`, `ml-kem 0.3.3` with `hazmat`, `@noble/post-quantum 0.7.1`); the hybrid with Ed25519/X25519 is the right hedge and the vectors catch a divergence.
 
 ### C-14 Seed handling — weak
 
@@ -169,10 +169,10 @@ Fix: add a second vector set with a real-format id and non-ASCII user id, a `phr
 
 ### Item 1. Phrase to keys
 
-- Input is the BIP39 **entropy** (16 or 32 bytes), not the word string: `crypto.rs:117-139`, `backupCrypto.js:97-115`, entropy from `phrase_to_entropy`/`phraseToEntropy` (`crypto.rs:507-526`, `backupCrypto.js:434-452`). Words are lowercased and whitespace-split on both sides; the 4-letter prefixes are not accepted on either side.
+- Input is the BIP39 **entropy** (32 bytes), not the word string: `crypto.rs:117-139`, `backupCrypto.js:97-115`, entropy from `phrase_to_entropy`/`phraseToEntropy` (`crypto.rs:507-526`, `backupCrypto.js:434-452`). Words are lowercased and whitespace-split on both sides; the 4-letter prefixes are not accepted on either side.
 - Salt `luna-backup-v1` (`crypto.rs:29`, `backupCrypto.js:20`). `info = label ‖ 0x00 ‖ luna_id` (UTF-8). Labels `x25519` (32 bytes, clamped), `mlkem` (64 bytes, FIPS 203 `d ‖ z`), `self` (32), `auth` (32 bytes, used as the Ed25519 seed, with the ML-DSA seed derived from it by `luna-mldsa-v1`). Identical in Rust and JS by inspection and by the vectors.
 - Both seeds use HKDF from the same entropy, so the phrase strength caps everything, as the plan says.
-- Nothing is stretched. That is correct for generated 128 or 256-bit entropy. It would be wrong for any user-chosen phrase; nothing in setup accepts one (`newEntropy` is `crypto.getRandomValues`), but the "use the phrase from your old Luna" flow takes a typed phrase, which was generated, so it is fine.
+- Nothing is stretched. That is correct for generated 256-bit entropy. It would be wrong for any user-chosen phrase; nothing in setup accepts one (`newEntropy` is `crypto.getRandomValues`), but the "use the phrase from your old Luna" flow takes a typed phrase, which was generated, so it is fine.
 - Coverage: see C-11.
 
 ### Item 2. Luna's signing key
