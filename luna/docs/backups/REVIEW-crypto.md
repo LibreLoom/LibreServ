@@ -139,7 +139,7 @@ Gaps:
 3. No shared vector for the `phrase-replace` / `phrase-check` messages. `replace_message` (`cloud_phrase.rs:308-337`) and `replaceMessage` (`cloudPhrase.js:154`) are written twice. I compared them by reading and they match today, but the JS tests only verify JS signatures against JS messages (`cloudPhrase.test.js:243-359`).
 4. `recipients` signs `JSON.stringify(users)` in JS (`cloudKeys.js:126`) and `json!(users).to_string()` in Rust (`keys.rs:131`). They agree for ASCII ids; no vector exercises non-ASCII or escape characters in a user id.
 5. No negative vector shared across languages (low-order X25519, ML-KEM key that fails the modulus check, truncated signature). Each language tests its own, so Go has none.
-6. Rust-signed vectors only; the JS test checks equality with the Rust bytes, which covers both directions for deterministic sealing and signing. Good, and enough.
+6. The deterministic vectors are byte-for-byte; the hedged ML-DSA signature is verified through the shared public key in Rust, JS and Go. Good, and enough.
 
 Fix: add a second vector set with a real-format id and non-ASCII user id, a `phrase-replace` message and signature, and negative cases; make the Go test fail, not skip, when `LUNA_VECTORS` is set.
 

@@ -87,7 +87,8 @@ function mlkemKeys(seed) {
 }
 
 /**
- * Derive the user's keys from the recovery phrase entropy: 16 bytes (12 words) or 32 bytes (24 words).
+ * Derive the user's keys from the 32-byte (24-word) recovery phrase entropy. The 16-byte path is
+ * kept only so old test fixtures can be read; new phrases are always 24 words.
  * Every key comes from the same entropy, so the phrase's strength (128 or 256 bits) caps the
  * strength of all of them.
  * @param {Bytes} entropy 16 or 32 bytes
