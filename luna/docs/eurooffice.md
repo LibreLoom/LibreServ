@@ -92,7 +92,7 @@ fonts-manifest.json                  font list the worker fetches
 `os/dist/eurooffice-pack.tar.zst` — the pack minus `web-apps/*/resources/help`
 (~500MB of offline-help PNGs; the Help menu is already hidden via
 `customization.help: false`) and `*.js.map` (debug-only source maps lunad never
-serves). The x2t download also drops its unused `.br` variants. Generated font
+serves). The x2t zip's own `.br` variants are kept. Generated font
 files whose body matches a core TTF are replaced by `fonts/aliases.json`;
 lunad rebuilds them from the core font at request time. Every core font and
 all 50 dictionaries ship. Building the pack needs `python3` for the font
