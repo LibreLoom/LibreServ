@@ -44,7 +44,7 @@ luna/
 - `make companion-dev` — prints the three-terminal recipe (daemon + desktop + mobile)
 - `make desktop-dev` — GTK app, cargo-watch + auto sign-in
 - `make mobile-dev` — Android `installDebug` + relaunch on save (needs `adb`)
-- `make eurooffice` — extracts EuroOffice pack into `luna/dev/` + Document Server sidecar on :8088 (see `docs/eurooffice.md`)
+- `make eurooffice` — extracts the EuroOffice pack into `luna/dev/` (see `docs/eurooffice.md`)
 
 ### Verification
 
