@@ -13,8 +13,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, Mac};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -113,6 +116,73 @@ pub enum AuthError {
     Db(#[source] anyhow::Error),
     #[error("{0}")]
     Token(String),
+}
+
+/// jsonwebtoken's default leeway, kept so existing sessions keep the same
+/// grace period after a clock-step or a slow request.
+const JWT_LEEWAY_SECONDS: i64 = 60;
+
+/// HS256 is the only JWT algorithm Luna issues or accepts. The algorithm is
+/// pinned on both sides, so a token cannot change it to `none` or an asymmetric
+/// algorithm and make the verifier use the wrong key type.
+fn jwt_encode<T: Serialize>(key: &[u8], claims: &T) -> Result<String, AuthError> {
+    let header = serde_json::json!({"alg": "HS256", "typ": "JWT"});
+    let header = URL_SAFE_NO_PAD
+        .encode(serde_json::to_vec(&header).map_err(|e| AuthError::Token(e.to_string()))?);
+    let payload = URL_SAFE_NO_PAD
+        .encode(serde_json::to_vec(claims).map_err(|e| AuthError::Token(e.to_string()))?);
+    let signing_input = format!("{header}.{payload}");
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(key).map_err(|e| AuthError::Token(e.to_string()))?;
+    mac.update(signing_input.as_bytes());
+    let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+    Ok(format!("{signing_input}.{signature}"))
+}
+
+fn jwt_decode<T: serde::de::DeserializeOwned>(
+    key: &[u8],
+    token: &str,
+    now: i64,
+) -> Result<T, AuthError> {
+    let mut parts = token.split('.');
+    let (Some(header_b64), Some(payload_b64), Some(signature_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(AuthError::Token("malformed token".into()));
+    };
+    let header: serde_json::Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(header_b64)
+            .map_err(|e| AuthError::Token(e.to_string()))?,
+    )
+    .map_err(|e| AuthError::Token(e.to_string()))?;
+    if header.get("alg").and_then(serde_json::Value::as_str) != Some("HS256") {
+        return Err(AuthError::Token("unsupported token algorithm".into()));
+    }
+
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(key).map_err(|e| AuthError::Token(e.to_string()))?;
+    mac.update(format!("{header_b64}.{payload_b64}").as_bytes());
+    let signature = URL_SAFE_NO_PAD
+        .decode(signature_b64)
+        .map_err(|e| AuthError::Token(e.to_string()))?;
+    mac.verify_slice(&signature)
+        .map_err(|_| AuthError::Token("bad token signature".into()))?;
+
+    let claims: serde_json::Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(payload_b64)
+            .map_err(|e| AuthError::Token(e.to_string()))?,
+    )
+    .map_err(|e| AuthError::Token(e.to_string()))?;
+    let exp = claims
+        .get("exp")
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(|| AuthError::Token("token has no expiry".into()))?;
+    if exp.saturating_add(JWT_LEEWAY_SECONDS) < now {
+        return Err(AuthError::Token("token expired".into()));
+    }
+    serde_json::from_value(claims).map_err(|e| AuthError::Token(e.to_string()))
 }
 
 #[derive(Clone)]
@@ -262,20 +332,15 @@ impl AuthService {
     }
 
     pub fn verify(&self, token: &str) -> Result<CurrentUser, AuthError> {
-        let data = jsonwebtoken::decode::<Claims>(
-            token,
-            &jsonwebtoken::DecodingKey::from_secret(&self.signing_key()),
-            &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256),
-        )
-        .map_err(|e| AuthError::Token(e.to_string()))?;
+        let claims: Claims = jwt_decode(&self.signing_key(), token, crate::db::now_unix())?;
         let conn = self
             .db
             .lock()
             .map_err(|_| AuthError::Db(anyhow::anyhow!("db busy")))?;
-        let Some(row) = db::get_user(&conn, &data.claims.sub).map_err(AuthError::Db)? else {
+        let Some(row) = db::get_user(&conn, &claims.sub).map_err(AuthError::Db)? else {
             return Err(AuthError::Unauthenticated);
         };
-        if row.token_version != data.claims.tv {
+        if row.token_version != claims.tv {
             return Err(AuthError::Unauthenticated);
         }
         Ok(CurrentUser {
@@ -381,12 +446,7 @@ impl AuthService {
             exp: now + SESSION_TTL_SECONDS,
             tv: user.token_version,
         };
-        jsonwebtoken::encode(
-            &jsonwebtoken::Header::default(),
-            &claims,
-            &jsonwebtoken::EncodingKey::from_secret(&self.signing_key()),
-        )
-        .map_err(|e| AuthError::Token(e.to_string()))
+        jwt_encode(&self.signing_key(), &claims)
     }
 
     /// Mint an office token carrying its full scope (bundle key, link id,
@@ -399,34 +459,24 @@ impl AuthService {
     ) -> Result<String, AuthError> {
         claims.typ = "luna_office".into();
         claims.exp = crate::db::now_unix() + ttl_secs.max(1);
-        jsonwebtoken::encode(
-            &jsonwebtoken::Header::default(),
-            &claims,
-            &jsonwebtoken::EncodingKey::from_secret(&self.signing_key()),
-        )
-        .map_err(|e| AuthError::Token(e.to_string()))
+        jwt_encode(&self.signing_key(), &claims)
     }
 
     /// Validate an office bridge token from Document Server.
     pub fn verify_office_token(&self, token: &str) -> Result<OfficeClaims, AuthError> {
-        let data = jsonwebtoken::decode::<OfficeClaims>(
-            token,
-            &jsonwebtoken::DecodingKey::from_secret(&self.signing_key()),
-            &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256),
-        )
-        .map_err(|e| AuthError::Token(e.to_string()))?;
-        if data.claims.typ != "luna_office" {
+        let claims: OfficeClaims = jwt_decode(&self.signing_key(), token, crate::db::now_unix())?;
+        if claims.typ != "luna_office" {
             return Err(AuthError::Token("wrong token type".into()));
         }
-        if data.claims.drive_id.trim().is_empty() || data.claims.path.trim().is_empty() {
+        if claims.drive_id.trim().is_empty() || claims.path.trim().is_empty() {
             return Err(AuthError::Token("incomplete office token".into()));
         }
         // Every office token is scoped to a document key; an unscoped token
         // could open any socket or bundle it names.
-        if data.claims.key.is_none() {
+        if claims.key.is_none() {
             return Err(AuthError::Token("unscoped office token".into()));
         }
-        Ok(data.claims)
+        Ok(claims)
     }
 
     /// Mint a proof that a guest supplied a share link's password. The SPA
@@ -442,24 +492,17 @@ impl AuthService {
             lid: link_id.to_string(),
             exp: now + ttl_secs.max(60),
         };
-        jsonwebtoken::encode(
-            &jsonwebtoken::Header::default(),
-            &claims,
-            &jsonwebtoken::EncodingKey::from_secret(&self.signing_key()),
-        )
-        .map_err(|e| AuthError::Token(e.to_string()))
+        jwt_encode(&self.signing_key(), &claims)
     }
 
     /// True when `proof` is a live link-proof token minted for `link_id`.
     pub fn verify_link_proof(&self, link_id: &str, proof: &str) -> bool {
-        let Ok(data) = jsonwebtoken::decode::<LinkClaims>(
-            proof,
-            &jsonwebtoken::DecodingKey::from_secret(&self.signing_key()),
-            &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256),
-        ) else {
+        let Ok(claims) =
+            jwt_decode::<LinkClaims>(&self.signing_key(), proof, crate::db::now_unix())
+        else {
             return false;
         };
-        data.claims.typ == "luna_link" && data.claims.lid == link_id
+        claims.typ == "luna_link" && claims.lid == link_id
     }
 
     pub fn user(&self, id: &str) -> Result<Option<UserRow>, AuthError> {

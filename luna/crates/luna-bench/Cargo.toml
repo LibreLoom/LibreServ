@@ -14,6 +14,7 @@ image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
+rustls.workspace = true
 
 [dev-dependencies]
 # Reads the fixtures' EXIF back the way lunad does.

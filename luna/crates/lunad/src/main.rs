@@ -5,6 +5,8 @@ use lunad::{
 };
 
 fn main() -> anyhow::Result<()> {
+    // Install the TLS provider before any rustls config or ureq agent exists.
+    luna_feed::install_crypto_provider();
     // D1 (process start to answering requests) counts from here.
     let started = std::time::Instant::now();
     // The sandboxed text reader: lunad re-runs itself as `nobody` with

@@ -161,7 +161,6 @@ device token; Connect holds the B2 credentials and writes to a private bucket pe
 
 | Package | Advisory | Assessment |
 |---|---|---|
-| `jsonwebtoken 9.3.1` (lunad) | GHSA-h395-gr6q-cpjc — malformed standard claims parsed as missing | Not exploitable: `Validation::new(HS256)` requires `exp`, so a malformed `exp` fails closed; `nbf` is never issued or checked; signature verification is unchanged. Upgrade to ≥10.3.0 when convenient. |
 | `lru 0.16.4` (via `dav-server`) | RUSTSEC-2026-0253 — double-free on `pop` with panic-on-drop keys | Unreachable: dav-server cache keys are `String`/`PathBuf` with infallible drops. Follow the upstream bump when released. |
 | `glib 0.18.5` (desktop) | GHSA-wrw7-89jp-8q8g — `VariantStrIter` unsoundness | Desktop does not iterate GVariant string arrays via that API; latent only. Upgrade the GTK stack when convenient. |
 | `proc-macro-error 1.0.4` | RUSTSEC-2024-0370 — unmaintained | Build-time only; no action required. |
@@ -235,5 +234,5 @@ in the repository — only test placeholders.
    password or at-rest encryption roadmap.
 4. **L1** — Consider hash-only share-link tokens with show-once UX.
 5. **L3** — Cap the HIBP body (`io.LimitReader`). One-line fix.
-6. **Deps** — Bump `jsonwebtoken` ≥10.3.0 and `dav-server`'s `lru` when a fixed
-   release exists; keep excalidraw/mermaid current.
+6. **Deps** — Bump `dav-server`'s `lru` when a fixed release exists; keep
+   excalidraw/mermaid current.

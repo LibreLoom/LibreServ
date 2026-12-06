@@ -24,6 +24,7 @@ USAGE:
 ";
 
 fn main() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut argv = std::env::args().skip(1);
     let cmd = argv.next().unwrap_or_default();
     let rest: Vec<String> = argv.collect();

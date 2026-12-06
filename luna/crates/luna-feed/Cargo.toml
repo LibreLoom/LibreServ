@@ -11,11 +11,12 @@ description = "Luna signed update feed rules (Format 1) and checked download"
 [dependencies]
 minisign-verify = "0.2"
 semver = "1"
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "logging", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
-ureq = { version = "3", features = ["json"], optional = true }
+ureq = { version = "3.6", features = ["json"], optional = true }
 
 [features]
 # Blocking HTTP download helper (lunad does not enable it; Windows desktop does).

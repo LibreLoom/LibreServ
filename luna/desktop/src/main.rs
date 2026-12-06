@@ -4,5 +4,7 @@
 mod ui;
 
 fn main() -> glib::ExitCode {
+    // Install the TLS provider before the first update check or feed download.
+    luna_feed::install_crypto_provider();
     ui::run()
 }

@@ -221,7 +221,7 @@ fn client_config(
     policy: &TlsPolicy,
     recorded: Arc<Mutex<Option<String>>>,
 ) -> Result<ClientConfig, MailbakError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier: Arc<dyn ServerCertVerifier> = match policy {
         TlsPolicy::WebPki => {
             let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -242,7 +242,7 @@ fn client_config(
         }),
     };
     let builder = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|err| MailbakError::Internal(format!("TLS setup: {err}")))?;
     Ok(builder
         .dangerous()
@@ -393,7 +393,7 @@ mod tests {
         let verifier = PinnedVerifier {
             expected: normalize_fingerprint(expected),
             recorded: Arc::clone(&recorded),
-            provider: Arc::new(rustls::crypto::ring::default_provider()),
+            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
         };
         (verifier, recorded)
     }
@@ -457,5 +457,59 @@ mod tests {
                 .verify_server_cert(&abc, &[], &name, &[], now)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn the_default_client_negotiates_mlkem768() {
+        // Assert the provider's default group order, not a group picked by
+        // hand: losing `prefer-post-quantum` (or a provider regression) must
+        // make this fail.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_der = certified.cert.der().clone();
+        let key_der =
+            rustls::pki_types::PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
+
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let server_config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der.clone()], key_der.into())
+            .unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut conn = rustls::ServerConnection::new(Arc::new(server_config)).unwrap();
+            while conn.is_handshaking() {
+                if conn.complete_io(&mut sock).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let policy = TlsPolicy::PinnedFingerprint(certificate_fingerprint(cert_der.as_ref()));
+        let config = client_config(&policy, Arc::new(Mutex::new(None))).unwrap();
+        let mut client =
+            ClientConnection::new(Arc::new(config), ServerName::try_from("localhost").unwrap())
+                .unwrap();
+        let mut sock = std::net::TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        while client.is_handshaking() {
+            client.complete_io(&mut sock).unwrap();
+        }
+        assert_eq!(
+            client
+                .negotiated_key_exchange_group()
+                .map(|group| group.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+        server.join().unwrap();
     }
 }

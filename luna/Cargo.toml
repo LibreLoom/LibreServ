@@ -21,13 +21,12 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 fast_image_resize = { version = "5", features = ["image"] }
 kamadak-exif = "0.6"
 include_dir = "0.7"
-jsonwebtoken = "9"
 mime_guess = "2"
 mail-parser = "1.0.3"
 notify = "6"
 rand_core = { version = "0.6", features = ["getrandom"] }
 rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "logging", "std"] }
 webpki-roots = { version = "1.0.10", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -40,7 +39,7 @@ lzma-rust2 = { version = "0.16", default-features = false, features = ["std", "x
 zstd = "0.13"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "fs", "sync"] }
 tower = { version = "0.5", features = ["util"] }
-ureq = { version = "3", features = ["json"] }
+ureq = { version = "3.6", features = ["json"] }
 tower-http = { version = "0.6", features = ["fs", "trace", "set-header"] }
 tokio-util = { version = "0.7", features = ["io"] }
 dav-server = "0.11"
@@ -72,3 +71,10 @@ opt-level = 2
 opt-level = 1
 [profile.dev.package.luna-core]
 opt-level = 1
+
+# ureq 3.6.0 still enables rustls/tls12 and asks rustls for ALL_VERSIONS.
+# Luna is TLS 1.3 only, so we vendor the crate with that one dependency feature
+# removed. Rustls then builds ALL_VERSIONS as TLS 1.3 alone, and every ureq
+# request is 1.3-only without a source patch. See vendor/ureq/README.md.
+[patch.crates-io]
+ureq = { path = "vendor/ureq" }

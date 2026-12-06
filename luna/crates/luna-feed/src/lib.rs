@@ -329,10 +329,19 @@ fn save_checked(part: &Part, dest: &Path, reader: Box<dyn Read>) -> Result<(), F
     Ok(())
 }
 
+/// Install the process-wide rustls provider. The first caller wins; every
+/// later call is a no-op. Keeping this in one place means the daemon, the
+/// desktop app and the feed's own download helper all use the same aws-lc-rs
+/// provider before any TLS config is built.
+pub fn install_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// [`download_with`] over blocking HTTP (ureq). `timeout` bounds each request
 /// end to end.
 #[cfg(feature = "download")]
 pub fn download(part: &Part, dest: &Path, timeout: std::time::Duration) -> Result<(), FeedError> {
+    install_crypto_provider();
     download_with(part, dest, |url| {
         let resp = ureq::get(url)
             .config()
