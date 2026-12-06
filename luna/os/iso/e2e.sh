@@ -22,7 +22,7 @@ WORK="$OSDIR/dist/e2e"
 mkdir -p "$WORK"
 # The feed signer runs on the host (the test image has no Go toolchain) and is
 # mounted into /work. It uses the same envelope as the release tool.
-(cd "$OSDIR/../../infra/ci-source" && go build -o "$WORK/luna-feed-sign" ./cmd/lunafeed)
+(cd "$OSDIR/../../infra/ci-source" && CGO_ENABLED=0 go build -o "$WORK/luna-feed-sign" ./cmd/lunafeed)
 DEV=""
 [ -w /dev/kvm ] && DEV="--device /dev/kvm"
 # shellcheck disable=SC2086
