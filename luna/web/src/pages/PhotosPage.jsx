@@ -57,6 +57,7 @@ import { useFlipList } from "@libreloom/ui/motion/useFlip.js";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import useMultiSelect, { photoSelectionKey } from "../hooks/useMultiSelect.js";
+import useSnapshotList from "../hooks/useSnapshotList.js";
 import { useAuth } from "../context/AuthContext";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { perfCancel, perfDetailed, perfStart, perfWhenImagesShown } from "../lib/perf.js";
@@ -1431,8 +1432,15 @@ export default function PhotosPage() {
     setLightbox({ key: photoSelectionKey(photo) });
   }, []);
 
-  const lightboxPhotos = photos;
-  const lightboxIndex = lightbox ? selection.indexOfKey(lightbox.key) : -1;
+  // The viewer keeps the list it opened with. A background refresh can insert
+  // new photos at the top while it is open; following the live list would shift
+  // the open photo's index and remount its pane, reloading the image under the
+  // person. The grid behind still refreshes, and the viewer sees the new
+  // photos the next time it opens.
+  const lightboxPhotos = useSnapshotList(photos, lightbox != null, photoSelectionKey);
+  const lightboxIndex = lightbox
+    ? lightboxPhotos.findIndex((p) => photoSelectionKey(p) === lightbox.key)
+    : -1;
   const lightboxName = lightboxPhotos[lightboxIndex]?.name;
   usePageTitle(lightboxName || albumView?.name || viewLabel || "Photos");
 

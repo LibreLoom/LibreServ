@@ -134,8 +134,9 @@ function stubPhotosFetch({
   );
 }
 
-function renderPhotos({ withShortcuts = false } = {}) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPhotos({ withShortcuts = false, client: providedClient = null } = {}) {
+  const client =
+    providedClient || new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <ToastProvider>
     <QueryClientProvider client={client}>
@@ -877,6 +878,60 @@ describe("PhotosPage", () => {
     expect(window.location.hash).toBe("#library?y=350");
     expect(screen.getByLabelText("one.jpg")).toBeInTheDocument();
     expect(document.documentElement.hasAttribute("data-scroll-lock")).toBe(false);
+  });
+
+  it("keeps the open photo in place when a new photo arrives behind the viewer", async () => {
+    window.history.replaceState(null, "", "/photos#library");
+    const items = [
+      {
+        drive_id: "a",
+        path: "one.jpg",
+        name: "one.jpg",
+        taken_at: 1_700_000_000,
+        thumb: "/t1",
+        kind: "image",
+      },
+      {
+        drive_id: "b",
+        path: "two.jpg",
+        name: "two.jpg",
+        taken_at: 1_700_000_100,
+        thumb: "/t2",
+        kind: "image",
+      },
+    ];
+    const status = /** @type {Record<string, unknown>} */ ({ ...STATUS_OK });
+    stubPhotosFetch({ photosItems: items, status });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+    });
+    renderPhotos({ client });
+
+    fireEvent.click(await screen.findByLabelText("one.jpg"));
+    const dialog = await screen.findByRole("dialog", { name: "one.jpg" });
+    const image = within(dialog).getByAltText("one.jpg");
+
+    // The indexer finds a newer photo and the timeline refreshes behind the
+    // open viewer. Following that list would move one.jpg from index 0 to 1
+    // and remount its pane, reloading the photo under the person.
+    items.unshift({
+      drive_id: "c",
+      path: "new.jpg",
+      name: "new.jpg",
+      taken_at: 1_700_000_200,
+      thumb: "/t3",
+      kind: "image",
+    });
+    status.busy = true;
+    status.found_count = 3;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["photos"] });
+    });
+
+    expect(await screen.findByLabelText("new.jpg")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("dialog", { name: "one.jpg" })).getByAltText("one.jpg"),
+    ).toBe(image);
   });
 
   it("loads Favorites with favorites=true and shows favorited photos", async () => {
