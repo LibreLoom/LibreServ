@@ -2,6 +2,8 @@ import { apiErrorMessage, getJson, isRequestGuardError, postJson, putJson } from
 import { canonical, derive, encrypt, packId, phraseToEntropy, SIG_PUBLIC_LEN, sign } from "@libreloom/ui/lib/cloud/backupCrypto.js";
 import { openScopeSecret, sealScopeSecret } from "@libreloom/ui/lib/cloud/cloudPrivate.js";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 
 /**
  * Cloud recovery phrase: the API calls and the key steps behind it.
@@ -122,6 +124,55 @@ export function savePhrase(body) {
 }
 
 /**
+ * The derived keys, kept for the moment between a completed phrase and the
+ * click that checks it. `derive` is ~84ms of key derivation; paying it when the
+ * last word is typed (the form is idle) keeps the click responsive, and the
+ * animation that starts with the click is not delayed by it. Only one set is
+ * kept; it is zeroed on use, on the check failing, or when the dialog closes.
+ * @type {{ key: string, keys: import("@libreloom/ui/lib/cloud/backupCrypto.js").UserKeys } | null}
+ */
+let warmedKeys = null;
+
+/**
+ * A digest of the phrase and account, used only to tell whether the warmed keys
+ * are for this phrase. The phrase itself is not kept.
+ * @param {Uint8Array} entropy
+ * @param {string} lunaId
+ */
+function phraseKeyOf(entropy, lunaId) {
+  return toBase64(sha256(concatBytes(entropy, utf8ToBytes(lunaId))));
+}
+
+/** Forget and zero any keys kept for a completed phrase. */
+export function dropPhraseKeys() {
+  if (!warmedKeys) return;
+  for (const value of Object.values(warmedKeys.keys)) {
+    if (value instanceof Uint8Array) value.fill(0);
+  }
+  warmedKeys = null;
+}
+
+/**
+ * Derive the phrase's keys now, while the form is idle, so `checkPhraseWords`
+ * does not have to do it inside the click. Safe to call on every change: it
+ * returns immediately when the same phrase is already warmed, and drops an
+ * older set first so only one secret exists at a time.
+ * @param {string} phrase the typed words
+ * @param {string} lunaId
+ */
+export function prewarmPhraseKeys(phrase, lunaId) {
+  try {
+    const entropy = phraseToEntropy(phrase);
+    const key = phraseKeyOf(entropy, lunaId);
+    if (warmedKeys?.key === key) return;
+    dropPhraseKeys();
+    warmedKeys = { key, keys: derive(entropy, lunaId) };
+  } catch {
+    dropPhraseKeys();
+  }
+}
+
+/**
  * Ask the server for a fresh challenge (single use, so never reused) and sign it with the
  * auth key that `entropy` derives, under `domain`. Returns the base64 signature.
  * @param {Uint8Array} entropy 32 bytes of phrase entropy (24 words)
@@ -130,7 +181,10 @@ export function savePhrase(body) {
  * @returns {Promise<string>}
  */
 export async function signFreshChallenge(entropy, lunaId, domainOrSignal = CHECK_DOMAIN) {
-  const keys = derive(entropy, lunaId);
+  const warmKey = phraseKeyOf(entropy, lunaId);
+  const warmed = warmedKeys?.key === warmKey ? warmedKeys : null;
+  warmedKeys = null; // claimed: whoever consumes it zeroes it below
+  const keys = warmed ? warmed.keys : derive(entropy, lunaId);
   const domain = typeof domainOrSignal === "string" ? domainOrSignal : CHECK_DOMAIN;
   const signal = typeof domainOrSignal === "string" ? undefined : domainOrSignal;
   try {

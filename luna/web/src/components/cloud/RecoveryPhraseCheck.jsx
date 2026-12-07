@@ -5,7 +5,7 @@ import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import ModalCard from "@libreloom/ui/components/cards/ModalCard.jsx";
 import { phraseToEntropy } from "@libreloom/ui/lib/cloud/backupCrypto.js";
 import { shakeElement } from "@libreloom/ui/utils/shake.js";
-import { blankWords, WORD_SET } from "../../lib/cloudPhrase";
+import { blankWords, dropPhraseKeys, WORD_SET } from "../../lib/cloudPhrase";
 import PhraseWordsInput from "./PhraseWordsInput.jsx";
 
 const REFUSED = "That isn't the recovery phrase for your account. Check each word against what you wrote down.";
@@ -30,6 +30,10 @@ export default function RecoveryPhraseCheck({
   // eslint-disable-next-line no-unused-vars -- older callers still pass it
   words: _knownCount = 0,
   onLost = null,
+  // Called (debounced) once every word is filled and valid, so the caller can
+  // derive the phrase's keys while the form is idle instead of inside the
+  // click. Purely an optimisation; the check works without it.
+  onPhraseComplete = null,
 }) {
   const count = 24;
   const [typed, setTyped] = useState(blankWords);
@@ -49,10 +53,25 @@ export default function RecoveryPhraseCheck({
     setRefused(false);
     setStrict(false);
     /* eslint-enable react-hooks/set-state-in-effect */
+    dropPhraseKeys();
   }, [open]);
 
   const shown = typed.slice(0, count);
   const filled = shown.filter((w) => WORD_SET.has(w)).length;
+  const completePhrase = filled === count ? shown.join(" ") : "";
+
+  // A dialog that goes away without closing (a route change) must not leave a
+  // derived key set behind.
+  useEffect(() => () => dropPhraseKeys(), []);
+
+  // Derive the keys as soon as the last word lands, not when Check is pressed.
+  // A zero-delay task lets the input's own render finish first; the derivation
+  // then runs while the form is idle, and the click that follows is quick.
+  useEffect(() => {
+    if (!completePhrase || !onPhraseComplete) return undefined;
+    const timer = setTimeout(() => onPhraseComplete(completePhrase), 0);
+    return () => clearTimeout(timer);
+  }, [completePhrase, onPhraseComplete]);
   const message = error || externalError;
 
   function change(next) {
@@ -141,6 +160,7 @@ export default function RecoveryPhraseCheck({
 }
 
 RecoveryPhraseCheck.propTypes = {
+  onPhraseComplete: PropTypes.func,
   open: PropTypes.bool,
   onClose: PropTypes.func.isRequired,
   onVerified: PropTypes.func,

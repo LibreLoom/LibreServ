@@ -18,6 +18,7 @@ import {
   getPhraseStatus,
   PHRASE_CHECKED_TOAST,
   PHRASE_QUERY_KEY,
+  prewarmPhraseKeys,
   replaceErrorMessage,
   replacePhrase,
 } from "../../lib/cloudPhrase";
@@ -429,6 +430,7 @@ export default function RecoveryPhraseCard() {
       {dialog?.kind === "check" && (
         <RecoveryPhraseCheck
           verify={(phrase) => checkPhraseWords(phrase, lunaId).then(Boolean)}
+          onPhraseComplete={(phrase) => prewarmPhraseKeys(phrase, lunaId)}
           words={status.data?.phrase_words ?? 0}
           onVerified={() => {
             addToast(PHRASE_CHECKED_TOAST);
@@ -446,6 +448,7 @@ export default function RecoveryPhraseCard() {
           onLost={switchToLost}
           onClose={closeReplace}
           onProve={(proof) => ("phrase" in proof ? proveOldPhrase(proof.phrase) : proveLost(proof))}
+          onPhraseTyped={(phrase) => prewarmPhraseKeys(phrase, lunaId)}
           onSave={saveReplace}
           busy={replace.isPending}
           error={replaceError}

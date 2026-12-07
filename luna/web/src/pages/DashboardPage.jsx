@@ -17,7 +17,7 @@ import SoftwareUpdatePill from "../components/common/SoftwareUpdatePill.jsx";
 import TipPill from "../components/common/TipPill.jsx";
 import { KIND_ALBUM } from "../lib/access.js";
 import { memberAccessRoots } from "../lib/shareTree.js";
-import { checkPhraseWords, PHRASE_CHECKED_TOAST, PHRASE_QUERY_KEY } from "../lib/cloudPhrase.js";
+import { checkPhraseWords, prewarmPhraseKeys, PHRASE_CHECKED_TOAST, PHRASE_QUERY_KEY } from "../lib/cloudPhrase.js";
 import { readRecentItems } from "../lib/recentItems.js";
 import { perfAppReady } from "../lib/perf.js";
 import { myAccessQuery, recentsQuery } from "../lib/dashboardData.js";
@@ -370,6 +370,7 @@ export default function DashboardPage() {
         {checkingPhrase && phrase?.luna_id && (
           <RecoveryPhraseCheck
             verify={(words) => checkPhraseWords(words, phrase.luna_id).then(Boolean)}
+            onPhraseComplete={(words) => prewarmPhraseKeys(words, phrase.luna_id)}
             words={phrase.phrase_words}
             onVerified={() => {
               addToast(PHRASE_CHECKED_TOAST);

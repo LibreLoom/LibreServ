@@ -43,6 +43,76 @@ const LONG_PRESS_MS = 450;
  */
 
 /**
+ * The picture itself, memoized separately from the cell.
+ *
+ * Entering select mode changes every cell's own props (mode, handlers,
+ * aria-pressed), and without this the image element and its load bookkeeping
+ * were rebuilt for every thumbnail on screen: 60 cells cost a 95ms commit.
+ * The child only re-renders when the photo or its size actually changes.
+ */
+/** @type {import("react").NamedExoticComponent<{ photo: PhotosPhoto, srcSet?: string, sizes?: string, gated: boolean }>} */
+const ThumbImage = memo(function ThumbImage({ photo, srcSet, sizes, gated }) {
+  const imgRef = useRef(/** @type {HTMLImageElement|null} */ (null));
+  const started = useRef(false);
+  const shownThumb = useRef(photo.thumb);
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (!gated || !img || !photo.thumb) return undefined;
+    const show = () => {
+      started.current = true;
+      if (srcSet) img.srcset = srcSet;
+      else img.removeAttribute("srcset");
+      if (img.getAttribute("src") !== photo.thumb) {
+        delete img.dataset.thumbLoaded;
+        img.src = photo.thumb || "";
+      }
+      img.removeAttribute("data-thumb-pending");
+    };
+    if (started.current) {
+      show();
+      return undefined;
+    }
+    return whenNearViewport(img, show);
+  }, [gated, photo.thumb, srcSet]);
+
+  if (!photo.thumb) {
+    return (
+      <span className="flex h-full w-full items-center justify-center font-mono text-xs">
+        {photo.kind === "video" ? "Video" : "Photo"}
+      </span>
+    );
+  }
+  return (
+    <img
+      ref={(img) => {
+        imgRef.current = img;
+        if (!img) return;
+        if (shownThumb.current !== photo.thumb) {
+          delete img.dataset.thumbLoaded;
+          shownThumb.current = photo.thumb;
+        }
+        if (img.getAttribute("src") === photo.thumb && img.complete && img.naturalWidth > 0) {
+          img.dataset.thumbLoaded = "1";
+        }
+      }}
+      src={gated ? undefined : photo.thumb}
+      srcSet={gated ? undefined : srcSet}
+      sizes={srcSet ? sizes : undefined}
+      data-thumb-pending={gated ? "" : undefined}
+      alt=""
+      loading={gated ? undefined : "lazy"}
+      decoding="async"
+      onLoad={(e) => {
+        if (e.currentTarget.getAttribute("src") === photo.thumb) {
+          e.currentTarget.dataset.thumbLoaded = "1";
+        }
+      }}
+      className="m-fade h-full w-full object-cover opacity-0 data-[thumb-loaded]:opacity-100"
+    />
+  );
+});
+
+/**
  * Dense edge-to-edge photo cell for the timeline grid.
  *
  * @param {{
@@ -77,31 +147,6 @@ function PhotoThumb({
   // so a jump loads what is in view first. Its src is set on the element,
   // not through a render; `data-thumb-pending` marks it until then (W7/W8).
   const [gated] = useState(canWatchNearViewport);
-  const imgRef = useRef(/** @type {HTMLImageElement|null} */ (null));
-  const started = useRef(false);
-  const shownThumb = useRef(photo.thumb);
-  useLayoutEffect(() => {
-    const img = imgRef.current;
-    if (!gated || !img || !photo.thumb) return undefined;
-    const show = () => {
-      started.current = true;
-      if (srcSet) img.srcset = srcSet;
-      else img.removeAttribute("srcset");
-      // React owns no src on this path. Only clear when the URL actually
-      // changes: a column resize changes srcSet for the same photo, and
-      // hiding an image that is already loaded would flash it.
-      if (img.getAttribute("src") !== photo.thumb) {
-        delete img.dataset.thumbLoaded;
-        img.src = photo.thumb || "";
-      }
-      img.removeAttribute("data-thumb-pending");
-    };
-    if (started.current) {
-      show();
-      return undefined;
-    }
-    return whenNearViewport(img, show);
-  }, [gated, photo.thumb, srcSet]);
   const longTimer = useRef(/** @type {ReturnType<typeof setTimeout>|null} */ (null));
   const longFired = useRef(false);
   const toggledOnPointerDown = useRef(false);
@@ -186,53 +231,7 @@ function PhotoThumb({
  }`}
       aria-label={[photo.name, photo.private && "private", photo.favorited && "favorite"].filter(Boolean).join(", ")}
     >
-      {photo.thumb ? (
-        <img
-          // Keep this callback inline: its identity changing each render is
-          // what re-runs the recycled-cell check below. Wrapping it in
-          // useCallback would leave the old thumb-loaded flag in place.
-          ref={(img) => {
-            imgRef.current = img;
-            if (!img) return;
-            // A recycled cell keeps the same <img>. Clear the previous
-            // photo's flag on both the gated and ungated paths, then let the
-            // cached-image check below set it again when appropriate.
-            if (shownThumb.current !== photo.thumb) {
-              delete img.dataset.thumbLoaded;
-              shownThumb.current = photo.thumb;
-            }
-            // On the gated path React leaves src undefined and `show()` still
-            // holds the previous photo's URL. Only mark loaded when the DOM
-            // src matches the photo for this render.
-            // `complete` is also true after a failed load; naturalWidth tells
-            // a decoded image from a broken one.
-            if (img.getAttribute("src") === photo.thumb && img.complete && img.naturalWidth > 0) {
-              img.dataset.thumbLoaded = "1";
-            }
-          }}
-          src={gated ? undefined : photo.thumb}
-          srcSet={gated ? undefined : srcSet}
-          sizes={srcSet ? sizes : undefined}
-          data-thumb-pending={gated ? "" : undefined}
-          alt=""
-          // Not "lazy" once gated: the browser would hold the src set above
-          // for its own check at the next frame, behind any long render.
-          loading={gated ? undefined : "lazy"}
-          decoding="async"
-          onLoad={(e) => {
-            // Only mark the cell loaded when the DOM src is the photo this
-            // render asked for; changing src cancels the previous request.
-            if (e.currentTarget.getAttribute("src") === photo.thumb) {
-              e.currentTarget.dataset.thumbLoaded = "1";
-            }
-          }}
-          className="m-fade h-full w-full object-cover opacity-0 data-[thumb-loaded]:opacity-100"
-        />
-      ) : (
-        <span className="flex h-full w-full items-center justify-center font-mono text-xs">
-          {photo.kind === "video" ? "Video" : "Photo"}
-        </span>
-      )}
+      <ThumbImage photo={photo} srcSet={srcSet} sizes={sizes} gated={gated} />
       {photo.kind === "video" && (
         <span className="absolute bottom-2 left-2 flex h-7 w-7 items-center justify-center rounded-pill surface-primary">
           <Play size={14} fill="currentColor" aria-hidden="true" />

@@ -232,18 +232,44 @@ export default function FileSearch({ initialRequest }) {
     return [best, folders, files, images].filter((group) => group.hits.length > 0);
   }, [hits]);
 
-  // Pace only a fresh search (new text or kind). The full answer and the
-  // polls that follow for the same text update rows already on screen.
-  const pacingKey = `${kind}\u0000${search.q}`;
+  // Pace a fresh search (new text or kind) and a materially different answer
+  // for the same text: the quick answer and the full one can both have 100
+  // rows, but when the rows themselves change the whole list commits at once
+  // (measured: 84ms task). The key includes the row count and the first row,
+  // so a poll that returns the same rows in the same order still updates in
+  // place, while a replaced answer paces its first screenful like a new one.
+  // Row identity, not just fields: the quick and full answers for one query
+  // have the same count and the same first path but are new objects, and that
+  // swap is what used to commit every row at once. `sameHit` keeps the object
+  // of an unchanged row, so a poll that changes nothing keeps this key.
+  const hitIds = useRef(new WeakMap());
+  const nextHitId = useRef(0);
+  const idOf = (hit) => {
+    if (!hit) return 0;
+    let id = hitIds.current.get(hit);
+    if (!id) {
+      nextHitId.current += 1;
+      id = nextHitId.current;
+      hitIds.current.set(hit, id);
+    }
+    return id;
+  };
+  const pacingKey = `${kind}\u0000${search.q}\u0000${hits.length}\u0000${idOf(hits[0])}`;
   const [paced, setPaced] = useState({ key: "", limit: Infinity });
   const freshAnswer = hits.length > FIRST_ROWS && !search.isUpdating && paced.key !== pacingKey;
   if (freshAnswer) setPaced({ key: pacingKey, limit: FIRST_ROWS });
-  const rowLimit = freshAnswer ? FIRST_ROWS : paced.limit;
+  const rowLimit = Math.min(hits.length, freshAnswer ? FIRST_ROWS : paced.limit);
+  // Grow by a screenful per painted frame, not straight to the whole answer:
+  // jumping to Infinity just moves the one big commit a frame later, which is
+  // what a 100-row refine measured (84ms).
   useEffect(() => {
-    if (paced.limit === Infinity) return;
-    startTransition(() => setPaced((prev) => ({ ...prev, limit: Infinity })));
-  }, [paced]);
-  const allRowsShown = rowLimit === Infinity;
+    if (paced.limit >= hits.length) return undefined;
+    const frame = requestAnimationFrame(() => {
+      startTransition(() => setPaced((prev) => ({ ...prev, limit: prev.limit + FIRST_ROWS })));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [paced, hits.length]);
+  const allRowsShown = rowLimit >= hits.length;
   const shownGroups = useMemo(() => {
     if (allRowsShown) return groups;
     let rowsLeft = rowLimit;

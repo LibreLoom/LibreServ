@@ -106,7 +106,7 @@ import FileRow from "./FileRow.jsx";
 import { perfSinceNavigation } from "../../lib/perf.js";
 import { whenIdleAndStill } from "../../lib/whenStill.js";
 import usePerfJourney from "../../hooks/usePerfJourney.js";
-import { warmTextEditor } from "./editorWarm.js";
+import { warmFormBuilder, warmTextEditor } from "./editorWarm.js";
 import { canOpenRow, displayNameOf, forwardRowClick, useIsSmUp } from "./fileRowUtils.js";
 import PrivateBadge from "../private/PrivateBadge.jsx";
 import PropertiesSheet, { PropertiesButton } from "./PropertiesSheet.jsx";
@@ -825,10 +825,19 @@ export default function FileBrowser({
   // parse would freeze the scroll. Skipped on Data Saver.
   useEffect(() => {
     if (!listingShown || /** @type {any} */ (navigator).connection?.saveData) return undefined;
+    const hasForm = (listing.data || []).some(
+      (entry) => entry.kind === "file" && /\.lunaform$/i.test(entry.name),
+    );
+    // A form chunk is smaller than the text editor's and its folder is a
+    // strong signal; start it with the listing rather than after the idle
+    // window, because people open the form the folder is showing straight
+    // away. Opening one used to pay the whole chunk parse inside the click
+    // (119ms over the viewer's entrance).
+    if (hasForm) warmFormBuilder();
     return whenIdleAndStill(() => {
       warmTextEditor();
     });
-  }, [listingShown]);
+  }, [listingShown, listing.data]);
 
   // A file path answers `list` with a one-entry "folder" containing the
   // file itself — member file grants are virtual roots whose ancestors are

@@ -92,6 +92,9 @@ export default function PhraseReplaceFlow({
   passwordRetry = 0,
   words: oldLength = 0,
   onLost = null,
+  // Called (debounced) when the old phrase is fully typed, so the caller can
+  // derive its keys while the form is idle. Optimisation only.
+  onPhraseTyped = null,
 }) {
   const lost = kind === "lost";
   const [step, setStep] = useState(lost ? "warn" : "check");
@@ -239,6 +242,7 @@ export default function PhraseReplaceFlow({
         onLost={onLost}
         error={error}
         verify={verifyOldPhrase}
+        onPhraseComplete={onPhraseTyped}
         onVerified={() => setStep("question")}
         onClose={onClose}
       />
@@ -312,6 +316,7 @@ export default function PhraseReplaceFlow({
 }
 
 PhraseReplaceFlow.propTypes = {
+  onPhraseTyped: PropTypes.func,
   kind: PropTypes.oneOf(["change", "lost"]).isRequired,
   open: PropTypes.bool,
   onClose: PropTypes.func.isRequired,

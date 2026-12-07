@@ -1,4 +1,4 @@
-import { Suspense, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, createContext, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, MotionConfig, Reorder, motion as Motion, useDragControls } from "motion/react";
@@ -814,6 +814,34 @@ function BuilderSession({
     () => dragOrder ? dragOrder.filter((id) => byId.has(id)) : Array.from(byId.keys()),
     [dragOrder, byId],
   );
+
+
+  // Mount the cards progressively (a screen at a time) on first paint: a
+  // 14-question form mounted all of them in one 176ms commit, straight over
+  // the entrance animation. The first screenful paints at once, then four
+  // more per painted frame, so no commit exceeds the budget and the page is
+  // complete within about 80ms. Later changes (add, remove, drag) are not
+  // paced: once every card is on screen the limit is the list length.
+  const [cardLimit, setCardLimit] = useState(FIRST_CARDS);
+  // A ref, not state: the reveal finishing must not add a render of its own.
+  const revealDone = useRef(false);
+  useEffect(() => {
+    if (revealDone.current) return undefined;
+    // Nothing loaded yet (the document arrives a frame or two later): stay
+    // un-revealed so the first real list is paced too.
+    if (orderedIds.length === 0) return undefined;
+    const frame = requestAnimationFrame(() => {
+      startTransition(() => {
+        setCardLimit((limit) => {
+          const next = Math.min(orderedIds.length, limit + FIRST_CARDS);
+          if (next >= orderedIds.length) revealDone.current = true;
+          return next;
+        });
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [cardLimit, orderedIds.length]);
+  const shownIds = revealDone.current ? orderedIds : orderedIds.slice(0, cardLimit);
   /**
    * Page numbers for sections and question numbers for inputs, counted in the
    * order items show (live while a card is dragged). Layout blocks take no number.
@@ -1049,13 +1077,14 @@ function BuilderSession({
                       className="space-y-4"
                     >
                       <AnimatePresence initial={false}>
-                        {orderedIds.map((id, position) => {
+                        {shownIds.map((id, position) => {
                           const entry = byId.get(id);
                           if (!entry) return null;
                           const { question, index } = entry;
                           return (
                             <QuestionItem
                               key={id}
+                              silent={!revealDone.current}
                               question={question}
                               index={position}
                               isLast={position === orderedIds.length - 1}
@@ -1439,6 +1468,9 @@ AutoGrowTextarea.propTypes = {
 const fieldClass =
   "rounded-pill border-2 border-secondary/30 surface-primary px-4 py-1.5 text-sm outline-none no-focus-outline focus:border-accent focus-visible:border-accent";
 
+/** Cards mounted with the builder's first paint; the rest follow four per frame. */
+const FIRST_CARDS = 4;
+
 /** The control a person fills in — same shape as the answer page, not a grey stand-in. */
 const previewFieldClass =
   "pointer-events-none w-full rounded-pill border-2 border-secondary/30 surface-primary px-4 py-2 text-base outline-none";
@@ -1520,7 +1552,7 @@ function QuestionItem(props) {
       // Only opacity and scale: the item's own y belongs to the drag. The list's
       // AnimatePresence skips this on first show, so switching tabs doesn't
       // replay it — only questions added afterwards grow in.
-      initial={CARD_ENTER}
+      initial={props.silent ? false : CARD_ENTER}
       animate={CARD_SHOWN}
       exit={CARD_EXIT}
       transition={SPRING}
@@ -1533,6 +1565,7 @@ function QuestionItem(props) {
 }
 
 QuestionItem.propTypes = {
+  silent: PropTypes.bool,
   question: PropTypes.object.isRequired,
   onDragStart: PropTypes.func.isRequired,
   onDragEnd: PropTypes.func.isRequired,

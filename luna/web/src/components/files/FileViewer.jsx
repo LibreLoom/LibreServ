@@ -17,6 +17,7 @@ import { useFileSource } from "../../lib/fileSource.jsx";
 import { joinPath, parentPath, pathBasename } from "../../lib/paths.js";
 import { perfStart } from "../../lib/perf.js";
 import lazyWithPreload from "../../lib/lazyWithPreload.js";
+import { FormBuilder } from "./editorWarm.js";
 import { TextFileEditor } from "./editorWarm.js";
 import { warmMermaid } from "./mermaidSvg.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
@@ -25,7 +26,6 @@ import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 
 // Heavy viewers and editors (CodeMirror, forms, diagrams, whiteboard, office)
 // load only when a file of that kind is opened.
-const FormBuilder = lazyWithPreload(() => import("./forms/FormBuilder.jsx"));
 const KindViewer = lazy(() => import("./viewers/KindViewer.jsx"));
 const OfficeEditor = lazyWithPreload(() => import("./office/OfficeEditor.jsx"));
 const DiagramEditor = lazyWithPreload(() => import("./diagram/DiagramEditor.jsx"));

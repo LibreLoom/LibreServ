@@ -14,3 +14,17 @@ export function warmTextEditor() {
     // A failed warm-up is harmless: the real open will try again.
   });
 }
+
+/**
+ * The form builder is another sizeable chunk. A folder that holds a
+ * `.lunaform` will very likely open one, and its chunk landing on the click
+ * was a 119ms task over the opening animation. Same instance as the viewer's,
+ * so the preload actually saves the render.
+ */
+export const FormBuilder = lazyWithPreload(() => import("./forms/FormBuilder.jsx"));
+
+export function warmFormBuilder() {
+  return FormBuilder.preload().catch(() => {
+    // A failed warm-up is harmless: the real open will try again.
+  });
+}
