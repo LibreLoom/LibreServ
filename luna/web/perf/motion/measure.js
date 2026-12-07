@@ -1,0 +1,167 @@
+/**
+ * Runner for the animation performance pass (`perf/motion.spec.js`).
+ *
+ * A case is a scenario, an optional setup, one measured interaction, and the
+ * animations that interaction is expected to start. Measuring is the same for
+ * every case, so two cases are always comparable:
+ *
+ *   1. open the scenario fresh against the fake lunad,
+ *   2. let the page settle (and run `setup`),
+ *   3. sample rAF intervals, long tasks and `document.getAnimations()` for
+ *      `ms` while `trigger` runs,
+ *   4. diff Chrome's layout/style counters for the same window.
+ *
+ * See `budgets.json` for the pass/fail line and `sample.js` for the probe.
+ */
+import { readFileSync } from "node:fs";
+import { sampleInPage } from "./sample.js";
+
+export const BUDGET = JSON.parse(readFileSync(new URL("./budgets.json", import.meta.url), "utf8"));
+
+/**
+ * The gallery's frame address: `__mock` before any hash, because boot.js reads
+ * only `location.search`.
+ * @param {{ id: string, url?: string }} scenario
+ */
+export function scenarioUrl({ id, url = "/" }) {
+  const cut = url.indexOf("#");
+  const base = cut === -1 ? url : url.slice(0, cut);
+  const hash = cut === -1 ? "" : url.slice(cut);
+  return `${base}${base.includes("?") ? "&" : "?"}__mock=${encodeURIComponent(id)}${hash}`;
+}
+
+/** @param {number[]} values */
+function stats(values) {
+  if (values.length === 0) return { n: 0, p50: 0, p95: 0, max: 0 };
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = (q) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))];
+  return {
+    n: sorted.length,
+    p50: round(at(0.5)),
+    p95: round(at(0.95)),
+    max: round(sorted[sorted.length - 1]),
+  };
+}
+
+const round = (value) => Math.round(value * 10) / 10;
+
+/** @param {import("@playwright/test").CDPSession} cdp */
+async function metrics(cdp) {
+  const { metrics: list } = await cdp.send("Performance.getMetrics");
+  /** @type {Record<string, number>} */
+  const out = {};
+  for (const entry of list) out[entry.name] = entry.value;
+  return out;
+}
+
+function delta(after, before, key) {
+  return Math.max(0, (after[key] || 0) - (before[key] || 0));
+}
+
+/**
+ * Open a scenario and let it settle before the measured interaction.
+ * @param {import("@playwright/test").Page} page
+ * @param {any} kase
+ */
+export async function openCase(page, kase) {
+  const ready = kase.ready || '[data-slot="page"], main, [role="dialog"]';
+  await page.goto(scenarioUrl(kase.scenario), { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => document.querySelector("#root")?.children.length > 0, null, {
+    timeout: 20_000,
+  });
+  await page.waitForSelector(ready, { timeout: 20_000 });
+  await page.waitForTimeout(kase.settle ?? 600);
+  if (kase.setup) await kase.setup(page);
+  // Two frames of quiet so an animation from setup has landed before we start.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+}
+
+/**
+ * @param {import("@playwright/test").Page} page
+ * @param {import("@playwright/test").CDPSession} cdp
+ * @param {any} kase
+ */
+export async function measureCase(page, cdp, kase) {
+  const ms = kase.ms ?? 700;
+  const pageErrors = [];
+  const onError = (error) => pageErrors.push(String(error));
+  page.on("pageerror", onError);
+  try {
+    await cdp.send("Performance.enable");
+    const before = await metrics(cdp);
+    const sampled = page.evaluate(sampleInPage, ms);
+    // Let the first frame land before the interaction, so the trigger is
+    // never mistaken for the sampler's own start-up cost.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+    const triggerStart = Date.now();
+    await kase.trigger(page);
+    const triggerMs = Date.now() - triggerStart;
+    const raw = await sampled;
+    const after = await metrics(cdp);
+
+    const intervals = raw.frames.slice(1);
+    const frame = stats(intervals);
+    const missed = intervals.filter((value) => value > BUDGET.frame_budget_ms).length;
+    const overStutter = intervals.filter((value) => value > BUDGET.stutter_budget_ms).length;
+    const longestTask = raw.longTasks.reduce((max, task) => Math.max(max, task.duration), 0);
+
+    const failures = [];
+    if (raw.peakAnimations < BUDGET.min_animations) {
+      failures.push(`no animation ran (peak ${raw.peakAnimations})`);
+    }
+    const claimedRecipes = (kase.covers || []).filter((cover) => cover.startsWith("m-"));
+    if (claimedRecipes.length > 0) {
+      const observed = new Set(raw.animations.map((animation) => animation.recipe).filter(Boolean));
+      const missing = claimedRecipes.filter((recipe) => !observed.has(recipe));
+      if (missing.length > 0) {
+        failures.push(`claimed recipe(s) did not animate: ${missing.join(", ")}`);
+      }
+    }
+    if (missed > BUDGET.max_missed_frames) {
+      failures.push(`${missed} missed frame(s) over ${BUDGET.frame_budget_ms}ms`);
+    }
+    if (overStutter > 0) {
+      failures.push(`${overStutter} frame(s) over ${BUDGET.stutter_budget_ms}ms (worst ${frame.max}ms)`);
+    }
+    if (longestTask > BUDGET.long_task_ms) {
+      failures.push(`main-thread task of ${round(longestTask)}ms`);
+    }
+    if (pageErrors.length > 0) failures.push(`page error: ${pageErrors[0].slice(0, 200)}`);
+
+    return {
+      id: kase.id,
+      group: kase.group || "ungrouped",
+      scenario: kase.scenario.id,
+      covers: kase.covers || [],
+      ms,
+      trigger_ms: triggerMs,
+      frame,
+      missed,
+      over_stutter: overStutter,
+      long_task: { count: raw.longTasks.length, longest: round(longestTask) },
+      layout: {
+        count: Math.round(delta(after, before, "LayoutCount")),
+        ms: round(delta(after, before, "LayoutDuration") * 1000),
+      },
+      style: {
+        count: Math.round(delta(after, before, "RecalcStyleCount")),
+        ms: round(delta(after, before, "RecalcStyleDuration") * 1000),
+      },
+      script_ms: round(delta(after, before, "ScriptDuration") * 1000),
+      task_ms: round(delta(after, before, "TaskDuration") * 1000),
+      animations: raw.animations.map((animation) => ({
+        name: animation.name,
+        properties: animation.properties,
+        recipe: animation.recipe,
+        duration: animation.duration,
+        target: `${animation.target.tag}.${String(animation.target.cls).split(/\s+/).slice(0, 2).join(".")} ${animation.target.w}x${animation.target.h}`,
+      })),
+      recipes: [...new Set(raw.animations.map((animation) => animation.recipe).filter(Boolean))],
+      page_errors: pageErrors,
+      status: failures.length === 0 ? "pass" : "fail",
+      failures,
+    };
+  } finally {
+    page.off("pageerror", onError);
+  }
+}

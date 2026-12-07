@@ -1,0 +1,123 @@
+{
+  "notes": [
+    "JavaScript-driven animations: the ones that cannot be named by a CSS recipe. `coverage.mjs` requires each id to appear in some case's `covers`.",
+    "`owner` is the pass group that must prove it (see README)."
+  ],
+  "js": [
+    {
+      "id": "js:slide-pages",
+      "file": "luna/web/src/components/common/SlidePages.jsx",
+      "owner": 8
+    },
+    {
+      "id": "js:file-ops",
+      "file": "luna/web/src/components/files/fileOps/*",
+      "owner": 15
+    },
+    {
+      "id": "js:form-reorder",
+      "file": "luna/web/src/components/files/forms/FormBuilder.jsx",
+      "owner": 20
+    },
+    {
+      "id": "js:form-responder",
+      "file": "luna/web/src/components/files/forms/FormResponder.jsx",
+      "owner": 21
+    },
+    {
+      "id": "js:form-responses",
+      "file": "luna/web/src/components/files/forms/FormResponses.jsx",
+      "owner": 20
+    },
+    {
+      "id": "js:animated-height",
+      "file": "shared/ui/hooks/useAnimatedHeight.jsx",
+      "owner": 4
+    },
+    {
+      "id": "js:flip-list",
+      "file": "shared/ui/motion/useFlip.js",
+      "owner": 9
+    },
+    {
+      "id": "js:lightbox-zoom",
+      "file": "luna/web/src/components/photos/PhotoLightbox.jsx",
+      "owner": 17
+    },
+    {
+      "id": "js:lightbox-media-grow",
+      "file": "luna/web/src/components/photos/LightboxMedia.jsx",
+      "owner": 17
+    },
+    {
+      "id": "js:timeline-scroll",
+      "file": "luna/web/src/components/photos/PhotoTimeline.jsx",
+      "owner": 16
+    },
+    {
+      "id": "js:selection-bar",
+      "file": "luna/web/src/components/photos/SelectionActionBar.jsx",
+      "owner": 18
+    },
+    {
+      "id": "js:header-card-strip",
+      "file": "shared/ui/components/cards/HeaderCard.jsx",
+      "owner": 1
+    },
+    {
+      "id": "js:dot-matrix-loader",
+      "file": "shared/ui/components/ui/DotMatrixLoader.jsx",
+      "owner": 6
+    },
+    {
+      "id": "js:shake",
+      "file": "shared/ui/utils/shake.js",
+      "owner": 2
+    },
+    {
+      "id": "js:places-map",
+      "file": "luna/web/src/components/photos/PlacesMap.jsx",
+      "owner": 19
+    },
+    {
+      "id": "js:map-area-draw",
+      "file": "luna/web/src/components/photos/MapAreaDraw.jsx",
+      "owner": 19
+    },
+    {
+      "id": "js:epub-page-turn",
+      "file": "luna/web/src/components/files/viewers/EpubReader.jsx",
+      "owner": 30
+    },
+    {
+      "id": "js:whiteboard",
+      "file": "luna/web/src/components/files/whiteboard/WhiteboardEditor.jsx",
+      "owner": 31
+    },
+    {
+      "id": "js:excalidraw",
+      "file": "luna/web/src/components/files/office/*",
+      "owner": 31
+    },
+    {
+      "id": "js:theme-transition",
+      "file": "luna/web/src/context/ThemeContext.jsx",
+      "owner": 32
+    },
+    {
+      "id": "js:appearance-preview",
+      "file": "luna/web/src/components/settings/categories/AppearanceCategory.jsx",
+      "owner": 23
+    },
+    {
+      "id": "js:file-browser-reveal",
+      "file": "luna/web/src/components/files/FileBrowser.jsx",
+      "owner": 12
+    },
+    {
+      "id": "js:smooth-resize",
+      "file": "shared/ui/hooks/useSmoothResize.js",
+      "owner": 1
+    }
+  ]
+}

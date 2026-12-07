@@ -1,0 +1,13 @@
+{
+  "notes": [
+    "A frame interval above frame_budget_ms means the 60Hz cadence was missed: the animation stuttered. stutter_budget_ms is the worst single frame a case may show (a frame the user could see as a hitch).",
+    "long_task_ms is the longest main-thread task allowed inside the measured window; a long task blocks every animation on the page, not just this one.",
+    "layout_ms/style_ms are Chrome's own counts for the sampled window (Performance.getMetrics delta), reported for diagnosis, not enforced: a recipe may lay out if the result still paces at 60Hz.",
+    "Every case must show at least one running animation. A case that measured nothing is a gap in the pass, not a pass."
+  ],
+  "frame_budget_ms": 24,
+  "stutter_budget_ms": 60,
+  "max_missed_frames": 1,
+  "long_task_ms": 50,
+  "min_animations": 1
+}

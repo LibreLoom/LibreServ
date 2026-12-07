@@ -193,3 +193,7 @@ keys/*.key
 
 # Security scan output (Strix)
 strix_runs/
+
+# Animation pass artifacts
+luna/perf/results/
+luna/web/dist-perf/
