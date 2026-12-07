@@ -292,17 +292,12 @@ export default function ModalCard({
       onClick={handleClose}
     >
       {/*
-        Two backdrop layers, both fading: the blur and the dim. They only ever
-        change opacity — the dialog animates its own fade and scale — so Chrome
-        can reuse the blurred backdrop instead of re-blurring the page every
-        frame.
+        One scrim, opacity only. It dims the page behind the dialog; it does
+        not blur it. A backdrop-filter here makes the browser read the page
+        back and re-blur it whenever anything behind the dialog changes, which
+        cost 300ms of dropped frames on the first open (measured by
+        perf/motion.spec.js, case smoke/shortcuts-dialog).
       */}
-      <div
-        data-slot="dialog-blur"
-        data-state={state}
-        aria-hidden="true"
-        className="m-scrim absolute inset-0 -z-10 backdrop-blur-sm"
-      />
       <div
         data-slot="dialog-scrim"
         data-state={state}

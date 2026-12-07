@@ -375,7 +375,7 @@ describe("ModalCard", () => {
     }
   });
 
-  it("animates the dialog itself and only fades the blurred backdrop", () => {
+  it("fades one scrim and never blurs the page behind it", () => {
     render(
       <ModalCard title="Zoom" onClose={() => {}}>
         Body
@@ -387,11 +387,13 @@ describe("ModalCard", () => {
     expect(dialog.querySelector("[data-slot=card]")).not.toHaveClass("m-late");
     const overlay = dialog.closest("[data-slot=dialog-overlay]");
     expect(overlay).not.toHaveClass("m-dialog");
-    // The blurred layer fades, but never scales: scaling a backdrop-filter
-    // re-blurs the whole page for every frame.
-    const blur = overlay.querySelector("[data-slot=dialog-blur]");
-    expect(blur).toHaveClass("m-scrim");
-    expect(blur.className).not.toMatch(/scale-/);
+    // The scrim fades, and it must stay opacity-only: a backdrop-filter or a
+    // scale re-renders the page behind on every frame (perf/motion.spec.js
+    // catches the dropped frames).
+    const scrim = overlay.querySelector("[data-slot=dialog-scrim]");
+    expect(scrim).toHaveClass("m-scrim");
+    expect(scrim.className).not.toMatch(/scale-|backdrop-/);
+    expect(overlay.querySelector("[data-slot=dialog-blur]")).toBeNull();
   });
 
   it("applies overlayClassName on the fixed overlay for stacking", () => {

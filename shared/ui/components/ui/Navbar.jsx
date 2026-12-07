@@ -645,15 +645,15 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
       </button>
       )}
 
-      {/* The blur exists only while the menu is open: a full-screen backdrop-filter
-          left mounted at opacity 0 still makes the browser blur the page behind
-          it on every frame, which smeared unpainted tiles over long scrolling lists. */}
+      {/* No backdrop-filter on the scrim: it blurs the page behind on every
+          change and costs a visible stall on the first open. The dim carries
+          the state; the menu slides over it. */}
       {mobileMenu.present && (
       <>
       <button
         type="button"
         data-no-press-scale=""
-        className={cn("m-scrim fixed inset-0 lg:hidden", "bg-secondary/60", "z-999", isMobileMenuOpen ? "opacity-100 backdrop-blur-sm" : "opacity-0 pointer-events-none")}
+        className={cn("m-scrim fixed inset-0 lg:hidden", "bg-secondary/60", "z-999", isMobileMenuOpen ? "opacity-100" : "opacity-0 pointer-events-none")}
         data-state={mobileMenu.state}
         onClick={() => {
           haptic("light");

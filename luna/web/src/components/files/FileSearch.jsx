@@ -498,17 +498,10 @@ export default function FileSearch({ initialRequest }) {
           }}
         >
           {/*
-            The blur is its own layer, and both backdrops only change opacity.
-            A backdrop-filter that changes shape re-blurs the whole page every
-            frame (see ModalCard); nesting the animating panel inside it made
-            the open/close stutter.
+            One scrim, opacity only. No backdrop-filter: it re-blurs the whole
+            page whenever the page behind changes, and that readback cost
+            hundreds of milliseconds on open (see perf/motion.spec.js).
           */}
-          <div
-            aria-hidden="true"
-            data-slot="file-search-blur"
-            className="m-scrim absolute inset-0 -z-10 backdrop-blur-sm"
-            data-state={isClosing ? "closed" : "open"}
-          />
           <div
             aria-hidden="true"
             data-slot="file-search-scrim"
