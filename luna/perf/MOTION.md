@@ -311,12 +311,16 @@ done rather than when.
   still moves between API pages. Opening the Responses tab went from 117 ms to
   79–85 ms. (A timer-based slicing of the same table was tried and measured
   worse — the table's FLIP re-measured on every slice.)
-- **The form builder's drag was investigated, not changed.** Motion's
-  `measureScroll` (74 ms of the builder's opening task) comes from each card's
-  drag-controls mount, not from layout projection: `layout={false}` changed the
-  drag feel and saved nothing, and arming drag controls only on grip hover
-  saved nothing and broke the pointer drag. Both were reverted. Replacing
-  `Reorder` with a pointer-based reorder is the remaining structural option.
+- **The form builder's drag is a pointer gesture now.** Motion's `Reorder`
+  mounted drag controls (and a projection node that measured the scroll
+  container) on every card: 74 ms of the task that opened the builder.
+  `QuestionItem` is a plain animated card, and the list owns a window pointer
+  gesture — the card under the finger translates, and the drop position is
+  chosen by 30% overlap with the card being passed. Both drag cases pass with
+  no long task, and the builder's open went from 130 ms to 100 ms. Removing the
+  three remaining `layout` projections (add-button row, settings card, option
+  rows) took `measureScroll` from 74 ms to 43 ms; what is left is the editor's
+  own mount and SlidePages.
 - **The SQL grid's page size was tried at 25 and reverted**: it halved the
   query result's paint but changed how browsing a 60-row table works, and the
   case that opens the table waits for more rows than one page. A 100-row page

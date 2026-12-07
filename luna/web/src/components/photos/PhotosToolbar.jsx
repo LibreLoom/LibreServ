@@ -304,6 +304,11 @@ function PhotosToolbar({
           variant={selectMode ? "primary" : "ghost"}
           className="shrink-0 whitespace-nowrap"
           tabIndex={hasSelect ? 0 : -1}
+          // The label swaps Select <-> Cancel at the moment select mode
+          // changes. Measuring the natural width to glide between them costs
+          // a forced layout of the whole photo grid (~20ms) inside the entry;
+          // the swap is instant instead.
+          smoothResize={false}
           onClick={() => {
             haptic("selection");
             onSelectModeChange?.(!selectMode);

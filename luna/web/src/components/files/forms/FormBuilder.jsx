@@ -1,7 +1,7 @@
 import { Suspense, createContext, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AnimatePresence, MotionConfig, Reorder, motion as Motion, useDragControls } from "motion/react";
+import { AnimatePresence, MotionConfig, motion as Motion } from "motion/react";
 import {
   Camera,
   ChevronDown,
@@ -298,14 +298,6 @@ function BuilderSession({
   /** Pending warn-and-allow confirmation for edits that touch answered data. */
   const [confirm, setConfirm] = useState(/** @type {null | { title: string, message: string, run: () => void }} */ (null));
   const [pickingImageFor, setPickingImageFor] = useState(/** @type {string | null} */ (null));
-  /** Question ids in their order while a card is being dragged. */
-  const [dragOrder, setDragOrderState] = useState(/** @type {string[] | null} */ (null));
-  // Drag handlers read the live order, not the one from their render.
-  const dragOrderRef = useRef(/** @type {string[] | null} */ (null));
-  const setDragOrder = (next) => {
-    dragOrderRef.current = next;
-    setDragOrderState(next);
-  };
   /** The question that was just added — its label takes focus. */
   const [focusNewId, setFocusNewId] = useState("");
   const syncRef = useRef(/** @type {CollabDocSync | null} */ (null));
@@ -720,6 +712,80 @@ function BuilderSession({
     edit((ydoc) => moveFormQuestion(ydoc, from, to));
   }
 
+  // Question drag: a window pointer gesture owned by the list.
+  //
+  // Motion's Reorder mounts drag controls on every item and each one measures
+  // the scroll container: fifteen cards cost 74ms of the task that opened the
+  // builder. Here the card under the finger translates with the pointer and
+  // the new position is chosen on release from the card midpoints measured at
+  // drag start, so opening the builder touches no drag machinery at all.
+  const [draggingId, setDraggingId] = useState(/** @type {string | null} */ (null));
+  const dragRef = useRef(/** @type {null | {
+   *   id: string, startY: number, startIndex: number, dy: number,
+   *   el: HTMLElement,
+   *   cards: { id: string | null, rect: DOMRect, el: HTMLElement }[],
+   * }} */ (null));
+
+  function onQuestionDragMove(event) {
+    const drag = dragRef.current;
+    if (!drag) return;
+    drag.dy = event.clientY - drag.startY;
+    drag.el.style.translate = `0 ${drag.dy}px`;
+  }
+
+  function endQuestionDrag() {
+    const drag = dragRef.current;
+    if (!drag) return;
+    window.removeEventListener("pointermove", onQuestionDragMove);
+    drag.el.style.translate = "";
+    const dragged = drag.cards[drag.startIndex];
+    const moved = { top: dragged.rect.top + drag.dy, bottom: dragged.rect.bottom + drag.dy };
+    // Overlap, not midpoints: a card reorders once it covers 30% of the one
+    // it is passing. Midpoint crossing needs half of both cards' heights,
+    // which reads as "nothing happened" for a normal drag.
+    const passed = (rect) =>
+      Math.min(moved.bottom, rect.bottom) - Math.max(moved.top, rect.top) >
+      Math.min(dragged.rect.height, rect.height) * 0.3;
+    let to = drag.startIndex;
+    if (drag.dy > 0) {
+      for (let i = drag.startIndex + 1; i < drag.cards.length && passed(drag.cards[i].rect); i += 1) to = i;
+    } else if (drag.dy < 0) {
+      for (let i = drag.startIndex - 1; i >= 0 && passed(drag.cards[i].rect); i -= 1) to = i;
+    }
+    dragRef.current = null;
+    setDraggingId(null);
+    if (to !== drag.startIndex) {
+      haptic("medium");
+      moveQuestion(drag.startIndex, to);
+    }
+  }
+
+  function beginQuestionDrag(event, id) {
+    if (!canWrite) return;
+    const list = event.currentTarget.closest("[data-question-list]");
+    if (!list) return;
+    const cards = Array.from(list.querySelectorAll("[data-question-id]")).map((el) => ({
+      id: el.getAttribute("data-question-id"),
+      el,
+      rect: el.getBoundingClientRect(),
+    }));
+    const startIndex = cards.findIndex((card) => card.id === id);
+    if (startIndex < 0) return;
+    dragRef.current = {
+      id,
+      startY: event.clientY,
+      startIndex,
+      dy: 0,
+      el: cards[startIndex].el,
+      cards,
+    };
+    setDraggingId(id);
+    haptic("rigid");
+    window.addEventListener("pointermove", onQuestionDragMove);
+    window.addEventListener("pointerup", endQuestionDrag, { once: true });
+    window.addEventListener("pointercancel", endQuestionDrag, { once: true });
+  }
+
   const peerNames = peers.map((p) => p.username).filter(Boolean).join(", ");
   const connNote = solo
     ? ""
@@ -810,10 +876,7 @@ function BuilderSession({
     () => questions.filter((q) => isInputType(q.type)),
     [questions],
   );
-  const orderedIds = useMemo(
-    () => dragOrder ? dragOrder.filter((id) => byId.has(id)) : Array.from(byId.keys()),
-    [dragOrder, byId],
-  );
+  const orderedIds = useMemo(() => Array.from(byId.keys()), [byId]);
 
 
   // Mount the cards progressively (a screen at a time) on first paint: a
@@ -1064,18 +1127,7 @@ function BuilderSession({
                   ) : null}
 
                   <QuestionTotalContext.Provider value={numbering.inputTotal}>
-                    <Reorder.Group
-                      as="div"
-                      axis="y"
-                      values={orderedIds}
-                      onReorder={(next) => {
-                        if (!dragOrderRef.current) return;
-                        // A card swapped places under the finger.
-                        haptic("selection");
-                        setDragOrder(next);
-                      }}
-                      className="space-y-4"
-                    >
+                    <div data-question-list className="space-y-4">
                       <AnimatePresence initial={false}>
                         {shownIds.map((id, position) => {
                           const entry = byId.get(id);
@@ -1085,6 +1137,8 @@ function BuilderSession({
                             <QuestionItem
                               key={id}
                               silent={!revealDone.current}
+                              dragging={draggingId === id}
+                              onGripDown={(event) => beginQuestionDrag(event, id)}
                               question={question}
                               index={position}
                               isLast={position === orderedIds.length - 1}
@@ -1106,20 +1160,6 @@ function BuilderSession({
                               imageHref={question.image
                                 ? source.formFileHref(driveId, path, question.image)
                                 : ""}
-                              onDragStart={() => {
-                                haptic("rigid");
-                                setDragOrder(questions.map((q) => q.id));
-                              }}
-                              onDragEnd={() => {
-                                const finalOrder = dragOrderRef.current;
-                                setDragOrder(null);
-                                if (!finalOrder) return;
-                                const to = finalOrder.indexOf(id);
-                                if (to >= 0 && to !== index) {
-                                  haptic("medium");
-                                  moveQuestion(index, to);
-                                }
-                              }}
                               onFocus={() => focusQuestion(id)}
                               onBlur={() => focusQuestion("")}
                               onPickImage={() => setPickingImageFor(id)}
@@ -1151,13 +1191,16 @@ function BuilderSession({
                           );
                         })}
                       </AnimatePresence>
-                    </Reorder.Group>
+                    </div>
                   </QuestionTotalContext.Provider>
 
+                  {/* No `layout` on this row: Motion's projection measures the
+                      whole scroll container on mount (~40ms of the builder's
+                      opening task) for a button that rarely moves. */}
                   {canWrite && (
-                    <Motion.div layout transition={SPRING} className="flex justify-center">
+                    <div className="flex justify-center">
                       <AddQuestionButton onAdd={addQuestion} />
-                    </Motion.div>
+                    </div>
                   )}
 
                   <VariablesEditor
@@ -1170,8 +1213,6 @@ function BuilderSession({
                   />
 
                   <Motion.section
-                    layout
-                    transition={SPRING}
                     aria-labelledby="form-settings-title"
                     className="rounded-large-element surface-secondary p-3 space-y-3"
                   >
@@ -1528,47 +1569,33 @@ SettingRow.propTypes = {
 };
 
 /**
- * One draggable question. Dragging starts from the grip only, so text in
- * the card stays selectable; the grip works with touch as well as a mouse.
+ * One question card. It is a plain animated element, not a Motion `Reorder`
+ * item: each Reorder item mounted drag controls with a projection node, and
+ * fifteen of those measured the scroll container for 74ms when the builder
+ * opened. The drag is a window pointer gesture in the list itself (below), so
+ * only the card under the finger moves and nothing is projected.
  */
 function QuestionItem(props) {
-  const controls = useDragControls();
-  // Reorder only lifts a card while its drag offset is non-zero, and the
-  // offset passes through zero at every swap — so for a frame or two the
-  // card would slip under its neighbour. Keep it on top until it lands.
-  const [lifted, setLifted] = useState(false);
   return (
-    <Reorder.Item
-      as="div"
-      value={props.question.id}
-      dragListener={false}
-      dragControls={controls}
-      onDragStart={() => {
-        setLifted(true);
-        props.onDragStart();
-      }}
-      onDragEnd={props.onDragEnd}
-      onDragTransitionEnd={() => setLifted(false)}
-      // Only opacity and scale: the item's own y belongs to the drag. The list's
-      // AnimatePresence skips this on first show, so switching tabs doesn't
-      // replay it — only questions added afterwards grow in.
+    <Motion.div
+      data-question-id={props.question.id}
+      // Only opacity and scale: the drag writes `translate` on this element.
       initial={props.silent ? false : CARD_ENTER}
       animate={CARD_SHOWN}
       exit={CARD_EXIT}
       transition={SPRING}
-      whileDrag={{ scale: 1.02 }}
-      className={lifted ? "relative !z-20" : "relative"}
+      className={props.dragging ? "relative z-20 shadow-lg" : "relative"}
     >
-      <QuestionCard {...props} dragControls={controls} />
-    </Reorder.Item>
+      <QuestionCard {...props} />
+    </Motion.div>
   );
 }
 
 QuestionItem.propTypes = {
   silent: PropTypes.bool,
   question: PropTypes.object.isRequired,
-  onDragStart: PropTypes.func.isRequired,
-  onDragEnd: PropTypes.func.isRequired,
+  dragging: PropTypes.bool,
+  onGripDown: PropTypes.func,
 };
 
 /**
@@ -1589,7 +1616,7 @@ const QuestionCard = memo(function QuestionCard({
   responses,
   answerSummary,
   hasAnswers,
-  dragControls,
+  onGripDown = undefined,
   earlier = [],
   sections = EMPTY_LIST,
   variables = EMPTY_LIST,
@@ -1748,7 +1775,7 @@ const QuestionCard = memo(function QuestionCard({
             data-no-press-scale=""
             onPointerDown={(e) => {
               e.preventDefault();
-              dragControls.start(e);
+              onGripDown?.(e);
             }}
             className="-ml-1 flex h-8 w-6 touch-none cursor-grab items-center justify-center rounded-pill active:cursor-grabbing m-state hover:text-primary focus-visible:ring-2 focus-visible:ring-accent no-focus-outline"
             aria-label={`Drag to reorder question ${index + 1}. You can also use the arrow buttons.`}
@@ -2137,7 +2164,7 @@ function QuestionNumber({ number }) {
   responses: PropTypes.array.isRequired,
   answerSummary: PropTypes.object,
   hasAnswers: PropTypes.bool,
-  dragControls: PropTypes.object.isRequired,
+  onGripDown: PropTypes.func,
   earlier: PropTypes.array,
   sections: PropTypes.array,
   variables: PropTypes.array,
@@ -2526,7 +2553,6 @@ function OptionList({ options, canWrite, pickedCounts, mark, numbered = false, c
         {options.map((option, optionIndex) => (
           <Motion.div
             key={option.id}
-            layout="position"
             initial={ROW_ENTER}
             animate={ROW_SHOWN}
             exit={ROW_EXIT}
