@@ -63,6 +63,8 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
  */
 
 const SEARCH_DEBOUNCE_MS = 300;
+/** Rows of answers mounted at once; more mount when the reader asks. */
+const RESPONSES_ROWS_PER_PAGE = 25;
 const NO_SEARCH = /** @type {SearchCriteria} */ ({ q: "", filters: [], from: "", to: "" });
 const NO_ROWS = /** @type {FormResponse[]} */ ([]);
 
@@ -76,12 +78,24 @@ const ResponsesTable = memo(/**
  * }} props
  */ function ResponsesTable({ columns, responses, onOpen, selected = null, onToggle }) {
   const sent = useMemo(() => new Map(responses.map((rec) => [rec, formatSent(rec)])), [responses]);
+  // A page of answers can be up to 100 rows, six cells each; mounting them all
+  // in the commit that opens the tab was a 117ms task. Twenty-five mount with
+  // the page and the rest arrive a page at a time on request — pagination, not
+  // a timer, so nothing shifts under the reader.
+  const [visibleRows, setVisibleRows] = useState(RESPONSES_ROWS_PER_PAGE);
+  const rowsKey = `${responses.length}:${responses[0]?.id ?? ""}:${responses[responses.length - 1]?.id ?? ""}`;
+  const [paintedKey, setPaintedKey] = useState(rowsKey);
+  if (paintedKey !== rowsKey) {
+    setPaintedKey(rowsKey);
+    setVisibleRows(RESPONSES_ROWS_PER_PAGE);
+  }
+  const rows = visibleRows >= responses.length ? responses : responses.slice(0, visibleRows);
   return (
     <div className="overflow-x-auto">
       <Table
         rowKey="id"
         mobileCards
-        data={responses}
+        data={rows}
         onRowClick={onOpen}
         columns={[
           ...(selected && onToggle
@@ -139,6 +153,19 @@ const ResponsesTable = memo(/**
           },
         ]}
       />
+      {visibleRows < responses.length && (
+        <div className="flex justify-center pt-3">
+          <Button
+            type="button"
+            variant="ghost"
+            surface="secondary"
+            size="sm"
+            onClick={() => setVisibleRows((count) => count + RESPONSES_ROWS_PER_PAGE)}
+          >
+            {`Show ${Math.min(responses.length - visibleRows, RESPONSES_ROWS_PER_PAGE)} more`}
+          </Button>
+        </div>
+      )}
     </div>
   );
 });

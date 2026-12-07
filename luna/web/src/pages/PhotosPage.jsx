@@ -57,6 +57,7 @@ import { useFlipList } from "@libreloom/ui/motion/useFlip.js";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import useMultiSelect, { photoSelectionKey } from "../hooks/useMultiSelect.js";
+import { resetSelectMode, setSelectMode } from "../components/photos/selectModeStore.js";
 import useSnapshotList from "../hooks/useSnapshotList.js";
 import { useAuth } from "../context/AuthContext";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
@@ -927,6 +928,12 @@ export default function PhotosPage() {
   }, [activeSegment]);
 
   const { selectMode, exit: exitPhotoSelection } = selection;
+  // Mirror the mode for the thumb cells, which read it in their handlers
+  // instead of taking it as a prop (a prop made all 60 re-render on entry).
+  useEffect(() => {
+    setSelectMode(selectMode);
+  }, [selectMode]);
+  useEffect(() => () => resetSelectMode(), []);
   useEffect(() => {
     if (!selectMode) return undefined;
     function onKey(e) {
@@ -2281,8 +2288,7 @@ export default function PhotosPage() {
                     key={photoSelectionKey(photo)}
                     photo={photo}
                     selected={selection.selected.has(photoSelectionKey(photo))}
-                    selectMode={selection.selectMode}
-                    onOpen={selection.selectMode ? undefined : openPhoto}
+                    onOpen={openPhoto}
                     onToggle={selection.toggle}
                     onLongPress={selection.toggle}
                   />

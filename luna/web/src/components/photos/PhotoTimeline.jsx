@@ -71,7 +71,6 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
   selectMode,
   gridClass,
   thumbSizes,
-  hasOpen,
   hasToggle,
   hasLongPress,
   hasDayClick,
@@ -172,12 +171,11 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
                   photo={photo}
                   sizes={thumbSizes}
                   selected={!!selectedKeys?.has(key)}
-                  selectMode={selectMode}
-                  onOpen={selectMode || !hasOpen ? undefined : onOpen}
+                  onOpen={onOpen}
                   onToggle={hasToggle ? onToggle : undefined}
                   onLongPress={hasLongPress ? onLongPress : undefined}
-                  onDragSelectStart={selectMode ? onDragStart : undefined}
-                  onDragSelectEnter={selectMode ? onDragEnter : undefined}
+                  onDragSelectStart={hasToggle ? onDragStart : undefined}
+                  onDragSelectEnter={hasToggle ? onDragEnter : undefined}
                 />
               );
             })}
@@ -369,13 +367,15 @@ function PhotoTimeline({
   loadingMore = false,
   onLoadMore = undefined,
   onOpen = undefined,
-  selectMode = false,
   selectedKeys = undefined,
   onToggle = undefined,
   onLongPress = undefined,
   onDayClick = undefined,
   onSelectDay = undefined,
   onDeselectDay = undefined,
+  // Day sections still need the mode for their "select day" control; the
+  // cells do not (they read selectModeStore at event time).
+  selectMode = false,
   columns = 6,
 }) {
   const sentinel = useRef(null);
@@ -622,7 +622,6 @@ function PhotoTimeline({
           selectMode={selectMode}
           gridClass={gridClass}
           thumbSizes={COL_SIZES[columns] || COL_SIZES[6]}
-          hasOpen={Boolean(onOpen)}
           hasToggle={Boolean(onToggle)}
           hasLongPress={Boolean(onLongPress)}
           hasDayClick={Boolean(onDayClick)}

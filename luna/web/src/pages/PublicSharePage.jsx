@@ -26,6 +26,7 @@ import PhotoLightbox, {
   resolveDownloadSrc,
 } from "../components/photos/PhotoLightbox.jsx";
 import useMultiSelect, { photoSelectionKey } from "../hooks/useMultiSelect.js";
+import { resetSelectMode, setSelectMode } from "../components/photos/selectModeStore.js";
 import usePageTitle from "../hooks/usePageTitle.js";
 import lazyWithPreload from "../lib/lazyWithPreload.js";
 
@@ -125,6 +126,11 @@ function PublicShareSession() {
     [albumPages],
   );
   const selection = useMultiSelect({ items: albumItems });
+  // The cells read the mode from the store (see selectModeStore).
+  useEffect(() => {
+    setSelectMode(selection.selectMode);
+  }, [selection.selectMode]);
+  useEffect(() => () => resetSelectMode(), []);
   const openAlbumPhoto = useCallback((photo) => setLightbox({ key: photoSelectionKey(photo) }), []);
 
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = album;
@@ -432,7 +438,6 @@ function PublicShareSession() {
                     <PhotoThumb
                       key={photoSelectionKey(photo) || `${photo.drive_id}/${photo.path}`}
                       photo={photo}
-                      selectMode={selection.selectMode}
                       selected={selection.selected.has(photoSelectionKey(photo))}
                       onToggle={selection.toggle}
                       onLongPress={selection.toggle}

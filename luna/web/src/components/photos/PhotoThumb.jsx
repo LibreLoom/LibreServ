@@ -5,6 +5,7 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import PrivateBadge from "../private/PrivateBadge.jsx";
 import { gridThumbSrcSet, isLunadThumb } from "./thumbSrc.js";
 import { canWatchNearViewport, whenNearViewport } from "./nearViewport.js";
+import { getSelectMode } from "./selectModeStore.js";
 
 const LONG_PRESS_MS = 450;
 /** Cells that fade in one after another when a grid first appears. */
@@ -123,7 +124,6 @@ const ThumbImage = memo(function ThumbImage({ photo, srcSet, sizes, gated }) {
  *   onDragSelectStart?: (photo: PhotosPhoto) => void,
  *   onDragSelectEnter?: (photo: PhotosPhoto) => void,
  *   selected?: boolean,
- *   selectMode?: boolean,
  *   style?: object,
  *   sizes?: string,
  * }} props
@@ -138,7 +138,6 @@ function PhotoThumb({
   onDragSelectStart = undefined,
   onDragSelectEnter = undefined,
   selected = false,
-  selectMode = false,
   style = undefined,
   sizes = undefined,
 }) {
@@ -169,7 +168,7 @@ function PhotoThumb({
     longFired.current = false;
     toggledOnPointerDown.current = false;
     // Desktop drag-to-select: primary button down starts a range drag.
-    if (selectMode && e.button === 0 && onDragSelectStart) {
+    if (getSelectMode() && e.button === 0 && onDragSelectStart) {
       haptic("selection");
       onDragSelectStart(photo);
       onToggle?.(photo, { range: false });
@@ -190,7 +189,7 @@ function PhotoThumb({
       longFired.current = false;
       return;
     }
-    if (selectMode || e.shiftKey) {
+    if (getSelectMode() || e.shiftKey) {
       if (toggledOnPointerDown.current) {
         toggledOnPointerDown.current = false;
         return;
@@ -217,7 +216,7 @@ function PhotoThumb({
       onPointerLeave={clearLong}
       onPointerCancel={clearLong}
       onPointerEnter={() => {
-        if (selectMode) onDragSelectEnter?.(photo);
+        if (getSelectMode()) onDragSelectEnter?.(photo);
       }}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -225,7 +224,9 @@ function PhotoThumb({
         onLongPress?.(photo);
       }}
       style={style}
-      aria-pressed={selectMode ? selected : undefined}
+      // The mode is not a prop, so a selected cell announces itself; an
+      // unselected one is a plain button in both modes.
+      aria-pressed={selected || undefined}
       className={`group relative block w-full aspect-square overflow-hidden surface-secondary m-press hover:opacity-95 outline-none no-focus-outline focus-visible:ring-2 focus-visible:ring-accent ${
  selected ? "ring-2 ring-accent" : ""
  }`}
@@ -279,7 +280,6 @@ PhotoThumb.propTypes = {
   onDragSelectStart: PropTypes.func,
   onDragSelectEnter: PropTypes.func,
   selected: PropTypes.bool,
-  selectMode: PropTypes.bool,
   style: PropTypes.object,
   sizes: PropTypes.string,
 };
@@ -291,7 +291,6 @@ PhotoThumb.defaultProps = {
   onDragSelectStart: undefined,
   onDragSelectEnter: undefined,
   selected: false,
-  selectMode: false,
   style: undefined,
   sizes: undefined,
 };

@@ -294,3 +294,30 @@ The remaining start-delay costs are now precisely named: nine are the app
 mounting content (form builder, responses page, 100-row search, select mode),
 two are the fake lunad's own listing, and six are third-party libraries
 (draw.io, Mermaid, Excalidraw, CodeMirror, foliate, the video element).
+
+## Phase three: structural changes
+
+The pacing approaches had reached their limit; these change how the work is
+done rather than when.
+
+- **Photo select mode moved out of the cells' props.** `selectMode` lives in
+  `photos/selectModeStore.js` and the thumbnails read it inside their event
+  handlers, so entering select mode no longer re-renders a page of cells. What
+  remains in the 72–77 ms entry is the action bar's buttons: each newly mounted
+  `Button` probes its own width through `useSmoothResize`, which was 21 ms of
+  forced layout in the profile.
+- **Responses table paginates its paint.** The first 25 answer rows mount with
+  the tab and a "Show 25 more" control reveals the rest; the server pager above
+  still moves between API pages. Opening the Responses tab went from 117 ms to
+  79–85 ms. (A timer-based slicing of the same table was tried and measured
+  worse — the table's FLIP re-measured on every slice.)
+- **The form builder's drag was investigated, not changed.** Motion's
+  `measureScroll` (74 ms of the builder's opening task) comes from each card's
+  drag-controls mount, not from layout projection: `layout={false}` changed the
+  drag feel and saved nothing, and arming drag controls only on grip hover
+  saved nothing and broke the pointer drag. Both were reverted. Replacing
+  `Reorder` with a pointer-based reorder is the remaining structural option.
+- **The SQL grid's page size was tried at 25 and reverted**: it halved the
+  query result's paint but changed how browsing a 60-row table works, and the
+  case that opens the table waits for more rows than one page. A 100-row page
+  with a smaller result paint is the right next design, not a smaller page.
