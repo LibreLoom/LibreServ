@@ -222,12 +222,18 @@ export default function Dropdown({
       viewport?.removeEventListener("scroll", handleScroll);
       observer?.disconnect();
     };
-  }, [isOpen, updatePosition, close, focusTrigger]);
+  }, [isOpen, menuPresent, updatePosition, close, focusTrigger]);
 
   useLayoutEffect(() => {
-    if (!isOpen) return;
+    // Measure in the commit that mounts the portal, not the one that opens the
+    // menu: before the list exists it has no height, so `room`, the flip and
+    // the origin are guesses and the first painted frame can show the menu on
+    // the wrong side of the trigger for a frame or two (visible with a short
+    // window at the bottom of the screen). Layout effects run before paint, so
+    // this correction is never seen.
+    if (!menuPresent) return;
     updatePosition();
-  }, [isOpen, updatePosition, options.length]);
+  }, [isOpen, menuPresent, updatePosition, options.length]);
 
   useLayoutEffect(() => {
     if (!menuPresent || activeIndex < 0 || keyboardValue.current !== activeValue) return;

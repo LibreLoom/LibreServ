@@ -125,10 +125,18 @@ describe("useAnimatedHeight", () => {
         unobserve() {}
       },
     );
-    /** @type {{ frames: Keyframe[], options: any, onfinish: (() => void) | null, oncancel: (() => void) | null, cancel: () => void }[]} */
+    /** @type {{ frames: Keyframe[], options: any, onfinish: (() => void) | null, oncancel: (() => void) | null, cancel: () => void, pause: () => void, play: () => void }[]} */
     const played = [];
     HTMLElement.prototype.animate = /** @type {any} */ (function animate(frames, options) {
-      const anim = { frames, options, onfinish: null, oncancel: null, cancel() {} };
+      const anim = {
+        frames,
+        options,
+        onfinish: null,
+        oncancel: null,
+        cancel() {},
+        pause: vi.fn(),
+        play: vi.fn(),
+      };
       played.push(anim);
       return anim;
     });
@@ -153,11 +161,79 @@ describe("useAnimatedHeight", () => {
       expect(played[0].options.duration).toBe(heightDurationMs(176));
       expect(outer.hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(true);
 
+      // The glide is held on its first keyframe and only starts on the next
+      // frame, so a first frame delayed by the content commit still shows the
+      // starting height instead of a box most of the way to its target.
+      expect(played[0].pause).toHaveBeenCalledTimes(1);
+      expect(played[0].play).not.toHaveBeenCalled();
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(r));
+      });
+      expect(played[0].play).toHaveBeenCalledTimes(1);
+
       played[0].onfinish?.();
       expect(outer.hasAttribute(HEIGHT_ANIMATING_ATTR)).toBe(false);
     } finally {
       delete (/** @type {any} */ (HTMLElement.prototype)).animate;
     }
+  });
+
+  it("does not measure in the layout effect; the first observer delivery pins the height", () => {
+    /** @type {ResizeObserverCallback[]} */
+    const callbacks = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        /** @param {ResizeObserverCallback} cb */
+        constructor(cb) {
+          callbacks.push(cb);
+        }
+        // The browser delivers the first box asynchronously, after layout.
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+
+    const { getByTestId } = render(<Probe innerHeight={80} />);
+    const inner = getByTestId("inner");
+    let layoutReads = 0;
+    Object.defineProperty(inner, "offsetHeight", {
+      configurable: true,
+      get: () => {
+        layoutReads += 1;
+        return 80;
+      },
+    });
+
+    // Opening the surface must not force a layout of the subtree it just
+    // mounted: no read, no pinned height, until the observer answers.
+    expect(layoutReads).toBe(0);
+    expect(getByTestId("outer").style.height).toBe("");
+
+    act(() => {
+      callbacks.forEach((cb) =>
+        cb(
+          /** @type {any} */ ([{ borderBoxSize: [{ blockSize: 118 }] }]),
+          /** @type {ResizeObserver} */ ({}),
+        ));
+    });
+
+    expect(layoutReads).toBe(0);
+    expect(getByTestId("outer").style.height).toBe("118px");
+  });
+
+  it("measures once after paint when ResizeObserver is unavailable", async () => {
+    vi.stubGlobal("ResizeObserver", undefined);
+
+    const { getByTestId } = render(<Probe innerHeight={72} />);
+    expect(getByTestId("outer").style.height).toBe("");
+
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(r));
+    });
+
+    expect(getByTestId("outer").style.height).toBe("72px");
   });
 
   it("scales the glide duration with distance within its bounds", () => {

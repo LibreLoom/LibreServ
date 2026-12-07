@@ -650,10 +650,23 @@ export default function Navbar({ brand, items, user, onLogout, onNavigationInten
           the state; the menu slides over it. */}
       {mobileMenu.present && (
       <>
+      {/* The scrim's opacity follows the presence state, never the intent:
+          `mobileMenu.state` flips one commit after `isMobileMenuOpen`, so
+          keying the class off the intent dropped the dim to 0 for a frame
+          before the exit began and the page flashed back into view. The
+          recipe owns both ends of the fade; this class holds the steady
+          state. `pointer-events` still follows the intent, so a tap during
+          the exit does not land on the scrim. */}
       <button
         type="button"
         data-no-press-scale=""
-        className={cn("m-scrim fixed inset-0 lg:hidden", "bg-secondary/60", "z-999", isMobileMenuOpen ? "opacity-100" : "opacity-0 pointer-events-none")}
+        className={cn(
+          "m-scrim fixed inset-0 lg:hidden",
+          "bg-secondary/60",
+          "z-999",
+          mobileMenu.state === "open" ? "opacity-100" : "opacity-0",
+          !isMobileMenuOpen && "pointer-events-none",
+        )}
         data-state={mobileMenu.state}
         onClick={() => {
           haptic("light");

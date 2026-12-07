@@ -718,8 +718,13 @@ export function Tooltip({ content, children, surface: _surface = "secondary", de
       }}
       onPointerLeave={(event) => {
         if (event.pointerType === "touch") return;
-        if (handlersRef.current) handlersRef.current.pointerLeave();
-        else if (wakeRef.current === "pointer") wakeRef.current = null;
+        // The trigger itself owns this flag; it is the only thing allowed to
+        // clear it. The controller's first mount replays it, and a mount that
+        // runs twice (StrictMode) must replay the same hover: clearing it here
+        // instead let the simulated unmount cancel the delayed open and action
+        // tooltips never appeared on hover.
+        if (wakeRef.current === "pointer") wakeRef.current = null;
+        handlersRef.current?.pointerLeave();
       }}
       onFocusCapture={() => {
         if (handlersRef.current) {
@@ -732,8 +737,8 @@ export function Tooltip({ content, children, surface: _surface = "secondary", de
         setLive(true);
       }}
       onBlurCapture={(event) => {
-        if (handlersRef.current) handlersRef.current.blur(event);
-        else if (wakeRef.current === "focus") wakeRef.current = null;
+        if (wakeRef.current === "focus") wakeRef.current = null;
+        handlersRef.current?.blur(event);
       }}
       onClick={() => handlersRef.current?.click()}
     >
@@ -838,8 +843,8 @@ export function TooltipTargets({
         if (!el || el !== triggerRef.current) return;
         if (event.relatedTarget instanceof Node && el.contains(event.relatedTarget)) return;
         pointerInside.current = false;
-        if (handlersRef.current) handlersRef.current.pointerLeave();
-        else if (wakeRef.current === "pointer") wakeRef.current = null;
+        if (wakeRef.current === "pointer") wakeRef.current = null;
+        handlersRef.current?.pointerLeave();
       }}
       onFocus={(event) => {
         const el = controlOf(event.target);
@@ -855,8 +860,8 @@ export function TooltipTargets({
       onBlur={(event) => {
         const el = controlOf(event.target);
         if (!el || el !== triggerRef.current) return;
-        if (handlersRef.current) handlersRef.current.blur(event);
-        else if (wakeRef.current === "focus") wakeRef.current = null;
+        if (wakeRef.current === "focus") wakeRef.current = null;
+        handlersRef.current?.blur(event);
       }}
       onClick={(event) => {
         if (controlOf(event.target) === triggerRef.current) handlersRef.current?.click();
@@ -1074,10 +1079,13 @@ function TooltipController({ content, delayMs, popupClassName, triggerRef, handl
   }, [handlersRef]);
 
   // Replay what woke this controller (the hover or keyboard focus that the
-  // bare trigger saw before it mounted), unless it already ended.
+  // bare trigger saw before it mounted), unless the trigger has since said the
+  // interaction ended. The wake is NOT consumed here: a controller that mounts
+  // twice (StrictMode) must replay the same hover on the second mount, or the
+  // delayed-open timer the first mount armed is cleared by the simulated
+  // unmount and the popup never appears. The trigger clears the flag on leave.
   useEffect(() => {
     const wake = wakeRef.current;
-    wakeRef.current = null;
     if (wake === "pointer") handlersRef.current?.pointerEnter();
     else if (wake === "focus") handlersRef.current?.focus();
   }, [handlersRef, wakeRef]);

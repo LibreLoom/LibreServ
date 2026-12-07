@@ -43,10 +43,18 @@ export function resolvedMaxHeightPx(outer) {
  * hook owns the whole animation (timing, easing, interruption), so callers add
  * no transition classes of their own: they only need `overflow-hidden`.
  *
+ * The first measurement comes from the observer's first delivery, not from a
+ * read in the layout effect: measuring the subtree React just mounted would
+ * force a full synchronous layout inside the task that opens the surface.
+ *
  * Starting from the rendered height (not the last target) means a resize that
  * is interrupted by another one continues from where it is, with no jump.
  * Nothing in the animation path touches React state, so the modal's children
  * do not re-render while it plays.
+ *
+ * Each glide is created paused and played on the next frame, so a first frame
+ * delayed by a heavy content commit still shows the starting height instead of
+ * a box already most of the way to its target (see `play`).
  *
  * While a resize is in flight the outer carries `data-height-animating`; CSS
  * (ModalCard) uses it to keep overflow clipped so scrollbars do not flash.
@@ -77,11 +85,18 @@ export function useAnimatedHeight(enabled = true) {
     /** @type {number | null} */
     let resizeRaf = null;
     let bindRaf = 0;
+    /** Deferred start of a just-created animation (see `play`). */
+    /** @type {number | null} */
+    let playRaf = null;
 
     /** @type {HTMLElement | null} */
     let outerAtBind = null;
 
     const stopAnimation = () => {
+      if (playRaf != null) {
+        cancelAnimationFrame(playRaf);
+        playRaf = null;
+      }
       const running = animationRef.current;
       animationRef.current = null;
       // Detach first: cancel() fires oncancel, which must not clear the flag
@@ -114,6 +129,18 @@ export function useAnimatedHeight(enabled = true) {
       };
       animation.onfinish = done;
       animation.oncancel = done;
+
+      // Hold the first keyframe until the next frame. A content change that
+      // lands during a heavy commit (a dialog body mounting) delays the first
+      // paint, and an animation that started with the commit has already
+      // travelled most of its curve by then: measured 83ms into a 275ms glide,
+      // so a 324px box painted at 594px of its 635px target. Paused, the first
+      // painted frame is the starting height, and the glide runs from there.
+      animation.pause();
+      playRaf = requestAnimationFrame(() => {
+        playRaf = null;
+        if (animationRef.current === animation) animation.play();
+      });
     };
 
     const applyHeight = (/** @type {number | undefined} */ measuredHeight = undefined) => {
@@ -174,12 +201,23 @@ export function useAnimatedHeight(enabled = true) {
         return;
       }
       outerAtBind = outer;
-      applyHeight();
       if (typeof ResizeObserver !== "undefined") {
+        // No synchronous measurement here. Reading the freshly mounted dialog's
+        // height in this layout effect forces a full layout of its just-committed
+        // subtree inside the task that mounts it (12.9ms on the Edit user
+        // dialog). The observer's first delivery carries the same box in the
+        // frame's rendering steps, after layout, so the first pin costs the open
+        // path nothing and the CSS height stays natural until that frame.
         ro = new ResizeObserver(([entry]) => {
           applyHeight(entry?.borderBoxSize?.[0]?.blockSize);
         });
         ro.observe(inner, { box: "border-box" });
+      } else {
+        // No observer to deliver the first box: measure once, after paint.
+        bindRaf = requestAnimationFrame(() => {
+          bindRaf = 0;
+          applyHeight();
+        });
       }
       window.addEventListener("resize", onWindowResize);
     };

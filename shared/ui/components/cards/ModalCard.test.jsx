@@ -73,6 +73,51 @@ describe("ModalCard", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("does not rebuild a function child when the exit starts", () => {
+    vi.useFakeTimers();
+    const body = vi.fn(({ close }) => (
+      <button type="button" onClick={close}>
+        Close me
+      </button>
+    ));
+    render(
+      <ModalCard title="Memo body" onClose={() => {}}>
+        {body}
+      </ModalCard>,
+    );
+
+    expect(body).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close me" }));
+
+    // The exit keeps the body mounted; it must not be rebuilt on the first
+    // frame of that exit (the close callback it receives is stable).
+    expect(body).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Close me" })).toBeInTheDocument();
+  });
+
+  it("does not rebuild a function footer when the scroll flag flips or the exit starts", () => {
+    vi.useFakeTimers();
+    const footer = vi.fn(() => <span>Footer</span>);
+    render(
+      <ModalCard title="Memo footer" onClose={() => {}} footer={footer}>
+        Body
+      </ModalCard>,
+    );
+
+    expect(footer).toHaveBeenCalledTimes(1);
+
+    // Opening flips the scroll guard once the entrance has run.
+    act(() => {
+      vi.advanceTimersByTime(POP_IN_ANIMATION_MS);
+    });
+    expect(footer).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(footer).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Footer")).toBeInTheDocument();
+  });
+
   it("exposes useModalClose for nested dismiss controls", () => {
     vi.useFakeTimers();
     const onClose = vi.fn();

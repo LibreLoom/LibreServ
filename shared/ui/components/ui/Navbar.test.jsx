@@ -93,6 +93,24 @@ describe("Navbar mobile FAB vs fullscreen editor", () => {
 
     expect(fab.style.top).toBe("48px");
   });
+
+  it("keeps the scrim's dim through the closing commit", async () => {
+    renderNavbar();
+    fireEvent.click(await screen.findByLabelText("Toggle menu"));
+
+    const scrim = await screen.findByLabelText("Close navigation menu");
+    expect(scrim).toHaveAttribute("data-state", "open");
+    expect(scrim.className).toContain("opacity-100");
+
+    fireEvent.click(scrim);
+    // The scrim's opacity must follow the presence state, not the closed
+    // intent: keyed to the intent it drops to 0 a commit before the exit
+    // starts, and the page flashes back into view for a frame. The recipe's
+    // `both` fill owns the fade; the class only holds the steady state.
+    await waitFor(() => expect(scrim).toHaveAttribute("data-state", "closed"));
+    expect(scrim.className).toContain("opacity-100");
+    expect(scrim.className).toContain("pointer-events-none");
+  });
 });
 
 describe("Navbar user menu keyboard", () => {

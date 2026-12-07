@@ -67,6 +67,86 @@ export function resolveColors(isDark, customColors, darkColors, useSeparateDarkC
   return isDark ? DEFAULT_DARK_COLORS : DEFAULT_LIGHT_COLORS;
 }
 
+/**
+ * The theme fade's timing, read once from `motion.css` so neither the fade nor
+ * a theme change has to ask the browser for a computed style.
+ * @param {HTMLElement} root
+ * @returns {{ duration: number, easing: string, rootFades: boolean }}
+ */
+function readFadeTokens(root) {
+  const style = getComputedStyle(root);
+  return {
+    duration: cssTime(style.getPropertyValue("--m3-duration-theme"), 250),
+    easing: style.getPropertyValue("--m3-easing-theme").trim() || "ease",
+    // An app that still transitions the palette variables on the root (Sol's
+    // index.css does) already fades them; a veil on top would fade twice and
+    // outlast the change. Such an app keeps its own fade until its CSS drops it.
+    rootFades:
+      cssTime(style.transitionDuration, 0) > 0 &&
+      /(^|,)\s*(all|--primary)\b/.test(style.transitionProperty),
+  };
+}
+
+/**
+ * The theme fade: paint the old page background over the new palette for one
+ * composited fade. Interpolating the inherited palette variables on `html`
+ * instead restyles every element on the page on every frame of the fade, which
+ * is what stalled it.
+ * @param {() => void} apply
+ * @param {string} oldBackground
+ * @param {{ duration: number, easing: string }} tokens
+ */
+function fadeThemeChange(apply, oldBackground, tokens) {
+  const veil = document.createElement("div");
+  veil.dataset.themeVeil = "";
+  veil.setAttribute("aria-hidden", "true");
+  veil.style.backgroundColor = oldBackground;
+  document.body.appendChild(veil);
+  // Environments without Web Animations (jsdom, very old browsers) swap at once.
+  if (typeof veil.animate !== "function") {
+    veil.remove();
+    apply();
+    return null;
+  }
+  // The palette swaps behind a full-viewport layer in the old page colour, so
+  // the restyle happens under it and nothing animates per property.
+  apply();
+  try {
+    const animation = veil.animate(
+      [{ opacity: 1 }, { opacity: 0 }],
+      { duration: tokens.duration, easing: tokens.easing, fill: "forwards" },
+    );
+    // A stubbed or partial Animation (jsdom tests) has no finished promise.
+    if (typeof animation?.finished?.catch === "function") {
+      animation.finished.catch(() => {}).finally(() => veil.remove());
+    } else {
+      veil.remove();
+    }
+  } catch {
+    veil.remove();
+  }
+  return veil;
+}
+
+/** A token value like "250ms" or "0.25s" in milliseconds. */
+function cssTime(value, fallback) {
+  const number = parseFloat(value);
+  if (!Number.isFinite(number)) return fallback;
+  return value.trim().endsWith("ms") ? number : number * 1000;
+}
+
+/**
+ * A theme fade is colour only; reduced motion, a live colour edit, or an app
+ * that still fades the palette variables itself makes the swap instant.
+ * @param {HTMLElement} root
+ * @param {{ rootFades?: boolean } | null} tokens
+ */
+function canFadeTheme(root, tokens) {
+  if (tokens?.rootFades) return false;
+  if (root.hasAttribute("data-no-theme-transition")) return false;
+  return !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 export function ThemeProvider({ children }) {
   const [theme, setTheme] = useState(() => {
     if (typeof window !== "undefined") {
@@ -95,6 +175,10 @@ export function ThemeProvider({ children }) {
   );
 
   const initializedRef = useRef(false);
+  const veilRef = useRef(/** @type {HTMLElement | null} */ (null));
+  const fadeTokensRef = useRef(
+    /** @type {{ duration: number, easing: string, rootFades: boolean } | null} */ (null),
+  );
   const appliedRef = useRef(
     /** @type {null | { isDark: boolean, primary: string, secondary: string, accent: string }} */ (null),
   );
@@ -113,8 +197,7 @@ export function ThemeProvider({ children }) {
     const target = resolveColors(isDark, customColors, darkColors, useSeparateDarkColors);
 
     // First paint is already the target palette, so it must not fade into it.
-    // Every later change keeps the transition that index.css defines on the
-    // color variables, and the page fades to the new palette over 1.5 s.
+    // Every later change is one coordinated fade (see canFadeTheme).
     const applied = appliedRef.current;
     if (
       applied &&
@@ -135,50 +218,49 @@ export function ThemeProvider({ children }) {
     };
     const first = !initializedRef.current;
     initializedRef.current = true;
+    // A scheme change is a whole-page inversion, so it fades once. A palette
+    // change from a control that is itself animating (a chip unfolding its
+    // panel) swaps with that animation instead of hiding it behind a fade.
+    const schemeChanged = !!applied && applied.isDark !== isDark;
 
-    // Toggle .dark class for shadcn semantic tokens (instant, non-animated)
-    root.classList.toggle("dark", isDark);
+    // The palette, written in one frame behind the veil.
+    const applyPalette = () => {
+      // Toggle .dark class for shadcn semantic tokens (instant, non-animated)
+      root.classList.toggle("dark", isDark);
+      root.style.colorScheme = isDark ? "dark" : "light";
+      root.style.setProperty("--primary", target.primary);
+      root.style.setProperty("--secondary", target.secondary);
+      root.style.setProperty("--accent", target.accent);
 
-    // Keep each element's own color transitions out of the fade (the color
-    // values change every frame through the variables).
-    root.dataset.themeTransitioning = "";
-    root.style.colorScheme = isDark ? "dark" : "light";
-    root.style.setProperty("--primary", target.primary);
-    root.style.setProperty("--secondary", target.secondary);
-    root.style.setProperty("--accent", target.accent);
-
-    // Set shadcn semantic tokens inline (instant swap, not animated by @property)
-    root.style.setProperty("--background", target.primary);
-    root.style.setProperty("--foreground", target.secondary);
-    root.style.setProperty("--card", target.secondary);
-    root.style.setProperty("--card-foreground", target.primary);
-    root.style.setProperty("--popover", target.secondary);
-    root.style.setProperty("--popover-foreground", target.primary);
+      // Set shadcn semantic tokens inline (instant swap, not animated by @property)
+      root.style.setProperty("--background", target.primary);
+      root.style.setProperty("--foreground", target.secondary);
+      root.style.setProperty("--card", target.secondary);
+      root.style.setProperty("--card-foreground", target.primary);
+      root.style.setProperty("--popover", target.secondary);
+      root.style.setProperty("--popover-foreground", target.primary);
+    };
 
     let noTransitionRaf = 0;
+    let veil = null;
+    const fadeTokens = fadeTokensRef.current || readFadeTokens(root);
     if (first) {
+      // First paint is already the target palette, so it must not fade into it.
+      applyPalette();
+      fadeTokensRef.current = fadeTokens;
       root.dataset.noThemeTransition = "";
       noTransitionRaf = requestAnimationFrame(() => {
         noTransitionRaf = 0;
         delete root.dataset.noThemeTransition;
       });
-    }
-
-    // Dropping data-theme-transitioning restyles every element on the page.
-    // On first load nothing animates, so it goes once the first frame has
-    // painted; after a scheme change it stays until the fade ends.
-    let doneRaf = 0;
-    let timerId;
-    if (first) {
-      doneRaf = requestAnimationFrame(() => {
-        doneRaf = requestAnimationFrame(() => {
-          delete root.dataset.themeTransitioning;
-        });
-      });
+    } else if (schemeChanged && canFadeTheme(root, fadeTokens)) {
+      // One coordinated change: a single full-viewport layer in the old page
+      // colour fades out over the new palette. Nothing restyles per frame.
+      veilRef.current?.remove();
+      veil = fadeThemeChange(applyPalette, applied.primary, fadeTokens);
+      veilRef.current = veil;
     } else {
-      timerId = setTimeout(() => {
-        delete root.dataset.themeTransitioning;
-      }, 1500);
+      applyPalette();
     }
 
     return () => {
@@ -186,9 +268,10 @@ export function ThemeProvider({ children }) {
         cancelAnimationFrame(noTransitionRaf);
         delete root.dataset.noThemeTransition;
       }
-      if (doneRaf) cancelAnimationFrame(doneRaf);
-      clearTimeout(timerId);
-      delete root.dataset.themeTransitioning;
+      if (veil) {
+        veil.remove();
+        if (veilRef.current === veil) veilRef.current = null;
+      }
     };
   }, [resolvedTheme, customColors, darkColors, useSeparateDarkColors]);
 

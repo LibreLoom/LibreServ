@@ -10,15 +10,19 @@ const running = new WeakMap();
 const SHAKE_EASING = M3_EASING.standard;
 
 const SHAKE_KEYFRAMES = [
-  { transform: "translateX(0)" },
-  { transform: "translateX(-12px)", offset: 0.1 },
-  { transform: "translateX(12px)", offset: 0.2 },
-  { transform: "translateX(-10px)", offset: 0.3 },
-  { transform: "translateX(10px)", offset: 0.4 },
-  { transform: "translateX(-6px)", offset: 0.55 },
-  { transform: "translateX(6px)", offset: 0.7 },
-  { transform: "translateX(-3px)", offset: 0.85 },
-  { transform: "translateX(0)" },
+  // `translate`, not `transform`, for the same reason useFlipList uses it: the
+  // question block this usually shakes is a Motion.section whose layout
+  // projection writes `transform`, so a shake on `transform` would fight it.
+  // `translate` composes with that, and stays on the compositor.
+  { translate: "0 0" },
+  { translate: "-12px 0", offset: 0.1 },
+  { translate: "12px 0", offset: 0.2 },
+  { translate: "-10px 0", offset: 0.3 },
+  { translate: "10px 0", offset: 0.4 },
+  { translate: "-6px 0", offset: 0.55 },
+  { translate: "6px 0", offset: 0.7 },
+  { translate: "-3px 0", offset: 0.85 },
+  { translate: "0 0" },
 ];
 
 /**

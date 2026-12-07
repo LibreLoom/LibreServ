@@ -62,10 +62,12 @@ const CREST_GRADIENT = (() => {
   return `repeating-linear-gradient(135deg, ${stops.join(", ")})`;
 })();
 
-// The band must stay bigger than the field for the whole cycle. It is shifted
-// by TRAVEL_SHARE units, so that much overhang on every side is enough.
+// The band only has to stay over the field for the whole cycle: it starts
+// overhanging by TRAVEL_SHARE on the top-left and ends by that much on the
+// bottom-right, so one travel of overhang is enough (a second travel on each
+// side doubled the layer for no visible gain).
 const BAND_OFFSET = `calc(${waveLength(-TRAVEL_SHARE)} - 2px)`;
-const BAND_SIZE = `calc(100% + ${waveLength(2 * TRAVEL_SHARE)} + 4px)`;
+const BAND_SIZE = `calc(100% + ${waveLength(TRAVEL_SHARE)} + 4px)`;
 
 function usePrefersReducedMotion() {
   const [reduced, setReduced] = useState(() => motionIsInstant());

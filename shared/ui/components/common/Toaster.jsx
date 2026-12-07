@@ -1,6 +1,6 @@
 import { CheckCircle2, XCircle, Info, X, ChevronDown } from "lucide-react";
 import PropTypes from "prop-types";
-import { useState, useRef, useEffect, useLayoutEffect } from "react";
+import { memo, useState, useRef, useEffect, useLayoutEffect } from "react";
 import { useToast, useToastList } from "../../context/ToastContext";
 import { useDocumentVisible } from "../../hooks/useDocumentVisible.js";
 import { cn } from "../../lib/utils.js";
@@ -30,7 +30,7 @@ const FLICK_DISTANCE_PX = 24;
 const FLICK_VELOCITY_PX_PER_MS = 0.5;
 const SNAP_BACK_MS = M3_TIME.resize;
 
-function Toast({ toast, onDismiss, onPause, onResume }) {
+function ToastView({ toast, onDismiss, onPause, onResume }) {
   const config = TYPE_CONFIG[toast.type] || TYPE_CONFIG.info;
   const Icon = config.icon;
   const hasTimer = (toast.duration ?? 0) > 0;
@@ -45,9 +45,11 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
   const [touchHeld, setTouchHeld] = useState(false);
   const [focusWithin, setFocusWithin] = useState(false);
   const [clickedOpen, setClickedOpen] = useState(false);
-  const [entered, setEntered] = useState(false);
   const [isTruncated, setIsTruncated] = useState(false);
-  const [fullHeight, setFullHeight] = useState(0);
+  // The full message height is only read when the toast opens, so it is a
+  // measurement, not render state: keeping it in a ref costs no render pass
+  // when the toast mounts.
+  const fullHeightRef = useRef(0);
   // `drag` is null at rest. While set it holds the live pointer offset; on
   // release it becomes either {x:0,y:0} (snap back) or a flung-out offset.
   const [drag, setDrag] = useState(null);
@@ -64,9 +66,15 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
 
   // A stalled animation timeline must not leave the toast transparent for its
   // whole life. Dropping the entrance animation after a wall-clock beat puts
-  // the resting (visible) styles back even when no animation frame ran.
+  // the resting (visible) styles back even when no animation frame ran. The
+  // attribute is written straight to the node: this is a CSS switch, and a
+  // state update here re-rendered the toast in the middle of its entrance.
   useEffect(() => {
-    const timer = setTimeout(() => setEntered(true), M3_TIME.surfaceEnter + 80);
+    const el = rootRef.current;
+    const timer = setTimeout(
+      () => el?.setAttribute("data-entered", "true"),
+      M3_TIME.surfaceEnter + 80,
+    );
     return () => clearTimeout(timer);
   }, []);
 
@@ -122,7 +130,7 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
     const el = msgRef.current;
     if (!el) return;
     const full = el.scrollHeight;
-    setFullHeight(full);
+    fullHeightRef.current = full;
     setIsTruncated(full > TRUNCATION_THRESHOLD_PX);
   }, [toast.message, isTruncated]);
 
@@ -208,16 +216,19 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
   };
 
   const dragDistance = drag ? Math.hypot(drag.x, drag.y) : 0;
-  const dragStyle = {
-    transform: `translate3d(${drag?.x ?? 0}px, ${drag?.y ?? 0}px, 0)`,
-    ...(drag
-      ? { opacity: swipedOut ? 0 : Math.max(0.35, 1 - dragDistance / 260) }
-      : {}),
-    // motion-scan: ignore-next-line -- the drag snap-back uses the M3 JS constants
-    transition: snapping && !motionIsInstant()
-      ? `transform ${SNAP_BACK_MS}ms ${M3_EASING.emphasizedDecelerate}, opacity ${SNAP_BACK_MS}ms ${M3_EASING.standard}`
-      : "none",
-  };
+  // Only a gesture writes a transform. At rest the toast has none, so mounting
+  // one does not promote a compositing layer just to sit still; the entrance
+  // recipe moves it with the independent `translate` property instead.
+  const dragStyle = drag
+    ? {
+        transform: `translate3d(${drag.x}px, ${drag.y}px, 0)`,
+        opacity: swipedOut ? 0 : Math.max(0.35, 1 - dragDistance / 260),
+        // motion-scan: ignore-next-line -- the drag snap-back uses the M3 JS constants
+        transition: snapping && !motionIsInstant()
+          ? `transform ${SNAP_BACK_MS}ms ${M3_EASING.emphasizedDecelerate}, opacity ${SNAP_BACK_MS}ms ${M3_EASING.standard}`
+          : "none",
+      }
+    : undefined;
 
   return (
     <div
@@ -236,7 +247,6 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
         isTruncated && "cursor-pointer",
       )}
       data-state={toast.exiting ? "closed" : "open"}
-      data-entered={entered ? "true" : undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={finishDrag}
@@ -299,7 +309,7 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
       <div className="flex-1 min-w-0">
         <div
           className="m-clamp min-w-0 overflow-hidden"
-          style={{ maxHeight: expanded ? (fullHeight ? `${fullHeight}px` : "none") : COLLAPSED_H }}
+          style={{ maxHeight: expanded ? (fullHeightRef.current ? `${fullHeightRef.current}px` : "none") : COLLAPSED_H }}
         >
           <p ref={msgRef} className="font-mono text-sm text-primary leading-snug">
             {toast.message}
@@ -371,7 +381,7 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
   );
 }
 
-Toast.propTypes = {
+ToastView.propTypes = {
   toast: PropTypes.shape({
     id: PropTypes.number.isRequired,
     type: PropTypes.oneOf(["success", "error", "info"]).isRequired,
@@ -388,6 +398,16 @@ Toast.propTypes = {
   onPause: PropTypes.func.isRequired,
   onResume: PropTypes.func.isRequired,
 };
+
+// Adding or dismissing one toast replaces the list, so a plain component would
+// re-render every toast in the stack while the exiting row is mid-fold. The
+// toast objects keep their identity, and the three callbacks are stable, so
+// memo leaves the untouched toasts alone.
+const Toast = memo(ToastView);
+Toast.displayName = "Toast";
+// memo() does not carry the inner component's propTypes, and dev-time checks
+// read them from the element type.
+/** @type {any} */ (Toast).propTypes = ToastView.propTypes;
 
 export default function Toaster() {
   const { dismissToast, pauseToast, resumeToast } = useToast();

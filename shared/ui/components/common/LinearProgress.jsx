@@ -96,8 +96,8 @@ export default function LinearProgress({
         className,
       )}
     >
-      <div className="m-progress-bar m-progress-bar-1 absolute bottom-0 top-0 h-full bg-accent" />
-      <div className="m-progress-bar m-progress-bar-2 absolute bottom-0 top-0 h-full bg-accent" />
+      <div className="m-progress-bar-1 m-progress-bar absolute bottom-0 top-0 h-full bg-accent" />
+      <div className="m-progress-bar-2 m-progress-bar absolute bottom-0 top-0 h-full bg-accent" />
     </div>
   );
 }

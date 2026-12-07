@@ -9,8 +9,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** @param {string[]} items */
-function List({ items, layout, revision }) {
+/**
+ * A list whose boxes follow the DOM. Each row is 10x10 at `index * 20`, read
+ * from its position in the parent at the moment of the read, so reordering
+ * the items really moves them (a stub keyed by item would never move).
+ *
+ * @param {{ items: string[], revision: unknown, probe?: { reads: number } }} props
+ */
+function List({ items, revision, probe }) {
   const ref = useRef(null);
   useFlipList(ref, revision);
   return (
@@ -22,15 +28,25 @@ function List({ items, layout, revision }) {
           data-testid={`item-${item}`}
           ref={(node) => {
             if (!node) return;
-            const rect = layout[item] || { left: 0, top: 0, width: 10, height: 10 };
-            node.getBoundingClientRect = () => ({
-              ...rect,
-              right: rect.left + rect.width,
-              bottom: rect.top + rect.height,
-              x: rect.left,
-              y: rect.top,
-              toJSON: () => {},
-            });
+            node.getBoundingClientRect = () => {
+              if (probe) probe.reads += 1;
+              const index = node.parentElement
+                ? Array.prototype.indexOf.call(node.parentElement.children, node)
+                : 0;
+              const left = 0;
+              const top = index * 20;
+              return {
+                left,
+                top,
+                width: 10,
+                height: 10,
+                right: left + 10,
+                bottom: top + 10,
+                x: left,
+                y: top,
+                toJSON: () => {},
+              };
+            };
           }}
         />
       ))}
@@ -53,12 +69,7 @@ describe("useFlipList", () => {
   it("records positions on the first render without animating first paint", () => {
     const animate = stubAnimate(() => ({ cancel: () => {} }));
 
-    const layout = {
-      a: { left: 0, top: 0, width: 10, height: 10 },
-      b: { left: 0, top: 20, width: 10, height: 10 },
-    };
-
-    render(<List items={["a", "b"]} layout={layout} revision="ab" />);
+    render(<List items={["a", "b"]} revision="ab" />);
     expect(animate).not.toHaveBeenCalled();
   });
 
@@ -69,15 +80,10 @@ describe("useFlipList", () => {
       return { cancel: () => {} };
     });
 
-    const layout = {
-      a: { left: 0, top: 0, width: 10, height: 10 },
-      b: { left: 0, top: 20, width: 10, height: 10 },
-    };
-
-    const { rerender } = render(<List items={["a", "b"]} layout={layout} revision="ab" />);
+    const { rerender } = render(<List items={["a", "b"]} revision="ab" />);
     animations.length = 0;
 
-    rerender(<List items={["b", "a"]} layout={layout} revision="ba" />);
+    rerender(<List items={["b", "a"]} revision="ba" />);
 
     expect(animate).toHaveBeenCalledTimes(2);
     const translations = animations.map((entry) => entry.keyframes[0].translate);
@@ -85,18 +91,34 @@ describe("useFlipList", () => {
     expect(animations[0].options).toMatchObject({ fill: "none" });
   });
 
+  it("reads every row's box before it starts the first animation", () => {
+    // Starting an animation invalidates style, so a box read after it makes the
+    // browser lay the list out again. The hook must finish measuring first.
+    const probe = { reads: 0 };
+    const readsAtAnimate = [];
+    stubAnimate(() => {
+      readsAtAnimate.push(probe.reads);
+      return { cancel: () => {} };
+    });
+
+    const { rerender } = render(<List items={["a", "b", "c"]} revision="abc" probe={probe} />);
+    probe.reads = 0;
+
+    rerender(<List items={["c", "b", "a"]} revision="cba" probe={probe} />);
+
+    expect(readsAtAnimate.length).toBeGreaterThan(0);
+    expect(new Set(readsAtAnimate)).toEqual(new Set([3]));
+    expect(probe.reads).toBe(3);
+  });
+
   it("does not animate when motion is off", () => {
     const animate = stubAnimate(() => ({ cancel: () => {} }));
-    const layout = {
-      a: { left: 0, top: 0, width: 10, height: 10 },
-      b: { left: 0, top: 20, width: 10, height: 10 },
-    };
 
-    const { rerender } = render(<List items={["a", "b"]} layout={layout} revision="ab" />);
+    const { rerender } = render(<List items={["a", "b"]} revision="ab" />);
     document.documentElement.dataset.motion = "off";
     animate.mockClear();
 
-    rerender(<List items={["b", "a"]} layout={layout} revision="ba" />);
+    rerender(<List items={["b", "a"]} revision="ba" />);
     expect(animate).not.toHaveBeenCalled();
   });
 });

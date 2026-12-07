@@ -57,7 +57,7 @@ export default function SlideCollapse({ show, gap = "0.5rem", axis = "x", childr
       }
       inert={open ? undefined : true}
     >
-      <div className={vertical ? "min-h-0 overflow-hidden" : "min-w-0 overflow-hidden"}>
+      <div className={vertical ? "min-h-0 overflow-clip" : "min-w-0 overflow-clip"}>
         {lastChildren.current}
       </div>
     </div>

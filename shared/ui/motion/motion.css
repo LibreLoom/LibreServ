@@ -75,35 +75,24 @@
   --m3-duration-direct: var(--m3-duration-medium3);
   --m3-duration-switch: 240ms;
 
-  /* The theme fade is the one long colour change: a registered palette
-     variable interpolates once on the root, so every surface follows without
-     a per-element transition. 1.5s is deliberate, not a job animation. */
-  --m3-duration-theme: 1500ms;
+  /* The theme fade: one full-screen layer of the old page colour, faded out
+     over the new palette by ThemeContext. 250ms is a surface effect, not a job
+     animation. */
+  --m3-duration-theme: 250ms;
   --m3-easing-theme: cubic-bezier(0.215, 0.61, 0.355, 1);
 }
 
-/* A theme change interpolates the registered palette variables on the root.
-   Apps that register @property get the fade; apps that do not change
-   instantly. data-no-theme-transition holds the first paint still, and
-   data-theme-transitioning keeps each element's own transitions out of the
-   variable fade. */
-html {
-  transition: --primary var(--m3-duration-theme) var(--m3-easing-theme),
-    --secondary var(--m3-duration-theme) var(--m3-easing-theme),
-    --accent var(--m3-duration-theme) var(--m3-easing-theme);
-}
-
-html[data-no-theme-transition] {
-  transition: none !important;
-}
-
-html[data-theme-transitioning] * {
-  transition-property: transform, opacity, max-height, max-width, width, height,
-    left, top, right, bottom, margin, padding, font-size, scale, rotate,
-    translate, visibility, grid-template-columns, grid-template-rows, gap,
-    flex-grow, flex-shrink, flex-basis, aspect-ratio, outline-width,
-    border-width, border-spacing, letter-spacing, line-height, word-spacing,
-    z-index, order !important;
+/* A theme change is one coordinated fade, never a per-element cascade: the
+   palette values swap in a single frame behind this layer, and only its
+   opacity animates. The component (ThemeContext) creates it, sets the old page
+   colour, swaps the palette and runs the fade; reduced motion and a live
+   colour edit (`data-no-theme-transition`) swap without it. */
+[data-theme-veil] {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  pointer-events: none;
+  will-change: opacity;
 }
 
 @layer components {
@@ -365,7 +354,7 @@ html[data-theme-transitioning] * {
   /* A decoration that is allowed to take its time (the not-found moon line). */
   .m-slow-fade {
     transition: opacity var(--m3-duration-long4) var(--m3-easing-standard),
-      transform var(--m3-duration-long4) var(--m3-easing-standard);
+      translate var(--m3-duration-long4) var(--m3-easing-standard);
   }
 
   /* A dock that lifts above another bar. */
@@ -386,7 +375,11 @@ html[data-theme-transitioning] * {
       opacity var(--m3-duration-feedback) var(--m3-easing-standard);
   }
 
-  /* A search field that widens when it is in use. */
+  /* A search field that widens when it is in use. The field itself is the flex
+     row's free space, so its width is layout-determined; the element that
+     actually changes size is the slot whose definite width sits next to it
+     (PhotosToolbar's index chip: `max-content` against `0`, with
+     `interpolate-size: allow-keywords` so the keyword pair interpolates). */
   .m-flex-resize {
     transition: flex-grow var(--m3-duration-page) var(--m3-easing-emphasized-decelerate),
       width var(--m3-duration-page) var(--m3-easing-emphasized-decelerate);
@@ -891,7 +884,7 @@ html[data-theme-transitioning] * {
   }
 
   /* A theme change is colour only, and reduced motion makes it instant. */
-  html {
-    transition: none;
+  [data-theme-veil] {
+    display: none;
   }
 }

@@ -72,8 +72,8 @@ export default function LoadingBar() {
       className={getClassName()}
       style={{ display: "none" }}
     >
-      <div className="m-progress-bar m-progress-bar-1 absolute left-0 top-0 bottom-0 h-full bg-[var(--color-accent)]" />
-      <div className="m-progress-bar m-progress-bar-2 absolute left-0 top-0 bottom-0 h-full bg-[var(--color-accent)]" />
+      <div className="m-progress-bar-1 m-progress-bar absolute left-0 top-0 bottom-0 h-full bg-[var(--color-accent)]" />
+      <div className="m-progress-bar-2 m-progress-bar absolute left-0 top-0 bottom-0 h-full bg-[var(--color-accent)]" />
     </div>
   );
 }

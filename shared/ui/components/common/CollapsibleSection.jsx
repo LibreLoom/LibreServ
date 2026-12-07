@@ -80,7 +80,11 @@ export default function CollapsibleSection({
         className="m-expand"
         data-open={open ? "true" : "false"}
       >
-        <div className="min-h-0 overflow-hidden">
+        {/* `overflow: clip`, not `hidden`: the recipe clips the panel, and a
+            scroll container here would be a second scroller inside every
+            page's scroller (and could be scrolled by focus, shifting the
+            content permanently). */}
+        <div className="min-h-0 overflow-clip">
           <div className={pill ? "px-3 pb-2" : "pt-2 pl-6"}>
             {children}
           </div>

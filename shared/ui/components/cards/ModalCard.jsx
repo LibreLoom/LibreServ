@@ -119,12 +119,22 @@ export default function ModalCard({
     outerRef.current = node;
   }, [outerRef]);
 
+  // Refs, not deps: this callback is handed to the dialog body and the footer,
+  // and both are memoized on its identity. If it changed when `userClosing`
+  // flips, every function child would rebuild its whole subtree on the first
+  // frame of the exit (and the footer on every state flip), which is precisely
+  // the frame that must stay cheap.
+  const openRef = useRef(open);
+  openRef.current = open;
+  const userClosingRef = useRef(userClosing);
+  userClosingRef.current = userClosing;
+
   const handleClose = useCallback(() => {
-    if (!open || userClosing) return;
+    if (!openRef.current || userClosingRef.current) return;
     haptic("light");
     onCloseStartRef.current?.();
     setUserClosing(true);
-  }, [open, userClosing]);
+  }, []);
 
   // A new open clears the local close and starts the scroll guard again.
   useEffect(() => {
@@ -175,6 +185,14 @@ export default function ModalCard({
     if (!present || loading) return null;
     return typeof children === "function" ? children({ close: handleClose }) : children;
   }, [present, loading, children, handleClose]);
+
+  // Same reasoning as `content`: a function footer is the dialog's own
+  // furniture (the filter sheet's Clear all / Apply), so a scroll-flag flip or
+  // the start of the exit must not rebuild it either.
+  const footerContent = useMemo(() => {
+    if (!present || !footer) return null;
+    return typeof footer === "function" ? footer({ close: handleClose }) : footer;
+  }, [present, footer, handleClose]);
 
   // Ctrl+Enter (⌘+Enter on Mac) sends the dialog's form from anywhere in it —
   // the way to submit from a multi-line box, where Enter starts a new line.
@@ -383,9 +401,9 @@ export default function ModalCard({
                   content
                 )}
 
-                {footer && (
+                {footerContent && (
                   <div className="mt-4">
-                    {typeof footer === "function" ? footer({ close: handleClose }) : footer}
+                    {footerContent}
                   </div>
                 )}
               </Card>
