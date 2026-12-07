@@ -33,5 +33,8 @@ export default defineConfig({
     ignoreHTTPSErrors: true,
     viewport: { width: 1280, height: 800 },
     launchOptions: { args: SOFTWARE ? [] : GPU_ARGS },
+    // A trigger whose selector never matches should fail that case, not wait
+    // for the two-hour test timeout and take the rest of the suite with it.
+    actionTimeout: 20_000,
   },
 });

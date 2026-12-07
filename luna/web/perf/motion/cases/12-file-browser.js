@@ -237,8 +237,14 @@ export default [
     settle: 900,
     ms: 900,
     async trigger(page) {
-      // The row carries the path; a text filter over 5,000 links is expensive.
-      await page.locator('li[data-file-path="notes.txt"] a').first().dispatchEvent("click");
+      // The row's data-file-path is the full path (Documents/notes.txt), and
+      // the Documents folder is small, so a text filter on rows is cheap.
+      await page
+        .locator("li[data-file-path]", { hasText: "notes.txt" })
+        .first()
+        .locator("a")
+        .first()
+        .dispatchEvent("click");
     },
   },
   {
