@@ -35,6 +35,18 @@ Each result row carries the frame p50/p95/max, missed frames, the longest task,
 layout and style counts, and every animation seen with its recipe, properties
 and target size. Results: `luna/perf/results/web-motion-*.json`.
 
+## Environment
+
+Measured on an 8-core Intel i7-1185G7 with the host's Intel Iris Xe GPU
+(Chromium 156 through ANGLE), 1280×800, against the fake lunad in the page.
+The GPU matters: headless Chromium otherwise falls back to SwiftShader, where
+a masked moving layer costs several times what it does on any real device. Both
+rasters are available (`LUNA_MOTION_SOFTWARE=1`), and a failure that only shows
+up in software is reported as a rasterizer limit, not as a defect.
+
+The reference device for Luna is much slower than this machine, so the pass
+also runs at 4× CPU throttle (CDP), which is the slow-hardware tier.
+
 ## Tiers
 
 - **Dev server** (`npm run dev`): StrictMode and unminified React, used for
@@ -42,7 +54,9 @@ and target size. Results: `luna/perf/results/web-motion-*.json`.
 - **Production bundle with the fake** (`npm run perf:motion:build` +
   `perf:motion:serve`): the numbers of record. `vite build` always resolves
   `import.meta.env.DEV` to false, which strips the dev-only fake; the perf
-  config re-enables it for this build only. It is never used by `npm run build`
+  config re-enables it for this build only. It also aliases `agentation`, the
+  dev toolbar, to nothing: its route timers measured 88–164 ms per navigation
+  and landed inside the page-enter frames. It is never used by `npm run build`
   or a release.
 - **CPU throttle** 1x and 4x (CDP). 4x is the slow-hardware tier.
 

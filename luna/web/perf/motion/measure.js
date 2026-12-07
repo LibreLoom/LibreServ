@@ -27,7 +27,9 @@ export function scenarioUrl({ id, url = "/" }) {
   const cut = url.indexOf("#");
   const base = cut === -1 ? url : url.slice(0, cut);
   const hash = cut === -1 ? "" : url.slice(cut);
-  return `${base}${base.includes("?") ? "&" : "?"}__mock=${encodeURIComponent(id)}${hash}`;
+  // `__nopersist`: do not let the fake serialise its world to sessionStorage
+  // while we measure (a big world is a 169-326ms write inside the window).
+  return `${base}${base.includes("?") ? "&" : "?"}__mock=${encodeURIComponent(id)}&__nopersist=1${hash}`;
 }
 
 /** @param {number[]} values */
@@ -44,6 +46,14 @@ function stats(values) {
 }
 
 const round = (value) => Math.round(value * 10) / 10;
+
+/** Properties that re-lay out the page every frame (see properties.mjs). */
+const LAYOUT_PROPERTIES = new Set([
+  "width", "height", "min-height", "max-height", "max-width", "min-width",
+  "grid-template-rows", "grid-template-columns", "margin", "margin-top",
+  "margin-bottom", "margin-left", "margin-right", "padding", "bottom", "top",
+  "left", "right", "flex-grow", "flex-basis", "font-size", "border-width",
+]);
 
 /** @param {import("@playwright/test").CDPSession} cdp */
 async function metrics(cdp) {
@@ -167,6 +177,9 @@ export async function measureCase(page, cdp, kase) {
         duration: animation.duration,
         target: `${animation.target.tag}.${String(animation.target.cls).split(/\s+/).slice(0, 2).join(".")} ${animation.target.w}x${animation.target.h}`,
       })),
+      layout_animations: raw.animations.filter((animation) =>
+        (animation.properties || []).some((property) => LAYOUT_PROPERTIES.has(property)),
+      ).length,
       recipes: [...new Set(raw.animations.map((animation) => animation.recipe).filter(Boolean))],
       page_errors: pageErrors,
       status: failures.length === 0 ? "pass" : "fail",

@@ -38,6 +38,8 @@ export function keepWorld(control, scenarioId, { delay = SAVE_DELAY_MS } = {}) {
 /** Returns true when the fake took over. */
 export function bootMock() {
   const { id, fresh } = activeScenario();
+  // Read before the address is cleaned up below.
+  const noPersist = new URLSearchParams(window.location.search).has("__nopersist");
   if (!id) return false;
   const scenario = scenarioById(id);
   if (!scenario) {
@@ -48,6 +50,7 @@ export function bootMock() {
   const url = new URL(window.location.href);
   if (url.searchParams.has("__mock")) {
     url.searchParams.delete("__mock");
+    url.searchParams.delete("__nopersist");
     window.history.replaceState(null, "", url.pathname + url.search + url.hash);
   }
   if (scenario.theme) {
@@ -70,7 +73,12 @@ export function bootMock() {
     for (const f of scenario.faults || []) control.addFault(f);
     if (scenario.restart) control.restartServer(0, scenario.restart);
   }
-  control.saveNow = keepWorld(control, id);
+  // Persisting the world keeps a scenario alive across a full page load, which
+  // the gallery and manual testing need. The animation pass does not: a
+  // 30,000-photo world is a multi-megabyte sessionStorage write that lands
+  // inside the frames being measured (169-326ms). `__nopersist` turns just the
+  // saving off; nothing else about the fake changes.
+  control.saveNow = noPersist ? () => {} : keepWorld(control, id);
   showFakeBadge(id);
   return true;
 }
