@@ -62,78 +62,70 @@ software is reported as a rasterizer limit, not as a defect.
 
 ## Results at 1× (production bundle, GPU)
 
-**288 cases across all 32 groups: 261 pass every budget, 19 fail, 8 are
+**288 cases across all 32 groups: 265 pass every budget, 15 fail, 8 are
 documented skips, 0 errors.**
 
-| Group | Cases | Pass | Fail | Skip | Worst frame | Worst task |
-|---|---|---|---|---|---|---|
-| 03 menus/tooltips | 12 | 12 | 0 | 0 | 16.8ms | 0ms |
-| 07 navbar/rail | 9 | 9 | 0 | 0 | 16.8ms | 0ms |
-| 08 folding panels | 18 | 18 | 0 | 0 | 33.3ms | 0ms |
-| 09 typing/FLIP | 7 | 7 | 0 | 0 | 16.8ms | 0ms |
-| 16 photos timeline | 10 | 9 | 1 | 0 | 50ms | 0ms |
-| 18 photos selection | 13 | 12 | 1 | 0 | 100ms | 95ms |
-| 23 settings shell | 8 | 8 | 0 | 0 | 33.4ms | 0ms |
-| 24 settings cards | 6 | 6 | 0 | 0 | 16.8ms | 0ms |
-| 25 setup | 10 | 10 | 0 | 0 | 16.8ms | 0ms |
-| 27 recovery | 9 | 8 | 1 | 0 | 66.6ms | 88ms |
-| 29 mailbak | 6 | 6 | 0 | 0 | 16.8ms | 0ms |
-| 30 viewers | 6 | 4 | 0 | 2 | 33.4ms | 0ms |
-| 31 canvas | 7 | 2 | 3 | 2 | 2233.3ms | 2236ms |
-| 32 theme | 3 | 3 | 0 | 0 | 16.8ms | 0ms |
-| controls | 6 | 6 | 0 | 0 | 16.8ms | 0ms |
-| dashboard | 10 | 9 | 0 | 1 | 16.8ms | 0ms |
-| dialogs | 6 | 6 | 0 | 0 | 16.8ms | 0ms |
-| drives | 9 | 9 | 0 | 0 | 16.8ms | 0ms |
-| file browser | 10 | 8 | 1 | 1 | 33.4ms | 0ms |
-| file ops | 8 | 7 | 1 | 0 | 83.3ms | 68ms |
-| files shell | 16 | 15 | 1 | 0 | 66.7ms | 63ms |
-| forms | 18 | 10 | 7 | 1 | 166.7ms | 176ms |
-| lightbox | 9 | 9 | 0 | 0 | 50.1ms | 0ms |
-| maps | 8 | 8 | 0 | 0 | 33.4ms | 0ms |
-| progress | 3 | 3 | 0 | 0 | 16.8ms | 0ms |
-| search | 11 | 10 | 1 | 0 | 83.3ms | 84ms |
-| share/auth | 7 | 7 | 0 | 0 | 16.8ms | 0ms |
-| smoke | 3 | 3 | 0 | 0 | 16.8ms | 0ms |
-| spinners | 6 | 6 | 0 | 0 | 33.4ms | 0ms |
-| sqlite | 8 | 8 | 0 | 0 | 50ms | 0ms |
-| toasts | 7 | 7 | 0 | 0 | 16.8ms | 0ms |
-| ui primitives | 7 | 6 | 1 | 0 | 83.2ms | 72ms |
+Every group is fully green except the five below, which carry the 15 failures.
 
-### The 19 failures, by cause
+| Group | Cases | Pass | Fail | Skip |
+|---|---|---|---|---|
+| 03 menus/tooltips | 12 | 12 | 0 | 0 |
+| 07 navbar/rail | 9 | 9 | 0 | 0 |
+| 08 folding panels | 18 | 18 | 0 | 0 |
+| 09 typing/FLIP | 7 | 7 | 0 | 0 |
+| 16 photos timeline | 10 | 10 | 0 | 0 |
+| 23 settings shell | 8 | 8 | 0 | 0 |
+| 24 settings cards | 6 | 6 | 0 | 0 |
+| 25 setup | 10 | 10 | 0 | 0 |
+| 29 mailbak | 6 | 6 | 0 | 0 |
+| 32 theme | 3 | 3 | 0 | 0 |
+| controls | 6 | 6 | 0 | 0 |
+| dashboard | 10 | 9 | 0 | 1 |
+| dialogs | 6 | 6 | 0 | 0 |
+| drives | 9 | 9 | 0 | 0 |
+| maps | 8 | 8 | 0 | 0 |
+| progress | 3 | 3 | 0 | 0 |
+| share/auth | 7 | 7 | 0 | 0 |
+| smoke | 3 | 3 | 0 | 0 |
+| spinners | 6 | 6 | 0 | 0 |
+| sqlite | 8 | 8 | 0 | 0 |
+| toasts | 7 | 7 | 0 | 0 |
+| 18 photos selection | 13 | 12 | 1 | 0 |
+| 27 recovery | 9 | 8 | 1 | 0 |
+| file browser | 10 | 9 | 0 | 1 |
+| file ops | 8 | 7 | 1 | 0 |
+| files shell | 16 | 15 | 1 | 0 |
+| forms | 18 | 13 | 4 | 1 |
+| search | 11 | 10 | 1 | 0 |
+| ui primitives | 7 | 6 | 1 | 0 |
+| viewer | 12 | 10 | 1 | 1 |
+| viewers | 6 | 3 | 1 | 2 |
+| canvas | 7 | 2 | 3 | 2 |
 
-Every failure is an interaction whose **first commit** exceeds the 50 ms task
-budget or paints for two frames; in 14 of the 19 the pacing p95 is 16.8 ms —
-the animation itself is not where the missed frames are. None is a recipe
-animating a property it should not.
+### The 15 failures, by cause
+
+Every failure is an interaction whose first commit exceeds the 50 ms task
+budget, or one or two 33 ms frames. None is a recipe animating a property it
+should not: the pacing p95 is 16.8 ms in all five canvas/editor cases and in
+most of the rest.
 
 | Case | Longest task | Cause |
 |---|---|---|
-| `ui/smooth-resize-mount` | 80ms | the **fake** builds a 5,000-entry listing in-page (a real lunad serves it) |
-| `files/folder-open-big` | 76ms | same fake listing |
-| `canvas/diagram-open` | 2168ms | draw.io's `app.min.js` runs on Luna's main thread inside the same-origin iframe |
-| `canvas/mermaid-render` | 324ms | Mermaid laying out a 40-node diagram (one-shot, behind the spinner) |
-| `canvas/whiteboard-open` | 109ms | Excalidraw's first commit (third-party) |
+| `ui/smooth-resize-mount` | 81ms | the **fake** builds a 5,000-entry listing in-page |
+| `files/folder-open-big` | 66ms | same fake listing |
+| `canvas/diagram-open` | 2175ms | draw.io's `app.min.js` on Luna's main thread (same-origin iframe) |
+| `canvas/mermaid-render` | 329ms | Mermaid's 40-node layout (one-shot, behind the spinner) |
+| `canvas/whiteboard-open` | 110ms | Excalidraw's first commit (third-party) |
+| `viewers/epub-open` | 169ms | foliate's pagination (159ms of layout) |
 | `viewer/switch-file` | 95ms | CodeMirror building the next document |
-| `viewers/epub-open` | 160ms | foliate's binary-search pagination (150ms of layout) |
-| `forms-builder/open-builder` | 99ms | Motion's Reorder projection (`measureScroll`) on mount |
-| `forms-builder/tab-indicator` | 117ms | the responses page mount (60-row table + summaries) |
-| `forms-builder/response-summaries` | 92ms | the summary cards' first render |
-| `forms-builder/add-question` | 72ms | one card's mount plus the renumber pass |
-| `forms-builder/remove-question` | 50ms | the renumber pass |
-| `photos18/selection-enter` | 72ms | entering select mode updates 60 thumb cells |
-| `search/results-refine` | 59ms | the first slice of a replaced 100-row answer |
-| `file-ops/lift-above-selection` | 70ms | the photos timeline redraws 60 thumbs on a shift-click |
-| `lightbox/video` | 53ms | the video element's first mount |
-| `photos/filter-sheet-open` | 0ms | two 33ms frames mounting the filter sheet |
-| `photos18/toolbar-fold-out` | 0ms | two 33ms frames of the toolbar fold |
-| `sqlite/run-query` | 0ms | two 33ms frames drawing the 60-row result table |
-
-These are listed, not excused: each one is a place where a fast animation still
-*starts* late because the content around it mounts in one go, or because a
-third-party library does its work on the main thread. The owning group's
-report carries the profile and the options (virtualise, page the list, defer
-the mount behind the animation, move the work to a worker or another process).
+| `forms-builder/open-builder` | 89ms | the editor's own mount: `SlidePages`, the Yjs document, the first cards |
+| `forms-builder/add-question` | 66ms | one card's mount plus renumbering |
+| `forms-builder/tab-indicator` | 65ms | the Responses tab's first paint (table now 15 rows, summaries one frame later) |
+| `forms-builder/response-summaries` | 0ms | two 33 ms frames as the summary cards paint |
+| `search/results-refine` | 57ms | mounting the first rows of a replaced 100-row answer |
+| `photos18/selection-enter` | 65ms | the action bar's mount |
+| `file-ops/lift-above-selection` | 62ms | the photos timeline redraws its thumbs on a shift-click |
+| `27/phrase-replace-question` | 66ms | the signing path; the 84ms key derivation is prewarmed out of the click (start delay 18ms) |
 
 ## Results at 4× (sample)
 
@@ -290,10 +282,11 @@ CSS/text locator (`input[aria-label=…]`, `[role="radio"]:has-text(…)`,
 | The responses toolbar's trigger ran the accessibility engine in the window | `20-forms-builder.js` | 88ms task | **pass** (0ms) |
 | Selecting/filtering responses did the same | `20-forms-builder.js` | 56ms / 0ms | **pass** (0ms) |
 
-The remaining start-delay costs are now precisely named: nine are the app
-mounting content (form builder, responses page, 100-row search, select mode),
-two are the fake lunad's own listing, and six are third-party libraries
-(draw.io, Mermaid, Excalidraw, CodeMirror, foliate, the video element).
+The remaining start-delay costs are now precisely named: eight are the app
+mounting content (form builder, responses tab, 100-row search, the photos
+action bar, the timeline redraw, the phrase signing path), two are the fake
+lunad's own listing, and five are third-party libraries (draw.io, Mermaid,
+Excalidraw, CodeMirror, foliate).
 
 ## Phase three: structural changes
 
