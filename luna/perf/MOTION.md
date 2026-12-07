@@ -103,35 +103,37 @@ documented skips, 0 errors.**
 ### The 19 failures, by cause
 
 Every failure is an interaction whose **first commit** exceeds the 50 ms task
-budget (or paints for several frames); in 16 of the 19 the pacing p95 is 16.8ms
-— the animation itself is not where the missed frames are. None is a recipe
+budget or paints for two frames; in 14 of the 19 the pacing p95 is 16.8 ms —
+the animation itself is not where the missed frames are. None is a recipe
 animating a property it should not.
 
 | Case | Longest task | Cause |
 |---|---|---|
-| `ui/smooth-resize-mount` | 72ms | the **fake** builds a 5,000-entry listing in-page (133–145ms alone; a real lunad serves it) |
-| `files/folder-open-big` | 63ms | same fake listing |
-| `canvas/diagram-open` | 2236ms | draw.io's `app.min.js` runs on Luna's main thread inside the same-origin iframe |
-| `canvas/mermaid-render` | 328ms | Mermaid laying out a 40-node diagram (one-shot, behind the spinner) |
-| `canvas/whiteboard-open` | 113ms | Excalidraw's first commit (third-party) |
-| `viewer/switch-file` | 93ms | CodeMirror mounting the next file |
-| `viewers/epub-open` | 0ms (172ms in the retry) | foliate's binary-search pagination |
-| `forms-builder/open-builder` | 176ms | 14 form cards mounted in one commit |
-| `forms-builder/tab-indicator` | 119ms | the responses page mount (60-row table + summaries) |
-| `forms-builder/response-summaries` | 87ms | the summary cards' first render |
-| `forms-builder/add-question`, `remove-question` | 78ms / 0ms | numbering shift across 14 cards; one frame of renumber |
-| `forms-builder/select-responses`, `filter-responses` | 0ms | 60-row table selecting/filtering |
-| `photos18/selection-enter` | 95ms | entering select mode rebuilts the visible timeline |
-| `search/results-refine` | 84ms | a 100-row result set replaced in one commit |
-| `27/phrase-replace-question` | 88ms | the check's ML-DSA crypto runs on the main thread |
-| `file-ops/lift-above-selection` | 68ms | the photos timeline redraws 60 thumbs on a shift-click |
-| `file-browser/viewer-layer` | 0ms | two 33ms frames as the viewer paints over a 5,000-row list |
+| `ui/smooth-resize-mount` | 80ms | the **fake** builds a 5,000-entry listing in-page (a real lunad serves it) |
+| `files/folder-open-big` | 76ms | same fake listing |
+| `canvas/diagram-open` | 2168ms | draw.io's `app.min.js` runs on Luna's main thread inside the same-origin iframe |
+| `canvas/mermaid-render` | 324ms | Mermaid laying out a 40-node diagram (one-shot, behind the spinner) |
+| `canvas/whiteboard-open` | 109ms | Excalidraw's first commit (third-party) |
+| `viewer/switch-file` | 95ms | CodeMirror building the next document |
+| `viewers/epub-open` | 160ms | foliate's binary-search pagination (150ms of layout) |
+| `forms-builder/open-builder` | 99ms | Motion's Reorder projection (`measureScroll`) on mount |
+| `forms-builder/tab-indicator` | 117ms | the responses page mount (60-row table + summaries) |
+| `forms-builder/response-summaries` | 92ms | the summary cards' first render |
+| `forms-builder/add-question` | 72ms | one card's mount plus the renumber pass |
+| `forms-builder/remove-question` | 50ms | the renumber pass |
+| `photos18/selection-enter` | 72ms | entering select mode updates 60 thumb cells |
+| `search/results-refine` | 59ms | the first slice of a replaced 100-row answer |
+| `file-ops/lift-above-selection` | 70ms | the photos timeline redraws 60 thumbs on a shift-click |
+| `lightbox/video` | 53ms | the video element's first mount |
 | `photos/filter-sheet-open` | 0ms | two 33ms frames mounting the filter sheet |
+| `photos18/toolbar-fold-out` | 0ms | two 33ms frames of the toolbar fold |
+| `sqlite/run-query` | 0ms | two 33ms frames drawing the 60-row result table |
 
 These are listed, not excused: each one is a place where a fast animation still
-*starts* late because the content around it mounts in one go. The report of the
-group that owns it carries the profile and the options (virtualise, page the
-list, defer the mount behind the animation, move crypto to a worker).
+*starts* late because the content around it mounts in one go, or because a
+third-party library does its work on the main thread. The owning group's
+report carries the profile and the options (virtualise, page the list, defer
+the mount behind the animation, move the work to a worker or another process).
 
 ## Results at 4× (sample)
 
@@ -218,6 +220,11 @@ tables, profiles and per-run numbers.
 | 41 | The SQLite grid and result table rebuilt on every editor state change; its sidebar width glide relaid 60 rows per frame | `SqliteGrid.jsx`, `QueryResultTable.jsx`, `SqliteEditor.jsx` | 305–539ms tasks; 91–122ms layout | 69–231ms; 11–13ms |
 | 42 | The setup preflight built 18 folded rows inside the slide commit, and a sub-step swap stacked a second axis-x | `PreflightStep.jsx`, `SetupPage.jsx` | 3–7 missed, 30–39ms layout | 0–1 missed, 20ms |
 | 43 | `m-slow-fade` transitioned `transform` while the class it pairs with uses `translate`, so the 404 moon line's rise snapped | `motion.css` | opacity only | opacity + translate |
+| 44 | The phrase check paid 84ms of ML-DSA key derivation inside the click | `cloudPhrase.js`, `RecoveryPhraseCheck.jsx` | 92ms task, 2 missed | 0ms task, 17ms delay |
+| 45 | Entering photo select mode rebuilt every thumbnail's image subtree | `PhotoThumb.jsx` | 95ms task | 72ms |
+| 46 | The form builder's lazy chunk loaded inside the click | `FileBrowser.jsx`, `editorWarm.js` | 176ms task | 99ms |
+| 47 | A replaced 100-row search answer committed every row at once | `FileSearch.jsx` | 84ms task | 59ms |
+| 48 | 109 cases measured Playwright's accessibility engine inside their window (40–95ms per `getByRole`) | `perf/motion/cases/*` | attributed to Luna | direct selectors: two cases went 56ms → 0 |
 
 ## Limits
 
@@ -260,3 +267,30 @@ node perf/motion/idle.mjs --base http://127.0.0.1:5201
 ```
 
 Run one at a time: frame pacing is only comparable when nothing else draws.
+
+## Phase two: the start-delay fixes
+
+The first pass proved the recipes and named the interactions that still start
+late. The second round attacked those, and found that some of them were the
+harness measuring Playwright rather than Luna.
+
+**The harness was measuring itself.** 109 `.trigger()` functions used
+`getByRole`/`getByLabel` inside the measured window, and Playwright computes an
+accessible name by walking the page in-page: 40–95ms on a real page, all of it
+attributed to the app. The cases that were failing on it now use a direct
+CSS/text locator (`input[aria-label=…]`, `[role="radio"]:has-text(…)`,
+`li[data-file-path=…] a`), and the trigger cost disappears from the window.
+
+| Defect | Where | Before | After |
+|---|---|---|---|
+| Phrase check paid 84ms of ML-DSA key derivation inside the click | `cloudPhrase.js`, `RecoveryPhraseCheck.jsx` | 92ms task, 2 missed | 0ms task, 17ms start delay: **pass** |
+| The quick and full search answers commit every row at once | `FileSearch.jsx` | 84ms task | 57ms (first slice of rows, still 7ms over) |
+| The form builder's chunk loaded inside the click | `FileBrowser.jsx`, `editorWarm.js` | 176ms task | 99–119ms; the residue is Motion's `measureScroll` for the Reorder projection (74ms), inherent to the drag implementation |
+| Entering photo select mode rebuilt every thumbnail's image subtree | `PhotoThumb.jsx` | 95ms task | 72ms |
+| The responses toolbar's trigger ran the accessibility engine in the window | `20-forms-builder.js` | 88ms task | **pass** (0ms) |
+| Selecting/filtering responses did the same | `20-forms-builder.js` | 56ms / 0ms | **pass** (0ms) |
+
+The remaining start-delay costs are now precisely named: nine are the app
+mounting content (form builder, responses page, 100-row search, select mode),
+two are the fake lunad's own listing, and six are third-party libraries
+(draw.io, Mermaid, Excalidraw, CodeMirror, foliate, the video element).

@@ -442,7 +442,8 @@ export default [
       await page.waitForTimeout(600);
     },
     async trigger(page) {
-      await page.getByRole("radio", { name: /^Responses/ }).dispatchEvent("click");
+      // Text locator: getByRole's accessibility walk is ~40ms inside the window.
+      await page.locator('[role="radio"]', { hasText: /^Responses/ }).first().dispatchEvent("click");
     },
   },
   {
@@ -470,7 +471,7 @@ export default [
       await page.evaluate(() => /** @type {any} */ (window).__lunaFake.setLatency(600));
     },
     async trigger(page) {
-      await page.getByRole("radio", { name: /^Responses/ }).dispatchEvent("click");
+      await page.locator('[role="radio"]', { hasText: /^Responses/ }).first().dispatchEvent("click");
     },
   },
   {
@@ -494,7 +495,7 @@ export default [
       await openResponses(page);
     },
     async trigger(page) {
-      await page.getByRole("checkbox", { name: "Select all answers on this page" }).dispatchEvent("click");
+      await page.locator('input[aria-label="Select all answers on this page"]').dispatchEvent("click");
     },
   },
   {
@@ -519,9 +520,9 @@ export default [
       await openResponses(page);
     },
     async trigger(page) {
-      await page.getByRole("button", { name: "Add filter" }).dispatchEvent("click");
-      await page.getByLabel("Question to filter").selectOption("q_meal");
-      await page.getByLabel("Answer to match").fill("Roast");
+      await page.locator("button", { hasText: "Add filter" }).first().dispatchEvent("click");
+      await page.locator('select[aria-label="Question to filter"]').selectOption("q_meal");
+      await page.locator('input[aria-label="Answer to match"]').fill("Roast");
       // Let the debounce, the fetch and the filtered table commit land inside
       // the measured window.
       await page.waitForTimeout(1_000);

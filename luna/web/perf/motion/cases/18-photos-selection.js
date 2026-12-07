@@ -66,7 +66,9 @@ export default [
     settle: 1000,
     ms: 700,
     async trigger(page) {
-      await page.getByRole("button", { name: "Select", exact: true }).first().dispatchEvent("click");
+      // A text locator, not getByRole: the role engine's accessibility walk
+      // runs inside the measured window (~50ms on this page).
+      await page.locator("button", { hasText: /^Select$/ }).first().dispatchEvent("click");
     },
   },
 

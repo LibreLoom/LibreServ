@@ -237,7 +237,8 @@ export default [
     settle: 900,
     ms: 900,
     async trigger(page) {
-      await page.getByRole("link", { name: "notes.txt", exact: true }).first().dispatchEvent("click");
+      // The row carries the path; a text filter over 5,000 links is expensive.
+      await page.locator('li[data-file-path="notes.txt"] a').first().dispatchEvent("click");
     },
   },
   {
