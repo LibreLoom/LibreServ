@@ -52,7 +52,9 @@ const results = [];
 
 test.describe("motion", () => {
   test.describe.configure({ mode: "serial" });
-  test.setTimeout(90_000);
+  // One test runs every case (and every repeat); a full pass of ~120 cases
+  // takes far longer than the default timeout.
+  test.setTimeout(45 * 60_000);
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
   test.beforeAll(async () => {
@@ -64,6 +66,7 @@ test.describe("motion", () => {
     const report = {
       run: RUN_ID,
       base_url: process.env.LUNA_MOTION_BASE_URL || "http://127.0.0.1:5199",
+      raster: process.env.LUNA_MOTION_SOFTWARE === "1" ? "software (SwiftShader)" : "gpu (ANGLE)",
       cpu_throttle: CPU_THROTTLE,
       budgets: BUDGET,
       cases: results,

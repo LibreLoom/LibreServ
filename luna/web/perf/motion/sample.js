@@ -172,10 +172,11 @@ export function sampleInPage(ms) {
       last = now;
       frame += 1;
       const elapsed = now - start;
-      // Three samples in the window: start, just past the entrance's first
-      // half, and the end. Enough to catch Motion's own animations without
-      // making the probe part of the cost.
-      if (frame === 2 || (frame > 2 && elapsed > ms * 0.35 && frame % 6 === 0)) collect();
+      // Poll often enough to catch a 150ms Web Animation, but back off when
+      // many animations are live: getAnimations() itself gets expensive in the
+      // hundreds, and a probe that costs 10ms would report its own stutter.
+      const pollEvery = seen.size > 24 ? 18 : 6;
+      if (frame === 2 || frame % pollEvery === 0) collect();
       if (elapsed < ms) {
         requestAnimationFrame(tick);
         return;

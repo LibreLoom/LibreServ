@@ -35,6 +35,14 @@ LUNA_MOTION_BASE_URL=http://127.0.0.1:5201 npm run perf:motion
 | `LUNA_MOTION_CPU` | 1 | CDP CPU throttle factor; 4 emulates a slow machine |
 | `LUNA_MOTION_SOFT` | — | `1` reports failures without failing the run |
 | `LUNA_MOTION_HEADED` | — | `1` shows the browser |
+| `LUNA_MOTION_SOFTWARE` | — | `1` forces SwiftShader; by default the host GPU is used through ANGLE |
+
+Headless Chromium defaults to SwiftShader (software rasterization), which
+makes every masked or large composited layer look much worse than on a real
+machine. The config passes `--use-gl=angle --use-angle=gl` when the host has a
+GPU, and records which raster was used in the result file. Measure both when a
+composited animation looks slow: if it is clean on the GPU and dirty in
+software, the recipe is fine and the device's rasterizer is the story.
 
 Results go to `luna/perf/results/web-motion-<run>.json` and
 `web-motion-latest.json` (gitignored). Each row carries the frame p50/p95/max,
@@ -122,4 +130,4 @@ the record of who proved what.
 | 29 | Mail backup | `luna/web/src/components/files/mailbak/*` | m-press-row, m-page-enter, m-spin, m-late | |
 | 30 | Document viewers | `luna/web/src/components/files/viewers/*`, `office/*`, `MarkdownTableEditor.jsx`, `markdownTables.css` | m-progress-scale, m-fade, m-late | js:epub-page-turn |
 | 31 | Whiteboard and canvases | `luna/web/src/components/files/whiteboard/*`, `diagram/*`, `MermaidDiagram.jsx`, `office` canvas | | js:whiteboard, js:excalidraw |
-| 32 | Motion system and global | `shared/ui/motion/*`, `luna/web/src/index.css`, `context/ThemeContext.jsx`, `dev/motionAudit.js` | (theme fade, reduced motion) | js:theme-transition |
+| 32 | Motion system and global | `shared/ui/motion/*`, `shared/ui/context/ThemeContext.jsx`, `luna/web/src/index.css`, `luna/web/src/dev/motionAudit.js` | (theme fade, reduced motion) | js:theme-transition |
