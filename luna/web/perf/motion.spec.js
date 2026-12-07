@@ -54,7 +54,7 @@ test.describe("motion", () => {
   test.describe.configure({ mode: "serial" });
   // One test runs every case (and every repeat); a full pass of ~120 cases
   // takes far longer than the default timeout.
-  test.setTimeout(45 * 60_000);
+  test.setTimeout(120 * 60_000);
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
   test.beforeAll(async () => {
@@ -93,6 +93,20 @@ test.describe("motion", () => {
   });
 
   test("cases", async ({ page, context }) => {
+    // The fake keeps its world (and accepted job ids) in sessionStorage, and
+    // the runner reuses one tab, so a job started by one case leaks rows into
+    // every later case. A case always opens with `?__mock=`, which creates a
+    // fresh world anyway: wipe storage before the app boots on exactly those
+    // navigations and leave in-case reloads alone.
+    await page.addInitScript(() => {
+      if (new URLSearchParams(location.search).has("__mock")) {
+        try {
+          sessionStorage.clear();
+        } catch {
+          // Storage blocked: nothing to leak.
+        }
+      }
+    });
     const cases = (await loadCases()).filter((kase) => selected(kase.id));
     expect(cases.length, "no cases matched LUNA_MOTION_CASES").toBeGreaterThan(0);
     const cdp = await context.newCDPSession(page);
