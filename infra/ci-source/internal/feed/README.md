@@ -60,9 +60,9 @@ Forgejo **generic package registry** (no Forgejo Releases):
 https://gt.plainskill.net/api/packages/LibreLoom/generic/<unit>/<version>/<file>
 ```
 
-Every package version also holds `SHA256SUMS.txt` + its signature: `.minisig` for Sol and
-`luna-connect`, `.pq` for Luna's own units (see "PQ envelope" below).
-so an exact older version stays verifiable without the feed. File names carry
+Every package version also holds `SHA256SUMS.txt` + its signature: `.minisig` for Sol,
+`.pq` for Luna's units (`luna`, `luna-desktop`, `luna-android`, `luna-connect`; see
+"PQ envelope" below). So an exact older version stays verifiable without the feed. File names carry
 no version.
 
 ## Feeds
@@ -72,8 +72,8 @@ release, written only by the release tool:
 
 ```
 https://gt.plainskill.net/LibreLoom/LibreServ/raw/branch/feeds/<unit>/<channel>.json
-                                                                   + .json.pq      (Luna)
-                                                                   + .json.minisig (Sol, luna-connect)
+                                                                   + .json.pq      (Luna's units)
+                                                                   + .json.minisig (Sol)
 ```
 
 Channels: `stable`, `beta`. A stable release also updates the beta feed when
@@ -135,8 +135,8 @@ site files (`index.html` …) at the top for `luna-connect`
 ### Rules for every receiver
 
 1. Verify the signature over the exact feed bytes with the pinned key before
-   parsing. Luna's own units use the `.pq` envelope below; Sol and
-   `luna-connect` still use minisign's prehashed `ED` form (the CLI default).
+   parsing. Luna's units use the `.pq` envelope below; Sol still uses minisign's
+   prehashed `ED` form (the CLI default).
    Never parse a feed before its signature verifies.
 2. `unit` and `channel` must match the request; unknown `format` -> no update,
    plain message. Unknown JSON fields are ignored.
@@ -160,7 +160,7 @@ is ever written to the data partition.
 
 ### PQ envelope (Luna)
 
-Luna's `luna`, `luna-desktop` and `luna-android` feeds and their
+Luna's units (`luna`, `luna-desktop`, `luna-android`, `luna-connect`) and their
 `SHA256SUMS.txt` use a JSON sidecar instead of minisign:
 
 ```json

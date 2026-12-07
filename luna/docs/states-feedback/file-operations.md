@@ -243,8 +243,8 @@ Item = {
   - Buttons on rows use `surface="primary"` for `outline`/`ghost`.
   - Buttons on the card header use `surface="secondary"`.
 - **Progress bar:**
-  - On a `surface-primary` row: track `h-1.5 rounded-pill surface-secondary p-px overflow-hidden`, fill `h-full rounded-pill surface-primary motion-safe:transition-[width] motion-safe:duration-300`.
-  - Inside an item line on a `surface-secondary` panel: the inverse.
+  - On a `surface-primary` row: `FileOpProgress` draws an `h-2 rounded-pill border border-secondary` track with a `surface-secondary m-progress-scale` fill, scaled by `transform: scaleX(pct/100)`.
+  - Inside an item line on a `surface-secondary` panel: the inverse (`border-primary` track, `surface-primary` fill).
   - `role="progressbar"` with `aria-valuenow` / `aria-valuemin` / `aria-valuemax` and `aria-label`.
 - **Problem lines:** `rounded-large-element border bg-error/20 border-error/30` (failed) or `bg-warning/20 border-warning/30` (decision). Text keeps the row's surface color. Only the icon (`AlertTriangle` / `CircleAlert`) uses `text-error` / `text-warning`.
 - **Type:**
