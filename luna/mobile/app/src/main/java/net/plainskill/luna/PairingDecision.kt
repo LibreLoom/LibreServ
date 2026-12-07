@@ -1,27 +1,27 @@
 package net.plainskill.luna
 
-/** What a `luna://pair` link should do to the sign-in screen. */
+/** What a `luna://pair` link or scanned QR code should do on the sign-in screen. */
 enum class PairingChoice {
-    /** Signed in to this same Luna already: nothing to fill. */
+    /** Signed in to this same Luna already: nothing to do. */
     ALREADY_CONNECTED,
 
-    /** Signed in somewhere else: confirm the switch before re-pointing uploads. */
+    /** Signed in somewhere else: confirm the switch before re-pointing backups. */
     CONFIRM_SWITCH,
 
-    /** Signed out: confirm before filling the address and access token. */
-    CONFIRM_FILL,
+    /** Signed out: confirm before signing in with the address and access token. */
+    CONFIRM_CONNECT,
 }
 
 /**
- * A `luna://pair` link can be sent by anything — a web page, a chat message,
- * another app — so it never fills the sign-in fields without the person
- * saying yes. Signed in, the same Luna is a no-op and a different one asks
- * about switching (media uploads move with the address). Signed out, every
- * link asks before it fills the address and access token.
+ * A scanned QR code or a `luna://pair` link can come from anything, so it never
+ * fills the sign-in fields or signs in without the person saying yes. Signed
+ * in, the same Luna is a no-op and a different one asks about switching (media
+ * uploads move with the address). Signed out, every pairing asks before signing
+ * in.
  */
 object PairingDecision {
     fun choose(signedIn: Boolean, currentUrl: String?, pairing: Pairing): PairingChoice = when {
-        !signedIn -> PairingChoice.CONFIRM_FILL
+        !signedIn -> PairingChoice.CONFIRM_CONNECT
         currentUrl != null && currentUrl.equals(pairing.url, ignoreCase = true) ->
             PairingChoice.ALREADY_CONNECTED
         else -> PairingChoice.CONFIRM_SWITCH

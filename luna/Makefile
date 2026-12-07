@@ -156,7 +156,7 @@ daemon-dev:
 	bash scripts/dev-daemon.sh
 
 # Android rapid-dev: installDebug + relaunch on save. Needs adb device/emulator + lunad.
-# First launch opens luna://pair; DEBUG builds auto-sign in. Token cache: mobile/.dev/
+# First launch opens luna://pair; confirming signs in. Token cache: mobile/.dev/
 mobile-dev:
 	chmod +x mobile/scripts/dev.sh mobile/scripts/ensure-dev-token.sh
 	cd mobile && bash scripts/dev.sh

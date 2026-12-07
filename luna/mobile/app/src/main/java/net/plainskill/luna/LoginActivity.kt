@@ -46,7 +46,7 @@ class LoginActivity : AppCompatActivity() {
         if (pairing != null) {
             // A QR carries the same untrusted luna://pair payload as a link, so
             // it must pass the same confirmation before anything is saved.
-            offerPairing(pairing)
+            offerPairing(pairing, fromQr = true)
         } else {
             status.text =
                 "That QR code is not a Luna sign-in code. In Luna, create an access token in Settings -> Security, then tap Show as QR code."
@@ -98,17 +98,18 @@ class LoginActivity : AppCompatActivity() {
                 URLEncoder.encode(extraToken, StandardCharsets.UTF_8.name())
         }
         val pairing = data?.let { PairingQr.decode(it) } ?: return
-        offerPairing(pairing)
+        offerPairing(pairing, fromQr = false)
     }
 
     /**
-     * A scanned QR code or a `luna://pair` link can come from anything — it must
-     * never fill this phone's sign-in fields without the person saying yes, and
-     * while signed in it must not silently re-point this phone (and its photo
-     * backups) at another Luna. Same Luna -> nothing to do; different Luna -> ask
-     * about switching; signed out -> ask before filling, naming the new address.
+     * A scanned QR code or a `luna://pair` link can come from anything, so it
+     * must never fill this phone's sign-in fields or sign in without the person
+     * saying yes. While signed in it must not silently re-point this phone (and
+     * its backups) at another Luna. Same Luna -> nothing to do; different Luna
+     * -> ask about switching; signed out -> ask before signing in, naming the
+     * new address.
      */
-    private fun offerPairing(pairing: Pairing) {
+    private fun offerPairing(pairing: Pairing, fromQr: Boolean) {
         val current = BackupPrefs.baseUrl(this)
         when (PairingDecision.choose(BackupPrefs.signedIn(this), current, pairing)) {
             PairingChoice.ALREADY_CONNECTED ->
@@ -121,20 +122,22 @@ class LoginActivity : AppCompatActivity() {
                         "Switch to ${urlLabel(pairing.url)}? " +
                         "Photos will back up to the new Luna."
                 )
-                .setPositiveButton("Switch") { _, _ -> fillPairing(pairing) }
+                .setPositiveButton("Switch") { _, _ -> connectPairing(pairing) }
                 .setNegativeButton("Cancel", null)
                 .show()
 
-            PairingChoice.CONFIRM_FILL -> AlertDialog.Builder(this)
-                .setTitle("Connect to this Luna?")
-                .setMessage(
-                    "This link fills in the Luna address ${urlLabel(pairing.url)} " +
-                        "and its access token. " +
-                        "Only connect if you trust where the link came from."
-                )
-                .setPositiveButton("Connect") { _, _ -> fillPairing(pairing) }
-                .setNegativeButton("Cancel", null)
-                .show()
+            PairingChoice.CONFIRM_CONNECT -> {
+                val source = if (fromQr) "this QR code" else "this link"
+                AlertDialog.Builder(this)
+                    .setTitle("Connect to this Luna?")
+                    .setMessage(
+                        "Sign in to ${urlLabel(pairing.url)}? " +
+                            "Only connect if you trust where $source came from."
+                    )
+                    .setPositiveButton("Connect") { _, _ -> connectPairing(pairing) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
         }
     }
 
@@ -146,16 +149,10 @@ class LoginActivity : AppCompatActivity() {
         return if (uri.port > 0) "$host:${uri.port}" else host
     }
 
-    private fun fillPairing(pairing: Pairing) {
+    private fun connectPairing(pairing: Pairing) {
         baseUrl.setText(pairing.url)
         token.setText(pairing.token)
-        // Rapid-dev: luna://pair from `make mobile-dev` auto-signs in on debug builds.
-        if (BuildConfig.DEBUG) {
-            status.text = "Signing in (dev)…"
-            attemptSignIn()
-        } else {
-            status.text = "Address and access token filled in. Tap Sign in."
-        }
+        attemptSignIn()
     }
 
     private fun requestCameraAndScan() {
