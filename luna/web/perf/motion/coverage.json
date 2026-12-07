@@ -1,7 +1,8 @@
 {
   "notes": [
     "JavaScript-driven animations: the ones that cannot be named by a CSS recipe. `coverage.mjs` requires each id to appear in some case's `covers`.",
-    "`owner` is the pass group that must prove it (see README)."
+    "`owner` is the pass group that must prove it (see README).",
+    "js:lightbox-zoom was removed: PhotoLightbox has no zoom/pan-on-zoom at all (no wheel, double-click or pinch handler), so there is no animation to prove. The grow and pan are measured as js:lightbox-media-grow."
   ],
   "js": [
     {
@@ -38,11 +39,6 @@
       "id": "js:flip-list",
       "file": "shared/ui/motion/useFlip.js",
       "owner": 9
-    },
-    {
-      "id": "js:lightbox-zoom",
-      "file": "luna/web/src/components/photos/PhotoLightbox.jsx",
-      "owner": 17
     },
     {
       "id": "js:lightbox-media-grow",

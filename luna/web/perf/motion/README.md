@@ -81,6 +81,13 @@ Rules that keep the numbers honest:
   Use `page.mouse` for real drags, and add `steps` so the pointer moves.
 - `ms` covers the animation plus its tail; 400ms for a 150ms recipe, 900ms for
   a page change.
+- A case that reloads the page mid-run needs the fake's world to survive:
+  set `persist: true`. By default the fake does not serialise its world, because
+  a big world is a multi-megabyte sessionStorage write inside the measured
+  window.
+- An animation driven from JavaScript with no Web Animation to observe (a drag
+  transform, a Leaflet pan) sets `allowNoAnimation: true`; the row records
+  `js_driven` and still enforces frame pacing and long tasks.
 - `covers` must name the recipe(s) the case proves. Coverage is checked
   against the recipes in `shared/ui/motion/motion.css` and the JS animation
   modules listed in `coverage.json`.

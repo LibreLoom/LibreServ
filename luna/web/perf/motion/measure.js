@@ -21,15 +21,19 @@ export const BUDGET = JSON.parse(readFileSync(new URL("./budgets.json", import.m
 /**
  * The gallery's frame address: `__mock` before any hash, because boot.js reads
  * only `location.search`.
+ *
+ * `__nopersist` stops the fake serialising its world to sessionStorage while
+ * we measure (a big world is a 169-326ms write inside the window). A case that
+ * reloads mid-run needs the world to survive, so it opts out with `persist`.
  * @param {{ id: string, url?: string }} scenario
+ * @param {{ persist?: boolean }} [options]
  */
-export function scenarioUrl({ id, url = "/" }) {
+export function scenarioUrl({ id, url = "/" }, { persist = false } = {}) {
   const cut = url.indexOf("#");
   const base = cut === -1 ? url : url.slice(0, cut);
   const hash = cut === -1 ? "" : url.slice(cut);
-  // `__nopersist`: do not let the fake serialise its world to sessionStorage
-  // while we measure (a big world is a 169-326ms write inside the window).
-  return `${base}${base.includes("?") ? "&" : "?"}__mock=${encodeURIComponent(id)}&__nopersist=1${hash}`;
+  const flag = persist ? "" : "&__nopersist=1";
+  return `${base}${base.includes("?") ? "&" : "?"}__mock=${encodeURIComponent(id)}${flag}${hash}`;
 }
 
 /** @param {number[]} values */
@@ -75,7 +79,7 @@ function delta(after, before, key) {
  */
 export async function openCase(page, kase) {
   const ready = kase.ready || '[data-slot="page"], main, [role="dialog"]';
-  await page.goto(scenarioUrl(kase.scenario), { waitUntil: "domcontentloaded" });
+  await page.goto(scenarioUrl(kase.scenario, { persist: kase.persist }), { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => document.querySelector("#root")?.children.length > 0, null, {
     timeout: 20_000,
   });
@@ -124,7 +128,11 @@ export async function measureCase(page, cdp, kase) {
     const longestTask = raw.longTasks.reduce((max, task) => Math.max(max, task.duration), 0);
 
     const failures = [];
-    if (raw.peakAnimations < BUDGET.min_animations) {
+    // A drag, a Leaflet pan or another JS-driven transform has no Web
+    // Animation to observe: the case declares `allowNoAnimation` and the row
+    // says so, instead of pretending something animated or failing on a probe
+    // limit. Frame pacing is still measured and still enforced.
+    if (raw.peakAnimations < BUDGET.min_animations && !kase.allowNoAnimation) {
       failures.push(`no animation ran (peak ${raw.peakAnimations})`);
     }
     const claimedRecipes = (kase.covers || []).filter((cover) => cover.startsWith("m-"));
@@ -151,6 +159,7 @@ export async function measureCase(page, cdp, kase) {
       group: kase.group || "ungrouped",
       scenario: kase.scenario.id,
       covers: kase.covers || [],
+      js_driven: Boolean(kase.allowNoAnimation),
       ms,
       trigger_ms: triggerMs,
       frame,

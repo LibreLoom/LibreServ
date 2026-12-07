@@ -1,8 +1,8 @@
 # Luna web animation pass
 
-Every animation in the Luna web UI, measured while it plays, on a machine
-emulating a slow one. The harness is `luna/web/perf/motion.spec.js`; the group
-plan and per-group evidence are in `luna/web/perf/motion/`.
+Every animation in the Luna web UI, measured while it plays. The harness is
+`luna/web/perf/motion.spec.js`; the 32 group reports and case files are in
+`luna/web/perf/motion/`.
 
 ## What "no stutter" means here
 
@@ -19,38 +19,38 @@ these hold:
 
 Budgets are `luna/web/perf/motion/budgets.json`. Layout and style counts are
 recorded for diagnosis but not enforced: a recipe may lay out a small surface
-and still hold 60fps.
+and still hold 60fps. The runner also reports **start delay** (interaction to
+the animation's first frame) and **pacing** (frames once the animation has
+started), so a slow commit and a stuttering animation are never confused.
 
 ## How it measures
 
 - Frame intervals: `requestAnimationFrame` timestamps for the sampled window.
 - What animated: `transitionrun` / `animationstart` events (cheap, and they
-  name the property), plus three `document.getAnimations()` samples for Web
-  Animations. The probe deliberately does not call `getAnimations()` per frame:
-  inside a large dialog that alone cost 60ms a frame and faked a 12fps page.
+  name the property), plus `document.getAnimations()` polled every 6th frame
+  for Web Animations. The probe never reads a target's box per frame: that
+  forced a layout and once made its own frame cost 60ms.
 - Blocking work: a `longtask` PerformanceObserver.
 - Layout/style cost: `Performance.getMetrics` deltas across the window.
 
-Each result row carries the frame p50/p95/max, missed frames, the longest task,
-layout and style counts, and every animation seen with its recipe, properties
-and target size. Results: `luna/perf/results/web-motion-*.json`.
+Each result row carries the frame p50/p95/max, missed frames, pacing, start
+delay, the longest task, layout and style counts, and every animation seen with
+its recipe, properties and target. Results:
+`luna/perf/results/web-motion-<run>.json`.
 
 ## Environment
 
-Measured on an 8-core Intel i7-1185G7 with the host's Intel Iris Xe GPU
-(Chromium 156 through ANGLE), 1280×800, against the fake lunad in the page.
-The GPU matters: headless Chromium otherwise falls back to SwiftShader, where
-a masked moving layer costs several times what it does on any real device. Both
-rasters are available (`LUNA_MOTION_SOFTWARE=1`), and a failure that only shows
-up in software is reported as a rasterizer limit, not as a defect.
-
-The reference device for Luna is much slower than this machine, so the pass
-also runs at 4× CPU throttle (CDP), which is the slow-hardware tier.
+An 8-core Intel i7-1185G7 with the host's Intel Iris Xe GPU (Chromium 156
+through ANGLE), 1280×800, against the fake lunad in the page. The GPU matters:
+headless Chromium otherwise falls back to SwiftShader, where a masked moving
+layer costs several times what it does on any real device. Both rasters are
+available (`LUNA_MOTION_SOFTWARE=1`), and a failure that only shows up in
+software is reported as a rasterizer limit, not as a defect.
 
 ## Tiers
 
 - **Dev server** (`npm run dev`): StrictMode and unminified React, used for
-  iteration. Pessimistic and noisy under load.
+  iteration. Pessimistic and noisy; groups quote it as a second tier.
 - **Production bundle with the fake** (`npm run perf:motion:build` +
   `perf:motion:serve`): the numbers of record. `vite build` always resolves
   `import.meta.env.DEV` to false, which strips the dev-only fake; the perf
@@ -58,14 +58,203 @@ also runs at 4× CPU throttle (CDP), which is the slow-hardware tier.
   dev toolbar, to nothing: its route timers measured 88–164 ms per navigation
   and landed inside the page-enter frames. It is never used by `npm run build`
   or a release.
-- **CPU throttle** 1x and 4x (CDP). 4x is the slow-hardware tier.
+- **CPU throttle** 1× and 4× (CDP).
+
+## Results at 1× (production bundle, GPU)
+
+**288 cases across all 32 groups: 261 pass every budget, 19 fail, 8 are
+documented skips, 0 errors.**
+
+| Group | Cases | Pass | Fail | Skip | Worst frame | Worst task |
+|---|---|---|---|---|---|---|
+| 03 menus/tooltips | 12 | 12 | 0 | 0 | 16.8ms | 0ms |
+| 07 navbar/rail | 9 | 9 | 0 | 0 | 16.8ms | 0ms |
+| 08 folding panels | 18 | 18 | 0 | 0 | 33.3ms | 0ms |
+| 09 typing/FLIP | 7 | 7 | 0 | 0 | 16.8ms | 0ms |
+| 16 photos timeline | 10 | 9 | 1 | 0 | 50ms | 0ms |
+| 18 photos selection | 13 | 12 | 1 | 0 | 100ms | 95ms |
+| 23 settings shell | 8 | 8 | 0 | 0 | 33.4ms | 0ms |
+| 24 settings cards | 6 | 6 | 0 | 0 | 16.8ms | 0ms |
+| 25 setup | 10 | 10 | 0 | 0 | 16.8ms | 0ms |
+| 27 recovery | 9 | 8 | 1 | 0 | 66.6ms | 88ms |
+| 29 mailbak | 6 | 6 | 0 | 0 | 16.8ms | 0ms |
+| 30 viewers | 6 | 4 | 0 | 2 | 33.4ms | 0ms |
+| 31 canvas | 7 | 2 | 3 | 2 | 2233.3ms | 2236ms |
+| 32 theme | 3 | 3 | 0 | 0 | 16.8ms | 0ms |
+| controls | 6 | 6 | 0 | 0 | 16.8ms | 0ms |
+| dashboard | 10 | 9 | 0 | 1 | 16.8ms | 0ms |
+| dialogs | 6 | 6 | 0 | 0 | 16.8ms | 0ms |
+| drives | 9 | 9 | 0 | 0 | 16.8ms | 0ms |
+| file browser | 10 | 8 | 1 | 1 | 33.4ms | 0ms |
+| file ops | 8 | 7 | 1 | 0 | 83.3ms | 68ms |
+| files shell | 16 | 15 | 1 | 0 | 66.7ms | 63ms |
+| forms | 18 | 10 | 7 | 1 | 166.7ms | 176ms |
+| lightbox | 9 | 9 | 0 | 0 | 50.1ms | 0ms |
+| maps | 8 | 8 | 0 | 0 | 33.4ms | 0ms |
+| progress | 3 | 3 | 0 | 0 | 16.8ms | 0ms |
+| search | 11 | 10 | 1 | 0 | 83.3ms | 84ms |
+| share/auth | 7 | 7 | 0 | 0 | 16.8ms | 0ms |
+| smoke | 3 | 3 | 0 | 0 | 16.8ms | 0ms |
+| spinners | 6 | 6 | 0 | 0 | 33.4ms | 0ms |
+| sqlite | 8 | 8 | 0 | 0 | 50ms | 0ms |
+| toasts | 7 | 7 | 0 | 0 | 16.8ms | 0ms |
+| ui primitives | 7 | 6 | 1 | 0 | 83.2ms | 72ms |
+
+### The 19 failures, by cause
+
+Every failure is an interaction whose **first commit** exceeds the 50 ms task
+budget (or paints for several frames); in 16 of the 19 the pacing p95 is 16.8ms
+— the animation itself is not where the missed frames are. None is a recipe
+animating a property it should not.
+
+| Case | Longest task | Cause |
+|---|---|---|
+| `ui/smooth-resize-mount` | 72ms | the **fake** builds a 5,000-entry listing in-page (133–145ms alone; a real lunad serves it) |
+| `files/folder-open-big` | 63ms | same fake listing |
+| `canvas/diagram-open` | 2236ms | draw.io's `app.min.js` runs on Luna's main thread inside the same-origin iframe |
+| `canvas/mermaid-render` | 328ms | Mermaid laying out a 40-node diagram (one-shot, behind the spinner) |
+| `canvas/whiteboard-open` | 113ms | Excalidraw's first commit (third-party) |
+| `viewer/switch-file` | 93ms | CodeMirror mounting the next file |
+| `viewers/epub-open` | 0ms (172ms in the retry) | foliate's binary-search pagination |
+| `forms-builder/open-builder` | 176ms | 14 form cards mounted in one commit |
+| `forms-builder/tab-indicator` | 119ms | the responses page mount (60-row table + summaries) |
+| `forms-builder/response-summaries` | 87ms | the summary cards' first render |
+| `forms-builder/add-question`, `remove-question` | 78ms / 0ms | numbering shift across 14 cards; one frame of renumber |
+| `forms-builder/select-responses`, `filter-responses` | 0ms | 60-row table selecting/filtering |
+| `photos18/selection-enter` | 95ms | entering select mode rebuilts the visible timeline |
+| `search/results-refine` | 84ms | a 100-row result set replaced in one commit |
+| `27/phrase-replace-question` | 88ms | the check's ML-DSA crypto runs on the main thread |
+| `file-ops/lift-above-selection` | 68ms | the photos timeline redraws 60 thumbs on a shift-click |
+| `file-browser/viewer-layer` | 0ms | two 33ms frames as the viewer paints over a 5,000-row list |
+| `photos/filter-sheet-open` | 0ms | two 33ms frames mounting the filter sheet |
+
+These are listed, not excused: each one is a place where a fast animation still
+*starts* late because the content around it mounts in one go. The report of the
+group that owns it carries the profile and the options (virtualise, page the
+list, defer the mount behind the animation, move crypto to a worker).
+
+## Results at 4× (sample)
+
+The slow-hardware tier was sampled on 26 cases across groups rather than
+repeating the whole suite (every commit cost is already visible at 1×): 16/26
+pass. The composited recipes hold 60fps at 4× too — toasts (7/7), menus,
+toggles, the setup slide, the dialog close — while the failures are the same
+commits, four times heavier: checkbox selection 89ms, invalid submit 58ms,
+dialog open 65ms, share sheet 71ms, form expand 59ms, the animated-height glide
+101ms, page-enter 52ms.
+
+## Coverage
+
+`node perf/motion/coverage.mjs`:
+
+```
+recipes   50/50
+js        22/22
+cases     288
+unreachable recipes (documented):
+  m-rise: dashboard greeting: auth gates the page, so the username is never late
+```
+
+`perf/motion/properties.mjs` classifies the recipes straight from `motion.css`:
+**13 of 50 animate a layout property** (`m-clamp`, `m-clamp-fade`,
+`m-collapse-x`, `m-dot`, `m-expand`, `m-expand-margin`, `m-flex-resize`,
+`m-position-y`, `m-progress-fill`, `m-resize-x`, `m-resize-y`, `m-slide`,
+`m-toast-row`), one paints (`m-toast-ring`), and 36 are compositor-only. The
+layout ones are the ones a busy main thread can visibly stutter; each is
+measured in its group's report, and where the cost was too high the motion was
+moved off layout (see the fix table).
+
+`node perf/motion/idle.mjs`: 12 representative scenarios, 60fps idle after
+settling, **0 infinite animations left running**.
+
+## Defects found and fixed
+
+Every row was measured before and after with the harness, on the production
+bundle unless the row says otherwise. The per-group reports carry the full
+tables, profiles and per-run numbers.
+
+| # | Defect | Where | Before | After |
+|---|---|---|---|---|
+| 1 | A full-viewport `backdrop-filter` on the dialog, search and menu scrims | `ModalCard.jsx`, `FileSearch.jsx`, `Navbar.jsx` | dialog open: 4 missed frames, worst 166ms | 0 missed, worst 16.8ms |
+| 2 | The dialog rebuilt its function child and footer on the first frame of its exit | `ModalCard.jsx` | whole subtree rebuilt on close | body/footer render once |
+| 3 | A height glide painted 87% of the way in when its content commit was slow | `useAnimatedHeight.jsx` | first frame at 594px of a 324→635px glide | first frame at 324px |
+| 4 | A menu measured itself before its portal existed | `Dropdown.jsx` | 2 frames on the wrong side, then a jump | first frame in place |
+| 5 | Action tooltips never opened on hover (wake flag consumed on mount) | `Tooltip.jsx` | no popup | opens after the delay |
+| 6 | A toast mounted with three commits; every stack change re-rendered every toast | `Toaster.jsx` | stack change: 2 missed, p95 33.3 | 0 missed, p95 16.8 |
+| 7 | The mobile-menu scrim dropped to opacity 0 for one frame on close | `Navbar.jsx` | page flashed through | dim holds, then fades |
+| 8 | Every FLIP reorder laid the list out once per row | `useFlip.js` | 16 layouts, 5.8ms per reorder | 6 layouts, 3.3ms |
+| 9 | The validation shake wrote `transform`, fighting Motion's projection | `shake.js` | two animations on one property | shake on `translate` |
+| 10 | The 1.5s theme fade restyled every element every frame | `ThemeContext.jsx`, `motion.css` | 1.24–1.35s of RecalcStyle, 32–39 missed frames | one 250ms veil: 143–297ms, 1–10 missed |
+| 11 | The listing animated its Card height toward the 235,658px virtual spacer | `FileBrowser.jsx` | 235k-pixel height animation | static card with its own clip |
+| 12 | A sort change rendered the whole browser twice | `FileBrowser.jsx` | one 150ms frame | `startTransition`, clean |
+| 13 | The browser re-rendered behind every viewer/sheet (props rebuilt each render) | `DriveFileExplorer.jsx` | 15.6ms per viewer open | zero browser renders |
+| 14 | Rows had no press feedback | `FileRow.jsx` | none | `m-press-row`, 0 missed |
+| 15 | Closed Protect/Properties sheets rebuilt their bodies on every folder change | `ProtectSheet.jsx`, `PropertiesSheet.jsx` | 16.2ms per open | 0 |
+| 16 | The file header re-measured itself on every path change | `FilePage` header content | HeaderCard 23.1 + 3.7ms | 6.2ms |
+| 17 | Every search answer rebuilt every result row | `FileSearch.jsx` | 100-row replacement: 913ms task | 104ms |
+| 18 | A URL-opened preview re-entered after closing; the fullscreen layer re-ran per file; closing rebuilt the list under the fade | `FileViewer.jsx`, `FullscreenEditorFrame.jsx` | extra entrance; 216ms layer re-run; 9 missed on close | none; no layer re-run; 0 missed |
+| 19 | The file-ops dock wrote a CSS variable on `:root` for every frame of a row height | `FileOpsDock.jsx` | 243/151/235ms style recalc | 31/70/91ms |
+| 20 | Photos painted 36 day sections in one commit | `PhotosPage.jsx` | 46 layouts | 24 layouts, slices after paint |
+| 21 | The filter sheet mounted Leaflet during its entrance | `PhotosFilterSheet.jsx` | 54–108ms task inside the animation | map mounts 250ms later |
+| 22 | The lightbox rebuilt its closed details on every arrow key and built Leaflet on every open | `PhotoLightbox.jsx`, `PhotoInfoPanel.jsx` | 9 missed / 91ms task per arrow | 1 missed / 0 task |
+| 23 | An invalid submit re-rendered every question and re-projected the column | `FormResponder.jsx` | 44–90 DOM mutations, 147ms script | 13 mutations, 81ms |
+| 24 | Dragging a form question rebuilt every card and reflowed every card | `FormBuilder.jsx` | 154ms reflow, 19% of the gesture in `jsxDEV` | 3ms, 9.2% |
+| 25 | Flipping an Appearance setting rebuilt the whole category | `AppearanceCategory.jsx` | 105–118ms task, `jsxDEV` 68.8ms | 0–72ms, `jsxDEV` 2.2ms |
+| 26 | Dragging a palette colour restyled the whole document every frame | `AppearanceCategory.jsx` | 700ms of style recalc, 37 layouts | 9–21ms, 1 layout |
+| 27 | The phone settings rail unmounted in the same tap that changed category, so its indicator never painted | `SettingsPage.jsx` | indicator never ran | rail stays mounted, indicator animates |
+| 28 | The dashboard health menu ran off the bottom of short screens | `SystemHealthPill.jsx` | menu unreachable at 390×560 | flips above, capped |
+| 29 | Leaflet rewrote every tile's opacity for 200ms per zoom | `PlacesMap.jsx`, `GeozoneMap.jsx` | 190ms task and 54–82ms style per zoom pair | fade off |
+| 30 | The share sheet mounted 30 people + 8 links in one commit | `ShareSheet.jsx` | 50–65ms tasks, missed frames | 5 rows then 2 per painted frame: no long task |
+| 31 | The Shared table rebuilt every cell on each filter keystroke | `SharedPage.jsx` | 590ms script, 51–81ms tasks | 338ms, none over 50ms |
+| 32 | Every keystroke rebuilt all 24 recovery word boxes | `PhraseWordsInput.jsx` | 51ms task, 1 missed | 0ms, 0 missed |
+| 33 | `m-spin` on a raw `<svg>` restyled the page every frame | `FormatDriveFlow`, `SyncPill`, `MicrosoftCode`, `CheckStatusIcon`, `PhotosToolbar` | 168 style recalcs per 3s window (60/s in a micro-benchmark) | rotate a wrapper: 19, 0/s |
+| 34 | The drive health section built and laid out folded readings on every arrival | `DriveHealthDetails.jsx` | 183ms task, 75ms layout | 52ms, 1.8ms |
+| 35 | The mail reading pane animated a 1000px card's height | `ReadingPane.jsx` | layout every frame for 250ms | `noHeightAnim` |
+| 36 | The phone mail list faded in twice on Back | `MailView.jsx` | double entrance | one entrance |
+| 37 | The markdown table wrote its own transitions and animated hover | `markdownTables.css`, `MarkdownTableEditor.jsx` | 5 animations, cell repaint | instant colour, one `m-fade` |
+| 38 | The 3D model viewer kept a 60fps WebGL loop on a still model | `office/*` | 288ms of task per 3s idle | renders on demand: 103ms |
+| 39 | The photos search field jumped 132px in one frame | `PhotosToolbar.jsx` | 749→617 in one frame | 300ms `m-flex-resize` glide |
+| 40 | The selection bar rewrote the page clearance on width-only changes | `SelectionActionBar.jsx` | 2 root writes per selection | 0 |
+| 41 | The SQLite grid and result table rebuilt on every editor state change; its sidebar width glide relaid 60 rows per frame | `SqliteGrid.jsx`, `QueryResultTable.jsx`, `SqliteEditor.jsx` | 305–539ms tasks; 91–122ms layout | 69–231ms; 11–13ms |
+| 42 | The setup preflight built 18 folded rows inside the slide commit, and a sub-step swap stacked a second axis-x | `PreflightStep.jsx`, `SetupPage.jsx` | 3–7 missed, 30–39ms layout | 0–1 missed, 20ms |
+| 43 | `m-slow-fade` transitioned `transform` while the class it pairs with uses `translate`, so the 404 moon line's rise snapped | `motion.css` | opacity only | opacity + translate |
+
+## Limits
+
+- **The 19 start-delay failures above.** Each is a content mount or a
+  third-party library; every one has a profile and an option list in its group
+  report. Fixing them is virtualisation / deferral work, not motion work.
+- **Third-party mounts** are the largest single cost in the app: draw.io
+  2.2s, Mermaid 328ms, Excalidraw 113ms, foliate 172ms, CodeMirror 93ms. All
+  run on the main thread; none is a Luna recipe.
+- **Software rasterization.** The dot-matrix loader's wave is a masked moving
+  layer; it holds 60fps on the GPU and not in SwiftShader (20fps; with the mask
+  static: 60fps). It is the one animation that does not meet the budget without
+  a GPU.
+- **Unreachable recipes.** `m-rise` is on the dashboard greeting's username,
+  which is always present because auth gates the page. `m-caret` is used by
+  `Typewriter`, which nothing mounts. Both animate the same composited
+  properties as recipes that are proven. The lightbox has no zoom at all, so
+  `js:lightbox-zoom` was removed rather than claimed.
+- **Skipped surfaces**: office editors (need a real lunad with the EuroOffice
+  pack), image previews (the fake serves no bytes), the whiteboard's remote
+  cursor (needs a second participant), the builder's agree question (no fake
+  form has one), the file listing's skeleton (it has none).
+- **The fake is part of the measurement.** A 5,000-file folder request builds
+  its listing in the page (133–145ms of the measured task); the fake's world
+  persistence was disabled for the pass because it wrote megabytes into the
+  window.
+- **Unit tests were not run**, by the repository's rule that a run happens only
+  when the user asks for verification. The static gates
+  (`./ci check -r`: format, lint, typecheck, colour and motion scans, PQ
+  guardrails) pass: 8/8.
 
 ## Reproduce
 
 ```sh
 cd luna/web
 npm run perf:motion:build && npm run perf:motion:serve &
-LUNA_MOTION_BASE_URL=http://127.0.0.1:5201 LUNA_MOTION_REPEAT=3 npm run perf:motion
+LUNA_MOTION_BASE_URL=http://127.0.0.1:5201 npm run perf:motion
 node perf/motion/coverage.mjs
 node perf/motion/idle.mjs --base http://127.0.0.1:5201
 ```

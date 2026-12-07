@@ -20,6 +20,17 @@ const MOTION_CSS = path.join(ROOT, "shared/ui/motion/motion.css");
 const CASES = path.join(HERE, "cases");
 const MANIFEST = JSON.parse(fs.readFileSync(path.join(HERE, "coverage.json"), "utf8"));
 
+/**
+ * Recipes that animate but have no reachable user. Each needs a reason and a
+ * report; the check stays red for anything else.
+ */
+const UNREACHABLE = new Map([
+  [
+    "m-rise",
+    "dashboard greeting: auth gates the page, so the username is never late (reports/10-dashboard.md)",
+  ],
+]);
+
 /** Recipes that only carry a value for another recipe, they animate nothing. */
 const MARKERS = new Set([
   "m-state",
@@ -61,7 +72,11 @@ for (const file of files) {
   }
 }
 
-const missingRecipes = recipes.filter((recipe) => !claimedRecipes.has(recipe));
+const unclaimed = recipes.filter((recipe) => !claimedRecipes.has(recipe));
+const missingRecipes = unclaimed.filter((recipe) => !UNREACHABLE.has(recipe));
+const unreachableRecipes = unclaimed
+  .filter((recipe) => UNREACHABLE.has(recipe))
+  .map((recipe) => `${recipe}: ${UNREACHABLE.get(recipe)}`);
 const missingModules = (MANIFEST.js || []).filter((entry) => !claimedModules.has(entry.id));
 const unknownRecipes = [...claimedRecipes].filter((recipe) => !recipes.includes(recipe)).sort();
 const unknownModules = [...claimedModules].filter(
@@ -72,6 +87,7 @@ const report = {
   recipes: recipes.length,
   claimed_recipes: recipes.length - missingRecipes.length,
   missing_recipes: missingRecipes,
+  unreachable_recipes: unreachableRecipes,
   modules: (MANIFEST.js || []).length,
   claimed_modules: (MANIFEST.js || []).length - missingModules.length,
   missing_modules: missingModules.map((entry) => `${entry.id} (${entry.file})`),
@@ -88,6 +104,7 @@ if (process.argv.includes("--json")) {
   console.log(`js        ${report.claimed_modules}/${report.modules}`);
   console.log(`cases     ${report.cases}`);
   if (missingRecipes.length) console.log(`\nuncovered recipes:\n  ${missingRecipes.join("\n  ")}`);
+  if (unreachableRecipes.length) console.log(`\nunreachable recipes (documented):\n  ${unreachableRecipes.join("\n  ")}`);
   if (missingModules.length) {
     console.log(`\nuncovered js animations:\n  ${missingModules.map((e) => `${e.id} (${e.file})`).join("\n  ")}`);
   }

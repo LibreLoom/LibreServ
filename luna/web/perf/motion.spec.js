@@ -93,6 +93,9 @@ test.describe("motion", () => {
   });
 
   test("cases", async ({ page, context }) => {
+    /** Every failing case, asserted once at the end so one failure does not
+     *  hide the rest of the pass. */
+    const failures = [];
     // The fake keeps its world (and accepted job ids) in sessionStorage, and
     // the runner reuses one tab, so a job started by one case leaks rows into
     // every later case. A case always opens with `?__mock=`, which creates a
@@ -152,10 +155,9 @@ test.describe("motion", () => {
       });
       if (result.status === "fail" || result.status === "error") {
         await page.screenshot({ path: test.info().outputPath(`${kase.id.replace(/[^a-z0-9-]+/gi, "_")}.png`) }).catch(() => {});
-      }
-      if (!SOFT) {
-        expect(result.failures, `${kase.id}: ${(result.failures || []).join("; ")}`).toEqual([]);
+        failures.push(`${kase.id}: ${(result.failures || []).join("; ")}`);
       }
     }
+    if (!SOFT) expect(failures).toEqual([]);
   });
 });
