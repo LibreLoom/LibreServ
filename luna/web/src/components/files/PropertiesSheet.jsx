@@ -405,6 +405,15 @@ function FilePropertiesSheet({
   const canDownload = kind !== "other";
   const trashRoot = path === TRASH_PATH;
 
+  // Closed sheets stay mounted (the parent keeps one for its whole life) but
+  // nobody can see them. ModalCard builds its children eagerly, so skipping the
+  // body here keeps every folder change in the list behind from rebuilding the
+  // whole details sheet. The exit still plays: the parent clears `open` only
+  // after ModalCard has finished closing.
+  if (!open) {
+    return <ModalCard open={false} onClose={onClose} />;
+  }
+
   return (
     <ModalCard
       open={open}
@@ -622,6 +631,11 @@ function BackupPropertiesSheet({ open = true, onClose, driveId, driveLabel = "Dr
   const HeroIcon = isBackup ? Archive : kindIcon(name, kind);
 
   const health = isBackup && backup ? backupStatus({ ...backup, kind: "drive" }) : null;
+
+  // Same as the live sheet: a closed one renders nothing but "not present".
+  if (!open) {
+    return <ModalCard open={false} onClose={onClose} />;
+  }
 
   return (
     <ModalCard open={open} onClose={onClose} title={<span className="break-all">{name}</span>}>

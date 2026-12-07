@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { ChevronLeft, Menu } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
@@ -49,11 +49,19 @@ export default function MailView({ file, canWrite = false, search = "", params =
   }));
   const [drawerOpen, setDrawerOpen] = useState(false);
   // The phone list-to-message move is a drill-down from a list, not a
-  // multiselector page switch: it fades. The first page stays still.
-  const firstMobilePage = useRef(true);
-  useEffect(() => {
-    firstMobilePage.current = false;
-  }, []);
+  // multiselector page switch: it fades. The entrance is tied to a page
+  // change, not to "have we rendered before": a ref flipped in an effect made
+  // any later re-render (a folder arriving, a status poll) start the entrance
+  // on the page that was already on screen, so the first list faded in too.
+  const reading = selectedId != null;
+  const mobilePage = reading ? "reading" : "list";
+  const [lastPage, setLastPage] = useState(mobilePage);
+  const [enterPage, setEnterPage] = useState(/** @type {string|null} */ (null));
+  if (lastPage !== mobilePage) {
+    setLastPage(mobilePage);
+    setEnterPage(mobilePage);
+  }
+  const enterClass = enterPage === mobilePage ? "m-page-enter" : "";
 
   const selectedFolders = (folders.data || []).filter((row) => row.selected);
   const defaultFolder = selectedFolders.find((row) => row.role === "inbox")?.name
@@ -106,11 +114,12 @@ export default function MailView({ file, canWrite = false, search = "", params =
   );
 
   if (!isMdUp) {
-    const reading = selectedId != null;
     return (
       <div
-        key={reading ? "reading" : "list"}
-        className={`${firstMobilePage.current ? "" : "m-page-enter"} flex min-h-0 flex-1 flex-col`}
+        key={mobilePage}
+        data-slot="mail-page"
+        data-page={mobilePage}
+        className={`${enterClass} flex min-h-0 flex-1 flex-col`}
       >
         {reading ? (
           <div className="flex min-h-0 flex-1 flex-col gap-2">

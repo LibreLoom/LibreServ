@@ -1,5 +1,5 @@
 import PropTypes from "prop-types";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   Aperture,
   CalendarDays,
@@ -25,6 +25,11 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 
 /** Same layer as other dialogs stacked over PhotoLightbox (its z-[80]). */
 const PANEL_Z_CLASS = "z-[90]";
+/** The panel's width glide is --m3-duration-resize. Leaflet builds its panes,
+ *  lays out its container and starts tile requests synchronously in a mount
+ *  effect, so the map waits for the glide to finish instead of starting on its
+ *  first frame. The placeholder holds the same box, so nothing jumps. */
+const MAP_MOUNT_DELAY_MS = 320;
 
 function useIsDesktop() {
   const read = () =>
@@ -96,6 +101,9 @@ function PhotoLocationMap({ lat, lon, photos = [], onSelectPhoto }) {
         className="h-full w-full"
         scrollWheelZoom
         attributionControl={false}
+        // Circles on one canvas: a next-photo re-renders this map, and
+        // updating 20 SVG paths per move costs a frame; canvas just redraws.
+        preferCanvas
       >
         <TileLayer
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
@@ -146,7 +154,7 @@ PhotoLocationMap.propTypes = {
   onSelectPhoto: PropTypes.func,
 };
 
-function PhotoInfoBody({ photo, photos, onSelectPhoto }) {
+function PhotoInfoBodyView({ photo, photos, onSelectPhoto, showMap = true }) {
   const hasCoords = Number.isFinite(photo.lat) && Number.isFinite(photo.lon);
   const folder = (photo.path || "").split("/").slice(0, -1).join("/");
   const camera = [photo.camera_make, photo.camera_model].filter(Boolean).join(" ");
@@ -191,12 +199,21 @@ function PhotoInfoBody({ photo, photos, onSelectPhoto }) {
 
       {hasCoords && (
         <Section icon={MapPin} title="Where">
-          <PhotoLocationMap
-            lat={photo.lat}
-            lon={photo.lon}
-            photos={photos}
-            onSelectPhoto={onSelectPhoto}
-          />
+          {showMap ? (
+            <PhotoLocationMap
+              lat={photo.lat}
+              lon={photo.lon}
+              photos={photos}
+              onSelectPhoto={onSelectPhoto}
+            />
+          ) : (
+            // Same footprint as the map, so the panel does not jump when the
+            // map replaces it one glide later.
+            <div
+              data-slot="photo-location-placeholder"
+              className="h-40 overflow-hidden rounded-large-element border-2 border-secondary/30 surface-primary"
+            />
+          )}
         </Section>
       )}
 
@@ -276,11 +293,17 @@ function PhotoInfoBody({ photo, photos, onSelectPhoto }) {
   );
 }
 
-PhotoInfoBody.propTypes = {
+PhotoInfoBodyView.propTypes = {
   photo: PropTypes.object.isRequired,
   photos: PropTypes.arrayOf(PropTypes.object),
   onSelectPhoto: PropTypes.func,
+  showMap: PropTypes.bool,
 };
+
+/** Memoized body: with the panel closed, PhotoInfoPanel hands it the last photo
+ *  it showed and no `photos`, so an arrow-key move through the album does not
+ *  re-render (and re-measure) the whole details view behind the closed panel. */
+const PhotoInfoBody = memo(PhotoInfoBodyView);
 
 /**
  * Photo metadata viewer: left slide-in panel on desktop, modal on mobile.
@@ -296,6 +319,20 @@ PhotoInfoBody.propTypes = {
  */
 export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectPhoto }) {
   const isDesktop = useIsDesktop();
+  // The map is the expensive part of this panel. Mount it after the width
+  // glide (never on the glide's first frame) and keep it mounted afterwards:
+  // a closed panel is clipped to width 0, and rebuilding Leaflet on every
+  // reopen would put the same cost back on the next glide.
+  const [mapReady, setMapReady] = useState(false);
+  useEffect(() => {
+    if (!open || mapReady) return undefined;
+    const timer = setTimeout(() => setMapReady(true), MAP_MOUNT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [open, mapReady]);
+  // The photo and list the closed panel last showed. Only refreshed while
+  // open, so a next-photo costs nothing here and the map keeps its markers.
+  const lastPhoto = useRef(photo);
+  const lastPhotos = useRef(photos);
 
   if (!isDesktop) {
     return (
@@ -312,6 +349,17 @@ export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectP
   }
 
   if (!photo) return null;
+
+  // While the panel is closed it is clipped to zero width, so it can keep
+  // showing the last photo it was opened on: a next-photo then costs nothing
+  // here. The moment it opens, the real current photo and list are handed
+  // down (the open and the photo change land in the same render).
+  if (open || !lastPhoto.current) {
+    lastPhoto.current = photo;
+    lastPhotos.current = photos;
+  }
+  const shownPhoto = lastPhoto.current;
+  const shownPhotos = lastPhotos.current;
 
   return (
     <aside
@@ -349,7 +397,12 @@ export default function PhotoInfoPanel({ photo, open, onClose, photos, onSelectP
             <X size={16} />
           </Button>
         </div>
-        <PhotoInfoBody photo={photo} photos={photos} onSelectPhoto={onSelectPhoto} />
+        <PhotoInfoBody
+          photo={shownPhoto}
+          photos={shownPhotos}
+          onSelectPhoto={onSelectPhoto}
+          showMap={mapReady}
+        />
         </div>
       </div>
     </aside>

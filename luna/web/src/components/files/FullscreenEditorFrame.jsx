@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
 import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
+import { cn } from "@libreloom/ui/lib/utils.js";
 import { Check, CircleAlert, Download, Ellipsis, LoaderCircle, RotateCw, Save, X } from "lucide-react";
 import Share from "@libreloom/ui/components/common/ShareIcon.jsx";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
@@ -39,6 +40,8 @@ function prefersReducedMotion() {
  * most SETTLE_MAX_MS.
  */
 const SETTLE_MAX_MS = 600;
+/** The loading screen's m-fade exit (150ms) plus a frame of slack. */
+const LOADER_EXIT_MS = 200;
 function useEntranceSettled(overlayRef, sessionKey, isClosing) {
   const canWait = () =>
     typeof document !== "undefined" &&
@@ -256,6 +259,21 @@ export default function FullscreenEditorFrame({
   const loaderLabels = Object.values(loaders);
   const showLoader = !mounted || loaderLabels.length > 0;
   const loaderLabel = loaderLabels[loaderLabels.length - 1] ?? `Opening ${name}`;
+  // The loader hands off to the editor with an opacity fade (m-fade) instead
+  // of snapping out of the way. It stays mounted (and keeps its dot field)
+  // until the fade ends; a re-open mid-fade cancels the timer and keeps the
+  // same element, so the dots never restart.
+  const [loaderMounted, setLoaderMounted] = useState(showLoader);
+  const loaderClosing = loaderMounted && !showLoader;
+  if (showLoader && !loaderMounted) setLoaderMounted(true);
+  useEffect(() => {
+    if (showLoader || !loaderMounted) return undefined;
+    const timer = setTimeout(
+      () => setLoaderMounted(false),
+      prefersReducedMotion() ? 0 : LOADER_EXIT_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [showLoader, loaderMounted]);
 
   // A different file inside the same frame — reset the save chrome so the
   // previous editor's dirty flag or save thunk can't leak across. Render-
@@ -713,13 +731,16 @@ export default function FullscreenEditorFrame({
                 <EditorLoadingContext.Provider value={loadingApi}>
                   {editorNode}
                 </EditorLoadingContext.Provider>
-                {showLoader ? (
+                {loaderMounted ? (
                   <>
                     <DocumentLoadingScreen
                       label={loaderLabel}
-                      className="absolute inset-0 z-[5]"
+                      className={cn(
+                        "m-fade absolute inset-0 z-[5]",
+                        loaderClosing && "pointer-events-none opacity-0",
+                      )}
                     />
-                    <SlowLoadNotice key={sessionKey} name={name} />
+                    {loaderClosing ? null : <SlowLoadNotice key={sessionKey} name={name} />}
                   </>
                 ) : null}
               </div>

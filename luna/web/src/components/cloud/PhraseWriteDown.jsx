@@ -157,7 +157,7 @@ export default function PhraseWriteDown({
 
   if (step === "show") {
     return (
-      <div className="space-y-4">
+      <div className="m-late space-y-4">
         {titles.show && <Heading className="font-mono font-normal text-xl text-primary">{titles.show}</Heading>}
         {lead}
         <p className="text-primary text-sm">
@@ -203,7 +203,7 @@ export default function PhraseWriteDown({
   }
 
   return (
-    <form ref={formRef} onSubmit={save} noValidate className="space-y-4">
+    <form ref={formRef} onSubmit={save} noValidate className="m-late space-y-4">
       {titles.confirm && <Heading className="font-mono font-normal text-xl text-primary">{titles.confirm}</Heading>}
       <p className="text-primary text-sm">{`Type ${positionsSentence(positions)} from what you wrote down.`}</p>
       <ol className="grid grid-cols-1 gap-2">

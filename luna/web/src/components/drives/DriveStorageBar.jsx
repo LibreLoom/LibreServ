@@ -33,7 +33,7 @@ export default function DriveStorageBar({ summary, quiet = false }) {
     const ratio = Number(data.used_bytes) / Number(data.total_bytes);
     const usedPct = Number.isFinite(ratio) ? Math.min(100, Math.max(0, Math.round(ratio * 100))) : 0;
     return (
-      <div data-slot="drive-storage-bar">
+      <div data-slot="drive-storage-bar" className="m-late">
         <div className="mb-1 flex items-center gap-2">
           <span className="inline-block size-2 shrink-0 rounded-full surface-secondary" aria-hidden="true" />
           <span className="text-xs font-mono">

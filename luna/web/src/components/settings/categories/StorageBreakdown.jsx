@@ -126,9 +126,9 @@ export default function StorageBreakdown({ enabled = true }) {
               surface="primary"
               size="sm"
               onClick={() => cleanup.mutate()}
-              disabled={cleanup.isPending}
+              loading={cleanup.isPending}
             >
-              {cleanup.isPending ? "Clearing…" : "Free up space"}
+              Free up space
             </Button>
             <p className="min-w-0 flex-1 text-xs text-secondary">
               Clears temporary copies of closed documents and old update

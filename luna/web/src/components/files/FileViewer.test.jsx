@@ -272,6 +272,36 @@ describe("FileViewer image preview", () => {
     });
   });
 
+  it("stays closed when the parent clears the URL later", async () => {
+    // The host clears viewerPath through the router, so `open` is still true
+    // when ModalCard's own exit finishes. The local dismiss flag has to hold
+    // the dialog closed; before it existed the dialog re-entered once
+    // (out -> in -> out) and only then followed the route.
+    const onClose = vi.fn();
+    render(
+      <FileViewer
+        open
+        driveId="drive-1"
+        path="/Docs/table.csv"
+        onClose={onClose}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-slot="dialog-content"]')).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+
+    // `open` deliberately stays true, as it does between the request and the
+    // router commit.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
+  });
+
   it("supports full view for videos", async () => {
     render(
       <FileViewer
@@ -790,7 +820,7 @@ describe("FileViewer fullscreen office overlay", () => {
 
   it("animates in on open and animates out before unmount", async () => {
     const onClose = vi.fn();
-    const { rerender } = render(
+    render(
       <FileViewer open driveId="d1" path="docs/report.docx" onClose={onClose} />,
     );
 
@@ -799,36 +829,29 @@ describe("FileViewer fullscreen office overlay", () => {
     expect(overlay).toHaveAttribute("data-state", "open");
     expect(screen.getByTestId("office-editor")).toBeInTheDocument();
 
-    // The close button asks the parent to close; unmount waits for the exit.
+    // The close button asks the parent to close; the frame fades out first and
+    // the parent's URL clear is deferred to the end of the exit.
     fireEvent.click(screen.getByRole("button", { name: "Close editor" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
-    rerender(
-      <FileViewer open={false} driveId="d1" path="docs/report.docx" onClose={onClose} />,
-    );
-
     const closing = document.querySelector('[data-slot="file-viewer-overlay"]');
     expect(closing).toBeInTheDocument();
     expect(closing).toHaveAttribute("data-state", "closed");
 
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     await waitForExitAnimation();
     expect(document.querySelector('[data-slot="file-viewer-overlay"]')).not.toBeInTheDocument();
   });
 
   it("runs the exit animation when Escape closes the fullscreen editor", async () => {
     const onClose = vi.fn();
-    const { rerender } = render(
+    render(
       <FileViewer open driveId="d1" path="docs/report.docx" onClose={onClose} />,
     );
 
     await findFullscreenOverlay();
 
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(onClose).toHaveBeenCalledTimes(1);
-    rerender(
-      <FileViewer open={false} driveId="d1" path="docs/report.docx" onClose={onClose} />,
-    );
-
     expect(document.querySelector('[data-slot="file-viewer-overlay"]')).toHaveAttribute("data-state", "closed");
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     await waitForExitAnimation();
     expect(document.querySelector('[data-slot="file-viewer-overlay"]')).not.toBeInTheDocument();
   });
@@ -932,7 +955,7 @@ describe("FileViewer fullscreen office overlay", () => {
     await findFullscreenOverlay();
 
     fireEvent.click(screen.getByRole("button", { name: "Close editor" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(screen.queryByText("Document unsaved")).not.toBeInTheDocument();
   });
 
@@ -971,7 +994,7 @@ describe("FileViewer fullscreen office overlay", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
     expect(runSave).not.toHaveBeenCalled();
-    expect(onClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
   it("saves then closes via Save and close", async () => {
@@ -1115,7 +1138,7 @@ describe("FileViewer fullscreen office overlay", () => {
     expect(await screen.findByText("Document unsaved")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 });
 

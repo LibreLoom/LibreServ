@@ -146,39 +146,50 @@ IssueRow.propTypes = {
 };
 
 // ─── Passed checks, grouped by area, folded away by default ─────────────────
+// The rows mount on the first open, not on arrival: `m-expand` sets the panel to
+// `0fr`, which still lays the rows out (they are clipped, not hidden), so
+// rendering 18 of them for a folded panel made the arriving result the heaviest
+// commit of the system check. The first open mounts them in the same commit as
+// the fold, so the fold animates with its real height.
 function PassedList({ grouped, count }) {
+  const [opened, setOpened] = useState(false);
   return (
     <CollapsibleSection
       pill
       title={`${count} ${plural(count, "check", "checks")} passed`}
+      onOpenChange={(open) => {
+        if (open) setOpened(true);
+      }}
     >
-      <div className="pt-1">
-        {CATEGORY_ORDER.map((category) => {
-          const list = grouped[category];
-          if (!list?.length) return null;
-          return (
-            <div key={category} className="mt-3 first:mt-0">
-              <p className="font-mono text-[11px] text-primary mb-1">
-                {CATEGORY_LABELS[category] || category}
-              </p>
-              <ul>
-                {list.map(([name, check]) => {
-                  const free = name === "disk_space" ? check.details?.free_human : null;
-                  return (
-                    <li key={name} className="flex items-center gap-2.5 py-1.5">
-                      <CheckStatusIcon status="passed" size="sm" />
-                      <span className="text-sm text-primary flex-1 min-w-0">
-                        {displayLabel(name, check)}
-                      </span>
-                      {free && <span className="text-xs text-primary shrink-0">{free} free</span>}
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          );
-        })}
-      </div>
+      {opened ? (
+        <div className="pt-1">
+          {CATEGORY_ORDER.map((category) => {
+            const list = grouped[category];
+            if (!list?.length) return null;
+            return (
+              <div key={category} className="mt-3 first:mt-0">
+                <p className="font-mono text-[11px] text-primary mb-1">
+                  {CATEGORY_LABELS[category] || category}
+                </p>
+                <ul>
+                  {list.map(([name, check]) => {
+                    const free = name === "disk_space" ? check.details?.free_human : null;
+                    return (
+                      <li key={name} className="flex items-center gap-2.5 py-1.5">
+                        <CheckStatusIcon status="passed" size="sm" />
+                        <span className="text-sm text-primary flex-1 min-w-0">
+                          {displayLabel(name, check)}
+                        </span>
+                        {free && <span className="text-xs text-primary shrink-0">{free} free</span>}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
     </CollapsibleSection>
   );
 }

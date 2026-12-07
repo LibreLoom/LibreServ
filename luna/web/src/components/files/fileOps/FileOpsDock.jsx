@@ -23,16 +23,38 @@ import PercentPill from "./PercentPill.jsx";
 import RollingText from "./RollingText.jsx";
 import FileOpRow from "./FileOpRow.jsx";
 
+/**
+ * How long the card must hold still before the page clearance follows it. Long
+ * enough to skip every frame of a row's height animation, short enough that a
+ * person never sees the page's bottom space lag behind the card.
+ */
+const CLEARANCE_SETTLE_MS = 150;
+
 /** @param {HTMLDivElement | null} dock */
 function measureDock(dock) {
   if (!dock) return;
   const root = document.documentElement.style;
-  const update = () => {
-    // Follow the inner height animations without counting the dock's transform.
+  /** A timer id (number in the browser, a Timeout object under Node types). */
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let settle;
+  const write = () => {
     const bottom = Number.parseFloat(getComputedStyle(dock).bottom) || 0;
     root.setProperty("--file-ops-clearance", `calc(${dock.offsetHeight + bottom}px + 0.75rem)`);
   };
-  update();
+  // The page clearance is written once the card has stopped moving, never on
+  // every frame of it. `--file-ops-clearance` is inherited from :root, so each
+  // write restyles the whole page: a row growing over 250ms fired one full
+  // restyle per frame (measured: 16 recalculations, 121ms of style time in a
+  // 700ms window) for heights that were already out of date when written. The
+  // settled value is the one the page needs.
+  const update = () => {
+    clearTimeout(settle);
+    settle = setTimeout(write, CLEARANCE_SETTLE_MS);
+  };
+  // The first measurement waits for the frame around the mount: reading the
+  // card's box inside the ref callback lays the page out a second time, inside
+  // the commit that is mounting the card.
+  const frame = requestAnimationFrame(update);
   const observer = new ResizeObserver(update);
   observer.observe(dock);
   // A breakpoint can change the bottom offset without resizing the card.
@@ -41,6 +63,8 @@ function measureDock(dock) {
   // `bottom`); re-measure once it lands.
   dock.addEventListener("transitionend", update);
   return () => {
+    cancelAnimationFrame(frame);
+    clearTimeout(settle);
     observer.disconnect();
     dock.removeEventListener("transitionend", update);
     window.removeEventListener("resize", update);

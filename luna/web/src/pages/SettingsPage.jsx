@@ -103,11 +103,14 @@ export default function SettingsPage() {
     firstMobilePaint.current = false;
   }, []);
   const scrollRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  // The phone category list is its own scroller now, so it can stay mounted
+  // behind a category (see the phone branch below).
+  const listRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const focusSearchNextRef = useRef(false);
   const clearHighlight = useRef(() => {});
   useEffect(() => () => clearHighlight.current(), []);
   useLayoutEffect(() => {
-    const scroller = scrollRef.current;
+    const scroller = scrollRef.current || listRef.current;
     if (scroller) scroller.scrollTop = 0;
   }, [activeCategory, isDesktop, showMobileContent, searching]);
 
@@ -191,6 +194,19 @@ export default function SettingsPage() {
   const searchResults = searching
     ? <SearchResults query={resultQuery} results={resultQuery.trim() ? results : null} onPick={pickHit} />
     : null;
+  // Typing changes this page's state; the rail does not depend on the query, so
+  // keep one element for it and let React skip that subtree on every keystroke.
+  const sidebar = useMemo(() => (
+    <SettingsSidebar
+      user={user}
+      categories={categories}
+      memberHint="You're signed in as a Member. Some settings are only for an Admin."
+      userHref="/settings#security"
+      deviceName="this Luna"
+      activeCategory={activeCategory}
+      onCategoryChange={selectCategory}
+    />
+  ), [user, categories, activeCategory, selectCategory]);
 
   return (
     <Page
@@ -201,15 +217,7 @@ export default function SettingsPage() {
         <div className="flex flex-1 gap-6 px-8 pt-5 overflow-hidden min-h-0">
           <div className="w-[28%] min-w-[260px] max-w-[360px] flex-shrink-0 overflow-y-auto settings-scroll-clearance">
             <div className="mb-3">{searchBox}</div>
-            <SettingsSidebar
-              user={user}
-              categories={categories}
-              memberHint="You're signed in as a Member. Some settings are only for an Admin."
-              userHref="/settings#security"
-              deviceName="this Luna"
-              activeCategory={activeCategory}
-              onCategoryChange={selectCategory}
-            />
+            {sidebar}
           </div>
           <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0 pl-10 pr-4 settings-scroll-clearance">
             <div ref={categoryRef} hidden={searching}>
@@ -219,27 +227,36 @@ export default function SettingsPage() {
           </div>
         </div>
       ) : (
-        <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0 settings-scroll-clearance">
-          {!showMobileContent || searching ? (
+        // The phone rail stays mounted under an opened category. It is the
+        // page, and a tap has to paint its own chevron (`m-indicator`) before
+        // the category covers it; unmounting it in the same commit left that
+        // transition with nothing to draw on. Back then returns to the list
+        // where the person left it, instead of rebuilding it.
+        <div className="relative flex-1 min-h-0">
+          <div
+            ref={listRef}
+            inert={showMobileContent && !searching ? true : undefined}
+            className="absolute inset-0 overflow-y-auto settings-scroll-clearance"
+          >
             <div className="px-4 pt-6">
               <h1 className="text-xl font-mono font-normal text-secondary mb-4">Settings</h1>
               <div className="mb-3">{searchBox}</div>
               {searching ? (
                 searchResults
               ) : (
-              <SettingsSidebar
-                user={user}
-                categories={categories}
-                memberHint="You're signed in as a Member. Some settings are only for an Admin."
-                userHref="/settings#security"
-                deviceName="this Luna"
-                activeCategory={activeCategory}
-                onCategoryChange={selectCategory}
-              />
+                sidebar
               )}
             </div>
-          ) : (
-            <div className={firstMobilePaint.current ? "px-4 pt-6" : "m-page-enter px-4 pt-6"}>
+          </div>
+          {showMobileContent && !searching ? (
+            <div
+              ref={scrollRef}
+              className={
+                firstMobilePaint.current
+                  ? "absolute inset-0 overflow-y-auto surface-primary px-4 pt-6 settings-scroll-clearance"
+                  : "m-page-enter absolute inset-0 overflow-y-auto surface-primary px-4 pt-6 settings-scroll-clearance"
+              }
+            >
               <Button
                 variant="ghost"
                 surface="primary"
@@ -255,7 +272,7 @@ export default function SettingsPage() {
               </Button>
               <div ref={categoryRef}><SettingsContent category={activeCategory} /></div>
             </div>
-          )}
+          ) : null}
         </div>
       )}
     </Page>

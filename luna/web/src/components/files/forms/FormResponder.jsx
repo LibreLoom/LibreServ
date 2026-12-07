@@ -8,6 +8,7 @@ import { motionIsInstant } from "@libreloom/ui/lib/motionPreference.js";
 import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import CopyableValue from "@libreloom/ui/components/ui/CopyableValue.jsx";
 import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
+import SlideCollapse from "@libreloom/ui/components/common/SlideCollapse.jsx";
 import InlineError from "@libreloom/ui/components/common/InlineError.jsx";
 import Spinner from "@libreloom/ui/components/ui/Spinner.jsx";
 import { apiErrorMessage, withCsrfHeaders } from "../../../lib/api.js";
@@ -475,6 +476,20 @@ function settingText(settings, key) {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/**
+ * The same message for the same questions, in any order. An invalid submit
+ * finds the same errors each time it is pressed, and re-committing an equal
+ * object would re-render the whole page (and its layout projection) for
+ * nothing.
+ * @param {Record<string, string>} before
+ * @param {Record<string, string>} after
+ */
+function sameErrors(before, after) {
+  const keys = Object.keys(after);
+  if (keys.length !== Object.keys(before).length) return false;
+  return keys.every((key) => before[key] === after[key]);
+}
+
 /** How long the thank-you shows before a redirect, so it can be read. */
 const REDIRECT_DELAY_MS = 1500;
 
@@ -679,8 +694,12 @@ function Responder({
   const states = useMemo(() => computeFlow(questions, answers, undefined, variables), [questions, answers, variables]);
   const shown = useMemo(() => questions.filter((q) => stateOf(states, q).visible), [questions, states]);
   const order = useMemo(() => JSON.stringify(shown.map((question) => question.id)), [shown]);
-  const errorOrder = useMemo(() => JSON.stringify(Object.keys(errors)), [errors]);
-  const layoutRevision = `${order}:${errorOrder}`;
+  // The question blocks are only measured and projected when the questions
+  // themselves change order or appear. An error is not one of those changes:
+  // its row opens by itself (see QuestionField), which moves the column in
+  // layout, so projecting every block as well would animate the same change a
+  // second time and cost the invalid submit most of its frame budget.
+  const layoutRevision = order;
   // Every page of the form, one per section, in order (a hidden page stays in the list).
   const pages = useMemo(() => buildPages(questions), [questions]);
   // The pages these answers let the person reach. Page 0 can be empty when a form opens with a section, so the person starts on the first reachable page.
@@ -1008,12 +1027,22 @@ function Responder({
 
   /** Show the errors on this page, then scroll to and shake the first one. */
   function showPageErrors(items, found) {
-    setErrors(found);
+    // Pressing Send again on the same unanswered questions must not commit the
+    // same errors twice: an equal object keeps the previous state, so React
+    // bails out of the render and the second press only shakes.
+    setErrors((prev) => (sameErrors(prev, found) ? prev : found));
     const first = items.find((q) => found[q.id]);
     const el = first ? document.getElementById(`q-${first.id}`) : null;
-    el?.scrollIntoView?.({ behavior: motionIsInstant() ? "auto" : "smooth", block: "center" });
+    // The scroll lands in one step, not a smooth one: it is about to be chased
+    // by the error text growing the page and by the shake, and a smooth scroll
+    // spends every frame of its travel on the main thread, next to the commit
+    // that draws the errors. Nothing in the app sets `scroll-behavior`, so
+    // `auto` is instant here.
+    el?.scrollIntoView?.({ block: "center", behavior: "auto" });
     const field = el?.querySelector?.("input, textarea, select, button");
-    if (field instanceof HTMLElement) field.focus();
+    // Focus is not allowed to scroll: the line above already put the field
+    // where it belongs, and a focus scroll would start a second one behind it.
+    if (field instanceof HTMLElement) field.focus({ preventScroll: true });
     // shakeElement fires the error haptic with the shake.
     if (el) shakeElement(el);
   }
@@ -1887,7 +1916,7 @@ function QuestionField({
 
   // A disabled fieldset makes every control inside it read-only: pills, the dropdown, buttons and inputs.
   return (
-    <fieldset disabled={Boolean(disabled)} className="min-w-0 space-y-3">
+    <fieldset disabled={Boolean(disabled)} className="flex min-w-0 flex-col gap-3">
       {single || multi ? (
         <div
           className="flex flex-col gap-2"
@@ -2142,18 +2171,12 @@ function QuestionField({
           aria-labelledby={labelId}
         />
       )}
-      <AnimatePresence initial={false}>
-        {error ? (
-          <Motion.div
-            key="error"
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-          >
-            <InlineError>{error}</InlineError>
-          </Motion.div>
-        ) : null}
-      </AnimatePresence>
+      {/* The error opens its own row instead of appearing at full height: the
+          row's growth is one grid change, so the questions below glide to
+          their new place without the page being measured and projected. */}
+      <SlideCollapse show={Boolean(error)} axis="y" gap="0.75rem">
+        <InlineError>{error}</InlineError>
+      </SlideCollapse>
     </fieldset>
   );
 }

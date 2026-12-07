@@ -611,6 +611,11 @@ describe("FilesPage", () => {
     // Healthy drives keep the verdict inside the collapsed Drive health section.
     const toggle = await screen.findByRole("button", { name: /Drive health/i });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
+    // The readings are built when the section is opened, not on arrival.
+    expect(screen.queryByText(/^Healthy$/i)).not.toBeInTheDocument();
+    const { default: userEvent } = await import("@testing-library/user-event");
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText(/^Healthy$/i)).toBeInTheDocument();
     expect(screen.getByText(/34°C/)).toBeInTheDocument();
     expect(screen.queryByText(/smartctl/i)).not.toBeInTheDocument();
@@ -1136,14 +1141,16 @@ describe("FilesPage", () => {
   it("shows a failing drive with a Failing pill and no Ready", async () => {
     stubDrivesApi({ fetch: driveFetch(D1, FAILING_HEALTH) });
     renderPage();
-    // The failing drive says it twice: the card's status pill and the health
-    // section's own pill.
-    const pills = await screen.findAllByText(/^Failing$/);
-    expect(pills).toHaveLength(2);
+    // The failing drive says it in the card's status pill, and again in the
+    // health section's own pill once that section is opened.
+    expect(await screen.findAllByText(/^Failing$/)).toHaveLength(1);
     expect(screen.queryByText(/^Ready$/)).not.toBeInTheDocument();
     expect(screen.getByText(/This drive is failing\. Copy your files to another drive now\./)).toBeInTheDocument();
     expect(screen.queryByText(/needs attention/i)).not.toBeInTheDocument();
     expect(document.getElementById("drive-d1")).not.toBeNull();
+    const { default: userEvent } = await import("@testing-library/user-event");
+    await userEvent.click(screen.getByRole("button", { name: /Drive health/i }));
+    expect(screen.getAllByText(/^Failing$/)).toHaveLength(2);
   });
 
   it("opens the drive health section for #drive-d1", async () => {

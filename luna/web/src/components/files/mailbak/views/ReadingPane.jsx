@@ -225,7 +225,7 @@ export default function ReadingPane({ file, id = null, canWrite = false, onOpenP
 
   return (
     <>
-      <Card padding={false} late>
+      <Card padding={false} late noHeightAnim>
         <div className="flex flex-col gap-3 p-4">
           <h3 className="font-mono text-lg">{message.subject}</h3>
 

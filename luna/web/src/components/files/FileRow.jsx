@@ -419,6 +419,9 @@ function FileRow({
         // spacer after it, so the flag says it explicitly.
         isLast ? "rounded-b-large-element" : "",
         "m-state",
+        // Press shrinks the row in place, the same 0.99 a table row uses; a
+        // row that opens nothing (a plain label) does not answer a press.
+        rowOpens ? "m-press-row" : "",
         canDragRow ? "cursor-grab active:cursor-grabbing select-none" : rowOpens ? "cursor-pointer" : "",
       ].filter(Boolean).join(" ")}
       draggable={canDragRow}

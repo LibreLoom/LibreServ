@@ -512,6 +512,11 @@ export default function PlacesMap({
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
           referrerPolicy="strict-origin-when-cross-origin"
           maxZoom={19}
+          // Every tile that arrives fades in: Leaflet runs a requestAnimationFrame
+          // loop that rewrites `opacity` on each loading tile for 200ms after it
+          // loads, which restyles the map on every frame of a zoom. The base map
+          // has nothing to announce, so the tiles just paint.
+          {.../** @type {any} */ ({ fadeAnimation: false })}
         />
         <InvalidateOnResize />
         <FitBounds points={markers} />

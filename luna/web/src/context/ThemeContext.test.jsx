@@ -95,9 +95,13 @@ describe("ThemeProvider", () => {
       api.setTheme("light");
     });
 
-    // The scheme change leaves the 1.5 s fade on (index.css) and keeps every
-    // element's own color transition out of it while it runs.
+    // A later change takes no per-element transition: the palette swaps in one
+    // frame and, where Web Animations exists, fades behind one veil layer.
+    // jsdom has no Element.animate, so the palette is simply applied here.
     expect(document.documentElement.dataset.noThemeTransition).toBeUndefined();
-    expect(document.documentElement.dataset.themeTransitioning).toBe("");
+    expect(document.documentElement.dataset.themeTransitioning).toBeUndefined();
+    expect(document.querySelector("[data-theme-veil]")).toBeNull();
+    // color-scan: ignore-next-line -- asserting theme CSS variable value
+    expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#ffffff");
   });
 });

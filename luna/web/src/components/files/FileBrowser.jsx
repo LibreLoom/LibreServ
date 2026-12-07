@@ -1,4 +1,4 @@
-import { useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { defaultRangeExtractor, useWindowVirtualizer } from "@tanstack/react-virtual";
@@ -904,7 +904,13 @@ export default function FileBrowser({
   const [filterText, setFilterText] = useState("");
 
   function changeSort(next) {
-    setSortKey(next);
+    // The sort is drawn from `deferredSort`, so an urgent `setSortKey` would
+    // render this whole browser twice: once with the old sort (nothing visible
+    // changes) and again in the deferred pass that re-sorts 5,000 entries and
+    // rebuilds every mounted row. Sorting from a transition does that work
+    // once, off the urgent path, and leaves the closing menu (m-menu's exit)
+    // free to animate instead of waiting behind it.
+    startTransition(() => setSortKey(next));
     try {
       window.localStorage.setItem(SORT_STORAGE_KEY, next);
     } catch {
@@ -2217,7 +2223,15 @@ export default function FileBrowser({
 
       <Card
         padding={false}
-        className={listClassName}
+        // The listing is a virtual scroller: its height is the whole spacer
+        // (235,658px for a 5,000-file folder), not the rows on screen. Card's
+        // height glide would animate that spacer every time the row count
+        // changes — a layout animation on the largest box in the app, for a
+        // change nobody can see. The rows fade in with the list instead.
+        noHeightAnim
+        // Card's animated path carries the clip; keep it here so the first and
+        // last rows still meet the card's rounded corners.
+        className={cn("overflow-hidden", listClassName)}
         aria-busy={listBusy || undefined}
         surface={surface}
       >

@@ -81,6 +81,37 @@ function folderOf(path) {
   return parentPath(path) ?? "";
 }
 
+/**
+ * Does this hit describe the same row as the one already on screen?
+ *
+ * The two answers a search gets for one text (the quick name/text one and the
+ * full one with passages and photos) are separate JSON bodies, so every hit is
+ * a new object even when nothing about the row changed. Every memoized row
+ * would then rebuild its subtree on the swap - a hundred rows of icon buttons
+ * for a keystroke that only changed which answer is being shown.
+ *
+ * @param {any} a @param {any} b
+ */
+function sameHit(a, b) {
+  if (a === b) return true;
+  const keys = Object.keys(b);
+  if (Object.keys(a).length !== keys.length) return false;
+  for (const key of keys) {
+    const x = a[key];
+    const y = b[key];
+    if (x === y) continue;
+    if (key === "snippet" && Array.isArray(x) && Array.isArray(y)) {
+      if (x.length !== y.length) return false;
+      for (let i = 0; i < x.length; i += 1) {
+        if (x[i]?.text !== y[i]?.text || x[i]?.hit !== y[i]?.hit) return false;
+      }
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 function prefersReducedMotion() {
   return typeof window !== "undefined"
     && typeof window.matchMedia === "function"
@@ -145,6 +176,8 @@ export default function FileSearch({ initialRequest }) {
   const bodyInnerRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const bodyScrollRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const focusAfterTrash = useRef(false);
+  /** The last answer's hit objects by key, so an unchanged row keeps its identity. */
+  const previousHits = useRef(new Map());
 
   const focusTrigger = useCallback(() => {
     const button = searchTrigger()?.querySelector("button");
@@ -169,24 +202,41 @@ export default function FileSearch({ initialRequest }) {
     if (searchHits.some((hit) => hit.match === "meaning" || hit.match === "photo")) perfEndAfterPaint("W11");
   }, [typed, trimmed, searchActive, searchQ, searchLoading, searchUpdating, searchFailed, searchHits]);
 
+  const hits = useMemo(() => {
+    const previous = previousHits.current;
+    const next = new Map();
+    const stable = searchHits.map((hit) => {
+      const key = `${hit.drive_id}\u0000${hit.path}`;
+      const before = previous.get(key);
+      const keep = before !== undefined && sameHit(before, hit);
+      const chosen = keep ? before : hit;
+      next.set(key, chosen);
+      return chosen;
+    });
+    // Kept for the next answer: a row whose contents are unchanged keeps the
+    // object it has, so its memoized subtree is not rebuilt (see sameHit).
+    previousHits.current = next;
+    return stable;
+  }, [searchHits]);
+
   const groups = useMemo(() => {
-    const best = { label: "Best match", hits: searchHits.slice(0, 1) };
+    const best = { label: "Best match", hits: hits.slice(0, 1) };
     const folders = { label: "Folders", hits: [] };
     const files = { label: "Files", hits: [] };
     const images = { label: "Image files", hits: [] };
-    for (let i = 1; i < searchHits.length; i += 1) {
-      const hit = searchHits[i];
+    for (let i = 1; i < hits.length; i += 1) {
+      const hit = hits[i];
       const group = hit.kind === "dir" ? folders : isImageFile(hit.name) ? images : files;
       group.hits.push(hit);
     }
     return [best, folders, files, images].filter((group) => group.hits.length > 0);
-  }, [searchHits]);
+  }, [hits]);
 
   // Pace only a fresh search (new text or kind). The full answer and the
   // polls that follow for the same text update rows already on screen.
   const pacingKey = `${kind}\u0000${search.q}`;
   const [paced, setPaced] = useState({ key: "", limit: Infinity });
-  const freshAnswer = search.hits.length > FIRST_ROWS && !search.isUpdating && paced.key !== pacingKey;
+  const freshAnswer = hits.length > FIRST_ROWS && !search.isUpdating && paced.key !== pacingKey;
   if (freshAnswer) setPaced({ key: pacingKey, limit: FIRST_ROWS });
   const rowLimit = freshAnswer ? FIRST_ROWS : paced.limit;
   useEffect(() => {
@@ -199,9 +249,9 @@ export default function FileSearch({ initialRequest }) {
     let rowsLeft = rowLimit;
     return groups.flatMap((group) => {
       if (rowsLeft === 0) return [];
-      const hits = group.hits.slice(0, rowsLeft);
-      rowsLeft -= hits.length;
-      return [{ ...group, hits }];
+      const kept = group.hits.slice(0, rowsLeft);
+      rowsLeft -= kept.length;
+      return [{ ...group, hits: kept }];
     });
   }, [allRowsShown, groups, rowLimit]);
   // Read once for every row: the phone/wide split and the color their

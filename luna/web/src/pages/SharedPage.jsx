@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 import { MotionConfig } from "motion/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
@@ -57,6 +57,163 @@ function CapsPill({ caps, album, file }) {
 
 const NO_ITEMS = [];
 
+// Cell contents are separate memo components on purpose. Typing in the filter
+// rebuilds the table; without this every remaining row rebuilt its icon,
+// access pill and action buttons, and that re-render (not the row FLIP) is what
+// dropped frames around the search box (group 02 measured 364-553ms of script
+// in the window). The row objects keep their identity across a filter change,
+// so a row that stays put bails out here and only the wrapper cells are rebuilt.
+/** @type {import("react").NamedExoticComponent<{ row: any }>} */
+const WithMeItem = memo(function WithMeItem({ row }) {
+  return (
+    <span className="flex min-w-0 items-center gap-2.5">
+      <SubjectIcon kind={row.kind} isFile={row.is_file} />
+      <span className="min-w-0 text-sm truncate">{row.name}</span>
+    </span>
+  );
+});
+
+/** @type {import("react").NamedExoticComponent<{ row: any }>} */
+const AccessCell = memo(function AccessCell({ row }) {
+  return <CapsPill caps={row.caps} album={row.kind === KIND_ALBUM} file={row.is_file} />;
+});
+
+/** @type {import("react").NamedExoticComponent<{ row: any, onManage: any, onLeave: any }>} */
+const WithMeActions = memo(function WithMeActions({ row, onManage, onLeave }) {
+  return (
+    <span className="flex items-center justify-end gap-2">
+      {row.exists !== false && opensAlbumSharing(row) ? (
+        <Button size="sm" variant="primary" onClick={() => onManage(shareSubjectFromRow(row))}>
+          Share
+        </Button>
+      ) : row.exists !== false ? (
+        <Button size="sm" variant="primary" asChild>
+          <Link to={sharedItemHref(row)}>{sharedItemAction(row)}</Link>
+        </Button>
+      ) : (
+        <span className="text-primary text-xs">Unavailable</span>
+      )}
+      <Button
+        size="sm"
+        variant="ghost"
+        surface="secondary"
+        onClick={() => onLeave(row)}
+      >
+        Leave
+      </Button>
+    </span>
+  );
+});
+
+/** @type {import("react").NamedExoticComponent<{ item: any }>} */
+const ManageItem = memo(function ManageItem({ item }) {
+  return (
+    <span className="flex min-w-0 items-center gap-2.5">
+      <SubjectIcon kind={item.kind} isFile={item.is_file} />
+      <span className="min-w-0">
+        <span className="block font-mono text-sm truncate">
+          {item.name || item.path || item.drive_label}
+        </span>
+        {!item.exists && (
+          <span className="block text-xs">
+            Unavailable
+          </span>
+        )}
+      </span>
+    </span>
+  );
+});
+
+/** @type {import("react").NamedExoticComponent<{ item: any, onManage: any }>} */
+const ManageShared = memo(function ManageShared({ item, onManage }) {
+  return (
+    // The Manage button nests at the row's right edge —
+    // it's the row's own affordance, not a separate
+    // trailing column.
+    <span className="flex items-center justify-between gap-2">
+      <span className="flex flex-wrap gap-1">
+        {item.members?.length > 0 && (
+          <Pill variant="info">
+            {item.members.length} {item.members.length === 1 ? "person" : "people"}
+          </Pill>
+        )}
+        {item.links?.length > 0 && (
+          <Pill variant="success">
+            {item.links.length} {item.links.length === 1 ? "link" : "links"}
+          </Pill>
+        )}
+      </span>
+      <Button
+        size="sm"
+        variant="outline"
+        surface="secondary"
+        onClick={() => onManage(shareSubjectFromRow(item))}
+      >
+        Manage
+      </Button>
+    </span>
+  );
+});
+
+/** The Manage tab's rows carry their own key; build them once per data change
+ *  so filtering does not hand the table a fresh object for every row. */
+function keyedSubjects(rows) {
+  return rows.map((s) => ({
+    ...s,
+    key: `${s.kind}:${s.drive_id}:${s.path}:${s.album_id}`,
+  }));
+}
+
+const WITH_ME_COLUMNS = (onManage, onLeave) => [
+  {
+    key: "item",
+    label: "Item",
+    render: (row) => <WithMeItem row={row} />,
+  },
+  {
+    key: "where",
+    label: "Where",
+    render: (row) => subjectSubtitle(row),
+  },
+  {
+    key: "access",
+    label: "Access",
+    render: (row) => <AccessCell row={row} />,
+  },
+  {
+    key: "shared_by",
+    label: "Shared by",
+    // Empty when the account that shared it no longer exists.
+    render: (row) => row.shared_by || "Unknown",
+  },
+  {
+    key: "actions",
+    label: "Actions",
+    srOnly: true,
+    align: "right",
+    noRowClick: true,
+    render: (row) => <WithMeActions row={row} onManage={onManage} onLeave={onLeave} />,
+  },
+];
+
+const MANAGE_COLUMNS = (onManage) => [
+  {
+    key: "item",
+    label: "Item",
+    render: (item) => <ManageItem item={item} />,
+  },
+  {
+    key: "where",
+    label: "Where",
+    render: (item) => subjectSubtitle(item),
+  },
+  {
+    key: "shared",
+    label: "Shared with",
+    render: (item) => <ManageShared item={item} onManage={onManage} />,
+  },
+];
+
 const SharedItems = memo(/**
  * Only the active tab is filtered. Keep its table off the input's urgent render.
  * @param {{
@@ -69,11 +226,17 @@ const SharedItems = memo(/**
  * }} props
  */ function SharedItems({ tab, rows, search, onManage, onLeave, onOpen }) {
   const query = search.toLowerCase();
-  const shownItems = query ? rows.filter((row) =>
+  const keyed = useMemo(
+    () => (tab === "manage" ? keyedSubjects(rows) : rows),
+    [tab, rows],
+  );
+  const shownItems = useMemo(() => (query ? keyed.filter((row) =>
     (row.name || "").toLowerCase().includes(query)
     || (row.path || "").toLowerCase().includes(query)
     || (row.drive_label || "").toLowerCase().includes(query),
-  ) : rows;
+  ) : keyed), [keyed, query]);
+  const withMeColumns = useMemo(() => WITH_ME_COLUMNS(onManage, onLeave), [onManage, onLeave]);
+  const manageColumns = useMemo(() => MANAGE_COLUMNS(onManage), [onManage]);
 
   return (
     <SlidePages pageKey={tab} position={tab === "manage" ? 1 : 0}>
@@ -95,70 +258,7 @@ const SharedItems = memo(/**
           >
             <div className="overflow-x-auto">
               <Table
-                columns={[
-                  {
-                    key: "item",
-                    label: "Item",
-                    render: (row) => (
-                      <span className="flex min-w-0 items-center gap-2.5">
-                        <SubjectIcon kind={row.kind} isFile={row.is_file} />
-                        <span className="min-w-0 text-sm truncate">{row.name}</span>
-                      </span>
-                    ),
-                  },
-                  {
-                    key: "where",
-                    label: "Where",
-                    render: (row) => subjectSubtitle(row),
-                  },
-                  {
-                    key: "access",
-                    label: "Access",
-                    render: (row) => (
-                      <CapsPill
-                        caps={row.caps}
-                        album={row.kind === KIND_ALBUM}
-                        file={row.is_file}
-                      />
-                    ),
-                  },
-                  {
-                    key: "shared_by",
-                    label: "Shared by",
-                    // Empty when the account that shared it no longer exists.
-                    render: (row) => row.shared_by || "Unknown",
-                  },
-                  {
-                    key: "actions",
-                    label: "Actions",
-                    srOnly: true,
-                    align: "right",
-                    noRowClick: true,
-                    render: (row) => (
-                      <span className="flex items-center justify-end gap-2">
-                        {row.exists !== false && opensAlbumSharing(row) ? (
-                          <Button size="sm" variant="primary" onClick={() => onManage(shareSubjectFromRow(row))}>
-                            Share
-                          </Button>
-                        ) : row.exists !== false ? (
-                          <Button size="sm" variant="primary" asChild>
-                            <Link to={sharedItemHref(row)}>{sharedItemAction(row)}</Link>
-                          </Button>
-                        ) : (
-                          <span className="text-primary text-xs">Unavailable</span>
-                        )}
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          surface="secondary"
-                          onClick={() => onLeave(row)}
-                        >
-                          Leave
-                        </Button>
-                      </span>
-                    ),
-                  },
-                ]}
+                columns={withMeColumns}
                 data={shownItems}
                 rowKey="id"
                 mobileCards
@@ -195,67 +295,8 @@ const SharedItems = memo(/**
           >
             <div className="overflow-x-auto">
               <Table
-                columns={[
-                  {
-                    key: "item",
-                    label: "Item",
-                    render: (s) => (
-                      <span className="flex min-w-0 items-center gap-2.5">
-                        <SubjectIcon kind={s.kind} isFile={s.is_file} />
-                        <span className="min-w-0">
-                          <span className="block font-mono text-sm truncate">
-                            {s.name || s.path || s.drive_label}
-                          </span>
-                          {!s.exists && (
-                            <span className="block text-xs">
-                              Unavailable
-                            </span>
-                          )}
-                        </span>
-                      </span>
-                    ),
-                  },
-                  {
-                    key: "where",
-                    label: "Where",
-                    render: (s) => subjectSubtitle(s),
-                  },
-                  {
-                    key: "shared",
-                    label: "Shared with",
-                    render: (s) => (
-                      // The Manage button nests at the row's right edge —
-                      // it's the row's own affordance, not a separate
-                      // trailing column.
-                      <span className="flex items-center justify-between gap-2">
-                        <span className="flex flex-wrap gap-1">
-                          {s.members?.length > 0 && (
-                            <Pill variant="info">
-                              {s.members.length} {s.members.length === 1 ? "person" : "people"}
-                            </Pill>
-                          )}
-                          {s.links?.length > 0 && (
-                            <Pill variant="success">
-                              {s.links.length} {s.links.length === 1 ? "link" : "links"}
-                            </Pill>
-                          )}
-                        </span>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          surface="secondary"
-                          onClick={() => onManage(shareSubjectFromRow(s))}
-                        >
-                          Manage
-                        </Button>
-                      </span>
-                    ),
-                  },
-                ]}
-                data={shownItems.map((s) => ({
-                  ...s,
-                  key: `${s.kind}:${s.drive_id}:${s.path}:${s.album_id}`,
-                }))}
+                columns={manageColumns}
+                data={shownItems}
                 rowKey="key"
                 mobileCards
                 striped

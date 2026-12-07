@@ -50,7 +50,11 @@ export default function SyncPill({ status }) {
   if (status.running) {
     return (
       <Pill variant="info">
-        <RefreshCw size={ICON_SIZE.xs} className="m-spin" aria-hidden="true" />
+        {/* Rotate a wrapper, not the <svg>: a transform animation on an SVG
+            element is not composited, so it restyles the page every frame. */}
+        <span className="m-spin inline-flex shrink-0" aria-hidden="true">
+          <RefreshCw size={ICON_SIZE.xs} />
+        </span>
         Syncing...
       </Pill>
     );

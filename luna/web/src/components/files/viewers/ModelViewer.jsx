@@ -171,6 +171,24 @@ function ModelStage({ bytes, ext }) {
         const controls = new OrbitControls(camera, renderer.domElement);
         controls.enableDamping = true;
 
+        /* Render on demand. A still model must not keep a WebGL render loop
+           running: a three.js frame is a full canvas repaint, which on a
+           laptop is battery and on any page is frames taken from whatever
+           else is animating. OrbitControls dispatches `change` while it is
+           moving (including while its damping decays, because `update` runs
+           inside the frame), so the chain stops by itself once the view
+           settles. */
+        let queued = 0;
+        const draw = () => {
+          queued = 0;
+          controls.update();
+          renderer.render(scene, camera);
+        };
+        const requestDraw = () => {
+          if (!queued) queued = requestAnimationFrame(draw);
+        };
+        controls.addEventListener("change", requestDraw);
+
         const reset = () => {
           const distance = radius / Math.sin((camera.fov * Math.PI) / 360);
           camera.position.set(0.6, 0.5, 1).normalize().multiplyScalar(distance);
@@ -188,20 +206,19 @@ function ModelStage({ bytes, ext }) {
           renderer.domElement.style.height = "100%";
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
+          requestDraw();
         };
         resize();
         const observer = new ResizeObserver(resize);
         observer.observe(host);
-
-        renderer.setAnimationLoop(() => {
-          controls.update();
-          renderer.render(scene, camera);
-        });
+        requestDraw();
 
         setInfo({ triangles, size: [size.x, size.y, size.z] });
 
         dispose = () => {
-          renderer.setAnimationLoop(null);
+          if (queued) cancelAnimationFrame(queued);
+          queued = 0;
+          controls.removeEventListener("change", requestDraw);
           observer.disconnect();
           controls.dispose();
           model.traverse((o) => {

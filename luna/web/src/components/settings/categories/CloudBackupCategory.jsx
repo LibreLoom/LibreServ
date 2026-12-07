@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Cloud } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -24,7 +24,21 @@ import RecoveryPhraseCard from "../../cloud/RecoveryPhraseCard.jsx";
 
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
 
-function CloudBackupRow({ backup, needsPayment, onRun, onCheck, onDelete, pending }) {
+/**
+ * One cloud backup, memoized: a row only redraws when its own data, its own
+ * pending state or the payment note changes. Before this, opening the delete
+ * confirm, a row's check flag or the refetch re-rendered every row.
+ *
+ * @param {{
+ *   backup: any,
+ *   needsPayment: boolean,
+ *   onRun: (backup: any) => void,
+ *   onCheck: (backup: any) => void,
+ *   onDelete: (backup: any) => void,
+ *   pending: string | null,
+ * }} props
+ */
+function CloudBackupRowBase({ backup, needsPayment, onRun, onCheck, onDelete, pending }) {
   const active = backup.status === "active";
   const item = {
     ...backup,
@@ -99,6 +113,17 @@ function CloudBackupRow({ backup, needsPayment, onRun, onCheck, onDelete, pendin
     </BackupItem>
   );
 }
+
+const CloudBackupRow = memo(CloudBackupRowBase);
+
+/**
+ * The recovery phrase card takes no props and reads nothing from the backup
+ * list, so keep it out of the list's re-renders (a delete or a row's pending
+ * state re-rendered it with everything else before).
+ */
+const PhraseCard = memo(function PhraseCard() {
+  return <RecoveryPhraseCard />;
+});
 
 /**
  * Cloud backups are started from the shield (Back up) button on a drive or folder,
@@ -215,10 +240,25 @@ export default function CloudBackupCategory() {
     },
   });
 
+  // `mutate` is stable across renders; the mutation object it hangs off is
+  // not, and using the object would rebuild these callbacks every render and
+  // defeat the memo on the rows.
+  const handleRun = useCallback((b) => {
+    setPending((prev) => ({ ...prev, [b.id]: "run" }));
+    runBackup.mutate({ id: b.id });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- stable `mutate`
+  }, [runBackup.mutate]);
+  const handleCheck = useCallback((b) => {
+    setPending((prev) => ({ ...prev, [b.id]: "check" }));
+    checkBackup.mutate(b.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- stable `mutate`
+  }, [checkBackup.mutate]);
+  const handleDelete = useCallback((b) => setDeleting(b), []);
+
   return (
     <>
       <div className="space-y-4" data-slot="cloud-backup-category">
-        <RecoveryPhraseCard />
+        <PhraseCard />
 
         <SettingsCard
           icon={Cloud}
@@ -294,22 +334,21 @@ export default function CloudBackupCategory() {
               {backups.map((row) => {
                 const backup = withConnectLinkReason(row, connect.data);
                 return (
-                  <CloudBackupRow
-                    key={backup.id}
-                    data-flip-key={backup.id}
-                    backup={backup}
-                    needsPayment={needsPayment}
-                    pending={pending[backup.id] ?? null}
-                    onRun={(b) => {
-                      setPending((prev) => ({ ...prev, [b.id]: "run" }));
-                      runBackup.mutate({ id: b.id });
-                    }}
-                    onCheck={(b) => {
-                      setPending((prev) => ({ ...prev, [b.id]: "check" }));
-                      checkBackup.mutate(b.id);
-                    }}
-                    onDelete={(b) => setDeleting(b)}
-                  />
+                  // The FLIP hook moves the container's own children, so the
+                  // key has to sit on a real element: passing `data-flip-key`
+                  // to CloudBackupRow dropped it (the component does not spread
+                  // its props), and the list never glided. The wrapper is that
+                  // element and carries the row's spacing.
+                  <div key={backup.id} data-flip-key={backup.id}>
+                    <CloudBackupRow
+                      backup={backup}
+                      needsPayment={needsPayment}
+                      pending={pending[backup.id] ?? null}
+                      onRun={handleRun}
+                      onCheck={handleCheck}
+                      onDelete={handleDelete}
+                    />
+                  </div>
                 );
               })}
             </div>

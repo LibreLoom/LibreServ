@@ -1,5 +1,5 @@
 import { cn } from "@libreloom/ui/lib/utils.js";
-import { useState, useEffect, useCallback, useRef, useContext } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useContext } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useReducedMotion } from "motion/react";
 import { AlertCircle, ArrowRight, Check, ChevronLeft, Eye, EyeOff, Lock, X } from "lucide-react";
@@ -329,6 +329,14 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
   // Only animate field swaps after the user moves between substeps — not on
   // the initial mount (parent SetupCard already owns that entrance).
   const authSubAnimatedRef = useRef(false);
+  // When this step arrived: a sub-step swap inside the step's own entrance
+  // slide (SLIDE_MS) does not add a second shared-axis slide on the card.
+  // Set in a layout effect (mount time is not known during render), before any
+  // event can read it.
+  const stepMountedAtRef = useRef(0);
+  useLayoutEffect(() => {
+    stepMountedAtRef.current = performance.now();
+  }, []);
   const fieldInputRef = useRef(null);
   // The breach check runs when the password is first entered, not after the
   // confirm step, so a breached one is replaced before it is typed twice.
@@ -419,15 +427,20 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
   const isLastAuthSubStep = authSubStep === authFields.length - 1;
   const animateAuthSub = authSubAnimatedRef.current;
 
+  // A sub-step swap that lands inside the step's own slide is already moving
+  // with it: a second shared-axis slide on the same card drops frames (the
+  // wizard's double-advance case). Past the entrance, every swap animates.
+  const subStepAnimates = () => performance.now() - stepMountedAtRef.current > SLIDE_MS;
+
   const goSubNext = () => {
     haptic("selection");
-    authSubAnimatedRef.current = true;
+    authSubAnimatedRef.current = subStepAnimates();
     setAuthSubDir("right");
     setAuthSubStep((s) => Math.min(s + 1, authFields.length - 1));
   };
   const goSubPrev = () => {
     haptic("selection");
-    authSubAnimatedRef.current = true;
+    authSubAnimatedRef.current = subStepAnimates();
     setAuthSubDir("left");
     setAuthSubStep((s) => Math.max(s - 1, 0));
   };
@@ -436,7 +449,7 @@ function AccountStep({ hasAdmin, onContinue, deviceToken, offLan, deviceTokenSet
   const jumpToField = (fieldName) => {
     const idx = authFields.findIndex((f) => f.name === fieldName);
     if (idx < 0) return;
-    authSubAnimatedRef.current = true;
+    authSubAnimatedRef.current = subStepAnimates();
     setAuthSubDir("left");
     setAuthSubStep(idx);
   };

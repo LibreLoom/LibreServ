@@ -50,7 +50,6 @@
   background: var(--primary);
   color: var(--secondary);
   cursor: text;
-  transition: background-color var(--m3-duration-feedback) var(--m3-easing-standard, ease);
 }
 
 .md-table-cell:first-child {
@@ -159,7 +158,8 @@ thead .md-table-cell {
 }
 
 /* Add-column / add-row strips: hidden until the table is hovered or has
-   the caret; always shown on touch screens, which can't hover. */
+   the caret; always shown on touch screens, which can't hover. The reveal is
+   the `m-fade` recipe on the button itself; nothing here moves or resizes. */
 .md-table-add {
   display: flex;
   align-items: center;
@@ -172,25 +172,17 @@ thead .md-table-cell {
   color: var(--secondary);
   cursor: pointer;
   opacity: 0;
-  transform: scale(0.96);
-  transition:
-    opacity var(--m3-duration-feedback) var(--m3-easing-standard, ease),
-    transform var(--m3-duration-feedback) var(--m3-easing-emphasized, ease),
-    background-color var(--m3-duration-state) var(--m3-easing-standard),
-    border-color var(--m3-duration-state) var(--m3-easing-standard);
 }
 
 .md-table-root:hover .md-table-add,
 .md-table-root:focus-within .md-table-add,
 .md-table-add:focus-visible {
   opacity: 1;
-  transform: scale(1);
 }
 
 @media (hover: none) {
   .md-table-add {
     opacity: 1;
-    transform: none;
   }
 }
 
@@ -211,14 +203,6 @@ thead .md-table-cell {
 .md-table-add-row {
   grid-column: 1;
   grid-row: 2;
-}
-
-/* motion-scan: ignore-next-line -- this table's own tiny affordance */
-@media (prefers-reduced-motion: reduce) {
-  .md-table-cell,
-  .md-table-add {
-    transition: none;
-  }
 }
 
 /* Inline Markdown inside rendered cells. */

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Download, FolderInput, HardDrive, Lock, Pencil, RotateCcw, Shield, Trash2 } from "lucide-react";
@@ -68,6 +68,14 @@ import {
 } from "../../lib/paths.js";
 
 /**
+ * FileBrowser is the listing. Its props are kept referentially stable below so
+ * this memo holds across every re-render that does not change the listing
+ * (viewer, dialogs, protect sheet, file task card): a new `path`, access data,
+ * or one of the memoized chrome pieces is what actually changes it.
+ */
+const MemoFileBrowser = memo(FileBrowser);
+
+/**
  * Full file explorer used by the Files page.
  * Same core, same actions; page adds URL sync via linkNavigation.
  *
@@ -124,11 +132,6 @@ export default function DriveFileExplorer({
   const allowPrivate = !guest;
   const [innerPath, setInnerPath] = useState("");
   const path = controlledPath !== undefined ? controlledPath : innerPath;
-
-  function setPath(next) {
-    if (controlledPath === undefined) setInnerPath(next);
-    onPathChange?.(next);
-  }
 
   const [actionError, setActionErrorText] = useState(/** @type {string|null} */ (null));
   // A delete refused because private items sit inside has its own wording.
@@ -238,12 +241,14 @@ export default function DriveFileExplorer({
     enabled: inTrash,
   });
   const trashedFrom = trashStat.data?.trashed_from;
-  let segmentLabel;
-  if (inTrash) {
+  // Memoized so the browser's chrome keeps its prop identity; inside trash the
+  // labels follow the item's pre-trash path.
+  const segmentLabel = useMemo(() => {
+    if (!inTrash) return undefined;
     const origin = String(trashedFrom || "");
     const labels = ["Trash", ...origin.split("/").filter(Boolean)];
-    segmentLabel = (/** @type {string} */ segment, /** @type {number} */ i) => labels[i] ?? segment;
-  }
+    return (/** @type {string} */ segment, /** @type {number} */ i) => labels[i] ?? segment;
+  }, [inTrash, trashedFrom]);
 
   // The trash listing — same query key as FileBrowser's, so this shares the
   // cache rather than refetching. Drives "Empty trash" being disabled when
@@ -379,11 +384,14 @@ export default function DriveFileExplorer({
     },
   });
 
-  function openCreate(kind) {
-    setActionError(null);
+  // Stable: the folder toolbar keeps its element identity across renders, so
+  // its New menu must not be handed a fresh callback every time.
+  const openCreate = useCallback((kind) => {
+    setActionErrorText(null);
+    setActionHold(null);
     setCreateName(kind.defaultName || "");
     setCreateKind(kind);
-  }
+  }, []);
 
   function submitCreate() {
     if (!createKind) return Promise.reject(new Error("Choose what to create."));
@@ -573,12 +581,18 @@ export default function DriveFileExplorer({
     () => setActionError(null),
   );
 
+  // Read the backups through a ref: the query hands back a new array on every
+  // refetch, and a new callback here would invalidate the two row-action
+  // callbacks below and re-render the whole browser behind an unrelated
+  // surface (the viewer, a dialog). The callback only runs from a click.
+  const backupsDataRef = useRef(backupsList.data);
+  backupsDataRef.current = backupsList.data;
   const openVersions = useCallback((/** @type {{ fullPath: string, displayName: string }} */ ctx) => {
     const rest = ctx.fullPath.slice(BACKUPS_PATH.length + 1);
     const slash = rest.indexOf("/");
-    const backup = (backupsList.data || []).find((b) => b.id === rest.slice(0, slash));
+    const backup = (backupsDataRef.current || []).find((b) => b.id === rest.slice(0, slash));
     if (backup) setVersionsFile({ backup, rel: rest.slice(slash + 1), name: ctx.displayName });
-  }, [backupsList.data]);
+  }, []);
 
   // Stable identity so FileBrowser's memoized rows only re-render when one of
   // these inputs changes, not on every explorer render.
@@ -745,10 +759,11 @@ export default function DriveFileExplorer({
 
   // Restore only works on whole top-level trash entries: a mixed or nested
   // selection gets no Restore at all. Returns the click handler, or null.
-  function openEmptyTrash() {
-    setActionError(null);
+  const openEmptyTrash = useCallback(() => {
+    setActionErrorText(null);
+    setActionHold(null);
     setEmptyTrashOpen(true);
-  }
+  }, []);
 
   function restoreSelectionFor(/** @type {string[]} */ paths, /** @type {any[]} */ rows) {
     if (paths.length === 0 || !paths.every((p) => parentPath(p) === TRASH_PATH)) return null;
@@ -769,6 +784,205 @@ export default function DriveFileExplorer({
       }
     };
   }
+
+  // ---------------------------------------------------------------------
+  // Stable props for the browser
+  //
+  // FileBrowser is memoized below: opening the viewer, a dialog, the protect
+  // sheet or the file task card re-renders this component, and none of that
+  // changes the listing. Every callback the browser receives must keep its
+  // identity across those renders, or memo is defeated and the whole list is
+  // committed again behind a modal. Handlers read this render's latest values
+  // from `current`; they only ever run from an event, so the ref is fresh.
+  // ---------------------------------------------------------------------
+  const current = useRef(/** @type {any} */ ({}));
+  current.current = {
+    controlledPath,
+    path,
+    onPathChange,
+    onSelectPathApplied,
+    uploadFiles,
+    openVersions,
+    setViewerPath,
+    setAccessTarget,
+    setProtectTarget,
+    setTransfer,
+    setRenameTarget,
+    setRenameValue,
+    setPurgeTarget,
+    setActionError,
+    inBackups,
+    guest,
+    shareMove: (paths, destFolder) => shareMoveMutation.mutate({ paths, dest: destFolder }),
+    internalMove: (paths, destFolder, destDriveId, sourceDriveId) =>
+      internalMoveMutation.mutate({ paths, destFolder, destDriveId, fromDriveId: sourceDriveId }),
+  };
+
+  const browserPathChange = useCallback((next) => {
+    if (current.current.controlledPath === undefined) setInnerPath(next);
+    current.current.onPathChange?.(next);
+  }, []);
+  const browserSelectedPathsChange = useCallback((paths) => {
+    selectedRef.current = paths;
+  }, []);
+  const browserSelectApplied = useCallback(() => {
+    current.current.onSelectPathApplied?.();
+  }, []);
+  const browserUpload = useCallback((input) => {
+    current.current.uploadFiles(input, current.current.path);
+  }, []);
+  const browserInternalMove = useCallback((paths, destFolder, destDriveId, sourceDriveId) => {
+    const s = current.current;
+    if (s.guest) s.shareMove(paths, destFolder);
+    else s.internalMove(paths, destFolder, destDriveId, sourceDriveId);
+  }, []);
+  const browserOpenFile = useCallback((ctx) => {
+    const s = current.current;
+    if (s.inBackups) s.openVersions(ctx);
+    else s.setViewerPath(ctx.fullPath);
+  }, []);
+  const browserShare = useCallback((ctx) => {
+    current.current.setAccessTarget({ path: ctx.fullPath });
+  }, []);
+  const browserCopy = useCallback((paths) => {
+    current.current.setTransfer({ kind: "copy", paths });
+  }, []);
+  const browserMove = useCallback((paths) => {
+    current.current.setTransfer({ kind: "move", paths });
+  }, []);
+  const browserRename = useCallback((ctx) => {
+    const s = current.current;
+    s.setActionError(null);
+    s.setRenameTarget({ fullPath: ctx.fullPath, name: ctx.displayName, isDir: ctx.entry.kind === "dir" });
+    s.setRenameValue(ctx.displayName);
+  }, []);
+  const browserPurge = useCallback((paths) => {
+    current.current.setPurgeTarget({
+      paths,
+      label: paths.length === 1 ? trashDisplayName(paths[0]) : `${paths.length} items`,
+    });
+  }, []);
+
+  // Panel and chrome JSX, memoized on what each actually shows.
+  const forbiddenState = useMemo(() => (
+    !guest && !isAdmin ? (
+      <EmptyState
+        icon={Lock}
+        title="You don't have access to this folder"
+        description="Open items shared with you from Shared instead."
+        action={(
+          <Button size="sm" variant="primary" asChild>
+            <Link to="/shared">Open Shared</Link>
+          </Button>
+        )}
+      />
+    ) : null
+  ), [guest, isAdmin]);
+
+  const folderActions = useMemo(() => (
+    folderCanUpload && !source.isFile
+      ? <NewItemMenu onPick={openCreate} allowPrivate={allowPrivate} />
+      : null
+  ), [folderCanUpload, source.isFile, openCreate, allowPrivate]);
+
+  const breadcrumbActions = useMemo(() => {
+    if (inBackups) return null;
+    // Same actions a folder's row carries — the label just reads "Trash" /
+    // the item's original name instead of the generated on-disk name.
+    // Share/protect stay on the Trash root itself but not on folders inside
+    // it (they're trash children). The browser adds Properties last and
+    // collapses the list on a phone.
+    const label = inTrash
+      ? (path === TRASH_PATH ? "Trash" : trashDisplayName(path))
+      : (path || driveLabel || "this folder");
+    const trashChildFolder = inTrash && path !== TRASH_PATH;
+    const actions = [];
+    if (!guest && !trashChildFolder && folderCanShare) {
+      actions.push({
+        key: "share",
+        label: "Share",
+        aria: `Sharing for ${label}`,
+        icon: Share,
+        run: () => setAccessTarget({ path }),
+      });
+    }
+    if (canView && !source.isFile) {
+      const href = source.downloadHref(driveId, path, "dir");
+      actions.push({
+        key: "download",
+        label: "Download",
+        aria: `Download ${label}`,
+        icon: Download,
+        href,
+        run: () => window.location.assign(href),
+      });
+    }
+    if (showProtect && !trashChildFolder && (path !== "" || isAdmin)) {
+      actions.push({
+        key: "protect",
+        label: "Back up",
+        aria: `Back up ${label}`,
+        icon: Shield,
+        run: () => setProtectTarget({ path }),
+      });
+    }
+    return actions;
+  }, [inBackups, inTrash, path, driveLabel, guest, folderCanShare, canView, source, driveId, showProtect, isAdmin]);
+
+  const headerExtraResolved = useMemo(() => {
+    if (!(inTrash && path === TRASH_PATH)) return headerExtra;
+    return (
+      <>
+        {isSmUp ? (
+          <Button
+            variant="outline"
+            surface="secondary"
+            size="sm"
+            disabled={!trashListing.data?.length}
+            onClick={openEmptyTrash}
+          >
+            <Trash2 size={14} aria-hidden="true" />
+            Empty trash
+          </Button>
+        ) : trashListing.data?.length ? (
+          <RowActionMenu
+            label="Trash"
+            size="sm"
+            actions={[{ key: "empty", label: "Empty trash", icon: Trash2, danger: true, run: openEmptyTrash }]}
+          />
+        ) : null}
+        {headerExtra}
+      </>
+    );
+  }, [inTrash, path, isSmUp, trashListing.data, openEmptyTrash, headerExtra]);
+
+  // The closed sheet is part of the page for its whole life. Build its element
+  // once per open state so a folder change behind it (a new `path` prop, a new
+  // listing) leaves it untouched instead of re-running its hooks and body.
+  const closeProtect = useCallback(() => {
+    setProtectTarget(null);
+    queryClient.invalidateQueries({ queryKey: ["private-backups-mine"] });
+  }, [queryClient]);
+  const protectSheet = useMemo(
+    () => (
+      <ProtectSheet
+        open={protectTarget != null}
+        driveId={driveId}
+        path={protectTarget?.path || ""}
+        onClose={closeProtect}
+      />
+    ),
+    [protectTarget, driveId, closeProtect],
+  );
+
+
+  const resolvedSegmentLabel = useMemo(
+    () => (inBackups ? backupSegmentLabel(backupsList.data || [], path) : segmentLabel),
+    [inBackups, backupsList.data, path, segmentLabel],
+  );
+
+  const trashHref = showTrashLink && trashVisible && !inTrash ? folderHref(driveId, TRASH_PATH) : null;
+  const canEditRows = folderCanEdit && !source.isFile;
 
   return (
     <>
@@ -809,24 +1023,13 @@ export default function DriveFileExplorer({
         </div>
       ) : (
       <FileSourceProvider source={inBackups ? bSource : source}>
-      <FileBrowser
+      <MemoFileBrowser
         driveId={driveId}
         driveLabel={driveLabel}
         path={path}
         pathFloor={pathFloor}
-        forbiddenState={!guest && !isAdmin ? (
-          <EmptyState
-            icon={Lock}
-            title="You don't have access to this folder"
-            description="Open items shared with you from Shared instead."
-            action={(
-              <Button size="sm" variant="primary" asChild>
-                <Link to="/shared">Open Shared</Link>
-              </Button>
-            )}
-          />
-        ) : null}
-        onPathChange={setPath}
+        forbiddenState={forbiddenState}
+        onPathChange={browserPathChange}
         linkNavigation={linkNavigation}
         fileOpensViewer={!inBackups}
         folderHref={folderHref}
@@ -836,100 +1039,23 @@ export default function DriveFileExplorer({
         dense={dense}
         multiSelect
         selectPath={selectPath}
-        onSelectPathApplied={onSelectPathApplied}
-        onSelectedPathsChange={(paths) => { selectedRef.current = paths; }}
-        onUploadFiles={folderCanUpload ? uploadFiles : undefined}
-        onInternalMove={folderCanEdit && !source.isFile ? (paths, destFolder, destDriveId, sourceDriveId) =>
-          guest
-            ? shareMoveMutation.mutate({ paths, dest: destFolder })
-            : internalMoveMutation.mutate({ paths, destFolder, destDriveId, fromDriveId: sourceDriveId }) : undefined}
-        onOpenFile={(ctx) => (inBackups ? openVersions(ctx) : setViewerPath(ctx.fullPath))}
-        onShare={guest || inTrash ? undefined : (ctx) => setAccessTarget({
-          path: ctx.fullPath,
-        })}
-        onCopy={guest ? undefined : (paths) => setTransfer({ kind: "copy", paths })}
-        onMove={folderCanEdit && !source.isFile ? (paths) => setTransfer({ kind: "move", paths }) : undefined}
-        onRename={folderCanEdit && !source.isFile ? (ctx) => {
-          setActionError(null);
-          setRenameTarget({ fullPath: ctx.fullPath, name: ctx.displayName, isDir: ctx.entry.kind === "dir" });
-          setRenameValue(ctx.displayName);
-        } : undefined}
-        onDelete={folderCanEdit && !source.isFile ? (inTrash
-          ? (paths) => setPurgeTarget({
-              paths,
-              label: paths.length === 1 ? trashDisplayName(paths[0]) : `${paths.length} items`,
-            })
-          : setDeletePaths) : undefined}
+        onSelectPathApplied={browserSelectApplied}
+        onSelectedPathsChange={browserSelectedPathsChange}
+        onUploadFiles={folderCanUpload ? browserUpload : undefined}
+        onInternalMove={canEditRows ? browserInternalMove : undefined}
+        onOpenFile={browserOpenFile}
+        onShare={guest || inTrash ? undefined : browserShare}
+        onCopy={guest ? undefined : browserCopy}
+        onMove={canEditRows ? browserMove : undefined}
+        onRename={canEditRows ? browserRename : undefined}
+        onDelete={canEditRows ? (inTrash ? browserPurge : setDeletePaths) : undefined}
         backupsHref={backupsHref}
-        trashHref={showTrashLink && trashVisible && !inTrash ? folderHref(driveId, TRASH_PATH) : null}
-        segmentLabel={inBackups ? backupSegmentLabel(backupsList.data || [], path) : segmentLabel}
-        folderActions={folderCanUpload && !source.isFile ? <NewItemMenu onPick={openCreate} allowPrivate={allowPrivate} /> : null}
+        trashHref={trashHref}
+        segmentLabel={resolvedSegmentLabel}
+        folderActions={folderActions}
         emptyTitle={inTrash ? "Trash is empty" : inBackups ? "No backups on this drive" : undefined}
-        breadcrumbActions={inBackups ? null : (() => {
-          // Same actions a folder's row carries — the label just reads
-          // "Trash" / the item's original name instead of the generated
-          // on-disk name. Share/protect stay on the Trash root itself but
-          // not on folders inside it (they're trash children). The browser
-          // adds Properties last and collapses the list on a phone.
-          const label = inTrash
-            ? (path === TRASH_PATH ? "Trash" : trashDisplayName(path))
-            : (path || driveLabel || "this folder");
-          const trashChildFolder = inTrash && path !== TRASH_PATH;
-          const actions = [];
-          if (!guest && !trashChildFolder && folderCanShare) {
-            actions.push({
-              key: "share",
-              label: "Share",
-              aria: `Sharing for ${label}`,
-              icon: Share,
-              run: () => setAccessTarget({ path }),
-            });
-          }
-          if (canView && !source.isFile) {
-            const href = source.downloadHref(driveId, path, "dir");
-            actions.push({
-              key: "download",
-              label: "Download",
-              aria: `Download ${label}`,
-              icon: Download,
-              href,
-              run: () => window.location.assign(href),
-            });
-          }
-          if (showProtect && !trashChildFolder && (path !== "" || isAdmin)) {
-            actions.push({
-              key: "protect",
-              label: "Back up",
-              aria: `Back up ${label}`,
-              icon: Shield,
-              run: () => setProtectTarget({ path }),
-            });
-          }
-          return actions;
-        })()}
-        headerExtra={inTrash && path === TRASH_PATH ? (
-          <>
-            {isSmUp ? (
-              <Button
-                variant="outline"
-                surface="secondary"
-                size="sm"
-                disabled={!trashListing.data?.length}
-                onClick={openEmptyTrash}
-              >
-                <Trash2 size={14} aria-hidden="true" />
-                Empty trash
-              </Button>
-            ) : trashListing.data?.length ? (
-              <RowActionMenu
-                label="Trash"
-                size="sm"
-                actions={[{ key: "empty", label: "Empty trash", icon: Trash2, danger: true, run: openEmptyTrash }]}
-              />
-            ) : null}
-            {headerExtra}
-          </>
-        ) : headerExtra}
+        breadcrumbActions={breadcrumbActions}
+        headerExtra={headerExtraResolved}
         renderSelectionActions={inTrash ? (paths, rows) => {
           const restore = restoreSelectionFor(paths, rows);
           if (!restore) return null;
@@ -1303,15 +1429,7 @@ export default function DriveFileExplorer({
             }
             onClose={() => setAccessTarget(null)}
           />
-          <ProtectSheet
-            open={protectTarget != null}
-            driveId={driveId}
-            path={protectTarget?.path || ""}
-            onClose={() => {
-              setProtectTarget(null);
-              queryClient.invalidateQueries({ queryKey: ["private-backups-mine"] });
-            }}
-          />
+          {protectSheet}
         </>
       )}
     </>

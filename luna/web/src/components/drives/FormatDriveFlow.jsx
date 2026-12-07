@@ -363,7 +363,7 @@ function RunStep({ status, lost, unreachable, label, onLookAgain, onOpen, onClos
               {finished
                 ? <Check size={16} className="shrink-0" aria-hidden="true" />
                 : current
-                  ? <Loader2 size={16} className="shrink-0 m-spin" aria-hidden="true" />
+                  ? <span className="m-spin inline-flex shrink-0" aria-hidden="true"><Loader2 size={16} /></span>
                   : <Circle size={16} className="shrink-0" aria-hidden="true" />}
               <span className={current ? "font-mono" : ""}>{phaseLabel(phase)}</span>
             </li>

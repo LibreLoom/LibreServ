@@ -384,7 +384,7 @@ export default function MarkdownTableEditor({ controller }) {
         <>
           <button
             type="button"
-            className="md-table-add md-table-add-col"
+            className="m-fade md-table-add md-table-add-col"
             aria-label="Add column"
             title="Add column"
             onMouseDown={(e) => e.preventDefault()}
@@ -394,7 +394,7 @@ export default function MarkdownTableEditor({ controller }) {
           </button>
           <button
             type="button"
-            className="md-table-add md-table-add-row"
+            className="m-fade md-table-add md-table-add-row"
             aria-label="Add row"
             title="Add row"
             onMouseDown={(e) => e.preventDefault()}

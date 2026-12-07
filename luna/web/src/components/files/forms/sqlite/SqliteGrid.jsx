@@ -6,7 +6,7 @@
  * column menu on every header. Query results (read-only) use `Table`.
  */
 
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import {
   ChevronLeft,
@@ -139,7 +139,7 @@ GridValue.propTypes = {
  *   onEditingChange?: (editing: boolean) => void,
  * }} props
  */
-export default function SqliteGrid({
+function SqliteGrid({
   table,
   rows,
   total,
@@ -501,3 +501,9 @@ SqliteGrid.propTypes = {
   onAddRow: PropTypes.func.isRequired,
   onAddColumn: PropTypes.func.isRequired,
 };
+
+// The sidebar toggle, the SQL pane and the Table/Result hand-off all change
+// editor state the grid does not read; without this the 60-row table (and its
+// per-row buttons) is rebuilt on every one of those clicks, inside the frame
+// the animation starts on.
+export default memo(SqliteGrid);

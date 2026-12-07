@@ -33,7 +33,7 @@ describe("FileOpsDock", () => {
     expect(screen.getByRole("button", { name: "Show details" })).toBeTruthy();
   });
 
-  it("updates the page clearance when the dock resizes or its bottom offset changes", () => {
+  it("updates the page clearance once the dock has settled, not on every frame", async () => {
     let resizeDock = () => {};
     vi.stubGlobal("ResizeObserver", class {
       constructor(callback) {
@@ -55,16 +55,23 @@ describe("FileOpsDock", () => {
       let height = 60;
       Object.defineProperty(dock, "offsetHeight", { get: () => height });
       dock.style.bottom = "96px";
-      resizeDock();
-      expect(clearance()).toBe("calc(156px + 0.75rem)");
+      // The first measurement lands after the mount frame, then settles.
+      await waitFor(() => expect(clearance()).toBe("calc(156px + 0.75rem)"));
 
+      // A row animating its height delivers one resize per frame. None of them
+      // writes the variable; one settled write follows.
+      const writes = vi.spyOn(root, "setProperty");
       height = 220;
       resizeDock();
-      expect(clearance()).toBe("calc(316px + 0.75rem)");
+      resizeDock();
+      resizeDock();
+      expect(writes).not.toHaveBeenCalled();
+      await waitFor(() => expect(clearance()).toBe("calc(316px + 0.75rem)"));
+      expect(writes).toHaveBeenCalledTimes(1);
 
       dock.style.bottom = "112px";
       fireEvent.resize(window);
-      expect(clearance()).toBe("calc(332px + 0.75rem)");
+      await waitFor(() => expect(clearance()).toBe("calc(332px + 0.75rem)"));
 
       unmount();
       expect(clearance()).toBe("");

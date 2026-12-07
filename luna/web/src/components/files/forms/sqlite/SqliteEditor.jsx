@@ -1307,6 +1307,32 @@ export function SqliteEditorSession({
     }
   }, [addToast, canWrite, loadTable, markSaved, onReload, selectTable]);
 
+  // Stable handlers for the grid: React.memo(SqliteGrid) skips the 60-row
+  // subtree on every state change the grid does not read (the sidebar, the
+  // SQL pane, the Table/Result switch), and these keep that memo from
+  // invalidating on each parent render.
+  const renameColumn = useCallback((column) => {
+    setColumnDialog({ mode: "rename", column });
+  }, []);
+  const addColumn = useCallback(() => {
+    setColumnDialog({ mode: "add", column: null });
+  }, []);
+  const dropColumn = useCallback(
+    (column) => {
+      setDropTarget({ table: selected, column });
+    },
+    [selected],
+  );
+  const deleteRow = useCallback(
+    (row) => {
+      setDeleteTarget({ table: selected, row });
+    },
+    [selected],
+  );
+  const addRowClick = useCallback(() => {
+    void addRow();
+  }, [addRow]);
+
   const statusText = running
     ? "Running query…"
     : panel === "query" && query
@@ -1376,7 +1402,11 @@ export function SqliteEditorSession({
           <aside
             className={cn(
               "relative flex shrink-0 flex-col border-b border-secondary/15 p-2 md:border-b-0 md:border-r md:overflow-hidden md:p-0",
-              "m-resize-x",
+              // No width glide: the data pane beside it is a 60-row table, and
+              // pressing the toggle relaid the whole table out on every frame
+              // of the 250ms width transition (about 95-120ms of layout, a 33ms
+              // cadence). The contents' m-fade explains the change with
+              // composited opacity instead; the rail snaps its width once.
               tablesOpen ? "md:w-60" : "md:w-16",
             )}
           >
@@ -1386,9 +1416,12 @@ export function SqliteEditorSession({
               inert={tablesOpen ? undefined : true}
               className={cn(
                 "flex min-h-0 flex-1 flex-col m-fade ",
+                // The collapsed pane is `inert`, so it already ignores the
+                // pointer; pointer-events is inherited, and toggling it would
+                // recalc every row of the table list on the first frame.
                 tablesOpen
                   ? "opacity-100"
-                  : "pointer-events-none opacity-0 max-md:hidden",
+                  : "opacity-0 max-md:hidden",
               )}
             >
               <Card
@@ -1789,19 +1822,11 @@ export function SqliteEditorSession({
                           loading={grid.loading}
                           onPageChange={changePage}
                           onUpdateCell={updateCell}
-                          onRenameColumn={(column) =>
-                            setColumnDialog({ mode: "rename", column })
-                          }
-                          onDropColumn={(column) =>
-                            setDropTarget({ table: selected, column })
-                          }
-                          onDeleteRow={(row) =>
-                            setDeleteTarget({ table: selected, row })
-                          }
-                          onAddRow={() => void addRow()}
-                          onAddColumn={() =>
-                            setColumnDialog({ mode: "add", column: null })
-                          }
+                          onRenameColumn={renameColumn}
+                          onDropColumn={dropColumn}
+                          onDeleteRow={deleteRow}
+                          onAddRow={addRowClick}
+                          onAddColumn={addColumn}
                           onEditingChange={handleCellEditing}
                         />
                       )}

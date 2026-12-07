@@ -1,4 +1,4 @@
-import { Fragment, useId, useState } from "react";
+import { Fragment, memo, useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { Info, TriangleAlert } from "lucide-react";
 import Card from "@libreloom/ui/components/cards/Card.jsx";
@@ -109,6 +109,53 @@ function RowAction({ item, onAction }) {
 }
 
 /**
+ * One row. Memoized: the fold toggles on the group below it, so a row already
+ * on screen must not be rebuilt for it. Without this, "Show N more" re-renders
+ * every row's tree, and that commit is what the first frame of the resize has
+ * to spend its budget on.
+ *
+ * @param {{ item: NeedsYouItem, index: number, folded: boolean, onAction: (item: NeedsYouItem) => void }} props
+ */
+/** @type {import("react").NamedExoticComponent<{ item: any, index: number, folded: boolean, onAction: (item: any) => void }>} */
+const NeedsYouRow = memo(function NeedsYouRow({ item, index, folded, onAction }) {
+  const Icon = item.tone === "info" ? Info : TriangleAlert;
+  const iconTone =
+    item.tone === "problem" ? "text-error" : item.tone === "warning" ? "text-warning" : "text-info";
+  return (
+    <li
+      data-tone={item.tone}
+      aria-hidden={folded || undefined}
+      inert={folded || undefined}
+      className="m-expand"
+      data-open={folded ? "false" : "true"}
+    >
+      <div className="min-h-0 overflow-hidden">
+        <div className={index > 0 ? "pt-3" : undefined}>
+          <div className="surface-primary rounded-large-element p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-start gap-3">
+              <Icon
+                size={ICON_SIZE.lg}
+                className={cn("mt-0.5 shrink-0", iconTone)}
+                aria-hidden="true"
+              />
+              <div className="min-w-0 space-y-1">
+                <Title segments={item.title} hint={item.hint} />
+                {item.detail && <Detail detail={item.detail} />}
+              </div>
+            </div>
+            {item.action && (
+              <div className="shrink-0">
+                <RowAction item={item} onAction={onAction} />
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </li>
+  );
+});
+
+/**
  * The dashboard's "Needs you" zone: a card of compact rows, most urgent first, each with a tone
  * icon, a title, an optional detail sentence and at most one button. Shows nothing when there
  * is nothing to do. Presentational only: the page decides what the items are and what the
@@ -135,49 +182,19 @@ export default function NeedsYou({ items, onAction }) {
             card grows and shrinks through it instead of jumping. Top padding
             (not bottom) keeps the card from gaining a trailing gap. */}
         <ul id={listId} className="flex flex-col">
-          {items.map((item, index) => {
-            const Icon = item.tone === "info" ? Info : TriangleAlert;
-            const iconTone =
-              item.tone === "problem" ? "text-error" : item.tone === "warning" ? "text-warning" : "text-info";
+          {items.map((item, index) => (
             // Rows past the fold stay mounted so the card can animate through
             // them. A folded row is inert and aria-hidden, so it is out of the
             // tab order and out of the list a screen reader hears until
             // "Show N more" reveals it.
-            const folded = !expanded && index >= VISIBLE_LIMIT;
-            return (
-              <li
-                key={item.id}
-                data-tone={item.tone}
-                aria-hidden={folded || undefined}
-                inert={folded || undefined}
-                className="m-expand"
-                data-open={folded ? "false" : "true"}
-              >
-                <div className="min-h-0 overflow-hidden">
-                  <div className={index > 0 ? "pt-3" : undefined}>
-                    <div className="surface-primary rounded-large-element p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="flex min-w-0 items-start gap-3">
-                        <Icon
-                          size={ICON_SIZE.lg}
-                          className={cn("mt-0.5 shrink-0", iconTone)}
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0 space-y-1">
-                          <Title segments={item.title} hint={item.hint} />
-                          {item.detail && <Detail detail={item.detail} />}
-                        </div>
-                      </div>
-                      {item.action && (
-                        <div className="shrink-0">
-                          <RowAction item={item} onAction={onAction} />
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </li>
-            );
-          })}
+            <NeedsYouRow
+              key={item.id}
+              item={item}
+              index={index}
+              folded={!expanded && index >= VISIBLE_LIMIT}
+              onAction={onAction}
+            />
+          ))}
         </ul>
         {hiddenCount > 0 && (
           <div className="mt-3">

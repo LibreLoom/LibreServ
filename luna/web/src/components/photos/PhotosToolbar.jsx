@@ -16,6 +16,8 @@ import Dropdown from "@libreloom/ui/components/common/Dropdown.jsx";
 import SegmentedControl from "@libreloom/ui/components/common/SegmentedControl.jsx";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
+import { usePresence } from "@libreloom/ui/motion/usePresence.js";
+import { M3_TIME } from "@libreloom/ui/motion/index.js";
 import PhotoIndexStatus from "./PhotoIndexStatus.jsx";
 
 function useIsDesktop() {
@@ -39,8 +41,12 @@ function useIsDesktop() {
 const pillShell =
   "@container flex items-center gap-1 surface-secondary rounded-pill p-1 border-2 border-primary/20 focus-within:border-accent m-state";
 
+// The field's width is the flex row's free space (flex: 1 1 0%, width: auto),
+// so there is no computed width to transition here: the element that actually
+// changes size is the index chip's slot next to it, which carries
+// `m-flex-resize` (see `indexSlot` below) and widens the field as it grows.
 const searchFieldShell =
-  "m-flex-resize relative flex-1 min-w-0 surface-primary rounded-pill";
+  "relative flex-1 min-w-0 surface-primary rounded-pill";
 
 const searchInputClass =
   "w-full pl-11 pr-9 py-2 bg-transparent text-secondary focus:outline-none no-focus-outline text-sm [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-cancel-button]:hidden";
@@ -240,6 +246,43 @@ function PhotosToolbar({
 
   const rescanReturning = rescanLeaving === "success" || rescanLeaving === "error";
   const hasSelect = Boolean(showSelect && onSelectModeChange);
+  // The index chip is ~128px wide. It arrives while a scan runs and leaves when
+  // the scan ends; the search field is the flex row's free space, so the chip's
+  // own slot is the element whose size actually changes. The slot is a flex item
+  // with a definite width (`max-content` against `0`), and `interpolate-size`
+  // lets that keyword pair transition, so m-flex-resize's width transition runs
+  // and the field widens/narrows with it. The -2px margins + the wrapper's 2px
+  // padding cancel the two flex gaps the extra item adds, so both resting
+  // layouts (chip present, chip absent) sit exactly where they did before the
+  // slot existed.
+  const chipOpen = Boolean(indexStatus && (indexStatus.finding || indexStatus.reading));
+  // The status is owned by the page's query and goes null the moment the scan
+  // ends. Keep the chip mounted (faded) for the width transition so the slot
+  // still has content to measure while it collapses.
+  const { present: chipPresent } = usePresence(chipOpen, { exit: M3_TIME.page });
+  const lastIndexStatus = useRef(indexStatus);
+  if (chipOpen) lastIndexStatus.current = indexStatus;
+  const indexSlot = (
+    <div
+      data-slot="photos-index-slot"
+      className={cn(
+        "m-flex-resize -mx-0.5 shrink-0 min-w-0 overflow-x-clip [interpolate-size:allow-keywords]",
+        chipOpen ? "w-max" : "w-0",
+      )}
+      aria-hidden={!chipOpen}
+    >
+      {chipPresent ? (
+        <span
+          className={cn(
+            "m-fade inline-flex px-0.5",
+            chipOpen ? "opacity-100" : "opacity-0",
+          )}
+        >
+          <PhotoIndexStatus status={chipOpen ? indexStatus : lastIndexStatus.current} />
+        </span>
+      ) : null}
+    </div>
+  );
   const selectButton = (
     <div
       data-slot="photos-select-wrapper"
@@ -279,11 +322,12 @@ function PhotosToolbar({
       ) : phase === "error" ? (
         <X size={15} className="shrink-0 text-error" aria-hidden="true" />
       ) : (
-        <RefreshCw
-          size={15}
-          className={cn("shrink-0", phase === "pending" && "m-spin")}
+        <span
+          className={cn("inline-flex shrink-0", phase === "pending" && "m-spin")}
           aria-hidden="true"
-        />
+        >
+          <RefreshCw size={15} />
+        </span>
       )}
       <span>
         {phase === "success"
@@ -452,7 +496,7 @@ function PhotosToolbar({
             placeholder="Search photos, for example “september 19” or “last summer”…"
             onClear={clearQuery}
           />
-          <PhotoIndexStatus status={indexStatus} />
+          {indexSlot}
           {iconButtons}
           <div className="shrink-0">
             <SegmentedControl
@@ -478,7 +522,7 @@ function PhotosToolbar({
           placeholder="Search photos, for example “september 19” or “last summer”…"
           onClear={clearQuery}
         />
-        <PhotoIndexStatus status={indexStatus} />
+        {indexSlot}
         {iconButtons}
       </div>
 

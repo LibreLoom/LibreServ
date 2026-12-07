@@ -1,4 +1,4 @@
-import { useEffect, useId, useImperativeHandle, useRef, useState } from "react";
+import { memo, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { AlertCircle } from "lucide-react";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
@@ -37,7 +37,7 @@ function matchesFor(value) {
  *   forceInvalid?: boolean,
  * }} props
  */
-export function WordBox({
+export function WordBoxRow({
   position,
   value,
   onChange,
@@ -238,7 +238,7 @@ export function WordBox({
   );
 }
 
-WordBox.propTypes = {
+WordBoxRow.propTypes = {
   position: PropTypes.number.isRequired,
   value: PropTypes.string.isRequired,
   onChange: PropTypes.func.isRequired,
@@ -253,6 +253,15 @@ WordBox.propTypes = {
   onFocusChange: PropTypes.func,
   forceInvalid: PropTypes.bool,
 };
+
+/**
+ * One box, memoized: typing in box 7 must not re-render boxes 1-6 and 8-24.
+ * The parent keeps every handler stable (`PhraseWordsInput`) or passes few
+ * boxes (`PhraseWriteDown`'s three-word confirm), so a keystroke re-renders
+ * exactly the box it was typed in.
+ */
+export const WordBox = memo(WordBoxRow);
+WordBox.displayName = "WordBox";
 
 /**
  * The numbered word boxes for typing or pasting a 24-word recovery phrase. Controlled: `words`
@@ -303,15 +312,6 @@ export default function PhraseWordsInput({
     firstEmpty: () => shown.findIndex((w) => !w),
   }));
 
-  function setWord(index, word) {
-    setPasteProblem("");
-    onChange(words.map((w, i) => (i === index ? word : w)));
-  }
-
-  function goTo(index) {
-    if (index >= 0 && index < total) boxes.current[index]?.focus();
-  }
-
   /**
    * Put pasted words into the boxes. A whole 24-word phrase fills from box 1; any other
    * number fills from the box where it was pasted and never goes past the last box.
@@ -334,33 +334,65 @@ export default function PhraseWordsInput({
     pendingFocus.current = Math.min(nextCount - 1, from + list.length);
   }
 
+  // The latest render's words and callback, so the box handlers below can be
+  // created once: a stable identity is what lets `WordBox`'s memo keep a
+  // keystroke inside the box it was typed in instead of rebuilding all 24.
+  const latest = useRef({ words, onChange });
+  latest.current = { words, onChange };
+  const spreadRef = useRef(spread);
+  spreadRef.current = spread;
+
+  const handlers = useMemo(
+    () =>
+      Array.from({ length: total }, (_, i) => ({
+        onChange: (/** @type {string} */ word) => {
+          setPasteProblem("");
+          latest.current.onChange(latest.current.words.map((w, j) => (j === i ? word : w)));
+        },
+        onPasteWords: (/** @type {string[]} */ list) => spreadRef.current(i, list),
+        onAdvance: () => boxes.current[i + 1]?.focus(),
+        onPrev:
+          i > 0
+            ? () => {
+                const el = boxes.current[i - 1];
+                el?.focus();
+                el?.setSelectionRange(el.value.length, el.value.length);
+              }
+            : undefined,
+        onNext: i < total - 1 ? () => boxes.current[i + 1]?.focus() : undefined,
+        inputRef: (/** @type {HTMLInputElement | null} */ el) => {
+          boxes.current[i] = el;
+        },
+        onFocusChange: (/** @type {boolean} */ isFocused) =>
+          setFocused((f) => (isFocused ? i : f === i ? -1 : f)),
+      })),
+    [],
+  );
+
   return (
     <div className="space-y-3">
       <ol className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-        {shown.map((word, i) => (
-          <WordBox
-            key={i}
-            position={i + 1}
-            value={word}
-            onChange={(w) => setWord(i, w)}
-            onPasteWords={(list) => spread(i, list)}
-            onAdvance={() => goTo(i + 1)}
-            onPrev={i > 0 ? () => {
-              goTo(i - 1);
-              const el = boxes.current[i - 1];
-              if (el) el.setSelectionRange(el.value.length, el.value.length);
-            } : undefined}
-            onNext={i < total - 1 ? () => goTo(i + 1) : undefined}
-            enterSubmits={i === total - 1 || allComplete}
-            enterKeyHint={i === total - 1 ? "done" : "next"}
-            describedById={lineId}
-            forceInvalid={strict && word !== "" && !WORD_SET.has(word)}
-            inputRef={(el) => {
-              boxes.current[i] = el;
-            }}
-            onFocusChange={(isFocused) => setFocused((f) => (isFocused ? i : f === i ? -1 : f))}
-          />
-        ))}
+        {shown.map((word, i) => {
+          const handler = handlers[i];
+          return (
+            <WordBox
+              key={i}
+              position={i + 1}
+              value={word}
+              onChange={handler.onChange}
+              onPasteWords={handler.onPasteWords}
+              onAdvance={handler.onAdvance}
+              onPrev={handler.onPrev}
+              onNext={handler.onNext}
+              enterSubmits={i === total - 1 || allComplete}
+              enterKeyHint={i === total - 1 ? "done" : "next"}
+              describedById={lineId}
+              forceInvalid={strict && word !== "" && !WORD_SET.has(word)}
+              inputRef={handler.inputRef}
+              onFocusChange={handler.onFocusChange}
+            />
+          );
+        })}
       </ol>
       {problem && (
         <p id={lineId} className="flex items-start gap-2 text-sm text-primary">

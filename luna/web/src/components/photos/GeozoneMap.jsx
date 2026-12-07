@@ -118,6 +118,9 @@ export default function GeozoneMap({
           <TileLayer
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
             attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+            // No tile fade-in: Leaflet's fade rewrites opacity on every loading
+            // tile each frame for 200ms, which restyles this map while you drag.
+            {.../** @type {any} */ ({ fadeAnimation: false })}
           />
           {!value && <FitPlaces points={points} />}
           {value && <FitBbox bbox={value} />}

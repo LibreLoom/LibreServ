@@ -55,7 +55,11 @@ export default function SqliteDataViewStack({
         inert={showingResult || undefined}
         className={cn(
           "m-handoff col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col surface-primary",
-          showingResult ? "pointer-events-none opacity-0 -translate-x-3" : "opacity-100",
+          // `inert` already makes the hidden pane ignore the pointer. A
+          // `pointer-events-none` utility would too, but pointer-events is
+          // inherited, so switching it forces a style recalc of every row in
+          // the pane on the first frame of the hand-off.
+          showingResult ? "opacity-0 -translate-x-3" : "opacity-100",
         )}
       >
         {table}
@@ -72,7 +76,7 @@ export default function SqliteDataViewStack({
           }}
           className={cn(
             "m-handoff col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col surface-primary",
-            showingResult ? "opacity-100" : "pointer-events-none opacity-0 translate-x-3",
+            showingResult ? "opacity-100" : "opacity-0 translate-x-3",
           )}
         >
           {hasResult ? result : lastVisibleResult.current}

@@ -352,14 +352,14 @@ export default function FormResponses({
     setSearchOffset(Math.min(lastPageStart, Math.max(0, searchOffset - pageSize)));
   }
 
-  function toggleSelected(id, on) {
+  const toggleSelected = useCallback((id, on) => {
     setSelected((prev) => {
       const next = new Set(prev);
       if (on) next.add(id);
       else next.delete(id);
       return next;
     });
-  }
+  }, []);
 
   // The header checkbox ticks every row on the loaded page, or clears them all.
   const allOnPageSelected = shownResponses.length > 0 && shownResponses.every((rec) => selected.has(rec.id));
@@ -669,48 +669,12 @@ export default function FormResponses({
         <>
           {/* Per-question summaries — totals from the whole answers file,
               never from just the page on screen or the current search. */}
-          <div className="space-y-3">
-            {questions.filter((question) => isInputType(question.type)).map((question) => {
-              // The summary only lists questions that have answers; show the
-              // rest as zero once it has loaded.
-              const entry =
-                summaryById.get(question.id) ||
-                (summary ? { id: question.id, answered: 0, values: [] } : null);
-              const info = typeInfo(question.type);
-              const InfoIcon = info.icon;
-              return (
-                <div
-                  key={question.id}
-                  className="rounded-large-element surface-secondary p-4 space-y-2"
-                >
-                  <div className="flex items-center gap-2">
-                    <InfoIcon size={ICON_SIZE.sm} aria-hidden="true" />
-                    <p className="min-w-0 flex-1 truncate text-sm text-primary">
-                      {question.label || "Untitled question"}
-                    </p>
-                    <span className="font-mono text-xs">
-                      {entry
-                        ? `${formatCount(entry.answered)} answered`
-                        : summaryLoading
-                          ? "Loading…"
-                          : ""}
-                    </span>
-                  </div>
-                  {info.summary === "bars" ? (
-                    <BarSummary question={question} entry={entry} />
-                  ) : STRUCTURED_SUMMARIES.has(info.summary) ? (
-                    <StructuredSummary question={question} entry={entry} />
-                  ) : (
-                    <p className="text-sm">
-                      {entry && entry.answered === 0
-                        ? "No answers yet."
-                        : "Answers are in the table below."}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+          <ResponseSummaryCards
+            questions={questions}
+            summary={summary}
+            summaryById={summaryById}
+            summaryLoading={summaryLoading}
+          />
 
           <ResponsesToolbar
             query={query}
@@ -947,6 +911,78 @@ export default function FormResponses({
   );
 }
 
+/**
+ * The per-question summary cards. They only change when the answers' totals or
+ * the questions do, so they are their own memoized component: typing in the
+ * search box or ticking a row would otherwise rebuild all of them.
+ *
+ * @param {{
+ *   questions: FormQuestion[],
+ *   summary: FormSummary | null,
+ *   summaryById: Map<string, FormSummaryQuestion>,
+ *   summaryLoading: boolean,
+ * }} props
+ */
+/** @type {import("react").NamedExoticComponent<{ questions: any[], summary: any, summaryById: Map<string, any>, summaryLoading: boolean }>} */
+const ResponseSummaryCards = memo(function ResponseSummaryCards({
+  questions,
+  summary,
+  summaryById,
+  summaryLoading,
+}) {
+  return (
+    <div className="space-y-3">
+      {questions.filter((question) => isInputType(question.type)).map((question) => {
+        // The summary only lists questions that have answers; show the
+        // rest as zero once it has loaded.
+        const entry =
+          summaryById.get(question.id) ||
+          (summary ? { id: question.id, answered: 0, values: [] } : null);
+        const info = typeInfo(question.type);
+        const InfoIcon = info.icon;
+        return (
+          <div
+            key={question.id}
+            className="rounded-large-element surface-secondary p-4 space-y-2"
+          >
+            <div className="flex items-center gap-2">
+              <InfoIcon size={ICON_SIZE.sm} aria-hidden="true" />
+              <p className="min-w-0 flex-1 truncate text-sm text-primary">
+                {question.label || "Untitled question"}
+              </p>
+              <span className="font-mono text-xs">
+                {entry
+                  ? `${formatCount(entry.answered)} answered`
+                  : summaryLoading
+                    ? "Loading…"
+                    : ""}
+              </span>
+            </div>
+            {info.summary === "bars" ? (
+              <BarSummary question={question} entry={entry} />
+            ) : STRUCTURED_SUMMARIES.has(info.summary) ? (
+              <StructuredSummary question={question} entry={entry} />
+            ) : (
+              <p className="text-sm">
+                {entry && entry.answered === 0
+                  ? "No answers yet."
+                  : "Answers are in the table below."}
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+});
+
+/** @type {any} */ (ResponseSummaryCards).propTypes = {
+  questions: PropTypes.array.isRequired,
+  summary: PropTypes.object,
+  summaryById: PropTypes.instanceOf(Map).isRequired,
+  summaryLoading: PropTypes.bool,
+};
+
 FormResponses.propTypes = {
   driveId: PropTypes.string,
   formPath: PropTypes.string.isRequired,
@@ -1153,11 +1189,13 @@ function BarRows({ rows, answered }) {
         return (
           <div key={label} className="flex items-center gap-2 text-sm">
             <span className="w-32 shrink-0 truncate text-primary" title={label}>{label}</span>
+            {/* scaleX, not width: a width animation re-lays out the card on
+                every frame of the 300ms grow. */}
             <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-pill bg-primary/10 p-px">
               <Motion.div
-                className="h-full rounded-pill surface-primary"
-                initial={{ width: 0 }}
-                animate={{ width: `${Math.round(share * 100)}%` }}
+                className="h-full w-full origin-left rounded-pill surface-primary"
+                initial={{ scaleX: 0 }}
+                animate={{ scaleX: share }}
                 transition={{ duration: 0.3, ease: [0.2, 0, 0, 1] }}
               />
             </div>

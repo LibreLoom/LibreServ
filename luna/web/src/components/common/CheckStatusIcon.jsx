@@ -31,7 +31,11 @@ export default function CheckStatusIcon({ status, size = "md", className = "" })
       )}
       aria-hidden="true"
     >
-      <Icon className={cn(s.icon, status === "pending" && "m-spin")} strokeWidth={2.5} />
+      {/* The spin goes on a wrapper: a transform animation on an <svg> is not
+          composited and restyles the page every frame. */}
+      <span className={cn("inline-flex shrink-0", status === "pending" && "m-spin")}>
+        <Icon className={s.icon} strokeWidth={2.5} />
+      </span>
     </span>
   );
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useCallback, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Shield, Trash2, User, UserPlus, Users } from "lucide-react";
@@ -26,6 +26,13 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 /** @type {"primary"|"secondary"} */
 const DEFAULT_CELL_SURFACE = "secondary";
 
+// You edit yourself in Settings -> Security; everyone else opens the same kind
+// of modal Add a user uses.
+const SELF_SECURITY = "/settings#security";
+
+/** Stable empty list, so PeopleCard's memo is not defeated while users load. */
+const NO_USERS = [];
+
 /** Text token for a table cell painted on `surface`. Phone cards can invert. */
 const cellTextClass = (surface) =>
   surface === "primary" ? "text-secondary" : "text-primary";
@@ -45,13 +52,223 @@ function orphanDriveLine(owner) {
     .join(" · ");
 }
 
+/**
+ * The people table in a memoized component of its own. UsersCategory owns the
+ * dialog state (who is being edited or removed), and every one of those state
+ * changes re-rendered the page. Closing Edit user re-rendered every row's four
+ * cells, every button and every icon in one 100ms task on the dev server, even
+ * though the list had not changed. The props here only change when the people
+ * list itself does, so the exit of a dialog now leaves the table alone.
+ *
+ * @param {{
+ *   list: any[],
+ *   meId?: string,
+ *   ready: boolean,
+ *   removePending: boolean,
+ *   onCreate: () => void,
+ *   onEdit: (row: any) => void,
+ *   onRemove: (row: any) => void,
+ *   onOpen: (row: any) => void,
+ * }} props
+ */
+function PeopleCardBase({
+  list,
+  meId,
+  ready,
+  removePending,
+  onCreate,
+  onEdit,
+  onRemove,
+  onOpen,
+}) {
+  // While the list is loading (or failed) the card stays empty: no flash of
+  // "No people yet" before the people arrive.
+  const showList = ready && list.length > 0;
+  const showEmpty = ready && list.length === 0;
+  return (
+    <section className="mt-5" aria-label="User list">
+      <SettingsCard icon={Users} title="People on this Luna">
+        {showEmpty && (
+          <EmptyState
+            icon={User}
+            title="No people yet"
+            description="Add someone to share drives with."
+            action={
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={onCreate}
+              >
+                <UserPlus size={14} aria-hidden="true" />
+                Add user
+              </Button>
+            }
+          />
+        )}
+        {showList && (
+          <div className="m-late overflow-x-auto">
+            <Table
+              columns={[
+                {
+                  key: "display_name",
+                  label: "Name",
+                  render: (row, _index, surface = DEFAULT_CELL_SURFACE) => {
+                    const isSelf = row.id === meId;
+                    const content = (
+                      <>
+                        <span className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center">
+                          <User size={14} aria-hidden="true" />
+                        </span>
+                        <span className={`text-sm ${cellTextClass(surface)}`}>
+                          {row.display_name || row.username}
+                        </span>
+                      </>
+                    );
+                    if (isSelf) {
+                      return (
+                        <Link
+                          to={SELF_SECURITY}
+                          className="inline-flex items-center gap-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-pill"
+                        >
+                          {content}
+                        </Link>
+                      );
+                    }
+                    return (
+                      <span className="inline-flex items-center gap-2">
+                        {content}
+                      </span>
+                    );
+                  },
+                },
+                {
+                  key: "username",
+                  label: "Username",
+                  render: (row, _index, surface = DEFAULT_CELL_SURFACE) => (
+                    <span className={`text-sm ${cellTextClass(surface)}`}>
+                      <InlinePill>{row.username}</InlinePill>
+                    </span>
+                  ),
+                },
+                {
+                  key: "role",
+                  label: "Role",
+                  render: (row, _index, surface = DEFAULT_CELL_SURFACE) =>
+                    row.role === "admin" ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Pill variant="accent">
+                          <Shield size={12} className="mr-0.5" aria-hidden="true" />
+                          Admin
+                        </Pill>
+                        <InfoHint
+                          surface={surface}
+                          label="What Admin means"
+                          content="An Admin can add users, change settings, manage drives, and open everything on this Luna except other people's private items."
+                        />
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1">
+                        <Pill variant="default">
+                          <Shield size={12} className="mr-0.5" aria-hidden="true" />
+                          Member
+                        </Pill>
+                        <InfoHint
+                          surface={surface}
+                          label="What Member means"
+                          content="A Member can use what is shared with them, plus their own albums and private folders. They cannot manage users, drives, or Luna settings."
+                        />
+                      </span>
+                    ),
+                },
+                {
+                  key: "actions",
+                  label: "Actions",
+                  align: "center",
+                  srOnly: true,
+                  width: "w-16",
+                  noRowClick: true,
+                  render: (row, _index, surface = DEFAULT_CELL_SURFACE) => {
+                    const isSelf = row.id === meId;
+                    return (
+                      <span className="flex items-center justify-center gap-1">
+                        {isSelf ? (
+                          <Button
+                            asChild
+                            variant="ghost"
+                            size="iconSm"
+                            surface={surface}
+                            aria-label={`Edit ${row.display_name || row.username}`}
+                          >
+                            <Link to={SELF_SECURITY}>
+                              <Pencil size={16} aria-hidden="true" />
+                            </Link>
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="ghost"
+                            size="iconSm"
+                            surface={surface}
+                            aria-label={`Edit ${row.display_name || row.username}`}
+                            onClick={() => onEdit(row)}
+                          >
+                            <Pencil size={16} aria-hidden="true" />
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="iconSm"
+                          surface={surface}
+                          disabled={isSelf || removePending}
+                          onClick={() => onRemove(row)}
+                          aria-label={`Remove ${row.display_name || row.username}`}
+                        >
+                          <Trash2 size={16} aria-hidden="true" />
+                        </Button>
+                      </span>
+                    );
+                  },
+                },
+              ]}
+              data={list}
+              rowKey="id"
+              onRowClick={onOpen}
+              mobileCards
+              mobileCardSurface="primary"
+              renderMobileCard={(row, columns, surface) => {
+                const cell = (key) => columns.find((col) => col.key === key)?.render?.(row, 0, surface);
+                return (
+                  <div className="flex items-center gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-2">{cell("display_name")}</div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        {cell("username")}
+                        {cell("role")}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">{cell("actions")}</div>
+                  </div>
+                );
+              }}
+            />
+          </div>
+        )}
+        {showList && (
+          <Button variant="primary" fullWidth className="mt-3" onClick={onCreate}>
+            <UserPlus size={16} aria-hidden="true" />
+            Add user
+          </Button>
+        )}
+      </SettingsCard>
+    </section>
+  );
+}
+
+const PeopleCard = memo(PeopleCardBase);
+
 export default function UsersCategory() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { user } = useAuth();
-  // You edit yourself in Settings -> Security; everyone else opens the same
-  // kind of modal Add a user uses.
-  const SELF_SECURITY = "/settings#security";
   const { addToast } = useToast();
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -202,14 +419,18 @@ export default function UsersCategory() {
   const actionModalOpen = creating || userToDelete != null;
   useStrandedErrorToast(error, actionModalOpen, () => setError(null));
 
-  const list = users.data || [];
-  const loading = users.isLoading;
-  const showList = !loading && !users.isError && list.length > 0;
-  const showEmpty = !loading && !users.isError && list.length === 0;
-  const openCreateUser = () => {
+  const list = users.data || NO_USERS;
+  const openCreateUser = useCallback(() => {
     setError(null);
     setCreating(true);
-  };
+  }, []);
+  const openUser = useCallback((row) => {
+    if (row.id === user?.id) navigate(SELF_SECURITY);
+    else setEditing(row);
+  }, [navigate, user?.id]);
+  const removeUser = useCallback((row) => {
+    setUserToDelete({ id: row.id, name: row.display_name || row.username });
+  }, []);
 
   return (
     <>
@@ -332,187 +553,16 @@ export default function UsersCategory() {
           </section>
         )}
 
-        <section className="mt-5" aria-label="User list">
-          <SettingsCard icon={Users} title="People on this Luna">
-        {showEmpty && (
-          <EmptyState
-            icon={User}
-            title="No people yet"
-            description="Add someone to share drives with."
-            action={
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={openCreateUser}
-              >
-                <UserPlus size={14} aria-hidden="true" />
-                Add user
-              </Button>
-            }
-          />
-        )}
-            {showList && (
-              <div className="m-late overflow-x-auto">
-                <Table
-                  columns={[
-                    {
-                      key: "display_name",
-                      label: "Name",
-                      render: (row, _index, surface = DEFAULT_CELL_SURFACE) => {
-                        const isSelf = row.id === user?.id;
-                        const content = (
-                          <>
-                            <span className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center">
-                              <User size={14} aria-hidden="true" />
-                            </span>
-                            <span className={`text-sm ${cellTextClass(surface)}`}>
-                              {row.display_name || row.username}
-                            </span>
-                          </>
-                        );
-                        if (isSelf) {
-                          return (
-                            <Link
-                              to="/settings#security"
-                              className="inline-flex items-center gap-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-pill"
-                            >
-                              {content}
-                            </Link>
-                          );
-                        }
-                        return (
-                          <span className="inline-flex items-center gap-2">
-                            {content}
-                          </span>
-                        );
-                      },
-                    },
-                    {
-                      key: "username",
-                      label: "Username",
-                      render: (row, _index, surface = DEFAULT_CELL_SURFACE) => (
-                        <span className={`text-sm ${cellTextClass(surface)}`}>
-                          <InlinePill>{row.username}</InlinePill>
-                        </span>
-                      ),
-                    },
-                    {
-                      key: "role",
-                      label: "Role",
-                      render: (row, _index, surface = DEFAULT_CELL_SURFACE) =>
-                        row.role === "admin" ? (
-                          <span className="inline-flex items-center gap-1">
-                            <Pill variant="accent">
-                              <Shield size={12} className="mr-0.5" aria-hidden="true" />
-                              Admin
-                            </Pill>
-                            <InfoHint
-                              surface={surface}
-                              label="What Admin means"
-                              content="An Admin can add users, change settings, manage drives, and open everything on this Luna except other people's private items."
-                            />
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1">
-                            <Pill variant="default">
-                              <Shield size={12} className="mr-0.5" aria-hidden="true" />
-                              Member
-                            </Pill>
-                            <InfoHint
-                              surface={surface}
-                              label="What Member means"
-                              content="A Member can use what is shared with them, plus their own albums and private folders. They cannot manage users, drives, or Luna settings."
-                            />
-                          </span>
-                        ),
-                    },
-                    {
-                      key: "actions",
-                      label: "Actions",
-                      align: "center",
-                      srOnly: true,
-                      width: "w-16",
-                      noRowClick: true,
-                      render: (row, _index, surface = DEFAULT_CELL_SURFACE) => {
-                        const isSelf = row.id === user?.id;
-                        return (
-                          <span className="flex items-center justify-center gap-1">
-                            {isSelf ? (
-                              <Button
-                                asChild
-                                variant="ghost"
-                                size="iconSm"
-                                surface={surface}
-                                aria-label={`Edit ${row.display_name || row.username}`}
-                              >
-                                <Link to={SELF_SECURITY}>
-                                  <Pencil size={16} aria-hidden="true" />
-                                </Link>
-                              </Button>
-                            ) : (
-                              <Button
-                                variant="ghost"
-                                size="iconSm"
-                                surface={surface}
-                                aria-label={`Edit ${row.display_name || row.username}`}
-                                onClick={() => setEditing(row)}
-                              >
-                                <Pencil size={16} aria-hidden="true" />
-                              </Button>
-                            )}
-                            <Button
-                              variant="ghost"
-                              size="iconSm"
-                              surface={surface}
-                              disabled={isSelf || deleteMutation.isPending}
-                              onClick={() =>
-                                setUserToDelete({
-                                  id: row.id,
-                                  name: row.display_name || row.username,
-                                })
-                              }
-                              aria-label={`Remove ${row.display_name || row.username}`}
-                            >
-                              <Trash2 size={16} aria-hidden="true" />
-                            </Button>
-                          </span>
-                        );
-                      },
-                    },
-                  ]}
-                  data={list}
-                  rowKey="id"
-                  onRowClick={(row) => (
-                    row.id === user?.id ? navigate(SELF_SECURITY) : setEditing(row)
-                  )}
-                  mobileCards
-                  mobileCardSurface="primary"
-                  renderMobileCard={(row, columns, surface) => {
-                    const cell = (key) => columns.find((col) => col.key === key)?.render?.(row, 0, surface);
-                    return (
-                      <div className="flex items-center gap-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex min-w-0 items-center gap-2">{cell("display_name")}</div>
-                          <div className="mt-1 flex flex-wrap items-center gap-2">
-                            {cell("username")}
-                            {cell("role")}
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">{cell("actions")}</div>
-                      </div>
-                    );
-                  }}
-                />
-              </div>
-            )}
-            {showList && (
-              <Button variant="primary" fullWidth className="mt-3" onClick={openCreateUser}>
-                <UserPlus size={16} aria-hidden="true" />
-                Add user
-              </Button>
-            )}
-          </SettingsCard>
-        </section>
+        <PeopleCard
+          list={list}
+          meId={user?.id}
+          ready={!users.isLoading && !users.isError}
+          removePending={deleteMutation.isPending}
+          onCreate={openCreateUser}
+          onEdit={setEditing}
+          onRemove={removeUser}
+          onOpen={openUser}
+        />
 
       </div>
 

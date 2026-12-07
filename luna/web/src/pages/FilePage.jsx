@@ -114,22 +114,36 @@ export default function FilePage() {
     : pathBasename(openName);
   usePageTitle(openLabel || drive?.label || "Files");
 
+  // A folder change re-renders this page, but the header does not describe the
+  // folder: its title is the drive and an Admin's Places picker always reads
+  // the drive's root. Keep both elements referentially stable so HeaderCard's
+  // measure/FLIP effect does not re-run (and force a layout of the page behind
+  // the listing) on every path change. A Member's picker names the folder, so
+  // their `path` is still a dependency.
+  const menuPath = isAdmin ? "" : path;
+  const moveDrop = moveFilesMutation.mutate;
+  const driveMenu = useMemo(
+    () => (showDriveMenu ? (
+      <DriveMenu
+        drives={isAdmin ? drives.data : undefined}
+        destinations={isAdmin ? undefined : memberDests}
+        currentDriveId={id}
+        currentPath={menuPath}
+        currentLabel={currentLabel}
+        onDropPaths={(destDriveId, destPath, paths, sourceDriveId) =>
+          moveDrop({ paths, destFolder: destPath, destDriveId, fromDriveId: sourceDriveId })}
+      />
+    ) : undefined),
+    [showDriveMenu, isAdmin, drives.data, memberDests, id, menuPath, currentLabel, moveDrop],
+  );
+  const searchButton = useMemo(() => <FileSearchButton />, []);
+
   return (
     <Page
       title={inTrash ? "Trash" : (drive ? drive.label : "Files")}
       titleId="files-title"
-      leftContent={showDriveMenu ? (
-        <DriveMenu
-          drives={isAdmin ? drives.data : undefined}
-          destinations={isAdmin ? undefined : memberDests}
-          currentDriveId={id}
-          currentPath={isAdmin ? "" : path}
-          currentLabel={currentLabel}
-          onDropPaths={(destDriveId, destPath, paths, sourceDriveId) =>
-            moveFilesMutation.mutate({ paths, destFolder: destPath, destDriveId, fromDriveId: sourceDriveId })}
-        />
-      ) : undefined}
-      rightContent={<FileSearchButton />}
+      leftContent={driveMenu}
+      rightContent={searchButton}
     >
       {drives.isError && !drive && (
         <EmptyState

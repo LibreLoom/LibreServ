@@ -2,7 +2,7 @@
  * Read-only result set for a SQL run, using the shared table shape.
  */
 
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import PropTypes from "prop-types";
 import { ChevronLeft, ChevronRight, Table2 } from "lucide-react";
 import Button from "@libreloom/ui/components/ui/Button.jsx";
@@ -46,7 +46,7 @@ ResultValue.propTypes = {
  *   },
  * }} props
  */
-export default function QueryResultTable({ result }) {
+function QueryResultTable({ result }) {
   const [position, setPosition] = useState({ result, page: 0 });
   const page = result === position.result ? position.page : 0;
   if (position.result !== result) setPosition({ result, page: 0 });
@@ -133,3 +133,7 @@ QueryResultTable.propTypes = {
     truncated: PropTypes.bool,
   }).isRequired,
 };
+
+// The result set only changes when a query runs; the panel switch and every
+// other editor state change must not rebuild its rows.
+export default memo(QueryResultTable);

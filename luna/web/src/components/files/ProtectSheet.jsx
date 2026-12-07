@@ -415,6 +415,17 @@ export default function ProtectSheet({ driveId, path = "", onClose, open = true 
   const isRunning = (id, allowMassDelete) =>
     runBackup.isPending && runBackup.variables?.id === id && runBackup.variables?.allowMassDelete === allowMassDelete;
 
+  // The sheet lives in the page for its whole life (its queries are disabled
+  // until it opens), but it is only visible while open. ModalCard builds its
+  // children eagerly, so without this early return every path change in the
+  // browser behind it rebuilt this whole body - sections, buttons and the
+  // nested confirms - for a dialog nobody had opened. A closed sheet owes the
+  // page nothing but "not present"; the exit still plays because the parent
+  // only clears `open` after ModalCard has finished closing.
+  if (!open) {
+    return <ModalCard open={false} onClose={onClose} />;
+  }
+
   return (
     <>
       <ModalCard

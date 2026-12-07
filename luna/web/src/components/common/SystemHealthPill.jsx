@@ -21,7 +21,11 @@ export default function SystemHealthPill() {
   const { data } = useSystemHealthCheck();
   const [isOpen, setIsOpen] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
-  const [position, setPosition] = useState({ top: 0, left: 0 });
+  const [position, setPosition] = useState(
+    /** @type {{ top: number, left: number, room: number, origin: string }} */ (
+      { top: 0, left: 0, room: 0, origin: "top center" }
+    ),
+  );
   const containerRef = useRef(null);
   const buttonRef = useRef(null);
   const portalRef = useRef(null);
@@ -42,9 +46,34 @@ export default function SystemHealthPill() {
     if (buttonRef.current) {
       const rect = buttonRef.current.getBoundingClientRect();
       const menuWidth = portalRef.current?.offsetWidth || 280;
-      const left = window.scrollX + Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
-      const next = { top: rect.bottom + window.scrollY + 4, left };
-      setPosition((prev) => (prev.top === next.top && prev.left === next.left ? prev : next));
+      const menuHeight = portalRef.current?.offsetHeight || 0;
+      // The same box the menu is laid out in. On a phone the visual viewport is
+      // shorter than the window while the on-screen keyboard is up, and it is
+      // what the menu must fit into.
+      const viewport = window.visualViewport;
+      const viewX = viewport?.offsetLeft ?? 0;
+      const viewY = viewport?.offsetTop ?? 0;
+      const viewWidth = viewport?.width ?? window.innerWidth;
+      const viewHeight = viewport?.height ?? window.innerHeight;
+      const left =
+        window.scrollX +
+        viewX +
+        Math.max(8, Math.min(rect.right - menuWidth - viewX, viewWidth - menuWidth - 8));
+      // Below the pill normally; above it when there is no room below and more
+      // room above. The height is capped to whichever side it takes, so the
+      // Settings link is reachable on a short screen instead of running off it.
+      const below = viewY + viewHeight - rect.bottom - 12;
+      const above = rect.top - viewY - 12;
+      const flip = menuHeight > below && above > below;
+      const room = Math.max(0, flip ? above : below);
+      const top = window.scrollY + (flip ? rect.top - 4 - Math.min(menuHeight, room) : rect.bottom + 4);
+      const next = { top, left, room, origin: flip ? "bottom center" : "top center" };
+      setPosition((prev) =>
+        prev.top === next.top && prev.left === next.left && prev.room === next.room &&
+        prev.origin === next.origin
+          ? prev
+          : next,
+      );
     }
   }, []);
 
@@ -168,8 +197,14 @@ export default function SystemHealthPill() {
             aria-label="System health problems"
             inert={isClosing || undefined}
             data-state={isClosing ? "closed" : "open"}
-            style={{ position: "absolute", top: position.top, left: position.left }}
-            className="m-menu surface-secondary ring-inset ring-2 ring-accent rounded-large-element py-0 z-50 overflow-hidden min-w-[16rem] max-w-[20rem]"
+            style={/** @type {any} */ ({
+              position: "absolute",
+              top: position.top,
+              left: position.left,
+              maxHeight: position.room || undefined,
+              "--m-origin": position.origin,
+            })}
+            className="m-menu surface-secondary ring-inset ring-2 ring-accent rounded-large-element py-0 z-50 overflow-y-auto min-w-[16rem] max-w-[20rem]"
           >
             <div className="px-4 py-3 border-b border-primary/10">
               <div className="flex items-center gap-2">

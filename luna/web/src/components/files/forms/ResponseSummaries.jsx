@@ -40,11 +40,13 @@ export function RatingSummary({ summary }) {
           return (
             <div key={value} className="flex items-center gap-2 text-sm">
               <span className="w-32 shrink-0 truncate text-primary">{String(value)}</span>
+              {/* scaleX, not width: a width animation re-lays out the row on
+                  every frame of the 300ms grow. */}
               <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-pill bg-primary/10 p-px">
                 <Motion.div
-                  className="h-full rounded-pill surface-primary"
-                  initial={{ width: 0 }}
-                  animate={{ width: `${Math.round(share * 100)}%` }}
+                  className="h-full w-full origin-left rounded-pill surface-primary"
+                  initial={{ scaleX: 0 }}
+                  animate={{ scaleX: share }}
                   transition={{ duration: 0.3, ease: [0.2, 0, 0, 1] }}
                 />
               </div>

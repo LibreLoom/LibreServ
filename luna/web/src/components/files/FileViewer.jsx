@@ -311,12 +311,29 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
   const [dismissedKey, setDismissedKey] = useState(/** @type {string|null} */ (null));
   const dismissed = dismissedKey === previewKey;
   if (dismissedKey !== null && !dismissed) setDismissedKey(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const handleClose = useCallback(() => {
     setDismissedKey(previewKey);
-    onClose();
-  }, [previewKey, onClose]);
+  }, [previewKey]);
+  // The fullscreen frame clears its URL only after its own exit. Calling the
+  // parent on the same tick would re-render the file list underneath the fade
+  // and block its frames; defer it to the end of the exit, the way ModalCard
+  // does for the preview dialog. The preview's own exit has already finished
+  // when it calls this, so it closes right away.
+  useEffect(() => {
+    if (!dismissed) return undefined;
+    const delay = fullscreenEditor && !prefersReducedMotion() ? FULLSCREEN_EXIT_MS : 0;
+    const timer = setTimeout(() => onCloseRef.current(), delay);
+    return () => clearTimeout(timer);
+  }, [dismissed, fullscreenEditor]);
 
   const editorActive = open && fullscreenEditor && !dismissed;
+  // The preview dialog closes through the same flag. Its parent closes by
+  // rewriting the URL, which lands a render (or more) later; without the flag
+  // ModalCard's `open` stays true through the exit, its own close state resets,
+  // and the dialog re-enters for one fade before the route catches up.
+  const previewOpen = open && !dismissed;
   // Start the editor's download as soon as the file opens.
   const editorKindKey = isOffice
     ? "office"
@@ -417,7 +434,6 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
     return (
       <FullscreenEditorFrame
         name={frameView.name}
-        key={frameView.key}
         sessionKey={frameView.key}
         isClosing={editorOverlay.isClosing}
         canWrite={canWrite}
@@ -532,10 +548,10 @@ export default function FileViewer({ driveId, path, onClose, onSaved, onOpenPath
   return (
     <>
       <ModalCard
-        open={open}
+        open={previewOpen}
         title={name}
         size="lg"
-        onClose={onClose}
+        onClose={handleClose}
       >
         {({ close }) => (
           <>

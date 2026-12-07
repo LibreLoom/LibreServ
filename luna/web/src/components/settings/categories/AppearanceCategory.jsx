@@ -1,5 +1,5 @@
 import { cn } from "@libreloom/ui/lib/utils.js";
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Palette,
   Moon,
@@ -102,14 +102,26 @@ const sameColors = (a, b) =>
   a?.secondary === b.secondary &&
   a?.accent === b.accent;
 
-/** A selectable palette: three overlapping dots plus its name. */
-function PaletteChip({ label, dots, selected, onSelect, ariaLabel }) {
+/**
+ * A selectable palette: three overlapping dots plus its name. Memoized on
+ * purpose: a palette change re-renders the chips, and only the chip whose
+ * selection (or preview dots) changed should rebuild.
+ */
+/** @type {import("react").NamedExoticComponent<{ label: string, dots: string[], selected: boolean, colors?: { primary: string, secondary: string, accent: string }, onSelect: (next: any) => void, ariaLabel: string }>} */
+const PaletteChip = memo(function PaletteChip({
+  label,
+  dots,
+  selected,
+  colors,
+  onSelect,
+  ariaLabel,
+}) {
   return (
     <button
       type="button"
       onClick={() => {
         haptic("selection");
-        onSelect();
+        onSelect(colors);
       }}
       aria-label={ariaLabel}
       aria-pressed={selected}
@@ -139,24 +151,43 @@ function PaletteChip({ label, dots, selected, onSelect, ariaLabel }) {
       </SlideCollapse>
     </button>
   );
-}
+});
 
 /** One color: round swatch (opens the picker), its name, and a hex field. */
-function ColorSwatch({ label, value, onChange, onTextChange = onChange }) {
+function ColorSwatch({ label, value, onChange, onTextChange = onChange, onSettled }) {
   const [draft, setDraft] = useState(value);
   const [seen, setSeen] = useState(value);
   if (value !== seen) {
     setSeen(value);
     setDraft(value);
   }
+  const inputRef = useRef(/** @type {HTMLInputElement | null} */ (null));
+  // The swatch is uncontrolled while the picker moves. A controlled colour
+  // input is restored by React after every change, so keeping it live meant a
+  // React render per frame of a drag; the native control already paints the
+  // colour the picker is on. This only brings it back in line when the palette
+  // changes from somewhere else (a preset chip, a typed hex).
+  useEffect(() => {
+    const input = inputRef.current;
+    if (input && typeof value === "string" && input.value.toLowerCase() !== value.toLowerCase()) {
+      input.value = value;
+    }
+  }, [value]);
   const valid = HEX.test(draft);
 
   return (
     <div className="flex min-w-0 flex-col items-center gap-2">
       <input
+        ref={inputRef}
         type="color"
-        value={value}
+        defaultValue={value}
+        // Fires once per move of the picker; it only schedules the palette
+        // commit, so a drag frame does no React work at all. The hex field
+        // below follows the palette when it commits.
         onChange={(e) => onChange(e.target.value)}
+        // The picker closes on blur; commit the drag's colour right then
+        // instead of waiting for the pause timer.
+        onBlur={onSettled}
         aria-label={`Choose ${label} color`}
         // The browser paints a square swatch inside the input; round the swatch itself.
         className={cn(
@@ -186,48 +217,80 @@ function ColorSwatch({ label, value, onChange, onTextChange = onChange }) {
 }
 
 /**
- * Live color edits (dragging the picker fires dozens of changes a second).
- * Each theme change normally starts a 1.5 s whole-page color fade, and every
- * change re-renders the app, so a drag crawled. This applies at most one
- * change per frame and keeps the fade off until the edit pauses.
+ * After the colour picker's last change, how long to wait before the new
+ * palette is written to the page. A colour drag fires dozens of changes a
+ * second and every palette write restyles the whole document (59ms of
+ * recalculation per write on the production bundle, one blocked frame each):
+ * the swatch previews itself, and the page follows once the pointer pauses.
  */
-function useLiveColorSave(save) {
-  const latest = useRef(save);
-  const pending = useRef(null);
-  const raf = useRef(0);
-  const idle = useRef(/** @type {ReturnType<typeof setTimeout> | undefined} */ (undefined));
-  useEffect(() => {
-    latest.current = save;
-  });
-  useEffect(
-    () => () => {
-      cancelAnimationFrame(raf.current);
-      clearTimeout(idle.current);
-      document.documentElement.removeAttribute("data-no-theme-transition");
-    },
-    [],
+const LIVE_PALETTE_COMMIT_MS = 150;
+
+/**
+ * Live colour edits: the palette is committed once the drag pauses. Returns
+ * `[change, flush]`; `flush` applies the pending palette now.
+ *
+ * @param {(colors: { primary: string, secondary: string, accent: string }) => void} commit
+ */
+function useLivePalette(commit) {
+  const latest = useRef(commit);
+  const pending = useRef(
+    /** @type {{ primary: string, secondary: string, accent: string } | null} */ (null),
   );
-  return (colors) => {
-    const root = document.documentElement;
-    root.setAttribute("data-no-theme-transition", "");
-    clearTimeout(idle.current);
-    idle.current = setTimeout(
-      () => root.removeAttribute("data-no-theme-transition"),
-      400,
-    );
-    pending.current = colors;
-    if (raf.current) return;
-    raf.current = requestAnimationFrame(() => {
-      raf.current = 0;
-      latest.current(pending.current);
-    });
-  };
+  const timer = useRef(/** @type {ReturnType<typeof setTimeout> | undefined} */ (undefined));
+  useEffect(() => {
+    latest.current = commit;
+  });
+
+  const flush = useCallback(() => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    const colors = pending.current;
+    if (!colors) return;
+    pending.current = null;
+    latest.current(colors);
+  }, []);
+
+  // Leaving the page mid-drag must not drop the colour the person chose.
+  useEffect(() => () => flush(), [flush]);
+
+  const change = useCallback(
+    (colors) => {
+      pending.current = colors;
+      clearTimeout(timer.current);
+      timer.current = setTimeout(flush, LIVE_PALETTE_COMMIT_MS);
+    },
+    [flush],
+  );
+
+  return [change, flush];
 }
 
-export default function AppearanceCategory() {
+/** The light/dark/system choice. Its own subscriber: nothing else changes with it. */
+const ThemeCard = memo(function ThemeCard() {
+  const { theme, setTheme } = useTheme();
+  return (
+    <SettingsCard icon={Palette} title="Theme" padding={false} index={0}>
+      <SettingsRow
+        label="Color scheme"
+        description="Choose light, dark, or your device's setting."
+        stack
+      >
+        <SegmentedControl
+          options={THEME_OPTIONS}
+          value={theme}
+          onChange={setTheme}
+        />
+      </SettingsRow>
+    </SettingsCard>
+  );
+});
+
+/**
+ * The palette chips and the custom-colour editor. Owns the deferred commit so
+ * a colour drag re-renders the swatch alone, never the rest of Appearance.
+ */
+const ColorsCard = memo(function ColorsCard() {
   const {
-    theme,
-    setTheme,
     resolvedTheme,
     colors,
     setColors,
@@ -238,8 +301,6 @@ export default function AppearanceCategory() {
     resetColors,
     isCustomTheme,
   } = useTheme();
-  const hapticsEnabled = useHapticsEnabled();
-  const tips = useTipState();
 
   const darkMode = resolvedTheme === "dark";
   // You edit the palette of the mode you are looking at.
@@ -250,168 +311,208 @@ export default function AppearanceCategory() {
       ? colors
       : LIGHT_DEFAULTS;
   const save = editingDark ? setDarkColors : setColors;
-  const saveLive = useLiveColorSave(save);
+
+  // `save` and `resetColors` change identity whenever the theme provider
+  // renders (on every commit); the stable callbacks below keep the memoized
+  // chips from rebuilding on a palette change.
+  const saveRef = useRef(save);
+  const resetRef = useRef(resetColors);
+  useEffect(() => {
+    saveRef.current = save;
+    resetRef.current = resetColors;
+  });
+  const applyPalette = useCallback((next) => {
+    if (next) saveRef.current(next);
+  }, []);
+  const applyDefault = useCallback(() => {
+    resetRef.current();
+  }, []);
+  const [deferredPalette, flushPalette] = useLivePalette(applyPalette);
 
   // Without separate dark colors, dark mode swaps background and text.
   const flip = darkMode && !useSeparateDarkColors;
-  const dotsFor = (c) =>
-    flip
-      ? [c.secondary, c.primary, c.accent]
-      : [c.primary, c.secondary, c.accent];
+  const dotsFor = useCallback(
+    (c) => (flip ? [c.secondary, c.primary, c.accent] : [c.primary, c.secondary, c.accent]),
+    [flip],
+  );
+  // The chips that do not depend on the palette are built once per mode, so a
+  // palette change does not rebuild their dot arrays (and their memo holds).
+  const presetDots = useMemo(
+    () => PRESETS.map((preset) => dotsFor(preset.colors)),
+    [dotsFor],
+  );
+  const defaultDots = useMemo(
+    () => dotsFor(darkMode && !flip ? DARK_DEFAULTS : LIGHT_DEFAULTS),
+    [dotsFor, darkMode, flip],
+  );
 
   const matchesPreset = PRESETS.some((p) => sameColors(palette, p.colors));
   const readable = getContrastRatio(palette.primary, palette.secondary) >= 4.5;
 
   return (
-    <div className="space-y-4" data-slot="appearance-category">
-      <SettingsCard icon={Palette} title="Theme" padding={false} index={0}>
+    <SettingsCard icon={Palette} title="Colors" padding={false} index={1}>
+      <div className="flex flex-col gap-4 p-4">
+        <div
+          className="flex flex-wrap gap-2"
+          role="group"
+          aria-label="Color presets"
+        >
+          <PaletteChip
+            label="Default"
+            ariaLabel="Use the default colors"
+            dots={defaultDots}
+            selected={!isCustomTheme}
+            onSelect={applyDefault}
+          />
+          {PRESETS.map((preset, i) => (
+            <PaletteChip
+              key={preset.label}
+              label={preset.label}
+              ariaLabel={`Apply ${preset.label} preset`}
+              dots={presetDots[i]}
+              colors={preset.colors}
+              selected={isCustomTheme && sameColors(palette, preset.colors)}
+              onSelect={applyPalette}
+            />
+          ))}
+          <PaletteChip
+            label="Custom"
+            ariaLabel="Make your own colors"
+            dots={dotsFor(palette)}
+            colors={palette}
+            selected={isCustomTheme && !matchesPreset}
+            onSelect={applyPalette}
+          />
+        </div>
+
+        <SlideCollapse show={isCustomTheme} axis="y" gap="1rem">
+          <div className="space-y-3 rounded-large-element surface-primary p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm">
+                {editingDark ? "Dark mode colors" : "Light mode colors"}
+              </div>
+              {!readable && (
+                <Pill variant="warning">
+                  Text is hard to read on this background
+                </Pill>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              {/* A typed hex is one discrete change, so it applies at once:
+                  the debounced save is for the colour picker's drag stream.
+                  Deferring the hex field made the readability warning lag a
+                  frame behind the value. */}
+              <ColorSwatch
+                label="Background"
+                value={palette.primary}
+                onChange={(v) => deferredPalette({ ...palette, primary: v })}
+                onTextChange={(v) => save({ ...palette, primary: v })}
+                onSettled={flushPalette}
+              />
+              <ColorSwatch
+                label="Text"
+                value={palette.secondary}
+                onChange={(v) => deferredPalette({ ...palette, secondary: v })}
+                onTextChange={(v) => save({ ...palette, secondary: v })}
+                onSettled={flushPalette}
+              />
+              <ColorSwatch
+                label="Accent"
+                value={palette.accent}
+                onChange={(v) => deferredPalette({ ...palette, accent: v })}
+                onTextChange={(v) => save({ ...palette, accent: v })}
+                onSettled={flushPalette}
+              />
+            </div>
+          </div>
+        </SlideCollapse>
+      </div>
+
+      <SlideCollapse show={isCustomTheme} axis="y" gap="0rem">
         <SettingsRow
-          label="Color scheme"
-          description="Choose light, dark, or your device's setting."
+          label="Dark mode colors"
+          description={
+            useSeparateDarkColors
+              ? "Switch to dark mode above to choose its colors."
+              : "Flipped swaps background and text."
+          }
+          hideDivider
           stack
         >
           <SegmentedControl
-            options={THEME_OPTIONS}
-            value={theme}
-            onChange={setTheme}
+            aria-label="Dark mode colors"
+            options={[
+              { value: "flipped", label: "Flipped" },
+              { value: "separate", label: "Separate" },
+            ]}
+            value={useSeparateDarkColors ? "separate" : "flipped"}
+            onChange={(v) => setUseSeparateDarkColors(v === "separate")}
           />
         </SettingsRow>
-      </SettingsCard>
+      </SlideCollapse>
+    </SettingsCard>
+  );
+});
 
-      <SettingsCard icon={Palette} title="Colors" padding={false} index={1}>
-        <div className="flex flex-col gap-4 p-4">
-          <div
-            className="flex flex-wrap gap-2"
-            role="group"
-            aria-label="Color presets"
+/**
+ * Vibration. Its own store subscription: flipping it must not rebuild the
+ * palette and the theme controls (it used to re-render this whole category).
+ */
+const HapticsCard = memo(function HapticsCard() {
+  const hapticsEnabled = useHapticsEnabled();
+  return (
+    <SettingsCard icon={Vibrate} title="Haptics" padding={false} index={2}>
+      <div className="px-4 py-4">
+        <Toggle
+          checked={hapticsEnabled}
+          onChange={setHapticsEnabled}
+          label="Vibration feedback"
+          description="Feel a short buzz when you press buttons and flip switches. Only works on phones and other devices that can vibrate."
+          iconOn={Check}
+          iconOff={Vibrate}
+        />
+      </div>
+    </SettingsCard>
+  );
+});
+
+/** The Home tips preference. Its own subscriber, for the same reason. */
+const TipsCard = memo(function TipsCard() {
+  const tips = useTipState();
+  return (
+    <SettingsCard icon={Lightbulb} title="Tips" padding={false} index={3}>
+      <div className="px-4 py-4 space-y-4">
+        <Toggle
+          checked={tips.enabled}
+          onChange={setTipsEnabled}
+          label="Show tips on Home"
+          description="Now and then, a short tip about using Luna appears at the top of Home."
+          iconOn={Check}
+          iconOff={Lightbulb}
+        />
+        {tips.dismissed.length > 0 ? (
+          <Button
+            variant="primary"
+            surface="secondary"
+            size="sm"
+            onClick={restoreDismissedTips}
           >
-            <PaletteChip
-              label="Default"
-              ariaLabel="Use the default colors"
-              dots={dotsFor(darkMode && !flip ? DARK_DEFAULTS : LIGHT_DEFAULTS)}
-              selected={!isCustomTheme}
-              onSelect={resetColors}
-            />
-            {PRESETS.map((preset) => (
-              <PaletteChip
-                key={preset.label}
-                label={preset.label}
-                ariaLabel={`Apply ${preset.label} preset`}
-                dots={dotsFor(preset.colors)}
-                selected={isCustomTheme && sameColors(palette, preset.colors)}
-                onSelect={() => save(preset.colors)}
-              />
-            ))}
-            <PaletteChip
-              label="Custom"
-              ariaLabel="Make your own colors"
-              dots={dotsFor(palette)}
-              selected={isCustomTheme && !matchesPreset}
-              onSelect={() => save(palette)}
-            />
-          </div>
+            <RotateCcw size={ICON_SIZE.sm} />
+            <span>Show hidden tips again</span>
+          </Button>
+        ) : null}
+      </div>
+    </SettingsCard>
+  );
+});
 
-          <SlideCollapse show={isCustomTheme} axis="y" gap="1rem">
-            <div className="space-y-3 rounded-large-element surface-primary p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-sm">
-                  {editingDark ? "Dark mode colors" : "Light mode colors"}
-                </div>
-                {!readable && (
-                  <Pill variant="warning">
-                    Text is hard to read on this background
-                  </Pill>
-                )}
-              </div>
-              <div className="grid grid-cols-3 gap-3">
-                {/* A typed hex is one discrete change, so it applies at once:
-                    the per-frame saveLive throttle is for the color picker's
-                    drag stream. Deferring the hex field made the readability
-                    warning lag a frame behind the value. */}
-                <ColorSwatch
-                  label="Background"
-                  value={palette.primary}
-                  onChange={(v) => saveLive({ ...palette, primary: v })}
-                  onTextChange={(v) => save({ ...palette, primary: v })}
-                />
-                <ColorSwatch
-                  label="Text"
-                  value={palette.secondary}
-                  onChange={(v) => saveLive({ ...palette, secondary: v })}
-                  onTextChange={(v) => save({ ...palette, secondary: v })}
-                />
-                <ColorSwatch
-                  label="Accent"
-                  value={palette.accent}
-                  onChange={(v) => saveLive({ ...palette, accent: v })}
-                  onTextChange={(v) => save({ ...palette, accent: v })}
-                />
-              </div>
-            </div>
-          </SlideCollapse>
-        </div>
-
-        <SlideCollapse show={isCustomTheme} axis="y" gap="0rem">
-          <SettingsRow
-            label="Dark mode colors"
-            description={
-              useSeparateDarkColors
-                ? "Switch to dark mode above to choose its colors."
-                : "Flipped swaps background and text."
-            }
-            hideDivider
-            stack
-          >
-            <SegmentedControl
-              aria-label="Dark mode colors"
-              options={[
-                { value: "flipped", label: "Flipped" },
-                { value: "separate", label: "Separate" },
-              ]}
-              value={useSeparateDarkColors ? "separate" : "flipped"}
-              onChange={(v) => setUseSeparateDarkColors(v === "separate")}
-            />
-          </SettingsRow>
-        </SlideCollapse>
-      </SettingsCard>
-
-      {/* Existing Luna vibration preference — Toggle matches shared primitives */}
-      <SettingsCard icon={Vibrate} title="Haptics" padding={false} index={2}>
-        <div className="px-4 py-4">
-          <Toggle
-            checked={hapticsEnabled}
-            onChange={setHapticsEnabled}
-            label="Vibration feedback"
-            description="Feel a short buzz when you press buttons and flip switches. Only works on phones and other devices that can vibrate."
-            iconOn={Check}
-            iconOff={Vibrate}
-          />
-        </div>
-      </SettingsCard>
-
-      <SettingsCard icon={Lightbulb} title="Tips" padding={false} index={3}>
-        <div className="px-4 py-4 space-y-4">
-          <Toggle
-            checked={tips.enabled}
-            onChange={setTipsEnabled}
-            label="Show tips on Home"
-            description="Now and then, a short tip about using Luna appears at the top of Home."
-            iconOn={Check}
-            iconOff={Lightbulb}
-          />
-          {tips.dismissed.length > 0 ? (
-            <Button
-              variant="primary"
-              surface="secondary"
-              size="sm"
-              onClick={restoreDismissedTips}
-            >
-              <RotateCcw size={ICON_SIZE.sm} />
-              <span>Show hidden tips again</span>
-            </Button>
-          ) : null}
-        </div>
-      </SettingsCard>
+export default function AppearanceCategory() {
+  return (
+    <div className="space-y-4" data-slot="appearance-category">
+      <ThemeCard />
+      <ColorsCard />
+      <HapticsCard />
+      <TipsCard />
     </div>
   );
 }

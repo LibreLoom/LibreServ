@@ -190,6 +190,10 @@ export default function PhotoLightbox({
   onIndexChangeRef.current = onIndexChange;
   const live = useRef({ layoutIndex, index, photosLength: photos.length });
   live.current = { layoutIndex, index, photosLength: photos.length };
+  // The album, for callbacks that must not change identity between renders
+  // (a stable panel callback keeps the details body memoized).
+  const photosRef = useRef(photos);
+  photosRef.current = photos;
   // The destination the user has committed to — leads `layoutIndex` (which only
   // re-anchors when a settle lands) and may lead the `index` prop by a frame.
   // Chained swipes/clicks stack onto this, so rapid repeats keep advancing.
@@ -324,6 +328,19 @@ export default function PhotoLightbox({
 
   // Defined via refs so the spring loop and touch handlers always see fresh state.
   const syncTrackRef = useRef(/** @type {((fromLayout?: number) => void)|null} */ (null));
+
+  /** Pick a photo from the details panel's mini map. Stable identity so the
+   *  panel's memoized body is not rebuilt on unrelated renders. */
+  const selectFromPanel = useCallback((p) => {
+    const next = photosRef.current.indexOf(p);
+    if (next >= 0 && next !== live.current.index) {
+      haptic("selection");
+      onIndexChangeRef.current?.(next);
+    }
+  }, []);
+
+  /** Close the details panel. Stable for the same reason. */
+  const closeInfo = useCallback(() => setInfoOpen(false), []);
 
   const finishSettle = useCallback(() => {
     const s = settleRef.current;
@@ -614,8 +631,12 @@ export default function PhotoLightbox({
       if (gestureRef.current) gestureRef.current.grab += tx - oldTx;
       writeTrack(tx);
     };
-    resize();
+    // With ResizeObserver the first delivery carries this same box after the
+    // frame's layout (before paint), so the open commit does not force one by
+    // reading clientWidth here. The transform is already at its resting spot
+    // on mount; only a *change* needs rescaling.
     if (typeof ResizeObserver === "undefined") {
+      resize();
       window.addEventListener("resize", resize);
       return () => window.removeEventListener("resize", resize);
     }
@@ -1036,15 +1057,9 @@ export default function PhotoLightbox({
           <PhotoInfoPanel
             photo={photo}
             open={infoOpen}
-            onClose={() => setInfoOpen(false)}
+            onClose={closeInfo}
             photos={photos}
-            onSelectPhoto={(p) => {
-              const next = photos.indexOf(p);
-              if (next >= 0 && next !== index) {
-                haptic("selection");
-                onIndexChange(next);
-              }
-            }}
+            onSelectPhoto={selectFromPanel}
           />
         </Suspense>
       </div>

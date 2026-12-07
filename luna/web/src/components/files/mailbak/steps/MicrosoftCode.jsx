@@ -110,11 +110,9 @@ export default function MicrosoftCode({ file, onValid }) {
             </p>
             {status === "waiting" && (
               <Pill variant="info">
-                <RefreshCw
-                  size={ICON_SIZE.xs}
-                  className="m-spin"
-                  aria-hidden="true"
-                />
+                <span className="m-spin inline-flex shrink-0" aria-hidden="true">
+                  <RefreshCw size={ICON_SIZE.xs} />
+                </span>
                 Waiting for you to sign in
               </Pill>
             )}

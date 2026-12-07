@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -36,6 +36,212 @@ import { haptic } from "@libreloom/ui/utils/haptics.js";
 import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const EMPTY_LIST = [];
+
+// The roster fills in over the first frames instead of mounting in one commit.
+// A subject shared with 30 people and 8 links is a 278-380ms task on the dev
+// server (126ms in the built bundle) that lands on the dialog's first frame and
+// eats its entrance. The first rows paint with the entrance, when the sheet is
+// already at its viewport height, and the rest follow a few at a time below the
+// fold — nothing the person can see moves.
+const FIRST_ROWS = 5;
+const ROWS_PER_FRAME = 2;
+
+/**
+ * How many of `total` rows to render right now. The first `FIRST_ROWS` mount
+ * with the surface; the rest follow `ROWS_PER_FRAME` per painted frame, so a
+ * frame never holds more than a couple of rows' worth of render.
+ * @param {number} total
+ * @returns {number}
+ */
+function useProgressiveRows(total) {
+  const [shown, setShown] = useState(FIRST_ROWS);
+  const painted = useRef(false);
+  useEffect(() => {
+    if (shown >= total) return undefined;
+    /** @type {number} */
+    let first = 0;
+    /** @type {number} */
+    let next = 0;
+    const step = () => setShown((count) => Math.max(count, FIRST_ROWS) + ROWS_PER_FRAME);
+    first = requestAnimationFrame(() => {
+      if (painted.current) {
+        step();
+        return;
+      }
+      // The first rows have to be on screen before the rest joins them, so the
+      // dialog measures its content once instead of twice.
+      next = requestAnimationFrame(() => {
+        painted.current = true;
+        step();
+      });
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(next);
+    };
+  }, [shown, total]);
+  return Math.min(shown, total);
+}
+
+/**
+ * One person's row. Memoized on the member object and primitive flags: the
+ * sheet re-renders every time the roster grows a batch or one row's grant
+ * changes, and rebuilding the other 29 rows' Dropdowns and Toggles for that
+ * would cost more than the change itself.
+ */
+/** @type {import("react").NamedExoticComponent<{ member: any, isAlbum: boolean, isFile: boolean, canShare: boolean, options: any[], updating: boolean, removing: boolean, onUpdate: (id: any, caps: any) => void, onRemove: (id: any) => void }>} */
+const MemberRow = memo(function MemberRow({
+  member,
+  isAlbum,
+  isFile,
+  canShare,
+  options,
+  updating,
+  removing,
+  onUpdate,
+  onRemove,
+}) {
+  // The server decides manageability per row — never infer it from capability
+  // math here (equal-cap peers can't retune each other, and a plain member
+  // can't touch anyone's grant).
+  const canManage = member.can_manage === true && canShare;
+  const canRemove = member.can_remove === true;
+  // The share bit rides alongside the content level — editing splits them so
+  // the dropdown stays content-only.
+  const grant = splitShareCaps(member.caps);
+  const choices = canManage
+    ? [...new Set([grant.content, ...options.map((o) => o.value)])].map((v) => ({
+        value: v,
+        label: capsLabel(v, { album: isAlbum, file: isFile }),
+      }))
+    : EMPTY_LIST;
+  return (
+    <div className="rounded-large-element surface-primary p-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <span className="font-mono text-secondary text-xs truncate">{member.name}</span>
+          {canManage ? (
+            <Dropdown
+              options={choices}
+              value={grant.content}
+              onChange={(next) => {
+                const joined = joinShareCaps(next, grant.share);
+                if (joined !== member.caps) onUpdate(member.id, joined);
+              }}
+              disabled={updating}
+              aria-label={`Access for ${member.name}`}
+              bg="secondary"
+            />
+          ) : (
+            <span className="text-secondary text-xs">
+              {capsLabel(member.caps, { album: isAlbum, file: isFile })}
+            </span>
+          )}
+        </div>
+        {canRemove && (
+          <Button
+            size="iconSm"
+            variant="danger"
+            aria-label={`Remove access for ${member.name}`}
+            loading={removing}
+            onClick={() => onRemove(member.id)}
+          >
+            <Trash2 size={ICON_SIZE.xs} />
+          </Button>
+        )}
+      </div>
+      {canManage && (
+        <Toggle
+          surface="primary"
+          checked={grant.share}
+          disabled={updating}
+          onChange={(next) => onUpdate(member.id, joinShareCaps(grant.content, next))}
+          label="Can share"
+          description="They can pass this access on and create links."
+          className="mt-2"
+        />
+      )}
+      {member.effective_caps && member.effective_caps !== member.caps && (
+        <p className="text-secondary text-xs mt-1">
+          With access from a folder or drive above this, they have: {capsLabel(member.effective_caps, { album: isAlbum, file: isFile })}.
+        </p>
+      )}
+    </div>
+  );
+});
+
+/**
+ * One link's row, memoized for the same reason (CopyableValue is the expensive
+ * part). Server-issued `can_manage` only — a URL's presence is already gated
+ * the same way, but the flag is the contract, never inference from visible
+ * fields.
+ */
+/** @type {import("react").NamedExoticComponent<{ link: any, isAlbum: boolean, isFile: boolean, directoryLoaded: boolean, nameById: Map<any, string>, onEdit: (link: any) => void, onRemove: (link: any) => void }>} */
+const LinkRow = memo(function LinkRow({
+  link,
+  isAlbum,
+  isFile,
+  directoryLoaded,
+  nameById,
+  onEdit,
+  onRemove,
+}) {
+  const canManage = link.can_manage === true;
+  const url = canManage && link.url ? window.location.origin + link.url : null;
+  return (
+    <div className="rounded-large-element surface-primary p-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-secondary text-xs min-w-0">
+          {capsLabel(link.caps, { album: isAlbum, file: isFile })}
+          {link.has_password ? " · Password" : " · Anyone with the link"}
+          {" · "}
+          {expiryLabel(link.expires_at)}
+        </p>
+        {canManage && (
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Button
+              size="iconSm"
+              variant="ghost"
+              surface="primary"
+              aria-label="Link settings"
+              onClick={() => onEdit(link)}
+            >
+              <Settings2 size={ICON_SIZE.xs} />
+            </Button>
+            <Button
+              size="iconSm"
+              variant="danger"
+              aria-label="Remove this link"
+              onClick={() => onRemove(link)}
+            >
+              <Trash2 size={ICON_SIZE.xs} />
+            </Button>
+          </div>
+        )}
+      </div>
+      {link.created_by && directoryLoaded && (
+        <p className="mt-1 text-secondary text-xs" data-slot="link-maker">
+          {nameById.has(link.created_by) ? (
+            <>
+              Made by <InlinePill>{nameById.get(link.created_by)}</InlinePill>
+            </>
+          ) : (
+            "Made by a deleted account"
+          )}
+        </p>
+      )}
+      {url && (
+        <CopyableValue
+          className="mt-2"
+          value={url}
+          copyLabel="Copy link"
+          ariaLabel="Share link address"
+          surface="primary"
+        />
+      )}
+    </div>
+  );
+});
 
 function expiryLabel(expiresAt) {
   if (!expiresAt) return "never expires";
@@ -138,13 +344,19 @@ function ShareSheetSession({ subject, open = true, startWithNewLink = false, onC
   const isAlbum = subj?.kind === KIND_ALBUM;
   const isFile = subj?.is_file === true || subject?.isFile === true;
   const isForm = isFile && isFormFile(subj?.path || "");
-  const memberOptions = capsOptions(
-    { kind: subj?.kind, isFile },
-    myCaps,
+  // Stable identity matters: it is a prop of every memoized member row.
+  const memberOptions = useMemo(
+    () => capsOptions({ kind: subj?.kind, isFile }, myCaps),
+    [subj?.kind, isFile, myCaps],
   );
   const members = data?.members || EMPTY_LIST;
   const memberCount = typeof data?.member_count === "number" ? data.member_count : members.length;
   const links = data?.links || [];
+  // People first, then links: the rows below the fold arrive a few frames after
+  // the sheet has painted, so opening it never blocks on the whole roster.
+  const shownRows = useProgressiveRows(members.length + links.length);
+  const shownMembers = Math.min(members.length, shownRows);
+  const shownLinks = Math.max(0, shownRows - members.length);
   // A private item (or one inside a private folder) takes nothing from
   // folders above it; Luna only sends the shares that still reach in.
   const isPrivate = subj?.private === true;
@@ -222,6 +434,23 @@ function ShareSheetSession({ subject, open = true, startWithNewLink = false, onC
       setLinkError(apiErrorMessage(err, "Couldn't remove that link."));
     },
   });
+
+  // Stable row handlers: a fresh closure every render would defeat the memo on
+  // every row, which is exactly the cost the progressive mount is avoiding.
+  const updateMemberRef = useRef(updateMember.mutate);
+  updateMemberRef.current = updateMember.mutate;
+  const removeMemberRef = useRef(removeMember.mutate);
+  removeMemberRef.current = removeMember.mutate;
+  const onUpdateMember = useCallback((id, caps) => updateMemberRef.current({ id, caps }), []);
+  const onRemoveMember = useCallback((id) => removeMemberRef.current(id), []);
+  const onEditLink = useCallback((link) => {
+    setLinkError(null);
+    setEditingLink(link);
+  }, []);
+  const onRemoveLink = useCallback((link) => {
+    setLinkError(null);
+    setRemovingLink(link);
+  }, []);
 
   // Admins already open ordinary items, so the server refuses a member row
   // for one there. A private item is the exception: Admins are people to
@@ -337,81 +566,20 @@ function ShareSheetSession({ subject, open = true, startWithNewLink = false, onC
             <>
               <section className="space-y-2">
                 <h3 className="font-mono text-primary text-sm">People</h3>
-                {members.map((m) => {
-                  // The server decides manageability per row — never
-                  // infer it from capability math here (equal-cap peers
-                  // can't retune each other, and a plain member can't
-                  // touch anyone's grant).
-                  const canManage = m.can_manage === true && iCanShare;
-                  const canRemove = m.can_remove === true;
-                  // The share bit rides alongside the content level —
-                  // editing splits them so the dropdown stays content-only.
-                  const grant = splitShareCaps(m.caps);
-                  const options = canManage
-                    ? [...new Set([grant.content, ...memberOptions.map((o) => o.value)])].map((v) => ({
-                        value: v,
-                        label: capsLabel(v, { album: isAlbum, file: isFile }),
-                      }))
-                    : [];
-                  return (
-                    <div
-                      key={m.id}
-                      className="rounded-large-element surface-primary p-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                          <span className="font-mono text-secondary text-xs truncate">{m.name}</span>
-                          {canManage ? (
-                            <Dropdown
-                              options={options}
-                              value={grant.content}
-                              onChange={(next) => {
-                                const joined = joinShareCaps(next, grant.share);
-                                if (joined !== m.caps) updateMember.mutate({ id: m.id, caps: joined });
-                              }}
-                              disabled={updatingId === m.id}
-                              aria-label={`Access for ${m.name}`}
-                              bg="secondary"
-                            />
-                          ) : (
-                            <span className="text-secondary text-xs">
-                              {capsLabel(m.caps, { album: isAlbum, file: isFile })}
-                            </span>
-                          )}
-                        </div>
-                        {canRemove && (
-                          <Button
-                            size="iconSm"
-                            variant="danger"
-                            aria-label={`Remove access for ${m.name}`}
-                            loading={removeMember.isPending && removeMember.variables === m.id}
-                            onClick={() => removeMember.mutate(m.id)}
-                          >
-                            <Trash2 size={ICON_SIZE.xs} />
-                          </Button>
-                        )}
-                      </div>
-                      {canManage && (
-                        <Toggle
-                          surface="primary"
-                          checked={grant.share}
-                          disabled={updatingId === m.id}
-                          onChange={(next) =>
-                            updateMember.mutate({ id: m.id, caps: joinShareCaps(grant.content, next) })
-                          }
-                          label="Can share"
-                          description="They can pass this access on and create links."
-                          className="mt-2"
-                        />
-                      )}
-                      {m.effective_caps && m.effective_caps !== m.caps && (
-                        <p className="text-secondary text-xs mt-1">
-                          With access from a folder or drive above this, they have: {capsLabel(m.effective_caps, { album: isAlbum, file: isFile })}.
-                        </p>
-                      )}
-                    </div>
-                  );
-                })}
+                {members.slice(0, shownMembers).map((m) => (
+                  <MemberRow
+                    key={m.id}
+                    member={m}
+                    isAlbum={isAlbum}
+                    isFile={isFile}
+                    canShare={iCanShare}
+                    options={memberOptions}
+                    updating={updatingId === m.id}
+                    removing={removeMember.isPending && removeMember.variables === m.id}
+                    onUpdate={onUpdateMember}
+                    onRemove={onRemoveMember}
+                  />
+                ))}
                 {!iCanShare ? (
                   // Without the share bit lunad keeps the roster back; the
                   // count still says whether anyone was added here.
@@ -469,75 +637,18 @@ function ShareSheetSession({ subject, open = true, startWithNewLink = false, onC
                     access, so you can see these links but not change them.
                   </p>
                 )}
-                {links.map((l) => {
-                  // Server-issued `can_manage` only — a URL's presence is
-                  // already gated the same way, but the flag is the
-                  // contract, never inference from visible fields.
-                  const canManage = l.can_manage === true;
-                  const url = canManage && l.url ? window.location.origin + l.url : null;
-                  return (
-                    <div
-                      key={l.id}
-                      className="rounded-large-element surface-primary p-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-secondary text-xs min-w-0">
-                          {capsLabel(l.caps, { album: isAlbum, file: isFile })}
-                          {l.has_password ? " · Password" : " · Anyone with the link"}
-                          {" · "}
-                          {expiryLabel(l.expires_at)}
-                        </p>
-                        {canManage && (
-                          <div className="flex shrink-0 items-center gap-0.5">
-                            <Button
-                              size="iconSm"
-                              variant="ghost"
-                              surface="primary"
-                              aria-label="Link settings"
-                              onClick={() => {
-                                setLinkError(null);
-                                setEditingLink(l);
-                              }}
-                            >
-                              <Settings2 size={ICON_SIZE.xs} />
-                            </Button>
-                            <Button
-                              size="iconSm"
-                              variant="danger"
-                              aria-label="Remove this link"
-                              onClick={() => {
-                                setLinkError(null);
-                                setRemovingLink(l);
-                              }}
-                            >
-                              <Trash2 size={ICON_SIZE.xs} />
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                      {l.created_by && directory.isSuccess && (
-                        <p className="mt-1 text-secondary text-xs" data-slot="link-maker">
-                          {nameById.has(l.created_by) ? (
-                            <>
-                              Made by <InlinePill>{nameById.get(l.created_by)}</InlinePill>
-                            </>
-                          ) : (
-                            "Made by a deleted account"
-                          )}
-                        </p>
-                      )}
-                      {url && (
-                        <CopyableValue
-                          className="mt-2"
-                          value={url}
-                          copyLabel="Copy link"
-                          ariaLabel="Share link address"
-                          surface="primary"
-                        />
-                      )}
-                    </div>
-                  );
-                })}
+                {links.slice(0, shownLinks).map((l) => (
+                  <LinkRow
+                    key={l.id}
+                    link={l}
+                    isAlbum={isAlbum}
+                    isFile={isFile}
+                    directoryLoaded={directory.isSuccess}
+                    nameById={nameById}
+                    onEdit={onEditLink}
+                    onRemove={onRemoveLink}
+                  />
+                ))}
                 {iCanMakeLinks && capsOptions({ kind: subj?.kind, isFile, isForm }, myCaps, { forLink: true }).length > 0 && (
                   <Button
                     size="sm"

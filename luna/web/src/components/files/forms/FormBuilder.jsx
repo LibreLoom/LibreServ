@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, MotionConfig, Reorder, motion as Motion, useDragControls } from "motion/react";
@@ -199,6 +199,14 @@ const CARD_EXIT = { opacity: 0, scale: 0.94, transition: { duration: 0.15, ease:
 const ROW_ENTER = { opacity: 0, height: 0, y: -6 };
 const ROW_SHOWN = { opacity: 1, height: "auto", y: 0 };
 const ROW_EXIT = { opacity: 0, height: 0, transition: { duration: 0.15, ease: EXIT_EASE } };
+
+/**
+ * How many answerable questions the form has. It changes whenever a question
+ * is added or removed, so it lives in a context the "3 of 12" chip reads: a
+ * prop on every card would rebuild all of them for one new question.
+ * @type {import("react").Context<number>}
+ */
+const QuestionTotalContext = createContext(0);
 
 /**
  * Fullscreen WYSIWYG form builder — the `.lunaform` editor. Mounts inside
@@ -1027,94 +1035,95 @@ function BuilderSession({
                     </Motion.div>
                   ) : null}
 
-                  <Reorder.Group
-                    as="div"
-                    axis="y"
-                    values={orderedIds}
-                    onReorder={(next) => {
-                      if (!dragOrderRef.current) return;
-                      // A card swapped places under the finger.
-                      haptic("selection");
-                      setDragOrder(next);
-                    }}
-                    className="space-y-4"
-                  >
-                    <AnimatePresence initial={false}>
-                      {orderedIds.map((id, position) => {
-                        const entry = byId.get(id);
-                        if (!entry) return null;
-                        const { question, index } = entry;
-                        return (
-                          <QuestionItem
-                            key={id}
-                            question={question}
-                            index={position}
-                            count={questions.length}
-                            number={numbering.numbers.get(id) ?? 0}
-                            inputTotal={numbering.inputTotal}
-                            pageNumber={numbering.pages.get(id) ?? 0}
-                            canWrite={canWrite}
-                            duplicatePayment={question.type === "payment" && paymentIds[0] !== id}
-                            keySaved={keyStatus?.saved === true}
-                            showQuestionIds={settings.prefillFromUrl === true}
-                            autoFocus={focusNewId === id}
-                            onFocused={() => setFocusNewId("")}
-                            responses={responses}
-                            answerSummary={summaryById.get(id) || null}
-                            hasAnswers={answeredIds.has(id)}
-                            sections={sectionList}
-                            variables={variableList}
-                            earlier={questions.slice(0, index).filter((q) => isInputType(q.type))}
-                            watchers={watchersById.get(id) || EMPTY_LIST}
-                            imageHref={question.image
-                              ? source.formFileHref(driveId, path, question.image)
-                              : ""}
-                            onDragStart={() => {
-                              haptic("rigid");
-                              setDragOrder(questions.map((q) => q.id));
-                            }}
-                            onDragEnd={() => {
-                              const finalOrder = dragOrderRef.current;
-                              setDragOrder(null);
-                              if (!finalOrder) return;
-                              const to = finalOrder.indexOf(id);
-                              if (to >= 0 && to !== index) {
-                                haptic("medium");
-                                moveQuestion(index, to);
-                              }
-                            }}
-                            onFocus={() => focusQuestion(id)}
-                            onBlur={() => focusQuestion("")}
-                            onPickImage={() => setPickingImageFor(id)}
-                            onPatch={(patch) => updateQuestion(id, patch)}
-                            onChangeType={(type) => changeType(question, type)}
-                            onRemove={() => removeQuestion(question)}
-                            onMove={(to) => moveQuestion(index, to)}
-                            onAddListItem={(list) => edit((ydoc) => addFormOption(ydoc, id, "", list))}
-                            onSetListLabel={(list, itemId, label) =>
-                              edit((ydoc) => setFormOptionLabel(ydoc, id, itemId, label, list))}
-                            onRemoveListItem={(list, itemId) =>
-                              edit((ydoc) => removeFormOption(ydoc, id, itemId, list))}
-                            onAddOption={() => edit((ydoc) => addFormOption(ydoc, id, ""))}
-                            onSetOptionLabel={(optionId, label) =>
-                              edit((ydoc) => setFormOptionLabel(ydoc, id, optionId, label))}
-                            onRemoveOption={(optionId, label, picked) => {
-                              const apply = () => edit((ydoc) => removeFormOption(ydoc, id, optionId));
-                              if (picked) {
-                                setConfirm({
-                                  title: "Remove this option?",
-                                  message: `Some answers picked “${label}”. Those answers stay in the results, but people can't pick this option anymore.`,
-                                  run: apply,
-                                });
-                              } else {
-                                apply();
-                              }
-                            }}
-                          />
-                        );
-                      })}
-                    </AnimatePresence>
-                  </Reorder.Group>
+                  <QuestionTotalContext.Provider value={numbering.inputTotal}>
+                    <Reorder.Group
+                      as="div"
+                      axis="y"
+                      values={orderedIds}
+                      onReorder={(next) => {
+                        if (!dragOrderRef.current) return;
+                        // A card swapped places under the finger.
+                        haptic("selection");
+                        setDragOrder(next);
+                      }}
+                      className="space-y-4"
+                    >
+                      <AnimatePresence initial={false}>
+                        {orderedIds.map((id, position) => {
+                          const entry = byId.get(id);
+                          if (!entry) return null;
+                          const { question, index } = entry;
+                          return (
+                            <QuestionItem
+                              key={id}
+                              question={question}
+                              index={position}
+                              isLast={position === orderedIds.length - 1}
+                              number={numbering.numbers.get(id) ?? 0}
+                              pageNumber={numbering.pages.get(id) ?? 0}
+                              canWrite={canWrite}
+                              duplicatePayment={question.type === "payment" && paymentIds[0] !== id}
+                              keySaved={keyStatus?.saved === true}
+                              showQuestionIds={settings.prefillFromUrl === true}
+                              autoFocus={focusNewId === id}
+                              onFocused={() => setFocusNewId("")}
+                              responses={responses}
+                              answerSummary={summaryById.get(id) || null}
+                              hasAnswers={answeredIds.has(id)}
+                              sections={sectionList}
+                              variables={variableList}
+                              earlier={questions.slice(0, index).filter((q) => isInputType(q.type))}
+                              watchers={watchersById.get(id) || EMPTY_LIST}
+                              imageHref={question.image
+                                ? source.formFileHref(driveId, path, question.image)
+                                : ""}
+                              onDragStart={() => {
+                                haptic("rigid");
+                                setDragOrder(questions.map((q) => q.id));
+                              }}
+                              onDragEnd={() => {
+                                const finalOrder = dragOrderRef.current;
+                                setDragOrder(null);
+                                if (!finalOrder) return;
+                                const to = finalOrder.indexOf(id);
+                                if (to >= 0 && to !== index) {
+                                  haptic("medium");
+                                  moveQuestion(index, to);
+                                }
+                              }}
+                              onFocus={() => focusQuestion(id)}
+                              onBlur={() => focusQuestion("")}
+                              onPickImage={() => setPickingImageFor(id)}
+                              onPatch={(patch) => updateQuestion(id, patch)}
+                              onChangeType={(type) => changeType(question, type)}
+                              onRemove={() => removeQuestion(question)}
+                              onMove={(to) => moveQuestion(index, to)}
+                              onAddListItem={(list) => edit((ydoc) => addFormOption(ydoc, id, "", list))}
+                              onSetListLabel={(list, itemId, label) =>
+                                edit((ydoc) => setFormOptionLabel(ydoc, id, itemId, label, list))}
+                              onRemoveListItem={(list, itemId) =>
+                                edit((ydoc) => removeFormOption(ydoc, id, itemId, list))}
+                              onAddOption={() => edit((ydoc) => addFormOption(ydoc, id, ""))}
+                              onSetOptionLabel={(optionId, label) =>
+                                edit((ydoc) => setFormOptionLabel(ydoc, id, optionId, label))}
+                              onRemoveOption={(optionId, label, picked) => {
+                                const apply = () => edit((ydoc) => removeFormOption(ydoc, id, optionId));
+                                if (picked) {
+                                  setConfirm({
+                                    title: "Remove this option?",
+                                    message: `Some answers picked “${label}”. Those answers stay in the results, but people can't pick this option anymore.`,
+                                    run: apply,
+                                  });
+                                } else {
+                                  apply();
+                                }
+                              }}
+                            />
+                          );
+                        })}
+                      </AnimatePresence>
+                    </Reorder.Group>
+                  </QuestionTotalContext.Provider>
 
                   {canWrite && (
                     <Motion.div layout transition={SPRING} className="flex justify-center">
@@ -1533,12 +1542,11 @@ QuestionItem.propTypes = {
  * One question in the builder — styled like the responder's card so what
  * you see is what people get.
  */
-function QuestionCard({
+const QuestionCard = memo(function QuestionCard({
   question,
   index,
-  count,
+  isLast = false,
   number = 0,
-  inputTotal = 0,
   pageNumber = 0,
   canWrite,
   duplicatePayment = false,
@@ -1683,9 +1691,12 @@ function QuestionCard({
     ) : null;
 
   return (
+    // contain:layout keeps a reorder from re-laying out every card's insides:
+    // moving a card in the list then costs the container's block flow, not
+    // three thousand boxes.
     <div
       ref={cardRef}
-      className="rounded-large-element surface-secondary p-5 space-y-3"
+      className="rounded-large-element surface-secondary [contain:layout_paint] p-5 space-y-3"
       // Presence is question-shaped, like a selected spreadsheet cell: the
       // card that someone is working in gets their colour, with no cursor
       // tracking. Pointer-down counts too, because buttons and menus inside
@@ -1733,18 +1744,14 @@ function QuestionCard({
               size="iconSm"
               aria-label="Move this question down"
               tooltip="Move this question down"
-              disabled={index >= count - 1}
+              disabled={isLast}
               onClick={() => onMove(index + 1)}
             >
               <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
             </Button>
           </>
         )}
-        {kind === "input" ? (
-          <span className="font-mono text-xs font-normal">
-            {number} of {inputTotal}
-          </span>
-        ) : null}
+        {kind === "input" ? <QuestionNumber number={number} /> : null}
         {idHintShown ? (
           <InfoHint
             label={`Link id for question ${number}`}
@@ -1924,10 +1931,10 @@ function QuestionCard({
       ) : null}
       {typeOptions && canWrite ? (
         // The panel is the page colour: the grid's row and column cards (drawn as cards) sit on it, and so do the field options.
-        <div className="m-late rounded-large-element surface-primary p-3">{typeOptions}</div>
+        <div className="rounded-large-element surface-primary p-3">{typeOptions}</div>
       ) : null}
       {canWrite ? (
-        <div className="m-late rounded-large-element surface-primary p-3">
+        <div className="rounded-large-element surface-primary p-3">
           <GeneralOptions question={question} canWrite={canWrite} onPatch={onPatch} />
         </div>
       ) : null}
@@ -2027,14 +2034,70 @@ function QuestionCard({
       </div>
     </div>
   );
+}, sameQuestionCard);
+
+/**
+ * A card's handlers are made fresh on every parent render (they close over the
+ * card's position), so comparing them would defeat the memo. Everything the
+ * card draws is compared instead: during a drag the document does not change,
+ * so only the cards whose number or place actually moved rebuild.
+ *
+ * @param {Record<string, any>} prev
+ * @param {Record<string, any>} next
+ */
+function sameQuestionCard(prev, next) {
+  return (
+    prev.question === next.question &&
+    prev.index === next.index &&
+    prev.isLast === next.isLast &&
+    prev.number === next.number &&
+    prev.pageNumber === next.pageNumber &&
+    prev.canWrite === next.canWrite &&
+    prev.duplicatePayment === next.duplicatePayment &&
+    prev.keySaved === next.keySaved &&
+    prev.autoFocus === next.autoFocus &&
+    prev.showQuestionIds === next.showQuestionIds &&
+    prev.hasAnswers === next.hasAnswers &&
+    prev.answerSummary === next.answerSummary &&
+    prev.imageHref === next.imageHref &&
+    sameItems(prev.responses, next.responses) &&
+    sameItems(prev.earlier, next.earlier) &&
+    sameItems(prev.sections, next.sections) &&
+    sameItems(prev.variables, next.variables) &&
+    sameItems(prev.watchers, next.watchers)
+  );
 }
 
-QuestionCard.propTypes = {
+/** Same array, item for item (the lists are rebuilt but their entries are not). */
+function sameItems(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * "3 of 12" beside a question's buttons. The count comes from context, so a
+ * question added at the end re-renders these chips, not twelve cards.
+ * @param {{ number: number }} props
+ */
+function QuestionNumber({ number }) {
+  const total = useContext(QuestionTotalContext);
+  return (
+    <span className="font-mono text-xs font-normal">
+      {number} of {total}
+    </span>
+  );
+}
+
+/** @type {any} */ (QuestionNumber).propTypes = { number: PropTypes.number.isRequired };
+
+/** @type {any} */ (QuestionCard).propTypes = {
   duplicatePayment: PropTypes.bool,
   keySaved: PropTypes.bool,
   question: PropTypes.object.isRequired,
   index: PropTypes.number.isRequired,
-  count: PropTypes.number.isRequired,
+  isLast: PropTypes.bool,
   canWrite: PropTypes.bool,
   autoFocus: PropTypes.bool,
   onFocused: PropTypes.func,

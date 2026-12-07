@@ -426,13 +426,20 @@ function PhotosFilterSheet({
 
   const observeMap = useCallback((/** @type {HTMLDivElement|null} */ target) => {
     if (!open || showMap || !target) return undefined;
+    let timer = 0;
     const observer = new IntersectionObserver((entries) => {
       if (!entries.some((entry) => entry.isIntersecting)) return;
       observer.disconnect();
-      setMapNear(true);
+      // Not on the entrance: mounting the map (Leaflet's init) was a ~50ms
+      // task, and it landed on the dialog's first frames. A quarter of a
+      // second later the sheet has settled and the map is below the fold.
+      timer = window.setTimeout(() => setMapNear(true), 250);
     }, { rootMargin: "120px" });
     observer.observe(target);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
   }, [open, showMap]);
 
   useEffect(() => () => window.clearTimeout(clearedTimer.current), []);

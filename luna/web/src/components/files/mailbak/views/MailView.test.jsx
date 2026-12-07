@@ -175,4 +175,28 @@ describe("MailView", () => {
       screen.queryByRole("heading", { name: "Kitchen quote and timeline" }),
     ).toBeNull();
   });
+
+  it("keeps the first phone page still and fades only a page change", async () => {
+    stubPhone();
+    renderView();
+
+    const row = await screen.findByText("Kitchen quote and timeline");
+    const list = document.querySelector('[data-slot="mail-page"]');
+    expect(list).toHaveAttribute("data-page", "list");
+    expect(list).not.toHaveClass("m-page-enter");
+
+    // The row click is a page change: the message page enters.
+    fireEvent.click(row);
+    expect(
+      await screen.findByRole("heading", { name: "Kitchen quote and timeline" }),
+    ).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="mail-page"]')).toHaveAttribute("data-page", "reading");
+    expect(document.querySelector('[data-slot="mail-page"]')).toHaveClass("m-page-enter");
+
+    // And Back is the second direction: the list enters.
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByText("Your invoice for November");
+    expect(document.querySelector('[data-slot="mail-page"]')).toHaveAttribute("data-page", "list");
+    expect(document.querySelector('[data-slot="mail-page"]')).toHaveClass("m-page-enter");
+  });
 });

@@ -1,5 +1,5 @@
 import { Suspense, lazy, useState } from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import FullscreenEditorFrame from "./FullscreenEditorFrame.jsx";
@@ -43,7 +43,8 @@ describe("editor loading screen", () => {
     expect(screen.getByRole("status", { name: "Starting editor…" })).toBe(loader);
 
     await act(async () => globalThis.__readyEditor());
-    expect(screen.queryByRole("status")).toBeNull();
+    // The loading screen fades out (m-fade) rather than snapping away, then unmounts.
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
     expect(screen.getByText("Editor body")).toBeTruthy();
   });
 
@@ -77,7 +78,7 @@ describe("editor loading screen", () => {
       expect(animate).toHaveBeenCalled();
 
       await act(async () => globalThis.__readyEditor());
-      expect(screen.queryByRole("status")).toBeNull();
+      await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
       expect(cancel).toHaveBeenCalled();
 
       const callsAfterUnmount = animate.mock.calls.length;

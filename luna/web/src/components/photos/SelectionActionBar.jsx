@@ -127,9 +127,18 @@ export default function SelectionActionBar({
     if (!mounted || !bar) return;
     const root = document.documentElement.style;
     const wide = typeof window.matchMedia === "function" ? window.matchMedia("(min-width: 640px)") : null;
+    // Only a height (or breakpoint) change alters the clearance. The bar's
+    // width changes with the count ("9 selected" -> "10 selected"), and the
+    // ResizeObserver reports that too; rewriting the root property would
+    // re-lay out the page's bottom padding on every such click for no change.
+    let applied = "";
     const update = () => {
       const height = `${bar.offsetHeight}px + 0.75rem`;
-      if (wide?.matches) {
+      const isWide = Boolean(wide?.matches);
+      const key = `${isWide ? "wide" : "narrow"}:${height}`;
+      if (key === applied) return;
+      applied = key;
+      if (isWide) {
         // The pill keeps its own spot; the file task card lifts above it.
         root.setProperty("--file-ops-lift", `calc(${height})`);
         root.setProperty(

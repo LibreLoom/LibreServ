@@ -160,7 +160,7 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
       >
         <div
           data-thumb-group
-          className="photo-day-grid min-h-0 overflow-hidden p-1 -m-1"
+          className="photo-day-grid min-h-0 overflow-clip p-1 -m-1"
           style={/** @type {any} */ ({ "--day-photos": group.items.length })}
         >
           <div className={`grid gap-1 ${gridClass}`}>
@@ -284,11 +284,65 @@ export function groupByDay(photos, prev = null) {
 // that can be on screen at the bottom of the timeline, start their thumbnails
 // without waiting for the whole page to render (W8 in luna/perf).
 const FIRST_PAINT_PHOTOS = 36;
+// ...and never more days than fill a screen or so. A sparse library spreads
+// those 36 photos over 36 day sections (each a sticky header, a grid and its
+// own style/layout context): four screens of timeline mounted for four
+// visible rows, on the frame the route change has to paint.
+const FIRST_PAINT_DAYS = 10;
+// The rest of the timeline draws in idle slices: at most this many photos and
+// this many days each. One commit for the whole remainder measured 56-73ms on
+// the built bundle; a slice of a day or two is a fraction of that, and the
+// rest of a 60-day library lands within a few frames.
+const REST_CHUNK = 24;
+const REST_CHUNK_DAYS = 8;
 // The rest of such a page waits for the thumbnails on screen to load, so
 // building it doesn't hold back their paint; at most this long (ms).
 const REST_WAIT_MAX_MS = 400;
 /** And then for the browser to be idle, at most this long (ms). */
 const REST_IDLE_MAX_MS = 300;
+
+/**
+ * How many photos the first frame draws: whole days up to FIRST_PAINT_DAYS of
+ * them, and no more than FIRST_PAINT_PHOTOS (one long day is cut at the photo
+ * budget; the rest of it follows with the rest of the page).
+ * @param {DayGroup[]} groups
+ */
+function firstPaintCount(groups) {
+  let photos = 0;
+  let days = 0;
+  for (const group of groups) {
+    if (photos >= FIRST_PAINT_PHOTOS || days >= FIRST_PAINT_DAYS) break;
+    photos += Math.min(group.items.length, FIRST_PAINT_PHOTOS - photos);
+    days += 1;
+  }
+  return Math.max(photos, 1);
+}
+
+/**
+ * The photo count the next slice draws: whole days, a few at a time, so a day
+ * is never left half drawn and one commit never mounts a screenful of days.
+ * @param {DayGroup[]} groups
+ * @param {number} from
+ * @param {number} photoChunk
+ * @param {number} dayChunk
+ */
+function drawnAfter(groups, from, photoChunk, dayChunk) {
+  let total = 0;
+  let taken = 0;
+  let days = 0;
+  for (const group of groups) {
+    const end = total + group.items.length;
+    if (end <= from) {
+      total = end;
+      continue;
+    }
+    taken += end - Math.max(total, from);
+    days += 1;
+    total = end;
+    if (taken >= photoChunk || days >= dayChunk) return end;
+  }
+  return Infinity;
+}
 
 /**
  * Date-grouped infinite photo grid.
@@ -350,8 +404,13 @@ function PhotoTimeline({
     return byDay;
   }, [grouping, selectedKeys]);
 
-  // How many photos are drawn, in list order (Infinity: all of them).
-  const [drawn, setDrawn] = useState(photos.length <= FIRST_PAINT_PHOTOS ? Infinity : FIRST_PAINT_PHOTOS);
+  // How many photos are drawn, in list order (Infinity: all of them). The
+  // first frame draws whole days up to a day and photo budget (firstPaintCount),
+  // not a flat photo count: see FIRST_PAINT_DAYS.
+  const [drawn, setDrawn] = useState(() => {
+    const first = firstPaintCount(groups);
+    return first >= photos.length ? Infinity : first;
+  });
   // The photo count when the timeline last asked for a page, until it lands.
   const [askedAt, setAskedAt] = useState(-1);
   // True while the rest of an asked-for page waits for the screen's thumbnails.
@@ -373,15 +432,45 @@ function PhotoTimeline({
   const drawAll = drawn >= photos.length;
   useEffect(() => {
     if (drawAll) return undefined;
-    const drawRest = () => {
+    // Each commit adds at most REST_CHUNK_DAYS days (or REST_CHUNK photos), so
+    // the remainder of a long first page is a run of small commits instead of
+    // one long render on the frames the route change has to paint.
+    const drawSlice = () => {
       startTransition(() => {
-        setDrawn(Infinity);
+        setDrawn((current) =>
+          drawnAfter(
+            groups,
+            current === Infinity ? photos.length : current,
+            REST_CHUNK,
+            REST_CHUNK_DAYS,
+          ),
+        );
         setRestWaits(false);
       });
     };
-    if (!restWaits || typeof requestAnimationFrame !== "function") {
-      drawRest();
-      return undefined;
+    // The rest of a just-landed page waits for the thumbnails on screen; every
+    // later slice waits only for the next frame, so the timeline fills over a
+    // few frames instead of in one commit - or over seconds of idle callbacks.
+    if (!restWaits) {
+      let cancelled = false;
+      let frame = 0;
+      let timer = 0;
+      const nextFrame = () => {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          timer = window.setTimeout(() => {
+            timer = 0;
+            if (!cancelled) drawSlice();
+          }, 0);
+        });
+      };
+      if (typeof requestAnimationFrame === "function") nextFrame();
+      else timer = window.setTimeout(drawSlice, 0);
+      return () => {
+        cancelled = true;
+        if (frame) cancelAnimationFrame(frame);
+        clearTimeout(timer);
+      };
     }
     let idle = 0;
     let frame = 0;
@@ -392,11 +481,11 @@ function PhotoTimeline({
       // Once the browser is idle, so the thumbnails that just loaded are
       // decoded and painted first.
       if (typeof requestIdleCallback === "function") {
-        idle = requestIdleCallback(drawRest, { timeout: REST_IDLE_MAX_MS });
+        idle = requestIdleCallback(drawSlice, { timeout: REST_IDLE_MAX_MS });
       } else {
         frame = requestAnimationFrame(() => {
           frame = 0;
-          idle = window.setTimeout(drawRest, 0);
+          idle = window.setTimeout(drawSlice, 0);
         });
       }
     };
@@ -409,7 +498,7 @@ function PhotoTimeline({
       if (idle && typeof cancelIdleCallback === "function") cancelIdleCallback(idle);
       else if (idle) clearTimeout(idle);
     };
-  }, [drawAll, restWaits]);
+  }, [drawAll, restWaits, drawn, groups, photos.length]);
   const shownGroups = useMemo(() => {
     if (drawn >= photos.length) return groups;
     const out = [];
