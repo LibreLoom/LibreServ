@@ -64,7 +64,7 @@ import { ICON_SIZE } from "@libreloom/ui/lib/ui-tokens.js";
 
 const SEARCH_DEBOUNCE_MS = 300;
 /** Rows of answers mounted at once; more mount when the reader asks. */
-const RESPONSES_ROWS_PER_PAGE = 25;
+const RESPONSES_ROWS_PER_PAGE = 15;
 const NO_SEARCH = /** @type {SearchCriteria} */ ({ q: "", filters: [], from: "", to: "" });
 const NO_ROWS = /** @type {FormResponse[]} */ ([]);
 
@@ -240,6 +240,13 @@ export default function FormResponses({
   const source = useFileSource();
   const { addToast } = useToast();
   const [openId, setOpenId] = useState("");
+  // The summaries are the second half of the tab's opening commit; they join
+  // once the table has painted.
+  const [summariesShown, setSummariesShown] = useState(false);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setSummariesShown(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -695,13 +702,17 @@ export default function FormResponses({
       ) : (
         <>
           {/* Per-question summaries — totals from the whole answers file,
-              never from just the page on screen or the current search. */}
-          <ResponseSummaryCards
-            questions={questions}
-            summary={summary}
-            summaryById={summaryById}
-            summaryLoading={summaryLoading}
-          />
+              never from just the page on screen or the current search. They
+              mount one painted frame after the table: together, the table and
+              the summaries were a single 80ms commit when the tab opened. */}
+          {summariesShown ? (
+            <ResponseSummaryCards
+              questions={questions}
+              summary={summary}
+              summaryById={summaryById}
+              summaryLoading={summaryLoading}
+            />
+          ) : null}
 
           <ResponsesToolbar
             query={query}

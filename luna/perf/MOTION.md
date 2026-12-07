@@ -306,11 +306,12 @@ done rather than when.
   remains in the 72–77 ms entry is the action bar's buttons: each newly mounted
   `Button` probes its own width through `useSmoothResize`, which was 21 ms of
   forced layout in the profile.
-- **Responses table paginates its paint.** The first 25 answer rows mount with
-  the tab and a "Show 25 more" control reveals the rest; the server pager above
-  still moves between API pages. Opening the Responses tab went from 117 ms to
-  79–85 ms. (A timer-based slicing of the same table was tried and measured
-  worse — the table's FLIP re-measured on every slice.)
+- **Responses table paginates its paint, and the tab is split.** Fifteen
+  answer rows mount with the tab, "Show 15 more" reveals the rest, and the
+  per-question summary cards mount one painted frame later. Opening the
+  Responses tab went from 117 ms to two smaller commits (about 50 ms and
+  30 ms) instead of one. (A timer-based slicing of the same table was tried and
+  measured worse — the table's FLIP re-measured on every slice.)
 - **The form builder's drag is a pointer gesture now.** Motion's `Reorder`
   mounted drag controls (and a projection node that measured the scroll
   container) on every card: 74 ms of the task that opened the builder.
