@@ -20,8 +20,19 @@ const MOTION_CSS = path.join(ROOT, "shared/ui/motion/motion.css");
 const CASES = path.join(HERE, "cases");
 const MANIFEST = JSON.parse(fs.readFileSync(path.join(HERE, "coverage.json"), "utf8"));
 
-/** Recipes that only carry a value for another recipe; they animate nothing. */
-const MARKERS = new Set(["m-state", "m-state-slow", "m-origin", "m-axis-from", "m-comet-i"]);
+/** Recipes that only carry a value for another recipe, they animate nothing. */
+const MARKERS = new Set([
+  "m-state",
+  "m-state-slow",
+  "m-origin",
+  "m-axis-from",
+  "m-comet-i",
+  // Structural classes whose child or state does the moving.
+  "m-switch", // .m-switch:active .m-switch-thumb
+  "m-comet", // the dots animate
+  "m-comet-center", // static shadow dot
+  "m-progress-bar", // will-change only; -1/-2 animate
+]);
 
 const css = fs.readFileSync(MOTION_CSS, "utf8");
 const recipes = [...new Set([...css.matchAll(/\.(m-[a-z][a-z0-9-]*)/g)].map((m) => m[1]))]
@@ -32,11 +43,17 @@ const files = fs.readdirSync(CASES).filter((f) => f.endsWith(".js")).sort();
 const claimedRecipes = new Set();
 const claimedModules = new Set();
 const caseIds = new Set();
+const skipped = [];
 
 for (const file of files) {
   const module = await import(pathToFileURL(path.join(CASES, file)).href);
   for (const kase of module.default || []) {
     caseIds.add(kase.id);
+    // A skipped case proves nothing; its claims do not count toward coverage.
+    if (kase.skip) {
+      skipped.push(`${kase.id}: ${kase.skip}`);
+      continue;
+    }
     for (const cover of kase.covers || []) {
       if (cover.startsWith("m-")) claimedRecipes.add(cover);
       else claimedModules.add(cover);
@@ -61,6 +78,7 @@ const report = {
   unknown_recipes: unknownRecipes,
   unknown_modules: unknownModules,
   cases: caseIds.size,
+  skipped,
 };
 
 if (process.argv.includes("--json")) {
@@ -75,6 +93,7 @@ if (process.argv.includes("--json")) {
   }
   if (unknownRecipes.length) console.log(`\nunknown recipe in covers:\n  ${unknownRecipes.join("\n  ")}`);
   if (unknownModules.length) console.log(`\nunknown js id in covers:\n  ${unknownModules.join("\n  ")}`);
+  if (skipped.length) console.log(`\nskipped cases (not counted as coverage):\n  ${skipped.join("\n  ")}`);
 }
 
 if (missingRecipes.length || missingModules.length || unknownRecipes.length || unknownModules.length) {

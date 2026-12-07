@@ -93,6 +93,7 @@ export async function measureCase(page, cdp, kase) {
     // Let the first frame land before the interaction, so the trigger is
     // never mistaken for the sampler's own start-up cost.
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+    await page.evaluate(() => window.__motionTrigger?.());
     const triggerStart = Date.now();
     await kase.trigger(page);
     const triggerMs = Date.now() - triggerStart;
@@ -101,6 +102,13 @@ export async function measureCase(page, cdp, kase) {
 
     const intervals = raw.frames.slice(1);
     const frame = stats(intervals);
+    // Pacing is measured from the frame the animation started, so work that
+    // delays the animation (its start delay) is not counted as the animation
+    // stuttering. The strict `failures` below still see the whole window.
+    const pacingStart = raw.firstAnimationFrame == null ? 0 : Math.max(0, raw.firstAnimationFrame - 1);
+    const pacingIntervals = intervals.slice(pacingStart);
+    const pacing = stats(pacingIntervals);
+    const pacingMissed = pacingIntervals.filter((value) => value > BUDGET.frame_budget_ms).length;
     const missed = intervals.filter((value) => value > BUDGET.frame_budget_ms).length;
     const overStutter = intervals.filter((value) => value > BUDGET.stutter_budget_ms).length;
     const longestTask = raw.longTasks.reduce((max, task) => Math.max(max, task.duration), 0);
@@ -136,6 +144,9 @@ export async function measureCase(page, cdp, kase) {
       ms,
       trigger_ms: triggerMs,
       frame,
+      pacing,
+      pacing_missed: pacingMissed,
+      start_delay: raw.startDelay,
       missed,
       over_stutter: overStutter,
       long_task: { count: raw.longTasks.length, longest: round(longestTask) },
