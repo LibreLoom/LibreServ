@@ -2,15 +2,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import fixture from '../../../../luna/crates/lunad/src/backup/cloud/fixture.json';
 import { CHANGED, DAMAGED, makePackReaderWith, readFile, readTreeWith, verifySnapshot } from './cloudFormat.js';
-import { derive, open as openMock, seal, SIG_LEN } from './backupCrypto.js';
+import { derive, open as openMock, seal, SIG_LEN, verify } from './backupCrypto.js';
 import {
 	findMyPrivateScopes,
 	openPrivateDedup,
 	openPrivateMeta,
 	openPrivateTreeBytes,
 	openScopeSecret,
+	PRIVATE_OPEN_DOMAIN,
 	PRIVATE_SNAPSHOT_DOMAIN,
 	privateAad,
+	privateOpenMessage,
 	privateUnwrap,
 	readPrivateSnapshots,
 	scopeOf,
@@ -222,9 +224,15 @@ describe('cloudPrivate', () => {
 		).toThrow(CHANGED);
 	});
 
-	it('signPrivateOpen signs the fixture challenge the same way as the Rust side', () => {
+	it('signPrivateOpen signs the fixture challenge the way the Rust side does', () => {
 		const sig = signPrivateOpen(alice.authSecret, lunaId, p.scope, challenge);
 		expect(sig).toHaveLength(SIG_LEN);
-		expect(bytesToHex(sig)).toBe(p.open_signature);
+		// ML-DSA-65 is hedged, so the two signatures differ byte for byte;
+		// both are valid signatures over the same key, domain and message.
+		const msg = privateOpenMessage(lunaId, p.scope, challenge);
+		expect(verify(alice.authPublic, PRIVATE_OPEN_DOMAIN, msg, sig)).toBe(true);
+		expect(verify(alice.authPublic, PRIVATE_OPEN_DOMAIN, msg, hexToBytes(p.open_signature))).toBe(true);
+		// A different challenge is not what the signature covers.
+		expect(verify(alice.authPublic, PRIVATE_OPEN_DOMAIN, privateOpenMessage(lunaId, p.scope, flipByte(challenge, 0)), sig)).toBe(false);
 	});
 });

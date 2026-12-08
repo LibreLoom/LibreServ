@@ -103,12 +103,12 @@ describe("Navbar mobile FAB vs fullscreen editor", () => {
     expect(scrim.className).toContain("opacity-100");
 
     fireEvent.click(scrim);
-    // The scrim's opacity must follow the presence state, not the closed
-    // intent: keyed to the intent it drops to 0 a commit before the exit
-    // starts, and the page flashes back into view for a frame. The recipe's
-    // `both` fill owns the fade; the class only holds the steady state.
+    // The scrim's opacity follows the presence state, never the closed intent:
+    // while the exit has not started the class stays opaque, and once it has,
+    // the recipe's `both` fill owns the fade from 1 to 0 (the class holds the
+    // closed steady state) so the page never flashes back into view.
     await waitFor(() => expect(scrim).toHaveAttribute("data-state", "closed"));
-    expect(scrim.className).toContain("opacity-100");
+    expect(scrim.className).toContain("opacity-0");
     expect(scrim.className).toContain("pointer-events-none");
   });
 });
@@ -122,8 +122,9 @@ describe("Navbar user menu keyboard", () => {
 
   it("keeps closed menu items out of reach", () => {
     renderNavbar();
-    const menu = document.querySelector('[role="menu"]');
-    expect(menu).toHaveAttribute("inert");
+    // The menu mounts only once it opens, and stays inert while it exits, so
+    // a closed menu contributes nothing to the tab order or the tree.
+    expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
   it("opens from ArrowDown, lands on the first item and moves with the arrows", async () => {

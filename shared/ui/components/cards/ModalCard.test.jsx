@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen, act, fireEvent } from "@testing-library/react";
 import ModalCard, { useModalClose, EXIT_ANIMATION_MS, POP_IN_ANIMATION_MS } from "./ModalCard";
@@ -509,16 +510,30 @@ describe("ModalCard", () => {
     vi.useFakeTimers();
     const onBottom = vi.fn();
     const onTop = vi.fn();
-    render(
-      <>
-        <ModalCard title="Bottom" onClose={onBottom}>
-          Under
-        </ModalCard>
-        <ModalCard title="Top" onClose={onTop} overlayClassName="z-[90]">
-          Over
-        </ModalCard>
-      </>,
-    );
+    // The parent owns `open`: it clears it when the dialog reports the finished
+    // exit, which is what makes the modal stay unmounted afterwards.
+    function Harness() {
+      const [topOpen, setTopOpen] = useState(true);
+      return (
+        <>
+          <ModalCard title="Bottom" onClose={onBottom}>
+            Under
+          </ModalCard>
+          <ModalCard
+            title="Top"
+            open={topOpen}
+            onClose={() => {
+              onTop();
+              setTopOpen(false);
+            }}
+            overlayClassName="z-[90]"
+          >
+            Over
+          </ModalCard>
+        </>
+      );
+    }
+    render(<Harness />);
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onBottom).not.toHaveBeenCalled();

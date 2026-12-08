@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -834,7 +835,7 @@ func (r *Runner) createContainer(ctx context.Context, t *tests.Test, fuzzDuratio
 	// (populated by warmCaches before the workers start), so every test that
 	// touches the same project skips a full cold install.
 	if isNpmTest(t) {
-		for _, workDir := range npmWorkDirs(t.WorkDir) {
+		for _, workDir := range r.npmWorkDirs(t.WorkDir) {
 			shared := filepath.Join(cacheDir, "npm", npmCacheSlug(t.Container, workDir))
 			os.MkdirAll(filepath.Join(shared, "node_modules"), 0755)
 			binds = append(binds, filepath.Join(shared, "node_modules")+":"+workDir+"/node_modules:z")
@@ -1332,7 +1333,7 @@ func (r *Runner) warmNodeTasks(testList []*tests.Test) []warmTask {
 		if !isNpmTest(t) {
 			continue
 		}
-		for _, workDir := range npmWorkDirs(t.WorkDir) {
+		for _, workDir := range r.npmWorkDirs(t.WorkDir) {
 			slug := npmCacheSlug(t.Container, workDir)
 			if seen[slug] {
 				continue
@@ -1364,13 +1365,38 @@ func isNpmTest(t *tests.Test) bool {
 	return strings.Contains(t.Command, "npm")
 }
 
-// npmWorkDirs includes the linked package whose source imports its own
-// dependencies. npm installs the link without the linked project's dev tools.
-func npmWorkDirs(workDir string) []string {
-	if workDir == "/repo/luna/web" {
-		return []string{workDir, "/repo/shared/ui"}
+// npmWorkDirs includes every local package the workdir links with a `file:`
+// dependency (shared/ui in practice). npm installs such a link as a symlink
+// without the linked project's own dependencies, so tools that follow its
+// source (tsc, vitest, vite) cannot resolve what it imports unless that
+// project's node_modules is warmed and bound too.
+func (r *Runner) npmWorkDirs(workDir string) []string {
+	dirs := []string{workDir}
+	data, err := os.ReadFile(filepath.Join(r.hostWorkDir(workDir), "package.json"))
+	if err != nil {
+		return dirs
 	}
-	return []string{workDir}
+	var pkg struct {
+		Dependencies    map[string]string `json:"dependencies"`
+		DevDependencies map[string]string `json:"devDependencies"`
+	}
+	if json.Unmarshal(data, &pkg) != nil {
+		return dirs
+	}
+	seen := map[string]bool{workDir: true}
+	for _, deps := range []map[string]string{pkg.Dependencies, pkg.DevDependencies} {
+		for _, ref := range deps {
+			if !strings.HasPrefix(ref, "file:") {
+				continue
+			}
+			linked := filepath.Clean(filepath.Join(workDir, strings.TrimPrefix(ref, "file:")))
+			if !seen[linked] {
+				seen[linked] = true
+				dirs = append(dirs, linked)
+			}
+		}
+	}
+	return dirs
 }
 
 // Playwright is glibc-based, so native npm modules need a separate install

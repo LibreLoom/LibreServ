@@ -73,7 +73,7 @@ describe("accountSource", () => {
     expect(source.lunaId).toBe("L1");
     const records = await source.listRecords("self");
     expect(globalThis.fetch).toHaveBeenCalledWith(
-      "/api/v1/cloud/lunas/L1/records/self",
+      "/api/v1/cloud/lunas/L1/records/self?limit=100&offset=0",
       expect.objectContaining({ credentials: "include" }),
     );
     expect(records).toEqual([{ name: "a", data: new Uint8Array([1, 2, 255]) }]);
@@ -215,7 +215,7 @@ describe("withPrivateToken", () => {
 
     await scoped.listRecords("psnapshots");
     const [url, opts] = globalThis.fetch.mock.calls[0];
-    expect(url).toBe("/api/v1/cloud/lunas/L1/records/psnapshots");
+    expect(url).toBe("/api/v1/cloud/lunas/L1/records/psnapshots?limit=100&offset=0");
     expect(opts.headers).toEqual({ "X-Private-Token": "ptok" });
   });
 

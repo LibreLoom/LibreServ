@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { InfoHint, TermHint, Tooltip, ActionTooltipGroup } from "./Tooltip";
+
+/**
+ * A closed popup stays mounted for the exit recipe (tooltip fade, 100ms plus
+ * a frame of slack) before usePresence unmounts it.
+ */
+async function expectNoTooltip() {
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+}
 
 describe("InfoHint", () => {
   it("opens a longer explanation on click and closes on Escape", async () => {
@@ -20,7 +28,7 @@ describe("InfoHint", () => {
     expect(tip.className).toMatch(/surface-secondary/);
     expect(tip.className).toMatch(/rounded-large-element/);
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    await expectNoTooltip();
   });
 });
 
@@ -197,10 +205,7 @@ describe("Tooltip leak guards", () => {
 
     // No pointerleave on the button, as when a modal covers it.
     fireEvent.pointerMove(screen.getByText("elsewhere"));
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 200));
-    });
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    await expectNoTooltip();
   });
 
   it("closes a hover hint when pointerleave is missed too", async () => {
@@ -214,10 +219,7 @@ describe("Tooltip leak guards", () => {
     await user.hover(screen.getByRole("button", { name: "About" }));
     expect(await screen.findByRole("tooltip")).toBeInTheDocument();
     fireEvent.pointerMove(screen.getByText("elsewhere"));
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 200));
-    });
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    await expectNoTooltip();
   });
 
   it("keeps a clicked (pinned) hint open when the pointer moves away", async () => {
@@ -249,7 +251,7 @@ describe("Tooltip leak guards", () => {
     act(() => {
       window.dispatchEvent(new Event("blur"));
     });
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    await expectNoTooltip();
   });
 
   it("never has two popups open at once", async () => {
@@ -266,8 +268,11 @@ describe("Tooltip leak guards", () => {
     expect(await screen.findAllByRole("tooltip")).toHaveLength(1);
     await user.hover(screen.getByRole("button", { name: "Copy" }));
     await screen.findByText("Copy", { selector: '[role="tooltip"]' });
-    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Copy");
+    // The first popup may still be fading out with data-state="closed"; what
+    // matters is that only one is open at a time.
+    const openPopups = screen.getAllByRole("tooltip").filter((el) => el.dataset.state === "open");
+    expect(openPopups).toHaveLength(1);
+    expect(openPopups[0]).toHaveTextContent("Copy");
   });
 
   it("shows on keyboard focus again after Tab away and Shift+Tab back", async () => {
@@ -281,7 +286,7 @@ describe("Tooltip leak guards", () => {
     await user.tab();
     expect(await screen.findByRole("tooltip")).toBeInTheDocument();
     await user.tab();
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    await expectNoTooltip();
     await user.tab({ shift: true });
     expect(await screen.findByRole("tooltip")).toBeInTheDocument();
   });

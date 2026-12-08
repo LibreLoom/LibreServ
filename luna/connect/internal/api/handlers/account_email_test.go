@@ -34,6 +34,16 @@ func withMockNightmail(t *testing.T, h *AccountHandler) *httptest.Server {
 	return srv
 }
 
+// clearEmailCooldown spends the one-per-minute per-account email budget that
+// registration's first verification mail already uses, so an update-email case
+// can run in the same second. Its subject is the update route, not the cooldown.
+func clearEmailCooldown(t *testing.T, h AccountHandler) {
+	t.Helper()
+	if _, err := h.DB.Exec(`DELETE FROM guess_attempts WHERE key LIKE 'email-token:%'`); err != nil {
+		t.Fatalf("clear email cooldown: %v", err)
+	}
+}
+
 func TestRegisterCreatesVerificationToken(t *testing.T) {
 	d := testDeps(t)
 	acct := AccountHandler{Deps: d}
@@ -128,6 +138,7 @@ func TestUpdateEmailChangesAddressAndReissuesToken(t *testing.T) {
 	seedSMTPProvider(t, acct)
 	withMockNightmail(t, &acct)
 	cookie := registerUnverifiedAccount(t, acct, "typo@example.com")
+	clearEmailCooldown(t, acct)
 
 	req := httptest.NewRequest(http.MethodPost, "/account/email",
 		bytes.NewBufferString(`{"email":"fixed@example.com","source":"onboarding"}`))
@@ -174,6 +185,7 @@ func TestUpdateEmailRejectsDuplicate(t *testing.T) {
 	acct := AccountHandler{Deps: d}
 	_ = registerUnverifiedAccount(t, acct, "taken@example.com")
 	cookie := registerUnverifiedAccount(t, acct, "victim@example.com")
+	clearEmailCooldown(t, acct)
 
 	req := httptest.NewRequest(http.MethodPost, "/account/email",
 		bytes.NewBufferString(`{"email":"taken@example.com"}`))

@@ -131,8 +131,11 @@ describe("IconActions", () => {
     await user.tab();
     expect(trash).toHaveFocus();
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Move to trash");
-    // Focus leaves the row; the label goes with it.
+    // Focus leaves the row; the label goes with it once the exit recipe ends.
     await act(async () => trash.blur());
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
     expect(screen.queryByRole("tooltip")).toBeNull();
     await user.hover(trash);
     await act(async () => {

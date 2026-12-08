@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { act, render } from "@testing-library/react";
 import { useRef } from "react";
 import { useSmoothResize } from "./useSmoothResize.js";
+import { M3_EASING, M3_TIME } from "../motion/index.js";
 
 function TestButton({ label }) {
   const ref = useRef(null);
@@ -137,7 +138,9 @@ describe("useSmoothResize", () => {
       // Second content change lands before the 260ms restore fired.
       rerender(<TestButton label="User" />);
       // Mid-animation the inline width transition is legitimately applied…
-      expect(btn.style.transition).toBe("width 250ms var(--motion-easing-emphasized-decelerate)");
+      expect(btn.style.transition).toBe(
+        `width ${M3_TIME.resize}ms ${M3_EASING.emphasizedDecelerate}`,
+      );
       // …but once it settles it must return to the baseline (""), not stay stuck.
       vi.advanceTimersByTime(300);
       expect(btn.style.transition).toBe("");

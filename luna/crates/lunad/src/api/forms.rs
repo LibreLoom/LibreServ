@@ -5192,6 +5192,9 @@ async fn rehydrate_paid_intent(
     }))))
 }
 
+// The handler's fields come straight from the public request body; grouping
+// them into a struct only for clippy would hide which values the caller owns.
+#[allow(clippy::too_many_arguments)]
 async fn payment_intent_inner(
     state: &AppState,
     ip: &str,

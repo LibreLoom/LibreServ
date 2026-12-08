@@ -32,29 +32,26 @@ describe("SegmentedControl", () => {
     });
 
     const indicator = container.querySelector('[data-slot="segmented-control-indicator"]');
-    expect(indicator).toHaveStyle({
-      width: "calc((100% - 6px) / 4)",
-      transform: "translateX(0%)",
-    });
+    // The indicator moves with the `translate` property, not `transform`, so
+    // the browser can run it on the compositor. jsdom serializes the division
+    // in the width calc as a multiplication by 0.25.
+    expect(indicator.style.width).toBe("calc(0.25 * (100% - 6px))");
+    expect(indicator.style.getPropertyValue("translate")).toBe("0% 0");
   });
 
-  it("updates indicator transform when active segment changes", () => {
+  it("updates indicator translate when active segment changes", () => {
     const { container, rerender } = render(
       <SegmentedControl options={OPTIONS} value="favorites" onChange={vi.fn()} />
     );
 
     let indicator = container.querySelector('[data-slot="segmented-control-indicator"]');
-    expect(indicator).toHaveStyle({
-      transform: "translateX(100%)",
-    });
+    expect(indicator.style.getPropertyValue("translate")).toBe("100% 0");
 
     rerender(
       <SegmentedControl options={OPTIONS} value="places" onChange={vi.fn()} />
     );
     indicator = container.querySelector('[data-slot="segmented-control-indicator"]');
-    expect(indicator).toHaveStyle({
-      transform: "translateX(200%)",
-    });
+    expect(indicator.style.getPropertyValue("translate")).toBe("200% 0");
   });
 
   it("emits selection haptic and calls onChange when selecting an option", () => {

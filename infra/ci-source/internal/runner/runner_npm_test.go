@@ -26,12 +26,20 @@ func TestIsNpmTestMatchesNonNodeImages(t *testing.T) {
 
 func TestWarmNodeTasksIncludesLinkedUIForEachRuntime(t *testing.T) {
 	repo := t.TempDir()
-	for _, workDir := range []string{"/repo/luna/web", "/repo/shared/ui"} {
+	// The consumer declares a file: link to shared/ui, as luna/web,
+	// luna/connect/web and sol/server/frontend do. npm installs that link
+	// without shared/ui's own dependencies, so both must be warmed.
+	manifests := map[string]string{
+		"/repo/luna/web":         `{"dependencies":{"@libreloom/ui":"file:../../shared/ui"}}`,
+		"/repo/luna/connect/web": `{"dependencies":{"@libreloom/ui":"file:../../../shared/ui"}}`,
+		"/repo/shared/ui":        `{}`,
+	}
+	for workDir, manifest := range manifests {
 		dir := hostWorkDir(repo, workDir)
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte("{}"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(manifest), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -42,16 +50,20 @@ func TestWarmNodeTasksIncludesLinkedUIForEachRuntime(t *testing.T) {
 	browser := &tests.Test{
 		Container: "mcr.microsoft.com/playwright:v1.64.1-noble", Command: "npm test", WorkDir: "/repo/luna/web",
 	}
+	connect := &tests.Test{
+		Container: node.Container, Command: "npm test", WorkDir: "/repo/luna/connect/web",
+	}
 	shared := &tests.Test{
 		Container: node.Container, Command: "npm test", WorkDir: "/repo/shared/ui",
 	}
 	var got []string
-	for _, task := range r.warmNodeTasks([]*tests.Test{node, browser, shared}) {
+	for _, task := range r.warmNodeTasks([]*tests.Test{node, browser, connect, shared}) {
 		got = append(got, task.ID)
 	}
 	want := []string{
 		"_warm-npm-luna-web", "_warm-npm-shared-ui",
 		"_warm-npm-luna-web-glibc", "_warm-npm-shared-ui-glibc",
+		"_warm-npm-luna-connect-web",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("warm tasks = %v, want %v", got, want)

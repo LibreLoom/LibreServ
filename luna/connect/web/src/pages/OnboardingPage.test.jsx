@@ -587,7 +587,11 @@ describe("OnboardingPage DIY verify", () => {
     });
     expect(await screen.findByLabelText(/^Device token$/i)).toBeTruthy();
     expect(screen.getByText(/Enter it on Luna in/i)).toBeTruthy();
-    expect(screen.getByText("Luna Connect", { selector: "[data-slot='path-trail'] span" })).toBeTruthy();
+    const trail = document.querySelector("[data-slot='path-trail']");
+    expect(trail).toHaveTextContent("Settings");
+    expect(trail).toHaveTextContent("About");
+    expect(trail).toHaveTextContent("Advanced");
+    expect(trail).toHaveTextContent("Device token");
     expect(screen.getByLabelText(/^Device token$/i)).toHaveValue(DEVICE_TOKEN);
     expect(screen.queryByLabelText(/Verification code/i)).toBeNull();
     expect(api).toHaveBeenCalledWith("/api/v1/account/diy-token", {
