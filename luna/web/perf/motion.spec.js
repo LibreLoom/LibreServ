@@ -105,7 +105,7 @@ test.describe("motion", () => {
     const rows = results.map((r) => {
       if (r.status === "skip") return `skip ${r.id.padEnd(52)} ${r.reason}`;
       if (r.status === "error") return `ERR  ${r.id.padEnd(52)} ${(r.failures || [])[0] || ""}`;
-      return `${r.status === "pass" ? "ok  " : "FAIL"} ${r.id.padEnd(52)} p50 ${String(r.frame.p50).padStart(5)} p95 ${String(r.frame.p95).padStart(5)} max ${String(r.frame.max).padStart(5)} missed ${r.missed} | pace p95 ${String(r.pacing?.p95 ?? "—").padStart(5)} missed ${String(r.pacing_missed ?? "—").padStart(2)} | delay ${String(r.start_delay ?? "—").padStart(4)} long ${String(r.long_task.longest).padStart(5)} layout ${String(r.layout.count).padStart(3)}/${String(r.layout.ms).padStart(6)}ms an ${r.animations.length}`;
+      return `${r.status === "pass" ? "ok  " : "FAIL"} ${r.id.padEnd(52)} p50 ${String(r.frame.p50).padStart(5)} p95 ${String(r.frame.p95).padStart(5)} max ${String(r.frame.max).padStart(5)} missed ${r.missed} | pace p95 ${String(r.pacing?.p95 ?? "—").padStart(5)} missed ${String(r.pacing_missed ?? "—").padStart(2)} | delay ${String(r.start_delay ?? "—").padStart(4)} long ${String(r.long_task.longest).padStart(5)} layout ${String(r.layout.count).padStart(3)}/${String(r.layout.ms).padStart(6)}ms an ${r.animations.length}${r.screen ? ` | screen wait ${String(r.screen.wait_ms).padStart(6)} p95 ${String(r.screen.gap_p95).padStart(5)} missed ${String(r.screen.missed).padStart(2)}` : ""}`;
     });
     console.log(`\n${rows.join("\n")}\n`);
     console.log(

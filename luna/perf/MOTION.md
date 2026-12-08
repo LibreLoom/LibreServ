@@ -46,6 +46,42 @@ The number is only a comparison: figures from runs whose readings differ
 several-fold are not comparable, and a run whose reading moves a lot between
 `before` and `after` drifted while it ran.
 
+## Screen or main thread: two different questions
+
+The rAF sampler runs on the main thread. When a long task owns that thread its
+callbacks stop, so the sampler records a dropped frame whether or not the
+screen changed. To check whether that matters, the pass can trace the browser's
+own frame-display events instead (`LUNA_MOTION_SCREEN=1`, `perf/motion/screen.js`).
+A `performance.mark` just before the trigger puts the click on the trace clock,
+which gives two numbers that the rAF series cannot separate:
+
+- **wait** — click to the first changed frame. This is the lag a person sees.
+- **pacing** — gaps between displayed frames after that. This is the animation.
+
+On this host, with a compositor-only animation running:
+
+| Measurement | Result |
+|---|---|
+| 809 ms deliberate main-thread block | **48 frames displayed**, median gap 16.7 ms, max 17.4 ms |
+| rAF callbacks in the same block | **0** |
+
+So a blocked main thread does not stop the screen. The same split on real
+cases, measured while the host was loaded (wait and gaps in ms):
+
+| Case | wait | screen p95 | missed screen frames | main-thread task |
+|---|---|---|---|---|
+| `photos18/selection-enter` | 132.6 | 23.7 | **0** | 56 |
+| `forms-builder/open-builder` | 72.6 | 17.6 | 2 | 103 |
+| `forms-builder/tab-indicator` | 107.6 | 26.4 | 3 | 55 |
+| `file-ops/lift-above-selection` | 129.9 | 175.2 | 2 | 54 |
+| `search/results-refine` | 62.2 | 451.1 | 4 | 79 |
+
+`selection-enter` never drops a displayed frame: its whole failure is the
+132 ms wait before the action bar starts. `results-refine` and the timeline
+redraw are different — the screen itself stops changing for 175–450 ms, which
+is a real freeze. The harness currently fails all five on the same rule, and
+that rule is the main thread's, not the screen's.
+
 ## Environment
 
 An 8-core Intel i7-1185G7 with the host's Intel Iris Xe GPU (Chromium 156

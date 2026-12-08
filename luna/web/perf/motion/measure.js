@@ -15,6 +15,7 @@
  */
 import { readFileSync } from "node:fs";
 import { sampleInPage } from "./sample.js";
+import { startScreenTrace } from "./screen.js";
 
 export const BUDGET = JSON.parse(readFileSync(new URL("./budgets.json", import.meta.url), "utf8"));
 
@@ -97,6 +98,9 @@ export async function openCase(page, kase) {
  */
 export async function measureCase(page, cdp, kase) {
   const ms = kase.ms ?? 700;
+  // Opt-in: what the screen did (see screen.js). Off by default because
+  // tracing every case costs time and perturbs the run.
+  const trace = await startScreenTrace(cdp);
   const pageErrors = [];
   const onError = (error) => pageErrors.push(String(error));
   page.on("pageerror", onError);
@@ -108,10 +112,12 @@ export async function measureCase(page, cdp, kase) {
     // never mistaken for the sampler's own start-up cost.
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
     await page.evaluate(() => window.__motionTrigger?.());
+    if (trace) await page.evaluate((name) => performance.mark(name), trace.mark);
     const triggerStart = Date.now();
     await kase.trigger(page);
     const triggerMs = Date.now() - triggerStart;
     const raw = await sampled;
+    const screen = trace ? await trace.stop() : null;
     const after = await metrics(cdp);
 
     const intervals = raw.frames.slice(1);
@@ -166,6 +172,7 @@ export async function measureCase(page, cdp, kase) {
       pacing,
       pacing_missed: pacingMissed,
       start_delay: raw.startDelay,
+      ...(screen ? { screen } : {}),
       missed,
       over_stutter: overStutter,
       long_task: { count: raw.longTasks.length, longest: round(longestTask) },
