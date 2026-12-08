@@ -16,6 +16,10 @@
     "ok": "boolean",
     "trash_path": "string"
   },
+  "DELETE /api/v1/forms/payment-key": {
+    "mode": "null",
+    "saved": "boolean"
+  },
   "DELETE /api/v1/forms/responses": {
     "ok": "boolean",
     "revision": "number"
@@ -470,6 +474,10 @@
     "total_bytes": "null|number",
     "used_bytes": "null|number"
   },
+  "GET /api/v1/forms/payment-key": {
+    "mode": "null|string",
+    "saved": "boolean"
+  },
   "GET /api/v1/forms/responses": {
     "count?": "number",
     "next_offset?": "null",
@@ -480,22 +488,46 @@
         },
         "at": "number",
         "id": "string",
+        "payment_id": "null",
         "sent_at": "number",
         "v": "number"
       }
     ],
     "revision?": "number",
-    "total?": "number"
+    "total?": "number",
+    "unfiltered_total?": "number"
   },
   "GET /api/v1/forms/summary": {
     "questions": [
       {
         "answered": "number",
         "id": "string",
+        "matrix?": {
+          "columns": [
+            "string"
+          ],
+          "counts": [
+            [
+              "number"
+            ]
+          ],
+          "rows": [
+            "string"
+          ]
+        },
+        "ranking?": {
+          "rows": [
+            {
+              "count": "number",
+              "label": "string",
+              "total": "number"
+            }
+          ]
+        },
         "values": [
           {
             "count": "number",
-            "value": "string"
+            "value": "boolean|number|string"
           }
         ]
       }
@@ -559,6 +591,18 @@
       "name": "string",
       "path": "string",
       "shared_by": "string"
+    }
+  ],
+  "GET /api/v1/me/notices": [
+    {
+      "created_at": "number",
+      "data": {
+        "outcome": "string"
+      },
+      "drive_id": "string",
+      "drive_label": "string",
+      "id": "string",
+      "kind": "string"
     }
   ],
   "GET /api/v1/me/recents": [
@@ -1032,9 +1076,13 @@
       "questions": [
         {
           "config?": {
-            "options": [
+            "amountMinor?": "number",
+            "amountMode?": "string",
+            "currency?": "string",
+            "options?": [
               "string"
-            ]
+            ],
+            "publishableKey?": "string"
           },
           "id": "string",
           "label": "string",
@@ -1044,6 +1092,7 @@
       ],
       "settings?": {
         "allowEdits": "boolean",
+        "autoDeleteDays?": "number",
         "collecting": "boolean",
         "maxResponses?": "number",
         "responseLimit?": "string"
@@ -1051,6 +1100,7 @@
       "title": "string",
       "version": "number"
     },
+    "form_version?": "string",
     "full?": "boolean",
     "item_count?": "number",
     "kind": "string",
@@ -1069,6 +1119,10 @@
       }
     ]
   },
+  "GET /s/{token}/payment-key": {
+    "mode": "string",
+    "saved": "boolean"
+  },
   "GET /s/{token}/respond": {
     "answers": {
       "q_1": "string"
@@ -1086,12 +1140,14 @@
         },
         "at": "number",
         "id": "string",
+        "payment_id": "null",
         "sent_at": "number",
         "v": "number"
       }
     ],
     "revision?": "number",
-    "total?": "number"
+    "total?": "number",
+    "unfiltered_total?": "number"
   },
   "GET /s/{token}/stat": {
     "children": {
@@ -1243,6 +1299,9 @@
   "POST /api/v1/cloud/phrase/check": {
     "ok": "boolean"
   },
+  "POST /api/v1/connect/device-token/reveal": {
+    "device_token": "string"
+  },
   "POST /api/v1/device-tokens": {
     "created_at": "number",
     "expires_at": "null|number",
@@ -1301,12 +1360,20 @@
   "POST /api/v1/drives/{name}/release": {
     "ok": "boolean"
   },
+  "POST /api/v1/forms/responses/delete": {
+    "deleted": "number",
+    "ok": "boolean",
+    "revision": "number"
+  },
   "POST /api/v1/jobs": {
     "id": "string",
     "kind": "string",
     "progress": "number",
     "state": "string",
     "total": "number"
+  },
+  "POST /api/v1/me/notices/{id}/dismiss": {
+    "ok": "boolean"
   },
   "POST /api/v1/me/recents": {
     "ok": "boolean"
@@ -1434,11 +1501,23 @@
       "name": "string"
     }
   },
+  "POST /s/{token}/payment-intent": {
+    "amount": "number",
+    "client_secret": "string",
+    "currency": "string",
+    "id": "string",
+    "paid": "boolean",
+    "publishable_key": "string"
+  },
   "POST /s/{token}/rename": {
     "ok": "boolean"
   },
   "POST /s/{token}/respond": {
     "edit_token": "null|string",
+    "generated": {
+      "q_2?": "number",
+      "q_3?": "string"
+    },
     "id": "string",
     "ok": "boolean",
     "revision": "number"
@@ -1446,6 +1525,11 @@
   "POST /s/{token}/respond-file": {
     "name": "string",
     "ok": "boolean"
+  },
+  "POST /s/{token}/responses/delete": {
+    "deleted": "number",
+    "ok": "boolean",
+    "revision": "number"
   },
   "POST /s/{token}/upload": {
     "name": "string",
@@ -1469,6 +1553,10 @@
   "PUT /api/v1/connect/device-token": {
     "message": "string",
     "ok": "boolean"
+  },
+  "PUT /api/v1/forms/payment-key": {
+    "mode": "string",
+    "saved": "boolean"
   },
   "PUT /api/v1/forms/sqlite": {
     "ok": "boolean",
@@ -1499,6 +1587,10 @@
   },
   "PUT /s/office-bundle/{key}/{bundle_id}/{*name}": {
     "ok": "boolean"
+  },
+  "PUT /s/{token}/payment-key": {
+    "mode": "string",
+    "saved": "boolean"
   },
   "PUT /s/{token}/upload/{id}": {
     "received": "number",

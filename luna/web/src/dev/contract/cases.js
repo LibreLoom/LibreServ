@@ -76,7 +76,21 @@ export const CASES = {
   "GET /api/v1/me/recents": plain("/api/v1/me/recents"),
   "GET /api/v1/me/notices": plain("/api/v1/me/notices"),
   "POST /api/v1/me/notices/:id/dismiss": {
-    // Needs a notice in the world; a scenario seeds one.
+    // Needs a notice in the world; seed one on the drive the world has.
+    prepare: (w) => {
+      const d = driveId(w);
+      if (!d) return;
+      w.notices ??= [];
+      if (!w.notices.some((n) => n.id === "notice-contract")) {
+        w.notices.push({
+          id: "notice-contract",
+          kind: "drive-health",
+          drive_id: d,
+          data: {},
+          created_at: 1,
+        });
+      }
+    },
     url: (w) => {
       const id = (w.notices || [])[0]?.id;
       return id ? `/api/v1/me/notices/${q(id)}/dismiss` : null;

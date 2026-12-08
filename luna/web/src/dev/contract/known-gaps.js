@@ -43,14 +43,33 @@ export const KNOWN_GAPS = [
     reason: "The generated fixture predates device auth; lunad now reports connection and pairing errors as connect_error. Remove this once a full ./ci run -p luna records the new response shape.",
   },
   {
-    key: "GET /api/v1/forms/responses",
-    path: "$.unfiltered_total",
-    reason: "The fake reports the whole answer count next to the filtered total; the fixture predates that field. Remove this once a full ./ci run -p luna records it.",
-  },
-  {
     key: "GET /api/v1/search",
     path: "*",
     reason: "Mail hits now carry container, message_id and subject so a message result can open in its backup. The fixture is rewritten by a full ./ci run -p luna.",
+  },
+
+  // Forms can store these, but the recorded lunad test documents are plain:
+  // the web editor's own fields (v, afterSection, routes) and a payment's
+  // amount ride along only when a form actually uses them.
+  {
+    key: "GET /s/{}",
+    path: "$.form.questions[].config.routes",
+    reason: "A choice question stores branch routes; the recorded form had none.",
+  },
+  {
+    key: "GET /s/{}",
+    path: "$.form.questions[].config.amount",
+    reason: "A payment question stores its fixed amount; the recorded form used amountMode.",
+  },
+  {
+    key: "GET /s/{}",
+    path: "$.form.questions[].v",
+    reason: "The web form model writes a schema version per question; the recorded form had none.",
+  },
+  {
+    key: "GET /s/{}",
+    path: "$.form.questions[].afterSection",
+    reason: "A section stores where it branches to; the recorded form had none.",
   },
   ...MAILBAK_ROUTES.map((key) => ({
     key,
