@@ -34,12 +34,15 @@ const layouts = {
 };
 
 // The disc behind a tile's icon inverts the tile, so the glyph never sits on
-// the same color as the sheet behind it. A destructive tile keeps the same
-// bright disc: its fill already carries the warning, and a dark disc on it
-// reads as a disabled control.
+// the same color as the sheet behind it. Each tile is its own hover group, so
+// the disc flips with the tile instead of disappearing into its hover fill.
 const tileDiscs = {
-  default: "bg-secondary text-primary",
-  inverted: "bg-primary text-secondary",
+  default: "bg-secondary text-primary group-hover/cardbutton:bg-primary group-hover/cardbutton:text-secondary",
+  // The destructive tile runs the pair the other way round: its fill is the
+  // accent rather than a surface, so its disc starts as the inverted one and,
+  // on hover, becomes the resting one.
+  danger: "bg-primary text-secondary group-hover/cardbutton:bg-secondary group-hover/cardbutton:text-primary",
+  inverted: "bg-primary text-secondary group-hover/cardbutton:bg-secondary group-hover/cardbutton:text-primary",
   nav: "bg-secondary text-primary",
 };
 
@@ -93,7 +96,7 @@ export default function CardButton({
     "m-state m-press-card";
 
   const classes = cn(
-    "flex gap-2 cursor-pointer",
+    "group/cardbutton flex gap-2 cursor-pointer",
     layouts[tile ? "tile" : "row"],
     transitionClass,
     ringClass,
