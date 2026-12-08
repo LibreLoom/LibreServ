@@ -209,11 +209,7 @@ pub fn help_lines(snap: &ConsoleSnapshot) -> Vec<String> {
     }
 
     if let Some(token) = &snap.connect_token {
-        lines.push(String::new());
-        lines.push("  Device token for Luna Connect:".into());
-        lines.push(format!("    {}", console_safe(token)));
-        lines.push("  Keep this token private. Anyone at this screen can set up".into());
-        lines.push("  Luna Connect with it.".into());
+        lines.push(format!("  Device token: {}", console_safe(token)));
     }
 
     lines.push(String::new());
@@ -594,9 +590,7 @@ mod tests {
             connect_token: Some("7K4M-2Q9X-R8N3-6T5W-1PZH".into()),
             problems: vec![],
         });
-        assert!(text.contains("Device token for Luna Connect:"));
-        assert!(text.contains("7K4M-2Q9X-R8N3-6T5W-1PZH"));
-        assert!(text.contains("Keep this token private."));
+        assert!(text.contains("Device token: 7K4M-2Q9X-R8N3-6T5W-1PZH"));
         assert!(!text.contains("Verification code"));
         assert!(text.contains("photos.luna.servers.libreloom.org"));
     }

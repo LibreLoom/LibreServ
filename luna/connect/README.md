@@ -129,8 +129,9 @@ and it also unlocks remote first-Admin setup (Luna checks it locally).
 Connect keeps a hash for lookup and a sealed copy for support. Support finds a
 device by order reference, hint, or address, then reveals that one token by
 re-entering their staff password (step-up). Lists and details never carry the
-token. Never log a device token. A lost token is replaced by staff minting a new
-one.
+token. Never log a device token. A lost token is shown again by staff after a
+password step-up; minting a new one is the fallback for rows saved before
+Connect kept a sealed copy.
 
 Staff admin: first account via `/admin/seed` (loopback, or `auth.admin_seed_token` + `X-Seed-Token`), then `/admin/login`. Console: Dashboard, Devices, Device tokens, Accounts, Connections, Security.
 

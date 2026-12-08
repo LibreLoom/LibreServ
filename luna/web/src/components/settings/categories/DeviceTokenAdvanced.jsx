@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { TriangleAlert } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import PropTypes from "prop-types";
@@ -61,6 +61,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
   const [revealedToken, setRevealedToken] = useState("");
   const [revealError, setRevealError] = useState(null);
   const [copied, setCopied] = useState(false);
+  const revealAttempt = useRef(0);
 
   const status = useQuery({
     queryKey: ["connect-status"],
@@ -99,10 +100,15 @@ export default function DeviceTokenAdvanced({ className = "" }) {
   });
 
   const revealToken = useMutation({
-    mutationFn: () => postJson("/api/v1/connect/device-token/reveal", {
-      password: revealPassword,
-    }),
-    onSuccess: (data) => {
+    mutationFn: async () => {
+      const attempt = revealAttempt.current;
+      const data = await postJson("/api/v1/connect/device-token/reveal", {
+        password: revealPassword,
+      });
+      return { data, attempt };
+    },
+    onSuccess: ({ data, attempt }) => {
+      if (attempt !== revealAttempt.current) return;
       setRevealedToken(formatDeviceToken(data.device_token));
       setRevealPassword("");
       setRevealError(null);
@@ -114,6 +120,7 @@ export default function DeviceTokenAdvanced({ className = "" }) {
   });
 
   function openReveal() {
+    revealAttempt.current += 1;
     setRevealPassword("");
     setRevealedToken("");
     setRevealError(null);
@@ -123,11 +130,13 @@ export default function DeviceTokenAdvanced({ className = "" }) {
   }
 
   function closeReveal() {
+    revealAttempt.current += 1;
     setRevealOpen(false);
     setRevealPassword("");
     setRevealedToken("");
     setRevealError(null);
     setCopied(false);
+    revealToken.reset();
   }
 
   async function copyRevealedToken() {
@@ -312,10 +321,10 @@ export default function DeviceTokenAdvanced({ className = "" }) {
           <div className="space-y-4">
             <p className="text-sm text-primary">This Luna&apos;s device token:</p>
             <p className="text-center">
-              <InlinePill className="text-base">{revealedToken}</InlinePill>
+              <InlinePill>{revealedToken}</InlinePill>
             </p>
             <p className="text-sm text-secondary">
-              Keep it private. Anyone with it can pair this Luna to an account.
+              Keep it private. It is proof of ownership when pairing this Luna or setting up its first Admin from another network.
             </p>
             <div className="flex gap-2">
               <Button variant="outline" className="flex-1" onClick={copyRevealedToken}>

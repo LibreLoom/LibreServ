@@ -169,7 +169,7 @@ export default function AdminTokensPage() {
       <Card className="mb-6">
         <CardHeader>
           <CardTitle>Single device token</CardTitle>
-          <CardDescription>Create one for a retail box or support. Every token is saved, so find a device by its order reference or hint, then show the token with your password.</CardDescription>
+          <CardDescription>Create one for a retail box or support. Every new token is saved, so find a device by its order reference or hint, then show the token with your password.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="max-w-xs">

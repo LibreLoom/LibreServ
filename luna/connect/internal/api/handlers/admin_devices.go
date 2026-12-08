@@ -110,7 +110,7 @@ WHERE d.id = ?`, deviceID).
 		"tunnel_id":       tunnelID,
 		"has_tunnel":      hasTunnel,
 		"hint":            hint,
-		"can_reveal":      sealed != "",
+		"can_reveal":      revealableDeviceToken(sealed),
 		"kind":            kind,
 		"status":          state,
 		"order_ref":       orderRef,

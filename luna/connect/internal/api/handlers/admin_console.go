@@ -123,7 +123,7 @@ LIMIT ? OFFSET ?`, limit, offset)
 			"account_id":    acctID,
 			"account_email": email,
 			"code_hint":     hint,
-			"can_reveal":    sealed != "",
+			"can_reveal":    revealableDeviceToken(sealed),
 			"kind":          kind,
 			"last_seen_at":  lastSeen,
 			"online":        state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec,
@@ -333,7 +333,7 @@ ORDER BY d.created_at DESC`, accountID)
 		if err := rows.Scan(&id, &state, &name, &sub, &tunnelID, &hint, &sealed, &kind, &lastSeen, &created, &orderRef); err != nil {
 			return nil, err
 		}
-		list = append(list, deviceListFields(id, name, sub, tunnelID, hint, kind, orderRef, lastSeen, created, state, zone, now, sealed != ""))
+		list = append(list, deviceListFields(id, name, sub, tunnelID, hint, kind, orderRef, lastSeen, created, state, zone, now, revealableDeviceToken(sealed)))
 	}
 	return list, nil
 }
@@ -416,7 +416,7 @@ WHERE 1=1`
 			"can_revoke":      status == "unbound",
 			// Never ship the token itself in a list. A row that can be revealed
 			// needs a staff password step-up for that one device.
-			"can_reveal": sealed != "",
+			"can_reveal": revealableDeviceToken(sealed),
 		}
 		list = append(list, item)
 	}
@@ -436,6 +436,20 @@ WHERE 1=1`
 
 // revealWrongPassword is the answer when the staff step-up password is wrong.
 const revealWrongPassword = "That password is wrong. The device token was not shown."
+
+// revealableDeviceToken reports whether a sealed value opens into a valid
+// device token. A row that fails this (a legacy row, or one sealed with an old
+// at-rest key) gets no Show button instead of a dead end.
+func revealableDeviceToken(sealed string) bool {
+	if sealed == "" {
+		return false
+	}
+	token, err := security.OpenString(sealed)
+	if err != nil {
+		return false
+	}
+	return security.IsDeviceTokenShape(security.NormalizeDeviceToken(token))
+}
 
 // RevealDeviceToken opens the sealed copy of one device token after a staff
 // password step-up. Every read of a full token goes through here; the list and
@@ -482,7 +496,7 @@ func (h AdminConsoleHandler) RevealDeviceToken(w http.ResponseWriter, r *http.Re
 	token, err := security.OpenString(sealed)
 	norm := security.NormalizeDeviceToken(token)
 	if err != nil || !security.IsDeviceTokenShape(norm) {
-		JSONError(w, http.StatusInternalServerError, "Could not read this device token. Try again.")
+		JSONError(w, http.StatusConflict, "This device token cannot be read. Mint a new token for this Luna.")
 		return
 	}
 	slog.Info("device token revealed by staff", "admin_id", adminID, "device_id", id)

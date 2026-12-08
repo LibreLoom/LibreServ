@@ -235,6 +235,28 @@ func TestRevealDeviceTokenNeedsStaffPassword(t *testing.T) {
 	}
 }
 
+func TestRevealDeviceTokenThrottlesStaffPassword(t *testing.T) {
+	d := testDeps(t)
+	h := AdminConsoleHandler{Deps: d}
+	adminID := insertAdminForReveal(t, d, "staff3@example.com", "password1234")
+	id, _, err := insertDeviceIdentity(d.DB, "official", "order-throttle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	if _, err := d.DB.Exec(`INSERT INTO guess_attempts (key, count, start, last) VALUES (?, ?, ?, ?)`,
+		signInAccountKey("admin", "staff3@example.com"), signInAccountAttemptMax, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if rec := revealDeviceTokenRequest(h, adminID, id, "not-the-password-1"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("capped wrong password %d %s", rec.Code, rec.Body.String())
+	}
+	// A correct password still works and clears the account bucket.
+	if rec := revealDeviceTokenRequest(h, adminID, id, "password1234"); rec.Code != http.StatusOK {
+		t.Fatalf("capped correct password %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestRevealDeviceTokenRefusesEmptyPasswordAndLegacyRows(t *testing.T) {
 	d := testDeps(t)
 	h := AdminConsoleHandler{Deps: d}
@@ -256,6 +278,21 @@ VALUES ('dev_legacy', 'hash-legacy', '…ABCD', 'official', 8090, ?)`, now); err
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("legacy row %d %s", rec.Code, rec.Body.String())
 	}
+
+	rec = httptest.NewRecorder()
+	h.DeviceCodes(rec, httptest.NewRequest(http.MethodGet, "/admin/device-codes", nil))
+	var list map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	for _, raw := range list["tokens"].([]any) {
+		row := raw.(map[string]any)
+		if row["id"] == "dev_legacy" {
+			if row["can_reveal"] != false {
+				t.Fatalf("legacy row must not offer a reveal: %v", row)
+			}
+			return
+		}
+	}
+	t.Fatal("legacy device missing from the list")
 }
 
 func TestAccountsPaginationAndSearch(t *testing.T) {

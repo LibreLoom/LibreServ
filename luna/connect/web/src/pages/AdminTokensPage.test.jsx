@@ -67,7 +67,7 @@ describe("AdminTokensPage", () => {
     );
     expect(screen.getByTestId("admin-layout")).toBeTruthy();
     expect(screen.getByTestId("device-tokens-table")).toBeTruthy();
-    expect(screen.getByText(/Every token is saved/i)).toBeTruthy();
+    expect(screen.getByText(/Every new token is saved/i)).toBeTruthy();
     expect(screen.getByText(/Each TOKENS line is one device token/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: /New token/i })).toBeTruthy();
     expect(screen.getByTestId("bulk-tokens")).toBeTruthy();
@@ -109,6 +109,27 @@ describe("AdminTokensPage", () => {
       body: JSON.stringify({ password: "password1234" }),
       cache: "no-store",
     });
+  });
+
+  it("shows a legacy row as a hint, never as the token", async () => {
+    adminApiMock.mockResolvedValueOnce({
+      tokens: [{
+        id: "dev_old",
+        hint: "…1PZH",
+        order_ref: "ORDER-OLD",
+        kind: "official",
+        status: "unbound",
+        created_at: 1690000000,
+        can_revoke: true,
+        can_reveal: false,
+      }],
+      pagination: { total: 1, limit: 25, offset: 0, has_more: false },
+    });
+    render(<MemoryRouter><AdminTokensPage /></MemoryRouter>);
+
+    expect(await screen.findByText("Hint …1PZH")).toBeTruthy();
+    expect(screen.getByText(/Only a hint was saved/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Show token/i })).toBeNull();
   });
 
   it("sends the order reference when minting and shows a bulk list once", async () => {

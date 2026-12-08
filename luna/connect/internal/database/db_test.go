@@ -46,6 +46,30 @@ VALUES ('dev1', 'hash1', 'diy', 8090, ?)`, time.Now().Unix())
 	}
 }
 
+func TestMigrateAddsSealedTokenColumn(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "sealed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Build the current schema with one column missing, like a database from
+	// before Connect kept the sealed token copy.
+	old := strings.Replace(schemaSQLite, "\n  code_sealed TEXT,", "", 1)
+	if _, err := db.Exec(old); err != nil {
+		t.Fatalf("old schema: %v", err)
+	}
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'code_sealed'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("code_sealed column count = %d", n)
+	}
+}
+
 func TestMigrateRejectsOldDeviceModel(t *testing.T) {
 	db, err := Open(filepath.Join(t.TempDir(), "old.db"))
 	if err != nil {

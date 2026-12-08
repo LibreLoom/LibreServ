@@ -223,7 +223,7 @@ func TestLegacyPermanentTokenRejectedOnEveryDeviceRoute(t *testing.T) {
 	}
 }
 
-func TestProvisioningOutputsOneDeviceTokenAndStoresOnlyItsHash(t *testing.T) {
+func TestProvisioningOutputsOneDeviceTokenAndStoresHashAndSealedCopy(t *testing.T) {
 	d := testDeps(t)
 	onb := OnboardingHandler{Deps: d}
 	single := httptest.NewRecorder()

@@ -55,9 +55,15 @@ export default function DeviceTokenReveal({ deviceId, hint = "", canReveal = tru
     setError("");
   }
 
+  const saved = token || (canReveal ? hint || "None" : hint ? `Hint ${hint}` : "Not saved");
   return (
     <div className="space-y-1" data-testid="device-token-reveal">
-      <p className="font-mono text-sm break-all">{token || hint || "None"}</p>
+      <p className="font-mono text-sm break-all">{saved}</p>
+      {!token && !canReveal ? (
+        <p className="text-xs text-muted-foreground">
+          Only a hint was saved. Mint a new token to show the full one.
+        </p>
+      ) : null}
       {token ? (
         <div className="flex flex-wrap gap-1">
           <Button type="button" size="sm" variant="ghost" onClick={copy}>
@@ -83,7 +89,10 @@ export default function DeviceTokenReveal({ deviceId, hint = "", canReveal = tru
               type="password"
               autoComplete="current-password"
               value={password}
-              onChange={(event) => setPassword(event.target.value)}
+              onChange={(event) => {
+                setPassword(event.target.value);
+                setError("");
+              }}
               required
               disabled={busy}
               autoFocus

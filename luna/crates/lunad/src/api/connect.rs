@@ -154,7 +154,7 @@ async fn reveal_device_token(
     State(state): State<AppState>,
     current: Option<Extension<crate::auth::CurrentUser>>,
     Json(body): Json<DeviceTokenRevealBody>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<(HeaderMap, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(Extension(user)) = current else {
         return Err(json_error(
             StatusCode::UNAUTHORIZED,
@@ -180,14 +180,28 @@ async fn reveal_device_token(
         "That password is wrong. The device token was not shown.",
     )
     .await?;
+    let malformed = state.connect.status().connect_error.as_deref()
+        == Some(crate::net::connect::DEVICE_TOKEN_MALFORMED_MSG);
     let token = state.connect.device_token_grouped().map_err(|_| {
-        json_error(
-            StatusCode::NOT_FOUND,
-            "This Luna has no device token saved.",
-        )
+        if malformed {
+            json_error(
+                StatusCode::CONFLICT,
+                "This Luna's saved device token is damaged. Enter the token again in Settings -> About -> Advanced.",
+            )
+        } else {
+            json_error(
+                StatusCode::NOT_FOUND,
+                "This Luna has no device token saved.",
+            )
+        }
     })?;
     tracing::info!(user = %user.username, "device token shown to an Admin");
-    Ok(Json(json!({ "device_token": token })))
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok((headers, Json(json!({ "device_token": token }))))
 }
 
 fn map_connect_err(err: ConnectError) -> (StatusCode, Json<Value>) {
@@ -461,7 +475,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn revealing_an_unsaved_device_token_is_not_found() {
+    async fn revealing_an_unsaved_or_damaged_device_token_says_which() {
         let h = harness(true);
         let (status, body) = send(
             &h,
@@ -472,6 +486,18 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        std::fs::write(h.data_dir.join(DEVICE_TOKEN_FILE), "not-a-token\n").unwrap();
+        let (status, body) = send(
+            &h,
+            Method::POST,
+            "/api/v1/connect/device-token/reveal",
+            h.admin.as_deref(),
+            Some(json!({ "password": PASSWORD })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.to_string().contains("damaged"), "{body}");
     }
 
     #[tokio::test]
