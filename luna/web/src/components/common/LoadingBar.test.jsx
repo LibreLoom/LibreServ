@@ -32,7 +32,9 @@ describe("LoadingBar", () => {
       </MemoryRouter>,
     );
 
-    const bar = /** @type {HTMLElement | null} */ (container.querySelector(".loading-bar"));
+    const bar = /** @type {HTMLElement | null} */ (
+      container.querySelector(".m-progress-bar-1")?.parentElement
+    );
     expect(bar).toBeTruthy();
     expect(bar.style.display).toBe("none");
 
@@ -40,20 +42,22 @@ describe("LoadingBar", () => {
       getByRole("button", { name: "Go" }).click();
     });
 
-    // Callback ref re-fires on remount when location.key changes — bar enters.
-    expect(bar.className).toContain("loading-bar-enter");
+    // Callback ref re-fires on remount when location.key changes: the bar
+    // shows and its two M3 progress bands animate while it is up.
     expect(bar.style.display).toBe("block");
+    expect(bar.querySelector(".m-progress-bar-1")).toBeTruthy();
+    expect(bar.querySelector(".m-progress-bar-2")).toBeTruthy();
 
     act(() => {
       vi.advanceTimersByTime(10);
     });
-    expect(bar.className).not.toContain("loading-bar-enter");
-    expect(bar.className).not.toContain("loading-bar-exit");
+    expect(bar.style.display).toBe("block");
 
+    // It stays up for the navigation window, then clears itself.
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(bar.className).toContain("loading-bar-exit");
+    expect(bar.style.display).toBe("block");
 
     act(() => {
       vi.advanceTimersByTime(200);

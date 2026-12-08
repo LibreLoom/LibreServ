@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import FileRow from "./FileRow.jsx";
@@ -74,9 +74,12 @@ describe("FileRow", () => {
   it("paints a striped last row through the card's bottom edge", () => {
     const { container } = renderRow({ striped: true, isLast: true });
     const last = container.querySelector("li");
-    expect(last.className).toMatch(/bg-clip-border/);
-    expect(last.className).not.toMatch(/bg-clip-padding/);
-    expect(last.className).toMatch(/-mb-px/);
+    // The last row rounds itself and keeps a transparent 1px border, so the
+    // stripe reaches the card's rounded edge without hanging over it.
+    expect(last.className).toMatch(/rounded-b-large-element/);
+    expect(last.className).toMatch(/border-transparent/);
+    expect(last.className).toMatch(/bg-clip-padding/);
+    expect(last.className).not.toMatch(/-mb-px/);
   });
 
   it("keeps middle rows' fill out of their divider border", () => {
@@ -181,6 +184,8 @@ describe("FileRow", () => {
     expect(openFile).not.toHaveBeenCalled();
     expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
 
+    // The second render is a separate screen; drop the first one's probe.
+    cleanup();
     const { container: dirContainer } = renderRow({
       entry: { name: "album", kind: "dir", caps: "" },
       fullPath: "album",

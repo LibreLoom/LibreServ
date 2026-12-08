@@ -220,6 +220,8 @@ describe("FileOpsDock", () => {
     const { store } = renderWithOps(<FileOpsDock />, [upload]);
     expect(screen.getByText("Working on your files")).toBeTruthy();
     const clearance = () => document.documentElement.style.getPropertyValue("--file-ops-clearance");
+    // The clearance is written once the card's box has settled.
+    await waitFor(() => expect(clearance()).toBeTruthy());
 
     store.dismiss("op1");
 

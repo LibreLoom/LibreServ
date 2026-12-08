@@ -756,6 +756,8 @@ describe("FilePage", () => {
       },
     });
     renderFiles("/files/d1?path=Private");
+    // Select all ticks the rows present at that moment; wait for the listing.
+    await screen.findByText("file.txt");
     fireEvent.click(await screen.findByLabelText("Select all in this folder"));
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     fireEvent.click(await screen.findByRole("button", { name: "Start copying" }));

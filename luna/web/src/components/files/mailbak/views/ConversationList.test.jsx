@@ -109,7 +109,9 @@ describe("ConversationList", () => {
 
   it("shows the empty state when the folder has no mail", async () => {
     mocks.conversations.mockResolvedValue({ total: 0, items: [] });
-    renderList();
+    // No folder or search picked: this is the backup's own empty state, not
+    // the "nothing matches your filter" one.
+    renderList({ folder: "" });
 
     expect(await screen.findByText("Nothing here yet")).toBeInTheDocument();
     expect(screen.getByText("Mail shows up after the first backup finishes.")).toBeInTheDocument();

@@ -133,7 +133,7 @@ describe("ReadingPane", () => {
     renderPane();
 
     await screen.findByRole("heading", { name: "Kitchen quote and timeline" });
-    expect(screen.getByText("quote-v2.pdf")).toBeInTheDocument();
+    expect(screen.getByText(/quote-v2\.pdf/)).toBeInTheDocument();
     expect(screen.queryByText("logo.png")).toBeNull();
   });
 

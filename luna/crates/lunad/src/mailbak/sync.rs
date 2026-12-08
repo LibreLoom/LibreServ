@@ -1126,6 +1126,15 @@ mod tests {
         reply(socket, ")\r\n");
     }
 
+    /// Answer the `RFC822.SIZE` prefetch the sync makes before it asks for
+    /// bodies, so it can group those by bytes.
+    fn send_size(socket: &mut TcpStream, seq: u32, uid: u32, size: usize) {
+        reply(
+            socket,
+            &format!("* {seq} FETCH (UID {uid} RFC822.SIZE {size})\r\n"),
+        );
+    }
+
     fn send_headers(socket: &mut TcpStream, seq: u32, uid: u32, message_id: &str) {
         let block = format!("Message-ID: {message_id}\r\n\r\n");
         reply(
@@ -1295,24 +1304,29 @@ mod tests {
             assert_eq!(read_command(socket), "a4 UID SEARCH UID 1:2");
             reply(socket, "* SEARCH 1 2\r\na4 OK SEARCH completed\r\n");
 
+            assert_eq!(read_command(socket), "a5 UID FETCH 1:2 (UID RFC822.SIZE)");
+            send_size(socket, 1, 1, KITCHEN.len());
+            send_size(socket, 2, 2, INVOICE.len());
+            reply(socket, "a5 OK FETCH completed\r\n");
+
             assert_eq!(
                 read_command(socket),
-                "a5 UID FETCH 1:2 (UID RFC822.SIZE BODY.PEEK[])"
+                "a6 UID FETCH 1:2 (UID RFC822.SIZE BODY.PEEK[])"
             );
             send_body(socket, 1, 1, KITCHEN);
             send_body(socket, 2, 2, INVOICE);
-            reply(socket, "a5 OK FETCH completed\r\n");
+            reply(socket, "a6 OK FETCH completed\r\n");
 
-            assert_eq!(read_command(socket), "a6 UID FETCH 1:2 (UID FLAGS)");
+            assert_eq!(read_command(socket), "a7 UID FETCH 1:2 (UID FLAGS)");
             reply(
                 socket,
                 "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n\
                  * 2 FETCH (UID 2 FLAGS ())\r\n\
-                 a6 OK FETCH completed\r\n",
+                 a7 OK FETCH completed\r\n",
             );
 
-            assert_eq!(read_command(socket), "a7 LOGOUT");
-            reply(socket, "* BYE\r\na7 OK LOGOUT completed\r\n");
+            assert_eq!(read_command(socket), "a8 LOGOUT");
+            reply(socket, "* BYE\r\na8 OK LOGOUT completed\r\n");
         });
 
         let result = sync_file_with(&context(dir.path()), &path, |_, _, _| {
@@ -1417,24 +1431,27 @@ mod tests {
 
             // Only the new message at UID 1 is downloaded; A and B were
             // re-matched without fetching their bodies again.
+            assert_eq!(read_command(socket), "a6 UID FETCH 1 (UID RFC822.SIZE)");
+            send_size(socket, 1, 1, INVOICE.len());
+            reply(socket, "a6 OK FETCH completed\r\n");
             assert_eq!(
                 read_command(socket),
-                "a6 UID FETCH 1 (UID RFC822.SIZE BODY.PEEK[])"
+                "a7 UID FETCH 1 (UID RFC822.SIZE BODY.PEEK[])"
             );
             send_body(socket, 1, 1, INVOICE);
-            reply(socket, "a6 OK FETCH completed\r\n");
+            reply(socket, "a7 OK FETCH completed\r\n");
 
-            assert_eq!(read_command(socket), "a7 UID FETCH 1:3 (UID FLAGS)");
+            assert_eq!(read_command(socket), "a8 UID FETCH 1:3 (UID FLAGS)");
             reply(
                 socket,
                 "* 1 FETCH (UID 1 FLAGS ())\r\n\
                  * 2 FETCH (UID 2 FLAGS (\\Seen))\r\n\
                  * 3 FETCH (UID 3 FLAGS ())\r\n\
-                 a7 OK FETCH completed\r\n",
+                 a8 OK FETCH completed\r\n",
             );
 
-            assert_eq!(read_command(socket), "a8 LOGOUT");
-            reply(socket, "* BYE\r\na8 OK LOGOUT completed\r\n");
+            assert_eq!(read_command(socket), "a9 LOGOUT");
+            reply(socket, "* BYE\r\na9 OK LOGOUT completed\r\n");
         });
 
         let result = sync_file_with(&context(dir.path()), &path, |_, _, _| {
@@ -1521,20 +1538,26 @@ mod tests {
             );
             assert_eq!(read_command(socket), "a4 UID SEARCH UID 1:2");
             reply(socket, "* SEARCH 1 2\r\na4 OK SEARCH completed\r\n");
+            assert_eq!(read_command(socket), "a5 UID FETCH 1:2 (UID RFC822.SIZE)");
+            // UID 1 reports a size above the literal cap, so the server leaves
+            // it out of the body answer.
+            send_size(socket, 1, 1, 70 * 1024 * 1024);
+            send_size(socket, 2, 2, INVOICE.len());
+            reply(socket, "a5 OK FETCH completed\r\n");
             assert_eq!(
                 read_command(socket),
-                "a5 UID FETCH 1:2 (UID RFC822.SIZE BODY.PEEK[])"
+                "a6 UID FETCH 1:2 (UID RFC822.SIZE BODY.PEEK[])"
             );
             // UID 1 was above the literal cap, so the server sent only UID 2.
             send_body(socket, 2, 2, INVOICE);
-            reply(socket, "a5 OK FETCH completed\r\n");
-            assert_eq!(read_command(socket), "a6 UID FETCH 2 (UID FLAGS)");
+            reply(socket, "a6 OK FETCH completed\r\n");
+            assert_eq!(read_command(socket), "a7 UID FETCH 2 (UID FLAGS)");
             reply(
                 socket,
-                "* 2 FETCH (UID 2 FLAGS ())\r\na6 OK FETCH completed\r\n",
+                "* 2 FETCH (UID 2 FLAGS ())\r\na7 OK FETCH completed\r\n",
             );
-            assert_eq!(read_command(socket), "a7 LOGOUT");
-            reply(socket, "* BYE\r\na7 OK LOGOUT completed\r\n");
+            assert_eq!(read_command(socket), "a8 LOGOUT");
+            reply(socket, "* BYE\r\na8 OK LOGOUT completed\r\n");
         });
 
         let result = sync_file_with(&context(dir.path()), &path, |_, _, _| {

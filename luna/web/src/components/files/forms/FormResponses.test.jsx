@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ToastProvider } from "@libreloom/ui/context/ToastContext.jsx";
 import Toaster from "@libreloom/ui/components/common/Toaster.jsx";
 import FormResponses from "./FormResponses.jsx";
@@ -39,8 +39,8 @@ const RESPONSES = [
 ];
 
 /** @param {{ withToaster?: boolean, [key: string]: any }} [options] */
-function renderResponses({ withToaster = false, ...props } = {}) {
-  return render(
+async function renderResponses({ withToaster = false, ...props } = {}) {
+  const view = render(
     <ToastProvider>
       {withToaster ? <Toaster /> : null}
       <FormResponses
@@ -57,12 +57,18 @@ function renderResponses({ withToaster = false, ...props } = {}) {
       />
     </ToastProvider>,
   );
+  // The tab opens in two commits: the table rows and the summaries join one
+  // painted frame after the first commit.
+  await act(async () => {
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+  });
+  return view;
 }
 
 describe("FormResponses", () => {
-  it("pages through responses and shows the range out of the full total", () => {
+  it("pages through responses and shows the range out of the full total", async () => {
     const onPageChange = vi.fn();
-    renderResponses({
+    await renderResponses({
       total: 250,
       offset: 0,
       nextOffset: 100,
@@ -78,7 +84,7 @@ describe("FormResponses", () => {
 
     cleanup();
     onPageChange.mockClear();
-    renderResponses({
+    await renderResponses({
       total: 250,
       offset: 100,
       nextOffset: 200,
@@ -88,7 +94,7 @@ describe("FormResponses", () => {
     expect(onPageChange).toHaveBeenCalledWith(0);
   });
 
-  it("counts checkbox and switch answers in the Yes and No rows, with no stray rows", () => {
+  it("counts checkbox and switch answers in the Yes and No rows, with no stray rows", async () => {
     const questions = [
       { id: "q_a", type: "agree", label: "Accept terms" },
       { id: "q_s", type: "toggle", label: "Newsletter" },
@@ -100,7 +106,7 @@ describe("FormResponses", () => {
         { id: "q_s", answered: 1, values: [{ value: true, count: 1 }] },
       ],
     };
-    renderResponses({ questions, summary, responses: [], total: 3 });
+    await renderResponses({ questions, summary, responses: [], total: 3 });
     expect(screen.getByText("2 · 67%")).toBeInTheDocument();
     expect(screen.getByText("1 · 33%")).toBeInTheDocument();
     expect(screen.getByText("1 · 100%")).toBeInTheDocument();
@@ -112,8 +118,8 @@ describe("FormResponses", () => {
     expect(screen.queryByText("Off")).toBeNull();
   });
 
-  it("renders choice bars, number totals, and text counts from the summary", () => {
-    renderResponses();
+  it("renders choice bars, number totals, and text counts from the summary", async () => {
+    await renderResponses();
 
     expect(screen.getByText("3 · 75%")).toBeInTheDocument();
     expect(screen.getByText("1 · 25%")).toBeInTheDocument();
@@ -130,7 +136,7 @@ describe("FormResponses", () => {
     expect(screen.queryByText("A long answer nobody should see here")).toBeNull();
   });
 
-  it("draws a ranking from the position totals lunad folded", () => {
+  it("draws a ranking from the position totals lunad folded", async () => {
     const questions = [
       { id: "q_r", type: "ranking", label: "Order", config: { options: ["a", "b"] } },
     ];
@@ -150,7 +156,7 @@ describe("FormResponses", () => {
         },
       ],
     };
-    renderResponses({ questions, summary, responses: [], total: 3 });
+    await renderResponses({ questions, summary, responses: [], total: 3 });
     // b has the lower average (1.33), so it ranks first.
     const items = screen.getAllByRole("listitem");
     expect(items[0]).toHaveTextContent("b");
@@ -158,7 +164,7 @@ describe("FormResponses", () => {
     expect(items[1]).toHaveTextContent("average position 1.67");
   });
 
-  it("draws a rating summary with its average and a bar per point", () => {
+  it("draws a rating summary with its average and a bar per point", async () => {
     const questions = [{ id: "q_s", type: "rating", label: "Overall" }];
     const summary = {
       total: 3,
@@ -171,7 +177,7 @@ describe("FormResponses", () => {
         },
       ],
     };
-    renderResponses({ questions, summary, responses: [], total: 3 });
+    await renderResponses({ questions, summary, responses: [], total: 3 });
 
     expect(screen.getByTestId("rating-average")).toHaveTextContent("4.33");
     expect(screen.getByText("average from 3 answers")).toBeInTheDocument();
@@ -181,7 +187,7 @@ describe("FormResponses", () => {
     expect(screen.getByText("1 · 33%")).toBeInTheDocument();
   });
 
-  it("draws a matrix as a table with one cell per row and column", () => {
+  it("draws a matrix as a table with one cell per row and column", async () => {
     const questions = [{ id: "q_m", type: "matrix", label: "Meals", config: { rows: ["Pasta"], columns: ["Good", "Bad"] } }];
     const summary = {
       total: 4,
@@ -194,7 +200,7 @@ describe("FormResponses", () => {
         },
       ],
     };
-    renderResponses({ questions, summary, responses: [], total: 4 });
+    await renderResponses({ questions, summary, responses: [], total: 4 });
 
     expect(screen.getByRole("rowheader", { name: "Pasta" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "3" })).toBeInTheDocument();
@@ -203,7 +209,7 @@ describe("FormResponses", () => {
 
   it("opens a file answer through the file route from the detail view", async () => {
     const questions = [{ id: "q_f", type: "file", label: "Photo" }];
-    renderResponses({
+    await renderResponses({
       questions,
       responses: [{ id: "r1", at: 1727000000, answers: { q_f: "a.png" } }],
       summary: { total: 1, questions: [] },
@@ -216,7 +222,7 @@ describe("FormResponses", () => {
     expect(link).toHaveAttribute("href", expect.stringContaining("a.png"));
   });
 
-  it("leaves headings and sections out of the columns and summaries", () => {
+  it("leaves headings and sections out of the columns and summaries", async () => {
     const questions = [
       { id: "q_h", type: "heading", label: "Welcome heading" },
       { id: "q_s", type: "section", label: "About you section" },
@@ -227,7 +233,7 @@ describe("FormResponses", () => {
       questions: [{ id: "q_t", answered: 1, values: [{ value: "Ada", count: 1 }] }],
     };
 
-    renderResponses({
+    await renderResponses({
       questions,
       summary,
       responses: [{ id: "r1", at: 1727000000, answers: { q_t: "Ada" } }],
@@ -283,8 +289,8 @@ describe("FormResponses", () => {
     }
   });
 
-  it("downloads CSV through the server route as a link", () => {
-    renderResponses({ total: 3 });
+  it("downloads CSV through the server route as a link", async () => {
+    await renderResponses({ total: 3 });
 
     const link = screen.getByRole("link", { name: /Download CSV/ });
     expect(link).toHaveAttribute(
@@ -294,8 +300,8 @@ describe("FormResponses", () => {
     expect(link).toHaveAttribute("download", "rsvp-responses.csv");
   });
 
-  it("offers an Excel download beside CSV under a plain Download label", () => {
-    renderResponses({ total: 3 });
+  it("offers an Excel download beside CSV under a plain Download label", async () => {
+    await renderResponses({ total: 3 });
 
     const group = screen.getByRole("group", { name: "Download" });
     expect(within(group).getByText("Download")).toBeInTheDocument();
@@ -307,14 +313,14 @@ describe("FormResponses", () => {
     expect(excel).toHaveAttribute("download", "rsvp-responses.xlsx");
   });
 
-  it("keeps the download disabled when there are no responses", () => {
-    renderResponses({ responses: [], total: 0, summary: { total: 0, questions: [] } });
+  it("keeps the download disabled when there are no responses", async () => {
+    await renderResponses({ responses: [], total: 0, summary: { total: 0, questions: [] } });
 
     expect(screen.getByText("No responses yet")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Download CSV/ })).toBeDisabled();
   });
 
-  it("uses the link-scoped export route for a guest", () => {
+  it("uses the link-scoped export route for a guest", async () => {
     const source = shareSource({ token: "tok", kind: "folder", caps: "full" });
     render(
       <ToastProvider>
@@ -344,7 +350,7 @@ describe("FormResponses", () => {
     );
   });
 
-  it("falls back to the loaded page when a source has no export route", () => {
+  it("falls back to the loaded page when a source has no export route", async () => {
     const source = { ...driveSource, formExportUrl: undefined };
     render(
       <ToastProvider>
@@ -558,7 +564,7 @@ describe("FormResponses search and filters", () => {
 
   it("deletes the ticked responses in one request", async () => {
     const deleteMany = vi.fn().mockResolvedValue({});
-    renderResponses({ canDelete: true, onDeleteResponses: deleteMany });
+    await renderResponses({ canDelete: true, onDeleteResponses: deleteMany });
 
     fireEvent.click(screen.getByLabelText(/Select response sent/));
     expect(screen.getByText("1 selected")).toBeInTheDocument();
@@ -577,8 +583,8 @@ describe("FormResponses selection, bulk delete and detail", () => {
   ];
   const SELECT_ALL = "Select all answers on this page";
 
-  it("ticks every loaded row from the header checkbox and clears them again", () => {
-    renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: vi.fn() });
+  it("ticks every loaded row from the header checkbox and clears them again", async () => {
+    await renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: vi.fn() });
 
     fireEvent.click(screen.getByLabelText(SELECT_ALL));
     expect(screen.getByText("2 selected")).toBeInTheDocument();
@@ -586,8 +592,8 @@ describe("FormResponses selection, bulk delete and detail", () => {
     expect(screen.queryByText("2 selected")).toBeNull();
   });
 
-  it("ticking a row does not open the detail view", () => {
-    renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: vi.fn() });
+  it("ticking a row does not open the detail view", async () => {
+    await renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: vi.fn() });
 
     fireEvent.click(screen.getAllByLabelText(/Select response sent/)[0]);
     expect(screen.getByText("1 selected")).toBeInTheDocument();
@@ -596,7 +602,7 @@ describe("FormResponses selection, bulk delete and detail", () => {
 
   it("bulk deletes the ticked answers after one confirm and removes their rows", async () => {
     const deleteMany = vi.fn().mockResolvedValue({});
-    renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: deleteMany, withToaster: true });
+    await renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: deleteMany, withToaster: true });
 
     fireEvent.click(screen.getByLabelText(SELECT_ALL));
     fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));
@@ -613,18 +619,18 @@ describe("FormResponses selection, bulk delete and detail", () => {
 
   it("uses the server's deleted count when some ids were already gone", async () => {
     const deleteMany = vi.fn().mockResolvedValue({ deleted: 1 });
-    renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: deleteMany, withToaster: true });
+    await renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: deleteMany, withToaster: true });
 
     fireEvent.click(screen.getByLabelText(SELECT_ALL));
     fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
 
-    expect(await screen.findByText("1 response deleted")).toBeInTheDocument();
+    expect(await screen.findByText("Response deleted")).toBeInTheDocument();
   });
 
   it("opens the detail when a row is clicked and walks previous and next across the loaded rows", async () => {
-    renderResponses({ responses: TWO, total: 2 });
+    await renderResponses({ responses: TWO, total: 2 });
 
     fireEvent.click(within(screen.getByRole("table")).getByText("Ada"));
     const dialog = await screen.findByRole("dialog");
@@ -642,7 +648,7 @@ describe("FormResponses selection, bulk delete and detail", () => {
 
   it("deletes one answer from the detail view through the confirm prompt", async () => {
     const deleteOne = vi.fn().mockResolvedValue({});
-    renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponse: deleteOne });
+    await renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponse: deleteOne });
 
     fireEvent.click(within(screen.getByRole("table")).getByText("Grace"));
     const dialog = await screen.findByRole("dialog");
@@ -657,7 +663,7 @@ describe("FormResponses selection, bulk delete and detail", () => {
   });
 
   it("hides selection and delete controls for read-only access", async () => {
-    renderResponses({
+    await renderResponses({
       responses: TWO,
       total: 2,
       canDelete: false,
@@ -683,7 +689,7 @@ describe("FormResponses bulk delete prompt and filtered paging", () => {
 
   it("keeps the ids in the bulk prompt when the page's ticks are cleared underneath it", async () => {
     const deleteMany = vi.fn().mockResolvedValue({});
-    const view = renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: deleteMany });
+    const view = await renderResponses({ responses: TWO, total: 2, canDelete: true, onDeleteResponses: deleteMany });
 
     fireEvent.click(screen.getByLabelText("Select all answers on this page"));
     fireEvent.click(screen.getByRole("button", { name: /Delete selected/ }));

@@ -174,6 +174,9 @@ describe("CalendarView", () => {
       { id: 8, title: "Oslo standup", starts, all_day: false },
     ]);
     renderView();
+    // The month grid shows titles only; the agenda rows list each event's
+    // time, and that is the invite's own wall clock.
+    fireEvent.click(await screen.findByRole("radio", { name: "Agenda" }));
 
     const wallClock = new Intl.DateTimeFormat(undefined, {
       hour: "numeric",

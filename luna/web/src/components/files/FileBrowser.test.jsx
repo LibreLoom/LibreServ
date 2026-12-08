@@ -195,11 +195,11 @@ describe("FileBrowser", () => {
     expect(await screen.findByText("Work")).toBeInTheDocument();
     const lastRow = document.querySelector('[data-file-path="Work"]');
     expect(lastRow?.className).toMatch(/last:rounded-b-large-element/);
-    // The stripe must reach the card's rounded edge: no padding-box
-    // sliver of card under the last row, and the 1px overhang that
-    // covers the card's own height rounding.
-    expect(lastRow?.className).toMatch(/bg-clip-border/);
-    expect(lastRow?.className).toMatch(/-mb-px/);
+    // The stripe reaches the card's rounded edge because the last row rounds
+    // itself over a transparent 1px border, with no overhang.
+    expect(lastRow?.className).toMatch(/rounded-b-large-element/);
+    expect(lastRow?.className).toMatch(/border-transparent/);
+    expect(lastRow?.className).not.toMatch(/-mb-px/);
     const firstRow = document.querySelector('[data-file-path="Personal"]');
     expect(firstRow?.className).toMatch(/last:rounded-b-large-element/);
     expect(firstRow?.className).toMatch(/bg-clip-padding/);

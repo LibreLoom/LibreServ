@@ -35,13 +35,17 @@ describe("SqliteDataViewStack", () => {
 
   it("slides the views along the segment's direction", () => {
     const { rerender, props } = mount();
-    expect(pane("table").className).toContain("translate-x-0");
+    // The centered pane carries no offset at all; only the outgoing one is
+    // pushed aside. `m-handoff` owns the transition between them.
+    expect(pane("table").className).not.toContain("translate-x-3");
+    expect(pane("table").className).toContain("opacity-100");
     expect(pane("query").className).toContain("translate-x-3");
+    expect(pane("query").className).toContain("opacity-0");
 
     rerender(<SqliteDataViewStack {...props} view="query" />);
     expect(pane("table").className).toContain("-translate-x-3");
     expect(pane("table").className).toContain("opacity-0");
-    expect(pane("query").className).toContain("translate-x-0");
+    expect(pane("query").className).not.toContain("translate-x-3");
     expect(pane("query").className).toContain("opacity-100");
     expect(pane("table")).toHaveAttribute("aria-hidden", "true");
     expect(pane("query")).not.toHaveAttribute("aria-hidden");

@@ -1145,7 +1145,9 @@ function Responder({
 
   const sendLabel = isEdit ? "Save changes" : submitText || "Submit";
 
-  if (!accepting && !paidPending) {
+  // A paid answer may still send after the owner stopped collecting; once it
+  // is sent, the thank-you screen wins over the closed notice.
+  if (!accepting && !paidPending && !justSent) {
     return (
       <StageCard
         title={form?.title || "This form"}

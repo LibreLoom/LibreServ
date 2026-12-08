@@ -766,7 +766,7 @@ mod tests {
 
     /// A real sealing public key (X25519 and ML-KEM) for a recovery phrase made of `n` bytes.
     fn seal_key_b64(n: u8) -> String {
-        let keys = crate::backup::cloud::crypto::derive(&[n; 16], "luna-test-1");
+        let keys = crate::backup::cloud::crypto::derive(&[n; 32], "luna-test-1");
         STANDARD.encode(keys.seal_public)
     }
 
@@ -1177,7 +1177,7 @@ mod tests {
 
     /// A `rescoped` entry: the scope's secret key sealed to the sealing key made from `seal_n`.
     fn rescoped_entry(scope: &str, seal_n: u8) -> Value {
-        let owner = crate::backup::cloud::crypto::derive(&[seal_n; 16], "luna-test-1");
+        let owner = crate::backup::cloud::crypto::derive(&[seal_n; 32], "luna-test-1");
         let (secret, _) = crate::backup::cloud::crypto::new_scope_keys();
         let sealed = crate::backup::cloud::private::seal_scope_secret(
             &owner.seal_public,
@@ -2530,7 +2530,7 @@ mod tests {
 
     #[test]
     fn a_phrase_check_needs_every_stored_key_to_be_usable() {
-        let derived = crate::backup::cloud::crypto::derive(&[7u8; 16], "luna-test");
+        let derived = crate::backup::cloud::crypto::derive(&[7u8; 32], "luna-test");
         let good = db::UserKeys {
             user_id: "alice".into(),
             seal_public: derived.seal_public.to_vec(),

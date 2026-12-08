@@ -183,7 +183,9 @@ describe("LeftView", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Folder" }));
     fireEvent.click(await screen.findByRole("option", { name: "Archive" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete all in this view" }));
+    // Choosing a folder refetches the list; the header and its button return
+    // once the new view has loaded.
+    fireEvent.click(await screen.findByRole("button", { name: "Delete all in this view" }));
 
     const confirm = await screen.findByRole("dialog", { name: "Delete from backup?" });
     expect(within(confirm).getByText(/All 214 messages in this view/)).toBeInTheDocument();

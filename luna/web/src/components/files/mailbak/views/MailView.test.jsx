@@ -133,7 +133,7 @@ describe("MailView", () => {
     expect(await screen.findByText("Kitchen quote and timeline")).toBeInTheDocument();
     expect(screen.getByText("Pick a message")).toBeInTheDocument();
     expect(
-      screen.getByText("Only the folders you picked in settings are listed."),
+      screen.getByText("Only the folders you picked in Settings are listed."),
     ).toBeInTheDocument();
   });
 

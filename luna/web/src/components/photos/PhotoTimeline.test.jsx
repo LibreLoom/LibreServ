@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import PhotoThumb from "./PhotoThumb.jsx";
 import PhotoTimeline, { groupByDay } from "./PhotoTimeline.jsx";
+import { resetSelectMode, setSelectMode } from "./selectModeStore.js";
 
 describe("PhotoThumb animation", () => {
   it("is still on first paint and keeps its reduced-motion classes", () => {
@@ -11,7 +12,10 @@ describe("PhotoThumb animation", () => {
     const button = screen.getByRole("button", { name: "beach.jpg" });
     expect(button.className).not.toContain("animate-cascade-in");
     expect(button.className).toContain("m-press");
-    expect(button.className).toContain("m-fade");
+    // First paint is still: the fade belongs to the image arriving after its
+    // thumbnail loads, not to the cell itself.
+    expect(button.className).not.toContain("m-fade");
+    expect(button.querySelector("img").className).toContain("m-fade");
   });
 
   it("keeps every thumbnail still instead of staggering an animation delay", () => {
@@ -73,18 +77,23 @@ describe("PhotoTimeline thumbnails", () => {
     const photos = [
       { name: "p1.jpg", path: "p1.jpg", drive_id: "d1", taken_at: 1_700_000_000 },
     ];
+    // Cells read the mode from the store at event time (PhotosPage mirrors its
+    // React state there), so a bare timeline needs the store set too.
+    setSelectMode(true);
     render(
       <PhotoTimeline
         photos={photos}
-        selectMode
-        selectedKeys={new Set(["d1\0p1.jpg"])}
         onToggle={onToggle}
         onOpen={onOpen}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "p1.jpg" }));
-    expect(onToggle).toHaveBeenCalled();
-    expect(onOpen).not.toHaveBeenCalled();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "p1.jpg" }));
+      expect(onToggle).toHaveBeenCalled();
+      expect(onOpen).not.toHaveBeenCalled();
+    } finally {
+      resetSelectMode();
+    }
   });
 
   it("offers Select day when selectMode and onSelectDay are set", () => {

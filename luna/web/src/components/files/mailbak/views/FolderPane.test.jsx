@@ -38,7 +38,7 @@ describe("FolderPane", () => {
     expect(screen.queryByText("Archive")).toBeNull();
     expect(screen.getByText("12")).toBeInTheDocument();
     expect(
-      screen.getByText("Only the folders you picked in settings are listed."),
+      screen.getByText("Only the folders you picked in Settings are listed."),
     ).toBeInTheDocument();
   });
 
@@ -58,7 +58,7 @@ describe("FolderPane", () => {
     renderPane();
 
     expect(
-      await screen.findByText("Only the folders you picked in settings are listed."),
+      await screen.findByText("Only the folders you picked in Settings are listed."),
     ).toBeInTheDocument();
     expect(screen.queryByText("Inbox")).toBeNull();
   });

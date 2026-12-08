@@ -3332,47 +3332,45 @@ async fn a_form_with_two_shown_payments_takes_neither_before_stripe_is_asked() {
 
 #[tokio::test]
 async fn an_edit_keeps_the_payment_it_was_made_with_and_guests_never_see_it() {
-    let mount = tempfile::tempdir().unwrap();
-    let form = mount.path().join("trip.lunaform");
-    std::fs::write(&form, PAID_FORM).unwrap();
-    let (_dir, app, state) = test_app(mount.path());
-    let token = insert_link(&state, "trip.lunaform", crate::access::CAP_RESPOND);
+    let url = stripe_stand_in(200, intent_body("succeeded", 1250, &stub_tag()));
+    let (_m, _d, app, _state, token, form) = paid_form_with_stripe(&url, None);
 
-    // A paid response as the submit would have left it, with the edit secret
-    // the respondent holds. The store keeps only its hash.
-    let edit_secret = "edit-secret-for-a-paid-response";
-    let db = super::store::db_path_for(&form).unwrap();
-    let mut store = super::store::FormStore::open(&db).unwrap();
-    let saved = json!({ "q_1": "Ada", "p_1": "pi_saved_1" })
-        .as_object()
-        .unwrap()
-        .clone();
-    let edit_hash = blake3::hash(edit_secret.as_bytes()).to_hex().to_string();
-    store
-        .insert_paid("r_paid", &edit_hash, 1, &saved, &[], "pi_saved_1")
-        .unwrap();
-    drop(store);
+    // The browser asks for the intent first, which records the charge against
+    // this form; the respond submit and the edit both check that record.
+    let res = intent_request(&app, &token, r#"{"answers":{"q_1":"Ada"}}"#).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await["id"], STUB_PAYMENT);
 
-    // The edit sends a different payment. Luna keeps the stored one and
-    // ignores the value it was sent with, while the text answer still changes.
+    // The paid submit saves the response and hands the respondent the edit
+    // secret. The store keeps only its hash.
+    let res = submit_paid(&app, &token, "Ada").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let first = body_json(res).await;
+    let id = first["id"].as_str().unwrap().to_string();
+    let edit_secret = first["edit_token"].as_str().unwrap().to_string();
+
+    // The edit sends a different payment. Luna keeps the stored one, checks
+    // that charge against the edited price, and ignores the value it was sent
+    // with, while the text answer still changes.
     let res = call(
         &app,
         req(
             Method::POST,
             &format!("/s/{token}/respond"),
             &format!(
-                r#"{{"answers":{{"q_1":"Grace","p_1":"pi_swapped_2"}},"edit_token":"{edit_secret}","response_id":"r_paid"}}"#
+                r#"{{"answers":{{"q_1":"Grace","p_1":"pi_swapped_2"}},"edit_token":"{edit_secret}","response_id":"{id}"}}"#
             ),
         ),
     )
     .await;
     assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(body_json(res).await["id"], "r_paid");
+    assert_eq!(body_json(res).await["id"], id.as_str());
+    let db = super::store::db_path_for(&form).unwrap();
     let store = super::store::FormStore::open(&db).unwrap();
-    let rec = store.get("r_paid").unwrap().unwrap();
+    let rec = store.get(&id).unwrap().unwrap();
     assert_eq!(rec.answers["q_1"], "Grace");
-    assert_eq!(rec.answers["p_1"], "pi_saved_1");
-    assert_eq!(rec.payment_id.as_deref(), Some("pi_saved_1"));
+    assert_eq!(rec.answers["p_1"], STUB_PAYMENT);
+    assert_eq!(rec.payment_id.as_deref(), Some(STUB_PAYMENT));
     assert_eq!(store.live_count().unwrap(), 1);
 
     // The respondent's own lookup shows the text answer, not the payment id.
@@ -3394,7 +3392,7 @@ async fn an_edit_keeps_the_payment_it_was_made_with_and_guests_never_see_it() {
     );
     assert!(v.get("payment_id").is_none(), "no payment_id field: {v}");
     assert!(
-        !v.to_string().contains("pi_saved_1"),
+        !v.to_string().contains(STUB_PAYMENT),
         "the Stripe id appears nowhere in a guest lookup: {v}"
     );
 }
@@ -3903,17 +3901,16 @@ async fn a_secret_key_in_the_publishable_field_is_never_handed_out() {
     let v = body_json(res).await;
     assert!(!v.to_string().contains("sk_live"), "{v}");
 
-    // The form document the respond page loads carries no such value either.
+    // The form document the respond page loads carries no such value either,
+    // and the page refuses to show a payment form it cannot take payments with.
     let res = call(&app, req(Method::GET, &format!("/s/{token}"), "")).await;
-    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.status(), StatusCode::CONFLICT);
     let doc = body_json(res).await;
     assert!(!doc.to_string().contains("sk_live"), "{doc}");
-    assert!(
-        doc["form"]["questions"][1]["config"]
-            .get("publishableKey")
-            .is_none()
+    assert_eq!(
+        doc["error"],
+        "This form isn't ready to take payments. Ask the person who shared it to finish the Stripe setup."
     );
-    assert_eq!(doc["form"]["questions"][1]["config"]["currency"], "usd");
 
     // A real publishable key is left alone.
     let (_m2, _d2, app2, _s2, token2, _f2) = paid_doc_with_stripe(PAID_FORM, &url);

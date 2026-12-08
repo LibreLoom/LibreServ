@@ -287,7 +287,8 @@ describe("SetupPage", () => {
     await screen.findByRole("heading", { name: /Create your account/i });
     const slide = document.querySelector('[data-slot="one-shot-slide"]');
     expect(slide).toBeTruthy();
-    expect(slide).toHaveAttribute("data-animating", "false");
+    // The entrance is one shot: the slide class is dropped when it ends.
+    await waitFor(() => expect(slide).toHaveAttribute("data-animating", "false"));
   });
 
   it("drops account substep slide classes after the field entrance animation ends", async () => {

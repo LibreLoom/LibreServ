@@ -1056,11 +1056,33 @@ describe("editor modified-flag helpers", () => {
 });
 
 describe("loadEuroOfficeDocsApi", () => {
+  // jsdom under Vitest does not run a script element inserted from the DOM,
+  // while a browser runs the fetched DocsAPI body and then fires its load
+  // event. Run the body here and fire load, so the loader's wait path is real.
+  /** @type {() => void} */
+  let restoreScriptRunner = () => {};
+
   beforeEach(() => {
     vi.mocked(apiFetch).mockReset();
+    const append = document.head.appendChild.bind(document.head);
+    const spy = vi.spyOn(document.head, "appendChild").mockImplementation((node) => {
+      const out = append(node);
+      if (node instanceof HTMLScriptElement && node.textContent && !node.src) {
+        queueMicrotask(() => {
+          try {
+            (/** @type {any} */ (window)).eval(node.textContent);
+          } finally {
+            node.dispatchEvent(new Event("load"));
+          }
+        });
+      }
+      return out;
+    });
+    restoreScriptRunner = () => spy.mockRestore();
   });
 
   afterEach(() => {
+    restoreScriptRunner();
     vi.mocked(apiFetch).mockReset();
     document.querySelectorAll('script[data-luna-eurooffice="1"]').forEach((el) => el.remove());
     delete (/** @type {any} */ (window)).DocsAPI;

@@ -202,12 +202,22 @@ export async function loadEuroOfficeDocsApi(
     marker.dataset.lunaEurooffice = "1";
     document.head.appendChild(marker);
 
-    // Execute the already-fetched body synchronously (allowed by CSP
-    // `script-src 'self' 'unsafe-inline'`).
+    // Execute the already-fetched body (allowed by CSP
+    // `script-src 'self' 'unsafe-inline'`). A script element inserted from
+    // the DOM runs on a later task, not during appendChild, so wait for its
+    // load before trusting window.DocsAPI.
     const exec = document.createElement("script");
     exec.textContent = code;
     try {
-      document.head.appendChild(exec);
+      await new Promise((resolve, reject) => {
+        exec.onload = () => resolve(undefined);
+        exec.onerror = () => reject(new EuroOfficeUnavailableError());
+        document.head.appendChild(exec);
+      });
+    } catch (err) {
+      marker.remove();
+      delete w.DocsAPI;
+      throw err;
     } finally {
       exec.remove();
     }

@@ -77,7 +77,7 @@ describe("PhraseStep", () => {
     await user.click(screen.getByRole("button", { name: "Save and continue" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
     expect(sent.method).toBe("PUT");
-    expect(sent.body.words).toBe(12);
+    expect(sent.body.words).toBe(24);
     expect(sent.body.self_sealed).toBeTruthy();
   });
 });

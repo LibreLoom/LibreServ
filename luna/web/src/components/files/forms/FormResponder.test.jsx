@@ -1142,7 +1142,12 @@ describe("FormResponder payments", () => {
     await payNow();
     expect(confirmPayment).toHaveBeenCalledTimes(1);
     // The intent is asked for with the answers so far, before any card is entered.
-    expect(JSON.parse(intentCalls(fetchMock)[0][1].body)).toEqual({ answers: {} });
+    // It also carries this browser's payment session so a reload can find the
+    // intent again instead of starting a second charge.
+    expect(JSON.parse(intentCalls(fetchMock)[0][1].body)).toEqual({
+      answers: {},
+      payment_session: expect.any(String),
+    });
 
     fireEvent.click(screen.getByRole("button", { name: /Submit/i }));
     await screen.findByText(/Response submitted/i);

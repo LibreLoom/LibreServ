@@ -31,7 +31,9 @@ describe("SegmentedControl", () => {
       gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
     });
 
-    const indicator = container.querySelector('[data-slot="segmented-control-indicator"]');
+    const indicator = /** @type {HTMLElement} */ (
+      container.querySelector('[data-slot="segmented-control-indicator"]')
+    );
     // The indicator moves with the `translate` property, not `transform`, so
     // the browser can run it on the compositor. jsdom serializes the division
     // in the width calc as a multiplication by 0.25.
@@ -44,13 +46,17 @@ describe("SegmentedControl", () => {
       <SegmentedControl options={OPTIONS} value="favorites" onChange={vi.fn()} />
     );
 
-    let indicator = container.querySelector('[data-slot="segmented-control-indicator"]');
+    let indicator = /** @type {HTMLElement} */ (
+      container.querySelector('[data-slot="segmented-control-indicator"]')
+    );
     expect(indicator.style.getPropertyValue("translate")).toBe("100% 0");
 
     rerender(
       <SegmentedControl options={OPTIONS} value="places" onChange={vi.fn()} />
     );
-    indicator = container.querySelector('[data-slot="segmented-control-indicator"]');
+    indicator = /** @type {HTMLElement} */ (
+      container.querySelector('[data-slot="segmented-control-indicator"]')
+    );
     expect(indicator.style.getPropertyValue("translate")).toBe("200% 0");
   });
 

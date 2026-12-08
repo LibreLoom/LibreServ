@@ -101,6 +101,8 @@ describe("AccountStep", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Not right?" }));
 
     expect(onChange).toHaveBeenCalledWith({ provider: "generic", signin: "password" });
-    expect(await screen.findByText("We couldn't tell who hosts this mail.")).toBeTruthy();
+    // The provider was found but is wrong, so the copy points at entering the
+    // right server details rather than at a failed lookup.
+    expect(await screen.findByText("Set up your own server details.")).toBeTruthy();
   });
 });
