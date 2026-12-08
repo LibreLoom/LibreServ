@@ -24,6 +24,11 @@ function stubApi(tokenSet = true, extra = {}) {
     if (path === "/api/v1/connect/status") return json({ state: "unbound", device_token_set: tokenSet, ...extra });
     if (path === "/api/v1/connect/device-token" && method === "PUT") return json({ ok: true });
     if (path === "/api/v1/connect/device-token" && method === "DELETE") return json({ ok: true });
+    if (path === "/api/v1/connect/device-token/reveal" && method === "POST") {
+      const body = JSON.parse(init.body || "{}");
+      if (body.password === "wrong") return json({ error: "That password is wrong. The device token was not shown." }, 401);
+      return json({ device_token: TOKEN });
+    }
     return json({}, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -59,6 +64,39 @@ describe("DeviceTokenAdvanced", () => {
     await user.click(await screen.findByRole("button", { name: "Device token" }));
     expect(await screen.findByText("Set")).toBeInTheDocument();
     expect(screen.queryByText(/7K4M/)).not.toBeInTheDocument();
+  });
+
+  it("shows the saved token only after the Admin enters their password", async () => {
+    const fetchMock = stubApi(true);
+    const user = userEvent.setup();
+    renderSection();
+
+    await user.click(await screen.findByRole("button", { name: "Device token" }));
+    await user.click(await screen.findByRole("button", { name: "Show token" }));
+    const dialog = await screen.findByRole("dialog", { name: "Show device token" });
+    await user.type(within(dialog).getByLabelText("Your Luna password"), "hunter22hunter1");
+    await user.click(within(dialog).getByRole("button", { name: "Show token" }));
+
+    expect(await within(dialog).findByText("7K4M-2Q9X-R8N3-6T5W-1PZH")).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/connect/device-token/reveal",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ password: "hunter22hunter1" }) }),
+    ));
+  });
+
+  it("keeps the token hidden when the password is wrong", async () => {
+    stubApi(true);
+    const user = userEvent.setup();
+    renderSection();
+
+    await user.click(await screen.findByRole("button", { name: "Device token" }));
+    await user.click(await screen.findByRole("button", { name: "Show token" }));
+    const dialog = await screen.findByRole("dialog", { name: "Show device token" });
+    await user.type(within(dialog).getByLabelText("Your Luna password"), "wrong");
+    await user.click(within(dialog).getByRole("button", { name: "Show token" }));
+
+    expect(await within(dialog).findByText("That password is wrong. The device token was not shown.")).toBeInTheDocument();
+    expect(within(dialog).queryByText("7K4M-2Q9X-R8N3-6T5W-1PZH")).not.toBeInTheDocument();
   });
 
   it("sets the device token locally", async () => {
@@ -157,6 +195,7 @@ describe("DeviceTokenAdvanced", () => {
     expect(await screen.findByText("Set")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Replace token" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Set token" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show token" })).not.toBeInTheDocument();
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   });
 

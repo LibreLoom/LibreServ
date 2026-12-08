@@ -126,6 +126,9 @@ pub struct ConsoleSnapshot {
     pub cable_in: bool,
     pub has_default_route: bool,
     pub connect_hostname: Option<String>,
+    /// The saved Luna Connect device token, grouped for reading off the screen.
+    /// Physical access to the console already proves ownership of the Luna.
+    pub connect_token: Option<String>,
     /// User-facing problems, highest priority first. Empty means healthy.
     pub problems: Vec<String>,
 }
@@ -203,6 +206,14 @@ pub fn help_lines(snap: &ConsoleSnapshot) -> Vec<String> {
         for ip in &snap.ipv4 {
             lines.push(format!("    {ip}"));
         }
+    }
+
+    if let Some(token) = &snap.connect_token {
+        lines.push(String::new());
+        lines.push("  Device token for Luna Connect:".into());
+        lines.push(format!("    {}", console_safe(token)));
+        lines.push("  Keep this token private. Anyone at this screen can set up".into());
+        lines.push("  Luna Connect with it.".into());
     }
 
     lines.push(String::new());
@@ -473,6 +484,7 @@ pub fn snapshot(
         cable_in: net.ethernet_connected,
         has_default_route: net.has_default_route,
         connect_hostname: st.hostname,
+        connect_token: connect.device_token_grouped().ok(),
         problems,
     }
 }
@@ -488,7 +500,7 @@ mod tests {
             cable_in: true,
             has_default_route: true,
             connect_hostname: None,
-            problems: vec![],
+            ..Default::default()
         });
         assert!(text.contains("192.168.1.20"));
         assert!(text.contains("http://luna.local"));
@@ -561,6 +573,7 @@ mod tests {
             has_default_route: true,
             connect_hostname: Some("photos.luna.servers.libreloom.org".into()),
             problems: vec![crate::net::connect::CREDENTIAL_REJECTED_MSG.into()],
+            ..Default::default()
         });
         let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
@@ -572,15 +585,18 @@ mod tests {
     }
 
     #[test]
-    fn the_device_token_is_never_printed_on_the_console() {
+    fn the_device_token_is_printed_on_the_console() {
         let text = help_text(&ConsoleSnapshot {
             ipv4: vec!["192.168.1.20".into()],
             cable_in: true,
             has_default_route: true,
             connect_hostname: Some("photos.luna.servers.libreloom.org".into()),
+            connect_token: Some("7K4M-2Q9X-R8N3-6T5W-1PZH".into()),
             problems: vec![],
         });
-        assert!(!text.contains("Device token"));
+        assert!(text.contains("Device token for Luna Connect:"));
+        assert!(text.contains("7K4M-2Q9X-R8N3-6T5W-1PZH"));
+        assert!(text.contains("Keep this token private."));
         assert!(!text.contains("Verification code"));
         assert!(text.contains("photos.luna.servers.libreloom.org"));
     }

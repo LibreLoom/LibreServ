@@ -26,6 +26,11 @@ func Migrate(db *DB) error {
 	if _, err := db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate %s schema: %w", name, err)
 	}
+	// CREATE TABLE IF NOT EXISTS leaves an existing devices table alone, so an
+	// older database needs the sealed token column added in place.
+	if err := ensureDeviceSealedColumn(db); err != nil {
+		return err
+	}
 	// Checked after the schema runs: a fresh database now has the columns, while
 	// CREATE TABLE IF NOT EXISTS leaves an older luna_ids table exactly as it was.
 	if err := rejectOldLunaIdentities(db); err != nil {
@@ -33,6 +38,29 @@ func Migrate(db *DB) error {
 	}
 	if err := rejectOldSessionStepUp(db); err != nil {
 		return err
+	}
+	return nil
+}
+
+// ensureDeviceSealedColumn adds the sealed copy of a device token to a devices
+// table created before Connect kept one. A fresh database already has it.
+func ensureDeviceSealedColumn(db *DB) error {
+	var n int
+	var err error
+	if db.driver == DriverPostgres {
+		err = db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns
+WHERE table_schema = current_schema() AND table_name = 'devices' AND column_name = 'code_sealed'`).Scan(&n)
+	} else {
+		err = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'code_sealed'`).Scan(&n)
+	}
+	if err != nil {
+		return fmt.Errorf("migrate: check sealed token column: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE devices ADD COLUMN code_sealed TEXT`); err != nil {
+		return fmt.Errorf("migrate: add sealed token column: %w", err)
 	}
 	return nil
 }

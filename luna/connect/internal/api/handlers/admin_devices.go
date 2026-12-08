@@ -66,17 +66,17 @@ func (h AdminConsoleHandler) SetDeviceDomain(w http.ResponseWriter, r *http.Requ
 }
 
 func (h AdminConsoleHandler) loadDeviceDetail(deviceID string) (map[string]any, error) {
-	var id, state, name, sub, tunnelID, hint, kind, orderRef string
+	var id, state, name, sub, tunnelID, hint, sealed, kind, orderRef string
 	var accountID sql.NullString
 	var accountEmail sql.NullString
 	var lastSeen, created int64
 	err := h.DB.QueryRow(`
-SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), COALESCE(d.tunnel_id, ''), COALESCE(d.code_hint, ''),
+SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), COALESCE(d.tunnel_id, ''), COALESCE(d.code_hint, ''), COALESCE(d.code_sealed, ''),
   d.kind, COALESCE(d.order_ref, ''), d.account_id, COALESCE(a.email, ''), COALESCE(d.last_seen_at, 0), d.created_at
 FROM devices d
 LEFT JOIN accounts a ON a.id = d.account_id
 WHERE d.id = ?`, deviceID).
-		Scan(&id, &state, &name, &sub, &tunnelID, &hint, &kind, &orderRef, &accountID, &accountEmail, &lastSeen, &created)
+		Scan(&id, &state, &name, &sub, &tunnelID, &hint, &sealed, &kind, &orderRef, &accountID, &accountEmail, &lastSeen, &created)
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +110,7 @@ WHERE d.id = ?`, deviceID).
 		"tunnel_id":       tunnelID,
 		"has_tunnel":      hasTunnel,
 		"hint":            hint,
+		"can_reveal":      sealed != "",
 		"kind":            kind,
 		"status":          state,
 		"order_ref":       orderRef,
@@ -123,7 +124,7 @@ WHERE d.id = ?`, deviceID).
 	return out, nil
 }
 
-func deviceListFields(id, name, sub, tunnelID, hint, kind, orderRef string, lastSeen, created int64, state, zone string, now int64) map[string]any {
+func deviceListFields(id, name, sub, tunnelID, hint, kind, orderRef string, lastSeen, created int64, state, zone string, now int64, canReveal bool) map[string]any {
 	if state == "" {
 		state = "unbound"
 	}
@@ -141,6 +142,7 @@ func deviceListFields(id, name, sub, tunnelID, hint, kind, orderRef string, last
 		"tunnel_id":       tunnelID,
 		"has_tunnel":      hasTunnel,
 		"hint":            hint,
+		"can_reveal":      canReveal,
 		"kind":            kind,
 		"status":          state,
 		"order_ref":       orderRef,

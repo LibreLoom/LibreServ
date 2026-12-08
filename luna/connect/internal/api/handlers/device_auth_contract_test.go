@@ -245,8 +245,8 @@ func TestProvisioningOutputsOneDeviceTokenAndStoresOnlyItsHash(t *testing.T) {
 			t.Fatalf("single mint still returns %q: %v", gone, one)
 		}
 	}
-	var storedHash, storedHint string
-	if err := d.DB.QueryRow(`SELECT code_hash, code_hint FROM devices WHERE id = ?`, one["id"]).Scan(&storedHash, &storedHint); err != nil {
+	var storedHash, storedSealed, storedHint string
+	if err := d.DB.QueryRow(`SELECT code_hash, COALESCE(code_sealed,''), code_hint FROM devices WHERE id = ?`, one["id"]).Scan(&storedHash, &storedSealed, &storedHint); err != nil {
 		t.Fatal(err)
 	}
 	if storedHash != security.HashToken(security.NormalizeDeviceToken(token)) || storedHint != security.TokenHint(token) {
@@ -254,6 +254,13 @@ func TestProvisioningOutputsOneDeviceTokenAndStoresOnlyItsHash(t *testing.T) {
 	}
 	if strings.Contains(storedHash, security.NormalizeDeviceToken(token)) {
 		t.Fatal("device token stored in the clear")
+	}
+	if !strings.HasPrefix(storedSealed, security.SealedPrefix) {
+		t.Fatalf("sealed copy is not encrypted: %q", storedSealed)
+	}
+	opened, err := security.OpenString(storedSealed)
+	if err != nil || opened != security.NormalizeDeviceToken(token) {
+		t.Fatalf("sealed copy does not open to the minted token: %q err=%v", opened, err)
 	}
 
 	bulk := httptest.NewRecorder()

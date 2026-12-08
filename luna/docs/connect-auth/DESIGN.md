@@ -12,7 +12,7 @@ Backup formats, backup keys, retention, and cloud archive behavior are out of sc
 - The device token does three jobs. It **identifies** the device to Connect, it **pairs** the device to an account, and it **proves** whoever is at an off-LAN setup page holds this Luna's token.
 - The device token is **never** the ongoing credential. After pairing, Luna authenticates with the rolling `auth_token`.
 - Tokens are **minted only** by Connect staff (admin console, singly or in bulk) and by the DIY flow after its $1 card check. Nothing else mints, rotates, or replaces a token. A lost token is replaced by support minting a new one.
-- Connect stores only a **hash** of the token, so Connect cannot show it again. The token is displayed once, at the moment it is minted.
+- Connect stores a **hash** for lookup and comparison plus a **sealed copy** encrypted with the at-rest key. The token is displayed when it is minted and can be shown again only by staff who re-enter their password (step-up).
 - Pairing may happen any number of times. The token is accepted only while the device is `unbound` or has an active `pairing` attempt, and is ignored while `bound`.
 - Pairing requires a verified Connect account and a running Luna. The first valid claim wins and closes pairing.
 - An account may **reopen** pairing for a Luna that is still linked, after password step-up. Reopening keeps the account link, name, address, tunnel, and port, invalidates the current credential, and opens the same ten-minute window. A Connect-managed Luna claims it automatically.
@@ -24,6 +24,7 @@ Backup formats, backup keys, retention, and cloud archive behavior are out of sc
 - The device token survives credential refresh, unbind, reopen, and factory reset; the Connect device row survives unbind. Factory reset clears the local cloud identity, backup tables, and cloud key files, so backups after a reset start as a new identity on the account.
 - Off-LAN first-Admin setup requires the full device token, **checked by Luna against its own file**. Connect is not asked, and no separate setup grant or setup key exists.
 - An Admin may **replace or remove** the saved device token in Settings -> About -> Advanced -> Device token, in any Connect state. Both are local-only and make no Connect request: they delete the rolling credential, clear the bound and remote fields, save the state as unbound, and stop the tunnel. Connect still lists the Luna until it is unbound on the website, and the managed marker stays, so a provisioned Luna with a new token may claim an opened pairing window.
+- An Admin may **show** the saved token in that same section after re-entering their Luna password. The HDMI status screen also shows it, because physical access to the console already proves ownership. Any other read of a full token is a step-up action.
 - Physical access to a Luna is ownership. The token is not rotated on resale or handover.
 - The current one-device-per-Connect-account limit remains unchanged.
 - The old permanent-token authentication path stays removed.
@@ -148,10 +149,10 @@ Password step-up like recovery. It keeps the account link, name, subdomain, tunn
 
 A token is created in exactly two places:
 
-- **Staff:** the admin console mints unbound tokens, singly or in bulk, optionally against an order reference and kind. Each token is shown once for the `TOKENS` magazine or quick-start print.
+- **Staff:** the admin console mints unbound tokens, singly or in bulk, optionally against an order reference and kind. Each token is returned for the `TOKENS` magazine or quick-start print, and staff can show it again later with their password.
 - **DIY:** after the one-time $1 card check, the DIY flow mints one token for that account and shows it once. The account owns the device from the start.
 
-Connect stores `hash(token)` as the lookup and comparison value, with a short non-secret hint for support. There is no sealed copy, no reveal route, and no password-gated re-display. Support looks up devices by order reference or hint.
+Connect stores `hash(token)` as the lookup and comparison value, a short non-secret hint for support, and the full token sealed with `server.at_rest_key` (`code_sealed`). Support looks up devices by order reference, hint, or the Luna's address, then reveals the token for that one device by re-entering their staff password. Lists and device details never carry the token. Every read of a full token requires that step-up.
 
 ## Pairing rate limits
 
@@ -247,7 +248,7 @@ Factory reset tells the person that resetting does not unlink the Luna from Luna
 - Generic errors and persisted rate limits.
 - Rolling-token refresh, overlap, lost-response retry, and immediate unbind/revoke invalidation.
 - Token reuse across unbind and factory reset without remaining valid while bound.
-- Token minting by staff and by the DIY flow only; hash-only storage with no reveal path.
+- Token minting by staff and by the DIY flow only; hash plus sealed storage; no list or detail route carries a token; every reveal requires a password step-up.
 - Local-only token replacement in Advanced.
 - Factory reset keeping the rolling credential, `connect.json`, and the device token while clearing local data.
 - Off-LAN first-Admin refusal without the token, refusal with a wrong token, success with the correct token, and no fallback to the auth token.

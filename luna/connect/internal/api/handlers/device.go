@@ -350,16 +350,21 @@ func itoa(n int) string {
 	return string(b[i:])
 }
 
-// insertDeviceIdentity mints a factory or DIY device token. Only its hash and a
-// short non-secret hint are stored, so the token is returned here once and
-// Connect can never show it again.
+// insertDeviceIdentity mints a factory or DIY device token. Its hash is the
+// lookup value, a short non-secret hint is kept for support, and the full token
+// is sealed with the at-rest key so staff can show it again after a password
+// step-up. The token is also returned here so the minting screen can print it.
 func insertDeviceIdentity(db deviceExecer, kind, orderRef string) (id, token string, err error) {
 	token = security.DeviceToken()
+	sealed, err := security.SealString(token)
+	if err != nil {
+		return "", "", err
+	}
 	id = security.NewID("dev")
 	_, err = db.Exec(`INSERT INTO devices (
- id, code_hash, code_hint, state, kind, order_ref, local_port, created_at
-) VALUES (?, ?, ?, 'unbound', ?, ?, 8090, ?)`,
-		id, security.HashToken(token), security.TokenHint(token), kind, nullIfEmpty(orderRef), time.Now().Unix())
+ id, code_hash, code_sealed, code_hint, state, kind, order_ref, local_port, created_at
+) VALUES (?, ?, ?, ?, 'unbound', ?, ?, 8090, ?)`,
+		id, security.HashToken(token), sealed, security.TokenHint(token), kind, nullIfEmpty(orderRef), time.Now().Unix())
 	if err != nil {
 		return "", "", err
 	}

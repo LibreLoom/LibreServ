@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import AdminTokensPage from "./AdminTokensPage.jsx";
 
@@ -67,7 +67,7 @@ describe("AdminTokensPage", () => {
     );
     expect(screen.getByTestId("admin-layout")).toBeTruthy();
     expect(screen.getByTestId("device-tokens-table")).toBeTruthy();
-    expect(screen.getByText(/Each token is shown once/i)).toBeTruthy();
+    expect(screen.getByText(/Every token is saved/i)).toBeTruthy();
     expect(screen.getByText(/Each TOKENS line is one device token/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: /New token/i })).toBeTruthy();
     expect(screen.getByTestId("bulk-tokens")).toBeTruthy();
@@ -83,15 +83,32 @@ describe("AdminTokensPage", () => {
     expect(screen.getByText(/Showing 1–2 of 2 devices/i)).toBeTruthy();
   });
 
-  it("shows a newly minted token once, with no way to reveal it later", async () => {
+  it("shows a newly minted token and keeps a copy staff can reveal later", async () => {
     render(<MemoryRouter><AdminTokensPage /></MemoryRouter>);
     await screen.findByText("7K4M-…");
     adminApiMock.mockResolvedValueOnce({ device_token: "12345678-9ABC-DEFG-HJKM".replace(/-/g, "").slice(0, 20) });
     fireEvent.click(screen.getByRole("button", { name: /New token/i }));
     expect(await screen.findByText("1234-5678-9ABC-DEFG-HJKM")).toBeTruthy();
-    expect(screen.getByText(/cannot show this token again/i)).toBeTruthy();
+    expect(screen.getByText(/Staff can show it again from the token list/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Copy device token/i })).toBeTruthy();
     expect(adminApiMock.mock.calls.some(([path]) => String(path).includes("reveal"))).toBe(false);
+  });
+
+  it("reveals a saved token only after the staff password", async () => {
+    render(<MemoryRouter><AdminTokensPage /></MemoryRouter>);
+    await screen.findByText("7K4M-…");
+    const row = screen.getAllByTestId("device-token-reveal")[0];
+    fireEvent.click(within(row).getByRole("button", { name: /Show token/i }));
+    fireEvent.change(within(row).getByLabelText(/Staff password/i), { target: { value: "password1234" } });
+    adminApiMock.mockResolvedValueOnce({ device_token: "7K4M2Q9XR8N36T5W1PZH" });
+    fireEvent.click(within(row).getByRole("button", { name: /Show token/i }));
+
+    expect(await screen.findByText("7K4M-2Q9X-R8N3-6T5W-1PZH")).toBeTruthy();
+    expect(adminApiMock).toHaveBeenCalledWith("/admin/device-codes/dev_1/reveal", {
+      method: "POST",
+      body: JSON.stringify({ password: "password1234" }),
+      cache: "no-store",
+    });
   });
 
   it("sends the order reference when minting and shows a bulk list once", async () => {

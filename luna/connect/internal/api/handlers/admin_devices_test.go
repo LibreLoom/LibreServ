@@ -47,6 +47,9 @@ VALUES ('acct_tunnel', 'tunnel@b.co', 'x', 1, 'active', 1, ?)`, now)
 	if dev["device_hostname"] != "mybox.luna.servers.libreloom.org" {
 		t.Fatalf("hostname: %v", dev["device_hostname"])
 	}
+	if dev["can_reveal"] != true {
+		t.Fatalf("can_reveal: %v", dev["can_reveal"])
+	}
 }
 
 func TestAdminRegenerateTunnel(t *testing.T) {
@@ -177,10 +180,13 @@ VALUES ('acct_view', 'view@b.co', 'x', 0, 'none', 1, ?)`, now)
 	if _, has := body["code"]; has {
 		t.Fatalf("device detail must not ship the full token: %v", body["code"])
 	}
-	for _, leaked := range []string{"device_token", "device_uid", "verification_code", "can_reveal", "device_code_prefix"} {
+	for _, leaked := range []string{"device_token", "device_uid", "verification_code", "code_sealed", "device_code_prefix"} {
 		if _, has := body[leaked]; has {
 			t.Fatalf("device detail has %q: %v", leaked, body)
 		}
+	}
+	if body["can_reveal"] != true {
+		t.Fatalf("minted device should be revealable: %v", body)
 	}
 	hint, _ := body["hint"].(string)
 	if hint != security.TokenHint(token) {

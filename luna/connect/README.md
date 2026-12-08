@@ -42,15 +42,16 @@ from bot challenges in production. Reproduce locally with
 ## Device tokens
 
 The device token lives in Settings -> About -> Advanced -> **Device token** and is one 20-character Crockford token,
-stored ungrouped in `device-token` on Luna with mode `0600`. The rolling
+stored ungrouped in `device-token` on Luna with mode `0600`. An Admin can show it there after entering their Luna password, and the HDMI status screen shows it too. The rolling
 `auth_token` is stored separately in `connect-credential` with mode `0600` and is
 never shown to a user. The old permanent-token files, `device-uid`,
 `pairing-code`, and `first_user_secret` are removed.
 
 Only Connect staff (admin console) and the DIY flow (after its $1 card check)
 mint tokens, and nothing rotates or re-mints one. Connect stores a hash of the
-token plus a short hint for support, so it cannot show a token again; the token
-is displayed once, when it is minted.
+token for lookup, a short hint for support, and a sealed copy encrypted with the
+at-rest key. Staff show that copy when they need it, one device at a time, after
+re-entering their password.
 
 The token is accepted only while the device is unbound or has an active pairing
 attempt, and pairing can repeat. The first valid claim wins and closes pairing.
@@ -125,9 +126,11 @@ mints one after its payment step. Each `TOKENS` line is exactly one field:
 The installer writes it to `device-token`. The printable quick-start shows it,
 and it also unlocks remote first-Admin setup (Luna checks it locally).
 
-Connect keeps only a hash, so support looks up devices by order reference or the
-token's hint, never by the token itself. Never log a device token. A lost token
-is replaced by staff minting a new one.
+Connect keeps a hash for lookup and a sealed copy for support. Support finds a
+device by order reference, hint, or address, then reveals that one token by
+re-entering their staff password (step-up). Lists and details never carry the
+token. Never log a device token. A lost token is replaced by staff minting a new
+one.
 
 Staff admin: first account via `/admin/seed` (loopback, or `auth.admin_seed_token` + `X-Seed-Token`), then `/admin/login`. Console: Dashboard, Devices, Device tokens, Accounts, Connections, Security.
 

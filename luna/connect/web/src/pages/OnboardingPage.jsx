@@ -1219,7 +1219,7 @@ export default function OnboardingPage() {
         <p className="text-muted-foreground text-sm leading-relaxed mb-5 text-pretty">
           {path === "diy"
             ? diyGenerated
-              ? <>Copy this device token now, because Luna Connect cannot show it again. Enter it on Luna in <PathTrail steps={["Settings", "Luna Connect", "Device token"]} />, then select Pair Luna here.</>
+              ? <>Copy this device token now, then enter it on Luna in <PathTrail steps={["Settings", "Luna Connect", "Device token"]} /> and select Pair Luna here. Staff can show it again if you lose it.</>
               : "Enter the device token you saved for this Luna."
             : "Enter the device token from the card in Luna's box."}
         </p>

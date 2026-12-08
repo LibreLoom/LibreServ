@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/auth"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
 
@@ -50,15 +51,18 @@ VALUES ('acct_1', 'a@b.co', 'x', 0, 'none', 1, ?)`, time.Now().Unix())
 		t.Fatalf("expected tokens, got %v", tokBody)
 	}
 	row, _ := tokens[0].(map[string]any)
-	// Connect keeps only a hash of the token, so no list row can carry it or
-	// offer to reveal it.
+	// The list carries a hint and says whether a step-up reveal is possible,
+	// never the token itself.
 	if strings.Contains(rec2.Body.String(), token) {
 		t.Fatalf("list leaked the full device token: %v", row)
 	}
-	for _, leaked := range []string{"code", "device_token", "device_uid", "verification_code", "can_reveal", "device_code_prefix"} {
+	for _, leaked := range []string{"code", "device_token", "device_uid", "verification_code", "code_sealed", "device_code_prefix"} {
 		if _, has := row[leaked]; has {
 			t.Fatalf("list row has %q: %v", leaked, row)
 		}
+	}
+	if row["can_reveal"] != true {
+		t.Fatalf("a minted token should be revealable: %v", row)
 	}
 	if row["hint"] != security.TokenHint(token) {
 		t.Fatalf("hint %v want %v", row["hint"], security.TokenHint(token))
@@ -166,6 +170,92 @@ VALUES ('acct_search', 'tester@example.com', 'x', 0, 'none', 1, ?)`, now)
 	}
 
 	_ = id2
+}
+
+func insertAdminForReveal(t *testing.T, d Deps, email, password string) string {
+	t.Helper()
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "admin_reveal"
+	now := time.Now().Unix()
+	if _, err := d.DB.Exec(`INSERT INTO admin_accounts (id, email, password_hash, name, totp_enabled, is_active, created_at, updated_at)
+VALUES (?, ?, ?, 'Staff', 0, 1, ?, ?)`, id, email, hash, now, now); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func revealDeviceTokenRequest(h AdminConsoleHandler, adminID, deviceID, password string) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(map[string]string{"password": password})
+	req := httptest.NewRequest(http.MethodPost, "/admin/device-codes/"+deviceID+"/reveal", strings.NewReader(string(body)))
+	req = withChiParam(req, "codeID", deviceID)
+	req = req.WithContext(WithAdminID(req.Context(), adminID))
+	rec := httptest.NewRecorder()
+	h.RevealDeviceToken(rec, req)
+	return rec
+}
+
+func TestRevealDeviceTokenNeedsStaffPassword(t *testing.T) {
+	d := testDeps(t)
+	h := AdminConsoleHandler{Deps: d}
+	adminID := insertAdminForReveal(t, d, "staff@example.com", "password1234")
+	id, token, err := insertDeviceIdentity(d.DB, "official", "order-reveal")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := revealDeviceTokenRequest(h, adminID, id, "password1234")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reveal %d %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("reveal cache control %q", got)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body["device_token"] != security.GroupCrockford(token) {
+		t.Fatalf("revealed token %v", body["device_token"])
+	}
+	if strings.Contains(rec.Body.String(), token) {
+		t.Fatalf("reveal returned the ungrouped token: %s", rec.Body.String())
+	}
+
+	rec = revealDeviceTokenRequest(h, adminID, id, "not-the-password-1")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("wrong password %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), security.GroupCrockford(token)) {
+		t.Fatalf("wrong password returned the token: %s", rec.Body.String())
+	}
+	var count int
+	if err := d.DB.QueryRow(`SELECT count FROM guess_attempts WHERE key = ?`, signInAccountKey("admin", "staff@example.com")).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("admin sign-in bucket count=%d err=%v", count, err)
+	}
+}
+
+func TestRevealDeviceTokenRefusesEmptyPasswordAndLegacyRows(t *testing.T) {
+	d := testDeps(t)
+	h := AdminConsoleHandler{Deps: d}
+	adminID := insertAdminForReveal(t, d, "staff2@example.com", "password1234")
+
+	if rec := revealDeviceTokenRequest(h, adminID, "dev_missing", "password1234"); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing device %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := revealDeviceTokenRequest(h, adminID, "dev_missing", ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty password %d %s", rec.Code, rec.Body.String())
+	}
+
+	now := time.Now().Unix()
+	if _, err := d.DB.Exec(`INSERT INTO devices (id, code_hash, code_hint, kind, local_port, created_at)
+VALUES ('dev_legacy', 'hash-legacy', '…ABCD', 'official', 8090, ?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	rec := revealDeviceTokenRequest(h, adminID, "dev_legacy", "password1234")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("legacy row %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestAccountsPaginationAndSearch(t *testing.T) {

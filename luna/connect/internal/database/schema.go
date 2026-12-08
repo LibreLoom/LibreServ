@@ -30,9 +30,11 @@ CREATE INDEX IF NOT EXISTS idx_email_tokens_account ON email_tokens(account_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_email_tokens_one_purpose ON email_tokens(account_id, purpose);
 CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY,
-  -- code_hash is the SHA-256 of the normalized device token. The token itself
-  -- is never stored; code_hint is a short non-secret suffix for support.
+  -- code_hash is the SHA-256 lookup value. code_sealed is the full token,
+  -- encrypted with the at-rest key, so staff can show it again after a
+  -- password step-up. code_hint is a short non-secret suffix for support.
   code_hash TEXT NOT NULL UNIQUE,
+  code_sealed TEXT,
   code_hint TEXT,
   state TEXT NOT NULL DEFAULT 'unbound',
   auth_token_hash TEXT,
@@ -261,9 +263,11 @@ CREATE INDEX IF NOT EXISTS idx_email_tokens_account ON email_tokens(account_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_email_tokens_one_purpose ON email_tokens(account_id, purpose);
 CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY,
-  -- code_hash is the SHA-256 of the normalized device token. The token itself
-  -- is never stored; code_hint is a short non-secret suffix for support.
+  -- code_hash is the SHA-256 lookup value. code_sealed is the full token,
+  -- encrypted with the at-rest key, so staff can show it again after a
+  -- password step-up. code_hint is a short non-secret suffix for support.
   code_hash TEXT NOT NULL UNIQUE,
+  code_sealed TEXT,
   code_hint TEXT,
   state TEXT NOT NULL DEFAULT 'unbound',
   auth_token_hash TEXT,

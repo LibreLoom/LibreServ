@@ -7,6 +7,7 @@ import ShakeTarget from "../components/ui/shake-target.jsx";
 import { Label } from "../components/ui/label.jsx";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../components/ui/card.jsx";
 import { PaginationControls } from "../components/ui/pagination.jsx";
+import DeviceTokenReveal from "../components/DeviceTokenReveal.jsx";
 import TokenReveal from "../components/TokenReveal.jsx";
 import { normalizeDeviceToken } from "../lib/devicePairing.js";
 import { adminApi } from "../context/AdminAuthContext.jsx";
@@ -168,7 +169,7 @@ export default function AdminTokensPage() {
       <Card className="mb-6">
         <CardHeader>
           <CardTitle>Single device token</CardTitle>
-          <CardDescription>Create one for a retail box or support. Each token is shown once, so find a device later by its order reference or hint.</CardDescription>
+          <CardDescription>Create one for a retail box or support. Every token is saved, so find a device by its order reference or hint, then show the token with your password.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="max-w-xs">
@@ -213,7 +214,7 @@ export default function AdminTokensPage() {
         <CardHeader>
           <CardTitle>Bulk factory tokens</CardTitle>
           <CardDescription>
-            Create up to 500 for the installer USB. Each TOKENS line is one device token, and the list is shown only once.
+            Create up to 500 for the installer USB. Each TOKENS line is one device token; the file is shown once, and every token stays in the list below.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -358,7 +359,7 @@ export default function AdminTokensPage() {
                 <thead className="bg-card border-b border-border">
                   <tr className="text-left font-mono text-xs text-muted-foreground">
                     <th className="px-3 py-2">Order reference</th>
-                    <th className="px-3 py-2">Token hint</th>
+                    <th className="px-3 py-2">Device token</th>
                     <th className="px-3 py-2 whitespace-nowrap">Kind</th>
                     <th className="px-3 py-2 whitespace-nowrap">Status</th>
                     <th className="px-3 py-2">Account</th>
@@ -374,7 +375,11 @@ export default function AdminTokensPage() {
                         <span className="font-mono break-all">{r.order_ref || "None"}</span>
                       </td>
                       <td className="px-3 py-2">
-                        <span className="font-mono break-all">{r.hint || "None"}</span>
+                        <DeviceTokenReveal
+                          deviceId={r.id}
+                          hint={r.hint}
+                          canReveal={r.can_reveal !== false}
+                        />
                       </td>
                       <td className="px-3 py-2 whitespace-nowrap">
                         <Badge variant="outline">{kindLabel(r.kind)}</Badge>

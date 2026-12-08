@@ -14,15 +14,25 @@ struct DeviceTokenBody {
     device_token: String,
 }
 
+#[derive(Deserialize)]
+struct DeviceTokenRevealBody {
+    password: String,
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/connect/status", get(status))
         // The device token identifies and pairs this Luna; it is never a
         // bearer credential. PUT sets or replaces it locally without asking
-        // Connect; nothing reads it back (status only says whether it is set).
+        // Connect; status only says whether it is set. A full read needs an
+        // Admin's password, so a stolen session cannot read it.
         .route(
             "/api/v1/connect/device-token",
             axum::routing::put(save_device_token).delete(remove_device_token),
+        )
+        .route(
+            "/api/v1/connect/device-token/reveal",
+            axum::routing::post(reveal_device_token),
         )
 }
 
@@ -136,6 +146,48 @@ async fn remove_device_token(
         })?
         .map_err(map_connect_err)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Read back the saved device token for the settings screen. An Admin must
+/// re-enter their current password first, so a stolen session cannot read it.
+async fn reveal_device_token(
+    State(state): State<AppState>,
+    current: Option<Extension<crate::auth::CurrentUser>>,
+    Json(body): Json<DeviceTokenRevealBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(Extension(user)) = current else {
+        return Err(json_error(
+            StatusCode::UNAUTHORIZED,
+            "Sign in as an Admin to see the device token.",
+        ));
+    };
+    if user.role != "admin" {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "Only an Admin can see the device token.",
+        ));
+    }
+    if body.password.trim().is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Type your current password to see the device token.",
+        ));
+    }
+    crate::api::auth::confirm_password(
+        &state,
+        &user,
+        &body.password,
+        "That password is wrong. The device token was not shown.",
+    )
+    .await?;
+    let token = state.connect.device_token_grouped().map_err(|_| {
+        json_error(
+            StatusCode::NOT_FOUND,
+            "This Luna has no device token saved.",
+        )
+    })?;
+    tracing::info!(user = %user.username, "device token shown to an Admin");
+    Ok(Json(json!({ "device_token": token })))
 }
 
 fn map_connect_err(err: ConnectError) -> (StatusCode, Json<Value>) {
@@ -359,6 +411,67 @@ mod tests {
                 0o600
             );
         }
+    }
+
+    #[tokio::test]
+    async fn revealing_the_device_token_needs_the_admin_password() {
+        let h = harness(true);
+        h.state.connect.set_device_token(TOKEN).unwrap();
+        let (status, body) = send(
+            &h,
+            Method::POST,
+            "/api/v1/connect/device-token/reveal",
+            h.admin.as_deref(),
+            Some(json!({ "password": PASSWORD })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["device_token"], GROUPED);
+
+        let (status, _) = send(
+            &h,
+            Method::POST,
+            "/api/v1/connect/device-token/reveal",
+            h.admin.as_deref(),
+            Some(json!({ "password": "not-the-password-1" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn only_an_admin_can_reveal_the_device_token() {
+        let h = harness(true);
+        h.state.connect.set_device_token(TOKEN).unwrap();
+        for token in [h.member.as_deref(), None] {
+            let (status, body) = send(
+                &h,
+                Method::POST,
+                "/api/v1/connect/device-token/reveal",
+                token,
+                Some(json!({ "password": PASSWORD })),
+            )
+            .await;
+            assert!(
+                status == StatusCode::FORBIDDEN || status == StatusCode::UNAUTHORIZED,
+                "{status} {body}"
+            );
+            assert!(!body.to_string().contains(TOKEN));
+        }
+    }
+
+    #[tokio::test]
+    async fn revealing_an_unsaved_device_token_is_not_found() {
+        let h = harness(true);
+        let (status, body) = send(
+            &h,
+            Method::POST,
+            "/api/v1/connect/device-token/reveal",
+            h.admin.as_deref(),
+            Some(json!({ "password": PASSWORD })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     }
 
     #[tokio::test]

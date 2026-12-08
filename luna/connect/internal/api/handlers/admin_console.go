@@ -13,6 +13,7 @@ import (
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/billing"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/config"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
 
 type AdminConsoleHandler struct {
@@ -84,7 +85,7 @@ func (h AdminConsoleHandler) Devices(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.DB.Query(`
 SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), d.account_id, COALESCE(a.email, ''), d.created_at,
-  COALESCE(d.code_hint, ''), d.kind, COALESCE(d.last_seen_at, 0)
+  COALESCE(d.code_hint, ''), COALESCE(d.code_sealed, ''), d.kind, COALESCE(d.last_seen_at, 0)
 FROM devices d
 LEFT JOIN accounts a ON a.id = d.account_id
 ORDER BY d.created_at DESC
@@ -98,10 +99,10 @@ LIMIT ? OFFSET ?`, limit, offset)
 	now := time.Now().Unix()
 	list := make([]map[string]any, 0)
 	for rows.Next() {
-		var id, state, name, sub, email, hint, kind string
+		var id, state, name, sub, email, hint, sealed, kind string
 		var accountID sql.NullString
 		var created, lastSeen int64
-		if err := rows.Scan(&id, &state, &name, &sub, &accountID, &email, &created, &hint, &kind, &lastSeen); err != nil {
+		if err := rows.Scan(&id, &state, &name, &sub, &accountID, &email, &created, &hint, &sealed, &kind, &lastSeen); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Could not list devices.")
 			return
 		}
@@ -122,6 +123,7 @@ LIMIT ? OFFSET ?`, limit, offset)
 			"account_id":    acctID,
 			"account_email": email,
 			"code_hint":     hint,
+			"can_reveal":    sealed != "",
 			"kind":          kind,
 			"last_seen_at":  lastSeen,
 			"online":        state == "bound" && lastSeen > 0 && now-lastSeen <= OnlineWithinSec,
@@ -312,7 +314,7 @@ func (h AdminConsoleHandler) AddAccountCredit(w http.ResponseWriter, r *http.Req
 
 func (h AdminConsoleHandler) listAccountDevices(accountID string) ([]map[string]any, error) {
 	rows, err := h.DB.Query(`
-SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), COALESCE(d.tunnel_id, ''), COALESCE(d.code_hint, ''), d.kind,
+SELECT d.id, COALESCE(d.state, 'unbound'), COALESCE(d.name, ''), COALESCE(d.subdomain, ''), COALESCE(d.tunnel_id, ''), COALESCE(d.code_hint, ''), COALESCE(d.code_sealed, ''), d.kind,
   COALESCE(d.last_seen_at, 0), d.created_at, COALESCE(d.order_ref, '')
 FROM devices d
 WHERE d.account_id = ?
@@ -326,12 +328,12 @@ ORDER BY d.created_at DESC`, accountID)
 	now := time.Now().Unix()
 	list := make([]map[string]any, 0)
 	for rows.Next() {
-		var id, state, name, sub, tunnelID, hint, kind, orderRef string
+		var id, state, name, sub, tunnelID, hint, sealed, kind, orderRef string
 		var lastSeen, created int64
-		if err := rows.Scan(&id, &state, &name, &sub, &tunnelID, &hint, &kind, &lastSeen, &created, &orderRef); err != nil {
+		if err := rows.Scan(&id, &state, &name, &sub, &tunnelID, &hint, &sealed, &kind, &lastSeen, &created, &orderRef); err != nil {
 			return nil, err
 		}
-		list = append(list, deviceListFields(id, name, sub, tunnelID, hint, kind, orderRef, lastSeen, created, state, zone, now))
+		list = append(list, deviceListFields(id, name, sub, tunnelID, hint, kind, orderRef, lastSeen, created, state, zone, now, sealed != ""))
 	}
 	return list, nil
 }
@@ -346,7 +348,7 @@ func (h AdminConsoleHandler) DeviceCodes(w http.ResponseWriter, r *http.Request)
 
 	query := `
 SELECT d.id, d.kind, COALESCE(d.state, 'unbound'),
-  COALESCE(d.code_hint, ''), d.account_id, COALESCE(a.email, ''), COALESCE(d.subdomain, ''), COALESCE(d.order_ref, ''), d.created_at
+  COALESCE(d.code_hint, ''), COALESCE(d.code_sealed, ''), d.account_id, COALESCE(a.email, ''), COALESCE(d.subdomain, ''), COALESCE(d.order_ref, ''), d.created_at
 FROM devices d
 LEFT JOIN accounts a ON a.id = d.account_id
 WHERE 1=1`
@@ -386,10 +388,10 @@ WHERE 1=1`
 	zone := config.C.Server.PublicZone
 	list := make([]map[string]any, 0)
 	for rows.Next() {
-		var id, kind, status, hint, email, subdomain, orderRef string
+		var id, kind, status, hint, sealed, email, subdomain, orderRef string
 		var accountID sql.NullString
 		var created int64
-		if err := rows.Scan(&id, &kind, &status, &hint, &accountID, &email, &subdomain, &orderRef, &created); err != nil {
+		if err := rows.Scan(&id, &kind, &status, &hint, &sealed, &accountID, &email, &subdomain, &orderRef, &created); err != nil {
 			JSONError(w, http.StatusInternalServerError, "Could not list device identities.")
 			return
 		}
@@ -412,6 +414,9 @@ WHERE 1=1`
 			"order_ref":       orderRef,
 			"created_at":      created,
 			"can_revoke":      status == "unbound",
+			// Never ship the token itself in a list. A row that can be revealed
+			// needs a staff password step-up for that one device.
+			"can_reveal": sealed != "",
 		}
 		list = append(list, item)
 	}
@@ -427,6 +432,64 @@ WHERE 1=1`
 		out["pagination"] = buildListPage(limit, offset, len(list), &totalPtr)
 	}
 	JSON(w, http.StatusOK, out)
+}
+
+// revealWrongPassword is the answer when the staff step-up password is wrong.
+const revealWrongPassword = "That password is wrong. The device token was not shown."
+
+// RevealDeviceToken opens the sealed copy of one device token after a staff
+// password step-up. Every read of a full token goes through here; the list and
+// detail routes carry only a hint and whether revealing is possible.
+func (h AdminConsoleHandler) RevealDeviceToken(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	adminID := AdminIDFrom(r.Context())
+	if adminID == "" {
+		JSONError(w, http.StatusForbidden, "Sign in with a staff account to see this device token.")
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" {
+		JSONError(w, http.StatusBadRequest, "Enter your staff password to see this device token.")
+		return
+	}
+	if status, message := verifyAdminPassword(h.DB, r, adminID, req.Password, revealWrongPassword); status != 0 {
+		JSONError(w, status, message)
+		return
+	}
+	id := strings.TrimSpace(chi.URLParam(r, "codeID"))
+	if id == "" {
+		JSONError(w, http.StatusBadRequest, "Device id is required.")
+		return
+	}
+	var hint, sealed string
+	err := h.DB.QueryRowContext(r.Context(),
+		`SELECT COALESCE(code_hint,''), COALESCE(code_sealed,'') FROM devices WHERE id = ?`, id).
+		Scan(&hint, &sealed)
+	if err == sql.ErrNoRows {
+		JSONError(w, http.StatusNotFound, "That device identity was not found.")
+		return
+	}
+	if err != nil {
+		JSONError(w, http.StatusInternalServerError, "Could not read this device token. Try again.")
+		return
+	}
+	if sealed == "" {
+		JSONError(w, http.StatusConflict, "This device token was created before Luna Connect kept a readable copy. Mint a new token for this Luna.")
+		return
+	}
+	token, err := security.OpenString(sealed)
+	norm := security.NormalizeDeviceToken(token)
+	if err != nil || !security.IsDeviceTokenShape(norm) {
+		JSONError(w, http.StatusInternalServerError, "Could not read this device token. Try again.")
+		return
+	}
+	slog.Info("device token revealed by staff", "admin_id", adminID, "device_id", id)
+	JSON(w, http.StatusOK, map[string]any{
+		"device_token": security.GroupCrockford(norm),
+		"hint":         hint,
+	})
 }
 
 func (h AdminConsoleHandler) RevokeDeviceCode(w http.ResponseWriter, r *http.Request) {

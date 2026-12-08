@@ -23,6 +23,11 @@ const putJson = (path, body = {}) => window.fetch(path, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
 });
+const postJson = (path, body = {}) => window.fetch(path, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
 
 afterEach(() => {
   window.fetch = originalFetch;
@@ -107,6 +112,30 @@ describe("fake device token writes", () => {
     const status = await (await window.fetch("/api/v1/connect/status")).json();
     expect(status).toMatchObject({ state: "unbound", connect_active: false, paired: false, device_token_set: true });
     expect(status).not.toHaveProperty("connect_error");
+  });
+});
+
+describe("fake POST /api/v1/connect/device-token/reveal", () => {
+  it("shows the saved token after the Admin's password", async () => {
+    startFake((w) => {
+      w.connect = { state: "unbound", device_token: TOKEN };
+    });
+
+    const response = await postJson("/api/v1/connect/device-token/reveal", { password: "hunter22hunter1" });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ device_token: "7K4M-2Q9X-R8N3-6T5W-1PZH" });
+  });
+
+  it("refuses a wrong password", async () => {
+    startFake((w) => {
+      w.connect = { state: "unbound", device_token: TOKEN };
+    });
+
+    const response = await postJson("/api/v1/connect/device-token/reveal", { password: "wrong" });
+
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toContain(TOKEN);
   });
 });
 

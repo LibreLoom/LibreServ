@@ -5,6 +5,7 @@ import { Button } from "../components/ui/button.jsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card.jsx";
 import { Input } from "../components/ui/input.jsx";
 import { PaginationControls } from "../components/ui/pagination.jsx";
+import DeviceTokenReveal from "../components/DeviceTokenReveal.jsx";
 import { adminApi } from "../context/AdminAuthContext.jsx";
 import { ChevronDown, ChevronUp, ExternalLink, RefreshCw, Search, Shield, Trash2, Users, Wallet, X } from "lucide-react";
 
@@ -310,8 +311,14 @@ function LinkedLunaRow({ device, onRefresh }) {
                 <dd className="font-mono break-all text-right">{detail.order_ref || device.order_ref || "None"}</dd>
               </div>
               <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">Token hint</dt>
-                <dd className="font-mono break-all text-right">{detail.hint || device.hint || "None"}</dd>
+                <dt className="text-muted-foreground">Device token</dt>
+                <dd className="text-right">
+                  <DeviceTokenReveal
+                    deviceId={device.id}
+                    hint={detail.hint || device.hint}
+                    canReveal={(detail.can_reveal ?? device.can_reveal) !== false}
+                  />
+                </dd>
               </div>
               <div className="flex justify-between gap-4">
                 <dt className="text-muted-foreground">Status</dt>

@@ -14,6 +14,10 @@ const normalizeDeviceToken = (value) => String(value || "")
   .toUpperCase()
   .replace(/[IL]/g, "1")
   .replace(/O/g, "0");
+const groupDeviceToken = (value) => {
+  const token = normalizeDeviceToken(value);
+  return /^[0-9A-HJKMNP-TV-Z]{20}$/.test(token) ? token.match(/.{4}/g).join("-") : "";
+};
 const fakeConnectState = (world) => CONNECT_STATES.has(world.connect?.state)
   ? world.connect.state
   : world.connect?.paired ? "bound" : "unbound";
@@ -87,6 +91,14 @@ put("/api/v1/connect/device-token", ({ world, user, body }) => {
   world.connect = { ...world.connect, device_token: token, managed: true };
   if (changed) clearConnectLink(world);
   return { ok: true, message: "Luna will use this device token to pair with Luna Connect. Keep this page open." };
+});
+
+post("/api/v1/connect/device-token/reveal", ({ world, user, body }) => {
+  if (world.users.length > 0 && !isAdmin(user)) return fail(403, "Only an Admin can see the device token.");
+  if (body?.password === "wrong" || !body?.password) return fail(401, "That password is wrong. The device token was not shown.");
+  const token = groupDeviceToken(world.connect?.device_token);
+  if (!token) return fail(404, "This Luna has no device token saved.");
+  return { device_token: token };
 });
 
 del("/api/v1/connect/device-token", ({ world, user }) => {

@@ -200,6 +200,7 @@ func (s *Server) routes() {
 			r.With(handlers.LimitJSONBody).Post("/admin/accounts/{accountID}/credits", console.AddAccountCredit)
 			r.Delete("/admin/accounts/{accountID}", console.DeleteAccount)
 			r.Get("/admin/device-codes", console.DeviceCodes)
+			r.With(handlers.LimitJSONBody).Post("/admin/device-codes/{codeID}/reveal", console.RevealDeviceToken)
 			r.Post("/admin/device-codes", onb.AdminMint)
 			r.With(handlers.LimitJSONBody).Post("/admin/device-codes/bulk", onb.AdminMintBulk)
 			r.Delete("/admin/device-codes/{codeID}", console.RevokeDeviceCode)

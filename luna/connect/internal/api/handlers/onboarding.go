@@ -26,7 +26,7 @@ func (h OnboardingHandler) Backups(w http.ResponseWriter, r *http.Request) {
 }
 
 // MintDIY creates one unbound DIY device token after the $1 human check. The
-// token is shown once; Connect keeps only its hash.
+// token is returned here and kept sealed so staff can show it again.
 func (h OnboardingHandler) MintDIY(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	acct, ok := AccountFrom(r.Context())
@@ -54,7 +54,7 @@ func (h OnboardingHandler) MintDIY(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusCreated, map[string]any{
 		"device_id":    id,
 		"device_token": security.GroupCrockford(token),
-		"message":      "Save this device token now. It is shown only once. Enter it on Luna, then pair it on this website.",
+		"message":      "Save this device token now, then enter it on Luna and pair it on this website. Staff can show it again if you lose it.",
 	})
 }
 
@@ -88,7 +88,7 @@ func (h OnboardingHandler) AdminMint(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusCreated, map[string]any{
 			"id":           out[0].ID,
 			"device_token": out[0].Token,
-			"message":      "Print this device token on the quick-start card. It is shown only once.",
+			"message":      "Print this device token on the quick-start card. Staff can show it again from the token list with their password.",
 		})
 		return
 	}
@@ -118,7 +118,7 @@ func (h OnboardingHandler) AdminMintBulk(w http.ResponseWriter, r *http.Request)
 		"filename": "TOKENS",
 		"tokens":   lines,
 		"count":    len(lines),
-		"message":  "One device token per line, shown only once.",
+		"message":  "One device token per line. Each one stays available in the token list.",
 	})
 }
 

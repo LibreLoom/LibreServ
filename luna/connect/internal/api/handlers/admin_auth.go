@@ -3,6 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/auth"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/config"
+	"gt.plainskill.net/LibreLoom/LunaConnect/internal/database"
 	"gt.plainskill.net/LibreLoom/LunaConnect/internal/security"
 )
 
@@ -25,6 +27,41 @@ const (
 
 func adminLoginNetworkKey(r *http.Request) string {
 	return "admin-login:" + ClientIP(r)
+}
+
+// verifyAdminPassword re-checks the signed-in staff member's password before a
+// sensitive read. It shares sign-in's persisted limits: a correct password is
+// accepted even when the per-account bucket is full and then clears it, while a
+// wrong password charges both buckets. A zero status means the password is
+// correct.
+func verifyAdminPassword(db *database.DB, r *http.Request, adminID, password, wrongMessage string) (int, string) {
+	loginKey := adminLoginNetworkKey(r)
+	if guessBlocked(db, loginKey, adminLoginAttemptMax, adminLoginAttemptWindow) {
+		return http.StatusTooManyRequests, adminLoginThrottled
+	}
+	var email, hash string
+	err := db.QueryRow(`SELECT email, password_hash FROM admin_accounts WHERE id = ? AND is_active = 1`, adminID).
+		Scan(&email, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		_ = auth.VerifyDummyPassword(password)
+		return http.StatusForbidden, "Sign in with an active staff account to continue."
+	}
+	if err != nil {
+		return http.StatusInternalServerError, "Could not check your password. Try again."
+	}
+	// Share the sign-in limits so moving between endpoints cannot reset them.
+	accountKey := signInAccountKey("admin", email)
+	accountCapped := guessBlocked(db, accountKey, signInAccountAttemptMax, signInAccountAttemptWindow)
+	if auth.VerifyPassword(hash, password) != nil {
+		if accountCapped ||
+			!allowGuess(db, loginKey, adminLoginAttemptMax, adminLoginAttemptWindow) ||
+			!allowGuess(db, accountKey, signInAccountAttemptMax, signInAccountAttemptWindow) {
+			return http.StatusTooManyRequests, adminLoginThrottled
+		}
+		return http.StatusForbidden, wrongMessage
+	}
+	clearSignInAccountAttempts(db, accountKey)
+	return 0, ""
 }
 
 func (h AdminAuthHandler) Login(w http.ResponseWriter, r *http.Request) {

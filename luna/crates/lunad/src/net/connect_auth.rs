@@ -482,6 +482,7 @@ impl ConnectService {
             // typing the token in: it may claim a pairing window right away.
             self.mark_connect_managed();
             self.poll_wake.wake();
+            crate::system::console::request_refresh();
         }
         outcome
     }

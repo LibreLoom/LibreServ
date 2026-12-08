@@ -11,9 +11,9 @@ import PageNotice from "@libreloom/ui/components/common/PageNotice.jsx";
 import ShakeTarget from "@libreloom/ui/components/ui/ShakeTarget.jsx";
 import { useToast } from "@libreloom/ui/context/ToastContext.jsx";
 import { haptic } from "@libreloom/ui/utils/haptics.js";
-import { apiErrorMessage, deleteJson, getJson, putJson } from "../../../lib/api";
+import { apiErrorMessage, deleteJson, getJson, postJson, putJson } from "../../../lib/api";
 import { connectState, isConnectBound } from "../../../lib/connectState.js";
-import { isValidDeviceToken, normalizeDeviceToken } from "../../../lib/deviceIdentity.js";
+import { formatDeviceToken, isValidDeviceToken, normalizeDeviceToken } from "../../../lib/deviceIdentity.js";
 import { useOptionalAuth } from "../../../context/AuthContext";
 
 const LUNA_CONNECT_URL = "https://connect.luna.libreloom.org";
@@ -46,7 +46,7 @@ PillRow.propTypes = {
   children: PropTypes.node,
 };
 
-/** The device token inside Settings -> About -> Advanced: its state for everyone, set and replace for Admins. */
+/** The device token inside Settings -> About -> Advanced: its state for everyone, and set, replace, or show for Admins. */
 export default function DeviceTokenAdvanced({ className = "" }) {
   const queryClient = useQueryClient();
   const { addToast } = useToast();
@@ -56,6 +56,11 @@ export default function DeviceTokenAdvanced({ className = "" }) {
   const [error, setError] = useState(null);
   const [removeOpen, setRemoveOpen] = useState(false);
   const [removeError, setRemoveError] = useState(null);
+  const [revealOpen, setRevealOpen] = useState(false);
+  const [revealPassword, setRevealPassword] = useState("");
+  const [revealedToken, setRevealedToken] = useState("");
+  const [revealError, setRevealError] = useState(null);
+  const [copied, setCopied] = useState(false);
 
   const status = useQuery({
     queryKey: ["connect-status"],
@@ -93,6 +98,48 @@ export default function DeviceTokenAdvanced({ className = "" }) {
     onError: (err) => setRemoveError(apiErrorMessage(err, "Couldn't remove the device token. Try again.")),
   });
 
+  const revealToken = useMutation({
+    mutationFn: () => postJson("/api/v1/connect/device-token/reveal", {
+      password: revealPassword,
+    }),
+    onSuccess: (data) => {
+      setRevealedToken(formatDeviceToken(data.device_token));
+      setRevealPassword("");
+      setRevealError(null);
+    },
+    onError: (err) => {
+      haptic("error");
+      setRevealError(apiErrorMessage(err, "Couldn't show the device token. Try again."));
+    },
+  });
+
+  function openReveal() {
+    setRevealPassword("");
+    setRevealedToken("");
+    setRevealError(null);
+    setCopied(false);
+    revealToken.reset();
+    setRevealOpen(true);
+  }
+
+  function closeReveal() {
+    setRevealOpen(false);
+    setRevealPassword("");
+    setRevealedToken("");
+    setRevealError(null);
+    setCopied(false);
+  }
+
+  async function copyRevealedToken() {
+    try {
+      await navigator.clipboard.writeText(revealedToken);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      /* clipboard may be blocked; the token is still on screen */
+    }
+  }
+
   const tokenSet = Boolean(status.data?.device_token_set);
   const state = connectState(status.data);
   const connected = isConnectBound(status.data);
@@ -129,7 +176,14 @@ export default function DeviceTokenAdvanced({ className = "" }) {
           label="Device token"
           description="Identifies this Luna to Luna Connect. It stays on Luna after a reset."
         >
-          <InlinePill>{tokenSet ? "Set" : "Not set"}</InlinePill>
+          <div className="flex items-center gap-2">
+            <InlinePill>{tokenSet ? "Set" : "Not set"}</InlinePill>
+            {isAdmin && tokenSet ? (
+              <Button variant="outline" surface="primary" size="sm" onClick={openReveal}>
+                Show token
+              </Button>
+            ) : null}
+          </div>
         </PillRow>
         {isAdmin && state !== "revoked" ? (
           <PillRow
@@ -251,6 +305,72 @@ export default function DeviceTokenAdvanced({ className = "" }) {
             </Button>
           </div>
         </div>
+      </ModalCard>
+
+      <ModalCard open={revealOpen} title="Show device token" onClose={closeReveal}>
+        {revealedToken ? (
+          <div className="space-y-4">
+            <p className="text-sm text-primary">This Luna&apos;s device token:</p>
+            <p className="text-center">
+              <InlinePill className="text-base">{revealedToken}</InlinePill>
+            </p>
+            <p className="text-sm text-secondary">
+              Keep it private. Anyone with it can pair this Luna to an account.
+            </p>
+            <div className="flex gap-2">
+              <Button variant="outline" className="flex-1" onClick={copyRevealedToken}>
+                {copied ? "Copied" : "Copy token"}
+              </Button>
+              <Button variant="primary" className="flex-1" onClick={closeReveal}>
+                Done
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              revealToken.mutate();
+            }}
+          >
+            <p className="text-sm text-primary">
+              Enter your Luna password to see the device token.
+            </p>
+            <div className="space-y-1">
+              <label className="block text-sm text-primary translate-x-5" htmlFor="device-token-password">
+                Your Luna password
+              </label>
+              <input
+                id="device-token-password"
+                type="password"
+                autoComplete="current-password"
+                autoFocus
+                className="w-full rounded-pill surface-primary px-4 py-2"
+                value={revealPassword}
+                onChange={(event) => {
+                  setRevealPassword(event.target.value);
+                  setRevealError(null);
+                }}
+              />
+            </div>
+            {revealError ? <PageNotice variant="error">{revealError}</PageNotice> : null}
+            <div className="flex gap-2">
+              <Button
+                type="submit"
+                variant="primary"
+                className="flex-1"
+                loading={revealToken.isPending}
+                disabled={!revealPassword}
+              >
+                Show token
+              </Button>
+              <Button type="button" variant="outline" onClick={closeReveal} disabled={revealToken.isPending}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        )}
       </ModalCard>
     </>
   );
