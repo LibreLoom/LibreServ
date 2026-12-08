@@ -70,7 +70,8 @@ software is reported as a rasterizer limit, not as a defect.
 
 ## Results at 1× (production bundle, GPU)
 
-**288 cases across all 32 groups: 265 pass every budget, 15 fail, 8 are
+The reference run, taken on a quiet host **before** the phase-four changes
+below: **288 cases across all 32 groups: 265 pass every budget, 15 fail, 8 are
 documented skips, 0 errors.**
 
 Every group is fully green except the five below, which carry the 15 failures.
@@ -355,3 +356,30 @@ first commits of the app's own content. Each was profiled before changing it.
   is memoized on what the card draws, like `QuestionCard` already was, so
   adding a question no longer re-renders every card's animated wrapper. The
   remaining cost of `add-question` is the new card's own mount.
+
+### These changes could not be validated on this host
+
+The phase-four pass ran while the desktop was busy (load average 4-13 on
+8 cores; Steam, two browser windows and the editor itself). Every part read
+33-38 ms on the fixed loop. That is the only calibration on record — the
+reference run predates it — so the slowdown is inferred from the untouched
+cases below, not from a ratio.
+
+The split suite (three parts, merged with `perf/motion/combine.mjs`) covered
+all 288 cases: **212 pass, 66 fail, 8 skip, 2 error**. That number is not a
+regression of these changes, and the run itself shows why: **53 cases that
+this round did not touch** failed, and twelve of them were clean at 0 ms in
+the reference run — `08/slide-pages-forward` (86 ms), `08/slide-pages-back`,
+`08/expand-needs-you`, `09/flip-shared-widen` (52 ms), `09/rolling-select-fast`,
+`spinners/comet-density` (135 ms), `toasts/stack-exit`, `photos18/toolbar-fold-out`
+(130 ms), `photos/timeline-collapse-day`, `viewer/open-text-list` (117 ms),
+`lightbox/video` (91 ms) and `maps/places-open` (58 ms). A pair of runs of the
+photos cases with and without the day-button change moved the numbers by more
+than the control case moved between the two runs, so no before/after is quoted
+from it.
+
+What the pass does establish is coverage: every one of the 288 cases ran on
+the current build and produced a result with its animation recipe. The count
+of cases meeting every budget has to be re-measured on a quiet host; the
+candidates are the fifteen from the reference run, all of which still fail
+here, plus whatever the load added.

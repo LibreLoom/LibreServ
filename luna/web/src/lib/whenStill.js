@@ -31,6 +31,7 @@ export function whenIdleAndStill(fn, { quietMs = 1000, timeout = 3000 } = {}) {
     stopped = true;
     window.removeEventListener("scroll", onActivity, true);
     window.removeEventListener("pointerdown", onActivity, true);
+    window.removeEventListener("click", onActivity, true);
     window.removeEventListener("keydown", onActivity, true);
     if (idleHandle) cancelIdle(idleHandle);
     if (timer) window.clearTimeout(timer);
@@ -54,6 +55,10 @@ export function whenIdleAndStill(fn, { quietMs = 1000, timeout = 3000 } = {}) {
   // Capture: a scroll inside any scroller counts, not only the window's.
   window.addEventListener("scroll", onActivity, { capture: true, passive: true });
   window.addEventListener("pointerdown", onActivity, { capture: true, passive: true });
+  // `click` as well: a keyboard activation, a scripted click and a tap that
+  // starts on another element all arrive as one, and the warm-up must not
+  // start on top of whatever that click opened.
+  window.addEventListener("click", onActivity, { capture: true, passive: true });
   window.addEventListener("keydown", onActivity, { capture: true, passive: true });
   idleHandle = idle(attempt);
   return stop;
