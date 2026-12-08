@@ -123,6 +123,13 @@
   .m-press-row:active {
     scale: 0.99;
   }
+  /* A row that carries controls of its own (a file row's checkbox, name and
+     action buttons). The :active chain reaches the row, so pressing any of
+     them shrank the whole bar. A press that lands on one of those controls
+     belongs to it; only the bar's own surface shrinks. */
+  .m-press-row:has(a:active, button:active, input:active, label:active, select:active, textarea:active, [role="button"]:active) {
+    scale: none;
+  }
 
   .m-press-card {
     transition: scale var(--m3-duration-press) var(--m3-easing-expressive-fast-effects);

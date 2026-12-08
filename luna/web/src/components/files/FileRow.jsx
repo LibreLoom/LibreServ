@@ -421,6 +421,8 @@ function FileRow({
         "m-state",
         // Press shrinks the row in place, the same 0.99 a table row uses; a
         // row that opens nothing (a plain label) does not answer a press.
+        // A press that lands on one of the row's own controls answers on
+        // that control instead: `.m-press-row:has(...)` in motion.css.
         rowOpens ? "m-press-row" : "",
         canDragRow ? "cursor-grab active:cursor-grabbing select-none" : rowOpens ? "cursor-pointer" : "",
       ].filter(Boolean).join(" ")}
