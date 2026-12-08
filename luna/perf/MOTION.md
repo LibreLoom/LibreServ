@@ -42,8 +42,9 @@ its recipe, properties and target. Results:
 loop in the page before the first case and after the last (`machine.before` /
 `machine.after`). A desktop that is busy turns the same 30 ms task into 100 ms,
 so a run under heavy load says so instead of being compared with a quiet one.
-On this machine the loop reads about 12 ms quiet; 30 ms or more means the figure
-is inflated and must not be compared with a quieter run.
+The number is only a comparison: figures from runs whose readings differ
+several-fold are not comparable, and a run whose reading moves a lot between
+`before` and `after` drifted while it ran.
 
 ## Environment
 
