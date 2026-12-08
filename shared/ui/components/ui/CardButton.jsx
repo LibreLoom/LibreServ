@@ -26,6 +26,23 @@ const alignments = {
   start: "justify-start",
 };
 
+// A row reads left to right; a tile stacks its icon over its label so a sheet
+// of actions reads as one grid instead of five full-width bars.
+const layouts = {
+  row: "flex-row rounded-pill p-2",
+  tile: "flex-col justify-start rounded-large-element px-2 py-3 text-center",
+};
+
+// The disc behind a tile's icon inverts the tile, so the glyph never sits on
+// the same color as the sheet behind it. A destructive tile keeps the same
+// bright disc: its fill already carries the warning, and a dark disc on it
+// reads as a disabled control.
+const tileDiscs = {
+  default: "bg-secondary text-primary",
+  inverted: "bg-primary text-secondary",
+  nav: "bg-secondary text-primary",
+};
+
 /**
  * Standardized clickable "card" control. Renders as a route Link, an external
  * anchor, or a <button> (when `onClick` is given instead of `action`), so every
@@ -39,6 +56,7 @@ const alignments = {
  *   variant?: "default" | "inverted" | "danger" | "nav",
  *   active?: boolean,
  *   align?: "center" | "between" | "start",
+ *   layout?: "row" | "tile",
  *   className?: string,
  *   external?: boolean,
  *   icon?: import('react').ElementType,
@@ -56,6 +74,7 @@ export default function CardButton({
   variant = "default",
   active = false,
   align = "center",
+  layout = "row",
   className = "",
   external = false,
   icon: Icon,
@@ -64,16 +83,18 @@ export default function CardButton({
   id,
   children,
 }) {
+  const tile = layout === "tile";
   const variantClasses =
     (active && activeVariants[variant]) || variants[variant] || variants.default;
-  const alignClass = alignments[align] || alignments.center;
+  const alignClass = tile ? "items-center" : alignments[align] || alignments.center;
   const ringClass = variant === "nav" ? "" : "hover:ring-2 hover:ring-solid";
   // It still gets a scale-only transition so the press-down stays smooth.
   const transitionClass =
     "m-state m-press-card";
 
   const classes = cn(
-    "flex items-center gap-2 rounded-pill p-2 cursor-pointer",
+    "flex gap-2 cursor-pointer",
+    layouts[tile ? "tile" : "row"],
     transitionClass,
     ringClass,
     alignClass,
@@ -90,9 +111,24 @@ export default function CardButton({
   const label = children ?? actionLabel;
   const content = (
     <>
-      {Icon && <Icon size={ICON_SIZE.md} className="shrink-0" />}
+      {Icon &&
+        (tile ? (
+          <span
+            className={cn(
+              "grid size-11 shrink-0 place-items-center rounded-pill",
+              tileDiscs[variant] || tileDiscs.default,
+            )}
+          >
+            <Icon size={ICON_SIZE.md} />
+          </span>
+        ) : (
+          <Icon size={ICON_SIZE.md} className="shrink-0" />
+        ))}
       <span
-        className={cn("text-sm font-medium", align !== "center" && "flex-1 text-left")}
+        className={cn(
+          "text-sm font-medium",
+          tile ? "leading-snug" : align !== "center" && "flex-1 text-left",
+        )}
       >
         {label}
       </span>

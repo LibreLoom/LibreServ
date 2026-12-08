@@ -35,10 +35,10 @@ describe("RowActionMenu", () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
-  // The bug this component exists to stop: the destructive row carried the
+  // The bug this component exists to stop: the destructive action carried the
   // danger card's extra padding and stood half again as tall as every other
-  // row in the same sheet.
-  it("gives every sheet row the same height, destructive or not", () => {
+  // tile in the same sheet.
+  it("gives every tile the same height, destructive or not", () => {
     const actions = [
       { key: "share", label: "Share", icon: Users, run: vi.fn() },
       { key: "delete", label: "Move to trash", icon: Trash2, danger: true, run: vi.fn() },
@@ -53,6 +53,25 @@ describe("RowActionMenu", () => {
       return classes.filter((c) => /^(p|py|px|h)-/.test(c)).sort();
     });
     expect(heights[0]).toEqual(heights[1]);
+  });
+
+  it("lays the actions out as a grid of tiles", () => {
+    const labels = ["Share", "Back up", "Encryption", "Eject safely"];
+    const actions = labels.map((label) => ({ key: label, label, icon: Users, run: vi.fn() }));
+    render(
+      <MemoryRouter>
+        <RowActionSheet actions={actions} close={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const tiles = labels.map((label) => screen.getByRole("button", { name: label }));
+    const grid = tiles[0].parentElement;
+    expect(grid.className).toContain("grid");
+    // Four actions make a square, whichever width the modal gets.
+    expect(grid.className).toContain("grid-cols-2");
+    for (const tile of tiles) {
+      expect(tile.className).toContain("flex-col");
+      expect(tile.className).toContain("rounded-large-element");
+    }
   });
 
   it("keeps a caller's own sheet body, so the explorer's actions still show", async () => {
