@@ -38,6 +38,13 @@ delay, the longest task, layout and style counts, and every animation seen with
 its recipe, properties and target. Results:
 `luna/perf/results/web-motion-<run>.json`.
 
+**Machine speed is part of the result.** Each run also times one fixed integer
+loop in the page before the first case and after the last (`machine.before` /
+`machine.after`). A desktop that is busy turns the same 30 ms task into 100 ms,
+so a run under heavy load says so instead of being compared with a quiet one.
+On this machine the loop reads about 12 ms quiet; 30 ms or more means the figure
+is inflated and must not be compared with a quieter run.
+
 ## Environment
 
 An 8-core Intel i7-1185G7 with the host's Intel Iris Xe GPU (Chromium 156
@@ -319,3 +326,31 @@ done rather than when.
   query result's paint but changed how browsing a 60-row table works, and the
   case that opens the table waits for more rows than one page. A 100-row page
   with a smaller result paint is the right next design, not a smaller page.
+
+## Phase four: what the app itself still owned
+
+After third-party libraries were set aside, the remaining failures were all
+first commits of the app's own content. Each was profiled before changing it.
+
+- **The photo timeline's day buttons stop pinning their width.** Entering
+  select mode mounts one "Select day" button per day on screen; 59 of them
+  each ran `useSmoothResize`'s first probe, which was 26 ms of reads and 10 ms
+  of layout in one commit. They swap between "Select day" and "Day selected" —
+  a width animation nobody watches — so the swap is instant. The same probes
+  accounted for the shift-click case in the file browser, where the same grid
+  is shown.
+- **The Responses tab paints in three steps, not two.** The table's chrome
+  (headers and the "Show 15 more" control) paints with the tab, the fifteen
+  rows join one painted frame later, and the summary cards one after that.
+  The row's "Open" button also stops probing its width (an icon-only button
+  cannot change size). Together, the tab's opening commit is no longer the
+  table plus the page's style recalculation.
+- **Warm-ups wait for a real pause.** `whenIdleAndStill` treated only scrolling
+  as activity, so a click on a form row during the folder's settling left the
+  CodeMirror warm-up (module evaluation and its theme, about 25 ms in the
+  profile) inside the viewer's opening animation. Taps and keystrokes now
+  restart the quiet period like a scroll does.
+- **Question cards stop re-rendering for a sibling's change.** `QuestionItem`
+  is memoized on what the card draws, like `QuestionCard` already was, so
+  adding a question no longer re-renders every card's animated wrapper. The
+  remaining cost of `add-question` is the new card's own mount.

@@ -138,6 +138,10 @@ const DaySection = memo(/** @param {any} props */ function DaySection({
             // the button changes height when toggling state.
             className={`m-late ${allSelected ? "border-2 border-transparent" : ""}`}
             surface="primary"
+            // One of these mounts for every day on screen the moment select
+            // mode starts: 59 of them pinned their widths for the label swap
+            // (two full layouts of the timeline). The swap is instant instead.
+            smoothResize={false}
             aria-pressed={allSelected}
             onClick={() => {
               const dayPhotos = group.items.map(({ photo }) => photo);

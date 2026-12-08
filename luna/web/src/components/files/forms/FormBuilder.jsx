@@ -1134,7 +1134,7 @@ function BuilderSession({
                           if (!entry) return null;
                           const { question, index } = entry;
                           return (
-                            <QuestionItem
+                            <MemoQuestionItem
                               key={id}
                               silent={!revealDone.current}
                               dragging={draggingId === id}
@@ -1590,6 +1590,23 @@ function QuestionItem(props) {
     </Motion.div>
   );
 }
+
+/**
+ * Memoized on what the card draws, like QuestionCard itself, and for the same
+ * reason: adding a question re-renders the builder, and every other card's
+ * animated wrapper used to re-render with it. Handlers are fresh each render
+ * and close over the card's id from its own props, so they are not compared.
+ * @param {Record<string, any>} prev @param {Record<string, any>} next
+ */
+function sameQuestionItem(prev, next) {
+  return (
+    prev.silent === next.silent &&
+    prev.dragging === next.dragging &&
+    sameQuestionCard(prev, next)
+  );
+}
+
+const MemoQuestionItem = memo(QuestionItem, sameQuestionItem);
 
 QuestionItem.propTypes = {
   silent: PropTypes.bool,

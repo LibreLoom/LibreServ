@@ -90,12 +90,20 @@ const ResponsesTable = memo(/**
     setVisibleRows(RESPONSES_ROWS_PER_PAGE);
   }
   const rows = visibleRows >= responses.length ? responses : responses.slice(0, visibleRows);
+  // The chrome (headers, the Show more control) paints with the tab; the
+  // rows join one painted frame later. Together they were one commit of
+  // style recalculation for fifteen six-cell rows on top of the page.
+  const [rowsShown, setRowsShown] = useState(false);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setRowsShown(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
   return (
     <div className="overflow-x-auto">
       <Table
         rowKey="id"
         mobileCards
-        data={rows}
+        data={rowsShown ? rows : NO_ROWS}
         onRowClick={onOpen}
         columns={[
           ...(selected && onToggle
@@ -141,6 +149,7 @@ const ResponsesTable = memo(/**
                 variant="ghost"
                 surface="secondary"
                 size="iconSm"
+                smoothResize={false}
                 aria-label={`View response sent ${sent.get(rec)}`}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -153,7 +162,7 @@ const ResponsesTable = memo(/**
           },
         ]}
       />
-      {visibleRows < responses.length && (
+      {rowsShown && visibleRows < responses.length && (
         <div className="flex justify-center pt-3">
           <Button
             type="button"

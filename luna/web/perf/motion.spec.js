@@ -49,6 +49,27 @@ async function loadCases() {
 const selected = (id) => !ONLY || ONLY.some((want) => id === want || id.startsWith(want));
 
 const results = [];
+/** Machine-speed readings, written into the report (see machineSpeed). */
+const calibration = {};
+
+/**
+ * How fast this machine is right now, measured with one fixed busy loop in
+ * the page before the first case and after the last. Frame pacing is only
+ * comparable between runs on a comparable machine: a desktop under load turns
+ * a 30ms task into 100ms, and a run's numbers mean nothing if that is not on
+ * the record. The loop is integer-only and touches `window` so no engine can
+ * fold it away.
+ * @param {import("@playwright/test").Page} page
+ */
+async function machineSpeed(page) {
+  return page.evaluate(() => {
+    let x = 1;
+    const t0 = performance.now();
+    for (let i = 0; i < 2e6; i += 1) x = (Math.imul(x ^ i, 2654435761) >>> 0) + (x >>> 3);
+    /** @type {any} */ (window).__motionBench = x;
+    return Math.round((performance.now() - t0) * 10) / 10;
+  });
+}
 
 test.describe("motion", () => {
   test.describe.configure({ mode: "serial" });
@@ -65,6 +86,7 @@ test.describe("motion", () => {
     if (results.length === 0) return;
     const report = {
       run: RUN_ID,
+      machine: calibration,
       base_url: process.env.LUNA_MOTION_BASE_URL || "http://127.0.0.1:5199",
       raster: process.env.LUNA_MOTION_SOFTWARE === "1" ? "software (SwiftShader)" : "gpu (ANGLE)",
       cpu_throttle: CPU_THROTTLE,
@@ -89,10 +111,13 @@ test.describe("motion", () => {
     console.log(
       `summary: ${results.filter((r) => r.status === "pass").length}/${results.length} pass, ${results.filter((r) => r.status === "fail").length} fail, ${results.filter((r) => r.status === "skip").length} skip, ${results.filter((r) => r.status === "error").length} error`,
     );
+    console.log(`machine: ${calibration.before}ms / ${calibration.after}ms (fixed loop, lower is a quieter machine)`);
     console.log(`results: ${RESULTS_FILE}`);
   });
 
   test("cases", async ({ page, context }) => {
+    await page.goto(process.env.LUNA_MOTION_BASE_URL || "http://127.0.0.1:5199/");
+    calibration.before = await machineSpeed(page);
     /** Every failing case, asserted once at the end so one failure does not
      *  hide the rest of the pass. */
     const failures = [];
@@ -158,6 +183,10 @@ test.describe("motion", () => {
         failures.push(`${kase.id}: ${(result.failures || []).join("; ")}`);
       }
     }
+    // Calibrate once more at the end: a pass that drifts from 20ms to 80ms
+    // mid-run has numbers that cannot be compared with each other.
+    await page.goto(process.env.LUNA_MOTION_BASE_URL || "http://127.0.0.1:5199/");
+    calibration.after = await machineSpeed(page);
     if (!SOFT) expect(failures).toEqual([]);
   });
 });
