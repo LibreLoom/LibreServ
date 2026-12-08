@@ -214,7 +214,7 @@ export default function SettingsPage() {
       className="h-[100dvh] flex flex-col overflow-hidden pt-0 pb-0"
     >
       {isDesktop ? (
-        <div className="flex flex-1 gap-6 px-8 pt-5 overflow-hidden min-h-0">
+        <div className="flex flex-1 gap-6 px-8 overflow-hidden min-h-0">
           <div className="w-[28%] min-w-[260px] max-w-[360px] flex-shrink-0 overflow-y-auto settings-scroll-clearance">
             <div className="mb-3">{searchBox}</div>
             {sidebar}
@@ -253,8 +253,8 @@ export default function SettingsPage() {
               ref={scrollRef}
               className={
                 firstMobilePaint.current
-                  ? "absolute inset-0 overflow-y-auto surface-primary px-4 pt-6 settings-scroll-clearance"
-                  : "m-page-enter absolute inset-0 overflow-y-auto surface-primary px-4 pt-6 settings-scroll-clearance"
+                  ? "absolute inset-0 overflow-y-auto surface-primary px-4 settings-scroll-clearance"
+                  : "m-page-enter absolute inset-0 overflow-y-auto surface-primary px-4 settings-scroll-clearance"
               }
             >
               <Button

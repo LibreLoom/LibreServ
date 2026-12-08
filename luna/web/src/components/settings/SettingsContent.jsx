@@ -28,7 +28,7 @@ function SettingsContent({ category }) {
   const enter = switched ? "m-page-enter" : "";
   return (
     <div data-slot="settings-content" className="space-y-4">
-      <div className="sticky top-0 z-10 surface-primary pt-1 flex items-center justify-between">
+      <div className="sticky top-0 z-10 surface-primary flex items-center justify-between">
         <h1 className="text-2xl font-mono font-normal text-secondary">
           {title}
         </h1>
