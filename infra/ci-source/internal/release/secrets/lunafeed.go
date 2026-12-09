@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/feed"
 )
@@ -24,6 +25,11 @@ func (m *Manager) resolveLunaFeed(ctx context.Context) *resolved {
 	}
 	var reason string
 	for _, f := range m.stored(ctx, SlotLunaFeedKey) {
+		// Proton Pass is the only durable home for this key; ignore anything
+		// an earlier version left in the keyring or vault.
+		if strings.HasPrefix(f.Where, "keyring ") {
+			continue
+		}
 		key, err := feed.ParsePQPrivateKey([]byte(f.Value))
 		if err != nil {
 			reason = err.Error()

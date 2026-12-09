@@ -66,7 +66,11 @@ func OldPasswordOwner(slot string) ID {
 
 // CanRemember reports whether a prompt's answer may be stored (the slot is a
 // remember-able value, never a password or passphrase).
-func CanRemember(slot string) bool { return validSlot(slot) }
+func CanRemember(slot string) bool {
+	// Luna's PQ key lives in Proton Pass; never offer to keep it in the
+	// keyring or vault.
+	return validSlot(slot) && slot != SlotLunaFeedKey
+}
 
 func allSlots() []SlotInfo {
 	out := []SlotInfo{
