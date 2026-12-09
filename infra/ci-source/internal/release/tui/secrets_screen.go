@@ -688,12 +688,20 @@ func (s *protonScreen) update(msg tea.Msg) (screen, tea.Cmd) {
 		case tea.KeyEsc:
 			s.edit = nil
 		case tea.KeyEnter:
-			ref := strings.TrimSpace(s.edit.text())
-			slot := sl[s.cur-1].Slot
-			if ref == "" {
-				delete(s.cfg.Refs, slot)
+			text := strings.TrimSpace(s.edit.text())
+			if s.cur == 1 {
+				if text == "" || text == "-" {
+					s.cfg.Binary = ""
+				} else {
+					s.cfg.Binary = text
+				}
 			} else {
-				s.cfg.Refs[slot] = ref
+				slot := sl[s.cur-2].Slot
+				if text == "" {
+					delete(s.cfg.Refs, slot)
+				} else {
+					s.cfg.Refs[slot] = text
+				}
 			}
 			s.edit = nil
 			s.save()
@@ -712,13 +720,17 @@ func (s *protonScreen) update(msg tea.Msg) (screen, tea.Cmd) {
 	case "up", "k":
 		s.cur = max(s.cur-1, 0)
 	case "down", "j":
-		s.cur = min(s.cur+1, len(sl))
+		s.cur = min(s.cur+1, len(sl)+1)
 	case " ", "enter":
-		if s.cur == 0 {
+		switch {
+		case s.cur == 0:
 			s.cfg.Enabled = !s.cfg.Enabled
 			s.save()
-		} else {
-			s.edit = newField(s.cfg.Refs[sl[s.cur-1].Slot], false)
+		case s.cur == 1:
+			s.edit = newField(s.cfg.Binary, false)
+			s.edit.hint = "command to run, or - for pass-cli"
+		default:
+			s.edit = newField(s.cfg.Refs[sl[s.cur-2].Slot], false)
 			s.edit.hint = "pass://Vault/Item/field"
 		}
 	}
@@ -727,8 +739,13 @@ func (s *protonScreen) update(msg tea.Msg) (screen, tea.Cmd) {
 
 func (s *protonScreen) view(w, h int) frame {
 	f := frame{title: "Proton Pass", help: "up/down move · space/enter change · t test · esc back"}
+	cmd := s.cfg.Binary
+	if cmd == "" {
+		cmd = dimStyle.Render("pass-cli (default)")
+	}
 	lines := []string{"", marker(s.cur == 0) + checkbox(s.cfg.Enabled) + " Read secrets from Proton Pass " +
-		dimStyle.Render("(needs pass-cli signed in: run pass-cli login)"), "", "  " + dimStyle.Render("Where each value lives (a pass:// reference); empty means not used")}
+		dimStyle.Render("(the command must be signed in)"), marker(s.cur == 1) + pad("Command", 36) + cmd, "",
+		"  " + dimStyle.Render("Where each value lives (a pass:// reference); empty means not used")}
 	for i, sl := range s.slots() {
 		ref := s.cfg.Refs[sl.Slot]
 		val := dimStyle.Render("not set")
@@ -742,10 +759,13 @@ func (s *protonScreen) view(w, h int) frame {
 				val += " " + errTxtStyle.Render("✗ "+fit(firstLine(s.sh.redact(c.Err)), 40))
 			}
 		}
-		if s.edit != nil && s.cur == i+1 {
+		if s.edit != nil && s.cur == i+2 {
 			val = s.edit.view(w-40, true)
 		}
-		lines = append(lines, marker(s.cur == i+1)+pad(sl.Label, 36)+val)
+		lines = append(lines, marker(s.cur == i+2)+pad(sl.Label, 36)+val)
+	}
+	if s.edit != nil && s.cur == 1 {
+		lines[2] = marker(true) + pad("Command", 36) + s.edit.view(w-40, true)
 	}
 	if s.testing {
 		lines = append(lines, "", "  "+dimStyle.Render("testing…"))

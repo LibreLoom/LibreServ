@@ -17,6 +17,7 @@ import (
 const secretsUsage = `Usage: release secrets [subcommand]
 
   list [--json]                 Find and prove every secret (the default)
+  proton [--binary <cmd>]       Show the Proton Pass settings; set the command to run
   prove [id] [--full]           Prove again from scratch (asks for missing passwords on a terminal)
   add-path <file|folder>        Search this file or folder for keys and keystores
   remove-path <file|folder>     Stop searching it
@@ -87,6 +88,7 @@ func cmdSecrets(args []string) int {
 	fs := flag.NewFlagSet("secrets "+sub, flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print as JSON")
 	full := fs.Bool("full", false, "prove: forget the pairing cache and rescan the home folder")
+	protonBinary := fs.String("binary", "", "proton: command to run (default pass-cli; - resets it)")
 	fs.BoolVar(&verboseCandidates, "v", false, "list every rejected file the home scan looked at")
 	clear := fs.Bool("clear", false, "choose: remove the choice")
 	fs.Usage = func() { fmt.Fprint(os.Stderr, secretsUsage); fs.PrintDefaults() }
@@ -108,6 +110,11 @@ func cmdSecrets(args []string) int {
 	switch sub {
 	case "list":
 		return printStatuses(a.Redact, m.List(ctx), *asJSON)
+	case "proton":
+		if len(pos) != 0 {
+			return usageErr("secrets", "proton takes no positional arguments")
+		}
+		return cmdSecretsProton(a, *protonBinary)
 	case "prove":
 		var ids []secrets.ID
 		if len(pos) > 0 {
@@ -294,6 +301,35 @@ func printCandidates(w io.Writer, s secrets.Status) {
 }
 
 // cmdSecretsStore shows or changes where remembered values live.
+// cmdSecretsProton shows the Proton Pass settings, and sets the command when
+// --binary is given. The command is `pass-cli` by default; a wrapper such as
+// passauto can log in itself.
+func cmdSecretsProton(a *app.App, binary string) int {
+	m := a.Secrets()
+	pc := m.ProtonConfig()
+	if binary != "" {
+		if binary == "-" {
+			pc.Binary = ""
+		} else {
+			pc.Binary = strings.TrimSpace(binary)
+		}
+		if err := m.SetProton(pc); err != nil {
+			return fail("secrets", err)
+		}
+		pc = m.ProtonConfig()
+	}
+	state := "off"
+	if pc.Enabled {
+		state = "on"
+	}
+	cmd := pc.Binary
+	if cmd == "" {
+		cmd = "pass-cli (default)"
+	}
+	fmt.Printf("Proton Pass: %s\ncommand: %s\nreferences: %d\n", state, cmd, len(pc.Refs))
+	return 0
+}
+
 func cmdSecretsStore(a *app.App, pos []string, asJSON bool) int {
 	sm := a.Store()
 	if sm == nil {

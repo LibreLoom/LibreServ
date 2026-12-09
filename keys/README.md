@@ -24,6 +24,9 @@ slot at it:
 "luna-feed-key": "pass://Personal/LibreServ Luna PQ Release Key/file:luna-feed.key"
 ```
 
+If `pass-cli` needs a wrapper to sign in (for example `passauto`), point the
+tool at it once: `./release secrets proton --binary passauto`.
+
 There is no copy in the checkout and no copy in the keyring or vault. The
 attachment is not the JSON key itself: it is the encrypted envelope
 `luna-feed-pq-key-v1` (scrypt + AES-256-GCM). The release tool fetches it for a

@@ -158,7 +158,9 @@ Found and proven automatically, not "configured with fallbacks":
    Pass is an optional source (`pass-cli item view "pass://<vault>/<item>/<field>"`;
    needs a logged-in session, no TTY). A field written `file:<name>` reads an
    attached file of the item (keys and keystores), e.g.
-   `pass://Vault/Item/file:release.key`.
+   `pass://Vault/Item/file:release.key`. The command is `pass-cli` by default;
+   set a wrapper with `./release secrets proton --binary passauto` (or the
+   `Command` row in the Proton Pass screen). `-` resets it.
 4. **Try the passphrase you type; remember only non-secret facts.** Keys are
    scrypt-encrypted. When a cut is about to sign, the tool asks once for the
    release passphrase in the terminal and tries it against every signing key and
