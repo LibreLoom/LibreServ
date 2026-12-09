@@ -560,7 +560,9 @@ func (c *cut) uploadList() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(names, SumsName, SumsSigName), nil
+	// The signer decides the sidecar: Sol writes SHA256SUMS.txt.minisig,
+	// Luna's PQ units write SHA256SUMS.txt.pq.
+	return append(names, SumsName, filepath.Base(c.Signer.SignaturePath(SumsName))), nil
 }
 
 func (c *cut) stepUpload(ctx context.Context) error {

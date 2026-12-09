@@ -1,7 +1,6 @@
 package publish
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 
@@ -24,18 +23,31 @@ type PQKey struct{ Keys []feed.PQPublicKey }
 func (k PQKey) Verify(msg, sig []byte) bool { return feed.VerifyPQ(k.Keys, msg, sig) == nil }
 func (k PQKey) SignatureExt() string        { return ".pq" }
 
+// ParsePQSigner reads the secret JSON written by `lunafeed keygen`.
+func ParsePQSigner(b []byte) (PQSigner, error) {
+	key, err := feed.ParsePQPrivateKey(b)
+	if err != nil {
+		return PQSigner{}, err
+	}
+	return PQSigner{Key: key}, nil
+}
+
+// Prove checks the signer against the trusted public keys. A cut calls this
+// before building so a secret that does not match keys/luna-feed.pub stops
+// there instead of publishing a release no receiver accepts.
+func (s PQSigner) Prove(pubs []feed.PQPublicKey) error {
+	return feed.ProvePQ(s.Key, pubs)
+}
+
 // LoadPQSigner reads the secret JSON written by `lunafeed keygen`.
 func LoadPQSigner(path string) (PQSigner, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return PQSigner{}, err
 	}
-	var key feed.PQPrivateKey
-	if err := json.Unmarshal(b, &key); err != nil {
+	s, err := ParsePQSigner(b)
+	if err != nil {
 		return PQSigner{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if _, err := feed.PublicFromPrivate(key); err != nil {
-		return PQSigner{}, fmt.Errorf("%s: %w", path, err)
-	}
-	return PQSigner{Key: key}, nil
+	return s, nil
 }

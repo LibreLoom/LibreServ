@@ -118,6 +118,19 @@ func GeneratePQKeyFrom(rng io.Reader) (PQPrivateKey, PQPublicKey, error) {
 	return priv, pub, nil
 }
 
+// ParsePQPrivateKey reads the secret JSON and checks that its key id still
+// matches its key material. Callers that need the key in hand use this.
+func ParsePQPrivateKey(b []byte) (PQPrivateKey, error) {
+	var key PQPrivateKey
+	if err := json.Unmarshal(b, &key); err != nil {
+		return key, fmt.Errorf("private key: %w", err)
+	}
+	if _, err := PublicFromPrivate(key); err != nil {
+		return key, err
+	}
+	return key, nil
+}
+
 // PublicFromPrivate recovers the public half and checks that the stored key
 // id still matches it.
 func PublicFromPrivate(priv PQPrivateKey) (PQPublicKey, error) {
@@ -217,6 +230,25 @@ func SignPQDeterministic(priv PQPrivateKey, feedBytes []byte) ([]byte, error) {
 		return nil, fmt.Errorf("SLH-DSA sign: %w", err)
 	}
 	return pqEnvelope(priv, mlSig, slhSig)
+}
+
+// ProvePQ signs a fresh nonce and verifies it with the trusted keys. It is the
+// key-pair check before a cut: a secret that does not match keys/luna-feed.pub
+// fails here instead of publishing a feed no receiver accepts.
+func ProvePQ(priv PQPrivateKey, pubs []PQPublicKey) error {
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return fmt.Errorf("preflight nonce: %w", err)
+	}
+	msg := append([]byte("lunafeed preflight "), nonce...)
+	sig, err := SignPQ(priv, msg)
+	if err != nil {
+		return fmt.Errorf("preflight signature: %w", err)
+	}
+	if err := VerifyPQ(pubs, msg, sig); err != nil {
+		return fmt.Errorf("a test signature did not verify against keys/luna-feed.pub: %w", err)
+	}
+	return nil
 }
 
 // VerifyPQ checks both signatures over the exact feed bytes. A key id that is

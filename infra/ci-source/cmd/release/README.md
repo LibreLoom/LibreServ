@@ -146,9 +146,12 @@ Found and proven automatically, not "configured with fallbacks":
    passwords are never read from the environment.
 
    Luna's units (`luna`, `luna-desktop`, `luna-android`, `luna-connect`) do
-   **not** use minisign discovery. Their secret is the JSON file named by
-   `LUNA_FEED_KEY` (written by `go run ./cmd/lunafeed keygen`); a cut for those
-   units fails clearly when it is unset. Proton
+   **not** use minisign discovery. Their secret is the JSON text written by
+   `go run ./cmd/lunafeed keygen`, stored in the `luna-feed-key` slot (Proton
+   Pass item `LibreServ Luna PQ Release Key`, attachment `luna-feed.key`).
+   `LUNA_FEED_KEY` pointing at a file is an override for a machine without the
+   Proton CLI. A cut proves a test signature against `keys/luna-feed.pub`
+   before building and fails clearly when the key is missing or wrong. Proton
    Pass is an optional source (`pass-cli item view "pass://<vault>/<item>/<field>"`;
    needs a logged-in session, no TTY). A field written `file:<name>` reads an
    attached file of the item (keys and keystores), e.g.

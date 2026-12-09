@@ -403,7 +403,7 @@ func (a *App) Cut(ctx context.Context, req CutRequest) (*CutResult, error) {
 	var signer publish.Signer
 	if pqUnit(req.Unit) {
 		var err error
-		signer, err = a.lunaSigner()
+		signer, err = a.lunaSigner(ctx)
 		if err != nil {
 			return nil, err
 		}

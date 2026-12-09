@@ -287,21 +287,41 @@ func (a *App) PublicKey(unit string) (publish.FeedKey, error) {
 	return publish.MinisignKey{Pub: pub}, nil
 }
 
-// lunaSigner is the PQ signer for Luna's own units. Tests and `--signer` use
-// cfg.Signer; production reads the secret named by LUNA_FEED_KEY.
-func (a *App) lunaSigner() (publish.Signer, error) {
+// lunaSigner is the PQ signer for Luna's own units. Tests use cfg.Signer. In
+// production the key comes from the luna-feed-key secret (Proton Pass by
+// default); LUNA_FEED_KEY pointing at a key file still works as an override
+// for a machine without the Proton CLI. Either way the key must prove a test
+// signature against keys/luna-feed.pub before anything is built.
+func (a *App) lunaSigner(ctx context.Context) (publish.Signer, error) {
 	if a.cfg.Signer != nil {
 		return a.cfg.Signer, nil
 	}
-	path := strings.TrimSpace(os.Getenv("LUNA_FEED_KEY"))
-	if path == "" {
-		return nil, errors.New("Luna releases need LUNA_FEED_KEY pointing at the secret written by `lunafeed keygen`")
+	var signer publish.PQSigner
+	if path := strings.TrimSpace(os.Getenv("LUNA_FEED_KEY")); path != "" {
+		s, err := publish.LoadPQSigner(path)
+		if err != nil {
+			return nil, fmt.Errorf("Luna signing key: %w", err)
+		}
+		signer = s
+	} else {
+		key, st := a.sec.LunaFeedKey(ctx)
+		if st.State != secrets.Proven {
+			return nil, errors.New("Luna signing key is not available: " + st.Summary)
+		}
+		signer = publish.PQSigner{Key: key}
 	}
-	s, err := publish.LoadPQSigner(path)
+	pub, err := a.PublicKey("luna")
 	if err != nil {
+		return nil, err
+	}
+	keys, ok := pub.(publish.PQKey)
+	if !ok {
+		return nil, errors.New("keys/luna-feed.pub is not a PQ key file")
+	}
+	if err := signer.Prove(keys.Keys); err != nil {
 		return nil, fmt.Errorf("Luna signing key: %w", err)
 	}
-	return s, nil
+	return signer, nil
 }
 
 // secretSigner adapts a proven secrets.Signer to publish.Signer.

@@ -17,6 +17,7 @@ import (
 // terminal when a cut is about to sign (see Manager.Unlock).
 const (
 	SlotForgejoToken    = "forgejo-token"
+	SlotLunaFeedKey     = "luna-feed-key"    // JSON text written by `lunafeed keygen`
 	SlotAndroidKeystore = "android-keystore" // base64 of the keystore file
 	SlotAndroidAlias    = "android-key-alias"
 )
@@ -70,6 +71,7 @@ func CanRemember(slot string) bool { return validSlot(slot) }
 func allSlots() []SlotInfo {
 	out := []SlotInfo{
 		{Slot: SlotForgejoToken, Label: "Forgejo token"},
+		{Slot: SlotLunaFeedKey, Label: "Luna release signing key (PQ JSON)"},
 		{Slot: SlotKey(SolSigning), Label: "Sol signing key (pasted text, encrypted)"},
 		{Slot: SlotAndroidKeystore, Label: "Android keystore (base64)"},
 		{Slot: SlotAndroidAlias, Label: "Android key alias"},

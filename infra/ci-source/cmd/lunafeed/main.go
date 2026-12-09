@@ -38,7 +38,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  lunafeed keygen <dir> [name]            write <name>.key (0600) and <name>.pub
+  lunafeed keygen <dir> [name] [--force]  write <name>.key (0600) and <name>.pub
   lunafeed sign <key> <feed> [sig]        sign the exact feed bytes (default <feed>.pq)
   lunafeed verify <pub> <feed> [sig]      verify both signatures
   lunafeed pub <key>                      print the public half of a secret key`)
@@ -46,6 +46,16 @@ func usage() {
 }
 
 func keygen(args []string) error {
+	force := false
+	out := args[:0]
+	for _, a := range args {
+		if a == "--force" {
+			force = true
+			continue
+		}
+		out = append(out, a)
+	}
+	args = out
 	if len(args) < 1 || len(args) > 2 {
 		usage()
 	}
@@ -63,6 +73,13 @@ func keygen(args []string) error {
 	}
 	keyPath := filepath.Join(dir, name+".key")
 	pubPath := filepath.Join(dir, name+".pub")
+	if !force {
+		for _, p := range []string{keyPath, pubPath} {
+			if _, err := os.Stat(p); err == nil {
+				return fmt.Errorf("%s already exists; refusing to overwrite a signing key (pass --force only if you mean to replace it)", p)
+			}
+		}
+	}
 	kb, err := json.MarshalIndent(priv, "", "  ")
 	if err != nil {
 		return err
@@ -81,6 +98,7 @@ func keygen(args []string) error {
 		return err
 	}
 	fmt.Printf("key %s\nsecret %s\npublic %s\n", pub.KeyID, keyPath, pubPath)
+	fmt.Fprintln(os.Stderr, "next: upload the secret to Proton Pass (slot luna-feed-key), then delete the local copy; never commit it")
 	return nil
 }
 

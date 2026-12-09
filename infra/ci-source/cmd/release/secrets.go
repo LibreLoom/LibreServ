@@ -28,7 +28,7 @@ const secretsUsage = `Usage: release secrets [subcommand]
   store [system|vault]          Show, or switch, where remembered values live (the values move too)
   store passphrase              Change the vault passphrase
 
-ids: sol-signing (sol), forgejo-token (forgejo), android-keystore (android)
+ids: sol-signing (sol), luna-feed-key (luna, luna-feed), forgejo-token (forgejo), android-keystore (android)
 Secret values are never printed.
 `
 
@@ -62,6 +62,7 @@ func toStatusJSON(sts []secrets.Status) []statusJSON {
 
 var idAliases = map[string]secrets.ID{
 	"sol": secrets.SolSigning, "sol-signing": secrets.SolSigning,
+	"luna": secrets.LunaFeedKey, "luna-feed": secrets.LunaFeedKey, "luna-feed-key": secrets.LunaFeedKey,
 	"forgejo": secrets.ForgejoToken, "forgejo-token": secrets.ForgejoToken, "token": secrets.ForgejoToken,
 	"android": secrets.AndroidKeystore, "android-keystore": secrets.AndroidKeystore, "keystore": secrets.AndroidKeystore,
 }

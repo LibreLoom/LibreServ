@@ -73,6 +73,9 @@ func (x *fixer) menu() []fixItem {
 			fixItem{label: "Paste the secret key", kind: "key", slot: secrets.SlotKey(x.st.ID),
 				hint: "Paste the whole key file, or just its long line that starts with RW."},
 			fixItem{label: "Add a file or folder to search", kind: "addpath"})
+	case secrets.LunaFeedKey:
+		it = append(it, fixItem{label: "Paste the key JSON", kind: "value", slot: secrets.SlotLunaFeedKey,
+			hint: "The whole JSON file written by `lunafeed keygen`."})
 	case secrets.ForgejoToken:
 		it = append(it, fixItem{label: "Paste an access token", kind: "value", slot: secrets.SlotForgejoToken,
 			hint: "Forgejo -> Settings -> Applications -> new token, with write access to repositories and packages."})
@@ -105,6 +108,8 @@ func slotsFor(id secrets.ID) map[string]bool {
 	switch id {
 	case secrets.SolSigning:
 		m[secrets.SlotKey(id)] = true
+	case secrets.LunaFeedKey:
+		m[secrets.SlotLunaFeedKey] = true
 	case secrets.ForgejoToken:
 		m[secrets.SlotForgejoToken] = true
 	case secrets.AndroidKeystore:

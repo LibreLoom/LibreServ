@@ -154,6 +154,8 @@ func newFake(br *Bridge) *fakeBackend {
 		secrets.SolSigning: {ID: secrets.SolSigning, Label: "Sol release signing key", State: secrets.Failed, Summary: "Found signing key files, but no known password opens them.",
 			Candidates: []secrets.Candidate{{Where: "file ~/.minisign/sol.key", Outcome: secrets.Unusable, Reason: "none of the 3 known passwords opens it"},
 				{Where: "file ~/backup/old-sol.key", Outcome: secrets.Rejected, Reason: "key ID 4C1F matches no public key"}}},
+		secrets.LunaFeedKey: {ID: secrets.LunaFeedKey, Label: "Luna release signing key", State: secrets.Proven, Summary: "Signs as key bf38409c205ae538, matching keys/luna-feed.pub.",
+			Candidates: []secrets.Candidate{{Where: "Proton Pass luna-feed-key", Outcome: secrets.Used}}},
 		secrets.ForgejoToken: {ID: secrets.ForgejoToken, Label: "Forgejo token", State: secrets.Proven, Summary: "fj CLI login, user plainskill",
 			Candidates: []secrets.Candidate{{Where: "fj CLI login", Outcome: secrets.Used}}},
 		secrets.AndroidKeystore: {ID: secrets.AndroidKeystore, Label: "Android release keystore", State: secrets.Missing, Summary: "No keystore found."},

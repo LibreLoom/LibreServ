@@ -1,6 +1,7 @@
-// Package secrets finds, pairs and proves the secrets a minisign release needs:
-// the Sol signing key, the Forgejo token and the Android keystore. Luna's PQ
-// key is read directly from LUNA_FEED_KEY by the release tool.
+// Package secrets finds, pairs and proves the secrets a release needs: the
+// Sol minisign key, Luna's PQ key, the Forgejo token and the Android keystore.
+// Luna's PQ key is stored as JSON and must prove a signature against
+// keys/luna-feed.pub before a cut may use it.
 //
 // Secrets are identified by their contents, never by file name or place.
 // Every candidate is gathered and tested; the ones that prove themselves are
@@ -28,13 +29,14 @@ type ID string
 
 const (
 	SolSigning      ID = "sol-signing" // keys/sol.minisign.pub
+	LunaFeedKey     ID = "luna-feed-key"
 	ForgejoToken    ID = "forgejo-token"
 	AndroidKeystore ID = "android-keystore"
 )
 
 // AllIDs lists every secret in display order.
 func AllIDs() []ID {
-	return []ID{SolSigning, ForgejoToken, AndroidKeystore}
+	return []ID{SolSigning, LunaFeedKey, ForgejoToken, AndroidKeystore}
 }
 
 // State is the outcome for one secret.
@@ -580,6 +582,8 @@ func (m *Manager) resolveLocked(ctx context.Context, id ID) *resolved {
 		m.resolveSigning(ctx, id)
 	} else {
 		switch id {
+		case LunaFeedKey:
+			m.memo[id] = m.resolveLunaFeed(ctx)
 		case ForgejoToken:
 			m.memo[id] = m.resolveForgejo(ctx)
 		case AndroidKeystore:

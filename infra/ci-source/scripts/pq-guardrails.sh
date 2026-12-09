@@ -36,8 +36,14 @@ if grep -RInE 'newEntropy\( *12 *\)|new_entropy\( *12 *\)' \
 fi
 
 # 4. The committed Luna key is the PQ key, and Luna's code embeds that file.
+# The secret lives in Proton Pass only; a local copy in keys/ is a mistake.
 test -s keys/luna-feed.pub || fail "keys/luna-feed.pub is missing"
+test ! -e keys/luna-feed.key || fail "keys/luna-feed.key is a local secret; keep it in Proton Pass only"
 test ! -e keys/luna.minisign.pub || fail "keys/luna.minisign.pub is back"
+grep -q 'luna-feed.pub' luna/crates/lunad/src/system/updates.rs \
+	|| fail "lunad does not embed keys/luna-feed.pub"
+grep -q 'luna-feed.pub' luna/desktop/src/update.rs \
+	|| fail "Luna Desktop does not embed keys/luna-feed.pub"
 grep -q 'KEY_NAME="luna-feed.pub"' infra/connect-deploy/units/luna-connect.conf \
 	|| fail "luna-connect does not trust keys/luna-feed.pub"
 grep -q 'SIG_VERIFIER="pq"' infra/connect-deploy/units/luna-connect.conf \
