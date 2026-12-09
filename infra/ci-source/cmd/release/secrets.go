@@ -27,6 +27,7 @@ const secretsUsage = `Usage: release secrets [subcommand]
   choose <id> <ref>|--clear     Settle a conflict between two valid candidates
   store [system|vault]          Show, or switch, where remembered values live (the values move too)
   store passphrase              Change the vault passphrase
+  protect-luna                  Encrypt the plaintext Luna PQ key in Proton Pass
 
 ids: sol-signing (sol), luna-feed-key (luna, luna-feed), forgejo-token (forgejo), android-keystore (android)
 Secret values are never printed.
@@ -96,7 +97,7 @@ func cmdSecrets(args []string) int {
 		}
 		return 2
 	}
-	a, err := newApp(appOpts{keyring: true, prompt: sub == "prove" || sub == "set" || sub == "list" || sub == "choose"})
+	a, err := newApp(appOpts{keyring: true, prompt: sub == "prove" || sub == "set" || sub == "list" || sub == "choose" || sub == "protect-luna"})
 	if err != nil {
 		return fail("secrets", err)
 	}
@@ -185,6 +186,16 @@ func cmdSecrets(args []string) int {
 			return fail("secrets", fmt.Errorf("%s", a.Redact(err.Error())))
 		}
 		fmt.Printf("remembered %s\n", pos[0])
+		return 0
+	case "protect-luna":
+		if len(pos) != 0 {
+			return usageErr("secrets", "protect-luna takes no arguments")
+		}
+		ref, err := m.EncryptLunaKeyInProton(ctx)
+		if err != nil {
+			return fail("secrets", err)
+		}
+		fmt.Printf("encrypted; the luna-feed-key slot now points at %s\n", ref)
 		return 0
 	case "store":
 		return cmdSecretsStore(a, pos, *asJSON)

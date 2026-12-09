@@ -149,10 +149,11 @@ Found and proven automatically, not "configured with fallbacks":
    **not** use minisign discovery. Their secret is the JSON text written by
    `go run ./cmd/lunafeed keygen`, stored in the `luna-feed-key` slot (Proton
    Pass item `LibreServ Luna PQ Release Key`, attachment `luna-feed.key`),
-   encrypted with the release passphrase (`lunafeed encrypt`). `LUNA_FEED_KEY`
-   pointing at a plaintext file is an override for a machine without the
-   Proton CLI. A cut refuses an unencrypted key, opens the envelope with the
-   release passphrase, then proves a test signature against
+   encrypted with the release passphrase. `release secrets protect-luna`
+   migrates a plaintext attachment; `lunafeed encrypt` does just the file.
+   `LUNA_FEED_KEY` pointing at a plaintext file is an override for a machine
+   without the Proton CLI. A cut refuses an unencrypted key, opens the
+   envelope with the release passphrase, then proves a test signature against
    `keys/luna-feed.pub` before building. Proton
    Pass is an optional source (`pass-cli item view "pass://<vault>/<item>/<field>"`;
    needs a logged-in session, no TTY). A field written `file:<name>` reads an

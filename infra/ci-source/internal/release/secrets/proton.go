@@ -213,27 +213,38 @@ func attachmentRef(ref string) (vault, item, name string, ok bool) {
 	return parts[0], parts[1], name, ok && name != ""
 }
 
-// fetchFile downloads one attachment into a private temp folder, reads it, and
-// removes it again.
-func (p *Proton) fetchFile(ctx context.Context, slot, vault, item, name string) ([]string, error) {
+// protonItem is the part of `pass-cli item view --output json` we use.
+type protonItem struct {
+	Item struct {
+		ID      string `json:"id"`
+		ShareID string `json:"share_id"`
+	} `json:"item"`
+	Attachments []struct {
+		ID      string `json:"id"`
+		Content struct {
+			Name string `json:"name"`
+		} `json:"content"`
+	} `json:"attachments"`
+}
+
+func (p *Proton) viewItem(ctx context.Context, vault, item string) (protonItem, error) {
 	out, err := p.run(ctx, "", nil, p.bin(), "item", "view", "--vault-name", vault, "--item-title", item, "--output", "json")
 	if err != nil {
-		return nil, fmt.Errorf("proton pass: %w", err)
+		return protonItem{}, fmt.Errorf("proton pass: %w", err)
 	}
-	var v struct {
-		Item struct {
-			ID      string `json:"id"`
-			ShareID string `json:"share_id"`
-		} `json:"item"`
-		Attachments []struct {
-			ID      string `json:"id"`
-			Content struct {
-				Name string `json:"name"`
-			} `json:"content"`
-		} `json:"attachments"`
-	}
+	var v protonItem
 	if err := json.Unmarshal(out, &v); err != nil {
-		return nil, fmt.Errorf("proton pass: could not read item %q", item)
+		return protonItem{}, fmt.Errorf("proton pass: could not read item %q", item)
+	}
+	return v, nil
+}
+
+// readAttachment downloads one attachment into a private temp folder, reads
+// it, and removes it again.
+func (p *Proton) readAttachment(ctx context.Context, vault, item, name string) ([]byte, error) {
+	v, err := p.viewItem(ctx, vault, item)
+	if err != nil {
+		return nil, err
 	}
 	attID := ""
 	for _, a := range v.Attachments {
@@ -259,6 +270,21 @@ func (p *Proton) fetchFile(ctx context.Context, slot, vault, item, name string) 
 	if err != nil {
 		return nil, fmt.Errorf("proton pass: could not read downloaded file %q", name)
 	}
+	return data, nil
+}
+
+// ReadAttachment reads one attachment (the migration tool and the smoke check
+// need it outside the package).
+func (p *Proton) ReadAttachment(ctx context.Context, vault, item, name string) ([]byte, error) {
+	return p.readAttachment(ctx, vault, item, name)
+}
+
+// fetchFile reads one attachment for a slot (the Android keystore is base64).
+func (p *Proton) fetchFile(ctx context.Context, slot, vault, item, name string) ([]string, error) {
+	data, err := p.readAttachment(ctx, vault, item, name)
+	if err != nil {
+		return nil, err
+	}
 	if len(data) == 0 {
 		return nil, nil
 	}
@@ -266,4 +292,43 @@ func (p *Proton) fetchFile(ctx context.Context, slot, vault, item, name string) 
 		return []string{base64.StdEncoding.EncodeToString(data)}, nil
 	}
 	return []string{string(data)}, nil
+}
+
+// PutAttachment creates a note item and uploads data as its attachment. It
+// refuses to reuse an existing title so a lookup by title stays unambiguous.
+func (p *Proton) PutAttachment(ctx context.Context, vault, title, note, fileName string, data []byte) error {
+	if _, err := p.viewItem(ctx, vault, title); err == nil {
+		return fmt.Errorf("proton pass: item %q already exists", title)
+	}
+	if _, err := p.run(ctx, "", nil, p.bin(), "item", "create", "note",
+		"--vault-name", vault, "--title", title, "--note", note); err != nil {
+		return fmt.Errorf("proton pass: %w", err)
+	}
+	dir, err := os.MkdirTemp("", "release-pass-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	dst := filepath.Join(dir, "attachment")
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		return err
+	}
+	if _, err := p.run(ctx, "", nil, p.bin(), "item", "attachment", "upload",
+		"--vault-name", vault, "--item-title", title, "--file", dst, "--name", fileName); err != nil {
+		return fmt.Errorf("proton pass: %w", err)
+	}
+	return nil
+}
+
+// DeleteItem deletes one item by title.
+func (p *Proton) DeleteItem(ctx context.Context, vault, title string) error {
+	v, err := p.viewItem(ctx, vault, title)
+	if err != nil {
+		return err
+	}
+	if _, err := p.run(ctx, "", nil, p.bin(), "item", "delete",
+		"--share-id", v.Item.ShareID, "--item-id", v.Item.ID); err != nil {
+		return fmt.Errorf("proton pass: %w", err)
+	}
+	return nil
 }

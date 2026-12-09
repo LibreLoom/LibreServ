@@ -48,16 +48,18 @@ half into `keys/luna-feed.pub`. To rotate, add the new public key to
 `keys/luna-feed.pub`, upload the new encrypted secret, and sign one release
 with the old secret; the receiver accepts any key id in the file.
 
-To encrypt a key that was generated before encryption existed (it is refused
-until this is done):
+If the Proton attachment is still plaintext (a cut refuses it), run this once
+in a terminal. It reads the attachment, asks for the release passphrase twice,
+stores the encrypted envelope in a new item, updates the `luna-feed-key`
+reference, and deletes the old item:
 
 ```bash
 cd infra/ci-source
-go run ./cmd/lunafeed encrypt /tmp/luna-feed.key /tmp/luna-feed.key.enc
+go run ./cmd/release secrets protect-luna
 ```
 
-Upload the `.enc` file to Proton Pass as `luna-feed.key`, update the
-`luna-feed-key` reference if the item title changed, then shred the plaintext.
+`lunafeed encrypt <key> [out]` does just the encryption step if you need a
+file (for example to upload it yourself).
 
 Sign or check a feed by hand (download the attachment to a private temp file,
 use it, delete it; `sign`/`pub` ask for the release passphrase):

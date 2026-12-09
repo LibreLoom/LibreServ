@@ -1,7 +1,9 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -140,4 +142,120 @@ func (m *Manager) LunaFeedKey(ctx context.Context) (feed.PQPrivateKey, Status) {
 	r := m.resolveLocked(ctx, LunaFeedKey)
 	k, _ := r.value.(feed.PQPrivateKey)
 	return k, r.status
+}
+
+// EncryptLunaKeyInProton is the one-time migration from the plaintext key to
+// the encrypted envelope. It reads the attachment named by the luna-feed-key
+// reference, asks for a new passphrase twice, stores the envelope in a new
+// Proton Pass item, points the reference at it, and deletes the old item.
+// The plaintext is never written to a durable file.
+func (m *Manager) EncryptLunaKeyInProton(ctx context.Context) (string, error) {
+	cfg := m.loadConfig()
+	ref := cfg.Proton.Refs[SlotLunaFeedKey]
+	if !IsPassRef(ref) {
+		return "", errors.New("the luna-feed-key slot has no Proton Pass reference")
+	}
+	vault, item, name, ok := attachmentRef(ref)
+	if !ok {
+		return "", errors.New("the luna-feed-key reference must look like pass://Vault/Item/file:name")
+	}
+	p := m.protonSv
+	if p == nil || !p.Enabled() {
+		return "", errors.New("Proton Pass is not enabled")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.signIn(ctx); err != nil {
+		return "", err
+	}
+	data, err := p.readAttachment(ctx, vault, item, name)
+	if err != nil {
+		return "", err
+	}
+	if feed.IsEncryptedPQKey(data) {
+		return "", errors.New("the Luna signing key is already encrypted")
+	}
+	key, err := feed.ParsePQPrivateKey(data)
+	if err != nil {
+		return "", fmt.Errorf("the stored key: %w", err)
+	}
+	pubs, err := m.lunaFeedPubs()
+	if err != nil {
+		return "", err
+	}
+	if err := feed.ProvePQ(key, pubs); err != nil {
+		return "", fmt.Errorf("the stored key does not match keys/luna-feed.pub: %w", err)
+	}
+	pass, err := m.askNewPassphrase(ctx)
+	if err != nil {
+		return "", err
+	}
+	enc, err := feed.EncryptPQKey(key, pass)
+	wipeBytes(pass)
+	if err != nil {
+		return "", err
+	}
+	newTitle := item + " (encrypted)"
+	note := "Encrypted post-quantum release signing key for every Luna unit. " +
+		"The release passphrase opens it at cut time; it is never saved."
+	if err := p.PutAttachment(ctx, vault, newTitle, note, name, enc); err != nil {
+		return "", err
+	}
+	newRef := "pass://" + vault + "/" + newTitle + "/file:" + name
+	cfg.Proton.Refs[SlotLunaFeedKey] = newRef
+	if err := m.saveConfig(cfg); err != nil {
+		return newRef, fmt.Errorf("stored the encrypted key in %q but could not update secrets.json: %w", newTitle, err)
+	}
+	if err := p.DeleteItem(ctx, vault, item); err != nil {
+		return newRef, fmt.Errorf("switched to %q but could not delete the old item %q: %w", newTitle, item, err)
+	}
+	m.mu.Lock()
+	m.invalidateLocked(false)
+	m.mu.Unlock()
+	return newRef, nil
+}
+
+// askNewPassphrase asks for a new release passphrase twice and returns the
+// first copy (the second is wiped). It is used only for the one-time
+// encryption migration; a cut still asks once.
+func (m *Manager) askNewPassphrase(ctx context.Context) ([]byte, error) {
+	if m.opt.Prompter == nil {
+		return nil, errors.New("the passphrase can only be typed in a terminal")
+	}
+	ask := func(key, label string) ([]byte, error) {
+		a, err := m.opt.Prompter.Ask(ctx, Question{
+			Slot: ReleasePassphraseSlot, Key: key, Label: label,
+			Hint:   "It opens Luna's signing key at cut time and is never saved.",
+			Secret: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if a.Skip {
+			return nil, errors.New("cancelled")
+		}
+		if a.Bytes != nil {
+			return a.Bytes, nil
+		}
+		if a.Value == "" {
+			return nil, errors.New("the passphrase is empty")
+		}
+		return []byte(a.Value), nil
+	}
+	first, err := ask("new-luna-key", "New release passphrase")
+	if err != nil {
+		return nil, err
+	}
+	second, err := ask("new-luna-key-repeat", "Repeat the passphrase")
+	if err != nil {
+		wipeBytes(first)
+		return nil, err
+	}
+	if !bytes.Equal(first, second) {
+		wipeBytes(first)
+		wipeBytes(second)
+		return nil, errors.New("the passphrases do not match")
+	}
+	wipeBytes(second)
+	return first, nil
 }
