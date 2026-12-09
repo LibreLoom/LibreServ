@@ -191,15 +191,35 @@ func (m *Manager) EncryptLunaKeyInProton(ctx context.Context) (string, error) {
 		return "", err
 	}
 	enc, err := feed.EncryptPQKey(key, pass)
-	wipeBytes(pass)
 	if err != nil {
+		wipeBytes(pass)
 		return "", err
 	}
 	newTitle := item + " (encrypted)"
 	note := "Encrypted post-quantum release signing key for every Luna unit. " +
 		"The release passphrase opens it at cut time; it is never saved."
 	if err := p.PutAttachment(ctx, vault, newTitle, note, name, enc); err != nil {
+		wipeBytes(pass)
 		return "", err
+	}
+	// Read the new attachment back and open it with the same passphrase, so a
+	// bad upload never replaces the old item.
+	back, err := p.ReadAttachment(ctx, vault, newTitle, name)
+	if err != nil {
+		wipeBytes(pass)
+		return "", fmt.Errorf("stored the encrypted key in %q but could not read it back; the old item is untouched: %w", newTitle, err)
+	}
+	if !feed.IsEncryptedPQKey(back) {
+		wipeBytes(pass)
+		return "", fmt.Errorf("the attachment in %q is not encrypted; the old item is untouched", newTitle)
+	}
+	got, err := feed.DecryptPQKey(back, pass)
+	wipeBytes(pass)
+	if err != nil {
+		return "", fmt.Errorf("the attachment in %q did not open with the passphrase; the old item is untouched: %w", newTitle, err)
+	}
+	if err := feed.ProvePQ(got, pubs); err != nil {
+		return "", fmt.Errorf("the attachment in %q does not match keys/luna-feed.pub; the old item is untouched: %w", newTitle, err)
 	}
 	newRef := "pass://" + vault + "/" + newTitle + "/file:" + name
 	cfg.Proton.Refs[SlotLunaFeedKey] = newRef
