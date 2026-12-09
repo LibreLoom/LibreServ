@@ -335,8 +335,12 @@ func (a *App) preflight(ctx context.Context, req CutRequest, lk *feedLookup, unl
 	}
 
 	var need, keys []secrets.ID
-	if a.cfg.Signer == nil && !pqUnit(req.Unit) {
-		keys = append(keys, signingID(req.Unit))
+	if a.cfg.Signer == nil {
+		if pqUnit(req.Unit) {
+			keys = append(keys, secrets.LunaFeedKey)
+		} else {
+			keys = append(keys, signingID(req.Unit))
+		}
 	}
 	if req.Unit == "luna-android" {
 		keys = append(keys, secrets.AndroidKeystore)

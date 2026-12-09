@@ -45,6 +45,9 @@ func LoadPQSigner(path string) (PQSigner, error) {
 	if err != nil {
 		return PQSigner{}, err
 	}
+	if feed.IsEncryptedPQKey(b) {
+		return PQSigner{}, fmt.Errorf("%s is encrypted; store it in the luna-feed-key secret (Proton Pass) or open it with `lunafeed`", path)
+	}
 	s, err := ParsePQSigner(b)
 	if err != nil {
 		return PQSigner{}, fmt.Errorf("%s: %w", path, err)

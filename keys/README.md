@@ -9,7 +9,7 @@ Luna's units (`luna`, `luna-desktop`, `luna-android`, `luna-connect`) use an
 | Product | Public key (committed) | Secret | Release secret |
 |---|---|---|---|
 | Sol | `keys/sol.minisign.pub` (`48EB64CB69EA36CD`) | `~/.minisign/sol.key` | `SOL_RELEASE_MINISIG_PK` + `SOL_RELEASE_MINISIG_PW` |
-| Luna OS, desktop, Android, Connect | `keys/luna-feed.pub` (`bf38409c205ae538`) | Proton Pass only: `Personal/LibreServ Luna PQ Release Key`, attachment `luna-feed.key` | none; the tool reads the `luna-feed-key` slot |
+| Luna OS, desktop, Android, Connect | `keys/luna-feed.pub` (`bf38409c205ae538`) | Proton Pass only: `Personal/LibreServ Luna PQ Release Key`, attachment `luna-feed.key` (encrypted) | the release passphrase, typed at cut time |
 
 Also used for non-interactive cuts: `FORGEJO_TOKEN`.
 
@@ -25,27 +25,42 @@ slot at it:
 ```
 
 There is no copy in the checkout and no copy in the keyring or vault. The
-release tool fetches the attachment for a cut, proves a test signature against
-`keys/luna-feed.pub` before building anything, and drops it when the cut ends.
-`LUNA_FEED_KEY` pointing at a file still works as an override for a machine
-without the Proton CLI, but do not keep a copy in `keys/`.
+attachment is not the JSON key itself: it is the encrypted envelope
+`luna-feed-pq-key-v1` (scrypt + AES-256-GCM). The release tool fetches it for a
+cut, opens it with the release passphrase (typed in the terminal, never saved),
+proves a test signature against `keys/luna-feed.pub` before building anything,
+and drops both when the cut ends. An unencrypted key in the slot is refused.
+`LUNA_FEED_KEY` pointing at a plaintext file still works as an override for a
+machine without the Proton CLI; do not keep a copy in `keys/`.
 
 Generate a new pair in a scratch directory (never `keys/`; keygen refuses to
-overwrite an existing pair without `--force`):
+overwrite an existing pair without `--force`). `--encrypt` asks for the release
+passphrase twice:
 
 ```bash
 cd infra/ci-source
-go run ./cmd/lunafeed keygen /tmp/luna-key luna-feed
+go run ./cmd/lunafeed keygen /tmp/luna-key luna-feed --encrypt
 ```
 
-Then upload the `.key` to Proton Pass as `luna-feed.key`, point the
+Then upload the encrypted `.key` to Proton Pass as `luna-feed.key`, point the
 `luna-feed-key` slot at it, delete the local file, and copy the printed public
 half into `keys/luna-feed.pub`. To rotate, add the new public key to
-`keys/luna-feed.pub`, upload the new secret, and sign one release with the old
-secret; the receiver accepts any key id in the file.
+`keys/luna-feed.pub`, upload the new encrypted secret, and sign one release
+with the old secret; the receiver accepts any key id in the file.
+
+To encrypt a key that was generated before encryption existed (it is refused
+until this is done):
+
+```bash
+cd infra/ci-source
+go run ./cmd/lunafeed encrypt /tmp/luna-feed.key /tmp/luna-feed.key.enc
+```
+
+Upload the `.enc` file to Proton Pass as `luna-feed.key`, update the
+`luna-feed-key` reference if the item title changed, then shred the plaintext.
 
 Sign or check a feed by hand (download the attachment to a private temp file,
-use it, delete it):
+use it, delete it; `sign`/`pub` ask for the release passphrase):
 
 ```bash
 cd infra/ci-source

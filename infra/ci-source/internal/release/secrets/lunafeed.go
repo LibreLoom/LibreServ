@@ -23,40 +23,100 @@ func (m *Manager) resolveLunaFeed(ctx context.Context) *resolved {
 		st.Summary = "Cannot read keys/luna-feed.pub: " + err.Error()
 		return &resolved{status: st}
 	}
-	var reason string
+
+	// try opens the envelope with every release passphrase typed this run and
+	// proves the result against the committed public keys.
+	try := func(raw []byte) (feed.PQPrivateKey, bool) {
+		for _, p := range m.passes {
+			key, err := feed.DecryptPQKey(raw, p.Value)
+			if err != nil {
+				continue
+			}
+			if feed.ProvePQ(key, pubs) == nil {
+				return key, true
+			}
+		}
+		return feed.PQPrivateKey{}, false
+	}
+
+	proven := func(key feed.PQPrivateKey, where string) *resolved {
+		st.State = Proven
+		st.Summary = "Signs as key " + key.KeyID + ", matching keys/luna-feed.pub."
+		st.Candidates = append(st.Candidates, Candidate{Where: where, Outcome: Used, Detail: "key ID " + key.KeyID})
+		return &resolved{status: st, value: key}
+	}
+
+	var encrypted []found
+	plain := 0
 	for _, f := range m.stored(ctx, SlotLunaFeedKey) {
 		// Proton Pass is the only durable home for this key; ignore anything
 		// an earlier version left in the keyring or vault.
 		if strings.HasPrefix(f.Where, "keyring ") {
 			continue
 		}
-		key, err := feed.ParsePQPrivateKey([]byte(f.Value))
-		if err != nil {
-			reason = err.Error()
-			st.Candidates = append(st.Candidates, Candidate{Where: f.Where, Outcome: Unusable, Reason: err.Error()})
+		raw := []byte(f.Value)
+		if !feed.IsEncryptedPQKey(raw) {
+			plain++
+			st.Candidates = append(st.Candidates, Candidate{Where: f.Where, Outcome: Unusable,
+				Reason: "the key is not encrypted; encrypt it with `lunafeed encrypt` and store the encrypted file"})
 			continue
 		}
-		if err := feed.ProvePQ(key, pubs); err != nil {
-			reason = err.Error()
-			st.Candidates = append(st.Candidates, Candidate{Where: f.Where, Outcome: Rejected, Reason: err.Error()})
-			continue
+		encrypted = append(encrypted, f)
+		if key, ok := try(raw); ok {
+			return proven(key, f.Where)
 		}
-		st.State = Proven
-		st.Summary = "Signs as key " + key.KeyID + ", matching keys/luna-feed.pub."
-		st.Candidates = append(st.Candidates, Candidate{Where: f.Where, Outcome: Used, Detail: "key ID " + key.KeyID})
-		return &resolved{status: st, value: key}
 	}
-	if len(st.Candidates) == 0 {
-		st.State = Missing
-		st.Summary = "No Luna signing key found. Add the Proton Pass reference in Secrets."
+
+	if len(encrypted) > 0 {
+		// A cut unlocks on purpose: ask for the release passphrase once, then
+		// try the same value again.
+		if !m.hasReleasePassphrase() && m.unlocking && m.opt.Prompter != nil {
+			if m.askReleasePassphrase(ctx) {
+				for _, f := range encrypted {
+					if key, ok := try([]byte(f.Value)); ok {
+						return proven(key, f.Where)
+					}
+				}
+			}
+		}
+		failed := m.hasReleasePassphrase()
+		for _, f := range encrypted {
+			c := Candidate{Where: f.Where, Outcome: Unusable,
+				Reason: "encrypted; the release passphrase opens it"}
+			if failed {
+				c.Outcome, c.Reason = Rejected, "the release passphrase did not open it"
+			}
+			st.Candidates = append(st.Candidates, c)
+		}
+		if failed {
+			st.State = Failed
+			st.Summary = "The release passphrase did not open the Luna signing key."
+			return &resolved{status: st}
+		}
+		st.State = Locked
+		st.NeedsPassword = true
+		st.Summary = "The Luna signing key is encrypted. The release passphrase opens it when a cut starts."
 		return &resolved{status: st}
 	}
-	st.State = Failed
-	st.Summary = "The Luna signing key did not prove itself."
-	if reason != "" {
-		st.Summary += " " + reason
+	if plain > 0 {
+		st.State = Failed
+		st.Summary = "The Luna signing key is not encrypted. Encrypt it with `lunafeed encrypt` and store the encrypted file."
+		return &resolved{status: st}
 	}
+	st.State = Missing
+	st.Summary = "No Luna signing key found. Add the Proton Pass reference in Secrets."
 	return &resolved{status: st}
+}
+
+// hasReleasePassphrase reports whether the release passphrase was typed this
+// run (and is therefore available to open the Luna key).
+func (m *Manager) hasReleasePassphrase() bool {
+	for _, p := range m.passes {
+		if p.Where == "release passphrase" {
+			return true
+		}
+	}
+	return false
 }
 
 // lunaFeedPubs reads the committed trusted keys.

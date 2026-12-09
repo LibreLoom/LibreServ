@@ -5,10 +5,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"golang.org/x/term"
 
 	"gt.plainskill.net/LibreLoom/LibreServ/ci/internal/feed"
 )
@@ -21,6 +25,8 @@ func main() {
 	switch os.Args[1] {
 	case "keygen":
 		err = keygen(os.Args[2:])
+	case "encrypt":
+		err = encrypt(os.Args[2:])
 	case "sign":
 		err = sign(os.Args[2:])
 	case "verify":
@@ -38,7 +44,9 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  lunafeed keygen <dir> [name] [--force]  write <name>.key (0600) and <name>.pub
+  lunafeed keygen <dir> [name] [--encrypt] [--force]
+                                          write <name>.key (0600) and <name>.pub
+  lunafeed encrypt <key> [out]            encrypt a key file; asks for a passphrase twice
   lunafeed sign <key> <feed> [sig]        sign the exact feed bytes (default <feed>.pq)
   lunafeed verify <pub> <feed> [sig]      verify both signatures
   lunafeed pub <key>                      print the public half of a secret key`)
@@ -46,14 +54,17 @@ func usage() {
 }
 
 func keygen(args []string) error {
-	force := false
+	force, encryptKey := false, false
 	out := args[:0]
 	for _, a := range args {
-		if a == "--force" {
+		switch a {
+		case "--force":
 			force = true
-			continue
+		case "--encrypt":
+			encryptKey = true
+		default:
+			out = append(out, a)
 		}
-		out = append(out, a)
 	}
 	args = out
 	if len(args) < 1 || len(args) > 2 {
@@ -80,9 +91,23 @@ func keygen(args []string) error {
 			}
 		}
 	}
-	kb, err := json.MarshalIndent(priv, "", "  ")
-	if err != nil {
-		return err
+	var keyData []byte
+	if encryptKey {
+		pass, err := readNewPassphrase()
+		if err != nil {
+			return err
+		}
+		keyData, err = feed.EncryptPQKey(priv, pass)
+		zero(pass)
+		if err != nil {
+			return err
+		}
+	} else {
+		kb, err := json.MarshalIndent(priv, "", "  ")
+		if err != nil {
+			return err
+		}
+		keyData = append(kb, '\n')
 	}
 	pb, err := json.MarshalIndent(feed.PQPublicKeyFile{
 		Version: 1,
@@ -91,14 +116,18 @@ func keygen(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(keyPath, append(kb, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(keyPath, keyData, 0o600); err != nil {
 		return err
 	}
 	if err := os.WriteFile(pubPath, append(pb, '\n'), 0o644); err != nil {
 		return err
 	}
 	fmt.Printf("key %s\nsecret %s\npublic %s\n", pub.KeyID, keyPath, pubPath)
-	fmt.Fprintln(os.Stderr, "next: upload the secret to Proton Pass (slot luna-feed-key), then delete the local copy; never commit it")
+	if encryptKey {
+		fmt.Fprintln(os.Stderr, "store the encrypted secret in Proton Pass (slot luna-feed-key), then delete the local copy; never commit it")
+	} else {
+		fmt.Fprintln(os.Stderr, "this secret is NOT encrypted; run `lunafeed encrypt` before storing it, then delete the local copy")
+	}
 	return nil
 }
 
@@ -108,10 +137,98 @@ func loadKey(path string) (feed.PQPrivateKey, error) {
 	if err != nil {
 		return k, err
 	}
+	if feed.IsEncryptedPQKey(b) {
+		pass, err := readPassphrase("Release passphrase: ")
+		if err != nil {
+			return k, err
+		}
+		defer zero(pass)
+		return feed.DecryptPQKey(b, pass)
+	}
 	if err := json.Unmarshal(b, &k); err != nil {
 		return k, fmt.Errorf("%s: %w", path, err)
 	}
+	if _, err := feed.PublicFromPrivate(k); err != nil {
+		return k, fmt.Errorf("%s: %w", path, err)
+	}
 	return k, nil
+}
+
+// encrypt converts a plaintext key file to the encrypted envelope.
+func encrypt(args []string) error {
+	if len(args) < 1 || len(args) > 2 {
+		usage()
+	}
+	in := args[0]
+	out := in + ".enc"
+	if len(args) == 2 {
+		out = args[1]
+	}
+	b, err := os.ReadFile(in)
+	if err != nil {
+		return err
+	}
+	key, err := feed.ParsePQPrivateKey(b)
+	if err != nil {
+		return fmt.Errorf("%s: %w", in, err)
+	}
+	if _, err := os.Stat(out); err == nil {
+		return fmt.Errorf("%s already exists; refusing to overwrite it", out)
+	}
+	pass, err := readNewPassphrase()
+	if err != nil {
+		return err
+	}
+	enc, err := feed.EncryptPQKey(key, pass)
+	zero(pass)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(out, enc, 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("encrypted %s -> %s\n", in, out)
+	fmt.Fprintln(os.Stderr, "store the encrypted file in Proton Pass (slot luna-feed-key), then shred both local files")
+	return nil
+}
+
+func readNewPassphrase() ([]byte, error) {
+	first, err := readPassphrase("New release passphrase: ")
+	if err != nil {
+		return nil, err
+	}
+	second, err := readPassphrase("Repeat the passphrase: ")
+	if err != nil {
+		zero(first)
+		return nil, err
+	}
+	if !bytes.Equal(first, second) {
+		zero(first)
+		zero(second)
+		return nil, errors.New("the passphrases do not match")
+	}
+	zero(second)
+	return first, nil
+}
+
+func readPassphrase(label string) ([]byte, error) {
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		return nil, errors.New("the passphrase can only be typed in a terminal")
+	}
+	fmt.Fprint(os.Stderr, label)
+	p, err := term.ReadPassword(fd)
+	fmt.Fprintln(os.Stderr)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func zero(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
 }
 
 func sign(args []string) error {
