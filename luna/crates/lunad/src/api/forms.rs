@@ -226,6 +226,29 @@ pub(crate) fn form_write_lock(path: &FsPath) -> std::sync::Arc<std::sync::Mutex<
         .clone()
 }
 
+/// One publication lock per form, held by a copy/move job from the moment
+/// it publishes a form document until the source commit lands or the
+/// rollback finishes. Form writers take this lock before the index lock
+/// and the write lock above, so while a job holds it a submission waits
+/// holding nothing instead of creating the answers database under a
+/// document whose companions have not landed yet -- or under one the
+/// rollback is about to remove. The job takes it after the destination
+/// drive lock, the same order the drive lock precedes the index lock.
+/// The owned tokio guard is what lets the job store the hold in its copy
+/// state across the source commit.
+pub(crate) fn form_publication_lock(path: &FsPath) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<PathBuf, std::sync::Arc<tokio::sync::Mutex<()>>>,
+        >,
+    > = std::sync::OnceLock::new();
+    let map = LOCKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut map = map.lock().unwrap_or_else(|p| p.into_inner());
+    map.entry(path.to_path_buf())
+        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
 /// The name a form file goes by. A private form sits on disk under its
 /// `.luna-` name; its companions are named after the real one.
 fn leaf_name(path: &FsPath) -> Option<String> {
@@ -971,6 +994,7 @@ async fn member_delete_response(
     Query(q): Query<MemberResponsesQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let form = member_managed_form(&state, &user, &q.drive_id, &q.path)?;
+    let _publication_guard = form_publication_lock(&form.path).lock_owned().await;
     if q.clear.as_deref() == Some("1") {
         return clear_responses(&state, &form, &q.drive_id, &q.path);
     }
@@ -1076,6 +1100,7 @@ async fn member_form_sqlite(
             "This form's answers are too large to edit in the browser. Use the Responses view.",
         ));
     }
+    let _publication_guard = form_publication_lock(&form.path).lock_owned().await;
     let lock = form_write_lock(&form.path);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
     let bytes = store::read_snapshot(&db).map_err(|e| {
@@ -1153,6 +1178,7 @@ async fn member_save_sqlite(
         ));
     }
     let db = form.db.clone();
+    let _publication_guard = form_publication_lock(&form.path).lock_owned().await;
     // Take the index lock before the form lock, as a submission and a trash
     // move do. A staged delete can leave the answers at a Trash candidate
     // while the document is still live; saving here would create a fresh
@@ -1292,6 +1318,7 @@ async fn guest_delete_response(
                 return Err(too_many_tries());
             }
             let (_, form) = guest_managed_form(&state, &link, &q.path)?;
+            let _publication_guard = form_publication_lock(&form.path).lock_owned().await;
             delete_response(&state, &link.drive_id, &form, q.id.as_deref())
                 .map(IntoResponse::into_response)
         },
@@ -2102,7 +2129,12 @@ async fn respond_submit_inner(
         )
     };
     // Cap check, secret match, attachment claim and write are one step under
-    // this form's lock. Other forms never wait on it.
+    // this form's lock. Other forms never wait on it. The publication lock
+    // comes first: a copy or move job holds it from publishing this form
+    // until its source commit or rollback finishes, so this submission
+    // waits holding nothing instead of creating the answers database
+    // under a document whose companions have not landed yet.
+    let _publication_guard = form_publication_lock(&form_path).lock_owned().await;
     let (response_id, edit_token, is_new, revision) = {
         let lock = form_write_lock(&form_path);
         // Take the index lock before the form lock, as the trash move does: it
@@ -2228,6 +2260,7 @@ async fn respond_submit_inner(
             store.revision().unwrap_or(0),
         )
     };
+    drop(_publication_guard);
     if is_new {
         // Open builders refresh their Responses tab; nothing is shown.
         let room_key = crate::office::collab::CollabHub::room_key(&link.drive_id, &link.path);
@@ -2539,6 +2572,7 @@ async fn respond_upload_inner(
         read_multipart_file(multipart, MAX_UPLOAD_BYTES, upload_ext, ATTACH_KIND_MESSAGE).await?;
     // The quota check and the write are one step, so two uploads cannot both
     // squeeze into the last few bytes of a form's allowance.
+    let _publication_guard = form_publication_lock(&form.path).lock_owned().await;
     let lock = form_write_lock(&form.path);
     // Index before form, as a save and the trash move do. Holding the index
     // lock across the guard keeps a delete from staging between the check and
@@ -3007,6 +3041,7 @@ async fn member_copy_picture(
             .0
     };
     let (ext, bytes) = read_source_picture(&source)?;
+    let _publication_guard = form_publication_lock(&form.path).lock_owned().await;
     store_picture(&state, &form, &body.drive_id, &body.path, ext, &bytes)
 }
 
@@ -3026,6 +3061,7 @@ async fn member_upload_picture(
         PICTURE_KIND_MESSAGE,
     )
     .await?;
+    let _publication_guard = form_publication_lock(&form.path).lock_owned().await;
     store_picture(&state, &form, &q.drive_id, &q.path, ext, &bytes)
 }
 
@@ -3051,6 +3087,7 @@ async fn guest_copy_picture(
                     .0
             };
             let (ext, bytes) = read_source_picture(&source)?;
+            let _publication_guard = form_publication_lock(&form.path).lock_owned().await;
             store_picture(&state, &form, &link.drive_id, &path, ext, &bytes)
                 .map(IntoResponse::into_response)
         }
@@ -3081,6 +3118,7 @@ async fn guest_upload_picture(
                 PICTURE_KIND_MESSAGE,
             )
             .await?;
+            let _publication_guard = form_publication_lock(&form.path).lock_owned().await;
             store_picture(&state, &form, &link.drive_id, &path, ext, &bytes)
                 .map(IntoResponse::into_response)
         },

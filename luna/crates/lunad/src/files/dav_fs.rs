@@ -1669,8 +1669,12 @@ impl GrantFs {
         }
         let restored = self.restore_destination(conn, moves);
         for (entry, went_back) in moves.iter().zip(restored) {
-            if !went_back {
-                self.revoke_one_replaced_destination(conn, entry);
+            if !went_back && let Err(e) = self.revoke_one_replaced_destination(conn, entry) {
+                // The overwrite already failed and there is no
+                // publication of this request's to roll back; the
+                // entry stays in Trash. Log loudly rather than
+                // reporting a second failure over the first.
+                tracing::warn!(error = ?e, stored = %entry.stored, "could not revoke a replaced destination's grants while restoring it");
             }
         }
     }
@@ -1679,25 +1683,28 @@ impl GrantFs {
     /// landed, by the ids captured before each entry moved. A grant
     /// stored under another valid casing or a short-name alias of the
     /// entry dies with it, and a replacement's grants at the same
-    /// path are never touched.
+    /// path are never touched. A failure is returned, not logged and
+    /// swallowed: revocation is part of the overwrite commit, and
+    /// the caller rolls its publication back when it fails instead
+    /// of succeeding with the replaced entry's grants still active
+    /// on whatever now occupies its path.
     fn revoke_replaced_destination(
         &self,
         conn: &rusqlite::Connection,
         moved: &[ReplacedDestination],
-    ) {
+    ) -> Result<(), crate::files::FilesError> {
         for entry in moved {
-            self.revoke_one_replaced_destination(conn, entry);
+            self.revoke_one_replaced_destination(conn, entry)?;
         }
+        Ok(())
     }
 
     fn revoke_one_replaced_destination(
         &self,
         conn: &rusqlite::Connection,
         entry: &ReplacedDestination,
-    ) {
-        if let Err(e) = crate::files::revoke_captured_trash_subjects(conn, &entry.captured) {
-            tracing::warn!(error = ?e, "could not revoke a replaced destination's grants");
-        }
+    ) -> Result<(), crate::files::FilesError> {
+        crate::files::revoke_captured_trash_subjects(conn, &entry.captured)
     }
 
     fn mark_copy_failed(&self) {
@@ -2278,8 +2285,13 @@ impl GrantFs {
         moved: &[ReplacedDestination],
     ) -> bool {
         if !self.rollback_published_after_failed_rekey(backup, dest_leaf) {
-            if !moved.is_empty() {
-                self.revoke_replaced_destination(conn, moved);
+            if !moved.is_empty()
+                && let Err(e) = self.revoke_replaced_destination(conn, moved)
+            {
+                // The publish already failed and the published tree
+                // could not be taken back; there is nothing left to
+                // roll back beyond logging the stale grants loudly.
+                tracing::warn!(error = ?e, dest = %backup.dest_rel, "could not revoke a replaced folder's grants after a failed publish rollback");
             }
             return false;
         }
@@ -2446,8 +2458,18 @@ impl GrantFs {
             let _ = self.rollback_after_failed_rekey(&conn, backup, &dest_leaf, &moved);
             return false;
         }
-        if !moved.is_empty() {
-            self.revoke_replaced_destination(&conn, &moved);
+        if !moved.is_empty()
+            && let Err(e) = self.revoke_replaced_destination(&conn, &moved)
+        {
+            // Revocation is part of the overwrite commit: succeeding
+            // here would leave the replaced folder's grants active on
+            // the published tree. Roll the publication back exactly
+            // as a failed re-key does -- the published tree goes back
+            // into the holder and the original folder is restored
+            // from Trash with its shares deferred -- and refuse.
+            tracing::warn!(error = ?e, dest = %backup.dest_rel, "could not revoke a replaced folder's grants; restoring the original folder");
+            let _ = self.rollback_after_failed_rekey(&conn, backup, &dest_leaf, &moved);
+            return false;
         }
         // The holder is empty once the tree has published; remove the
         // entry this request created beside the destination.
@@ -2667,8 +2689,20 @@ impl GrantFs {
             // before the source's shares follow it to the new path. Revoke
             // by the grant ids captured before the flush moved it, not
             // under any spelling of the destination path.
-            if !moved.is_empty() {
-                self.revoke_replaced_destination(&conn, &moved);
+            if !moved.is_empty()
+                && let Err(e) = self.revoke_replaced_destination(&conn, &moved)
+            {
+                // Revocation is part of the overwrite commit: succeeding
+                // here would leave the replaced entry's grants active
+                // on the moved source. Put the source back where its
+                // shares still point, restore the replaced destination
+                // from Trash with its shares deferred, and refuse.
+                tracing::warn!(error = ?e, "could not revoke a replaced destination's grants after a MOVE rename; rolling the MOVE back");
+                if let Err(back) = self.inner.rename_rel(&to_rel, &from_rel) {
+                    tracing::warn!(error = ?back, "could not move a MOVE's source back after a failed revocation");
+                }
+                self.restore_or_revoke_replaced(&conn, &moved);
+                return Err(files_to_fs(e));
             }
         }
         self.repath(&stored_from, &stored_to)?;
@@ -2856,6 +2890,14 @@ impl GrantFs {
             return Err(e);
         }
         staged.installed = true;
+        // Identity of the entry just installed, for the revocation
+        // rollback below: only this exact entry may be removed there.
+        let installed_identity = match &staged.anchored {
+            Some(anchored) => entry_identity_at_in(&anchored.parent, &anchored.leaf),
+            None => std::fs::symlink_metadata(&staged.dest_disk)
+                .ok()
+                .map(|meta| crate::files::entry_identity(&meta)),
+        };
         // A private row installed inside a staging tree is tracked by id
         // with the rest, so discarding the tree removes it even after a
         // rename of the staging parent re-keyed it (see
@@ -2865,8 +2907,42 @@ impl GrantFs {
         {
             self.track_staging_row_id(id);
         }
-        if !moved.is_empty() {
-            self.revoke_replaced_destination(&conn, &moved);
+        if !moved.is_empty()
+            && let Err(e) = self.revoke_replaced_destination(&conn, &moved)
+        {
+            // Revocation is part of the overwrite commit: succeeding
+            // here would leave the replaced entry's grants active on
+            // the installed copy. Take back exactly the entry this
+            // commit installed and the private row it created, then
+            // put the replaced entry back from Trash with its shares
+            // deferred, and refuse.
+            tracing::warn!(error = ?e, "could not revoke a replaced destination's grants after a COPY install; rolling the COPY back");
+            match &staged.anchored {
+                Some(anchored) => {
+                    let _ = remove_tree_at_verified(
+                        &anchored.parent,
+                        &anchored.leaf,
+                        installed_identity,
+                    );
+                }
+                None => {
+                    if let (Some(parent_path), Some(leaf)) = (
+                        staged.dest_disk.parent(),
+                        staged.dest_disk.file_name().and_then(|name| name.to_str()),
+                    ) && let Ok(parent) = std::fs::File::open(parent_path)
+                    {
+                        let _ = remove_tree_at_verified(&parent, leaf, installed_identity);
+                    }
+                }
+            }
+            if let Some((id, _, path)) = &created_row
+                && crate::private::item_at(&self.inner.root, path)
+                    .is_some_and(|item| item.id == *id)
+            {
+                let _ = crate::private::remove(&self.inner.root, path);
+            }
+            self.restore_or_revoke_replaced(&conn, &moved);
+            return Err(files_to_fs(e));
         }
         Ok(())
     }
@@ -7821,6 +7897,138 @@ mod tests {
             "the entry left in Trash loses its grant"
         );
         assert_eq!(trash_entries(&fx.root).len(), 1);
+    }
+
+    /// Make revoking one grant fail, the way a database error at
+    /// revoke time would: deleting that access member aborts.
+    fn fail_revoke_for(fx: &Fixture, member_id: &str) {
+        let conn = fx.db.lock().unwrap();
+        conn.execute(
+            &format!(
+                "CREATE TRIGGER fail_revoke_test BEFORE DELETE ON access_members \
+                 WHEN OLD.id = '{member_id}' \
+                 BEGIN SELECT RAISE(ABORT, 'revoke failed'); END"
+            ),
+            [],
+        )
+        .unwrap();
+    }
+
+    /// Revocation is part of a file COPY overwrite's commit: when it
+    /// fails, the copy refuses, the installed file is taken back and
+    /// the replaced entry is restored from Trash with its grant --
+    /// the overwrite must never succeed with stale grants active on
+    /// the new file.
+    #[tokio::test]
+    async fn grantfs_copy_overwrite_rolls_back_when_revoking_the_replaced_entry_fails() {
+        let fx = fixture();
+        std::fs::write(fx.root.join("existing.txt"), b"old").unwrap();
+        std::fs::write(fx.root.join("src.txt"), b"new").unwrap();
+        grant(&fx, "sam", "existing.txt", CAP_VIEW);
+        fail_revoke_for(&fx, "g-sam-existing.txt");
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("COPY");
+
+        fs.symlink_metadata(&davpath("src.txt")).await.unwrap();
+        fs.remove_file(&davpath("existing.txt")).await.unwrap();
+        let err = fs
+            .copy(&davpath("src.txt"), &davpath("existing.txt"))
+            .await
+            .unwrap_err();
+        assert_eq!(err, FsError::GeneralFailure);
+        drop(fs);
+
+        assert_eq!(std::fs::read(fx.root.join("existing.txt")).unwrap(), b"old");
+        assert_eq!(std::fs::read(fx.root.join("src.txt")).unwrap(), b"new");
+        assert!(
+            member_paths(&fx, "sam").contains(&"existing.txt".to_string()),
+            "the restored entry keeps its grant"
+        );
+        assert!(
+            trash_entries(&fx.root).is_empty(),
+            "the replaced entry went back from Trash"
+        );
+    }
+
+    /// The MOVE twin: a failed revocation after the rename lands
+    /// puts the source back and restores the replaced destination,
+    /// instead of reporting success with its grants on the moved file.
+    #[tokio::test]
+    async fn grantfs_move_overwrite_rolls_back_when_revoking_the_replaced_entry_fails() {
+        let fx = fixture();
+        std::fs::write(fx.root.join("existing.txt"), b"old").unwrap();
+        std::fs::write(fx.root.join("src.txt"), b"new").unwrap();
+        grant(&fx, "sam", "existing.txt", CAP_VIEW);
+        fail_revoke_for(&fx, "g-sam-existing.txt");
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("MOVE");
+
+        fs.symlink_metadata(&davpath("src.txt")).await.unwrap();
+        fs.remove_file(&davpath("existing.txt")).await.unwrap();
+        let err = fs
+            .rename(&davpath("src.txt"), &davpath("existing.txt"))
+            .await
+            .unwrap_err();
+        assert_eq!(err, FsError::GeneralFailure);
+        drop(fs);
+
+        assert_eq!(std::fs::read(fx.root.join("existing.txt")).unwrap(), b"old");
+        assert_eq!(std::fs::read(fx.root.join("src.txt")).unwrap(), b"new");
+        assert!(
+            member_paths(&fx, "sam").contains(&"existing.txt".to_string()),
+            "the restored entry keeps its grant"
+        );
+        assert!(
+            trash_entries(&fx.root).is_empty(),
+            "the replaced entry went back from Trash"
+        );
+    }
+
+    /// The folder COPY twin: a failed revocation at publish takes
+    /// the published tree back into the holder and restores the
+    /// original folder, so the settle refuses instead of succeeding
+    /// with the original folder's shares on the replacement tree.
+    #[tokio::test]
+    async fn grantfs_folder_copy_rolls_back_when_revoking_the_replaced_folder_fails() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("src")).unwrap();
+        std::fs::create_dir_all(fx.root.join("dest")).unwrap();
+        std::fs::write(fx.root.join("src/f.txt"), b"new").unwrap();
+        std::fs::write(fx.root.join("dest/old.txt"), b"old").unwrap();
+        grant(&fx, "sam", "dest", CAP_VIEW);
+        fail_revoke_for(&fx, "g-sam-dest");
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), "dest".into())));
+
+        fs.symlink_metadata(&davpath("src")).await.unwrap();
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("dest"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("dest/old.txt")).await.unwrap();
+        fs.remove_dir(&davpath("dest")).await.unwrap();
+        fs.create_dir(&davpath("dest")).await.unwrap();
+        fs.copy(&davpath("src/f.txt"), &davpath("dest/f.txt"))
+            .await
+            .unwrap();
+        drop(fs);
+
+        assert_eq!(std::fs::read(fx.root.join("dest/old.txt")).unwrap(), b"old");
+        assert!(
+            !fx.root.join("dest/f.txt").exists(),
+            "the published replacement tree was taken back"
+        );
+        assert!(
+            member_paths(&fx, "sam").contains(&"dest".to_string()),
+            "the restored folder keeps its grant"
+        );
+        assert!(
+            trash_entries(&fx.root).is_empty(),
+            "the replaced folder went back from Trash"
+        );
     }
 
     /// On a case-sensitive drive two entries can differ only in capitals.

@@ -11377,12 +11377,14 @@ async fn a_refused_cross_drive_move_keeps_replaced_form_companions() {
 }
 
 /// A refused cross-drive move's rollback removes the destination under
-/// the destination drive's mutation lock: while that lock is held by
-/// someone else, the copied document and its companions must still be
-/// there, because no destination writer can interleave with the
-/// cleanup between the document removal and the companion removal.
+/// the destination drive's mutation lock, held continuously by the job
+/// itself from publication through the refused source commit: while
+/// the job waits for the source drive, no destination writer can take
+/// that lock (or interleave with the cleanup between the document
+/// removal and the companion removal), and the copied document and
+/// its companions stay put until the rollback the job runs itself.
 #[tokio::test]
-async fn a_refused_cross_drive_move_rollback_waits_for_the_destination_drive_lock() {
+async fn a_refused_cross_drive_move_holds_the_destination_drive_lock_through_rollback() {
     let Some((dir_a, dir_b, app, state)) = cross_fs_test_app() else {
         eprintln!("skip: no distinct /dev/shm filesystem for EXDEV test");
         return;
@@ -11457,16 +11459,19 @@ async fn a_refused_cross_drive_move_rollback_waits_for_the_destination_drive_loc
         )
         .unwrap();
     }
-    let dest_guard = state.db.drive_lock("b").lock_owned().await;
-    drop(commit_guard);
     for _ in 0..25 {
         assert!(
+            state.db.drive_lock("b").try_lock_owned().is_err(),
+            "the job holds the destination drive lock from publication \
+             through the source commit attempt and the rollback"
+        );
+        assert!(
             dest.exists() && dest_answers.is_file() && dest_uploads.is_dir(),
-            "rollback waits for the destination drive lock"
+            "the published copy stays put while the job holds the lock"
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    drop(dest_guard);
+    drop(commit_guard);
 
     let mut final_state = String::new();
     for _ in 0..200 {
@@ -11504,6 +11509,290 @@ async fn a_refused_cross_drive_move_rollback_waits_for_the_destination_drive_loc
     assert!(
         !dest_uploads.exists(),
         "the copied uploads folder was removed after the lock"
+    );
+}
+
+/// A folder published by a cross-drive move stays under the
+/// destination drive lock while the job waits for the source lock:
+/// a writer cannot add files into the published folder in between,
+/// so cancelling the job there rolls back only the job's own tree.
+#[tokio::test]
+async fn a_cancelled_cross_drive_folder_move_holds_the_destination_lock_until_rollback() {
+    let Some((dir_a, dir_b, app, state)) = cross_fs_test_app() else {
+        eprintln!("skip: no distinct /dev/shm filesystem for EXDEV test");
+        return;
+    };
+    let root_a = dir_a.path().join("a");
+    let root_b = dir_b.path().join("b");
+    let src_folder = root_a.join("docs");
+    std::fs::create_dir_all(&src_folder).unwrap();
+    std::fs::write(src_folder.join("file.txt"), b"copied").unwrap();
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let commit_guard = state.db.drive_lock("a").lock_owned().await;
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "a",
+                "from_path": "docs",
+                "to_drive": "b",
+                "to_path": "",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dest_folder = root_b.join("docs");
+    for _ in 0..200 {
+        if dest_folder.join("file.txt").is_file() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        dest_folder.join("file.txt").is_file(),
+        "the folder was copied before the source commit"
+    );
+    assert!(
+        state.db.drive_lock("b").try_lock_owned().is_err(),
+        "the job holds the destination drive lock from publication \
+         through the source commit attempt, so no writer can add \
+         files into the published folder while it waits"
+    );
+    let cancelled = call(
+        &app,
+        json_req(
+            Method::DELETE,
+            &format!("/api/v1/jobs/{id}"),
+            "",
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(cancelled.status(), 200);
+    drop(commit_guard);
+
+    let mut final_state = String::new();
+    for _ in 0..200 {
+        let res = call(
+            &app,
+            json_req(
+                Method::GET,
+                &format!("/api/v1/jobs/{id}"),
+                "",
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        final_state = v["state"].as_str().unwrap_or("").to_string();
+        if final_state != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(final_state, "cancelled", "the move never settled");
+    assert!(
+        src_folder.join("file.txt").is_file(),
+        "the source folder stayed put"
+    );
+    assert!(
+        !dest_folder.exists(),
+        "the published folder was rolled back"
+    );
+    assert!(
+        state.db.drive_lock("b").try_lock_owned().is_ok(),
+        "the destination lock is free after the rollback"
+    );
+}
+
+/// A submission to a form a cross-drive move just published waits on
+/// the form's publication lock while the job waits for the source
+/// commit, instead of creating an answers database under the new
+/// document first. When the commit then refuses and the job rolls
+/// back, the submission finds the form gone and no answers database
+/// is orphaned at the destination.
+#[tokio::test]
+async fn a_submission_waits_for_the_publication_lock_behind_a_cross_drive_form_move() {
+    let Some((dir_a, dir_b, app, state)) = cross_fs_test_app() else {
+        eprintln!("skip: no distinct /dev/shm filesystem for EXDEV test");
+        return;
+    };
+    let root_a = dir_a.path().join("a");
+    let root_b = dir_b.path().join("b");
+    let form = root_a.join("rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_db_for(&root_a, &form).unwrap();
+    {
+        let mut store = crate::api::forms::store::FormStore::open(&answers).unwrap();
+        store
+            .insert("r1", "", crate::db::now_unix(), &serde_json::Map::new())
+            .unwrap();
+    }
+    let uploads = crate::api::forms::files_dir_for(&root_a, &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
+    let token = "respond-token-publication-test";
+    {
+        let conn = state.db.lock().unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO users (id, username, display_name, password_hash, role, created_at, updated_at) \
+             VALUES ('linkowner', 'linkowner', 'Link Owner', 'unused', 'admin', 0, 0)",
+            [],
+        )
+        .unwrap();
+        crate::db::insert_access_link(
+            &conn,
+            &crate::db::AccessLinkRow {
+                id: "publication-link".to_string(),
+                token_hash: blake3::hash(token.as_bytes()).to_hex().to_string(),
+                token: token.to_string(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "b".to_string(),
+                path: "rsvp.lunaform".to_string(),
+                album_id: String::new(),
+                caps: crate::access::CAP_RESPOND,
+                password_hash: String::new(),
+                expires_at: None,
+                created_by: "linkowner".to_string(),
+                created_at: 0,
+            },
+        )
+        .unwrap();
+    }
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let commit_guard = state.db.drive_lock("a").lock_owned().await;
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "a",
+                "from_path": "rsvp.lunaform",
+                "to_drive": "b",
+                "to_path": "",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dest = root_b.join("rsvp.lunaform");
+    let dest_answers = crate::api::forms::responses_db_for(&root_b, &dest).unwrap();
+    let dest_uploads = crate::api::forms::files_dir_for(&root_b, &dest).unwrap();
+    for _ in 0..200 {
+        if dest_answers.is_file() && dest_uploads.join("upload.txt").is_file() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        dest_answers.is_file() && dest_uploads.join("upload.txt").is_file(),
+        "the form and its companions were copied before the source commit"
+    );
+
+    let app2 = app.clone();
+    let uri = format!("/s/{token}/respond");
+    let mut submission = tokio::spawn(async move {
+        let req = json_req(Method::POST, &uri, r#"{"answers":{}}"#, None, None);
+        call(&app2, req).await.status()
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(300), &mut submission)
+            .await
+            .is_err(),
+        "the submission waits behind the job's publication lock"
+    );
+
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-publication-cross",
+            "a",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    }
+    drop(commit_guard);
+    let status = tokio::time::timeout(std::time::Duration::from_secs(5), &mut submission)
+        .await
+        .expect("the submission settles after the rollback")
+        .unwrap();
+    assert_ne!(
+        status,
+        StatusCode::OK,
+        "the submission finds the rolled-back form gone, not a live form \
+         whose answers database it just created"
+    );
+
+    let mut final_state = String::new();
+    for _ in 0..200 {
+        let res = call(
+            &app,
+            json_req(
+                Method::GET,
+                &format!("/api/v1/jobs/{id}"),
+                "",
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        final_state = v["state"].as_str().unwrap_or("").to_string();
+        if final_state != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(final_state, "error", "the move never settled");
+    assert!(form.exists(), "the staged source stayed put");
+    assert!(!dest.exists(), "the partial document was removed");
+    assert!(
+        !dest_answers.exists(),
+        "no answers database was orphaned at the destination"
+    );
+    assert!(
+        !dest_uploads.exists(),
+        "the copied uploads folder was removed"
     );
 }
 
