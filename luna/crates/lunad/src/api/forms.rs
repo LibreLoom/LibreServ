@@ -608,7 +608,27 @@ pub fn repath_form_files_named_checked_strict_recording(
     if !from_is_form && !to_is_form {
         return (moved, Ok(()));
     }
-    let (from_folder, to_folder) = form_folder_names(from, from_name, to, to_name);
+    // A private form sits under one opaque disk name at both endpoints:
+    // renaming it only re-keys its private row, so resolving either
+    // endpoint through that disk name after the row moved returns the
+    // new logical name for both, and the uploads folder named for the
+    // old name would never move. The caller-supplied names are the
+    // logical names for each endpoint, so they name the source and
+    // destination folders directly in that case.
+    let same_private_disk_leaf = {
+        let from_disk = from.file_name().and_then(|n| n.to_str());
+        let to_disk = to.file_name().and_then(|n| n.to_str());
+        matches!(
+            (from_disk, to_disk),
+            (Some(a), Some(b)) if a == b
+                && crate::drives::layout::Layout::is_luna_name(a)
+        )
+    };
+    let (from_folder, to_folder) = if same_private_disk_leaf {
+        (from_name.to_string(), to_name.to_string())
+    } else {
+        form_folder_names(from, from_name, to, to_name)
+    };
     let lock = form_write_lock(from);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
     // A pair is skipped only when both spellings resolve to the same

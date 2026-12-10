@@ -1356,8 +1356,26 @@ fn repath_form_companions_checked_recording(
             crate::api::forms::form_files_dir_hash(name)
         )))
     };
-    let from_folder = folder_name(from, from_name);
-    let to_folder = folder_name(to, to_name);
+    // A private form sits under one opaque disk name at both endpoints,
+    // so resolving either endpoint through that disk name returns the
+    // same logical name for both and the uploads folder named for the
+    // old name would never move. The caller-supplied names are the
+    // logical names for each endpoint, so they name the source and
+    // destination folders directly in that case.
+    let same_private_disk_leaf = {
+        let from_disk = from.file_name().and_then(|n| n.to_str());
+        let to_disk = to.file_name().and_then(|n| n.to_str());
+        matches!(
+            (from_disk, to_disk),
+            (Some(a), Some(b)) if a == b
+                && crate::drives::layout::Layout::is_luna_name(a)
+        )
+    };
+    let (from_folder, to_folder) = if same_private_disk_leaf {
+        (from_name.to_string(), to_name.to_string())
+    } else {
+        (folder_name(from, from_name), folder_name(to, to_name))
+    };
     let lock = crate::api::forms::form_write_lock(from);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
     if !from_is_form && to_is_form {

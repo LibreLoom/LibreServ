@@ -10745,13 +10745,13 @@ fn a_capitals_only_form_rename_moves_answers_on_a_case_sensitive_drive() {
     std::fs::create_dir_all(mount.path().join("forms")).unwrap();
     let form = mount.path().join("forms/Survey.lunaform");
     std::fs::write(&form, b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
     let src_db = crate::api::forms::responses_db_for(mount.path(), &form).unwrap();
     std::fs::write(&src_db, b"answers").unwrap();
     let src_uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
     std::fs::create_dir_all(&src_uploads).unwrap();
     std::fs::write(src_uploads.join("note.txt"), b"upload").unwrap();
-    let (_dir, _app, state) = test_app_with_state(mount.path());
-    let conn = state.db.lock().unwrap();
     let dest_form = mount.path().join("forms/survey.lunaform");
     let dest_db = crate::api::forms::responses_db_for(mount.path(), &dest_form).unwrap();
     let dest_uploads = crate::api::forms::files_dir_for(mount.path(), &dest_form).unwrap();
@@ -10787,6 +10787,105 @@ fn a_capitals_only_form_rename_moves_answers_on_a_case_sensitive_drive() {
         b"upload"
     );
     assert!(!src_uploads.exists());
+}
+
+/// A destination answers database that is a hard link to the source one
+/// is a distinct directory entry under the destination name, not the
+/// same entry under another spelling. Treating the shared inode as one
+/// entry would skip the conflict check, rename the form, and leave the
+/// source answers behind for a later form at the old name to inherit.
+#[test]
+fn a_hard_linked_destination_answers_database_refuses_the_rename() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    let src_db = crate::api::forms::responses_db_for(mount.path(), &form).unwrap();
+    std::fs::write(&src_db, b"answers").unwrap();
+    let dest_form = mount.path().join("forms/party.lunaform");
+    let dest_db = crate::api::forms::responses_db_for(mount.path(), &dest_form).unwrap();
+    std::fs::hard_link(&src_db, &dest_db).unwrap();
+    let src_uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    std::fs::create_dir_all(&src_uploads).unwrap();
+    std::fs::write(src_uploads.join("note.txt"), b"upload").unwrap();
+    let dest_uploads = crate::api::forms::files_dir_for(mount.path(), &dest_form).unwrap();
+
+    let result = files::rename(&conn, "photos", "forms/rsvp.lunaform", "party.lunaform");
+    assert!(
+        matches!(result, Err(FilesError::Io(ref io)) if io.kind() == std::io::ErrorKind::AlreadyExists),
+        "the hard-linked destination refuses the rename: {result:?}"
+    );
+    assert!(form.exists(), "the form stayed at the old name");
+    assert!(!dest_form.exists(), "no form landed beside the hard link");
+    assert_eq!(std::fs::read(&src_db).unwrap(), b"answers");
+    assert_eq!(std::fs::read(&dest_db).unwrap(), b"answers");
+    assert_eq!(
+        std::fs::read(src_uploads.join("note.txt")).unwrap(),
+        b"upload",
+        "the uploads stayed with the source form"
+    );
+    assert!(!dest_uploads.exists());
+
+    std::fs::remove_file(&dest_db).unwrap();
+    files::rename(&conn, "photos", "forms/rsvp.lunaform", "party.lunaform").unwrap();
+    assert!(
+        dest_form.exists(),
+        "the form renamed once the link was gone"
+    );
+    assert!(!form.exists());
+    assert_eq!(std::fs::read(&dest_db).unwrap(), b"answers");
+    assert!(!src_db.exists(), "no answers stayed at the old name");
+    assert_eq!(
+        std::fs::read(dest_uploads.join("note.txt")).unwrap(),
+        b"upload"
+    );
+    assert!(!src_uploads.exists());
+}
+
+/// Renaming a private form itself moves only its private row on disk:
+/// the form keeps its opaque disk name, so resolving its uploads folder
+/// through that name after the row moved would name the new folder for
+/// both ends and strand the old one.
+#[test]
+fn renaming_a_private_form_moves_its_uploads() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    crate::private::create(mount.path(), "forms/rsvp.lunaform", "alice").unwrap();
+    let form = mount.path().join(crate::private::disk_rel(
+        mount.path(),
+        "forms/rsvp.lunaform",
+    ));
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_db_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"answers").unwrap();
+    let uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("note.txt"), b"upload").unwrap();
+
+    files::rename(&conn, "photos", "forms/rsvp.lunaform", "party.lunaform").unwrap();
+
+    assert_eq!(
+        crate::private::item_at(mount.path(), "forms/party.lunaform").map(|i| i.owner),
+        Some("alice".to_string()),
+        "the private row moved to the new name"
+    );
+    assert!(
+        crate::private::item_at(mount.path(), "forms/rsvp.lunaform").is_none(),
+        "no private row stayed at the old name"
+    );
+    assert!(form.exists(), "the form kept its opaque disk name");
+    assert_eq!(std::fs::read(&answers).unwrap(), b"answers");
+    let dest_uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    assert_eq!(
+        std::fs::read(dest_uploads.join("note.txt")).unwrap(),
+        b"upload",
+        "the uploads followed the private form to its new name"
+    );
+    assert!(!uploads.exists(), "no uploads stayed under the old name");
 }
 
 /// Renaming a plain file to a `.lunaform` name turns it into a form, so

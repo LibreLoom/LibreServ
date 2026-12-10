@@ -2446,11 +2446,32 @@ pub(crate) fn rename_noreplace_with_checked_fallback(
     }
 }
 
-/// Whether two spellings name the same on-disk entry, by device and inode.
-/// A missing spelling names nothing, so a present path beside an absent
-/// case-variant is never the same entry. On a case-insensitive drive both
-/// spellings resolve to the one entry and this holds; on a case-sensitive
-/// drive distinct entries never match.
+/// The resolved path of one directory entry, for comparing two spellings
+/// of it. Canonicalizing gives the on-disk spelling on a case-insensitive
+/// drive and resolves directory aliases. A dangling symlink has no
+/// canonical target, so its entry resolves through its canonical parent
+/// plus its folded name instead.
+fn resolved_directory_entry(path: &Path) -> Option<PathBuf> {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return Some(canonical);
+    }
+    let parent = path.parent()?;
+    let mut folded = path.file_name()?.to_string_lossy().into_owned();
+    folded.make_ascii_lowercase();
+    Some(std::fs::canonicalize(parent).ok()?.join(folded))
+}
+
+/// Whether two spellings name the same directory entry: the same device
+/// and inode, and the same resolved path. Device and inode alone would
+/// also match two distinct hard links to one file, which are different
+/// directory entries under different names. Treating those as one entry
+/// would skip a companion conflict check at the destination and leave
+/// the source companion behind for a later file at the old name to
+/// inherit. A missing spelling names nothing, so a present path beside
+/// an absent case-variant is never the same entry. On a
+/// case-insensitive drive both spellings resolve to the one entry and
+/// this holds; on a case-sensitive drive distinct entries never match,
+/// and neither do hard links under distinct names.
 pub(crate) fn same_directory_entry(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
@@ -2458,7 +2479,13 @@ pub(crate) fn same_directory_entry(a: &Path, b: &Path) -> bool {
     let (Ok(left), Ok(right)) = (a.symlink_metadata(), b.symlink_metadata()) else {
         return false;
     };
-    entry_identity(&left) == entry_identity(&right)
+    if entry_identity(&left) != entry_identity(&right) {
+        return false;
+    }
+    match (resolved_directory_entry(a), resolved_directory_entry(b)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
 }
 
 /// Paths whose no-replace rename must report Unsupported in tests, as a
@@ -8026,19 +8053,14 @@ pub fn rename(
             tracing::warn!(error = %e, "could not return a renamed form after a failed rename");
         }
     };
-    let private_repathed = match crate::private::repath(&root, &rel, &new_real) {
-        Ok(()) => true,
-        Err(e) => {
-            // A private item never moved on disk; anything else did. The
-            // companions have not moved yet, so only the document is due
-            // back: the failed repath left its rows where they were.
-            undo_rename(&[], false);
-            return Err(FilesError::Db(e));
-        }
-    };
     // Checked companion move: an answers database or uploads folder already
     // standing at the destination name refuses the rename even when this
     // form has no companions of its own, instead of attaching the orphan.
+    // This runs before the private row is repathed, so the source
+    // companion path is captured while that row still names the old
+    // logical name: a private form keeps one opaque disk name at both
+    // endpoints, and resolving its uploads folder after the row moved
+    // would name the new folder for both ends and strand the old one.
     let (moved_companions, companion_result) =
         crate::api::forms::repath_form_files_named_checked_strict_recording(
             &root,
@@ -8049,9 +8071,19 @@ pub fn rename(
             &dest_name,
         );
     if let Err(e) = companion_result {
-        undo_rename(&moved_companions, private_repathed);
+        undo_rename(&moved_companions, false);
         return Err(FilesError::Io(e));
     }
+    let private_repathed = match crate::private::repath(&root, &rel, &new_real) {
+        Ok(()) => true,
+        Err(e) => {
+            // A private item never moved on disk; anything else did. The
+            // companions this rename carried and the document are due
+            // back: the failed repath left its rows where they were.
+            undo_rename(&moved_companions, false);
+            return Err(FilesError::Db(e));
+        }
+    };
     if let Ok(dir) = std::fs::File::open(parent) {
         let _ = dir.sync_all();
     }
@@ -8173,7 +8205,7 @@ pub fn move_rel(
             // the document itself to their source paths when a later commit
             // step refuses, so the grant rows the savepoint restored to the
             // old path are truthful about where the item actually is.
-            let undo_move = |moved_companions: &[(PathBuf, PathBuf)]| {
+            let undo_move = |moved_companions: &[(PathBuf, PathBuf)], private_repathed: bool| {
                 for (dest_companion, src_companion) in moved_companions.iter().rev() {
                     if let Err(e) =
                         rename_noreplace_with_checked_fallback(dest_companion, src_companion)
@@ -8181,20 +8213,23 @@ pub fn move_rel(
                         tracing::warn!(error = %e, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed move");
                     }
                 }
-                if let Err(e) = crate::private::repath(&root, &to_rel, &from_rel) {
+                if private_repathed
+                    && let Err(e) = crate::private::repath(&root, &to_rel, &from_rel)
+                {
                     tracing::warn!(error = %e, "could not return a private row after a failed move");
                 }
                 if let Err(e) = rename_noreplace_with_checked_fallback(&to, &from) {
                     tracing::warn!(error = %e, "could not return a moved form after a failed move");
                 }
             };
-            if let Err(e) = crate::private::repath(&root, &from_rel, &to_rel) {
-                undo_move(&[]);
-                return Err(FilesError::Db(e));
-            }
             // Checked companion move: an answers database or uploads folder
             // already standing at the destination refuses the move even when
-            // this form has no companions of its own.
+            // this form has no companions of its own. This runs before the
+            // private row is repathed, so the source companion path is
+            // captured while that row still names the old logical name: a
+            // private form keeps one opaque disk name at both endpoints,
+            // and resolving its uploads folder after the row moved would
+            // name the new folder for both ends and strand the old one.
             let (moved_companions, companion_result) =
                 crate::api::forms::repath_form_files_named_checked_strict_recording(
                     &root,
@@ -8205,13 +8240,20 @@ pub fn move_rel(
                     to_rel.rsplit('/').next().unwrap_or(&to_rel),
                 );
             if let Err(e) = companion_result {
-                undo_move(&moved_companions);
+                undo_move(&moved_companions, false);
                 return Err(FilesError::Io(e));
             }
+            let private_repathed = match crate::private::repath(&root, &from_rel, &to_rel) {
+                Ok(()) => true,
+                Err(e) => {
+                    undo_move(&moved_companions, false);
+                    return Err(FilesError::Db(e));
+                }
+            };
             // Shares follow the file to its new location: API paths, so a
             // link on a trash item points at wherever it lands.
             if let Err(e) = crate::access::repath_subjects(conn, drive_id, &api_from, &api_to) {
-                undo_move(&moved_companions);
+                undo_move(&moved_companions, private_repathed);
                 return Err(FilesError::Db(e));
             }
             // An item leaving trash loses its origin metadata.

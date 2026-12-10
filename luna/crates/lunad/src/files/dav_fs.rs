@@ -2629,17 +2629,6 @@ impl GrantFs {
         let _ = self.settle_dir_copy_inner(true);
     }
 
-    /// Shares follow the file: retarget member/link subject rows from
-    /// `from_rel` to `to_rel` after a successful same-drive rename. DAV
-    /// paths are real fs rels, which equal the API paths subjects store
-    /// everywhere DAV can reach (trash paths are refused by `is_reserved`).
-    fn repath(&self, from_rel: &str, to_rel: &str) -> FsResult<()> {
-        let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
-        crate::access::repath_subjects(&conn, &self.drive_id, from_rel, to_rel)
-            .map(|_| ())
-            .map_err(|_| FsError::GeneralFailure)
-    }
-
     /// The MOVE itself. Called through [`Self::move_guarded`] so every refusal
     /// discards the destination walk's buffered removes.
     async fn move_checked(&self, from: &DavPath, to: &DavPath) -> FsResult<()> {
@@ -2764,24 +2753,57 @@ impl GrantFs {
             // The rename landed. The replaced destination's shares die now,
             // before the source's shares follow it to the new path. Revoke
             // by the grant ids captured before the flush moved it, not
-            // under any spelling of the destination path.
-            if !moved.is_empty()
-                && let Err(e) = self.revoke_replaced_destination(&conn, &moved)
-            {
-                // Revocation is part of the overwrite commit: succeeding
-                // here would leave the replaced entry's grants active
-                // on the moved source. Put the source back where its
-                // shares still point, restore the replaced destination
-                // from Trash with its shares deferred, and refuse.
-                tracing::warn!(error = ?e, "could not revoke a replaced destination's grants after a MOVE rename; rolling the MOVE back");
+            // under any spelling of the destination path. Both grant
+            // operations share one savepoint, so neither commits alone:
+            // if the source repath fails after the revocation, rolling
+            // the savepoint back restores the replaced destination's
+            // grants with the destination entry itself.
+            let grants_result: FsResult<()> = (|| {
+                conn.execute_batch("SAVEPOINT dav_move_grants")
+                    .map_err(|_| FsError::GeneralFailure)?;
+                let result = (|| -> FsResult<()> {
+                    if !moved.is_empty() {
+                        self.revoke_replaced_destination(&conn, &moved)
+                            .map_err(files_to_fs)?;
+                    }
+                    crate::access::repath_subjects(&conn, &self.drive_id, &stored_from, &stored_to)
+                        .map(|_| ())
+                        .map_err(|_| FsError::GeneralFailure)
+                })();
+                match result {
+                    Ok(()) => match conn.execute_batch("RELEASE dav_move_grants") {
+                        Ok(()) => Ok(()),
+                        Err(_) => {
+                            let _ = conn.execute_batch(
+                                "ROLLBACK TO dav_move_grants; RELEASE dav_move_grants",
+                            );
+                            Err(FsError::GeneralFailure)
+                        }
+                    },
+                    Err(e) => {
+                        let _ = conn
+                            .execute_batch("ROLLBACK TO dav_move_grants; RELEASE dav_move_grants");
+                        Err(e)
+                    }
+                }
+            })();
+            if let Err(e) = grants_result {
+                // The grant commit is part of the overwrite commit:
+                // succeeding here would leave the replaced entry's grants
+                // active on the moved source, and refusing after the
+                // revocation committed would strand the source at the
+                // destination with its shares still pointing at the old
+                // path. Put the source back where its shares point,
+                // restore the replaced destination from Trash (its
+                // grants are back with it), and refuse.
+                tracing::warn!(error = ?e, "could not commit a MOVE's grants; rolling the MOVE back");
                 if let Err(back) = self.inner.rename_rel(&to_rel, &from_rel) {
-                    tracing::warn!(error = ?back, "could not move a MOVE's source back after a failed revocation");
+                    tracing::warn!(error = ?back, "could not move a MOVE's source back after a failed grant commit");
                 }
                 self.restore_or_revoke_replaced(&conn, &moved);
-                return Err(files_to_fs(e));
+                return Err(e);
             }
         }
-        self.repath(&stored_from, &stored_to)?;
         self.note_landed(&from_rel);
         self.note_landed(&to_rel);
         Ok(())
@@ -7285,6 +7307,107 @@ mod tests {
                     .unwrap()
                     .is_some(),
                 "a refused MOVE must keep the destination's share link"
+            );
+        }
+        assert!(
+            trash_entries(&fx.root).is_empty(),
+            "a refused MOVE must not leave the destination in Trash"
+        );
+    }
+
+    /// A MOVE whose source grant repath fails after the rename landed
+    /// and the replaced destination's grants were revoked must roll both
+    /// filesystem entries back: the source returns to the path its
+    /// grants still name, and the destination comes back from Trash
+    /// with its grants restored by the same savepoint rollback. The
+    /// trigger makes every access_links update fail, so repathing the
+    /// source link cannot land.
+    #[tokio::test]
+    async fn grantfs_move_rolls_back_when_the_source_grant_repath_fails() {
+        let fx = fixture();
+        {
+            let conn = fx.db.lock().unwrap();
+            crate::db::insert_user(&conn, "admin-1", "admin", "Admin", "hash", "admin").unwrap();
+            crate::db::insert_user(&conn, "sam", "sam", "Sam", "hash", "user").unwrap();
+        }
+        std::fs::create_dir_all(fx.root.join("incoming")).unwrap();
+        std::fs::write(fx.root.join("incoming/plain.txt"), b"source").unwrap();
+        std::fs::create_dir_all(fx.root.join("dest")).unwrap();
+        std::fs::write(fx.root.join("dest/old.txt"), b"destination").unwrap();
+        grant(&fx, "sam", "incoming", CAP_VIEW);
+        grant(&fx, "sam", "dest", CAP_VIEW);
+        link(&fx, "source-move-link", "incoming");
+        link(&fx, "dest-move-link", "dest");
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("MOVE");
+
+        // Same order as dav-server: source metadata, destination walk.
+        fs.symlink_metadata(&davpath("incoming")).await.unwrap();
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("dest"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("dest/old.txt")).await.unwrap();
+        fs.remove_dir(&davpath("dest")).await.unwrap();
+        {
+            let conn = fx.db.lock().unwrap();
+            conn.execute(
+                "CREATE TRIGGER fail_link_repath BEFORE UPDATE ON access_links \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+                [],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            fs.rename(&davpath("incoming"), &davpath("dest"))
+                .await
+                .unwrap_err(),
+            FsError::GeneralFailure
+        );
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("incoming/plain.txt")).unwrap(),
+            b"source",
+            "the source rolls back to its own address"
+        );
+        assert_eq!(
+            std::fs::read(fx.root.join("dest/old.txt")).unwrap(),
+            b"destination",
+            "the overwritten destination is restored, not left in Trash"
+        );
+        assert!(
+            !fx.root.join("dest/plain.txt").exists(),
+            "no part of the source stays at the destination"
+        );
+        let sam_paths = member_paths(&fx, "sam");
+        assert!(
+            sam_paths.contains(&"incoming".to_string()),
+            "the source member grant stayed at the source path"
+        );
+        assert!(
+            sam_paths.contains(&"dest".to_string()),
+            "the destination member grant was restored with the destination"
+        );
+        {
+            let conn = fx.db.lock().unwrap();
+            assert_eq!(
+                crate::db::get_access_link(&conn, "source-move-link")
+                    .unwrap()
+                    .unwrap()
+                    .path,
+                "incoming",
+                "the source link stayed at the source path"
+            );
+            assert_eq!(
+                crate::db::get_access_link(&conn, "dest-move-link")
+                    .unwrap()
+                    .unwrap()
+                    .path,
+                "dest",
+                "the destination link was restored with the destination"
             );
         }
         assert!(
