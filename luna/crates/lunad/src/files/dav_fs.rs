@@ -41,6 +41,12 @@ pub struct JailedFs {
     /// reserved Luna name, so the reserved-name check lets them pass on
     /// this handle only.
     staging_root: Option<String>,
+    /// Walk identities recorded at the exact metadata a directory walk was
+    /// handed: `symlink_metadata` results and listing entries. The owning
+    /// `GrantFs` shares this map, so a buffered remove can require the
+    /// entry dav-server inspected instead of whatever stands at the path
+    /// when the remove call arrives. `None` on a bare jailed handle.
+    walk_identities: Option<Arc<Mutex<BTreeMap<String, Option<(u64, u64)>>>>>,
 }
 
 impl JailedFs {
@@ -51,6 +57,7 @@ impl JailedFs {
             actor: None,
             copy: None,
             staging_root: None,
+            walk_identities: None,
         }
     }
 
@@ -86,6 +93,19 @@ impl JailedFs {
     /// staging tree, which the request creating it must be able to build.
     fn reserved_blocked(&self, rel: &str) -> bool {
         is_reserved(rel) && !self.at_staging(rel)
+    }
+
+    /// Record the identity of the exact metadata a walk was handed for
+    /// `rel`. The first capture wins for the whole request: a replacement
+    /// landing after the inspection must never become the expected entry.
+    fn note_walk_identity(&self, rel: &str, identity: Option<(u64, u64)>) {
+        if let Some(map) = &self.walk_identities
+            && let Ok(mut guard) = map.lock()
+        {
+            guard
+                .entry(rel.trim_matches('/').to_string())
+                .or_insert(identity);
+        }
     }
 
     /// The open itself, without the async wrapper. `GrantFs` calls this while
@@ -410,6 +430,11 @@ pub struct GrantFs {
     /// delete tree therefore marks this as a destination walk, whose buffered
     /// removes must stay pending until the rename has cleared the source.
     inspected: Arc<Mutex<BTreeSet<String>>>,
+    /// Identities captured when dav-server inspected an entry, from the
+    /// metadata handed to its walk (see `JailedFs::walk_identities`).
+    /// `buffer_remove` requires this identity, so an entry replaced after
+    /// the inspection is refused at flush instead of being trashed.
+    walk_identities: Arc<Mutex<BTreeMap<String, Option<(u64, u64)>>>>,
     /// HTTP method, when the caller supplies it. An explicit DELETE may
     /// commit its walk; every other method keeps destination removes buffered
     /// until the operation that might refuse them has finished. Without a
@@ -459,6 +484,13 @@ struct DirCopyBackup {
     /// On-disk root of the staging tree, captured when it was created
     /// (a private staging root sits under its `.luna-` disk name).
     staging_disk: PathBuf,
+    /// Open handle on the staging tree's parent folder, captured when the
+    /// staging tree was created. Cleanup removes the tree through this
+    /// handle, so renaming the parent folder during the copy cannot move
+    /// the staging tree out of reach of its original absolute path.
+    staging_parent: Arc<std::fs::File>,
+    /// On-disk leaf name of the staging root inside `staging_parent`.
+    staging_leaf: String,
     /// Identity of the destination entry when staging began (`None` when
     /// the address was free). Publish refuses a destination that has
     /// become a different entry since, rather than trashing or replacing
@@ -505,6 +537,8 @@ impl GrantFs {
     ) -> Self {
         let mut inner = JailedFs::new(root);
         inner.actor = Some(user.id.clone());
+        let walk_identities = Arc::new(Mutex::new(BTreeMap::new()));
+        inner.walk_identities = Some(walk_identities.clone());
         Self {
             inner,
             user,
@@ -516,6 +550,7 @@ impl GrantFs {
             delete_root: Arc::new(Mutex::new(None)),
             other_mutation: Arc::new(Mutex::new(false)),
             inspected: Arc::new(Mutex::new(BTreeSet::new())),
+            walk_identities,
             method: None,
             write_gate: WriteGate::default(),
             caps_ctx: Arc::new(Mutex::new(None)),
@@ -782,11 +817,23 @@ impl GrantFs {
             }
         }
         {
-            // Capture the walked entry now, not when a later COPY/MOVE
-            // staging step starts: a replacement landing in the gap must
-            // not become the expected entry and be trashed by the flush.
-            // The first buffering of a path wins for the whole request.
-            let identity = entry_identity_at(&self.inner.root, rel);
+            // Require the entry dav-server inspected, captured from the
+            // metadata its walk was handed (see `note_walk_identity`), not
+            // whatever stands at the path now: a replacement landing in
+            // the gap between that inspection and this remove must not
+            // become the expected entry and be trashed by the flush. A
+            // path removed without any inspection falls back to the entry
+            // standing here now. The first buffering of a path wins for
+            // the whole request.
+            let identity = match self
+                .walk_identities
+                .lock()
+                .ok()
+                .and_then(|map| map.get(rel).copied())
+            {
+                Some(identity) => identity,
+                None => entry_identity_at(&self.inner.root, rel),
+            };
             let mut pending = self
                 .pending_removes
                 .lock()
@@ -1150,25 +1197,15 @@ impl GrantFs {
     /// it still holds the original entry, including anything a concurrent
     /// writer put there while the copy was building.
     fn discard_staging_tree(&self, backup: &DirCopyBackup) {
-        let canon = self
-            .inner
-            .root
-            .canonicalize()
-            .unwrap_or_else(|_| self.inner.root.clone());
-        if backup.staging_disk.starts_with(&canon) {
-            match std::fs::symlink_metadata(&backup.staging_disk) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    let _ = std::fs::remove_file(&backup.staging_disk);
-                }
-                Ok(meta) if meta.is_dir() => {
-                    let _ = std::fs::remove_dir_all(&backup.staging_disk);
-                }
-                Ok(_) => {
-                    let _ = std::fs::remove_file(&backup.staging_disk);
-                }
-                Err(_) => {}
-            }
-        }
+        // Remove through the parent handle captured at creation, never by
+        // the staging tree's original absolute path: renaming the
+        // destination's parent during the copy moves the staging tree, and
+        // the old path would silently clean up nothing while a hidden
+        // partial tree stayed behind under the renamed parent.
+        let _ = remove_tree_at(
+            &backup.staging_parent,
+            std::ffi::OsStr::new(&backup.staging_leaf),
+        );
         let _ = crate::private::remove_under(&self.inner.root, &backup.staging_rel);
         if let Some(cache) = &self.cache {
             self.invalidate_for(cache, &backup.staging_rel);
@@ -1215,7 +1252,9 @@ impl GrantFs {
     /// dav-server's buffered walk to Trash (grants deferred), rename the
     /// staging tree onto the destination with a no-overwrite move,
     /// re-key the copied private rows from the staging paths to the
-    /// destination, and only then revoke the replaced folder's shares.
+    /// destination, and only then revoke the replaced folder's shares. A
+    /// failed re-key is a failed publish: the copied tree goes back under
+    /// its staging name and the original folder is restored from Trash.
     /// Other Luna writers install under the same lock, so none can fill
     /// the destination between the Trash move and the rename. Returns
     /// false when publishing refused -- the caller then discards the
@@ -1286,7 +1325,27 @@ impl GrantFs {
         if let Err(e) =
             crate::private::repath(&self.inner.root, &backup.staging_rel, &backup.stored_rel)
         {
-            tracing::warn!(error = ?e, dest = %backup.dest_rel, "could not re-key a copied folder's private items");
+            tracing::warn!(error = ?e, dest = %backup.dest_rel, "could not re-key a copied folder's private items; restoring the original folder");
+            // The re-key is part of publishing, not a follow-up: reporting
+            // success here would leave the copied private entries keyed
+            // under the staging paths (unreachable) while the original
+            // folder sits in Trash. Move the published tree back under its
+            // staging name when it moved at all, put the original folder
+            // back with its shares still deferred, and let the caller
+            // discard the staging tree unpublished.
+            if !disk_paths_equal(&dest_disk, &backup.staging_disk) {
+                match crate::files::try_rename_move(&dest_disk, &backup.staging_disk) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tracing::warn!(dest = %backup.dest_rel, "folder COPY staging tree is on another filesystem; could not move it back after a failed private re-key");
+                    }
+                    Err(move_err) => {
+                        tracing::warn!(error = ?move_err, dest = %backup.dest_rel, "could not move a folder COPY staging tree back after a failed private re-key");
+                    }
+                }
+            }
+            self.restore_destination(&conn, &moved);
+            return false;
         }
         if !moved.is_empty() {
             self.revoke_replaced_destination(&conn, &moved, &backup.dest_rel);
@@ -1999,6 +2058,105 @@ fn create_temp_at(dir: &std::fs::File, name: &str) -> FsResult<std::fs::File> {
     Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
+/// Remove the entry `leaf` names inside `parent`, recursively for a
+/// directory, through the parent's open handle. Renaming `parent` after
+/// the handle was opened cannot move the entry out of reach, and no
+/// symlink is ever followed: a leaf that is not a plain directory is
+/// unlinked itself, and directories are opened with `O_NOFOLLOW`. Returns
+/// false when the leaf was already gone or any step failed.
+fn remove_tree_at(parent: &std::fs::File, leaf: &std::ffi::OsStr) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    let bytes = leaf.as_bytes();
+    if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
+        return false;
+    }
+    let Ok(name) = CString::new(bytes) else {
+        return false;
+    };
+    let parent_fd = parent.as_raw_fd();
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `name` is a NUL-terminated single leaf name and `stat` is a
+    // valid out-pointer for the duration of the call.
+    let found = unsafe {
+        libc::fstatat(
+            parent_fd,
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } == 0;
+    if !found {
+        return false;
+    }
+    let stat = unsafe { stat.assume_init() };
+    if stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
+        // SAFETY: `name` is a NUL-terminated leaf name inside `parent_fd`.
+        return unsafe { libc::unlinkat(parent_fd, name.as_ptr(), 0) } == 0;
+    }
+    // SAFETY: `name` is a NUL-terminated leaf name inside `parent_fd`.
+    let fd = unsafe {
+        libc::openat(
+            parent_fd,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        // The leaf stopped being a plain directory (a symlink was raced
+        // in): unlinking the name removes only the link itself.
+        // SAFETY: `name` is a NUL-terminated leaf name inside `parent_fd`.
+        return unsafe { libc::unlinkat(parent_fd, name.as_ptr(), 0) } == 0;
+    }
+    // SAFETY: `fd` is a newly opened directory descriptor owned here.
+    let dir = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut removed = true;
+    // SAFETY: `dup` returns a second descriptor for the same directory;
+    // `fdopendir` below takes ownership of that duplicate only.
+    let dup_fd = unsafe { libc::dup(dir.as_raw_fd()) };
+    if dup_fd < 0 {
+        removed = false;
+    } else {
+        // SAFETY: `fdopendir` takes ownership of `dup_fd`; `closedir`
+        // below releases it. The `dir` handle stays open throughout.
+        let dirp = unsafe { libc::fdopendir(dup_fd) };
+        if dirp.is_null() {
+            // SAFETY: `dup_fd` is still ours when `fdopendir` fails.
+            unsafe { libc::close(dup_fd) };
+            removed = false;
+        } else {
+            let mut names: Vec<std::ffi::OsString> = Vec::new();
+            loop {
+                // SAFETY: `dirp` is a live directory stream until closed.
+                let ent = unsafe { libc::readdir(dirp) };
+                if ent.is_null() {
+                    break;
+                }
+                // SAFETY: the entry belongs to the stream and stays valid
+                // until the next `readdir` or `closedir`; its name bytes
+                // are copied out here.
+                let child = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) };
+                let child_bytes = child.to_bytes();
+                if child_bytes == b"." || child_bytes == b".." {
+                    continue;
+                }
+                names.push(std::ffi::OsStr::from_bytes(child_bytes).to_os_string());
+            }
+            unsafe { libc::closedir(dirp) };
+            for child in names {
+                if !remove_tree_at(&dir, &child) {
+                    removed = false;
+                }
+            }
+        }
+    }
+    // SAFETY: `name` is a NUL-terminated leaf name inside `parent_fd`.
+    if unsafe { libc::unlinkat(parent_fd, name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+        removed = false;
+    }
+    removed
+}
+
 /// Removes a just-created temp file on any early return from the range setup.
 /// `StreamingFile` owns the path only after it has been built; every error
 /// between the `create_new` open and that hand-off would otherwise leave a
@@ -2425,6 +2583,13 @@ impl DavFileSystem for JailedFs {
                         continue;
                     }
                 };
+                // This exact metadata is what the walk reads back through
+                // the entry, so its identity is the expected one if a
+                // remove for this child is buffered later in the request.
+                self.note_walk_identity(
+                    &GrantFs::join_child(rel.trim_matches('/'), &name_s),
+                    Some(crate::files::entry_identity(&meta)),
+                );
                 entries.push(Ok(Box::new(DirEntry {
                     name: name_s.as_bytes().to_vec(),
                     meta,
@@ -2447,6 +2612,9 @@ impl DavFileSystem for JailedFs {
             }
             let disk = resolve_child_nofollow(&self.root, &rel).map_err(Self::map_err)?;
             let meta = std::fs::symlink_metadata(&disk).map_err(io_to_fs)?;
+            // The caller walks from this exact metadata, so its identity
+            // is the expected one if a remove is buffered later.
+            self.note_walk_identity(&rel, Some(crate::files::entry_identity(&meta)));
             Ok(Box::new(Meta(meta)) as Box<dyn DavMetaData>)
         })
     }
@@ -2935,6 +3103,13 @@ impl DavFileSystem for GrantFs {
                 let mut staging_inner = self.inner.clone();
                 staging_inner.copy = Some((src_root, staging_rel.clone()));
                 staging_inner.staging_root = Some(staging_rel.clone());
+                // Open the parent folder before the staging tree exists:
+                // cleanup keeps this handle, so a later rename of the
+                // parent cannot strand the staging tree at its old path.
+                let staging_parent = match open_temp_dir(&parent_disk) {
+                    Ok(dir) => Arc::new(dir),
+                    Err(e) => return Err(e),
+                };
                 if let Err(e) = staging_inner.create_dir_rel(&staging_rel) {
                     // The original folder was never moved; the buffered
                     // walk stays pending for teardown to discard.
@@ -2949,12 +3124,19 @@ impl DavFileSystem for GrantFs {
                             parent_disk.join(&staging_leaf)
                         }
                     });
+                let staging_leaf_on_disk = staging_disk
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| staging_leaf.clone());
                 if let Ok(mut backup) = self.copy_backup.lock() {
                     *backup = Some(DirCopyBackup {
                         dest_rel: rel.clone(),
                         stored_rel,
                         staging_rel: staging_rel.clone(),
                         staging_disk,
+                        staging_parent,
+                        staging_leaf: staging_leaf_on_disk,
                         dest_identity,
                         inner: staging_inner,
                     });
@@ -6020,5 +6202,218 @@ mod tests {
             !names.iter().any(|n| n.contains("-copy.")),
             "no staging tree is left behind: {names:?}"
         );
+    }
+
+    /// The identity a buffered remove requires is the one from the
+    /// metadata dav-server inspected, not the entry standing at the path
+    /// when the remove arrives: a replacement landing between the
+    /// inspection and the remove is a different entry and must survive.
+    #[tokio::test]
+    async fn grantfs_remove_uses_the_identity_dav_server_inspected_first() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("docs")).unwrap();
+        std::fs::create_dir_all(fx.root.join("drop")).unwrap();
+        std::fs::write(fx.root.join("docs/a.txt"), b"a").unwrap();
+        std::fs::write(fx.root.join("drop/existing.txt"), b"old").unwrap();
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("MOVE");
+
+        // dav-server inspects the destination before walking it.
+        fs.symlink_metadata(&davpath("drop/existing.txt"))
+            .await
+            .unwrap();
+        // A replacement with its own inode lands in the gap (created
+        // beside the original, then renamed over it).
+        std::fs::write(fx.root.join("drop/replacement.txt"), b"replacement").unwrap();
+        std::fs::rename(
+            fx.root.join("drop/replacement.txt"),
+            fx.root.join("drop/existing.txt"),
+        )
+        .unwrap();
+        fs.remove_file(&davpath("drop/existing.txt")).await.unwrap();
+
+        assert_eq!(
+            fs.rename(&davpath("docs/a.txt"), &davpath("drop/existing.txt"))
+                .await
+                .unwrap_err(),
+            FsError::Exists,
+            "the replacement is not the entry this request inspected"
+        );
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("drop/existing.txt")).unwrap(),
+            b"replacement",
+            "the replacement must not be trashed by the stale walk"
+        );
+        assert!(fx.root.join("docs/a.txt").exists());
+        assert!(trash_entries(&fx.root).is_empty());
+    }
+
+    /// Same race through a listing: the identity comes from the entry
+    /// metadata the walk read, so replacing a listed child before its
+    /// remove is buffered refuses the flush and keeps the replacement.
+    #[tokio::test]
+    async fn grantfs_remove_uses_the_identity_from_the_listing_metadata() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("dropdir")).unwrap();
+        std::fs::write(fx.root.join("dropdir/child.txt"), b"old").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("DELETE");
+
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("dropdir"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while let Some(item) = listed.next().await {
+            let ent = item.unwrap();
+            ent.metadata().await.unwrap();
+        }
+        std::fs::write(fx.root.join("dropdir/replacement.txt"), b"replacement").unwrap();
+        std::fs::rename(
+            fx.root.join("dropdir/replacement.txt"),
+            fx.root.join("dropdir/child.txt"),
+        )
+        .unwrap();
+        fs.remove_file(&davpath("dropdir/child.txt")).await.unwrap();
+
+        assert_eq!(
+            fs.remove_dir(&davpath("dropdir")).await.unwrap_err(),
+            FsError::Exists,
+            "the listed child was replaced after its metadata was read"
+        );
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("dropdir/child.txt")).unwrap(),
+            b"replacement"
+        );
+        assert!(fx.root.join("dropdir").is_dir());
+        assert!(trash_entries(&fx.root).is_empty());
+    }
+
+    /// Publishing is all or nothing: when re-keying the copied private
+    /// rows fails on the drive index, the publish refuses, the staging
+    /// tree is discarded, and the original folder is restored from Trash
+    /// instead of staying there behind a reported success.
+    #[tokio::test]
+    async fn grantfs_folder_copy_publish_restores_the_original_when_the_private_rekey_fails() {
+        let fx = fixture();
+        {
+            let conn = fx.db.lock().unwrap();
+            crate::db::insert_user(&conn, "admin-1", "admin", "Admin", "hash", "admin").unwrap();
+            crate::db::insert_user(&conn, "sam", "sam", "Sam", "hash", "user").unwrap();
+            crate::files::mkdir_as(&conn, &fx.drive_id, "Vault", Some("sam")).unwrap();
+        }
+        let vault_disk = crate::private::disk_leaf(&fx.root, "Vault").unwrap();
+        std::fs::write(fx.root.join(&vault_disk).join("plain.txt"), b"plain").unwrap();
+        std::fs::create_dir_all(fx.root.join("dest")).unwrap();
+        std::fs::write(fx.root.join("dest/old.txt"), b"old").unwrap();
+        grant(&fx, "sam", "", crate::access::CAP_ALL);
+        let fs = GrantFs::new(&fx.root, member("sam"), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("Vault".into(), "dest".into())));
+
+        // dav-server walks the existing destination, then builds the copy.
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("dest"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("dest/old.txt")).await.unwrap();
+        fs.remove_dir(&davpath("dest")).await.unwrap();
+        fs.create_dir(&davpath("dest")).await.unwrap();
+        fs.copy(&davpath("Vault/plain.txt"), &davpath("dest/plain.txt"))
+            .await
+            .unwrap();
+        // Every private-row update on the drive index now fails, so the
+        // publish-time re-key cannot land.
+        {
+            let conn = crate::drives::drive_db::open(&fx.root).unwrap();
+            conn.execute(
+                "CREATE TRIGGER fail_private_repath BEFORE UPDATE ON private_items \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+                [],
+            )
+            .unwrap();
+        }
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("dest/old.txt")).unwrap(),
+            b"old",
+            "the original folder was restored, not left in Trash"
+        );
+        assert!(!fx.root.join("dest/plain.txt").exists());
+        assert!(crate::private::item_at(&fx.root, "dest").is_none());
+        assert_eq!(
+            crate::private::item_at(&fx.root, "Vault").map(|i| i.owner),
+            Some("sam".into())
+        );
+        assert!(trash_entries(&fx.root).is_empty());
+        let names: Vec<String> = std::fs::read_dir(&fx.root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.contains("-copy.")),
+            "no staging tree is left behind: {names:?}"
+        );
+    }
+
+    /// Cleanup follows the staging tree, not its original absolute path:
+    /// renaming the destination's parent while a copy is staged moves the
+    /// staging tree with it, and discarding the copy must still remove
+    /// the hidden partial tree from under the renamed parent.
+    #[tokio::test]
+    async fn grantfs_discarded_staging_tree_follows_a_renamed_parent() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("src")).unwrap();
+        std::fs::write(fx.root.join("src/f.txt"), b"new").unwrap();
+        std::fs::create_dir_all(fx.root.join("parent/dest")).unwrap();
+        std::fs::write(fx.root.join("parent/dest/old.txt"), b"old").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), "parent/dest".into())));
+
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("parent/dest"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("parent/dest/old.txt"))
+            .await
+            .unwrap();
+        fs.remove_dir(&davpath("parent/dest")).await.unwrap();
+        fs.create_dir(&davpath("parent/dest")).await.unwrap();
+        fs.copy(&davpath("src/f.txt"), &davpath("parent/dest/f.txt"))
+            .await
+            .unwrap();
+        // The destination's parent is renamed while the tree is staging.
+        std::fs::rename(fx.root.join("parent"), fx.root.join("moved")).unwrap();
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("moved/dest/old.txt")).unwrap(),
+            b"old",
+            "the original folder survived under its new parent"
+        );
+        assert!(!fx.root.join("moved/dest/f.txt").exists());
+        assert!(trash_entries(&fx.root).is_empty());
+        for dir in [fx.root.join("moved"), fx.root.join("moved/dest")] {
+            let names: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                !names.iter().any(|n| n.contains("-copy.")),
+                "no staging tree is left behind in {dir:?}: {names:?}"
+            );
+        }
     }
 }

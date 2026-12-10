@@ -11174,3 +11174,154 @@ async fn dav_recursive_copy_with_an_unacceptable_child_keeps_the_original_folder
         "no staging tree is left behind"
     );
 }
+
+/// An absolute COPY destination spelled with backslashes is a separator
+/// spelling dav-server accepts for http destinations. It must be resolved
+/// to this request's COPY and stage its tree, not fall through to building
+/// at the live destination.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dav_copy_with_backslash_absolute_destination_stages_the_copy() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("src")).unwrap();
+    std::fs::write(mount.path().join("src/f.txt"), b"new").unwrap();
+    std::fs::create_dir_all(mount.path().join("dest")).unwrap();
+    std::fs::write(mount.path().join("dest/old.txt"), b"old").unwrap();
+    let (_dir, app, state, basic, sam_id, prefix) = dav_copy_setup(mount.path()).await;
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-dav-dest-backslash".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "dest".into(),
+                album_id: String::new(),
+                user_id: sam_id.clone(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+    }
+
+    let mut req = HttpReq::builder()
+        .method(Method::from_bytes(b"COPY").unwrap())
+        .uri("/dav/photos/src")
+        .header("authorization", basic)
+        .header("destination", r"http://luna.local/dav\photos\dest")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(CLIENT));
+    let res = call(&app, req).await;
+    assert!(
+        res.status().is_success(),
+        "a backslash absolute destination must copy like any other: {}",
+        res.status()
+    );
+    let _ = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+
+    assert_eq!(
+        std::fs::read(mount.path().join("dest/f.txt")).unwrap(),
+        b"new",
+        "the staged replacement tree published"
+    );
+    assert!(!mount.path().join("dest/old.txt").exists());
+    {
+        let conn = state.db.lock().unwrap();
+        let paths: Vec<String> = crate::db::list_access_members_for_user(&conn, &sam_id)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert!(
+            !paths.contains(&"dest".to_string()),
+            "a successful COPY must revoke the replaced folder's grant: {paths:?}"
+        );
+    }
+    let entries = dav_trash_names(mount.path(), &prefix);
+    assert_eq!(entries.len(), 1, "one trash entry: {entries:?}");
+    assert!(entries[0].ends_with("-dest"), "{entries:?}");
+    assert!(
+        !dav_root_names(mount.path())
+            .iter()
+            .any(|n| n.contains("-copy.")),
+        "no staging tree is left behind"
+    );
+}
+
+/// A COPY whose destination cannot be resolved the way dav-server resolves
+/// it (here an absolute URL with a raw space) is refused before dav-server
+/// runs, so the original destination folder survives exactly as it was
+/// instead of being flushed to Trash ahead of a live build.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dav_copy_with_unresolvable_destination_keeps_the_original_folder() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("src")).unwrap();
+    std::fs::write(mount.path().join("src/f.txt"), b"new").unwrap();
+    std::fs::create_dir_all(mount.path().join("dest")).unwrap();
+    std::fs::write(mount.path().join("dest/old.txt"), b"old").unwrap();
+    let (_dir, app, state, basic, sam_id, prefix) = dav_copy_setup(mount.path()).await;
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-dav-dest-unresolvable".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "dest".into(),
+                album_id: String::new(),
+                user_id: sam_id.clone(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+    }
+
+    let mut req = HttpReq::builder()
+        .method(Method::from_bytes(b"COPY").unwrap())
+        .uri("/dav/photos/src")
+        .header("authorization", basic)
+        .header("destination", "http://luna.local/dav/photos/my dest")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(CLIENT));
+    let res = call(&app, req).await;
+    assert_eq!(
+        res.status(),
+        StatusCode::BAD_REQUEST,
+        "an unresolvable destination must refuse the COPY"
+    );
+    let _ = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+
+    assert_eq!(
+        std::fs::read(mount.path().join("dest/old.txt")).unwrap(),
+        b"old",
+        "the original folder must survive the refused COPY"
+    );
+    assert!(!mount.path().join("dest/f.txt").exists());
+    assert!(
+        dav_trash_names(mount.path(), &prefix).is_empty(),
+        "the original folder must not be left in Trash"
+    );
+    {
+        let conn = state.db.lock().unwrap();
+        let paths: Vec<String> = crate::db::list_access_members_for_user(&conn, &sam_id)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert!(
+            paths.contains(&"dest".to_string()),
+            "a refused COPY must keep the destination grant: {paths:?}"
+        );
+    }
+    assert!(
+        !dav_root_names(mount.path())
+            .iter()
+            .any(|n| n.contains("-copy.")),
+        "no staging tree is left behind"
+    );
+}

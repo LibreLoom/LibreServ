@@ -56,6 +56,17 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     // destination lets private folders inside it copy as private.
     let method = req.method().clone();
     let copy = copy_endpoints(&id, &req);
+    // A COPY whose staging endpoints cannot be resolved exactly the way
+    // dav-server resolves its destination must not fall through to a live
+    // build: dav-server deletes the original destination first, then builds
+    // the replacement at the live path. Refuse such a COPY here instead.
+    if method.as_str() == "COPY" && copy.is_none() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Luna couldn't tell where that copy should go. Try again.",
+        )
+        .into_response();
+    }
     let (handler, writes, copy_fs) = match dav_handler_for(&state, &id, user, copy, &method) {
         Ok(pair) => pair,
         Err(err) => return err.into_response(),
@@ -284,17 +295,67 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
     Some((user.to_string(), password.to_string()))
 }
 
+/// The path dav-server takes from a `Destination` header: the value itself
+/// when it starts with `/`, otherwise the path of the value parsed as a URL
+/// (tab and newline characters removed anywhere in it, a fragment dropped,
+/// and a backslash treated as a separator for the special schemes). A
+/// destination this resolution cannot reproduce -- a relative value, a raw
+/// space or control character, a scheme `Uri` rejects -- is refused by the
+/// caller instead of guessed at, so an accepted COPY always stages under
+/// the same destination dav-server will use.
+fn dav_destination_path(raw: &str) -> Option<String> {
+    let raw = raw.trim_ascii();
+    if raw.starts_with('/') {
+        return Some(raw.to_string());
+    }
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let raw = cleaned.split('#').next()?;
+    if raw.is_empty() || raw.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return None;
+    }
+    let scheme_end = raw.find(':')?;
+    let scheme = &raw[..scheme_end];
+    let valid_scheme = !scheme.is_empty()
+        && scheme
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic())
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+    if !valid_scheme {
+        return None;
+    }
+    let special = matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http" | "https" | "ws" | "wss" | "ftp" | "file"
+    );
+    let normalized: String = if special {
+        raw.replace('\\', "/")
+    } else {
+        raw.to_string()
+    };
+    let uri: axum::http::Uri = normalized.parse().ok()?;
+    if uri.scheme().is_none() {
+        return None;
+    }
+    let path = uri.path();
+    if path.is_empty() && uri.authority().is_some() {
+        return Some("/".to_string());
+    }
+    Some(path.to_string())
+}
+
 /// Drive-relative source and destination of a WebDAV COPY, if this is one.
 fn copy_endpoints(id: &str, req: &Request) -> Option<(String, String)> {
     if req.method().as_str() != "COPY" {
         return None;
     }
     let prefix = format!("/dav/{id}");
-    let rel = |raw: &str| -> Option<String> {
-        let path = match raw.split_once("://") {
-            Some((_, rest)) => rest.find('/').map(|i| &rest[i..])?,
-            None => raw,
-        };
+    let rel = |path: &str| -> Option<String> {
         // Parse exactly as dav-server does: normalize the whole path first
         // (merging repeated slashes and folding "." and ".."), then match
         // the drive prefix. Stripping the raw prefix first would miss
@@ -302,12 +363,13 @@ fn copy_endpoints(id: &str, req: &Request) -> Option<(String, String)> {
         // serves while this staging lookup saw no COPY at all.
         let mut dav = dav_server::davpath::DavPath::new(path).ok()?;
         dav.set_prefix(&prefix).ok()?;
-        // Same spelling the filesystem applies — a COPY that only lines up
+        // Same spelling the filesystem applies -- a COPY that only lines up
         // un-normalized is not a private-copy we track.
         crate::files::canonical_rel(dav.as_rel_ospath().to_str()?).ok()
     };
     let src = rel(req.uri().path())?;
-    let dst = rel(req.headers().get("destination")?.to_str().ok()?)?;
+    let dst_path = dav_destination_path(req.headers().get("destination")?.to_str().ok()?)?;
+    let dst = rel(&dst_path)?;
     Some((src, dst))
 }
 
@@ -1224,6 +1286,56 @@ mod tests {
             ),
             want,
             "an absolute destination URL normalizes the same way"
+        );
+        assert_eq!(
+            copy_endpoints(
+                "photos",
+                &mk("/dav/photos/src", r"http://luna.local/dav\photos\target")
+            ),
+            want,
+            "backslashes in a special-scheme absolute destination are separators"
+        );
+        assert_eq!(
+            copy_endpoints(
+                "photos",
+                &mk(
+                    "/dav/photos/src",
+                    "http://luna.local/dav/photos/target#part"
+                )
+            ),
+            want,
+            "a fragment on an absolute destination is dropped"
+        );
+        assert_eq!(
+            copy_endpoints(
+                "photos",
+                &mk("/dav/photos/src", "http://luna.local/dav/photos/target?x=1")
+            ),
+            want,
+            "a query on an absolute destination is not part of the path"
+        );
+        assert_eq!(
+            copy_endpoints(
+                "photos",
+                &mk("/dav/photos/src", "http://luna.local/dav/photos/my folder")
+            ),
+            None,
+            "an absolute destination with a raw space cannot be resolved and is refused"
+        );
+        assert_eq!(
+            copy_endpoints("photos", &mk("/dav/photos/src", "dav/photos/target")),
+            None,
+            "a relative destination cannot be resolved"
+        );
+        let no_dst = HttpReq::builder()
+            .method(Method::from_bytes(b"COPY").unwrap())
+            .uri("/dav/photos/src")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            copy_endpoints("photos", &no_dst),
+            None,
+            "a COPY without a destination cannot stage"
         );
         assert_eq!(
             copy_endpoints("photos", &mk("/dav/photos/src", "/dav/photos//target")),
