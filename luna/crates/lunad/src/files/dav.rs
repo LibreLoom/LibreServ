@@ -71,6 +71,21 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
         Ok(pair) => pair,
         Err(err) => return err.into_response(),
     };
+    // A mutating request holds the drive's mutation lock from the
+    // handler call through the streamed-write commit and any
+    // teardown flush below, the same lock every other writer to this
+    // drive takes (see `Db::drive_lock`). Without it a WebDAV write
+    // could land inside a folder a copy/move job just published while
+    // the job waits to commit its source, and a cancel rollback would
+    // then recursively delete the folder including that write. Reads
+    // keep running concurrently. Taken after `dav_handler_for`
+    // released the database lock, and before any lock the handler
+    // takes itself, which is the order every other writer uses.
+    let _drive_guard = if matches!(method.as_str(), "GET" | "HEAD" | "PROPFIND" | "OPTIONS") {
+        None
+    } else {
+        Some(state.db.drive_lock(&id).lock_owned().await)
+    };
     // dav-server drives its sync filesystem trait inline; on two worker
     // threads a slow drive walk would stall the whole API. block_in_place
     // parks this worker so the runtime can replace it while it blocks.
@@ -88,6 +103,8 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     let Ok(mut resp) = joined else {
         writes.discard();
         copy_fs.discard_dir_copy();
+        drop(copy_fs);
+        drop(writes);
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna couldn't finish that file transfer. Try again.",
@@ -125,13 +142,23 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
         };
         if let Err(message) = settled {
             writes.discard();
+            drop(copy_fs);
+            drop(writes);
             return json_error(StatusCode::CONFLICT, message).into_response();
         }
         if let Err(message) = writes.commit() {
             writes.discard();
+            drop(copy_fs);
+            drop(writes);
             return json_error(StatusCode::CONFLICT, message).into_response();
         }
     }
+    // Drop this request's filesystem handles while the drive lock is
+    // still held: the last `GrantFs` handle flushes buffered removes
+    // and settles a staging copy in its `Drop`, and that teardown must
+    // run under the same lock as the request itself, not after it.
+    drop(copy_fs);
+    drop(writes);
     let (mut parts, body) = resp.into_parts();
     harden_dav_download(&method, &leaf, &mut parts.headers);
     axum::response::Response::from_parts(parts, axum::body::Body::new(body))
@@ -789,6 +816,50 @@ mod tests {
         )
         .await;
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// A mutating WebDAV request queues on the drive's mutation lock:
+    /// while a copy/move job (or any other writer) holds it, a PUT must
+    /// wait instead of landing inside a just-published folder whose
+    /// rollback would then delete the write along with the folder.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dav_put_waits_for_the_drive_lock() {
+        let mount = tempfile::tempdir().unwrap();
+        let (_dir, app, state) = test_app(mount.path());
+        let token = setup_admin_and_token(&app).await;
+        let drive_guard = state.db.drive_lock("photos").lock_owned().await;
+
+        let app2 = app.clone();
+        let auth = basic("max", &token);
+        let mut put = tokio::spawn(async move {
+            let res = call(
+                &app2,
+                req_body(Method::PUT, "/dav/photos/new.txt", Some(&auth), b"data"),
+            )
+            .await;
+            res.status()
+        });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), &mut put)
+                .await
+                .is_err(),
+            "the PUT waits behind the drive lock holding nothing"
+        );
+        assert!(
+            !mount.path().join("new.txt").exists(),
+            "no file lands while the drive lock is held"
+        );
+        drop(drive_guard);
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), &mut put)
+            .await
+            .expect("the PUT settles once the drive lock frees")
+            .unwrap();
+        assert!(status.is_success(), "PUT status {status}");
+        assert_eq!(
+            std::fs::read(mount.path().join("new.txt")).unwrap(),
+            b"data",
+            "the PUT lands whole once the lock frees"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -11013,11 +11013,14 @@ async fn a_refused_cross_drive_move_removes_copied_form_companions() {
     std::fs::create_dir_all(&uploads).unwrap();
     std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
     let (cookie, csrf) = admin_cookie(&app).await;
-    // Hold the source drive's commit lock. The cross-device copy runs without
-    // it, then waits here before trashing the source. Staging is seeded only
-    // after the companions landed on the destination, so the refusal has to
-    // come from the commit guard and clean up that copied form.
-    let commit_guard = state.db.drive_lock("a").lock_owned().await;
+    // Hold the source form's publication lock. The cross-device copy runs
+    // and publishes the destination, then the commit waits here before
+    // trashing the source. Staging is seeded only after the companions
+    // landed on the destination, so the refusal has to come from the
+    // commit check and clean up that copied form.
+    let commit_guard = crate::api::forms::form_publication_lock(&form)
+        .lock_owned()
+        .await;
     let res = call(
         &app,
         json_req(
@@ -11143,7 +11146,9 @@ async fn a_surviving_form_sidecar_keeps_a_cross_drive_move_from_claiming_success
     std::fs::create_dir_all(&uploads).unwrap();
     std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
     let (cookie, csrf) = admin_cookie(&app).await;
-    let commit_guard = state.db.drive_lock("a").lock_owned().await;
+    let commit_guard = crate::api::forms::form_publication_lock(&form)
+        .lock_owned()
+        .await;
     let res = call(
         &app,
         json_req(
@@ -11264,7 +11269,9 @@ async fn a_refused_cross_drive_move_keeps_replaced_form_companions() {
     std::fs::create_dir_all(&uploads).unwrap();
     std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
     let (cookie, csrf) = admin_cookie(&app).await;
-    let commit_guard = state.db.drive_lock("a").lock_owned().await;
+    let commit_guard = crate::api::forms::form_publication_lock(&form)
+        .lock_owned()
+        .await;
     let res = call(
         &app,
         json_req(
@@ -11321,7 +11328,7 @@ async fn a_refused_cross_drive_move_keeps_replaced_form_companions() {
     }
     // A later writer's companions, built beside the job's copies first
     // (so their entries cannot be reused identities) and swapped in
-    // while the job is still waiting to commit on the source drive.
+    // while the job is still waiting to commit on the source form lock.
     let new_answers = root_b.join("replacement.sqlite");
     std::fs::write(&new_answers, b"new writer answers").unwrap();
     std::fs::rename(&new_answers, &dest_answers).unwrap();
@@ -11379,7 +11386,7 @@ async fn a_refused_cross_drive_move_keeps_replaced_form_companions() {
 /// A refused cross-drive move's rollback removes the destination under
 /// the destination drive's mutation lock, held continuously by the job
 /// itself from publication through the refused source commit: while
-/// the job waits for the source drive, no destination writer can take
+/// the job waits for the source form lock, no destination writer can take
 /// that lock (or interleave with the cleanup between the document
 /// removal and the companion removal), and the copied document and
 /// its companions stay put until the rollback the job runs itself.
@@ -11404,7 +11411,9 @@ async fn a_refused_cross_drive_move_holds_the_destination_drive_lock_through_rol
     std::fs::create_dir_all(&uploads).unwrap();
     std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
     let (cookie, csrf) = admin_cookie(&app).await;
-    let commit_guard = state.db.drive_lock("a").lock_owned().await;
+    let commit_guard = crate::api::forms::form_publication_lock(&form)
+        .lock_owned()
+        .await;
     let res = call(
         &app,
         json_req(
@@ -11512,10 +11521,11 @@ async fn a_refused_cross_drive_move_holds_the_destination_drive_lock_through_rol
     );
 }
 
-/// A folder published by a cross-drive move stays under the
-/// destination drive lock while the job waits for the source lock:
-/// a writer cannot add files into the published folder in between,
-/// so cancelling the job there rolls back only the job's own tree.
+/// A cross-drive folder move takes both drive locks in sorted order
+/// before publishing, so while it waits for the source drive it holds
+/// nothing and nothing is published yet: cancelling there discards
+/// only the job's private staging tree, and no writer ever saw a
+/// half-committed folder.
 #[tokio::test]
 async fn a_cancelled_cross_drive_folder_move_holds_the_destination_lock_until_rollback() {
     let Some((dir_a, dir_b, app, state)) = cross_fs_test_app() else {
@@ -11556,21 +11566,17 @@ async fn a_cancelled_cross_drive_folder_move_holds_the_destination_lock_until_ro
         .unwrap()
         .to_string();
     let dest_folder = root_b.join("docs");
-    for _ in 0..200 {
-        if dest_folder.join("file.txt").is_file() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    // Give the job time to copy into staging and reach the lock wait.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(
-        dest_folder.join("file.txt").is_file(),
-        "the folder was copied before the source commit"
+        !dest_folder.exists(),
+        "nothing publishes while the job waits for both drive locks in \
+         sorted order before publication"
     );
     assert!(
-        state.db.drive_lock("b").try_lock_owned().is_err(),
-        "the job holds the destination drive lock from publication \
-         through the source commit attempt, so no writer can add \
-         files into the published folder while it waits"
+        state.db.drive_lock("b").try_lock_owned().is_ok(),
+        "the waiting job holds no drive lock, so an opposite-direction \
+         move can take the destination lock first instead of deadlocking"
     );
     let cancelled = call(
         &app,
@@ -11679,7 +11685,9 @@ async fn a_submission_waits_for_the_publication_lock_behind_a_cross_drive_form_m
         .unwrap();
     }
     let (cookie, csrf) = admin_cookie(&app).await;
-    let commit_guard = state.db.drive_lock("a").lock_owned().await;
+    let commit_guard = crate::api::forms::form_publication_lock(&form)
+        .lock_owned()
+        .await;
     let res = call(
         &app,
         json_req(
@@ -11793,6 +11801,210 @@ async fn a_submission_waits_for_the_publication_lock_behind_a_cross_drive_form_m
     assert!(
         !dest_uploads.exists(),
         "the copied uploads folder was removed"
+    );
+}
+
+/// A submission accepted on the source form after the cross-drive copy
+/// took its answers snapshot must still land at the destination: the
+/// commit re-snapshots the companions under the source form's
+/// publication lock before trashing the source, instead of stranding
+/// the late answer in Trash.
+#[tokio::test]
+async fn a_cross_drive_move_captures_answers_submitted_after_the_snapshot() {
+    let Some((dir_a, dir_b, app, _state)) = cross_fs_test_app() else {
+        eprintln!("skip: no distinct /dev/shm filesystem for EXDEV test");
+        return;
+    };
+    let root_a = dir_a.path().join("a");
+    let root_b = dir_b.path().join("b");
+    let form = root_a.join("rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_db_for(&root_a, &form).unwrap();
+    {
+        let mut store = crate::api::forms::store::FormStore::open(&answers).unwrap();
+        store
+            .insert("r1", "", crate::db::now_unix(), &serde_json::Map::new())
+            .unwrap();
+    }
+    let uploads = crate::api::forms::files_dir_for(&root_a, &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
+    let (cookie, csrf) = admin_cookie(&app).await;
+    // Hold the source form's publication lock so the job pauses at its
+    // commit, after the copy-time snapshot already published.
+    let commit_guard = crate::api::forms::form_publication_lock(&form)
+        .lock_owned()
+        .await;
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "a",
+                "from_path": "rsvp.lunaform",
+                "to_drive": "b",
+                "to_path": "",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dest = root_b.join("rsvp.lunaform");
+    let dest_answers = crate::api::forms::responses_db_for(&root_b, &dest).unwrap();
+    let dest_uploads = crate::api::forms::files_dir_for(&root_b, &dest).unwrap();
+    for _ in 0..200 {
+        if dest_answers.is_file() && dest_uploads.join("upload.txt").is_file() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        dest_answers.is_file() && dest_uploads.join("upload.txt").is_file(),
+        "the copy-time snapshot published before the commit"
+    );
+    // A late submission lands on the source after that snapshot, while
+    // the job is paused before its commit.
+    {
+        let mut store = crate::api::forms::store::FormStore::open(&answers).unwrap();
+        store
+            .insert("r2", "", crate::db::now_unix(), &serde_json::Map::new())
+            .unwrap();
+    }
+    std::fs::write(uploads.join("late.txt"), b"late attachment").unwrap();
+    drop(commit_guard);
+
+    let mut final_state = String::new();
+    for _ in 0..200 {
+        let res = call(
+            &app,
+            json_req(
+                Method::GET,
+                &format!("/api/v1/jobs/{id}"),
+                "",
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        final_state = v["state"].as_str().unwrap_or("").to_string();
+        if final_state != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(final_state, "done", "the move settled");
+    assert!(dest.is_file(), "the destination form landed");
+    assert!(!form.exists(), "the source form was trashed");
+    let store = crate::api::forms::store::FormStore::open(&dest_answers).unwrap();
+    assert!(
+        store.get("r1").unwrap().is_some(),
+        "the snapshot answer is at the destination"
+    );
+    assert!(
+        store.get("r2").unwrap().is_some(),
+        "the late answer submitted after the snapshot is at the destination"
+    );
+    assert_eq!(
+        std::fs::read(dest_uploads.join("late.txt")).unwrap(),
+        b"late attachment",
+        "the late upload is at the destination"
+    );
+}
+
+/// Once a cross-drive move has purged its trash source, the destination
+/// is the only copy left: a failure to mark the job done afterwards
+/// must not send it through rollback and delete that only copy.
+#[tokio::test]
+async fn a_move_out_of_trash_keeps_its_destination_when_marking_done_fails() {
+    let Some((dir_a, dir_b, app, state)) = cross_fs_test_app() else {
+        eprintln!("skip: no distinct /dev/shm filesystem for EXDEV test");
+        return;
+    };
+    let root_a = dir_a.path().join("a");
+    let root_b = dir_b.path().join("b");
+    std::fs::write(root_a.join("note.txt"), b"only copy").unwrap();
+    let trash_rel = {
+        let conn = state.db.lock().unwrap();
+        files::delete_to_trash(&conn, "a", "note.txt").unwrap()
+    };
+    let (cookie, csrf) = admin_cookie(&app).await;
+    // Hold the sorted-first drive lock so the job pauses just before
+    // publication, then make its done-state write fail.
+    let commit_guard = state.db.drive_lock("a").lock_owned().await;
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "a",
+                "from_path": trash_rel,
+                "to_drive": "b",
+                "to_path": "",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    {
+        let conn = state.db.lock().unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_job_done_test BEFORE UPDATE ON jobs \
+             WHEN NEW.state = 'done' \
+             BEGIN SELECT RAISE(ABORT, 'done write failed'); END",
+        )
+        .unwrap();
+    }
+    drop(commit_guard);
+
+    // The job holds the destination lock until its guards clear at the
+    // end; once free, any rollback would already have run.
+    for _ in 0..250 {
+        if state.db.drive_lock("b").try_lock_owned().is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let dest = root_b.join("note.txt");
+    assert_eq!(
+        std::fs::read(&dest).unwrap(),
+        b"only copy",
+        "the destination survives as the only copy after the source purge"
+    );
+    let prefix = crate::drives::drive_db::prefix_for(&root_a).unwrap();
+    let trash_dir = root_a.join(format!("{prefix}-trash"));
+    let leftovers: Vec<String> = match std::fs::read_dir(&trash_dir) {
+        Ok(read) => read
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    assert!(
+        leftovers.is_empty(),
+        "the trash source was purged: {leftovers:?}"
     );
 }
 

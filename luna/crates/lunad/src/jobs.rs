@@ -752,6 +752,44 @@ fn create_staging_root(
     Ok((staging, identity))
 }
 
+/// Lock the destination drive and, for a cross-drive move, the source
+/// drive too, in one consistent (sorted) order. Two moves running in
+/// opposite directions must never each hold their destination lock while
+/// waiting for the other drive as their source: acquiring both locks in
+/// the same order before anything publishes makes the second move wait
+/// holding nothing instead of deadlocking the pair. Returns the
+/// destination guard and the source guard, when a second drive was asked
+/// for.
+fn lock_move_drives(
+    db: &crate::Db,
+    dest_drive: &str,
+    also_drive: Option<&str>,
+) -> (
+    tokio::sync::OwnedMutexGuard<()>,
+    Option<tokio::sync::OwnedMutexGuard<()>>,
+) {
+    let mut ids: Vec<&str> = vec![dest_drive];
+    if let Some(other) = also_drive
+        && other != dest_drive
+    {
+        ids.push(other);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let mut guards: HashMap<String, tokio::sync::OwnedMutexGuard<()>> = HashMap::new();
+    for id in ids {
+        let arc = db.drive_lock(id);
+        guards.insert(id.to_string(), arc.blocking_lock_owned());
+    }
+    let dest_guard = guards
+        .remove(dest_drive)
+        .expect("the destination drive lock was just taken");
+    let also_guard = also_drive
+        .filter(|other| *other != dest_drive)
+        .and_then(|other| guards.remove(other));
+    (dest_guard, also_guard)
+}
+
 /// Publish a completed staging folder as the destination, holding the
 /// destination drive lock across the rename. Cancellation is rechecked
 /// after the locks are acquired, before anything publishes: a cancel
@@ -761,7 +799,9 @@ fn create_staging_root(
 /// at the destination while staging stands untouched and the publish
 /// refuses instead. Returns the staging identity, preserved by the
 /// rename, for the caller to claim as the destination identity, plus
-/// the destination drive guard and the form publication guards for
+/// the destination drive guard, the source drive guard when
+/// `also_drive` names a second drive to lock alongside it (see
+/// [`lock_move_drives`]), and the form publication guards for
 /// `form_dests` (the final paths of any forms inside the tree, sorted
 /// and deduplicated by the caller). The caller keeps those guards
 /// until the source commit or the rollback finishes: releasing the
@@ -774,6 +814,7 @@ fn create_staging_root(
 fn publish_staged_folder(
     db: &crate::Db,
     drive_id: &str,
+    also_drive: Option<&str>,
     staging: &Path,
     staging_identity: Option<(u64, u64)>,
     dest: &Path,
@@ -783,12 +824,12 @@ fn publish_staged_folder(
     (
         Option<(u64, u64)>,
         tokio::sync::OwnedMutexGuard<()>,
+        Option<tokio::sync::OwnedMutexGuard<()>>,
         Vec<tokio::sync::OwnedMutexGuard<()>>,
     ),
     JobError,
 > {
-    let drive_lock = db.drive_lock(drive_id);
-    let drive_guard = drive_lock.blocking_lock_owned();
+    let (drive_guard, also_guard) = lock_move_drives(db, drive_id, also_drive);
     let publication_guards: Vec<tokio::sync::OwnedMutexGuard<()>> = form_dests
         .iter()
         .map(|path| crate::api::forms::form_publication_lock(path).blocking_lock_owned())
@@ -816,7 +857,12 @@ fn publish_staged_folder(
     {
         let _ = dir.sync_all();
     }
-    Ok((staging_identity, drive_guard, publication_guards))
+    Ok((
+        staging_identity,
+        drive_guard,
+        also_guard,
+        publication_guards,
+    ))
 }
 
 /// The final destination paths of the form documents inside a staging
@@ -877,10 +923,13 @@ fn form_dest_paths_in_staging(staging: &Path, dest: &Path) -> Vec<PathBuf> {
 /// finishes, so a submission queues on it instead of creating the
 /// answers database in the gap the drive lock alone left open. The
 /// returned drive guard likewise stays with the caller through that
-/// commit or rollback.
+/// commit or rollback. A cross-drive move also locks the source drive
+/// alongside it, in the same sorted order as a folder publish (see
+/// [`lock_move_drives`]), and returns that guard too.
 fn install_dest_file_claimed(
     db: &crate::Db,
     drive_id: &str,
+    also_drive: Option<&str>,
     tmp: &Path,
     dest: &Path,
     staged_identity: Option<(u64, u64)>,
@@ -891,12 +940,12 @@ fn install_dest_file_claimed(
         Option<(u64, u64)>,
         StagedFormCompanions,
         tokio::sync::OwnedMutexGuard<()>,
+        Option<tokio::sync::OwnedMutexGuard<()>>,
         Vec<tokio::sync::OwnedMutexGuard<()>>,
     ),
     JobError,
 > {
-    let drive_lock = db.drive_lock(drive_id);
-    let drive_guard = drive_lock.blocking_lock_owned();
+    let (drive_guard, also_guard) = lock_move_drives(db, drive_id, also_drive);
     let is_form = crate::api::forms::is_form_file(dest);
     let publication_guards: Vec<tokio::sync::OwnedMutexGuard<()>> = if is_form {
         vec![crate::api::forms::form_publication_lock(dest).blocking_lock_owned()]
@@ -959,7 +1008,13 @@ fn install_dest_file_claimed(
         companions.discard();
         return Err(e);
     }
-    Ok((staged_identity, companions, drive_guard, publication_guards))
+    Ok((
+        staged_identity,
+        companions,
+        drive_guard,
+        also_guard,
+        publication_guards,
+    ))
 }
 
 /// Remove one form companion this job created, only while it is still
@@ -1063,6 +1118,15 @@ struct CopyState<'a> {
     /// source lock; a cancel then deleted the folder, uploads and
     /// all, because the root identity never changed.
     dest_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    /// Source drive lock for a cross-drive move, taken together with
+    /// `dest_guard` in sorted order before publication (see
+    /// `lock_move_drives`) and held on the same span, so the commit
+    /// never waits for it while holding the destination lock.
+    source_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    /// (source, final destination) path pairs of the forms this move
+    /// copied, so the commit can re-snapshot their companions under
+    /// the source forms' publication locks before trashing the source.
+    source_forms: Vec<(PathBuf, PathBuf)>,
     /// Form publication locks for the forms this job published, held
     /// on the same span as `dest_guard` so a submission cannot create
     /// an answers database under a document a rollback is removing.
@@ -1135,6 +1199,118 @@ fn refuse_staged_move(conn: &Connection, prepared: &PreparedJob) -> Result<(), J
         .map_err(JobError::from)?
     {
         return Err(files::form_staging_busy().into());
+    }
+    Ok(())
+}
+
+/// Record `companion` as this job's companion at its path, replacing any
+/// earlier record for that same path (a commit-time refresh supersedes
+/// the copy-time snapshot).
+fn record_form_companion(st: &mut CopyState<'_>, companion: FormCompanion) {
+    match &companion {
+        FormCompanion::Db { db, .. } => {
+            st.form_companions.retain(
+                |existing| !matches!(existing, FormCompanion::Db { db: held, .. } if held == db),
+            );
+        }
+        FormCompanion::Uploads { dir, .. } => {
+            st.form_companions.retain(|existing| {
+                !matches!(existing, FormCompanion::Uploads { dir: held, .. } if held == dir)
+            });
+        }
+    }
+    st.form_companions.push(companion);
+}
+
+/// Forget this job's companion record for `path` (the source no longer
+/// has that companion at commit time, so the destination copy is gone).
+fn drop_form_companion_record(st: &mut CopyState<'_>, is_db: bool, path: &Path) {
+    if is_db {
+        st.form_companions.retain(
+            |existing| !matches!(existing, FormCompanion::Db { db: held, .. } if held == path),
+        );
+    } else {
+        st.form_companions.retain(|existing| {
+            !matches!(existing, FormCompanion::Uploads { dir: held, .. } if held == path)
+        });
+    }
+}
+
+/// Re-snapshot every copied form's companions at commit time, replacing
+/// the copy-time snapshot at the destination. A submission accepted on
+/// the source after the copy took its snapshot would otherwise be
+/// missing from the destination once the source is trashed, stranding
+/// its answers with the source. The caller holds the source forms'
+/// publication locks (which every form writer takes first) and the
+/// destination forms' publication locks, and this refresh takes each
+/// destination form's write lock before replacing its companions, so
+/// no writer can interleave. A companion the source no longer has is
+/// removed at the destination, mirroring the source exactly.
+fn refresh_form_companions(ctx: &CopyCtx<'_>, st: &mut CopyState<'_>) -> Result<(), JobError> {
+    let mut pairs = st.source_forms.clone();
+    pairs.sort();
+    pairs.dedup();
+    // Destination write locks, in sorted order, held while the
+    // destination companions are replaced.
+    let mut dest_paths: Vec<PathBuf> = pairs.iter().map(|(_, dest)| dest.clone()).collect();
+    dest_paths.sort();
+    dest_paths.dedup();
+    let dest_arcs: Vec<Arc<Mutex<()>>> = dest_paths
+        .iter()
+        .map(|path| crate::api::forms::form_write_lock(path))
+        .collect();
+    let _dest_guards: Vec<std::sync::MutexGuard<'_, ()>> = dest_arcs
+        .iter()
+        .map(|lock| lock.lock().unwrap_or_else(|p| p.into_inner()))
+        .collect();
+    for (src, dest) in &pairs {
+        if st.cancel.load(Ordering::Relaxed) {
+            return Err(cancelled_error());
+        }
+        let staged = stage_form_companions(ctx, src, dest, st, false)?;
+        let install = (|| -> Result<(), JobError> {
+            if let Some((staged_db, target, identity)) = &staged.db {
+                if std::fs::symlink_metadata(target).is_ok() {
+                    crate::api::forms::store::remove_db_files(target);
+                }
+                files::rename_noreplace(staged_db, target).map_err(JobError::Io)?;
+                record_form_companion(
+                    st,
+                    FormCompanion::Db {
+                        db: target.clone(),
+                        identity: *identity,
+                    },
+                );
+            } else if let Some(target) = crate::api::forms::responses_db_for(&ctx.to_root, dest) {
+                if std::fs::symlink_metadata(&target).is_ok() {
+                    crate::api::forms::store::remove_db_files(&target);
+                }
+                drop_form_companion_record(st, true, &target);
+            }
+            if let Some((staged_dir, target, identity)) = &staged.uploads {
+                if std::fs::symlink_metadata(target).is_ok() {
+                    let _ = std::fs::remove_dir_all(target);
+                }
+                files::rename_noreplace(staged_dir, target).map_err(JobError::Io)?;
+                record_form_companion(
+                    st,
+                    FormCompanion::Uploads {
+                        dir: target.clone(),
+                        identity: *identity,
+                    },
+                );
+            } else if let Some(target) = crate::api::forms::files_dir_for(&ctx.to_root, dest) {
+                if std::fs::symlink_metadata(&target).is_ok() {
+                    let _ = std::fs::remove_dir_all(&target);
+                }
+                drop_form_companion_record(st, false, &target);
+            }
+            Ok(())
+        })();
+        if let Err(e) = install {
+            staged.discard();
+            return Err(e);
+        }
     }
     Ok(())
 }
@@ -1319,6 +1495,8 @@ fn run_job(
         staging_root: None,
         staging_identity: None,
         dest_guard: None,
+        source_guard: None,
+        source_forms: Vec::new(),
         form_guards: Vec::new(),
         form_paths: Vec::new(),
         created_private_ids: Vec::new(),
@@ -1329,6 +1507,10 @@ fn run_job(
         last_progress: std::time::Instant::now(),
     };
     let mut created_private_root = false;
+    // Set once a move's source cleanup has succeeded: from that point
+    // the destination is the only copy and must never roll back, even
+    // if marking the job done fails afterwards.
+    let mut source_committed = false;
     let result = (|| -> Result<(), JobError> {
         if cancel.load(Ordering::Relaxed) {
             return Err(JobError::Io(std::io::Error::new(
@@ -1367,23 +1549,23 @@ fn run_job(
         )?;
 
         if prepared.row.kind == "move" {
-            // Queue behind any other change on the source drive; taken before
-            // the database lock, like every other writer. The destination
-            // lock has been held since publication (see `CopyState`), so
-            // on one drive it already is the source lock and taking it
-            // again would block forever; on two drives this job now holds
-            // the destination lock while it waits here, and any writer to
-            // the published destination queues behind it instead of
-            // adding files a cancel rollback would then delete.
-            let _drive_guard =
-                if prepared.row.from_drive == prepared.row.to_drive && st.dest_guard.is_some() {
-                    None
-                } else {
-                    Some(
-                        db.drive_lock(&prepared.row.from_drive)
-                            .blocking_lock_owned(),
-                    )
-                };
+            // Both drive locks were taken in sorted order before
+            // publication (see `lock_move_drives`): on one drive the
+            // destination guard already is the source lock, and on two
+            // drives this job holds both, so it never waits for the
+            // source lock while holding the destination lock -- the
+            // wait that deadlocked opposite-direction moves. Only a
+            // copy that never published (no guards at all) still takes
+            // the source lock here, before the database lock like
+            // every other writer.
+            let _drive_guard = if st.dest_guard.is_some() || st.source_guard.is_some() {
+                None
+            } else {
+                Some(
+                    db.drive_lock(&prepared.row.from_drive)
+                        .blocking_lock_owned(),
+                )
+            };
             // Cancellation during this wait must stop the commit too. Returning
             // here lets the normal cleanup remove the partial destination copy.
             if cancel.load(Ordering::Relaxed) {
@@ -1392,11 +1574,42 @@ fn run_job(
                     "cancelled",
                 )));
             }
+            // Lock source form writes out from here to the trash step:
+            // every form writer takes the publication lock first, so a
+            // submission accepted before this point is captured by the
+            // refresh below, and one arriving after it queues here and
+            // then finds the source gone instead of being accepted and
+            // stranded in Trash. A source that is already in Trash has
+            // no live writers to lock out. The guards live until the
+            // end of this move block, past the trash step.
+            let source_form_guards: Vec<tokio::sync::OwnedMutexGuard<()>> =
+                if files::is_trash_api(&prepared.row.from_path) {
+                    Vec::new()
+                } else {
+                    let mut srcs: Vec<PathBuf> =
+                        st.source_forms.iter().map(|(src, _)| src.clone()).collect();
+                    srcs.sort();
+                    srcs.dedup();
+                    srcs.iter()
+                        .map(|path| {
+                            crate::api::forms::form_publication_lock(path).blocking_lock_owned()
+                        })
+                        .collect()
+                };
             let conn = db.lock().map_err(|_| index_busy())?;
             // The form may still have answers and uploads staged at a Trash
             // candidate. Trashing the source here would strand them there;
             // expiry recovery clears the journal once the source is gone.
             refuse_staged_move(&conn, &prepared)?;
+            // Re-snapshot the copied forms' companions now that source
+            // writers are locked out, so answers submitted after the
+            // copy-time snapshot land at the destination instead of in
+            // the soon-to-be-trashed source.
+            drop(conn);
+            if !source_form_guards.is_empty() {
+                refresh_form_companions(&ctx, &mut st)?;
+            }
+            let conn = db.lock().map_err(|_| index_busy())?;
             // Retarget the subject rows to the destination BEFORE trashing
             // the source — delete_to_trash revokes whatever still points at
             // the old path, so shares must already live at the new one.
@@ -1434,9 +1647,32 @@ fn run_job(
                 created_private_root = false;
                 return Err(JobError::SourceNotTrashed);
             }
+            // The source cleanup succeeded: for a move out of Trash the
+            // source was purged, and either way the destination is now
+            // the only copy. Mark it committed so nothing below (in
+            // particular a failed done-state write) can roll it back.
+            source_committed = true;
+            st.owned_dest = false;
+            st.owned_dest_identity = None;
+            st.created_private_ids.clear();
+            created_private_root = false;
         }
-        let conn = db.lock().map_err(|_| index_busy())?;
-        db::set_job_state(&conn, &prepared.row.id, "done", "").map_err(JobError::Db)
+        // Marking the job done is status persistence, kept separate
+        // from the copy result: once a move has committed, a failure
+        // here is logged and retried by the terminal-state write after
+        // the rollback section, never a reason to delete the only copy.
+        let done = (|| -> Result<(), JobError> {
+            let conn = db.lock().map_err(|_| index_busy())?;
+            db::set_job_state(&conn, &prepared.row.id, "done", "").map_err(JobError::Db)
+        })();
+        match done {
+            Ok(()) => Ok(()),
+            Err(e) if source_committed => {
+                tracing::warn!(error = ?e, job = %prepared.row.id, "the move committed but marking the job done failed");
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     })();
 
     let is_move = prepared.row.kind == "move";
@@ -1590,6 +1826,7 @@ fn run_job(
     // publication locks proceed only now that the copy is gone (or, on
     // the kept-copy path, settled).
     st.dest_guard = None;
+    st.source_guard = None;
     st.form_guards.clear();
     st.form_paths.clear();
     // Only now that rollback is known can the outcome say what happened to
@@ -1830,13 +2067,15 @@ fn copy_node(
                 match publish_staged_folder(
                     ctx.db,
                     &ctx.row.to_drive,
+                    (ctx.row.kind == "move" && ctx.row.from_drive != ctx.row.to_drive)
+                        .then_some(ctx.row.from_drive.as_str()),
                     &staging,
                     staging_identity,
                     dest,
                     st.cancel,
                     &form_dests,
                 ) {
-                    Ok((identity, drive_guard, publication_guards)) => {
+                    Ok((identity, drive_guard, source_guard, publication_guards)) => {
                         st.owned_dest_identity = identity;
                         st.owned_dest = true;
                         st.staging_root = None;
@@ -1845,6 +2084,7 @@ fn copy_node(
                         // from publication through the source commit or
                         // the rollback in `run_job`.
                         st.dest_guard = Some(drive_guard);
+                        st.source_guard = source_guard;
                         st.form_guards.extend(publication_guards);
                         st.form_paths.extend(form_dests);
                     }
@@ -1953,19 +2193,22 @@ fn copy_node(
         match install_dest_file_claimed(
             ctx.db,
             &ctx.row.to_drive,
+            (ctx.row.kind == "move" && ctx.row.from_drive != ctx.row.to_drive)
+                .then_some(ctx.row.from_drive.as_str()),
             &tmp,
             dest,
             staged_identity,
             companions,
             st.cancel,
         ) {
-            Ok((identity, companions, drive_guard, publication_guards)) => {
+            Ok((identity, companions, drive_guard, source_guard, publication_guards)) => {
                 st.owned_dest_identity = identity;
                 st.owned_dest = true;
                 // Hold the destination (and this form, when the file is
                 // one) from publication through the source commit or
                 // the rollback in `run_job`.
                 st.dest_guard = Some(drive_guard);
+                st.source_guard = source_guard;
                 if !publication_guards.is_empty() {
                     st.form_paths.push(dest.to_path_buf());
                 }
@@ -2036,6 +2279,14 @@ fn stage_form_companions(
     let mut staged = StagedFormCompanions::default();
     if !crate::api::forms::is_form_file(dest) {
         return Ok(staged);
+    }
+    // A move records the pair so the commit can re-snapshot this form
+    // under its source publication lock before the source is trashed.
+    if ctx.row.kind == "move" {
+        let pair = (src.to_path_buf(), final_dest_path(dest, st));
+        if !st.source_forms.contains(&pair) {
+            st.source_forms.push(pair);
+        }
     }
     if st.cancel.load(Ordering::Relaxed) {
         return Err(cancelled_error());
@@ -2602,6 +2853,7 @@ mod rollback_tests {
         let (identity, ..) = install_dest_file_claimed(
             &db,
             "b",
+            None,
             &tmp,
             &dest,
             staged_identity,
@@ -2665,6 +2917,7 @@ mod rollback_tests {
         let refused = publish_staged_folder(
             &db,
             "b",
+            None,
             &staging,
             identity,
             &dest,
@@ -2696,9 +2949,10 @@ mod rollback_tests {
         std::fs::remove_dir_all(&dest).unwrap();
         let (staging, identity) = create_staging_root(&root, &dest).unwrap();
         std::fs::write(staging.join("copied.txt"), b"copied").unwrap();
-        let (published, drive_guard, publication_guards) = publish_staged_folder(
+        let (published, drive_guard, _source_guard, publication_guards) = publish_staged_folder(
             &db,
             "b",
+            None,
             &staging,
             identity,
             &dest,
@@ -2751,7 +3005,7 @@ mod rollback_tests {
         let dest2 = dest.clone();
         let worker = std::thread::spawn(move || {
             let result =
-                publish_staged_folder(&db2, "b", &staging2, identity, &dest2, &cancel2, &[]);
+                publish_staged_folder(&db2, "b", None, &staging2, identity, &dest2, &cancel2, &[]);
             let cancelled = matches!(
                 result,
                 Err(JobError::Io(ref e)) if e.kind() == std::io::ErrorKind::Interrupted
@@ -2781,6 +3035,51 @@ mod rollback_tests {
         assert!(!staging.exists(), "discard removed the staging tree");
     }
 
+    /// Both drive locks for a cross-drive move are taken in sorted
+    /// order before publication: a move whose destination sorts after
+    /// its source waits for the source lock holding nothing, so the
+    /// opposite-direction move can take the destination lock first
+    /// instead of deadlocking against it.
+    #[test]
+    fn cross_drive_move_locks_are_taken_in_sorted_order_before_publishing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(crate::Db::new(
+            db::open(&dir.path().join("luna.db")).unwrap(),
+        ));
+        // Drive "a" is held, so a move to "b" from "a" must wait on it.
+        let held_a = db.drive_lock("a").clone().blocking_lock_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let db2 = db.clone();
+        let worker = std::thread::spawn(move || {
+            let (dest_guard, also_guard) = lock_move_drives(&db2, "b", Some("a"));
+            let both_held = db2.drive_lock("a").try_lock_owned().is_err()
+                && db2.drive_lock("b").try_lock_owned().is_err();
+            let _ = tx.send(both_held);
+            drop(dest_guard);
+            drop(also_guard);
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "the move waits for the sorted-first drive lock"
+        );
+        // Holding nothing while it waits, the other lock is still free
+        // for the opposite-direction move to take first.
+        let held_b = db.drive_lock("b").clone().blocking_lock_owned();
+        drop(held_b);
+        drop(held_a);
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            true,
+            "once both locks free, the move holds both drives"
+        );
+        worker.join().unwrap();
+        assert!(
+            db.drive_lock("a").try_lock_owned().is_ok(),
+            "dropping the returned guards releases both drive locks"
+        );
+    }
+
     /// A single-file publish cancelled while it waits for the new
     /// destination lock discards its staged file instead of publishing
     /// it: the file must neither land nor report done.
@@ -2808,6 +3107,7 @@ mod rollback_tests {
             let result = install_dest_file_claimed(
                 &db2,
                 "b",
+                None,
                 &tmp2,
                 &dest2,
                 staged_identity,
@@ -2871,6 +3171,7 @@ mod rollback_tests {
         let result = install_dest_file_claimed(
             &db,
             "b",
+            None,
             &tmp,
             &dest,
             staged_identity,
@@ -2921,16 +3222,18 @@ mod rollback_tests {
             uploads: Some((staged_uploads, target_uploads.clone(), uploads_identity)),
         };
 
-        let (identity, _companions, _drive_guard, publication_guards) = install_dest_file_claimed(
-            &db,
-            "b",
-            &tmp,
-            &dest,
-            staged_identity,
-            companions,
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        let (identity, _companions, _drive_guard, _source_guard, publication_guards) =
+            install_dest_file_claimed(
+                &db,
+                "b",
+                None,
+                &tmp,
+                &dest,
+                staged_identity,
+                companions,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
 
         assert_eq!(identity, staged_identity);
         assert!(
@@ -3003,6 +3306,7 @@ mod rollback_tests {
             let result = install_dest_file_claimed(
                 &db2,
                 "b",
+                None,
                 &tmp2,
                 &dest2,
                 staged_identity,
@@ -3056,6 +3360,8 @@ mod rollback_tests {
             staging_root: None,
             staging_identity: None,
             dest_guard: None,
+            source_guard: None,
+            source_forms: Vec::new(),
             form_guards: Vec::new(),
             form_paths: Vec::new(),
             created_private_ids: Vec::new(),

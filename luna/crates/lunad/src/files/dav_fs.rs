@@ -1693,10 +1693,32 @@ impl GrantFs {
         conn: &rusqlite::Connection,
         moved: &[ReplacedDestination],
     ) -> Result<(), crate::files::FilesError> {
-        for entry in moved {
-            self.revoke_one_replaced_destination(conn, entry)?;
+        // All captured grant deletions are one savepoint, never one
+        // commit per entry: a failure partway must leave every captured
+        // grant in place, because the caller treats this failure as a
+        // failed overwrite and restores the replaced entry from Trash.
+        // Revoking entry by entry would restore that entry with the
+        // earlier entries' shares already deleted for good.
+        conn.execute_batch("SAVEPOINT dav_revoke_replaced")
+            .map_err(|e| crate::files::FilesError::Db(e.into()))?;
+        let revoked = (|| {
+            for entry in moved {
+                self.revoke_one_replaced_destination(conn, entry)?;
+            }
+            Ok::<(), crate::files::FilesError>(())
+        })();
+        match revoked {
+            Ok(()) => {
+                conn.execute_batch("RELEASE dav_revoke_replaced")
+                    .map_err(|e| crate::files::FilesError::Db(e.into()))?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = conn
+                    .execute_batch("ROLLBACK TO dav_revoke_replaced; RELEASE dav_revoke_replaced");
+                Err(e)
+            }
         }
-        Ok(())
     }
 
     fn revoke_one_replaced_destination(
@@ -7912,6 +7934,69 @@ mod tests {
             [],
         )
         .unwrap();
+    }
+
+    /// Revoking replaced destinations is all-or-nothing: when a later
+    /// entry's grant deletion fails, the earlier entries' deletions
+    /// roll back with it, so an overwrite that then restores the
+    /// originals from Trash brings every share back instead of
+    /// restoring an entry with missing grants.
+    #[test]
+    fn grantfs_revoke_replaced_destination_rolls_back_every_grant_when_a_later_one_fails() {
+        let fx = fixture();
+        std::fs::write(fx.root.join("first.txt"), b"first").unwrap();
+        std::fs::write(fx.root.join("second.txt"), b"second").unwrap();
+        grant(&fx, "sam", "first.txt", CAP_VIEW);
+        grant(&fx, "sam", "second.txt", CAP_VIEW);
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+        let mut moves = Vec::new();
+        {
+            let conn = fx.db.lock().unwrap();
+            for stored in ["first.txt", "second.txt"] {
+                let (trash, captured) = crate::files::delete_to_trash_deferring_revoke_captured(
+                    &conn,
+                    &fx.drive_id,
+                    stored,
+                )
+                .unwrap();
+                moves.push(ReplacedDestination {
+                    stored: stored.to_string(),
+                    trash,
+                    captured,
+                });
+            }
+        }
+        fail_revoke_for(&fx, "g-sam-second.txt");
+        {
+            let conn = fx.db.lock().unwrap();
+            assert!(
+                fs.revoke_replaced_destination(&conn, &moves).is_err(),
+                "revoking a grant the database refuses must fail"
+            );
+        }
+        assert!(
+            member_paths(&fx, "sam").contains(&"first.txt".to_string()),
+            "the earlier entry's grant survives the rolled-back revoke"
+        );
+        assert!(
+            member_paths(&fx, "sam").contains(&"second.txt".to_string()),
+            "the failing entry's grant survives the rolled-back revoke"
+        );
+
+        {
+            let conn = fx.db.lock().unwrap();
+            conn.execute_batch("DROP TRIGGER fail_revoke_test").unwrap();
+            fs.revoke_replaced_destination(&conn, &moves)
+                .expect("revoking every captured grant succeeds without the failure");
+        }
+        assert!(
+            !member_paths(&fx, "sam").contains(&"first.txt".to_string()),
+            "a successful revoke still deletes the first entry's grant"
+        );
+        assert!(
+            !member_paths(&fx, "sam").contains(&"second.txt".to_string()),
+            "a successful revoke still deletes the second entry's grant"
+        );
     }
 
     /// Revocation is part of a file COPY overwrite's commit: when it
