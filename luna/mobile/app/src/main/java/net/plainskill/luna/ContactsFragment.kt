@@ -202,14 +202,12 @@ class ContactsFragment : Fragment() {
         val count = knownCount.coerceAtLeast(0)
 
         // Hero: the count above, then the state and its detail.
-        val countView = view.findViewById<TextView>(R.id.contactCount)
-        val countLabel = view.findViewById<TextView>(R.id.contactCountLabel)
+        val countBlock = view.findViewById<View>(R.id.contactCountBlock)
         val showCount = hasAccess && knownCount > 0
-        countView.visibility = if (showCount) View.VISIBLE else View.GONE
-        countLabel.visibility = if (showCount) View.VISIBLE else View.GONE
+        countBlock.visibility = if (showCount) View.VISIBLE else View.GONE
         if (showCount) {
-            countView.text = count.toString()
-            countLabel.setText(
+            view.findViewById<TextView>(R.id.contactCount).text = count.toString()
+            view.findViewById<TextView>(R.id.contactCountLabel).setText(
                 if (count == 1) R.string.contacts_count_label_one else R.string.contacts_count_label,
             )
         }

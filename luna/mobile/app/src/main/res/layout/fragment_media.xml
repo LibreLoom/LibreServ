@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/luna_page"
@@ -19,6 +20,36 @@
             android:orientation="vertical"
             android:padding="20dp">
 
+            <LinearLayout
+                android:id="@+id/mediaCountBlock"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingBottom="8dp"
+                android:visibility="gone">
+
+                <androidx.appcompat.widget.AppCompatTextView
+                    android:id="@+id/mediaCount"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:textColor="@color/luna_page"
+                    android:textSize="40sp"
+                    app:autoSizeMaxTextSize="40sp"
+                    app:autoSizeMinTextSize="28sp"
+                    app:autoSizeStepGranularity="2sp"
+                    app:autoSizeTextType="uniform" />
+
+                <TextView
+                    android:id="@+id/mediaCountLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="@color/luna_page"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
             <TextView
                 android:id="@+id/statusHeading"
                 android:layout_width="match_parent"
@@ -27,34 +58,61 @@
                 android:accessibilityLiveRegion="polite"
                 android:fontFamily="monospace"
                 android:textColor="@color/luna_page"
-                android:textSize="20sp" />
+                android:textSize="18sp" />
 
             <TextView
                 android:id="@+id/statusDetail"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:paddingTop="8dp"
+                android:paddingTop="4dp"
                 android:textColor="@color/luna_page"
-                android:textSize="15sp" />
+                android:textSize="14sp" />
 
-            <ProgressBar
-                android:id="@+id/statusSpinner"
-                style="?android:attr/progressBarStyleHorizontal"
+            <com.google.android.material.progressindicator.LinearProgressIndicator
+                android:id="@+id/statusProgress"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 android:indeterminate="true"
-                android:indeterminateTint="@color/luna_page"
-                android:visibility="gone" />
+                android:visibility="gone"
+                app:indicatorColor="@color/luna_page"
+                app:trackColor="@color/luna_ink"
+                app:trackThickness="6dp" />
+        </LinearLayout>
+
+        <!-- Access missing, configured: this card owns the only action. -->
+        <LinearLayout
+            android:id="@+id/mediaPermissionCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/luna_card"
+            android:orientation="vertical"
+            android:padding="20dp"
+            android:visibility="gone">
 
             <TextView
-                android:id="@+id/statusError"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:paddingTop="8dp"
-                android:textColor="@color/luna_page"
-                android:textSize="14sp"
-                android:visibility="gone" />
+                android:fontFamily="monospace"
+                android:text="@string/media_permission_title"
+                android:textColor="@color/luna_ink"
+                android:textSize="18sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="6dp"
+                android:text="@string/media_permission_body"
+                android:textColor="@color/luna_ink"
+                android:textSize="14sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/mediaAllow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/media_permission_allow" />
         </LinearLayout>
 
         <!-- Android 14+ can hand Luna only the photos someone picked; say so. -->
@@ -184,20 +242,11 @@
                 android:paddingEnd="16dp">
 
                 <TextView
-                    android:layout_width="0dp"
+                    android:id="@+id/mediaDestination"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/last_upload_label"
                     android:textColor="@color/luna_ink"
-                    android:textSize="16sp" />
-
-                <TextView
-                    android:id="@+id/lastUploadValue"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:gravity="end"
-                    android:textColor="@color/luna_ink"
-                    android:textSize="15sp" />
+                    android:textSize="14sp" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

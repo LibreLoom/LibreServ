@@ -111,28 +111,7 @@ object BackupConfig {
     fun contactsDeniedMessage(): String =
         "Luna needs access to the contacts on this phone. Allow it in this phone's Settings -> Apps -> Luna -> Permissions."
 
-    /**
-     * Whether an existing folder is private, from its parent's listing. Null
-     * when it cannot be checked (the folder is new or Luna is unreachable).
-     */
-    fun folderIsPrivate(baseUrl: String, token: String, driveId: String, folder: String): Boolean? {
-        val path = folder.trim().trim('/')
-        if (path.isEmpty()) return false
-        return try {
-            val parent = LunaApi.parentPath(path)
-            val name = path.substringAfterLast('/')
-            LunaApi.listFiles(baseUrl, token, driveId, parent)
-                .firstOrNull { it.name == name }
-                ?.let { it.isPrivate || it.inPrivate }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    /**
-     * Checks the saved folder for one feature. Contacts folders are private by
-     * default: a folder that does not exist yet is created that way first.
-     */
+    /** Checks that the saved drive and folder still exist and accept a file. */
     fun testSaved(context: Context, feature: BackupFeature = BackupFeature.MEDIA): Result {
         val url = BackupPrefs.baseUrl(context)
         val token = BackupPrefs.token(context)
@@ -186,12 +165,6 @@ object BackupConfig {
         }
     }
 
-    fun testContacts(baseUrl: String, token: String, driveId: String, folder: String, isPrivate: Boolean = true): Result {
-        return timed {
-            testBlocking(baseUrl, token, BackupTarget(driveId, "", folder, isPrivate), BackupFeature.CONTACTS)
-        }
-    }
-
     private fun timed(block: () -> Result): Result {
         val exec = Executors.newSingleThreadExecutor()
         val future = exec.submit(Callable {
@@ -242,13 +215,6 @@ object BackupConfig {
                 )
             drive.unavailableHelp?.let { return Result(false, it) }
             LunaApi.listFiles(baseUrl, token, target.driveId, target.folder)
-            if (feature == BackupFeature.CONTACTS && target.folder.isNotEmpty()) {
-                try {
-                    LunaApi.mkdir(baseUrl, token, target.driveId, target.folder, isPrivate = target.isPrivate)
-                } catch (_: LunaApi.ApiException) {
-                    // Already there, or the probe below will say what is wrong.
-                }
-            }
             LunaApi.probeWrite(baseUrl, token, target.driveId, target.folder)
             val where = if (target.folder.isEmpty()) "${drive.label} (drive root)" else "${drive.label} / ${target.folder}"
             Result(

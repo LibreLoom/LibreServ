@@ -12,6 +12,7 @@ import android.provider.ContactsContract
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -55,7 +56,7 @@ class RestoreActivity : AppCompatActivity() {
     private lateinit var listNoneBody: TextView
     private lateinit var listTryAgain: MaterialButton
     private lateinit var listChooseFolder: MaterialButton
-    private lateinit var listChooseFolderLink: TextView
+    private lateinit var listChooseFolderLink: MaterialButton
     private lateinit var confirmTitle: TextView
     private lateinit var confirmFrom: TextView
     private lateinit var confirmSize: TextView
@@ -327,7 +328,7 @@ class RestoreActivity : AppCompatActivity() {
         listNoneBody = findViewById(R.id.listNoneBody)
         listTryAgain = findViewById(R.id.listTryAgain)
         listChooseFolder = findViewById(R.id.listChooseFolder)
-        listChooseFolderLink = findViewById(R.id.listChooseFolderLink)
+        listChooseFolderLink = findViewById<MaterialButton>(R.id.listChooseFolderLink)
         confirmTitle = findViewById(R.id.confirmTitle)
         confirmFrom = findViewById(R.id.confirmFrom)
         confirmSize = findViewById(R.id.confirmSize)
@@ -588,7 +589,12 @@ class RestoreActivity : AppCompatActivity() {
             list.addView(row)
         }
         dialog.setContentView(view)
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            // Luna web's dialog: one 200ms fade and a 0.92 to 1 scale. The
+            // platform's own window animation would compete with it.
+            setWindowAnimations(0)
+        }
         view.findViewById<TextView>(R.id.accountCancel).setOnClickListener { dialog.dismiss() }
         dialog.setOnShowListener {
             val metrics = resources.displayMetrics
@@ -596,6 +602,16 @@ class RestoreActivity : AppCompatActivity() {
                 (metrics.widthPixels - 48 * metrics.density).toInt(),
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
+            view.alpha = 0f
+            view.scaleX = 0.92f
+            view.scaleY = 0.92f
+            view.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(200L)
+                .setInterpolator(PathInterpolator(0.05f, 0.7f, 0.1f, 1f))
+                .start()
         }
         dialog.show()
     }

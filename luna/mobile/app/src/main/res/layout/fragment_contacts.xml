@@ -21,28 +21,35 @@
             android:orientation="vertical"
             android:padding="20dp">
 
-            <androidx.appcompat.widget.AppCompatTextView
-                android:id="@+id/contactCount"
+            <LinearLayout
+                android:id="@+id/contactCountBlock"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:fontFamily="monospace"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="@color/luna_page"
-                android:textSize="40sp"
-                android:visibility="gone"
-                app:autoSizeMaxTextSize="40sp"
-                app:autoSizeMinTextSize="28sp"
-                app:autoSizeStepGranularity="2sp"
-                app:autoSizeTextType="uniform" />
+                android:orientation="vertical"
+                android:paddingBottom="8dp"
+                android:visibility="gone">
 
-            <TextView
-                android:id="@+id/contactCountLabel"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:textColor="@color/luna_page"
-                android:textSize="15sp"
-                android:visibility="gone" />
+                <androidx.appcompat.widget.AppCompatTextView
+                    android:id="@+id/contactCount"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:textColor="@color/luna_page"
+                    android:textSize="40sp"
+                    app:autoSizeMaxTextSize="40sp"
+                    app:autoSizeMinTextSize="28sp"
+                    app:autoSizeStepGranularity="2sp"
+                    app:autoSizeTextType="uniform" />
+
+                <TextView
+                    android:id="@+id/contactCountLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="@color/luna_page"
+                    android:textSize="15sp" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/contactsState"
@@ -51,7 +58,6 @@
                 android:accessibilityLiveRegion="polite"
                 android:accessibilityHeading="true"
                 android:fontFamily="monospace"
-                android:paddingTop="8dp"
                 android:textColor="@color/luna_page"
                 android:textSize="18sp" />
 

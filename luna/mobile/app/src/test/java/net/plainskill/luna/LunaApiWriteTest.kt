@@ -226,16 +226,15 @@ class LunaApiWriteTest {
     }
 
     @Test
-    fun probeWriteCreatesTheFolderStartsAOneByteUploadAndCancelsIt() {
-        replies["POST /api/v1/drives/d1/files/mkdir"] = 409 to "{}" // already there: fine
+    fun probeWriteStartsAOneByteUploadAndCancelsItWithoutCreatingTheFolder() {
         replies["POST /api/v1/uploads"] = 200 to "{\"upload_id\":\"probe1\"}"
         replies["DELETE /api/v1/uploads/probe1"] = 200 to "{}"
         LunaApi.probeWrite(base, "tok", "d1", "Photos")
         assertEquals(
-            listOf("POST /api/v1/drives/d1/files/mkdir", "POST /api/v1/uploads", "DELETE /api/v1/uploads/probe1"),
+            listOf("POST /api/v1/uploads", "DELETE /api/v1/uploads/probe1"),
             seen.map { "${it.method} ${it.path}" },
         )
-        val create = String(seen[1].body)
+        val create = String(seen[0].body)
         assertTrue(create.contains("\"size\":1") && create.contains("LunaWriteCheck_"))
     }
 
