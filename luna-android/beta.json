@@ -2,19 +2,21 @@
   "format": 1,
   "unit": "luna-android",
   "channel": "beta",
-  "version": "0.0.3",
-  "published": "2026-11-29T00:07:06Z",
-  "notes": "We will distribute our companion app without giving any monopilistic, anti-consumer corporations our identities or money. \n\n- fix(luna-android): skip files Luna refuses, mark unusable drives, clean names\n- refactor: ban Unicode arrows, replace every existing one\n- fix(luna): address audited security findings across Luna and companions\n- chore(luna): verify Gradle dependencies, pin EuroOffice assets\n- fix(luna,connect): close the first security audit batch\n- perf(luna): Android photo backup checks uploads in memory and sends 8 MiB chunks\n",
+  "version": "0.0.4",
+  "published": "2026-12-10T06:23:33Z",
+  "seq": 1,
+  "prev": "520096cc66936029b49c7ddffe213853c60754c89b203ae63a1a5f04805a8797",
+  "notes": "- feat(luna): contacts backup and restore in the Android app\n- feat(luna-android): back up picked-only photos and say so\n- fix(luna-android): call it media backup and say what actually stopped an upload\n- fix(luna-android): setup waits for the background-use prompt\n- feat(luna): show the person's display name in the mobile app\n- feat(luna-android): create private folders in the folder picker\n- feat(luna): rename the mobile photo upload tab to Backup\n",
   "parts": [
     {
       "name": "apk",
       "os": "android",
       "arch": "any",
       "file": "luna-android.apk",
-      "size": 6211488,
-      "sha256": "3d2e0a258d25e3700f6c6c70d1ace7bdccb21d50b2bc3b0028c85f12c6d32edf",
+      "size": 7449988,
+      "sha256": "b691df8a782c7c6890f59d8ab677d0583e847a7db19e9a4e116625a1a74b1b15",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-android/0.0.3/luna-android.apk"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-android/0.0.4/luna-android.apk"
       ]
     }
   ]
