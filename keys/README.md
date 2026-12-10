@@ -9,19 +9,19 @@ Luna's units (`luna`, `luna-desktop`, `luna-android`, `luna-connect`) use an
 | Product | Public key (committed) | Secret | Release secret |
 |---|---|---|---|
 | Sol | `keys/sol.minisign.pub` (`48EB64CB69EA36CD`) | `~/.minisign/sol.key` | `SOL_RELEASE_MINISIG_PK` + `SOL_RELEASE_MINISIG_PW` |
-| Luna OS, desktop, Android, Connect | `keys/luna-feed.pub` (`bf38409c205ae538`) | Proton Pass only: `Personal/LibreServ Luna PQ Release Key`, attachment `luna-feed.key` (encrypted) | the release passphrase, typed at cut time |
+| Luna OS, desktop, Android, Connect | `keys/luna-feed.pub` (`bf38409c205ae538`) | Proton Pass only: `Personal/LibreServ Luna PQ Release Key (encrypted)`, attachment `luna-feed.key` (encrypted) | the release passphrase, typed at cut time |
 
 Also used for non-interactive cuts: `FORGEJO_TOKEN`.
 
 ## Luna PQ key
 
-The secret lives **only in Proton Pass**. The item is
-`Personal/LibreServ Luna PQ Release Key`, its attachment is `luna-feed.key`,
-and `~/.config/libreserv-release/secrets.json` points the `luna-feed-key`
-slot at it:
+The secret lives **only in Proton Pass**. After the one-time migration below,
+the item is `Personal/LibreServ Luna PQ Release Key (encrypted)`, its attachment
+is `luna-feed.key`, and `~/.config/libreserv-release/secrets.json` points the
+`luna-feed-key` slot at it:
 
 ```json
-"luna-feed-key": "pass://Personal/LibreServ Luna PQ Release Key/file:luna-feed.key"
+"luna-feed-key": "pass://Personal/LibreServ Luna PQ Release Key (encrypted)/file:luna-feed.key"
 ```
 
 If `pass-cli` needs a wrapper to sign in (for example `passauto`), point the
@@ -53,7 +53,8 @@ with the old secret; the receiver accepts any key id in the file.
 
 If the Proton attachment is still plaintext (a cut refuses it), run this once
 in a terminal. It reads the attachment, asks for the release passphrase twice,
-stores the encrypted envelope in a new item, updates the `luna-feed-key`
+stores the encrypted envelope in a new item named
+`LibreServ Luna PQ Release Key (encrypted)`, updates the `luna-feed-key`
 reference, and deletes the old item:
 
 ```bash
@@ -70,7 +71,7 @@ use it, delete it; `sign`/`pub` ask for the release passphrase):
 ```bash
 cd infra/ci-source
 pass-cli item attachment download --vault-name Personal \
-  --item-title "LibreServ Luna PQ Release Key" \
+  --item-title "LibreServ Luna PQ Release Key (encrypted)" \
   --attachment-id <id> --output /tmp/luna-feed.key
 go run ./cmd/lunafeed sign /tmp/luna-feed.key /path/stable.json
 go run ./cmd/lunafeed verify ../../keys/luna-feed.pub /path/stable.json /path/stable.json.pq
