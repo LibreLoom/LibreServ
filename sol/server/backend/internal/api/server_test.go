@@ -20,6 +20,13 @@ func TestAcceptsCoding(t *testing.T) {
 		{"br;q=0", "br", false},
 		{"br;q=0.0", "br", false},
 		{"br;q=0.8", "br", true},
+		// An explicit refusal wins over a wildcard; an explicit acceptance
+		// wins over a wildcard refusal.
+		{"br;q=0, *", "br", false},
+		{"gzip;q=0, *;q=1", "gzip", false},
+		{"*;q=0, br", "br", true},
+		{"*;q=0", "br", false},
+		{"BR ; Q = 0 , gzip", "br", false},
 		{"", "gzip", false},
 		{"xbr-web", "br", false},
 	}

@@ -606,10 +606,12 @@ from 1/8 of free RAM capped at 64 MiB to 1/10 capped at 48 MiB (at 400 MiB
 free: 50 MiB -> 40 MiB shown in the `budget` unit test), the dirty-write
 pool from 1/16 capped at 24 MiB to 1/20 capped at 16 MiB, the main SQLite
 page cache from 8 MiB to 4 MiB, and each drive database from 4 MiB to
-2 MiB. Against the roughly 37 MiB peak RSS in the comparison above, a
-full-cache peak drops by up to about 36 MiB of ceilings. Thumbnails and
+2 MiB. That is 28 MiB of ceilings (thumb 16 + dirty 8 + main SQLite 4)
+plus 2 MiB per drive database against a full-cache peak. Thumbnails and
 listing pages rebuild from disk in milliseconds; the freed pages matter
-more on the 2 GiB target.
+more on the 2 GiB target. The other cost is binary size: the `.br`/`.gz`
+siblings measured about 7.9 MiB in the dist and ride along embedded in
+the lunad binary, and brotli quality 11 adds seconds to the web build.
 
 Not measured here: W/D journey wall-clock on the 3040 stand-in. The ratios
 above are first-load wire bytes fetched, the round-15 basis; on LAN the

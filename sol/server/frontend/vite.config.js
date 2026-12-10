@@ -10,6 +10,9 @@ import tailwindcss from "@tailwindcss/vite";
 // (serveStaticPath) can serve brotli/gzip without paying per-request
 // compression cost. Only writes a sibling when it actually saves bytes.
 function gzipAssets() {
+  // The build's real output dir, so `vite build --outDir X` compresses X
+  // instead of the default backend dist.
+  let outDir = path.resolve(__dirname, "../backend/OS/dist");
   const compress = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
@@ -37,8 +40,10 @@ function gzipAssets() {
   return {
     name: "gzip-assets",
     apply: "build",
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
     closeBundle() {
-      const outDir = path.resolve(__dirname, "../backend/OS/dist");
       fs.mkdirSync(outDir, { recursive: true });
       compress(outDir);
     },

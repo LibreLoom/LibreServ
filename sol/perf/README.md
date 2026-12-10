@@ -53,8 +53,9 @@ with:
 python3 sol/perf/subset-fonts.py
 ```
 
-That rewrites `shared/ui/fonts/FreeMono*.woff2` and
-`FreeMonoOblique*.woff2`, copies them to `sol/server/frontend/public/fonts/`,
+That rewrites the six regular/oblique tier files in `shared/ui/fonts/`
+(`FreeMono{,Sym,Ext}.woff2`, `FreeMonoOblique{,Sym,Ext}.woff2`; the bold
+faces are untouched), copies them to `sol/server/frontend/public/fonts/`,
 and prints the CSS `@font-face` snippet (with each tier's unicode-range) for
 `luna/web/src/index.css` and `sol/server/frontend/src/index.css`.
 

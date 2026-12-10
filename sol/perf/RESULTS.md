@@ -180,10 +180,12 @@ CSS plus preloads plus the regular face). Three changes move it:
 | Dashboard chain (initial + MainLayout + Dashboard + shared chunk) | 383,324 B | 204,906 B | 1.87x |
 | Initial load, all shipped faces (upper bound) | 589,082 B | 609,468 B | 0.97x |
 
-The upper-bound row goes the wrong way on purpose: the tiers ship about
-23 KiB more font data than the single faces did, but an English page never
-fetches the symbols or extended tiers. Entry JS also shrank (284,667 B to
-272,506 B raw) with the lazy sheet.
+The upper-bound row goes the wrong way on purpose: the tiers ship 42,216 B
+(about 41 KiB: regular tiers +23,520 B, oblique tiers +18,696 B over the
+single faces) more font data, but an English page never fetches the symbols
+or extended tiers. Entry JS also shrank (283,388 B to 272,506 B raw, same
+reports as the table) with the lazy sheet. The siblings cost disk instead:
+about 0.7 MiB of `.br`/`.gz` next to Sol's dist.
 
 Runtime check: the rebuilt backend served the entry asset as brotli
 (272,506 B raw -> 75,203 B br, 86,849 B gz), gzip when brotli was not
@@ -205,7 +207,10 @@ run-to-run variance of about +/-5% from file-backed page residency on this
 shared host, so the anonymous figure is the reliable one. The changes: GC
 goal `GOGC` 50 -> 25 (code default and Docker image), `debug.FreeOSMemory()`
 after startup initialization, and the SQLite page cache on the single
-connection from the 2 MiB default to 512 KiB.
+connection from the 2 MiB default to 512 KiB. The follow-up protocol below
+found the GC goal itself made no idle difference across 0/10/25/50, so the
+idle drop should be attributed to `FreeOSMemory()` returning startup
+transients plus the smaller SQLite cache.
 
 Verification: `./ci check -r` passes 9 of 10 checks. `luna-pq-guardrails`
 fails building its CI image on this ARM host (the image downloads x86_64

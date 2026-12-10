@@ -75,19 +75,38 @@ pub fn handle_share_page(accept_br: bool, accept_gz: bool) -> Response<Body> {
     serve("", Some(CSP_RESPOND), accept_br, accept_gz)
 }
 
-/// True when an `Accept-Encoding` value lists `token` (or `*`) without
-/// refusing it (`;q=0`).
+/// True when an `Accept-Encoding` value accepts `token`. An explicit entry
+/// for the token decides on its own (`;q=0` refuses it, even beside a `*`);
+/// the wildcard applies only when no explicit entry is present.
 pub fn accepts_coding(value: Option<&str>, token: &str) -> bool {
-    value.is_some_and(|v| {
-        v.split(',').any(|part| {
+    /// `(name, refused)` per comma part, with `q` parsed tolerantly
+    /// (`Q=0`, `q = 0` count as refusals too).
+    fn entries(value: &str) -> impl Iterator<Item = (String, bool)> + '_ {
+        value.split(',').map(|part| {
             let mut it = part.split(';');
-            let name = it.next().unwrap_or("").trim();
+            let name = it.next().unwrap_or("").trim().to_string();
             let refused = it.any(|p| {
-                let p = p.trim();
-                p == "q=0" || p.strip_prefix("q=0.").is_some_and(|rest| rest.chars().all(|c| c == '0'))
+                let Some((k, v)) = p.split_once('=') else { return false };
+                if !k.trim().eq_ignore_ascii_case("q") {
+                    return false;
+                }
+                let v = v.trim();
+                v == "0" || v.strip_prefix("0.").is_some_and(|rest| rest.chars().all(|c| c == '0'))
             });
-            !refused && (name == "*" || name.eq_ignore_ascii_case(token))
+            (name, refused)
         })
+    }
+    value.is_some_and(|v| {
+        let mut wildcard: Option<bool> = None;
+        for (name, refused) in entries(v) {
+            if name.eq_ignore_ascii_case(token) {
+                return !refused;
+            }
+            if name == "*" {
+                wildcard = Some(!refused);
+            }
+        }
+        wildcard.unwrap_or(false)
     })
 }
 
@@ -267,6 +286,13 @@ mod tests {
         assert!(!accepts_coding(Some("gzip"), "br"));
         assert!(!accepts_coding(Some("br;q=0"), "br"));
         assert!(!accepts_coding(Some("br;q=0.0"), "br"));
+        // An explicit refusal wins over a wildcard; an explicit acceptance
+        // wins over a wildcard refusal.
+        assert!(!accepts_coding(Some("br;q=0, *"), "br"));
+        assert!(!accepts_coding(Some("gzip;q=0, *;q=1"), "gzip"));
+        assert!(accepts_coding(Some("*;q=0, br"), "br"));
+        assert!(!accepts_coding(Some("*;q=0"), "br"));
+        assert!(!accepts_coding(Some("BR ; Q = 0 , gzip"), "br"));
         assert!(!accepts_coding(None, "gzip"));
         // A token that merely contains the coding name is not the coding.
         assert!(!accepts_coding(Some("xbr-web"), "br"));

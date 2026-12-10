@@ -80,9 +80,11 @@ for stem, style in (("FreeMono", "normal"), ("FreeMonoOblique", "italic")):
     sym = {cp for cp in cmap if in_ranges(cp, SYM_RANGES)}
     ext = set(cmap) - base - sym
     for suffix, cps in (("", base), ("Sym", sym), ("Ext", ext)):
+        if not cps:
+            raise SystemExit(f"empty tier: {stem}{suffix} has no glyphs")
         unicodes = css_ranges(cps)
         out = FONT_DIR / f"{stem}{suffix}.woff2"
-        subprocess.run(
+        result = subprocess.run(
             [
                 "pyftsubset",
                 str(FONT_DIR / f"{stem}.ttf"),
@@ -90,9 +92,12 @@ for stem, style in (("FreeMono", "normal"), ("FreeMonoOblique", "italic")):
                 "--flavor=woff2",
                 f"--output-file={out}",
             ],
-            check=True,
-            stderr=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
         )
+        if result.returncode != 0:
+            sys.stderr.write(result.stderr)
+            raise SystemExit(f"pyftsubset failed for {out.name}")
         SOL_COPY.mkdir(parents=True, exist_ok=True)
         (SOL_COPY / out.name).write_bytes(out.read_bytes())
         print(f"/* {out.name}: {out.stat().st_size} bytes, {len(cps)} glyphs */", file=sys.stderr)
