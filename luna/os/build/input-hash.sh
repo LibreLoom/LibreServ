@@ -38,7 +38,7 @@ export LC_ALL=C
 	# outer cache key includes the exported commit and version instead.
 	if [ -f "$OSDIR/../Cargo.toml" ]; then
 		cd "$OSDIR/../.."
-		find luna/crates luna/web shared/ui \( -name target -o -name node_modules -o -name dist \) -prune \
+		find luna/crates luna/web luna/vendor shared/ui \( -name target -o -name node_modules -o -name dist \) -prune \
 			-o -type f ! -path 'luna/web/testing/*' -exec sha256sum {} \; | sort
 		sha256sum luna/Cargo.toml luna/Cargo.lock luna/VERSION keys/luna-feed.pub
 	fi
