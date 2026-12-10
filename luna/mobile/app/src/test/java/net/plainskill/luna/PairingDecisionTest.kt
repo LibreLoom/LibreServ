@@ -7,19 +7,19 @@ class PairingDecisionTest {
     private val pairing = Pairing("http://luna.local", "tok")
 
     @Test
-    fun aSignedOutPhoneAlwaysAsksBeforeFilling() {
+    fun aSignedOutPhoneAlwaysAsksBeforeConnecting() {
         assertEquals(
-            PairingChoice.CONFIRM_FILL,
+            PairingChoice.CONFIRM_CONNECT,
             PairingDecision.choose(signedIn = false, currentUrl = null, pairing = pairing)
         )
         // Even when the fields (or a saved address) already hold another Luna,
-        // the link must still ask and name the address it wants to fill in.
+        // the pairing must still ask and name the address it wants to sign in to.
         assertEquals(
-            PairingChoice.CONFIRM_FILL,
+            PairingChoice.CONFIRM_CONNECT,
             PairingDecision.choose(false, "http://other.local", pairing)
         )
         assertEquals(
-            PairingChoice.CONFIRM_FILL,
+            PairingChoice.CONFIRM_CONNECT,
             PairingDecision.choose(false, "http://luna.local", pairing)
         )
     }

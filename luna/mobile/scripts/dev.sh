@@ -3,7 +3,7 @@
 #   - requires an emulator or device on adb
 #   - mints a Luna access token
 #   - installDebug + relaunch on every save under app/src
-#   - first launch (or LUNA_MOBILE_REPAIR=1) opens luna://pair; DEBUG auto-signs in
+#   - first launch (or LUNA_MOBILE_REPAIR=1) opens luna://pair; confirming signs in
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -108,7 +108,7 @@ echo "    Save Kotlin/XML under app/ to installDebug + relaunch."
 echo "    LUNA_MOBILE_REPAIR=1 forces a fresh luna://pair sign-in."
 echo "    Ctrl-C stops the watcher."
 
-# First install always pairs so DEBUG auto-login can land you in Setup/Shell.
+# First install always pairs so confirming Connect lands you in Setup/Shell.
 install_and_launch pair
 REPAIR=0
 

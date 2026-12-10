@@ -12,7 +12,7 @@ the Ethernet cable and the address on the screen (or luna.local).
 
 Create an access token in Luna (browser) -> Settings -> Security.
 Paste it into the phone app, or tap **Show as QR code** on Luna and **Scan QR
-code** on the phone. That fills the Luna address and the token.
+code** on the phone, then confirm to sign in.
 
 ## Photos, videos, and locations
 
@@ -71,7 +71,7 @@ What `make mobile-dev` does:
 
 1. Checks `adb` for an emulator or phone
 2. Mints (or reuses) an access token for user `desktop`, signing in with the random per-workspace password in `luna/dev/dev-password`
-3. `installDebug`, then opens `luna://pair`; tap **Connect** in the confirmation and a DEBUG build **auto-signs in**
+3. `installDebug`, then opens `luna://pair`; tap **Connect** in the confirmation to sign in
 4. Watches `app/src` — save a file to rebuild, reinstall, and relaunch
 
 Useful env vars:
