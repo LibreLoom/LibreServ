@@ -2,19 +2,21 @@
   "format": 1,
   "unit": "luna",
   "channel": "beta",
-  "version": "0.0.12",
-  "published": "2026-11-30T04:34:19Z",
-  "notes": "if you see this the tests are finally passing and my soul has been freed\n\n- test(luna): expect STL to open in the 3D viewer\n- feat(luna): tidy the 3D viewer's controls and stats\n- feat(luna): open OBJ, glTF/GLB, 3MF, PLY, FBX and Collada models too\n- feat(luna): open STL 3D models in the file viewer\n- fix(luna): leave no empty version folders behind in drive backups\n- feat(luna): name version patches .lunapatch and check room before rebuilding\n- chore(luna): regenerate the lunad response contract\n- fix(luna): close two races in patched drive-backup versions\n- feat(luna): drive backups write only the blocks that changed\n- perf(ci): scale test budgets with machine load\n- fix(luna): the photo tile presses exactly like a button\n- fix(luna): a photo presses in smoothly, not instantly\n- perf(luna): size the web test budgets for a loaded release gate\n- fix(luna): keep the Photos marker out of the file browser\n- fix(ui): bring back the theme color fade\n- chore(luna): record the response contract from the release gate\n- test(luna): the token row's height glide has no CSS transition\n- test(luna): match the fake to the tool-rich contract recording\n- chore(luna): regenerate the lunad response contract\n- test(luna): mirror the recorded contract in the fake lunad\n- test(luna): catch the web tests up with the product\n- fix(luna): repair web regressions from today's batch\n- fix(luna): exempt the Wyse dev VM from the rootless OS rule\n- test(luna): follow the exFAT label, SQL filter and token-change rules\n- chore(luna): run cargo fmt and clear clippy on the daemon\n- …and 314 more changes\n",
+  "version": "0.0.13",
+  "published": "2026-12-10T07:09:13Z",
+  "seq": 1,
+  "prev": "637f4eb40fb725a20155c05f466be3a090eb47fe851a078006a92b6a74fa36c4",
+  "notes": "- fix(luna-os): include the vendored crates in the OS input hash\n- test(luna-web): wait for the table cell to return after an edit\n- test(luna-web): record lunad's current response shapes\n- fix(luna): make the daemon and web suites pass the gate\n- test(ui,connect,luna,ci): match the suite to the shipped behavior\n- fix(luna): remove top gap above settings title\n- fix(luna-connect): clarify legacy tokens and tighten reveal\n- feat(luna-connect): show device tokens after step-up\n- perf(luna): measure the screen, not just the main thread\n- perf(luna): count clicks as activity, and record the loaded pass\n- fix(luna): shrink a file row only when the bar itself is pressed\n- perf(luna): combine a suite split into parts\n- perf(luna): state the machine-speed reading in the report\n- perf(luna): stop charging the app for work it can skip\n- perf(luna): record the final pass results\n- perf(luna): fail a bad trigger instead of hanging the suite\n- perf(luna): open the responses tab in two commits\n- perf(luna): drag form questions without Motion's projection\n- perf(luna): take select mode and the responses table off the commit\n- perf(luna): stop measuring Playwright in the animation cases\n- perf(luna): take the last main-thread work out of the click\n- perf(luna): the animation pass, with its cases and reports\n- fix(luna): stop rebuilding the page to animate one thing\n- perf(luna): keep dev-only costs out of the animation measurements\n- perf(luna): give each animation case a clean fake\n- …and 210 more changes\n",
   "parts": [
     {
       "name": "os",
       "os": "linux",
       "arch": "amd64",
       "file": "luna-os-x86_64.img.zst",
-      "size": 616352563,
-      "sha256": "e6ce02540f8f7510fedbdfc38bec96ae0d49248052648d41ee68004c9cf7b341",
+      "size": 616738376,
+      "sha256": "2fc35fb529f542634ee5455f017e2c0c2d9532f9f9ecd5ebf6c67e37607aaab2",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.12/luna-os-x86_64.img.zst"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.13/luna-os-x86_64.img.zst"
       ]
     },
     {
@@ -22,10 +24,10 @@
       "os": "linux",
       "arch": "amd64",
       "file": "luna-rapidinstall-x86_64.iso.xz",
-      "size": 866625156,
-      "sha256": "5d65a48792c20dcf585da479146ef70a741575edecd49f2a12e39cf38bef42b6",
+      "size": 866993876,
+      "sha256": "6a31098cd432938059c906ce97b79688a31a1c3e7794ccc1227d709a281a5518",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.12/luna-rapidinstall-x86_64.iso.xz"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna/0.0.13/luna-rapidinstall-x86_64.iso.xz"
       ]
     }
   ],
