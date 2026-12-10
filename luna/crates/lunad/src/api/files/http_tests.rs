@@ -10989,6 +10989,43 @@ fn cross_fs_test_app() -> Option<(
     Some((dir_a, dir_b, app, state))
 }
 
+/// Two adopted drives on the SAME filesystem, so a cross-drive move
+/// takes the rename-in-place path instead of copy-then-trash.
+fn same_fs_cross_drive_test_app() -> (tempfile::TempDir, axum::Router, crate::AppState) {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+    for (drive_id, label, device) in [("a", "A", "sda"), ("b", "B", "sdb")] {
+        let root = dir.path().join(drive_id);
+        std::fs::create_dir_all(&root).unwrap();
+        let prefix = luna_core::marker::pick_prefix(&root).unwrap();
+        crate::drives::drive_db::create(
+            &root,
+            &luna_core::marker::Marker::new(drive_id, label),
+            &prefix,
+        )
+        .unwrap();
+        crate::db::upsert_drive(
+            &conn,
+            drive_id,
+            label,
+            "as_is",
+            "ext4",
+            device,
+            root.to_str().unwrap(),
+        )
+        .unwrap();
+    }
+    let drive_manager = std::sync::Arc::new(DriveManager::new(shared_mock(), dir.path()));
+    let state = crate::AppState::new(conn, drive_manager, dir.path());
+    let app = api::router()
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::guard,
+        ))
+        .with_state(state.clone());
+    (dir, app, state)
+}
+
 /// Refusing a cross-drive move at commit must not leave the copied answers and
 /// attachments beside the removed destination document: a form created there
 /// later would inherit them.
@@ -11630,6 +11667,112 @@ async fn a_cancelled_cross_drive_folder_move_holds_the_destination_lock_until_ro
     );
 }
 
+/// A cross-drive folder move takes both drive locks (in sorted
+/// order) before it copies anything: while the destination drive
+/// lock is held by someone else, the job waits holding the
+/// sorted-first source lock, no staging tree has been created on
+/// the destination drive, and no byte of the source has been read.
+/// That is what keeps an edit landing on the source after the copy
+/// from being trashed with the move still reporting success: there
+/// is no unlocked copy phase for it to land in.
+#[tokio::test]
+async fn a_cross_drive_folder_move_locks_both_drives_before_copying() {
+    let Some((dir_a, dir_b, app, state)) = cross_fs_test_app() else {
+        eprintln!("skip: no distinct /dev/shm filesystem for EXDEV test");
+        return;
+    };
+    let root_a = dir_a.path().join("a");
+    let root_b = dir_b.path().join("b");
+    let src_folder = root_a.join("docs");
+    std::fs::create_dir_all(&src_folder).unwrap();
+    std::fs::write(src_folder.join("file.txt"), b"copied").unwrap();
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let dest_guard = state.db.drive_lock("b").lock_owned().await;
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "a",
+                "from_path": "docs",
+                "to_drive": "b",
+                "to_path": "",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let drive_held = |drive: &str| match state.db.drive_lock(drive).try_lock_owned() {
+        Ok(guard) => {
+            drop(guard);
+            false
+        }
+        Err(_) => true,
+    };
+    let mut reached_lock_wait = false;
+    for _ in 0..100 {
+        if drive_held("a") {
+            reached_lock_wait = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        reached_lock_wait,
+        "the move reaches its sorted lock wait holding the source drive"
+    );
+    assert!(
+        !root_b.join("docs").exists(),
+        "nothing publishes while the move waits for the destination lock"
+    );
+    let staging_started = std::fs::read_dir(&root_b)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .any(|e| e.file_name().to_string_lossy().contains("-job-"));
+    assert!(
+        !staging_started,
+        "no staging tree is built before both drive locks are held, \
+         so no source byte is copied before the source lock is taken"
+    );
+    assert!(
+        src_folder.join("file.txt").is_file(),
+        "the source folder stayed put while the move waited"
+    );
+    drop(dest_guard);
+
+    let mut final_state = String::new();
+    for _ in 0..200 {
+        final_state = state.job_manager.get(&id).unwrap().unwrap().state;
+        if final_state != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(final_state, "done", "the move settled once the lock freed");
+    assert_eq!(
+        std::fs::read(root_b.join("docs/file.txt")).unwrap(),
+        b"copied",
+        "the folder lands whole at the destination"
+    );
+    assert!(
+        !src_folder.exists(),
+        "the source folder was trashed only after the locked copy"
+    );
+}
+
 /// A submission to a form a cross-drive move just published waits on
 /// the form's publication lock while the job waits for the source
 /// commit, instead of creating an answers database under the new
@@ -12090,6 +12233,99 @@ async fn a_cancel_while_waiting_for_the_drive_lock_stops_a_rename() {
         "the cancelled move never renamed the file"
     );
     assert!(!mount.path().join("archive/note.txt").exists());
+}
+
+/// A same-filesystem move between two drives renames in place, and
+/// takes BOTH drive locks in sorted order to do it: while the
+/// destination drive lock is held by someone else the rename does
+/// not land, even though the source drive lock is free for the job
+/// to take first. Holding only the source lock let the rename land
+/// in a destination folder another job had just published, racing
+/// that job's rollback (which deletes by the folder's unchanged
+/// root identity) and losing the moved file with it.
+#[tokio::test]
+async fn a_same_filesystem_cross_drive_rename_waits_for_the_destination_drive_lock() {
+    let (dir, app, state) = same_fs_cross_drive_test_app();
+    let root_a = dir.path().join("a");
+    let root_b = dir.path().join("b");
+    std::fs::write(root_a.join("note.txt"), b"rename across drives").unwrap();
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let dest_guard = state.db.drive_lock("b").lock_owned().await;
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "a",
+                "from_path": "note.txt",
+                "to_drive": "b",
+                "to_path": "",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let drive_held = |drive: &str| match state.db.drive_lock(drive).try_lock_owned() {
+        Ok(guard) => {
+            drop(guard);
+            false
+        }
+        Err(_) => true,
+    };
+    let mut reached_lock_wait = false;
+    for _ in 0..100 {
+        if drive_held("a") {
+            reached_lock_wait = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        reached_lock_wait,
+        "the rename reaches its sorted lock wait holding the source drive"
+    );
+    assert_eq!(
+        std::fs::read(root_a.join("note.txt")).unwrap(),
+        b"rename across drives",
+        "the rename does not land while the destination drive lock is held"
+    );
+    assert!(
+        !root_b.join("note.txt").exists(),
+        "nothing renamed into the destination while its lock was held"
+    );
+    drop(dest_guard);
+
+    let mut final_state = String::new();
+    for _ in 0..200 {
+        final_state = state.job_manager.get(&id).unwrap().unwrap().state;
+        if final_state != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        final_state, "done",
+        "the rename settled once the lock freed"
+    );
+    assert!(!root_a.join("note.txt").exists(), "the source renamed away");
+    assert_eq!(
+        std::fs::read(root_b.join("note.txt")).unwrap(),
+        b"rename across drives",
+        "the file lands whole at the destination"
+    );
 }
 
 /// A share-link upload completing over a form whose delete is still staged

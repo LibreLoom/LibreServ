@@ -810,7 +810,11 @@ fn lock_move_drives(
 /// lock, and a cancel then would recursively delete the folder --
 /// root identity unchanged by the uploads -- along with them.
 /// Form writers queue on the publication guards the same way, and on
-/// the per-form write locks held across the rename itself.
+/// the per-form write locks held across the rename itself. A move
+/// that held both drive locks from the start of its copy passes them
+/// in `held_drives` instead of taking them again here (a tokio mutex
+/// is not reentrant); they come back in the result on success and
+/// drop with this call on refusal, exactly as locks taken here do.
 fn publish_staged_folder(
     db: &crate::Db,
     drive_id: &str,
@@ -820,6 +824,10 @@ fn publish_staged_folder(
     dest: &Path,
     cancel: &AtomicBool,
     form_dests: &[PathBuf],
+    held_drives: Option<(
+        tokio::sync::OwnedMutexGuard<()>,
+        Option<tokio::sync::OwnedMutexGuard<()>>,
+    )>,
 ) -> Result<
     (
         Option<(u64, u64)>,
@@ -829,7 +837,10 @@ fn publish_staged_folder(
     ),
     JobError,
 > {
-    let (drive_guard, also_guard) = lock_move_drives(db, drive_id, also_drive);
+    let (drive_guard, also_guard) = match held_drives {
+        Some(pair) => pair,
+        None => lock_move_drives(db, drive_id, also_drive),
+    };
     let publication_guards: Vec<tokio::sync::OwnedMutexGuard<()>> = form_dests
         .iter()
         .map(|path| crate::api::forms::form_publication_lock(path).blocking_lock_owned())
@@ -925,7 +936,10 @@ fn form_dest_paths_in_staging(staging: &Path, dest: &Path) -> Vec<PathBuf> {
 /// returned drive guard likewise stays with the caller through that
 /// commit or rollback. A cross-drive move also locks the source drive
 /// alongside it, in the same sorted order as a folder publish (see
-/// [`lock_move_drives`]), and returns that guard too.
+/// [`lock_move_drives`]), and returns that guard too. A move that
+/// held both locks from the start of its copy passes them in
+/// `held_drives` instead of taking them again here, as in
+/// [`publish_staged_folder`].
 fn install_dest_file_claimed(
     db: &crate::Db,
     drive_id: &str,
@@ -935,6 +949,10 @@ fn install_dest_file_claimed(
     staged_identity: Option<(u64, u64)>,
     companions: StagedFormCompanions,
     cancel: &AtomicBool,
+    held_drives: Option<(
+        tokio::sync::OwnedMutexGuard<()>,
+        Option<tokio::sync::OwnedMutexGuard<()>>,
+    )>,
 ) -> Result<
     (
         Option<(u64, u64)>,
@@ -945,7 +963,10 @@ fn install_dest_file_claimed(
     ),
     JobError,
 > {
-    let (drive_guard, also_guard) = lock_move_drives(db, drive_id, also_drive);
+    let (drive_guard, also_guard) = match held_drives {
+        Some(pair) => pair,
+        None => lock_move_drives(db, drive_id, also_drive),
+    };
     let is_form = crate::api::forms::is_form_file(dest);
     let publication_guards: Vec<tokio::sync::OwnedMutexGuard<()>> = if is_form {
         vec![crate::api::forms::form_publication_lock(dest).blocking_lock_owned()]
@@ -1116,12 +1137,16 @@ struct CopyState<'a> {
     /// publish rename left a window where another writer could add
     /// files into a published folder while this job waited for the
     /// source lock; a cancel then deleted the folder, uploads and
-    /// all, because the root identity never changed.
+    /// all, because the root identity never changed. A move holds
+    /// this lock (with `source_guard`) from before its first copied
+    /// byte instead, so no writer can edit the source after the
+    /// copy took its snapshot and before the commit trashes it.
     dest_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
     /// Source drive lock for a cross-drive move, taken together with
-    /// `dest_guard` in sorted order before publication (see
+    /// `dest_guard` in sorted order before the copy begins (see
     /// `lock_move_drives`) and held on the same span, so the commit
-    /// never waits for it while holding the destination lock.
+    /// never waits for it while holding the destination lock and no
+    /// edit can land on the source between the copy and the commit.
     source_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
     /// (source, final destination) path pairs of the forms this move
     /// copied, so the commit can re-snapshot their companions under
@@ -1146,6 +1171,33 @@ struct CopyState<'a> {
     form_companions: Vec<FormCompanion>,
     /// When progress was last written to the DB (see [`PROGRESS_EVERY`]).
     last_progress: std::time::Instant,
+}
+
+impl CopyState<'_> {
+    /// Take the drive locks this job already holds (a move's locks
+    /// from before its copy began) out of the state, for handing to
+    /// a publish helper instead of reacquiring them. The publish
+    /// helper returns them on success for the caller to put back;
+    /// on refusal they drop inside the helper. `None` when this job
+    /// holds no destination lock yet, so the helper takes the locks
+    /// itself as it always did.
+    fn take_held_drives(
+        &mut self,
+    ) -> Option<(
+        tokio::sync::OwnedMutexGuard<()>,
+        Option<tokio::sync::OwnedMutexGuard<()>>,
+    )> {
+        match (self.dest_guard.take(), self.source_guard.take()) {
+            (Some(dest), source) => Some((dest, source)),
+            (None, Some(source)) => {
+                // Never drop the source guard by accident: a job
+                // holding only its source lock keeps holding it.
+                self.source_guard = Some(source);
+                None
+            }
+            (None, None) => None,
+        }
+    }
 }
 
 /// Repeat the enqueue-time authorization at execution: a grant revoked
@@ -1312,6 +1364,14 @@ fn refresh_form_companions(ctx: &CopyCtx<'_>, st: &mut CopyState<'_>) -> Result<
             return Err(e);
         }
     }
+    // The per-pair check above cannot see a cancel that arrived
+    // while the last pair's attachments were copying: no next pair
+    // ever checks it. Rechecking here means a job cancelled during
+    // this refresh reports cancelled instead of going on to
+    // retarget grants and trash the source.
+    if st.cancel.load(Ordering::Relaxed) {
+        return Err(cancelled_error());
+    }
     Ok(())
 }
 
@@ -1368,9 +1428,17 @@ fn run_job(
         // Queue behind any other change on the source drive; taken before the
         // database lock, like every other writer. Hold it through the rename
         // so a staging row cannot appear between the check and the commit.
-        let _drive_guard = if rename_in_place {
-            let drive_lock = db.drive_lock(&prepared.row.from_drive);
-            let guard = drive_lock.clone().blocking_lock_owned();
+        // When the destination is another drive the rename lands in that
+        // drive's folder too, so both drives are locked in sorted order
+        // (see `lock_move_drives`): holding only the source lock let a
+        // rename into a folder another job had just published race that
+        // job's rollback, and the rollback could then delete the folder
+        // (root identity unchanged by a rename into it) with the moved
+        // file inside. Both guards stay held through the rename and
+        // through putting the tree back when repathing shares fails.
+        let _drive_guards = if rename_in_place {
+            let guards =
+                lock_move_drives(&db, &prepared.row.to_drive, Some(&prepared.row.from_drive));
             // The queue-level check ran before the wait. A cancel that arrived
             // while this job waited for another writer must still stop the
             // rename.
@@ -1391,7 +1459,7 @@ fn run_job(
                 }
                 return;
             }
-            Some(guard)
+            Some(guards)
         } else {
             None
         };
@@ -1459,7 +1527,8 @@ fn run_job(
             }
             Ok(false) => {
                 // Cross-device: fall through to copy-then-trash. Release the
-                // drive lock here; that path takes the same lock again.
+                // drive locks here; that path takes the same locks again
+                // before its first copied byte.
             }
             Err(FilesError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 if let Ok(conn) = db.lock() {
@@ -1484,7 +1553,7 @@ fn run_job(
                 return;
             }
         }
-        drop(_drive_guard);
+        drop(_drive_guards);
     }
 
     let mut st = CopyState {
@@ -1533,6 +1602,32 @@ fn run_job(
                 to_root,
             }
         };
+        // A move destroys its source, so it must hold the source
+        // drive's mutation lock from before the first byte is read:
+        // copying first and taking the lock only at publication let
+        // an edit (or a new child) land on the source after the copy
+        // took its snapshot, and the commit then trashed the edited
+        // source while reporting success with the older copy at the
+        // destination. Both drives are taken in sorted order here
+        // (see `lock_move_drives`), before the copy begins, so two
+        // opposite-direction moves cannot each hold one lock while
+        // waiting for the other. The guards stay in `st` through the
+        // copy and the commit; the publish helpers take them back
+        // out of `st` instead of locking again. Form submissions do
+        // not take the drive lock, but the commit refresh below
+        // re-snapshots their companions under the source forms'
+        // publication locks, so those still land whole. A copy (not
+        // a move) leaves its source in place and keeps the old
+        // publication-only locking.
+        if prepared.row.kind == "move" {
+            let (dest_guard, source_guard) =
+                lock_move_drives(&db, &prepared.row.to_drive, Some(&prepared.row.from_drive));
+            st.dest_guard = Some(dest_guard);
+            st.source_guard = source_guard;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(cancelled_error());
+            }
+        }
         if let Some((owner, id)) = &prepared.private_root {
             crate::private::create_with_id(&ctx.to_root, &prepared.dest_rel, owner, id)
                 .map_err(JobError::Db)?;
@@ -1549,15 +1644,16 @@ fn run_job(
         )?;
 
         if prepared.row.kind == "move" {
-            // Both drive locks were taken in sorted order before
-            // publication (see `lock_move_drives`): on one drive the
-            // destination guard already is the source lock, and on two
-            // drives this job holds both, so it never waits for the
-            // source lock while holding the destination lock -- the
-            // wait that deadlocked opposite-direction moves. Only a
-            // copy that never published (no guards at all) still takes
-            // the source lock here, before the database lock like
-            // every other writer.
+            // Both drive locks were taken in sorted order before the
+            // copy began (see `lock_move_drives` above): on one drive
+            // the destination guard already is the source lock, and
+            // on two drives this job holds both, so it never waits
+            // for the source lock while holding the destination lock
+            // -- the wait that deadlocked opposite-direction moves --
+            // and no writer could edit the source between the copy
+            // and this commit. Only a move that never took them
+            // (no guards at all) still takes the source lock here,
+            // before the database lock like every other writer.
             let _drive_guard = if st.dest_guard.is_some() || st.source_guard.is_some() {
                 None
             } else {
@@ -1609,7 +1705,20 @@ fn run_job(
             if !source_form_guards.is_empty() {
                 refresh_form_companions(&ctx, &mut st)?;
             }
+            // A cancel that arrived while the companion refresh was
+            // copying its last attachment must still stop the commit:
+            // the refresh's own per-pair checks cannot see it (no next
+            // pair runs), and without this recheck the job would go
+            // on to retarget grants and trash the source. Returning
+            // here rolls the destination copy back and leaves the
+            // source where it was.
+            if cancel.load(Ordering::Relaxed) {
+                return Err(cancelled_error());
+            }
             let conn = db.lock().map_err(|_| index_busy())?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(cancelled_error());
+            }
             // Retarget the subject rows to the destination BEFORE trashing
             // the source — delete_to_trash revokes whatever still points at
             // the old path, so shares must already live at the new one.
@@ -2074,6 +2183,7 @@ fn copy_node(
                     dest,
                     st.cancel,
                     &form_dests,
+                    st.take_held_drives(),
                 ) {
                     Ok((identity, drive_guard, source_guard, publication_guards)) => {
                         st.owned_dest_identity = identity;
@@ -2200,6 +2310,7 @@ fn copy_node(
             staged_identity,
             companions,
             st.cancel,
+            st.take_held_drives(),
         ) {
             Ok((identity, companions, drive_guard, source_guard, publication_guards)) => {
                 st.owned_dest_identity = identity;
@@ -2477,6 +2588,14 @@ fn copy_plain_tree_into(
             if count_bytes {
                 st.done += bytes;
             }
+        }
+        // `fs::copy` above is not chunked, so a cancel during one
+        // file is only seen here, between files in this folder (and
+        // once more at the end of the tree in the caller). Without
+        // this, a folder of attachments copied for the commit-time
+        // companion refresh ran to completion after its cancel.
+        if st.cancel.load(Ordering::Relaxed) {
+            return Err(cancelled_error());
         }
     }
     Ok(())
@@ -2859,6 +2978,7 @@ mod rollback_tests {
             staged_identity,
             StagedFormCompanions::default(),
             &AtomicBool::new(false),
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -2923,6 +3043,7 @@ mod rollback_tests {
             &dest,
             &AtomicBool::new(false),
             &[],
+            None,
         );
         assert!(
             matches!(refused, Err(JobError::Conflict)),
@@ -2958,6 +3079,7 @@ mod rollback_tests {
             &dest,
             &AtomicBool::new(false),
             &[],
+            None,
         )
         .unwrap();
         assert_eq!(published, identity, "the rename preserves the identity");
@@ -3004,8 +3126,17 @@ mod rollback_tests {
         let staging2 = staging.clone();
         let dest2 = dest.clone();
         let worker = std::thread::spawn(move || {
-            let result =
-                publish_staged_folder(&db2, "b", None, &staging2, identity, &dest2, &cancel2, &[]);
+            let result = publish_staged_folder(
+                &db2,
+                "b",
+                None,
+                &staging2,
+                identity,
+                &dest2,
+                &cancel2,
+                &[],
+                None,
+            );
             let cancelled = matches!(
                 result,
                 Err(JobError::Io(ref e)) if e.kind() == std::io::ErrorKind::Interrupted
@@ -3080,6 +3211,136 @@ mod rollback_tests {
         );
     }
 
+    /// A move holds both drive locks from before its copy begins, so
+    /// publishing must reuse those guards instead of taking the same
+    /// (non-reentrant) locks again: handing the held pair in publishes
+    /// the folder and returns the same holds to the caller.
+    #[test]
+    fn a_folder_publish_reuses_drive_locks_the_move_already_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        let db = Arc::new(crate::Db::new(
+            db::open(&dir.path().join("luna.db")).unwrap(),
+        ));
+        let dest = root.join("dest-folder");
+        let (staging, identity) = create_staging_root(&root, &dest).unwrap();
+        std::fs::write(staging.join("copied.txt"), b"copied").unwrap();
+
+        let held = lock_move_drives(&db, "b", Some("a"));
+        let (published, drive_guard, source_guard, _publication_guards) = publish_staged_folder(
+            &db,
+            "b",
+            Some("a"),
+            &staging,
+            identity,
+            &dest,
+            &AtomicBool::new(false),
+            &[],
+            Some(held),
+        )
+        .unwrap();
+        assert_eq!(published, identity, "the rename preserves the identity");
+        assert_eq!(
+            std::fs::read(dest.join("copied.txt")).unwrap(),
+            b"copied",
+            "the published tree lands at the destination"
+        );
+        assert!(
+            db.drive_lock("b").try_lock_owned().is_err(),
+            "the destination lock is the held guard, still held after publishing"
+        );
+        assert!(
+            db.drive_lock("a").try_lock_owned().is_err(),
+            "the source lock is the held guard, still held after publishing"
+        );
+        drop(drive_guard);
+        drop(source_guard);
+        assert!(
+            db.drive_lock("a").try_lock_owned().is_ok(),
+            "dropping the returned guards releases both drive locks"
+        );
+        assert!(
+            db.drive_lock("b").try_lock_owned().is_ok(),
+            "dropping the returned guards releases both drive locks"
+        );
+    }
+
+    /// A cancel that arrives while the commit-time companion refresh
+    /// is copying its last pair is reported cancelled: the refresh
+    /// rechecks after its loop, so the caller never goes on to
+    /// retarget grants and trash the source. With no pairs the
+    /// per-pair checks never run, which is exactly the last-pair
+    /// window this covers.
+    #[test]
+    fn a_companion_refresh_cancelled_during_its_last_copy_reports_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(crate::Db::new(
+            db::open(&dir.path().join("luna.db")).unwrap(),
+        ));
+        let row = JobRow {
+            id: "j-refresh".into(),
+            kind: "move".into(),
+            state: "running".into(),
+            from_drive: "a".into(),
+            from_path: "form.lunaform".into(),
+            to_drive: "b".into(),
+            to_path: String::new(),
+            progress: 0,
+            total: 0,
+            error: String::new(),
+            user_id: "user-1".into(),
+            from_private: false,
+            to_private: false,
+        };
+        let ctx = CopyCtx {
+            db: &db,
+            row: &row,
+            src_root: dir.path().join("a"),
+            to_root: dir.path().join("b"),
+            to_prefix: None,
+        };
+        fn state_with<'a>(cancel: &'a AtomicBool, final_dest: PathBuf) -> CopyState<'a> {
+            CopyState {
+                done: 0,
+                owned_dest: false,
+                owned_dest_identity: None,
+                final_dest,
+                staging_root: None,
+                staging_identity: None,
+                dest_guard: None,
+                source_guard: None,
+                source_forms: Vec::new(),
+                form_guards: Vec::new(),
+                form_paths: Vec::new(),
+                created_private_ids: Vec::new(),
+                job_id: "j-refresh",
+                total: 0,
+                cancel,
+                form_companions: Vec::new(),
+                last_progress: std::time::Instant::now(),
+            }
+        }
+
+        let cancelled = AtomicBool::new(true);
+        let mut st = state_with(&cancelled, dir.path().join("b/form.lunaform"));
+        let result = refresh_form_companions(&ctx, &mut st);
+        assert!(
+            matches!(
+                result,
+                Err(JobError::Io(ref e)) if e.kind() == std::io::ErrorKind::Interrupted
+            ),
+            "a cancel during the refresh reports cancelled: {result:?}"
+        );
+
+        let live = AtomicBool::new(false);
+        let mut st = state_with(&live, dir.path().join("b/form.lunaform"));
+        assert!(
+            refresh_form_companions(&ctx, &mut st).is_ok(),
+            "an uncancelled refresh with nothing to copy succeeds"
+        );
+    }
+
     /// A single-file publish cancelled while it waits for the new
     /// destination lock discards its staged file instead of publishing
     /// it: the file must neither land nor report done.
@@ -3113,6 +3374,7 @@ mod rollback_tests {
                 staged_identity,
                 StagedFormCompanions::default(),
                 &cancel2,
+                None,
             );
             let cancelled = matches!(
                 result,
@@ -3177,6 +3439,7 @@ mod rollback_tests {
             staged_identity,
             companions,
             &AtomicBool::new(false),
+            None,
         );
         assert!(
             matches!(result, Err(JobError::Conflict)),
@@ -3232,6 +3495,7 @@ mod rollback_tests {
                 staged_identity,
                 companions,
                 &AtomicBool::new(false),
+                None,
             )
             .unwrap();
 
@@ -3312,6 +3576,7 @@ mod rollback_tests {
                 staged_identity,
                 companions,
                 &AtomicBool::new(false),
+                None,
             );
             let _ = tx.send(result.is_ok());
         });

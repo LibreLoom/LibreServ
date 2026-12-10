@@ -81,10 +81,11 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     // keep running concurrently. Taken after `dav_handler_for`
     // released the database lock, and before any lock the handler
     // takes itself, which is the order every other writer uses.
-    let _drive_guard = if matches!(method.as_str(), "GET" | "HEAD" | "PROPFIND" | "OPTIONS") {
-        None
-    } else {
+    let mutating = !matches!(method.as_str(), "GET" | "HEAD" | "PROPFIND" | "OPTIONS");
+    let _drive_guard = if mutating {
         Some(state.db.drive_lock(&id).lock_owned().await)
+    } else {
+        None
     };
     // dav-server drives its sync filesystem trait inline; on two worker
     // threads a slow drive walk would stall the whole API. block_in_place
@@ -116,7 +117,15 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     // Drain that small status body here so the recursive operation is known
     // to be complete before its staging tree settles below; other methods
     // keep streaming their bodies (a download must not buffer here).
-    if method.as_str() == "COPY" {
+    // The same applies to every other mutating 207 (a DELETE or MOVE over
+    // a tree): its body stream is what walks the tree, and the stream
+    // retains a `GrantFs` clone, so returning it undrained let the walk
+    // -- and the buffered removes it flushes -- run after this handler
+    // dropped its own handles and released the drive lock. Draining it
+    // here finishes the walk, and drops the stream's filesystem clone,
+    // while the drive guard above is still held. Read methods keep
+    // streaming: a PROPFIND 207 mutates nothing and can be large.
+    if method.as_str() == "COPY" || (mutating && resp.status() == StatusCode::MULTI_STATUS) {
         let (parts, body) = resp.into_parts();
         let bytes = axum::body::to_bytes(axum::body::Body::new(body), usize::MAX)
             .await
@@ -1231,7 +1240,15 @@ mod tests {
         .await;
         let st = res.status();
         assert!(st.is_success(), "DELETE family got {st}");
-        // Buffered removes flush when the response body finishes — consume it.
+        // The tree is already gone before the caller consumes the
+        // response body: a mutating 207 body is drained inside the
+        // handler, under the drive lock, so the walk it drives (and
+        // the buffered removes it flushes) finish there instead of
+        // trailing the released lock from the returned stream.
+        assert!(
+            !mount.path().join("family").exists(),
+            "the delete walked and flushed before the body was consumed"
+        );
         let _ = axum::body::to_bytes(res.into_body(), 1 << 20).await;
 
         assert!(!mount.path().join("family").exists());

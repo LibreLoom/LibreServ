@@ -1042,6 +1042,64 @@ struct ReplacedDestination {
     captured: crate::files::CapturedTrashSubjects,
 }
 
+/// One savepoint guarding the captured grant deletions of a revoke
+/// (see `GrantFs::revoke_replaced_destination`). The guard owns the
+/// rollback: dropping it without a successful commit rolls back to
+/// the savepoint and releases it, so no outcome -- a failed revoke,
+/// or a RELEASE SQLite itself rejects at commit time -- can leave
+/// the transaction open on the shared connection. Leaving it open
+/// was the dangerous case: the caller would roll the filesystem
+/// back (restoring the replaced entry) while this connection still
+/// saw the grants deleted inside the uncommitted transaction, and
+/// the next commit on it would make that deletion stick for an
+/// entry that is back at its path.
+struct RevokeSavepoint<'a> {
+    conn: &'a rusqlite::Connection,
+    active: bool,
+}
+
+impl<'a> RevokeSavepoint<'a> {
+    fn new(conn: &'a rusqlite::Connection) -> Result<Self, crate::files::FilesError> {
+        conn.execute_batch("SAVEPOINT dav_revoke_replaced")
+            .map_err(|e| crate::files::FilesError::Db(e.into()))?;
+        Ok(Self { conn, active: true })
+    }
+
+    /// Release the savepoint, committing everything inside it. On
+    /// failure the guard stays active, so dropping it as this call
+    /// returns rolls the savepoint back before the caller sees the
+    /// error: a rejected RELEASE (for example a deferred constraint
+    /// at the outermost commit) must not report failure with the
+    /// deletions still pending in an open transaction.
+    fn commit(mut self) -> Result<(), crate::files::FilesError> {
+        match self.conn.execute_batch("RELEASE dav_revoke_replaced") {
+            Ok(()) => {
+                self.active = false;
+                Ok(())
+            }
+            Err(e) => Err(crate::files::FilesError::Db(e.into())),
+        }
+    }
+
+    /// Roll everything inside the savepoint back and release it.
+    fn rollback(mut self) {
+        let _ = self
+            .conn
+            .execute_batch("ROLLBACK TO dav_revoke_replaced; RELEASE dav_revoke_replaced");
+        self.active = false;
+    }
+}
+
+impl Drop for RevokeSavepoint<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self
+                .conn
+                .execute_batch("ROLLBACK TO dav_revoke_replaced; RELEASE dav_revoke_replaced");
+        }
+    }
+}
+
 impl GrantFs {
     pub fn new(
         root: impl AsRef<Path>,
@@ -1698,9 +1756,10 @@ impl GrantFs {
         // grant in place, because the caller treats this failure as a
         // failed overwrite and restores the replaced entry from Trash.
         // Revoking entry by entry would restore that entry with the
-        // earlier entries' shares already deleted for good.
-        conn.execute_batch("SAVEPOINT dav_revoke_replaced")
-            .map_err(|e| crate::files::FilesError::Db(e.into()))?;
+        // earlier entries' shares already deleted for good. The guard
+        // owns the rollback on every failure path, including a
+        // RELEASE SQLite rejects (see `RevokeSavepoint`).
+        let savepoint = RevokeSavepoint::new(conn)?;
         let revoked = (|| {
             for entry in moved {
                 self.revoke_one_replaced_destination(conn, entry)?;
@@ -1708,14 +1767,9 @@ impl GrantFs {
             Ok::<(), crate::files::FilesError>(())
         })();
         match revoked {
-            Ok(()) => {
-                conn.execute_batch("RELEASE dav_revoke_replaced")
-                    .map_err(|e| crate::files::FilesError::Db(e.into()))?;
-                Ok(())
-            }
+            Ok(()) => savepoint.commit(),
             Err(e) => {
-                let _ = conn
-                    .execute_batch("ROLLBACK TO dav_revoke_replaced; RELEASE dav_revoke_replaced");
+                savepoint.rollback();
                 Err(e)
             }
         }
@@ -7996,6 +8050,81 @@ mod tests {
         assert!(
             !member_paths(&fx, "sam").contains(&"second.txt".to_string()),
             "a successful revoke still deletes the second entry's grant"
+        );
+    }
+
+    /// A RELEASE SQLite rejects at commit time must roll the
+    /// savepoint back and close the transaction: returning the
+    /// failure with the transaction still open would let the shared
+    /// connection keep seeing the deletions the caller is about to
+    /// undo on disk. A deferred foreign key on a temp table makes
+    /// the outermost RELEASE fail the way a real commit failure
+    /// would, with the savepoint still active.
+    #[test]
+    fn a_rejected_savepoint_release_rolls_back_and_closes_the_transaction() {
+        let fx = fixture();
+        let conn = fx.db.lock().unwrap();
+        conn.execute_batch(
+            "CREATE TEMP TABLE revoke_sp_parent (id TEXT PRIMARY KEY); \
+             CREATE TEMP TABLE revoke_sp_child ( \
+               id TEXT PRIMARY KEY, \
+               parent_id TEXT NOT NULL REFERENCES revoke_sp_parent(id) DEFERRABLE INITIALLY DEFERRED \
+             );",
+        )
+        .unwrap();
+        let count_children = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM revoke_sp_child", [], |row| row.get(0))
+                .unwrap()
+        };
+
+        let savepoint = RevokeSavepoint::new(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO revoke_sp_child (id, parent_id) VALUES ('orphan', 'missing')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            savepoint.commit().is_err(),
+            "SQLite rejects the RELEASE over the deferred violation"
+        );
+        assert!(
+            conn.is_autocommit(),
+            "no transaction is left open after the rejected release"
+        );
+        assert_eq!(
+            count_children(&conn),
+            0,
+            "the rolled-back insert is gone, not pending in an open transaction"
+        );
+
+        // The same guard commits cleanly once the writes are valid.
+        let savepoint = RevokeSavepoint::new(&conn).unwrap();
+        conn.execute("INSERT INTO revoke_sp_parent (id) VALUES ('kept')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO revoke_sp_child (id, parent_id) VALUES ('kept-child', 'kept')",
+            [],
+        )
+        .unwrap();
+        savepoint
+            .commit()
+            .expect("a valid release commits the savepoint");
+        assert!(conn.is_autocommit(), "the release closed the transaction");
+        assert_eq!(count_children(&conn), 1, "the committed insert landed");
+
+        // And dropping the guard without committing rolls back too.
+        let savepoint = RevokeSavepoint::new(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO revoke_sp_child (id, parent_id) VALUES ('dropped-child', 'kept')",
+            [],
+        )
+        .unwrap();
+        drop(savepoint);
+        assert!(conn.is_autocommit(), "the drop closed the transaction");
+        assert_eq!(
+            count_children(&conn),
+            1,
+            "the dropped savepoint's insert was rolled back"
         );
     }
 
