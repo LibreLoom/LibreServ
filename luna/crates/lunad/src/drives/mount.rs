@@ -314,7 +314,13 @@ fn mount_args(device: &str, target: &Path, read_only: bool, fs_type: Option<&str
     args.push("-o".to_string());
     if matches!(fs.as_str(), "vfat" | "fat" | "fat32" | "msdos") {
         // vfat has no permission bits: map to the usual 644/755 so files
-        // are daemon-owned, not world-everything.
+        // are daemon-owned, not world-everything. The directory mask
+        // deliberately stays at the sharing value: a folder COPY's
+        // staging sandbox needs isolation the mount mask cannot give
+        // one directory at a time (dmask=0077 would make every folder
+        // owner-only while mounted), so staging verifies isolation by
+        // reserved random name plus open handles instead -- see
+        // `mode_synthesized_isolation` in files/dav_fs.rs.
         args.push(format!("{mode},utf8,fmask=0133,dmask=0022,{HARDEN}"));
     } else if read_only && matches!(fs.as_str(), "ext2" | "ext3" | "ext4") {
         // A plain read-only ext mount may replay the journal and write.

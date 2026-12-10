@@ -41,6 +41,15 @@ pub struct JailedFs {
     /// reserved Luna name, so the reserved-name check lets them pass on
     /// this handle only.
     staging_root: Option<String>,
+    /// Open handle on the staging root directory this request created.
+    /// Child writes and reads under `staging_root` walk down from this
+    /// handle instead of resolving the staging pathname from the drive
+    /// root, so a replacement swapped in at the staging leaf while the
+    /// tree builds cannot receive this request's children: the handle
+    /// still names the exact directory the staging root was created as.
+    /// Set when a recursive folder COPY's staging tree is recorded;
+    /// `None` on every other handle.
+    staging_anchor: Option<Arc<std::fs::File>>,
     /// Ids of the private rows this handle created inside its staging
     /// tree. A Luna rename of the staging parent re-keys those rows to
     /// the new logical path, so cleanup cannot find them by the staging
@@ -63,6 +72,7 @@ impl JailedFs {
             actor: None,
             copy: None,
             staging_root: None,
+            staging_anchor: None,
             staging_row_ids: None,
             walk_identities: None,
         }
@@ -124,6 +134,184 @@ impl JailedFs {
                 .entry(rel.trim_matches('/').to_string())
                 .or_insert(identity);
         }
+    }
+
+    /// Does this handle anchor `rel` to its captured staging root?
+    fn staging_anchored(&self, rel: &str) -> bool {
+        self.staging_anchor.is_some() && self.at_staging(rel)
+    }
+
+    /// The logical components of `rel` below this handle's staging
+    /// root: empty for the root itself, `None` outside the tree.
+    fn staging_suffix(&self, rel: &str) -> Option<Vec<String>> {
+        let root = self.staging_root.as_deref()?.trim_matches('/');
+        let rel = rel.trim_matches('/');
+        if rel == root {
+            return Some(Vec::new());
+        }
+        let rest = rel.strip_prefix(root)?.strip_prefix('/')?;
+        if rest.is_empty() {
+            return None;
+        }
+        Some(rest.split('/').map(str::to_string).collect())
+    }
+
+    /// Open the directory named by `components` below the staging
+    /// root, walking down from the captured staging-root handle one
+    /// component at a time. Every step is an `openat` on the previous
+    /// directory's handle, with private segments spelled by their
+    /// disk names, so the chain lands in the directory this request
+    /// created even if the staging pathname (or an ancestor of it)
+    /// was swapped for a replacement while the copy builds.
+    fn staging_dir_handle(&self, components: &[String]) -> FsResult<Arc<std::fs::File>> {
+        let anchor = self.staging_anchor.clone().ok_or(FsError::Forbidden)?;
+        let mut logical = self
+            .staging_root
+            .as_deref()
+            .unwrap_or("")
+            .trim_matches('/')
+            .to_string();
+        let mut current = anchor;
+        for comp in components {
+            if comp.is_empty() || comp == "." || comp == ".." {
+                return Err(FsError::Forbidden);
+            }
+            let next = if logical.is_empty() {
+                comp.clone()
+            } else {
+                format!("{logical}/{comp}")
+            };
+            let disk_leaf =
+                crate::private::disk_leaf(&self.root, &next).unwrap_or_else(|| comp.clone());
+            let opened = open_dir_at(&current, &disk_leaf)?;
+            current = Arc::new(opened);
+            logical = next;
+        }
+        Ok(current)
+    }
+
+    /// The parent handle and leaf for a staging-tree path: the handle
+    /// on the directory the leaf is created in, the leaf's logical
+    /// name, and the parent's logical path. The staging root itself
+    /// has no parent inside the anchor and is refused here.
+    fn staging_parent_handle(&self, rel: &str) -> FsResult<(Arc<std::fs::File>, String, String)> {
+        let comps = self.staging_suffix(rel).ok_or(FsError::Forbidden)?;
+        let (leaf, parent_comps) = comps.split_last().ok_or(FsError::Forbidden)?;
+        let root = self
+            .staging_root
+            .as_deref()
+            .unwrap_or("")
+            .trim_matches('/')
+            .to_string();
+        let parent_logical = if parent_comps.is_empty() {
+            root
+        } else {
+            format!("{root}/{}", parent_comps.join("/"))
+        };
+        let parent = self.staging_dir_handle(parent_comps)?;
+        Ok((parent, leaf.clone(), parent_logical))
+    }
+
+    /// Identity of the entry `logical_rel` names inside an anchored
+    /// parent handle, with private disk names in place. `None` when
+    /// nothing is there.
+    fn staging_entry_identity(
+        &self,
+        parent: &std::fs::File,
+        logical_rel: &str,
+    ) -> Option<(u64, u64)> {
+        let leaf = logical_rel.trim_matches('/').rsplit('/').next()?;
+        let disk_leaf =
+            crate::private::disk_leaf(&self.root, logical_rel).unwrap_or_else(|| leaf.to_string());
+        entry_identity_at_in(parent, &disk_leaf)
+    }
+
+    /// Metadata of a staging-tree entry, taken through the anchored
+    /// handle chain instead of by resolving the staging pathname.
+    fn staging_metadata(&self, rel: &str) -> FsResult<std::fs::Metadata> {
+        let comps = self.staging_suffix(rel).ok_or(FsError::Forbidden)?;
+        if comps.is_empty() {
+            let anchor = self.staging_anchor.clone().ok_or(FsError::Forbidden)?;
+            return anchor.metadata().map_err(io_to_fs);
+        }
+        let (parent, leaf, _parent_logical) = self.staging_parent_handle(rel)?;
+        let disk_leaf = crate::private::disk_leaf(&self.root, rel).unwrap_or_else(|| leaf.clone());
+        let entry = open_entry_at(&parent, &disk_leaf)?;
+        entry.metadata().map_err(io_to_fs)
+    }
+
+    /// [`DavFileSystem::read_dir`] inside an anchored staging tree:
+    /// children are listed and statted through the captured
+    /// staging-root handle chain, so a replacement at the staging
+    /// leaf cannot be listed as this request's half-built tree.
+    fn read_dir_anchored(&self, rel: &str) -> FsResult<FsStream<Box<dyn DavDirEntry>>> {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::io::AsRawFd;
+        let comps = self.staging_suffix(rel).ok_or(FsError::Forbidden)?;
+        let dir = self.staging_dir_handle(&comps)?;
+        // SAFETY: `dup` returns a second descriptor for the same
+        // directory; `fdopendir` below takes ownership of that
+        // duplicate only.
+        let dup_fd = unsafe { libc::dup(dir.as_raw_fd()) };
+        if dup_fd < 0 {
+            return Err(io_to_fs(std::io::Error::last_os_error()));
+        }
+        // SAFETY: `fdopendir` takes ownership of `dup_fd`; `closedir`
+        // below releases it. The `dir` handle stays open throughout.
+        let dirp = unsafe { libc::fdopendir(dup_fd) };
+        if dirp.is_null() {
+            // SAFETY: `dup_fd` is still ours when `fdopendir` fails.
+            unsafe { libc::close(dup_fd) };
+            return Err(io_to_fs(std::io::Error::last_os_error()));
+        }
+        let mut names: Vec<std::ffi::OsString> = Vec::new();
+        loop {
+            // SAFETY: `dirp` is a live directory stream until closed.
+            let ent = unsafe { libc::readdir(dirp) };
+            if ent.is_null() {
+                break;
+            }
+            // SAFETY: the entry belongs to the stream and stays valid
+            // until the next `readdir` or `closedir`; its name bytes
+            // are copied out here.
+            let child = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) };
+            let bytes = child.to_bytes();
+            if bytes == b"." || bytes == b".." {
+                continue;
+            }
+            names.push(std::ffi::OsStr::from_bytes(bytes).to_os_string());
+        }
+        unsafe { libc::closedir(dirp) };
+        let private = crate::private::children_of(&self.root, rel.trim_matches('/'));
+        let mut entries: Vec<FsResult<Box<dyn DavDirEntry>>> = Vec::new();
+        for name in names {
+            let Some(disk_s) = name.to_str() else {
+                continue;
+            };
+            let item = private.get(disk_s);
+            if item.is_none() && is_reserved(disk_s) {
+                continue;
+            }
+            let name_s = item.map_or(disk_s, |i| i.name());
+            let meta =
+                match open_entry_at(&dir, disk_s).and_then(|f| f.metadata().map_err(io_to_fs)) {
+                    Ok(meta) => meta,
+                    Err(e) => {
+                        entries.push(Err(e));
+                        continue;
+                    }
+                };
+            self.note_walk_identity(
+                &GrantFs::join_child(rel.trim_matches('/'), &name_s),
+                Some(crate::files::entry_identity(&meta)),
+            );
+            entries.push(Ok(Box::new(DirEntry {
+                name: name_s.as_bytes().to_vec(),
+                meta,
+            }) as Box<dyn DavDirEntry>));
+        }
+        let stream = futures_util::stream::iter(entries);
+        Ok(Box::pin(stream) as FsStream<Box<dyn DavDirEntry>>)
     }
 
     /// The open itself, without the async wrapper. `GrantFs` calls this while
@@ -331,6 +519,9 @@ impl JailedFs {
             return Err(FsError::Forbidden);
         }
         check_dav_name(&self.root, rel)?;
+        if self.staging_anchored(rel) {
+            return self.create_dir_rel_anchored(rel);
+        }
         let disk = resolve_for_create_nofollow(&self.root, rel).map_err(Self::map_err)?;
         // A folder copied from a private folder is a private folder: its
         // own row and disk name, owned by whoever copied it.
@@ -377,6 +568,50 @@ impl JailedFs {
                     tracing::warn!(error = ?rollback_err, id = %id, "could not roll back a private row after a failed mkdir");
                 }
                 Err(io_to_fs(e))
+            }
+        }
+    }
+
+    /// [`Self::create_dir_rel`] inside an anchored staging tree: the
+    /// new directory is created through the captured staging-root
+    /// handle chain, never by resolving the staging pathname, so it
+    /// lands in the directory this request created even if the
+    /// staging leaf was swapped for a replacement while building.
+    /// Privacy follows the same `copy` mapping as `create_dir_rel`.
+    fn create_dir_rel_anchored(&self, rel: &str) -> FsResult<()> {
+        let (parent, leaf, _parent_logical) = self.staging_parent_handle(rel)?;
+        let real = rel.trim_matches('/');
+        let source = self.copy.as_ref().and_then(|(src, dst)| {
+            if !crate::access::path_contains(dst, real) {
+                return None;
+            }
+            let from = format!("{src}{}", &real[dst.len()..]);
+            crate::private::item_at(&self.root, from.trim_matches('/'))
+        });
+        let Some(item) = source else {
+            return mkdir_at(&parent, &leaf);
+        };
+        let prefix = crate::private::prefix_of(&self.root).ok_or(FsError::GeneralFailure)?;
+        let id = crate::private::new_id();
+        if self.staging_entry_identity(&parent, real).is_some()
+            || crate::private::item_at(&self.root, real).is_some()
+        {
+            return Err(FsError::Exists);
+        }
+        let owner = self.actor.clone().unwrap_or(item.owner);
+        // Keep the inserting connection open across the mkdir, as in
+        // `create_dir_rel`: rollback goes through it, never a reopen.
+        let created =
+            crate::private::create_with_id_keeping_connection(&self.root, real, &owner, &id)
+                .map_err(|_| FsError::GeneralFailure)?;
+        self.track_staging_row(&id);
+        match mkdir_at(&parent, &crate::private::disk_name(&prefix, &id)) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                if let Err(rollback_err) = created.rollback() {
+                    tracing::warn!(error = ?rollback_err, id = %id, "could not roll back a private row after a failed anchored mkdir");
+                }
+                Err(e)
             }
         }
     }
@@ -460,6 +695,9 @@ impl JailedFs {
             return Err(FsError::Forbidden);
         }
         check_dav_name(&self.root, to_rel)?;
+        if self.staging_anchored(to_rel) {
+            return self.stage_copy_anchored(from_rel, to_rel);
+        }
         // The entry the destination holds now, before anything moves. The
         // publish step compares against it: a replacement that landed
         // while the bytes were staging is a different entry and must not
@@ -528,6 +766,80 @@ impl JailedFs {
             private_row,
             dest_identity,
             installed: false,
+            anchored: None,
+        })
+    }
+
+    /// [`Self::stage_copy`] inside an anchored staging tree: the temp
+    /// file is created through the captured staging-root handle chain
+    /// and the returned [`StagedCopy`] carries that parent handle, so
+    /// the publish install renames between handles inside the exact
+    /// directory this request created. If the staging pathname starts
+    /// resolving to a replacement directory while the tree builds,
+    /// this copy's bytes still land in the captured staging tree --
+    /// never in the replacement -- and the identity checks at publish
+    /// then refuse the tree instead of installing it.
+    fn stage_copy_anchored(&self, from_rel: &str, to_rel: &str) -> FsResult<StagedCopy> {
+        let (parent_dir, leaf_logical, _parent_logical) = self.staging_parent_handle(to_rel)?;
+        let to_real = to_rel.trim_matches('/');
+        // The entry the destination holds now, inside the anchored
+        // parent: a replacement outside the captured tree has no
+        // identity here and cannot be flushed or installed over.
+        let dest_identity = self.staging_entry_identity(&parent_dir, to_real);
+        let src = resolve_child_nofollow(&self.root, from_rel).map_err(Self::map_err)?;
+        let (dest_leaf, private_row) =
+            match crate::private::item_at(&self.root, from_rel.trim_matches('/')) {
+                Some(item) => {
+                    let prefix =
+                        crate::private::prefix_of(&self.root).ok_or(FsError::GeneralFailure)?;
+                    let id = crate::private::new_id();
+                    let owner = self.actor.clone().unwrap_or(item.owner);
+                    (
+                        crate::private::disk_name(&prefix, &id),
+                        Some((id, owner, to_real.to_string())),
+                    )
+                }
+                None => (leaf_logical.clone(), None),
+            };
+        // Only the leaf name of the temp path is needed: the file is
+        // created through the parent handle, and its cleanup and
+        // install unlink and rename by leaf inside that handle. The
+        // probe path joins the leaf to the drive root; nothing is
+        // created at the probe path.
+        let probe = crate::files::temp_path_at(&self.root, &self.root).map_err(files_to_fs)?;
+        let leaf = probe
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(FsError::GeneralFailure)?;
+        let mut handle = create_temp_at(&parent_dir, leaf)?;
+        let guard = TempGuard::new(TempFile::new(PathBuf::from(leaf), parent_dir.clone()));
+        let mut src_file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&src)
+            .map_err(io_to_fs)?;
+        std::io::copy(&mut src_file, &mut handle).map_err(io_to_fs)?;
+        let restricted = crate::files::fsrules::rules_at(&self.root).is_restricted();
+        if !restricted && let Ok(meta) = src_file.metadata() {
+            let _ = handle.set_permissions(meta.permissions());
+        }
+        handle.flush().map_err(io_to_fs)?;
+        if restricted {
+            handle.sync_all().map_err(io_to_fs)?;
+        }
+        Ok(StagedCopy {
+            temp: guard.disarm(),
+            // Unused while `anchored` is set: the install renames
+            // between handles. Kept as the logical destination path
+            // for any by-path fallback reader.
+            dest_disk: self.root.join(to_real),
+            private_row,
+            dest_identity,
+            installed: false,
+            anchored: Some(AnchoredDest {
+                parent: parent_dir,
+                leaf: dest_leaf,
+            }),
         })
     }
 }
@@ -1186,7 +1498,21 @@ impl GrantFs {
             // and revoking under the request spelling would miss them.
             let stored =
                 crate::files::actual_logical_rel(&self.inner.root, &t).unwrap_or_else(|| t.clone());
-            let trash = self.delete_to_trash_with_conn_inner(conn, &stored, defer_revoke)?;
+            let trash = match self.delete_to_trash_with_conn_inner(conn, &stored, defer_revoke) {
+                Ok(trash) => trash,
+                Err(e) => {
+                    // A deferred flush that fails partway has already
+                    // parked the earlier entries in Trash with their
+                    // subjects still active. Put those back before
+                    // reporting the failure, and revoke their subjects
+                    // if even that fails: the caller never learns which
+                    // entries moved, so it cannot restore them itself.
+                    if defer_revoke && !moves.is_empty() {
+                        self.restore_or_revoke_replaced(conn, &moves, rel);
+                    }
+                    return Err(e);
+                }
+            };
             trashed.push(t.clone());
             moves.push((stored, trash));
         }
@@ -1269,15 +1595,41 @@ impl GrantFs {
     /// must not cost the person whatever was at the destination. Put each
     /// entry back from Trash before reporting the error. The entries are
     /// restored shallowest first, the order the flush moved them out in.
-    fn restore_destination(&self, conn: &rusqlite::Connection, moves: &[(String, String)]) {
+    /// Returns false when any entry could not go back (for example a
+    /// replacement now occupies its path), so callers that deferred the
+    /// destination's revocation can revoke instead of leaving the old
+    /// subjects active on whatever stands at the path now.
+    fn restore_destination(&self, conn: &rusqlite::Connection, moves: &[(String, String)]) -> bool {
+        let mut restored = true;
         for (rel, trash) in moves {
             if let Err(e) = crate::files::restore_from_trash(conn, &self.drive_id, trash, rel) {
                 tracing::warn!(error = ?e, "could not restore a MOVE destination");
+                restored = false;
                 continue;
             }
             if let Some(cache) = &self.cache {
                 self.invalidate_for(cache, rel);
             }
+        }
+        restored
+    }
+
+    /// Restore a deferred-revoke flush, or revoke the old subjects when
+    /// the original entry cannot go back. Deferred subjects stay active
+    /// only after a successful restoration: a failed restore leaves the
+    /// original in Trash, and keeping its grants and share links would
+    /// hand them to whatever replacement now occupies the same path.
+    fn restore_or_revoke_replaced(
+        &self,
+        conn: &rusqlite::Connection,
+        moves: &[(String, String)],
+        request_rel: &str,
+    ) {
+        if moves.is_empty() {
+            return;
+        }
+        if !self.restore_destination(conn, moves) {
+            self.revoke_replaced_destination(conn, moves, request_rel);
         }
     }
 
@@ -1729,18 +2081,24 @@ impl GrantFs {
             return true;
         }
         // Re-verify the holder's isolation immediately before the
-        // sealing rename: it was verified owner-only at creation,
-        // and if that can no longer be verified (the mode was
-        // widened while the tree built, or the mount never enforced
-        // it) another writer could replace the sealed entry after
-        // the verification below, while the no-overwrite rename
-        // protects only the holder leaf name. Refuse to seal rather
-        // than proceed on the identity checks alone; the tree stays
-        // at its staging leaf for discard to handle as before.
-        if !protect_sandbox(&backup.staging_holder, backup.staging_holder_identity) {
+        // sealing rename: it was verified at creation (owner-only
+        // mode bits, or the reserved-name-plus-handle check on a
+        // mode-synthesizing mount), and if that can no longer be
+        // verified (the mode was widened while the tree built, or
+        // the mount never enforced it) another writer could replace
+        // the sealed entry after the verification below, while the
+        // no-overwrite rename protects only the holder leaf name.
+        // Refuse to seal rather than proceed on the identity checks
+        // alone; the tree stays at its staging leaf for discard to
+        // handle as before.
+        if !staging_isolation_verified(
+            &backup.staging_holder,
+            backup.staging_holder_identity,
+            &backup.staging_holder_leaf,
+        ) {
             tracing::warn!(
                 dest = %backup.dest_rel,
-                "folder COPY staging holder is not verifiably owner-only; refusing to seal the staging tree in it"
+                "folder COPY staging holder is not verifiably isolated; refusing to seal the staging tree in it"
             );
             return false;
         }
@@ -1857,6 +2215,32 @@ impl GrantFs {
         }
     }
 
+    /// Settle the destination after a publish-time private re-key
+    /// failed: move the just-published tree back into the holder when
+    /// it is still this request's entry, then restore the original
+    /// folder from Trash. The original's subjects were deferred at
+    /// the flush, so they are revoked whenever the original cannot
+    /// go back -- the published tree (or a replacement) still stands
+    /// at the destination, or the restore itself fails -- and kept
+    /// only when the restoration lands. Returns whether the
+    /// destination leaf is free for that restore.
+    fn rollback_after_failed_rekey(
+        &self,
+        conn: &rusqlite::Connection,
+        backup: &DirCopyBackup,
+        dest_leaf: &str,
+        moved: &[(String, String)],
+    ) -> bool {
+        if !self.rollback_published_after_failed_rekey(backup, dest_leaf) {
+            if !moved.is_empty() {
+                self.revoke_replaced_destination(conn, moved, &backup.dest_rel);
+            }
+            return false;
+        }
+        self.restore_or_revoke_replaced(conn, moved, &backup.dest_rel);
+        true
+    }
+
     /// Publish a completed staging tree, under one DB lock: verify the
     /// destination is still the entry staging began over, seal the
     /// staging tree into the request's holder, flush dav-server's
@@ -1969,7 +2353,7 @@ impl GrantFs {
             }
         };
         if !renamed {
-            self.restore_destination(&conn, &moved);
+            self.restore_or_revoke_replaced(&conn, &moved, &backup.dest_rel);
             return false;
         }
         // The entry at the destination must still be the staging root
@@ -1988,8 +2372,10 @@ impl GrantFs {
             // Whatever sits at the destination leaf now is not the
             // verified staging entry, so it is never moved back over
             // the staging path. The caller discards the staging tree
-            // through its handles.
-            self.restore_destination(&conn, &moved);
+            // through its handles. Restoration cannot land over the
+            // entry now at the destination, so the deferred subjects
+            // are revoked rather than left active on it.
+            self.restore_or_revoke_replaced(&conn, &moved, &backup.dest_rel);
             return false;
         }
         if let Err(e) =
@@ -2008,9 +2394,10 @@ impl GrantFs {
             // replaced the published destination keeps its entry
             // there, is never moved into the holder, and leaves the
             // original folder in Trash rather than restoring over it.
-            if self.rollback_published_after_failed_rekey(backup, &dest_leaf) {
-                self.restore_destination(&conn, &moved);
-            }
+            // In that case -- and whenever the restore itself fails --
+            // the original's deferred subjects are revoked by the
+            // rollback helper, never left active on the replacement.
+            let _ = self.rollback_after_failed_rekey(&conn, backup, &dest_leaf, &moved);
             return false;
         }
         if !moved.is_empty() {
@@ -2216,7 +2603,7 @@ impl GrantFs {
             } else {
                 self.require_dest_free(&to_rel)
             } {
-                self.restore_destination(&conn, &moved);
+                self.restore_or_revoke_replaced(&conn, &moved, &to_rel);
                 return Err(e);
             }
             if let Err(e) = self.inner.rename_rel(&from_rel, &to_rel) {
@@ -2224,8 +2611,10 @@ impl GrantFs {
                 // here keeps a failed MOVE from destroying it: the rename can
                 // still refuse a bad name, a private clash or a concurrent
                 // change on the destination's parent. Grants were deferred
-                // through the trash move, so the restored entry keeps them.
-                self.restore_destination(&conn, &moved);
+                // through the trash move, so a restored entry keeps them --
+                // and a destination that cannot be restored loses them
+                // instead of handing them to whatever replaced it.
+                self.restore_or_revoke_replaced(&conn, &moved, &to_rel);
                 return Err(e);
             }
             // The rename landed. The replaced destination's shares die now,
@@ -2324,10 +2713,18 @@ impl GrantFs {
     /// address keeps any grants pre-created for it.
     fn commit_staged_copy(&self, staged: &mut StagedCopy, to_rel: &str) -> FsResult<()> {
         let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
-        if entry_identity_at(&self.inner.root, to_rel) != staged.dest_identity {
+        let to_real = to_rel.trim_matches('/');
+        // Identity is rechecked inside the anchored parent when this
+        // copy staged in a staging tree: the pathname identity could
+        // name a replacement swapped in at the staging leaf, while
+        // the handle identity is the entry this request staged over.
+        let dest_identity_now = match &staged.anchored {
+            Some(anchored) => self.inner.staging_entry_identity(&anchored.parent, to_real),
+            None => entry_identity_at(&self.inner.root, to_rel),
+        };
+        if dest_identity_now != staged.dest_identity {
             return Err(FsError::Exists);
         }
-        let to_real = to_rel.trim_matches('/');
         let real = crate::files::real_rel(&self.inner.root, to_real).into_owned();
         if crate::files::form_delete_staging_pending(&conn, &self.drive_id, &real, None)
             .map_err(files_to_fs)?
@@ -2338,12 +2735,30 @@ impl GrantFs {
         // install below has landed, under this same lock. A refusal from
         // here on puts the old entry back with its shares.
         let moved = self.flush_pending_under_with_conn_deferring_revoke(&conn, to_rel)?;
-        if let Err(e) = self.require_dest_free(to_rel) {
-            self.restore_destination(&conn, &moved);
+        // The free check follows the same anchor as the identity
+        // check: inside a staging tree it asks the captured parent
+        // handle whether the logical destination is taken there, not
+        // whether the staging pathname currently resolves somewhere.
+        let dest_err = match &staged.anchored {
+            Some(anchored) => {
+                if self
+                    .inner
+                    .staging_entry_identity(&anchored.parent, to_real)
+                    .is_some()
+                {
+                    Err(FsError::Exists)
+                } else {
+                    Ok(())
+                }
+            }
+            None => self.require_dest_free(to_rel),
+        };
+        if let Err(e) = dest_err {
+            self.restore_or_revoke_replaced(&conn, &moved, to_rel);
             return Err(e);
         }
         if crate::private::item_at(&self.inner.root, to_real).is_some() {
-            self.restore_destination(&conn, &moved);
+            self.restore_or_revoke_replaced(&conn, &moved, to_rel);
             return Err(FsError::Exists);
         }
         let created_row = staged.private_row.clone();
@@ -2351,10 +2766,38 @@ impl GrantFs {
             && let Err(e) = crate::private::create_with_id(&self.inner.root, path, owner, id)
         {
             tracing::warn!(error = ?e, "could not record a copied private file");
-            self.restore_destination(&conn, &moved);
+            self.restore_or_revoke_replaced(&conn, &moved, to_rel);
             return Err(FsError::GeneralFailure);
         }
-        if let Err(e) = crate::files::install_temp(&staged.temp.path, &staged.dest_disk, false) {
+        // An anchored install renames the temp file between handles
+        // inside the captured staging parent: the entry installed is
+        // the one staged there even if the staging pathname now
+        // resolves to a replacement directory. A plain copy keeps the
+        // pathname install with its fallbacks.
+        let install_err: Option<FsError> = match &staged.anchored {
+            Some(anchored) => {
+                let temp_leaf = staged.temp.path.file_name().and_then(|name| name.to_str());
+                match temp_leaf {
+                    Some(temp_leaf) => match rename_at_noreplace(
+                        &staged.temp.dir,
+                        temp_leaf,
+                        &anchored.parent,
+                        &anchored.leaf,
+                    ) {
+                        Ok(()) => {
+                            let _ = anchored.parent.sync_all();
+                            None
+                        }
+                        Err(e) => Some(e),
+                    },
+                    None => Some(FsError::GeneralFailure),
+                }
+            }
+            None => crate::files::install_temp(&staged.temp.path, &staged.dest_disk, false)
+                .err()
+                .map(files_to_fs),
+        };
+        if let Some(e) = install_err {
             // Only the row this commit created may be withdrawn, and only
             // while it still names this copy's id.
             if let Some((id, _, path)) = &created_row
@@ -2363,8 +2806,8 @@ impl GrantFs {
             {
                 let _ = crate::private::remove(&self.inner.root, path);
             }
-            self.restore_destination(&conn, &moved);
-            return Err(files_to_fs(e));
+            self.restore_or_revoke_replaced(&conn, &moved, to_rel);
+            return Err(e);
         }
         staged.installed = true;
         // A private row installed inside a staging tree is tracked by id
@@ -2522,6 +2965,85 @@ fn handle_is_private_sandbox(dir: &std::fs::File, identity: Option<(u64, u64)>) 
 /// check, and no later name check closes that window.
 fn protect_sandbox(dir: &std::fs::File, identity: Option<(u64, u64)>) -> bool {
     chmod_dir_handle(dir, 0o700).is_ok() && handle_is_private_sandbox(dir, identity)
+}
+
+/// Whether a statfs type stores no permission bits of its own: the
+/// kernel synthesizes modes from mount masks (vfat dmask=0022 in
+/// `drives::mount` reports every directory as 0755 for whoever asks).
+/// A pure predicate so tests can pin the magics without mounting FAT.
+fn mode_synthesizing_magic(magic: u64) -> bool {
+    // MSDOS_SUPER_MAGIC and EXFAT_SUPER_MAGIC from the kernel.
+    magic == 0x4d44 || magic == 0x2011_b0b5
+}
+
+/// [`mode_synthesizing_magic`] for the filesystem behind an open handle.
+#[cfg(target_os = "linux")]
+fn fs_synthesizes_modes(dir: &std::fs::File) -> bool {
+    use std::os::unix::io::AsRawFd;
+    let mut buf = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `dir` is a live descriptor and `buf` is a valid out-pointer
+    // for the duration of the call.
+    if unsafe { libc::fstatfs(dir.as_raw_fd(), buf.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: fstatfs filled `buf` on success.
+    let buf = unsafe { buf.assume_init() };
+    mode_synthesizing_magic(buf.f_type as u64)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn fs_synthesizes_modes(_dir: &std::fs::File) -> bool {
+    false
+}
+
+/// Isolation for a staging sandbox on a filesystem that synthesizes
+/// modes (FAT/exFAT). Owner-only mode bits can never verify there:
+/// every directory reports the mount mask, and no chmod narrows it.
+/// Mounting FAT with dmask=0077 instead would make every folder on
+/// the stick owner-only while mounted, breaking normal sharing, so
+/// the mount keeps its sharing masks and isolation is verified the
+/// other way here. All of these must hold: the leaf is a reserved
+/// Luna name carrying a fresh random id, so no Luna request can
+/// address, list or replace anything inside it (every jailed and
+/// grant-checked path refuses reserved names); the handle is a
+/// directory owned by this process whose identity is the entry
+/// captured by name at creation; and callers additionally require
+/// it empty and run every operation inside through the handle with
+/// identity checks and an atomic no-replace rename out. A writer
+/// outside Luna with write access to the mount could still tamper,
+/// but it could equally write the shared folder beside the sandbox
+/// directly; what this boundary holds is other Luna writers, which
+/// is the boundary Luna itself enforces.
+fn mode_synthesized_isolation(
+    dir: &std::fs::File,
+    identity: Option<(u64, u64)>,
+    leaf: &str,
+) -> bool {
+    let Some(expected) = identity else {
+        return false;
+    };
+    if !is_reserved(leaf) || !fs_synthesizes_modes(dir) {
+        return false;
+    }
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = dir.metadata() else {
+        return false;
+    };
+    meta.is_dir()
+        && meta.uid() == unsafe { libc::geteuid() }
+        && identity_of_handle(dir) == Some(expected)
+}
+
+/// [`protect_sandbox`] or [`mode_synthesized_isolation`]: the verified
+/// isolation a staging sandbox or holder needs before anything is
+/// created or sealed inside it. `leaf` is the sandbox or holder name
+/// inside its parent, which the fallback requires to be reserved.
+fn staging_isolation_verified(
+    dir: &std::fs::File,
+    identity: Option<(u64, u64)>,
+    leaf: &str,
+) -> bool {
+    protect_sandbox(dir, identity) || mode_synthesized_isolation(dir, identity, leaf)
 }
 
 /// Identity of the entry an open directory handle names, from `fstat`
@@ -2849,7 +3371,13 @@ impl TempFile {
         {
             return;
         }
-        let _ = std::fs::remove_file(&self.path);
+        // An anchored staging temp stores only its leaf name (its
+        // directory is reached through the handle above), so a
+        // by-path fallback would unlink relative to the process
+        // working directory instead. Absolute paths keep it.
+        if self.path.is_absolute() {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -2930,6 +3458,30 @@ fn chmod_dir_handle(dir: &std::fs::File, mode: u32) -> FsResult<()> {
         return Err(io_to_fs(std::io::Error::last_os_error()));
     }
     Ok(())
+}
+
+/// Open the entry `name` inside `dir` through the parent handle,
+/// without following a symlink at the leaf, for metadata: on Linux
+/// `O_PATH` keeps even a symlink itself stat-able through the handle.
+fn open_entry_at(dir: &std::fs::File, name: &str) -> FsResult<std::fs::File> {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    if name.is_empty() || name.contains('/') {
+        return Err(FsError::GeneralFailure);
+    }
+    let leaf = CString::new(name.as_bytes()).map_err(|_| FsError::GeneralFailure)?;
+    let mut flags = libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    #[cfg(target_os = "linux")]
+    {
+        flags |= libc::O_PATH;
+    }
+    // SAFETY: `dir` is a live directory descriptor for the call and
+    // `leaf` is a NUL-terminated single leaf name.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), leaf.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io_to_fs(std::io::Error::last_os_error()));
+    }
+    // SAFETY: `fd` is a newly opened descriptor owned here.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
 /// Open the directory `name` inside `dir` through the parent handle,
@@ -3133,19 +3685,23 @@ fn dir_is_empty_checked(dir: &std::fs::File) -> Option<bool> {
 /// `fchmod` to 0700 through its handle and confirmed owner-only),
 /// captured only when the handle is the entry just statted by name
 /// -- same identity, a directory owned by this process. A sandbox
-/// whose owner-only isolation cannot be verified (a mount that
-/// synthesizes modes, such as exFAT/FAT, reports mount-mask modes
-/// no `fchmod` can narrow) is refused outright: without verified
-/// isolation another writer could replace the child after its
-/// identity check, and the no-overwrite rename out of the sandbox
-/// protects only the destination name, never the source. A
-/// replacement swapped into the sandbox leaf in the mkdir-to-open
-/// gap is likewise refused, not trusted, and once captured and
-/// verified owner-only no other writer can create, list or
-/// replace entries inside the sandbox, so the directory created
-/// there (likewise identity-checked across its own open) cannot be
-/// replaced while it is being created. The handle returned is the
-/// one opened inside the sandbox, so its identity is this request's
+/// whose isolation cannot be verified either way is refused
+/// outright: without verified isolation another writer could
+/// replace the child after its identity check, and the no-overwrite
+/// rename out of the sandbox protects only the destination name,
+/// never the source. On a mode-synthesizing mount (FAT/exFAT, where
+/// every directory reports the mount mask and no `fchmod` narrows
+/// it) verified isolation is the reserved random leaf plus this
+/// handle (see `mode_synthesized_isolation`); the mount-wide mask
+/// stays at its sharing value instead of turning every folder on
+/// the stick owner-only. A replacement swapped into the sandbox
+/// leaf in the mkdir-to-open gap is likewise refused, not trusted,
+/// and once captured and verified no other Luna writer can create,
+/// list or replace entries inside the sandbox, so the directory
+/// created there (likewise identity-checked across its own open)
+/// cannot be replaced while it is being created. The handle
+/// returned is the one opened inside the sandbox, so its identity
+/// is this request's
 /// own entry wherever the rename then puts it.
 ///
 /// Every partial failure unwinds what was created, each removal
@@ -3230,16 +3786,23 @@ where
     // Put the sandbox owner-only through its own handle before the
     // first entry is created inside it, and confirm that took. This
     // verified isolation is what stops other writers reaching inside
-    // the sandbox at all. Where it cannot be verified (a mount that
-    // leaves the sandbox writable by another writer, or synthesizes
-    // modes as exFAT/FAT do) that writer could replace the child
-    // after its identity check below, and the no-overwrite rename
-    // out of the sandbox protects only the destination name while
-    // leaving the source unchecked -- so fail closed: remove the
-    // still-empty sandbox and refuse to create inside it, rather
-    // than proceeding on the identity checks alone.
-    if !protect(&sandbox, sandbox_identity) {
-        tracing::warn!(sandbox = %sandbox_leaf, "a fresh staging sandbox is not verifiably owner-only on this filesystem; refusing to create inside it");
+    // the sandbox at all. Where owner-only bits cannot verify -- a
+    // POSIX mount that leaves the sandbox writable by another writer
+    // fails closed below -- a mode-synthesizing mount (FAT/exFAT,
+    // where every directory reports the mount mask) is verified by
+    // name and handle instead (see `mode_synthesized_isolation`):
+    // the reserved random leaf is unaddressable by any Luna request,
+    // and every step below stays inside this handle. Without either
+    // verification a writer could replace the child after its
+    // identity check, and the no-overwrite rename out of the sandbox
+    // protects only the destination name while leaving the source
+    // unchecked -- so fail closed: remove the still-empty sandbox
+    // and refuse to create inside it, rather than proceeding on the
+    // identity checks alone.
+    if !protect(&sandbox, sandbox_identity)
+        && !mode_synthesized_isolation(&sandbox, sandbox_identity, &sandbox_leaf)
+    {
+        tracing::warn!(sandbox = %sandbox_leaf, "a fresh staging sandbox is not verifiably isolated on this filesystem; refusing to create inside it");
         let _ = remove_empty_dir_at_verified(dir, &sandbox_leaf, sandbox_identity);
         return Err(FsError::GeneralFailure);
     }
@@ -3538,6 +4101,20 @@ struct StagedCopy {
     private_row: Option<(String, String, String)>,
     dest_identity: Option<(u64, u64)>,
     installed: bool,
+    /// Set for a copy staged inside a recursive COPY's anchored
+    /// staging tree: the install renames the temp file between open
+    /// handles inside the captured staging parent instead of by
+    /// pathname, so a replacement at the staging leaf cannot receive
+    /// the bytes. `leaf` is the on-disk leaf to install under (the
+    /// private disk name for a private source, else the logical
+    /// leaf).
+    anchored: Option<AnchoredDest>,
+}
+
+/// The anchored destination of a staged copy inside a staging tree.
+struct AnchoredDest {
+    parent: Arc<std::fs::File>,
+    leaf: String,
 }
 
 impl StagedCopy {
@@ -3891,6 +4468,9 @@ impl DavFileSystem for JailedFs {
             if self.reserved_blocked(&rel) {
                 return Err(FsError::NotFound);
             }
+            if self.staging_anchored(&rel) {
+                return self.read_dir_anchored(&rel);
+            }
             let dir = resolve_child_nofollow(&self.root, &rel).map_err(Self::map_err)?;
             let read = std::fs::read_dir(&dir).map_err(io_to_fs)?;
             let private = crate::private::children_of(&self.root, rel.trim_matches('/'));
@@ -3945,6 +4525,11 @@ impl DavFileSystem for JailedFs {
             let rel = Self::rel(path)?;
             if self.reserved_blocked(&rel) {
                 return Err(FsError::NotFound);
+            }
+            if self.staging_anchored(&rel) {
+                let meta = self.staging_metadata(&rel)?;
+                self.note_walk_identity(&rel, Some(crate::files::entry_identity(&meta)));
+                return Ok(Box::new(Meta(meta)) as Box<dyn DavMetaData>);
             }
             let disk = resolve_child_nofollow(&self.root, &rel).map_err(Self::map_err)?;
             let meta = std::fs::symlink_metadata(&disk).map_err(io_to_fs)?;
@@ -4485,20 +5070,23 @@ impl DavFileSystem for GrantFs {
                 // no other writer can create, list or replace entries
                 // inside it while the tree sits there, and require
                 // that isolation to verify before the staging tree is
-                // created. A mount that leaves the holder writable by
-                // another writer (or synthesizes modes, as exFAT/FAT
-                // do, so the confirmation cannot pass) fails closed
-                // here: remove the still-empty holder and refuse to
-                // stage, rather than relying on the identity checks
-                // at sealing and publishing alone -- those check the
-                // entry by name, and a writer inside the holder can
-                // replace it after the check while the no-overwrite
-                // moves protect only the destination name.
-                if !protect_sandbox(
+                // created. On a mode-synthesizing mount (FAT/exFAT)
+                // the reserved random holder name verified by handle
+                // is the isolation instead (see
+                // `mode_synthesized_isolation`). A mount where neither
+                // verifies fails closed here: remove the still-empty
+                // holder and refuse to stage, rather than relying on
+                // the identity checks at sealing and publishing alone
+                // -- those check the entry by name, and a writer
+                // inside the holder can replace it after the check
+                // while the no-overwrite moves protect only the
+                // destination name.
+                if !staging_isolation_verified(
                     &staging_holder_handle,
                     identity_of_handle(&staging_holder_handle),
+                    &staging_holder_leaf,
                 ) {
-                    tracing::warn!(dest = %rel, "the folder COPY staging holder is not verifiably owner-only on this filesystem; refusing to stage");
+                    tracing::warn!(dest = %rel, "the folder COPY staging holder is not verifiably isolated on this filesystem; refusing to stage");
                     let _ = remove_empty_dir_at_verified(
                         &staging_parent,
                         &staging_holder_leaf,
@@ -4552,6 +5140,12 @@ impl DavFileSystem for GrantFs {
                 };
                 let staging_disk = parent_disk.join(&staging_leaf_on_disk);
                 let staging_root = Arc::new(staging_root_handle);
+                // Anchor the staging handle to the root directory just
+                // created: every child the walk builds from here is
+                // created and copied through this handle, never by
+                // resolving the staging pathname (see
+                // `JailedFs::staging_dir_handle`).
+                staging_inner.staging_anchor = Some(staging_root.clone());
                 let staging_holder = Arc::new(staging_holder_handle);
                 // Capture both identities through open handles, not by
                 // path: publish later requires the recorded parent
@@ -8177,6 +8771,164 @@ mod tests {
         drop(fs);
     }
 
+    /// When a failed publish cannot restore the original folder --
+    /// here the published destination was replaced before the rollback,
+    /// so the flush's Trash entry stays parked -- the original's
+    /// deferred subjects are revoked instead of staying active on the
+    /// replacement now standing at the same path. Driven through the
+    /// exact failed-rekey rollback publish runs, with the flush done
+    /// as publish does it (deferred) before the destination swap.
+    #[tokio::test]
+    async fn grantfs_failed_rekey_rollback_revokes_subjects_when_restore_is_blocked() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("src")).unwrap();
+        std::fs::create_dir_all(fx.root.join("dest")).unwrap();
+        std::fs::write(fx.root.join("src/f.txt"), b"new").unwrap();
+        std::fs::write(fx.root.join("dest/old.txt"), b"old").unwrap();
+        grant(&fx, "sam", "dest", CAP_VIEW);
+        link(&fx, "dest-folder-link", "dest");
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), "dest".into())));
+
+        fs.symlink_metadata(&davpath("src")).await.unwrap();
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("dest"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("dest/old.txt")).await.unwrap();
+        fs.remove_dir(&davpath("dest")).await.unwrap();
+        fs.create_dir(&davpath("dest")).await.unwrap();
+        fs.copy(&davpath("src/f.txt"), &davpath("dest/f.txt"))
+            .await
+            .unwrap();
+
+        {
+            let guard = fs.copy_backup.lock().unwrap();
+            let backup = guard.as_ref().unwrap();
+            assert!(
+                fs.seal_staging_in_holder(backup),
+                "sealing the intact staging tree succeeds"
+            );
+            // Publish flushes the original aside with revocation
+            // deferred, then renames the sealed tree onto "dest".
+            let conn = fs.db.lock().unwrap();
+            let moved = fs
+                .flush_pending_under_with_conn_deferring_revoke(&conn, "dest")
+                .unwrap();
+            assert_eq!(moved.len(), 1, "the original folder parks in Trash");
+            rename_at_noreplace(
+                &backup.staging_holder,
+                &backup.staging_leaf,
+                &backup.staging_parent,
+                "dest",
+            )
+            .unwrap();
+            // A concurrent writer replaces the published destination
+            // before the (failing) private re-key rollback runs.
+            std::fs::rename(fx.root.join("dest"), fx.root.join("published-aside")).unwrap();
+            std::fs::create_dir(fx.root.join("dest")).unwrap();
+            std::fs::write(fx.root.join("dest/replacement.txt"), b"writer").unwrap();
+            assert!(
+                !fs.rollback_after_failed_rekey(&conn, backup, "dest", &moved),
+                "the destination is occupied, so no restore is free to run"
+            );
+        }
+        fs.discard_dir_copy();
+
+        assert_eq!(
+            std::fs::read(fx.root.join("dest/replacement.txt")).unwrap(),
+            b"writer",
+            "the replacement survives at the destination"
+        );
+        assert_eq!(
+            trash_entries(&fx.root).len(),
+            1,
+            "the original folder stays in Trash, unrestored"
+        );
+        assert!(
+            !member_paths(&fx, "sam").contains(&"dest".to_string()),
+            "the original's deferred member grant must be revoked when its folder cannot be restored"
+        );
+        {
+            let conn = fx.db.lock().unwrap();
+            assert!(
+                crate::db::get_access_link(&conn, "dest-folder-link")
+                    .unwrap()
+                    .is_none(),
+                "the original's deferred share link must be revoked with it"
+            );
+        }
+        drop(fs);
+    }
+
+    /// Recursive COPY children are built through the captured
+    /// staging-root handle: when the staging leaf name is swapped for
+    /// a replacement directory while the tree builds, later child
+    /// folders and files still land in the captured staging tree
+    /// (now renamed aside), never in the replacement at the leaf.
+    #[tokio::test]
+    async fn grantfs_recursive_copy_children_stay_in_the_captured_staging_tree_when_its_leaf_is_replaced()
+     {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("src/sub")).unwrap();
+        std::fs::write(fx.root.join("src/f.txt"), b"one").unwrap();
+        std::fs::write(fx.root.join("src/sub/h.txt"), b"two").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), "dest".into())));
+
+        fs.symlink_metadata(&davpath("src")).await.unwrap();
+        fs.create_dir(&davpath("dest")).await.unwrap();
+        fs.copy(&davpath("src/f.txt"), &davpath("dest/f.txt"))
+            .await
+            .unwrap();
+
+        // A replacement directory takes the staging leaf name: the
+        // staging pathname now resolves into it, not the tree this
+        // request created.
+        let staging_disk = {
+            let guard = fs.copy_backup.lock().unwrap();
+            guard.as_ref().unwrap().staging_disk.clone()
+        };
+        std::fs::rename(&staging_disk, fx.root.join("staging-aside")).unwrap();
+        std::fs::create_dir(&staging_disk).unwrap();
+
+        fs.create_dir(&davpath("dest/sub")).await.unwrap();
+        fs.copy(&davpath("src/sub/h.txt"), &davpath("dest/sub/h.txt"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_dir(&staging_disk).unwrap().count(),
+            0,
+            "no child may land in the replacement at the staging leaf"
+        );
+        assert_eq!(
+            std::fs::read(fx.root.join("staging-aside/f.txt")).unwrap(),
+            b"one"
+        );
+        assert_eq!(
+            std::fs::read(fx.root.join("staging-aside/sub/h.txt")).unwrap(),
+            b"two",
+            "children built after the swap land in the captured staging tree"
+        );
+
+        fs.discard_dir_copy();
+        assert_eq!(
+            std::fs::read_dir(&staging_disk).unwrap().count(),
+            0,
+            "discard preserves the replacement, still empty"
+        );
+        assert!(
+            fx.root.join("staging-aside/sub/h.txt").exists(),
+            "the captured tree keeps the anchored children after discard"
+        );
+        drop(fs);
+    }
+
     /// Cleanup follows the staging tree, not its original absolute path:
     /// renaming the destination's parent while a copy is staged moves the
     /// staging tree with it, and discarding the copy must still remove
@@ -8470,11 +9222,59 @@ mod tests {
         );
     }
 
-    /// A sandbox that cannot be verified owner-only is refused
-    /// before anything is created inside it: on a mount that
-    /// synthesizes modes (exFAT/FAT) the `fchmod` confirmation
-    /// cannot pass, and proceeding on the identity checks alone
-    /// would let another writer replace the child after its check
+    /// The mode-synthesizing fallback is keyed to the filesystems
+    /// that store no permission bits (FAT/exFAT statfs magics), and
+    /// to nothing else: ordinary filesystems keep strict owner-only
+    /// verification, so a widened sandbox is still refused there and
+    /// the fallback cannot become a general bypass.
+    #[test]
+    fn mode_synthesized_isolation_applies_only_on_mode_synthesizing_filesystems() {
+        assert!(mode_synthesizing_magic(0x4d44), "vfat magic");
+        assert!(mode_synthesizing_magic(0x2011_b0b5), "exfat magic");
+        assert!(!mode_synthesizing_magic(0xef53), "ext4 magic");
+        assert!(!mode_synthesizing_magic(0x1021_994), "tmpfs magic");
+
+        let fx = fixture();
+        std::fs::create_dir(fx.root.join("parent")).unwrap();
+        let parent_handle = open_temp_dir(&fx.root.join("parent")).unwrap();
+        let prefix = crate::private::prefix_of(&fx.root).unwrap();
+        let leaf = format!("{prefix}-copy.{}", crate::private::new_id());
+        mkdir_at_mode(&parent_handle, &leaf, 0o700).unwrap();
+        let handle = open_dir_at(&parent_handle, &leaf).unwrap();
+        let identity = identity_of_handle(&handle);
+        assert!(
+            protect_sandbox(&handle, identity),
+            "an owner-only directory passes the strict check"
+        );
+        assert!(
+            !fs_synthesizes_modes(&handle),
+            "the test filesystem stores real permission bits"
+        );
+        assert!(
+            !mode_synthesized_isolation(&handle, identity, &leaf),
+            "the fallback must not trigger on a POSIX filesystem"
+        );
+        chmod_dir_handle(&handle, 0o755).unwrap();
+        assert!(
+            !protect_sandbox(&handle, identity),
+            "a widened directory fails the strict check"
+        );
+        assert!(
+            !mode_synthesized_isolation(&handle, identity, &leaf),
+            "widened on a POSIX filesystem is refused, not excused"
+        );
+        assert!(
+            !mode_synthesized_isolation(&handle, None, &leaf),
+            "the fallback requires a captured identity"
+        );
+    }
+
+    /// A sandbox that cannot be verified isolated is refused
+    /// before anything is created inside it: where the `fchmod`
+    /// confirmation cannot pass and the mode-synthesizing fallback
+    /// does not apply (this leaf is not a reserved Luna name, on a
+    /// POSIX test filesystem), proceeding on the identity checks
+    /// alone would let another writer replace the child after its check
     /// while the no-overwrite rename out protects only the
     /// destination name. The unprotectable sandbox is forced with
     /// a stand-in protection step; neither the child nor the
