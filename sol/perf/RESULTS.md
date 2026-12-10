@@ -215,3 +215,40 @@ As before, no Wyse 3040 wall-clock journey was re-run: on LAN the remaining
 time is JS parse and round trips (the earlier pass measured 1.10x wall-clock
 for a font-only change), so the 2x claim here is first-load bytes fetched,
 which is what a slow or remote link pays.
+
+### Wall-clock and RSS follow-up measurements (2026-12-10)
+
+Throttled-browser journeys (Playwright Chromium, CPU throttle 4x, fresh
+context per run, marker = setup screen usable, 8 samples per side in
+interleaved before/after blocks with the serving binary on the port
+verified per block), plus a tighter RSS protocol (persistent database,
+same workload, 4 interleaved pairs):
+
+| Journey (median ms) | Before | After | Ratio |
+|---|---|---|---|
+| Sol remote (80 ms RTT, 20 Mbit/s), to setup | 1675 | 1634 | 1.03x |
+| Sol LAN (CPU throttle only), to setup | 1614 | 1469 | 1.10x |
+| Sol FCP, LAN | 700 | 610 | 1.15x |
+
+The wall-clock ratio is not 2x on either profile, and the breakdown shows
+why: first paint lands at ~600-700 ms on both sides, and the remaining
+~900 ms to the usable setup screen is raw JS parse/execute (~560 KB to
+this marker) plus sequential API round trips and the lazy setup chunk —
+all unchanged by compression, which only reduces wire bytes (worth ~70 ms
+at 20 Mbit/s). Halving wall-clock would require halving the raw JS parsed
+to first screen; the framework floor (react-dom, router, query, shared
+chrome) is most of it. The 2.07x figure above stands as first-load wire
+bytes fetched, which is what a bandwidth-bound link pays in time.
+
+| Sol idle memory after workload (median KiB) | Before | After | Ratio |
+|---|---|---|---|
+| RSS | 42,166 | 38,786 | 0.920 |
+| PSS | 40,940 | 37,576 | 0.918 |
+| Anonymous (heap + stacks) | 16,330 | 12,436 | 0.762 |
+| Peak (VmHWM) | 42,166 | 40,952 | 0.971 |
+
+The process-owned (anonymous) memory is 76% of before. Total RSS is 92%
+because ~26 MiB of the resident set is file-backed binary pages, which
+are reclaimable page cache on the 2 GiB target rather than process-owned
+memory; GC goal changes made no further difference at idle (live-heap
+dominated, verified at GOGC 0/10/25/50).
