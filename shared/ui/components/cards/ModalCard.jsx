@@ -136,9 +136,15 @@ export default function ModalCard({
     setUserClosing(true);
   }, []);
 
-  // A new open clears the local close and starts the scroll guard again.
+  // A new open clears the local close and starts the scroll guard again. Only
+  // a false -> true transition counts: a mount effect must not undo a close
+  // that landed before React flushed the first commit's passive effects (a
+  // test, or an automated focus, can click the close button in that window).
+  const openWasRef = useRef(open);
   useEffect(() => {
-    if (!open) return;
+    const wasOpen = openWasRef.current;
+    openWasRef.current = open;
+    if (!open || wasOpen) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- props/open seed draft UI state
     setUserClosing(false);
     setScrollReady(motionIsInstant());
