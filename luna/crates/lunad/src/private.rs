@@ -1166,6 +1166,70 @@ pub fn create(root: &Path, path: &str, owner: &str) -> anyhow::Result<Item> {
 /// [`create`] with the id chosen by the caller, who names the disk entry
 /// after it.
 pub fn create_with_id(root: &Path, path: &str, owner: &str, id: &str) -> anyhow::Result<Item> {
+    create_with_id_keeping_connection(root, path, owner, id).map(|created| created.into_item())
+}
+
+/// A private row recorded through a drive-DB connection that stays
+/// open in this handle, for a caller that creates the disk entry next
+/// and must be able to take the row back if that creation fails.
+///
+/// The rollback matters under descriptor pressure: when the disk
+/// creation fails with `EMFILE`, callers still hold directory
+/// descriptors (the parent folder, a publication holder), and a
+/// rollback that first reopened the drive database could fail with
+/// the same `EMFILE` -- silently, under the old `let _ =` cleanup --
+/// leaving a registry row whose directory was never created. This
+/// handle deletes through the connection the insert already used, so
+/// the rollback needs no new open of the database. Holding the row
+/// keeps no lock: the registry write lock is taken only for the
+/// insert's cache update and released before this handle returns, so
+/// the disk creation in between runs unlocked, exactly as it did
+/// through [`create_with_id`].
+pub struct CreatedRow {
+    conn: rusqlite::Connection,
+    shared: Shared,
+    item: Item,
+}
+
+impl CreatedRow {
+    /// The row that was inserted.
+    pub fn item(&self) -> &Item {
+        &self.item
+    }
+
+    /// Keep the row: hand it back and let the connection close.
+    pub fn into_item(self) -> Item {
+        self.item
+    }
+
+    /// Take the row back, through the connection that inserted it:
+    /// delete by id (wherever a rename re-keyed the row meanwhile) in
+    /// one transaction, dropping the cache entry under the same
+    /// registry write lock, mirroring [`remove_by_ids`] without
+    /// reopening the database.
+    pub fn rollback(mut self) -> anyhow::Result<()> {
+        let id = self.item.id.clone();
+        let mut g = self
+            .shared
+            .write()
+            .map_err(|_| anyhow::anyhow!("private items lock poisoned"))?;
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM private_items WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        g.by_path.retain(|_, item| item.id != id);
+        Ok(())
+    }
+}
+
+/// [`create_with_id`] keeping the inserting connection open in a
+/// [`CreatedRow`], so the caller can roll the row back through it if
+/// creating the disk entry fails (see [`CreatedRow`]).
+pub fn create_with_id_keeping_connection(
+    root: &Path,
+    path: &str,
+    owner: &str,
+    id: &str,
+) -> anyhow::Result<CreatedRow> {
     let path = canonical(path);
     let s = shared(root).ok_or_else(|| anyhow::anyhow!("drive has no Luna marker"))?;
     let item = Item {
@@ -1178,11 +1242,23 @@ pub fn create_with_id(root: &Path, path: &str, owner: &str, id: &str) -> anyhow:
         "INSERT INTO private_items (id, name, owner_user_id, path) VALUES (?1, ?2, ?3, ?4)",
         params![item.id, item.name(), item.owner, item.path],
     )?;
-    s.write()
-        .map_err(|_| anyhow::anyhow!("private items lock poisoned"))?
-        .by_path
-        .insert(item.path.clone(), item.clone());
-    Ok(item)
+    match s.write() {
+        Ok(mut g) => {
+            g.by_path.insert(item.path.clone(), item.clone());
+        }
+        Err(e) => {
+            // The cache cannot take the row, so the database row must
+            // not stay behind it: delete through this same connection
+            // before reporting the failure.
+            let _ = conn.execute("DELETE FROM private_items WHERE id = ?1", params![item.id]);
+            return Err(e).map_err(|_| anyhow::anyhow!("private items lock poisoned"));
+        }
+    }
+    Ok(CreatedRow {
+        conn,
+        shared: s,
+        item,
+    })
 }
 
 /// Remove the row at `path` (after its disk entry is gone).
@@ -1468,6 +1544,55 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM private_items", [], |r| r.get(0))
             .unwrap();
         assert_eq!(remaining, 1, "the database rows went with the cache");
+    }
+
+    #[test]
+    fn created_row_rollback_through_its_open_connection_removes_the_row() {
+        install();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("created");
+        std::fs::create_dir(&root).unwrap();
+        let prefix = luna_core::marker::pick_prefix(&root).unwrap();
+        crate::drives::drive_db::create(&root, &luna_core::marker::Marker::new("d", "d"), &prefix)
+            .unwrap();
+
+        // The row insert and its rollback share one connection: the
+        // rollback deletes by id without reopening the drive database,
+        // which is what a failed disk creation under descriptor
+        // pressure (`EMFILE`) relies on.
+        let created = create_with_id_keeping_connection(&root, "a", "alice", &new_id()).unwrap();
+        let id = created.item().id.clone();
+        assert!(item_at(&root, "a").is_some(), "the inserted row is cached");
+        created.rollback().unwrap();
+        assert!(
+            item_at(&root, "a").is_none(),
+            "the rolled-back row leaves the cache"
+        );
+        assert!(
+            under(&root, "").iter().all(|i| i.id != id),
+            "no row with the rolled-back id remains"
+        );
+        let conn = crate::drives::drive_db::open(&root).unwrap();
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM private_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining, 0, "the database row went with the cache");
+
+        // Keeping the row instead (the disk entry was created) leaves
+        // both the cache and the database row in place.
+        let kept = create_with_id_keeping_connection(&root, "b", "alice", &new_id()).unwrap();
+        let kept_id = kept.item().id.clone();
+        assert_eq!(kept.into_item().id, kept_id);
+        assert_eq!(
+            item_at(&root, "b").map(|i| i.id),
+            Some(kept_id),
+            "a committed created row stays"
+        );
+        let conn = crate::drives::drive_db::open(&root).unwrap();
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM private_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining, 1, "the committed database row stays");
     }
 
     #[test]

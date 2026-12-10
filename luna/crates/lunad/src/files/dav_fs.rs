@@ -351,8 +351,13 @@ impl JailedFs {
             return Err(FsError::Exists);
         }
         let owner = self.actor.clone().unwrap_or(item.owner);
-        crate::private::create_with_id(&self.root, real, &owner, &id)
-            .map_err(|_| FsError::GeneralFailure)?;
+        // Keep the inserting connection open across the mkdir: if the
+        // mkdir fails (for example `EMFILE`), the row is rolled back
+        // through that connection instead of reopening the drive
+        // database under the same descriptor pressure.
+        let created =
+            crate::private::create_with_id_keeping_connection(&self.root, real, &owner, &id)
+                .map_err(|_| FsError::GeneralFailure)?;
         // Track the row by id now, before the mkdir: a concurrent rename
         // of the parent folder between this insert and the mkdir re-keys
         // the row to the new logical path (and makes the mkdir fail at
@@ -363,9 +368,14 @@ impl JailedFs {
         match std::fs::create_dir(disk.with_file_name(crate::private::disk_name(&prefix, &id))) {
             Ok(()) => Ok(()),
             Err(e) => {
-                // Remove by id, not by `real`: the rename above may have
-                // re-keyed the row, and a by-path remove would miss it.
-                let _ = crate::private::remove_by_id(&self.root, &id);
+                // Roll back by id, not by `real`: the rename above may
+                // have re-keyed the row, and a by-path remove would miss
+                // it. Through the inserting connection, and never
+                // silently: a failed rollback leaves a row with no
+                // directory behind.
+                if let Err(rollback_err) = created.rollback() {
+                    tracing::warn!(error = ?rollback_err, id = %id, "could not roll back a private row after a failed mkdir");
+                }
                 Err(io_to_fs(e))
             }
         }
@@ -412,8 +422,14 @@ impl JailedFs {
         let prefix = crate::private::prefix_of(&self.root).ok_or(FsError::GeneralFailure)?;
         let id = crate::private::new_id();
         let owner = self.actor.clone().unwrap_or(item.owner);
-        crate::private::create_with_id(&self.root, real, &owner, &id)
-            .map_err(|_| FsError::GeneralFailure)?;
+        // Keep the inserting connection open across the mkdir (see
+        // `create_dir_rel`): a temporary holder failing to open with
+        // `EMFILE` must not leave the rollback reopening the drive
+        // database while the parent and publication holder
+        // descriptors are still live.
+        let created =
+            crate::private::create_with_id_keeping_connection(&self.root, real, &owner, &id)
+                .map_err(|_| FsError::GeneralFailure)?;
         // Track the row by id now, before the mkdir, exactly as in
         // `create_dir_rel`: a parent rename re-keying the row before the
         // mkdir lands must not strand it untracked at its new path.
@@ -422,7 +438,12 @@ impl JailedFs {
         match mkdir_at_open(parent, &leaf) {
             Ok(handle) => Ok((leaf, handle)),
             Err(e) => {
-                let _ = crate::private::remove_by_id(&self.root, &id);
+                // Roll back through the inserting connection, and
+                // never silently: a failed rollback leaves a registry
+                // row whose directory was never created.
+                if let Err(rollback_err) = created.rollback() {
+                    tracing::warn!(error = ?rollback_err, id = %id, "could not roll back a private staging row after a failed mkdir");
+                }
                 Err(e)
             }
         }
@@ -2293,6 +2314,20 @@ fn entry_identity_at(root: &Path, rel: &str) -> Option<(u64, u64)> {
 /// Identity of `leaf` inside the open directory `parent`, without
 /// following a symlink at the leaf. `None` when no entry is there.
 fn entry_identity_at_in(parent: &std::fs::File, leaf: &str) -> Option<(u64, u64)> {
+    entry_details_at_in(parent, leaf).map(|details| details.identity)
+}
+
+/// The facts about `leaf` inside `parent` that `mkdir_at_open` checks
+/// before and after opening a directory it just created there: its
+/// identity, owner and type, taken without following a symlink at
+/// the leaf.
+struct EntryDetails {
+    identity: (u64, u64),
+    uid: u32,
+    is_dir: bool,
+}
+
+fn entry_details_at_in(parent: &std::fs::File, leaf: &str) -> Option<EntryDetails> {
     use std::os::unix::io::AsRawFd;
     if leaf.is_empty() || leaf.contains('/') {
         return None;
@@ -2314,7 +2349,30 @@ fn entry_identity_at_in(parent: &std::fs::File, leaf: &str) -> Option<(u64, u64)
     }
     // SAFETY: `fstatat` filled `stat` when it returned success above.
     let stat = unsafe { stat.assume_init() };
-    Some((stat.st_dev, stat.st_ino))
+    Some(EntryDetails {
+        identity: (stat.st_dev, stat.st_ino),
+        uid: stat.st_uid,
+        is_dir: stat.st_mode & libc::S_IFMT == libc::S_IFDIR,
+    })
+}
+
+/// Whether an open directory handle is a private staging sandbox of
+/// this process: a directory owned by our effective user with no
+/// group/other permission bits, so no other writer can create, list or
+/// replace entries inside it. `identity`, when given, must also match
+/// the entry captured by name before the handle was opened.
+fn handle_is_private_sandbox(dir: &std::fs::File, identity: Option<(u64, u64)>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = dir.metadata() else {
+        return false;
+    };
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } {
+        return false;
+    }
+    if meta.mode() & 0o077 != 0 {
+        return false;
+    }
+    identity.is_none_or(|expected| identity_of_handle(dir) == Some(expected))
 }
 
 /// Identity of the entry an open directory handle names, from `fstat`
@@ -2690,6 +2748,14 @@ fn create_temp_at(dir: &std::fs::File, name: &str) -> FsResult<std::fs::File> {
 /// than by absolute path keeps the new directory in the folder the
 /// handle names even when that folder's path is replaced in between.
 fn mkdir_at(dir: &std::fs::File, name: &str) -> FsResult<()> {
+    mkdir_at_mode(dir, name, 0o777)
+}
+
+/// [`mkdir_at`] with an explicit mode, for the owner-only staging sandbox
+/// `mkdir_at_open` creates its directories inside: that sandbox must not
+/// be writable (or even listed) by any other writer, so its entries
+/// cannot be replaced while a directory is being created there.
+fn mkdir_at_mode(dir: &std::fs::File, name: &str, mode: u32) -> FsResult<()> {
     use std::os::unix::io::AsRawFd;
     if name.is_empty() || name.contains('/') {
         return Err(FsError::GeneralFailure);
@@ -2697,7 +2763,20 @@ fn mkdir_at(dir: &std::fs::File, name: &str) -> FsResult<()> {
     let leaf = CString::new(name.as_bytes()).map_err(|_| FsError::GeneralFailure)?;
     // SAFETY: `dir` is a live directory descriptor for the call and
     // `leaf` is a NUL-terminated single leaf name.
-    let rc = unsafe { libc::mkdirat(dir.as_raw_fd(), leaf.as_ptr(), 0o777) };
+    let rc = unsafe { libc::mkdirat(dir.as_raw_fd(), leaf.as_ptr(), mode as libc::mode_t) };
+    if rc != 0 {
+        return Err(io_to_fs(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Set `mode` on the directory behind an open handle, through the
+/// handle itself (`fchmod`): no path lookup, so the change lands on the
+/// exact entry this request opened even if its leaf was swapped since.
+fn chmod_dir_handle(dir: &std::fs::File, mode: u32) -> FsResult<()> {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: `dir` is a live directory descriptor for the call.
+    let rc = unsafe { libc::fchmod(dir.as_raw_fd(), mode as libc::mode_t) };
     if rc != 0 {
         return Err(io_to_fs(std::io::Error::last_os_error()));
     }
@@ -2730,17 +2809,32 @@ fn open_dir_at(dir: &std::fs::File, name: &str) -> FsResult<std::fs::File> {
 
 /// Rename `src_leaf` inside `src_dir` onto `dst_leaf` inside
 /// `dst_dir` through both open handles, never overwriting an entry
-/// already at the destination. Prefers `renameat2(RENAME_NOREPLACE)`
-/// so the move is atomic; mounts that reject it fall back to a
-/// checked `renameat` after confirming the destination leaf is free,
-/// the same fallback `crate::files::try_rename_move` uses by path.
+/// already at the destination. Only an atomic
+/// `renameat2(RENAME_NOREPLACE)` is acceptable here: publication and
+/// rollback renames move a verified staging tree, and a checked plain
+/// `renameat` fallback would silently overwrite an empty destination
+/// directory created between the check and the rename. A mount that
+/// rejects the atomic move (EINVAL/ENOSYS/EOPNOTSUPP) therefore fails
+/// closed instead of falling back.
 fn rename_at_noreplace(
     src_dir: &std::fs::File,
     src_leaf: &str,
     dst_dir: &std::fs::File,
     dst_leaf: &str,
 ) -> FsResult<()> {
-    use std::os::unix::io::AsRawFd;
+    rename_at_noreplace_with(src_dir, src_leaf, dst_dir, dst_leaf, renameat2_noreplace)
+}
+
+fn rename_at_noreplace_with<F>(
+    src_dir: &std::fs::File,
+    src_leaf: &str,
+    dst_dir: &std::fs::File,
+    dst_leaf: &str,
+    attempt: F,
+) -> FsResult<()>
+where
+    F: Fn(&std::fs::File, &str, &std::fs::File, &str) -> FsResult<()>,
+{
     if src_leaf.is_empty()
         || src_leaf.contains('/')
         || dst_leaf.is_empty()
@@ -2748,50 +2842,53 @@ fn rename_at_noreplace(
     {
         return Err(FsError::GeneralFailure);
     }
+    attempt(src_dir, src_leaf, dst_dir, dst_leaf)
+}
+
+/// The one atomic no-overwrite rename between two directory handles.
+/// Every failure -- a taken destination included, and a mount that
+/// cannot do `RENAME_NOREPLACE` at all -- is the answer: there is no
+/// checked fallback, because the gap between a check and a plain
+/// rename is exactly where a concurrent writer's entry would be
+/// silently overwritten.
+#[cfg(target_os = "linux")]
+fn renameat2_noreplace(
+    src_dir: &std::fs::File,
+    src_leaf: &str,
+    dst_dir: &std::fs::File,
+    dst_leaf: &str,
+) -> FsResult<()> {
+    use std::os::unix::io::AsRawFd;
     let src = CString::new(src_leaf.as_bytes()).map_err(|_| FsError::GeneralFailure)?;
     let dst = CString::new(dst_leaf.as_bytes()).map_err(|_| FsError::GeneralFailure)?;
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: both leaves are NUL-terminated single names and both
-        // descriptors are live directory descriptors for the call.
-        let rc = unsafe {
-            libc::syscall(
-                libc::SYS_renameat2,
-                src_dir.as_raw_fd(),
-                src.as_ptr(),
-                dst_dir.as_raw_fd(),
-                dst.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        };
-        if rc == 0 {
-            return Ok(());
-        }
-        let err = std::io::Error::last_os_error();
-        // Mounts that cannot do a no-replace renameat2 say so with
-        // EINVAL/ENOSYS/EOPNOTSUPP; anything else (a taken destination
-        // included) is the answer.
-        if !matches!(err.raw_os_error(), Some(22 | 38 | 45 | 95)) {
-            return Err(io_to_fs(err));
-        }
-    }
-    if entry_identity_at_in(dst_dir, dst_leaf).is_some() {
-        return Err(FsError::Exists);
-    }
     // SAFETY: both leaves are NUL-terminated single names and both
     // descriptors are live directory descriptors for the call.
     let rc = unsafe {
-        libc::renameat(
+        libc::syscall(
+            libc::SYS_renameat2,
             src_dir.as_raw_fd(),
             src.as_ptr(),
             dst_dir.as_raw_fd(),
             dst.as_ptr(),
+            libc::RENAME_NOREPLACE,
         )
     };
-    if rc != 0 {
-        return Err(io_to_fs(std::io::Error::last_os_error()));
+    if rc == 0 {
+        return Ok(());
     }
-    Ok(())
+    Err(io_to_fs(std::io::Error::last_os_error()))
+}
+
+/// Without `renameat2` there is no atomic no-overwrite directory
+/// rename between handles, so publication and rollback fail closed.
+#[cfg(not(target_os = "linux"))]
+fn renameat2_noreplace(
+    _src_dir: &std::fs::File,
+    _src_leaf: &str,
+    _dst_dir: &std::fs::File,
+    _dst_leaf: &str,
+) -> FsResult<()> {
+    Err(FsError::GeneralFailure)
 }
 
 /// Remove `leaf` inside `parent` with `rmdir`, for a leaf this request
@@ -2878,21 +2975,31 @@ fn dir_is_empty_checked(dir: &std::fs::File) -> Option<bool> {
 /// directory replaced in the gap between a `mkdirat` and a separate
 /// `openat` there would have its replacement captured by the open --
 /// and later published or recursively deleted as if it were ours.
-/// Instead the directory is created and opened inside a fresh holder
-/// directory in `dir`, then renamed out to `name` with one atomic
-/// no-overwrite rename between the handles. The holder's leaf carries
+/// Instead the directory is created and opened inside a fresh staging
+/// sandbox in `dir`, then renamed out to `name` with one atomic
+/// no-overwrite rename between the handles. The sandbox leaf carries
 /// a fresh random id under the same Luna namespace as `name`, so it
-/// is hidden from listings and refused by path: no other Luna request
-/// can address inside it, and the new entry cannot be replaced while
-/// it is being created there. The handle returned is the one opened
-/// inside the holder, so its identity is this request's own entry
-/// wherever the rename then puts it.
+/// is hidden from listings and refused by path, and the sandbox
+/// itself is protected: created owner-only (mode 0700, then
+/// `fchmod` to 0700 through its handle and confirmed where the
+/// filesystem enforces modes), captured only when the handle is the
+/// entry just statted by name -- same identity, a directory owned by
+/// this process. A replacement swapped into the sandbox leaf in the
+/// mkdir-to-open gap is therefore refused, not trusted, and once
+/// captured and owner-only no other writer can create, list or
+/// replace entries inside the sandbox, so the directory created
+/// there (likewise identity-checked across its own open) cannot be
+/// replaced while it is being created. The handle returned is the
+/// one opened inside the sandbox, so its identity is this request's
+/// own entry wherever the rename then puts it.
 ///
-/// Every partial failure unwinds what was created: if the mkdir
-/// succeeds and the open fails (for example `EMFILE`), the empty
-/// directory is removed through the holder handle before returning,
-/// and the holder itself is removed through `dir`, so a failed call
-/// leaves nothing on disk.
+/// Every partial failure unwinds what was created, each removal
+/// verified against the identity captured for that entry: if an open
+/// fails (for example `EMFILE`), the empty directory is removed
+/// through the sandbox handle before returning, and the sandbox
+/// itself is removed through `dir`, so a failed call leaves nothing
+/// of this request on disk (a foreign replacement at a leaf is
+/// preserved, never removed as if it were ours).
 fn mkdir_at_open(dir: &std::fs::File, name: &str) -> FsResult<std::fs::File> {
     mkdir_at_open_with(dir, name, open_dir_at)
 }
@@ -2904,58 +3011,126 @@ where
     if name.is_empty() || name.contains('/') {
         return Err(FsError::GeneralFailure);
     }
-    let holder_leaf = format!("{name}-hold.{}", crate::private::new_id());
-    if holder_leaf.len() > 255 {
+    let sandbox_leaf = format!("{name}-hold.{}", crate::private::new_id());
+    if sandbox_leaf.len() > 255 {
         return Err(FsError::GeneralFailure);
     }
-    mkdir_at(dir, &holder_leaf)?;
-    let holder = match open(dir, &holder_leaf) {
-        Ok(holder) => holder,
+    mkdir_at_mode(dir, &sandbox_leaf, 0o700)?;
+    // Capture the sandbox entry by name immediately, before opening
+    // it: the handle is trusted only when `fstat` on it still names
+    // this exact entry, so a replacement swapped in during the
+    // mkdir-to-open gap is refused instead of built inside. The
+    // owned-by-this-process check on the captured entry likewise
+    // refuses a replacement by another writer in the sliver before
+    // this stat.
+    let sandbox_details = entry_details_at_in(dir, &sandbox_leaf);
+    let sandbox = match open(dir, &sandbox_leaf) {
+        Ok(sandbox) => sandbox,
         Err(e) => {
-            let _ = remove_created_empty_dir(dir, &holder_leaf);
+            if let Some(details) = &sandbox_details {
+                let _ = remove_empty_dir_at_verified(dir, &sandbox_leaf, Some(details.identity));
+            }
             return Err(e);
         }
     };
-    // The holder was empty at its mkdir, moments ago. A holder that
-    // is not empty now is not the directory this request created, so
-    // refuse rather than build inside a replacement; its contents
-    // are not this request's to remove.
-    match dir_is_empty_checked(&holder) {
+    let sandbox_identity = sandbox_details.as_ref().map(|details| details.identity);
+    // The captured handle must be the entry statted above (identity),
+    // a directory, and owned by this process (uid): a replacement by
+    // another writer in the mkdir-to-open gap fails one of these,
+    // while our own sandbox passes all of them on every filesystem,
+    // including ones that synthesize modes (exFAT/FAT mounts report
+    // mount-mask modes no `fchmod` can narrow).
+    let captured_ours = sandbox_identity.is_some()
+        && identity_of_handle(&sandbox) == sandbox_identity
+        && sandbox_details
+            .as_ref()
+            .is_some_and(|details| details.is_dir && details.uid == unsafe { libc::geteuid() });
+    if !captured_ours {
+        tracing::warn!(sandbox = %sandbox_leaf, "a fresh staging sandbox was replaced in the mkdir-to-open gap; refusing to create inside it");
+        if let Some(expected) = sandbox_identity {
+            let _ = remove_empty_dir_at_verified(dir, &sandbox_leaf, Some(expected));
+        }
+        return Err(FsError::GeneralFailure);
+    }
+    // Put the sandbox owner-only through its own handle before the
+    // first entry is created inside it, and confirm that took. Where
+    // the filesystem enforces modes (ext4 and friends) this is what
+    // stops other writers reaching inside the sandbox at all; where
+    // it cannot (exFAT/FAT synthesize their modes) the identity
+    // checks above and below are the guard that remains, so a failed
+    // confirmation warns instead of failing the create.
+    let protected = chmod_dir_handle(&sandbox, 0o700).is_ok()
+        && handle_is_private_sandbox(&sandbox, sandbox_identity);
+    if !protected {
+        tracing::warn!(sandbox = %sandbox_leaf, "a fresh staging sandbox is not owner-only on this filesystem; relying on its identity checks");
+    }
+    // The sandbox was empty at its mkdir, moments ago, and no other
+    // writer can add to it now. A sandbox that is not empty is not
+    // the directory this request created, so refuse rather than
+    // build inside a replacement; its contents are not this
+    // request's to remove.
+    match dir_is_empty_checked(&sandbox) {
         Some(true) => {}
         Some(false) => {
-            tracing::warn!(holder = %holder_leaf, "a fresh holder directory is not empty; refusing to create inside it");
+            tracing::warn!(sandbox = %sandbox_leaf, "a fresh staging sandbox is not empty; refusing to create inside it");
             return Err(FsError::GeneralFailure);
         }
         None => {
-            let _ = remove_created_empty_dir(dir, &holder_leaf);
+            let _ = remove_empty_dir_at_verified(dir, &sandbox_leaf, sandbox_identity);
             return Err(FsError::GeneralFailure);
         }
     }
-    if let Err(e) = mkdir_at(&holder, name) {
-        let _ = remove_created_empty_dir(dir, &holder_leaf);
+    if let Err(e) = mkdir_at(&sandbox, name) {
+        let _ = remove_empty_dir_at_verified(dir, &sandbox_leaf, sandbox_identity);
         return Err(e);
     }
-    let staged = match open(&holder, name) {
+    let child_details = entry_details_at_in(&sandbox, name);
+    let staged = match open(&sandbox, name) {
         Ok(staged) => staged,
         Err(e) => {
             // Partial creation: the mkdir landed but the open did
             // not, so nothing records this directory anywhere. It is
-            // still empty inside the holder; remove it (and the
-            // holder) before returning instead of leaving an
+            // still empty inside the sandbox; remove it (and the
+            // sandbox) before returning instead of leaving an
             // unrecorded directory on disk.
-            let _ = remove_created_empty_dir(&holder, name);
-            let _ = remove_created_empty_dir(dir, &holder_leaf);
+            if let Some(details) = &child_details {
+                let _ = remove_empty_dir_at_verified(&sandbox, name, Some(details.identity));
+            }
+            let _ = remove_empty_dir_at_verified(dir, &sandbox_leaf, sandbox_identity);
             return Err(e);
         }
     };
-    match rename_at_noreplace(&holder, name, dir, name) {
+    let child_identity = child_details.as_ref().map(|details| details.identity);
+    if child_identity.is_none() || identity_of_handle(&staged) != child_identity {
+        // The open captured a replacement, not the directory just
+        // created inside the sandbox: refuse, and leave that leaf
+        // exactly as found.
+        tracing::warn!(sandbox = %sandbox_leaf, "a directory created in a fresh staging sandbox was replaced before it was opened; refusing to use it");
+        let _ = remove_empty_dir_at_verified(dir, &sandbox_leaf, sandbox_identity);
+        return Err(FsError::GeneralFailure);
+    }
+    match dir_is_empty_checked(&staged) {
+        Some(true) => {}
+        Some(false) => {
+            tracing::warn!(sandbox = %sandbox_leaf, "a directory created in a fresh staging sandbox is not empty; refusing to use it");
+            let _ = remove_tree_at_verified(&sandbox, name, child_identity);
+            let _ = remove_empty_dir_at_verified(dir, &sandbox_leaf, sandbox_identity);
+            return Err(FsError::GeneralFailure);
+        }
+        None => {
+            let _ = remove_tree_at_verified(&sandbox, name, child_identity);
+            let _ = remove_empty_dir_at_verified(dir, &sandbox_leaf, sandbox_identity);
+            return Err(FsError::GeneralFailure);
+        }
+    }
+    match rename_at_noreplace(&sandbox, name, dir, name) {
         Ok(()) => {
-            let _ = remove_created_empty_dir(dir, &holder_leaf);
+            let _ = remove_empty_dir_at_verified(dir, &sandbox_leaf, sandbox_identity);
             Ok(staged)
         }
         Err(e) => {
-            let _ = remove_tree_at_verified(&holder, name, identity_of_handle(&staged));
-            let _ = remove_created_empty_dir(dir, &holder_leaf);
+            let _ = remove_tree_at_verified(&sandbox, name, child_identity);
+            let _ = remove_empty_dir_at_verified(dir, &sandbox_leaf, sandbox_identity);
             Err(e)
         }
     }
@@ -4108,6 +4283,22 @@ impl DavFileSystem for GrantFs {
                         Ok(handle) => handle,
                         Err(e) => return Err(e),
                     };
+                // The holder lives beside the destination for the
+                // whole copy and the staging tree is sealed into it at
+                // publish: put it owner-only through its own handle so
+                // no other writer can create, list or replace entries
+                // inside it while the tree sits there. On a filesystem
+                // that synthesizes modes (exFAT/FAT) the confirmation
+                // cannot pass; the identity checks at sealing and
+                // publishing remain the guard there.
+                if chmod_dir_handle(&staging_holder_handle, 0o700).is_err()
+                    || !handle_is_private_sandbox(
+                        &staging_holder_handle,
+                        identity_of_handle(&staging_holder_handle),
+                    )
+                {
+                    tracing::warn!(dest = %rel, "the folder COPY staging holder is not owner-only on this filesystem; relying on its identity checks");
+                }
                 // Create the root through that same handle, not by path:
                 // a concurrent replacement of the parent between the open
                 // and a by-path create would put the tree in the
@@ -4119,13 +4310,36 @@ impl DavFileSystem for GrantFs {
                     Err(e) => {
                         // Partial creation cleans up after itself (the
                         // created directory and, for a private root, its
-                        // registry row are gone before the error returns);
-                        // remove the empty holder as well, so a failed
-                        // root create leaves nothing of this request on
-                        // disk. The original folder was never moved; the
-                        // buffered walk stays pending for teardown to
-                        // discard.
-                        let _ = remove_created_empty_dir(&staging_parent, &staging_holder_leaf);
+                        // registry row are gone before the error returns,
+                        // rolled back through the connection that
+                        // inserted the row); remove the empty holder as
+                        // well, so a failed root create leaves nothing
+                        // of this request on disk. The original folder
+                        // was never moved; the buffered walk stays
+                        // pending for teardown to discard.
+                        let _ = remove_empty_dir_at_verified(
+                            &staging_parent,
+                            &staging_holder_leaf,
+                            identity_of_handle(&staging_holder_handle),
+                        );
+                        // A rollback that still failed (for example
+                        // `EMFILE` while the parent and holder
+                        // descriptors above were live) gets one more
+                        // attempt with those descriptors released: the
+                        // tracked staging rows are removed by id only
+                        // after both handles drop here, and a failure
+                        // is reported, never swallowed.
+                        drop(staging_holder_handle);
+                        drop(staging_parent);
+                        let tracked_ids = staging_row_ids
+                            .lock()
+                            .map(|ids| ids.clone())
+                            .unwrap_or_default();
+                        if let Err(cleanup_err) =
+                            crate::private::remove_by_ids(&self.inner.root, &tracked_ids)
+                        {
+                            tracing::warn!(error = ?cleanup_err, dest = %rel, "could not remove staging rows after a failed staging root create");
+                        }
                         return Err(e);
                     }
                 };
@@ -4185,7 +4399,18 @@ impl DavFileSystem for GrantFs {
                             .lock()
                             .map(|ids| ids.clone())
                             .unwrap_or_default();
-                        let _ = crate::private::remove_by_ids(&self.inner.root, &ids);
+                        // Release the staging descriptors before
+                        // reopening the drive database for the row
+                        // removal, and report a failure instead of
+                        // swallowing it.
+                        drop(staging_root);
+                        drop(staging_holder);
+                        drop(staging_parent);
+                        if let Err(cleanup_err) =
+                            crate::private::remove_by_ids(&self.inner.root, &ids)
+                        {
+                            tracing::warn!(error = ?cleanup_err, dest = %rel, "could not remove staging rows while discarding an unrecorded staging tree");
+                        }
                         return Err(FsError::GeneralFailure);
                     }
                 }
@@ -7858,6 +8083,178 @@ mod tests {
             parent_names(&fx),
             Vec::<String>::new(),
             "the holder whose open failed is removed as well"
+        );
+    }
+
+    /// The staging sandbox itself is captured identity-checked: a
+    /// concurrent writer replacing the fresh sandbox leaf in the
+    /// mkdir-to-open gap (here, inside the stand-in opener, exactly
+    /// where the gap is) with another empty directory must be
+    /// refused, not built inside -- the replacement is preserved at
+    /// the leaf, the original sandbox stays aside, and no directory
+    /// is created at the requested leaf.
+    #[test]
+    fn mkdir_at_open_refuses_a_sandbox_replaced_in_the_mkdir_open_gap() {
+        let fx = fixture();
+        std::fs::create_dir(fx.root.join("parent")).unwrap();
+        let parent_handle = open_temp_dir(&fx.root.join("parent")).unwrap();
+        let parent_path = fx.root.join("parent");
+
+        let replace_sandbox = move |dir: &std::fs::File, name: &str| -> FsResult<std::fs::File> {
+            if name.contains("-hold.") {
+                // The writer in the gap: the fresh sandbox is renamed
+                // aside (so its inode cannot be reused) and an empty
+                // replacement takes its leaf before the open runs.
+                std::fs::rename(parent_path.join(name), parent_path.join("aside-sandbox")).unwrap();
+                std::fs::create_dir(parent_path.join(name)).unwrap();
+            }
+            open_dir_at(dir, name)
+        };
+        assert!(
+            mkdir_at_open_with(&parent_handle, "staging-leaf", replace_sandbox).is_err(),
+            "a sandbox replaced in the mkdir-to-open gap is refused"
+        );
+
+        assert!(
+            !fx.root.join("parent/staging-leaf").exists(),
+            "nothing was created at the requested leaf"
+        );
+        assert!(
+            fx.root.join("parent/aside-sandbox").is_dir(),
+            "the original sandbox is preserved aside"
+        );
+        let names: Vec<String> = std::fs::read_dir(fx.root.join("parent"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let replacement = names
+            .iter()
+            .find(|name| name.contains("-hold."))
+            .expect("the replacement sandbox leaf is preserved");
+        let replacement_path = fx.root.join("parent").join(replacement);
+        assert!(
+            replacement_path.is_dir()
+                && std::fs::read_dir(&replacement_path)
+                    .unwrap()
+                    .next()
+                    .is_none(),
+            "the replacement empty directory is preserved untouched at the leaf"
+        );
+    }
+
+    /// A mount that rejects the atomic no-overwrite rename fails
+    /// closed: no checked plain-rename fallback runs, so an empty
+    /// destination directory created during the attempt is preserved
+    /// (not silently overwritten by the source) and the source stays
+    /// where it was. The rejection is forced with a stand-in attempt
+    /// that creates the destination and then reports the mount's
+    /// EOPNOTSUPP, the race the old fallback lost.
+    #[test]
+    fn rename_at_noreplace_fails_closed_when_the_atomic_move_is_rejected() {
+        let fx = fixture();
+        std::fs::create_dir(fx.root.join("parent")).unwrap();
+        std::fs::create_dir(fx.root.join("parent/source")).unwrap();
+        let parent_handle = open_temp_dir(&fx.root.join("parent")).unwrap();
+        let parent_path = fx.root.join("parent");
+        let source_identity = entry_identity_at_in(&parent_handle, "source");
+
+        let rejected = move |_src_dir: &std::fs::File,
+                             _src_leaf: &str,
+                             _dst_dir: &std::fs::File,
+                             dst_leaf: &str|
+              -> FsResult<()> {
+            std::fs::create_dir(parent_path.join(dst_leaf)).unwrap();
+            Err(io_to_fs(std::io::Error::from_raw_os_error(95)))
+        };
+        assert!(
+            rename_at_noreplace_with(&parent_handle, "source", &parent_handle, "dest", rejected)
+                .is_err(),
+            "a rejected atomic move is reported, not fallen back from"
+        );
+        assert_eq!(
+            entry_identity_at_in(&parent_handle, "source"),
+            source_identity,
+            "the source stays put when the atomic move is rejected"
+        );
+        let dest_identity = entry_identity_at_in(&parent_handle, "dest");
+        assert!(
+            dest_identity.is_some() && dest_identity != source_identity,
+            "the empty destination created during the attempt is preserved as its own entry"
+        );
+
+        // The real atomic move still refuses a taken destination and
+        // leaves both entries alone.
+        std::fs::create_dir(fx.root.join("parent/other")).unwrap();
+        assert_eq!(
+            rename_at_noreplace(&parent_handle, "other", &parent_handle, "dest").unwrap_err(),
+            FsError::Exists,
+            "the atomic move never overwrites a taken destination"
+        );
+        assert_eq!(
+            entry_identity_at_in(&parent_handle, "dest"),
+            dest_identity,
+            "the taken destination is untouched by the refused move"
+        );
+        assert!(entry_identity_at_in(&parent_handle, "other").is_some());
+    }
+
+    /// A private staging root whose mkdir fails (here: a read-only
+    /// destination parent, forced for a non-root test process) rolls
+    /// its registry row back instead of leaving a row with no
+    /// directory behind. The rollback runs through the connection
+    /// that inserted the row, so it needs no new database open.
+    #[test]
+    fn grantfs_failed_private_staging_root_removes_its_row() {
+        let fx = fixture();
+        {
+            let conn = fx.db.lock().unwrap();
+            crate::db::insert_user(&conn, "admin-1", "admin", "Admin", "hash", "admin").unwrap();
+            crate::db::insert_user(&conn, "sam", "sam", "Sam", "hash", "user").unwrap();
+            std::fs::create_dir_all(fx.root.join("src")).unwrap();
+            crate::files::mkdir_as(&conn, &fx.drive_id, "src/secret", Some("sam")).unwrap();
+        }
+        std::fs::create_dir(fx.root.join("parent")).unwrap();
+        let parent_handle = open_temp_dir(&fx.root.join("parent")).unwrap();
+        let mut inner = JailedFs::new(&fx.root);
+        inner.actor = Some("admin-1".into());
+        inner.copy = Some(("src/secret".into(), "parent/staging-leaf".into()));
+        inner.staging_root = Some("parent/staging-leaf".into());
+        inner.staging_row_ids = Some(Arc::new(Mutex::new(BTreeSet::new())));
+
+        // Root bypasses directory permissions, so a read-only parent
+        // can only force the mkdir failure for a non-root process.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            &fx.root.join("parent"),
+            std::fs::Permissions::from_mode(0o555),
+        )
+        .unwrap();
+        let result =
+            inner.create_staging_dir_at(&parent_handle, "parent/staging-leaf", "staging-leaf");
+        std::fs::set_permissions(
+            &fx.root.join("parent"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        assert!(
+            result.is_err(),
+            "the staging root mkdir fails in a read-only folder"
+        );
+        assert!(
+            crate::private::item_at(&fx.root, "parent/staging-leaf").is_none(),
+            "the failed private staging row was rolled back"
+        );
+        assert!(
+            crate::private::under(&fx.root, "parent").is_empty(),
+            "no private row is left under the parent"
+        );
+        assert!(
+            crate::private::item_at(&fx.root, "src/secret").is_some(),
+            "the source private folder is untouched"
         );
     }
 
