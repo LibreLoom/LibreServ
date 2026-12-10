@@ -1206,12 +1206,37 @@ pub fn remove(root: &Path, path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Remove the rows with `ids`, wherever each row currently sits, in one
+/// transaction. The cache update runs under the same registry write lock
+/// that spans the transaction, so a rename re-keying a row cannot land
+/// between the database delete and the cache drop, and callers holding
+/// the shared index lock (as folder COPY cleanup does) never clone or
+/// scan the whole registry once per id.
+pub fn remove_by_ids(root: &Path, ids: &std::collections::BTreeSet<String>) -> anyhow::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let Some(s) = shared(root) else {
+        return Ok(());
+    };
+    let mut conn = crate::drives::drive_db::open(root)?;
+    let mut g = s
+        .write()
+        .map_err(|_| anyhow::anyhow!("private items lock poisoned"))?;
+    let tx = conn.transaction()?;
+    for id in ids {
+        tx.execute("DELETE FROM private_items WHERE id = ?1", params![id])?;
+    }
+    tx.commit()?;
+    g.by_path.retain(|_, item| !ids.contains(&item.id));
+    Ok(())
+}
+
 /// Remove every row at or below `path`.
 pub fn remove_under(root: &Path, path: &str) -> anyhow::Result<()> {
-    for item in under(root, path) {
-        remove(root, &item.path)?;
-    }
-    Ok(())
+    let ids: std::collections::BTreeSet<String> =
+        under(root, path).into_iter().map(|i| i.id).collect();
+    remove_by_ids(root, &ids)
 }
 
 /// Give an ownerless private item (or any, for an Admin) a new owner.
@@ -1381,6 +1406,60 @@ mod tests {
         repath(&root, "a//", "b").unwrap();
         assert!(item_at(&root, "a").is_none());
         assert_eq!(item_at(&root, "b").unwrap().owner, "bob");
+    }
+
+    #[test]
+    fn remove_by_ids_deletes_the_batch_in_one_go_and_keeps_the_rest() {
+        install();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("batch");
+        std::fs::create_dir(&root).unwrap();
+        let prefix = luna_core::marker::pick_prefix(&root).unwrap();
+        crate::drives::drive_db::create(&root, &luna_core::marker::Marker::new("d", "d"), &prefix)
+            .unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+            privatize(&root, name, "alice").unwrap();
+        }
+        let a_id = item_at(&root, "a").unwrap().id;
+        let b_id = item_at(&root, "b").unwrap().id;
+        let c_id = item_at(&root, "c").unwrap().id;
+
+        // An empty batch and an unknown id are both no-ops.
+        remove_by_ids(&root, &std::collections::BTreeSet::new()).unwrap();
+        remove_by_ids(
+            &root,
+            &std::collections::BTreeSet::from(["no-such-id".to_string()]),
+        )
+        .unwrap();
+        assert_eq!(under(&root, "").len(), 3);
+
+        remove_by_ids(
+            &root,
+            &std::collections::BTreeSet::from([a_id.clone(), c_id.clone()]),
+        )
+        .unwrap();
+
+        assert!(
+            item_at(&root, "a").is_none(),
+            "the cached row for a is gone"
+        );
+        assert!(
+            item_at(&root, "c").is_none(),
+            "the cached row for c is gone"
+        );
+        assert_eq!(
+            item_at(&root, "b").map(|i| i.id),
+            Some(b_id.clone()),
+            "a row outside the batch is kept"
+        );
+        assert_ne!(b_id, a_id);
+        assert_ne!(b_id, c_id);
+        let conn = crate::drives::drive_db::open(&root).unwrap();
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM private_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining, 1, "the database rows went with the cache");
     }
 
     fn fixture() -> (tempfile::TempDir, crate::AppState) {
