@@ -2,19 +2,21 @@
   "format": 1,
   "unit": "luna-connect",
   "channel": "stable",
-  "version": "0.0.8",
-  "published": "2026-12-01T05:23:48Z",
-  "notes": "- feat(luna-connect): per-Luna share links with email step-up\n- fix(connect): keep device token kind and status pills on one line\n- feat(luna-connect): send site mail through Nightmail\n- fix(connect): open a normal backup whose packs are in B2\n- fix(connect): give each backup its own card\n- fix(connect): hide the backup list until something is stored\n",
+  "version": "0.0.9",
+  "published": "2026-12-10T23:29:28Z",
+  "seq": 1,
+  "prev": "35602a9b0e0f23289b81938dab8f29c56e19ddfcef7e0692c17f310b9e9a340d",
+  "notes": "- test(ui,connect,luna,ci): match the suite to the shipped behavior\n- fix(luna-connect): clarify legacy tokens and tighten reveal\n- feat(luna-connect): show device tokens after step-up\n- feat(release): migrate luna-connect and the Flatpak watcher to PQ feeds\n- feat(luna): post-quantum feed signing, 24-word phrases, hedged signatures\n- fix(connect): retry a transient mail refusal and keep addresses out of logs\n- fix(connect): page shared records and cool down signup mail\n- test(connect): cover waiting for the auth request before verify\n- fix(connect): wait for the auth request before posting a verify link\n",
   "parts": [
     {
       "name": "server",
       "os": "linux",
       "arch": "amd64",
       "file": "luna-connect-server-linux-amd64",
-      "size": 18829472,
-      "sha256": "859098bcd51a6ef75ea99b5d164bb97a6392f6c71101fdfbe81f3a8c4beaeee2",
+      "size": 18845856,
+      "sha256": "5696ab6911666803c7cc5f98afe25043f1c1a2bc556fe6cdf98341d38920f583",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.8/luna-connect-server-linux-amd64"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.9/luna-connect-server-linux-amd64"
       ]
     },
     {
@@ -22,10 +24,10 @@
       "os": "any",
       "arch": "any",
       "file": "luna-connect-web.tar.gz",
-      "size": 1542308,
-      "sha256": "45cdf177c3ef1e093bd5e778e4280a035d3767c2bdf066e16ec4b071823825d8",
+      "size": 1543136,
+      "sha256": "19cf9e62afd2c0a0936400190989a38bdf4f6cb1095f05d2824e138baae15f18",
       "urls": [
-        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.8/luna-connect-web.tar.gz"
+        "https://gt.plainskill.net/api/packages/LibreLoom/generic/luna-connect/0.0.9/luna-connect-web.tar.gz"
       ]
     }
   ]
