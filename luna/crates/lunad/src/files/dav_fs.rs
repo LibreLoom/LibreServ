@@ -611,6 +611,21 @@ struct DirCopyBackup {
     /// leaf after creation is a different entry from the one this
     /// handle names, so it is neither published nor deleted.
     staging_root: Arc<std::fs::File>,
+    /// Open handle on a holder directory this request created beside
+    /// the staging root, empty while the tree builds. Publishing
+    /// renames the staging root into this holder and verifies it
+    /// there before the destination is flushed, then renames it from
+    /// the holder onto the destination: the holder's reserved random
+    /// name makes its contents unaddressable by any other Luna
+    /// request, so the entry the publishing rename installs cannot
+    /// be swapped in between the identity check and the rename.
+    staging_holder: Arc<std::fs::File>,
+    /// On-disk leaf name of the holder inside `staging_parent`.
+    staging_holder_leaf: String,
+    /// Identity of the holder entry created inside `staging_parent`.
+    /// Publish and discard require this exact entry, through the
+    /// holder handle and at the leaf, before touching the holder.
+    staging_holder_identity: Option<(u64, u64)>,
     /// Identity of the destination's parent folder when the staging
     /// handle was opened. Publish requires the folder at the recorded
     /// parent path to still be this entry: a parent that moved between
@@ -1364,7 +1379,46 @@ impl GrantFs {
                 backup.staging_identity,
             );
         }
+        // Publishing seals the staging root into the holder before it
+        // flushes the destination, so a refused publish can leave the
+        // tree there instead of at the parent leaf. Remove that copy
+        // through the holder handle, verified against the same
+        // captured identity, and never anything else it holds.
+        let held_ours = backup.staging_identity.is_some_and(|expected| {
+            let held = entry_identity_at_in(&backup.staging_holder, &backup.staging_leaf);
+            held == Some(expected) && held == staging_root_identity(backup)
+        });
+        if held_ours {
+            let _ = remove_tree_at_verified(
+                &backup.staging_holder,
+                &backup.staging_leaf,
+                backup.staging_identity,
+            );
+        } else if entry_identity_at_in(&backup.staging_holder, &backup.staging_leaf).is_some() {
+            // The holder holds an entry that is not this request's
+            // staging root (a replacement the seal step refused). Put
+            // it back at the staging leaf, where it was found, so
+            // preserving it does not strand it in the holder; if the
+            // leaf is taken now, leave it in the holder (and leave
+            // the holder) rather than delete a foreign entry.
+            if let Err(e) = rename_at_noreplace(
+                &backup.staging_holder,
+                &backup.staging_leaf,
+                &backup.staging_parent,
+                &backup.staging_leaf,
+            ) {
+                tracing::warn!(error = ?e, dest = %backup.dest_rel, "could not move a foreign staging entry back to its leaf; leaving it in the holder");
+            }
+        }
         self.remove_staging_rows(backup);
+        // The holder itself goes last, and only as the empty entry
+        // this request created: a foreign entry left inside it (above)
+        // makes the removal fail and keeps both in place.
+        let _ = remove_empty_dir_at_verified(
+            &backup.staging_parent,
+            &backup.staging_holder_leaf,
+            backup.staging_holder_identity,
+        );
         if let Some(cache) = &self.cache {
             self.invalidate_for(cache, &backup.staging_rel);
         }
@@ -1531,17 +1585,44 @@ impl GrantFs {
             );
             return false;
         }
-        if entry_identity_at_in(&backup.staging_parent, &backup.staging_leaf) != handle_identity {
+        // The staging root must still be the entry the open handle
+        // names, either at its leaf in the parent or already sealed
+        // into the holder (see `seal_staging_in_holder`): a sealed
+        // tree legitimately no longer sits at the leaf, and whatever
+        // stands there then is not the publishing source.
+        let sealed =
+            entry_identity_at_in(&backup.staging_holder, &backup.staging_leaf) == handle_identity;
+        if !sealed
+            && entry_identity_at_in(&backup.staging_parent, &backup.staging_leaf) != handle_identity
+        {
             tracing::warn!(
                 dest = %backup.dest_rel,
                 "folder COPY staging root changed while staging; refusing to publish"
             );
             return false;
         }
+        // The holder the staging root is sealed into must still be
+        // the exact entry this request created: publishing renames
+        // through it, so a holder swapped in while staging must
+        // refuse here, before anything is flushed or renamed.
+        if backup.staging_holder_identity.is_none()
+            || identity_of_handle(&backup.staging_holder) != backup.staging_holder_identity
+            || entry_identity_at_in(&backup.staging_parent, &backup.staging_holder_leaf)
+                != backup.staging_holder_identity
+        {
+            tracing::warn!(
+                dest = %backup.dest_rel,
+                "folder COPY staging holder changed while staging; refusing to publish"
+            );
+            return false;
+        }
+        // A sealed tree is verified inside the holder above instead:
+        // its recorded path legitimately names nothing (or a foreign
+        // replacement) once the rename into the holder has landed.
         let at_staging_disk = std::fs::symlink_metadata(&backup.staging_disk)
             .ok()
             .map(|meta| crate::files::entry_identity(&meta));
-        if at_staging_disk != handle_identity {
+        if !sealed && at_staging_disk != handle_identity {
             tracing::warn!(
                 dest = %backup.dest_rel,
                 "folder COPY staging tree is not at its recorded path; refusing to publish"
@@ -1551,14 +1632,76 @@ impl GrantFs {
         true
     }
 
+    /// Seal the staging root into the request's holder directory:
+    /// rename it from its leaf in the destination's parent into the
+    /// holder (one no-overwrite rename between the two handles), then
+    /// verify the entry inside the holder is still the exact staging
+    /// root this request created. Publishing calls this before it
+    /// flushes the destination to Trash and renames the tree onto the
+    /// destination from the holder, so the source of that rename is
+    /// under request control through the whole publish: its holder
+    /// name is reserved and random, hidden from listings and refused
+    /// by path, so no other Luna request can swap the entry between
+    /// the verification here and the publishing rename. A replacement
+    /// swapped in at the staging leaf before the seal is moved into
+    /// the holder by the rename and caught by the verification --
+    /// before the destination is touched -- then moved back to the
+    /// leaf it was found at, preserved. Already sealed (the entry is
+    /// in the holder and the leaf is not ours) counts as sealed, so
+    /// the step is idempotent.
+    fn seal_staging_in_holder(&self, backup: &DirCopyBackup) -> bool {
+        let Some(expected) = backup.staging_identity else {
+            tracing::warn!(
+                dest = %backup.dest_rel,
+                "folder COPY staging root identity was not captured; refusing to publish"
+            );
+            return false;
+        };
+        let held = entry_identity_at_in(&backup.staging_holder, &backup.staging_leaf);
+        if held == Some(expected) && held == staging_root_identity(backup) {
+            return true;
+        }
+        if let Err(e) = rename_at_noreplace(
+            &backup.staging_parent,
+            &backup.staging_leaf,
+            &backup.staging_holder,
+            &backup.staging_leaf,
+        ) {
+            tracing::warn!(error = ?e, dest = %backup.dest_rel, "could not seal a folder COPY staging tree in its holder");
+            return false;
+        }
+        let held = entry_identity_at_in(&backup.staging_holder, &backup.staging_leaf);
+        if held == Some(expected) && held == staging_root_identity(backup) {
+            return true;
+        }
+        tracing::warn!(
+            dest = %backup.dest_rel,
+            "folder COPY staging root changed before sealing; refusing to publish"
+        );
+        // The entry just sealed in is a replacement, not this
+        // request's tree. Move it back to the leaf it came from so
+        // refusing to publish neither installs nor deletes it.
+        if let Err(e) = rename_at_noreplace(
+            &backup.staging_holder,
+            &backup.staging_leaf,
+            &backup.staging_parent,
+            &backup.staging_leaf,
+        ) {
+            tracing::warn!(error = ?e, dest = %backup.dest_rel, "could not move a replacement staging entry back to its leaf");
+        }
+        false
+    }
+
     /// Publish a completed staging tree, under one DB lock: verify the
-    /// destination is still the entry staging began over, flush
-    /// dav-server's buffered walk to Trash (grants deferred), rename the
-    /// staging tree onto the destination with a no-overwrite move,
-    /// re-key the copied private rows from the staging paths to the
-    /// destination, and only then revoke the replaced folder's shares. A
-    /// failed re-key is a failed publish: the copied tree goes back under
-    /// its staging name and the original folder is restored from Trash.
+    /// destination is still the entry staging began over, seal the
+    /// staging tree into the request's holder, flush dav-server's
+    /// buffered walk to Trash (grants deferred), rename the sealed
+    /// tree from the holder onto the destination with a no-overwrite
+    /// move, re-key the copied private rows from the staging paths to
+    /// the destination, and only then revoke the replaced folder's
+    /// shares. A failed re-key is a failed publish: the copied tree
+    /// goes back into the holder under its staging name and the
+    /// original folder is restored from Trash.
     /// Other Luna writers install under the same lock, so none can fill
     /// the destination between the Trash move and the rename. Returns
     /// false when publishing refused -- the caller then discards the
@@ -1607,40 +1750,68 @@ impl GrantFs {
                 return false;
             }
         }
+        // Seal the staging root into the holder before the destination
+        // is flushed to Trash. From here to the publishing rename the
+        // source sits in the holder -- unaddressable by any other Luna
+        // request -- so a replacement swapped in at the staging leaf
+        // while the destination flush runs can no longer be the entry
+        // the rename installs, and the original folder can always be
+        // restored from Trash into the freed destination.
+        let dest_disk = self.dir_copy_dest_disk(backup);
+        let Some(dest_leaf) = dest_disk
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_string)
+        else {
+            tracing::warn!(dest = %backup.dest_rel, "folder COPY destination has no leaf name");
+            return false;
+        };
+        if !self.seal_staging_in_holder(backup) {
+            return false;
+        }
         let moved = match self
             .flush_pending_under_with_conn_deferring_revoke(&conn, &backup.dest_rel)
         {
             Ok(moved) => moved,
             Err(e) => {
                 tracing::warn!(error = ?e, dest = %backup.dest_rel, "could not clear a folder COPY destination");
+                // The staging tree is sealed in the holder; the caller
+                // discards it from there.
                 return false;
             }
         };
-        let dest_disk = self.dir_copy_dest_disk(backup);
-        let renamed = disk_paths_equal(&backup.staging_disk, &dest_disk)
-            || match crate::files::try_rename_move(&backup.staging_disk, &dest_disk) {
-                Ok(true) => true,
-                Ok(false) => {
-                    tracing::warn!(dest = %backup.dest_rel, "folder COPY staging tree is on another filesystem");
-                    false
-                }
-                Err(e) => {
-                    tracing::warn!(error = ?e, dest = %backup.dest_rel, "could not publish a folder COPY staging tree");
-                    false
-                }
-            };
+        // The publishing rename, from the holder handle to the
+        // destination parent handle: the entry it installs is the one
+        // verified inside the holder, because nothing else can put an
+        // entry there. The equal-paths case (a private staging root
+        // already carrying its destination disk name) takes the same
+        // rename: sealing freed that leaf, and the rename puts the
+        // verified entry straight back under it.
+        let renamed = match rename_at_noreplace(
+            &backup.staging_holder,
+            &backup.staging_leaf,
+            &backup.staging_parent,
+            &dest_leaf,
+        ) {
+            Ok(()) => {
+                let _ = backup.staging_parent.sync_all();
+                let _ = backup.staging_holder.sync_all();
+                true
+            }
+            Err(e) => {
+                tracing::warn!(error = ?e, dest = %backup.dest_rel, "could not publish a folder COPY staging tree");
+                false
+            }
+        };
         if !renamed {
             self.restore_destination(&conn, &moved);
             return false;
         }
         // The entry at the destination must still be the staging root
-        // verified above, including when the rename was skipped because
-        // the staging and destination disk paths were already equal. A
-        // missing captured identity never matches a missing entry here
-        // either: two `None`s are not a published tree.
-        let published_identity = std::fs::symlink_metadata(&dest_disk)
-            .ok()
-            .map(|meta| crate::files::entry_identity(&meta));
+        // sealed and verified above. A missing captured identity
+        // never matches a missing entry here either: two `None`s are
+        // not a published tree.
+        let published_identity = entry_identity_at_in(&backup.staging_parent, &dest_leaf);
         if backup.staging_identity.is_none()
             || published_identity != backup.staging_identity
             || published_identity != staging_root_identity(backup)
@@ -1649,10 +1820,10 @@ impl GrantFs {
                 dest = %backup.dest_rel,
                 "folder COPY staging tree is not at its destination after the rename; refusing to publish"
             );
-            // Whatever sits at `dest_disk` now is not the verified
-            // staging entry, so it is never moved back over the staging
-            // path. The caller discards the staging tree through its
-            // parent handle.
+            // Whatever sits at the destination leaf now is not the
+            // verified staging entry, so it is never moved back over
+            // the staging path. The caller discards the staging tree
+            // through its handles.
             self.restore_destination(&conn, &moved);
             return false;
         }
@@ -1663,19 +1834,24 @@ impl GrantFs {
             // The re-key is part of publishing, not a follow-up: reporting
             // success here would leave the copied private entries keyed
             // under the staging paths (unreachable) while the original
-            // folder sits in Trash. Move the published tree back under its
-            // staging name when it moved at all, put the original folder
-            // back with its shares still deferred, and let the caller
-            // discard the staging tree unpublished.
-            if !disk_paths_equal(&dest_disk, &backup.staging_disk) {
-                match crate::files::try_rename_move(&dest_disk, &backup.staging_disk) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        tracing::warn!(dest = %backup.dest_rel, "folder COPY staging tree is on another filesystem; could not move it back after a failed private re-key");
+            // folder sits in Trash. Move the published tree back into
+            // the holder under its staging name, put the original
+            // folder back with its shares still deferred, and let the
+            // caller discard the staging tree unpublished.
+            match rename_at_noreplace(
+                &backup.staging_parent,
+                &dest_leaf,
+                &backup.staging_holder,
+                &backup.staging_leaf,
+            ) {
+                Ok(()) => {
+                    let held = entry_identity_at_in(&backup.staging_holder, &backup.staging_leaf);
+                    if held != backup.staging_identity {
+                        tracing::warn!(dest = %backup.dest_rel, "the entry moved back after a failed private re-key is not the staging entry");
                     }
-                    Err(move_err) => {
-                        tracing::warn!(error = ?move_err, dest = %backup.dest_rel, "could not move a folder COPY staging tree back after a failed private re-key");
-                    }
+                }
+                Err(move_err) => {
+                    tracing::warn!(error = ?move_err, dest = %backup.dest_rel, "could not move a folder COPY staging tree back after a failed private re-key");
                 }
             }
             self.restore_destination(&conn, &moved);
@@ -1684,6 +1860,13 @@ impl GrantFs {
         if !moved.is_empty() {
             self.revoke_replaced_destination(&conn, &moved, &backup.dest_rel);
         }
+        // The holder is empty once the tree has published; remove the
+        // entry this request created beside the destination.
+        let _ = remove_empty_dir_at_verified(
+            &backup.staging_parent,
+            &backup.staging_holder_leaf,
+            backup.staging_holder_identity,
+        );
         true
     }
 
@@ -2545,16 +2728,237 @@ fn open_dir_at(dir: &std::fs::File, name: &str) -> FsResult<std::fs::File> {
     Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
+/// Rename `src_leaf` inside `src_dir` onto `dst_leaf` inside
+/// `dst_dir` through both open handles, never overwriting an entry
+/// already at the destination. Prefers `renameat2(RENAME_NOREPLACE)`
+/// so the move is atomic; mounts that reject it fall back to a
+/// checked `renameat` after confirming the destination leaf is free,
+/// the same fallback `crate::files::try_rename_move` uses by path.
+fn rename_at_noreplace(
+    src_dir: &std::fs::File,
+    src_leaf: &str,
+    dst_dir: &std::fs::File,
+    dst_leaf: &str,
+) -> FsResult<()> {
+    use std::os::unix::io::AsRawFd;
+    if src_leaf.is_empty()
+        || src_leaf.contains('/')
+        || dst_leaf.is_empty()
+        || dst_leaf.contains('/')
+    {
+        return Err(FsError::GeneralFailure);
+    }
+    let src = CString::new(src_leaf.as_bytes()).map_err(|_| FsError::GeneralFailure)?;
+    let dst = CString::new(dst_leaf.as_bytes()).map_err(|_| FsError::GeneralFailure)?;
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: both leaves are NUL-terminated single names and both
+        // descriptors are live directory descriptors for the call.
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                src_dir.as_raw_fd(),
+                src.as_ptr(),
+                dst_dir.as_raw_fd(),
+                dst.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        // Mounts that cannot do a no-replace renameat2 say so with
+        // EINVAL/ENOSYS/EOPNOTSUPP; anything else (a taken destination
+        // included) is the answer.
+        if !matches!(err.raw_os_error(), Some(22 | 38 | 45 | 95)) {
+            return Err(io_to_fs(err));
+        }
+    }
+    if entry_identity_at_in(dst_dir, dst_leaf).is_some() {
+        return Err(FsError::Exists);
+    }
+    // SAFETY: both leaves are NUL-terminated single names and both
+    // descriptors are live directory descriptors for the call.
+    let rc = unsafe {
+        libc::renameat(
+            src_dir.as_raw_fd(),
+            src.as_ptr(),
+            dst_dir.as_raw_fd(),
+            dst.as_ptr(),
+        )
+    };
+    if rc != 0 {
+        return Err(io_to_fs(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Remove `leaf` inside `parent` with `rmdir`, for a leaf this request
+/// created moments ago and knows to be empty. Used only on partial
+/// creation paths, where unwinding must not need a new descriptor
+/// (the failure being unwound may be `EMFILE`).
+fn remove_created_empty_dir(parent: &std::fs::File, leaf: &str) -> bool {
+    use std::os::unix::io::AsRawFd;
+    if leaf.is_empty() || leaf.contains('/') {
+        return false;
+    }
+    let Ok(name) = CString::new(leaf.as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `name` is a NUL-terminated single leaf name inside a
+    // live directory descriptor.
+    (unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) }) == 0
+}
+
+/// Remove the empty directory `leaf` inside `parent`, but only when
+/// it is still the exact entry `expected` identifies. A missing
+/// captured identity (`None`) never removes anything.
+fn remove_empty_dir_at_verified(
+    parent: &std::fs::File,
+    leaf: &str,
+    expected: Option<(u64, u64)>,
+) -> bool {
+    let Some(expected) = expected else {
+        return false;
+    };
+    if entry_identity_at_in(parent, leaf) != Some(expected) {
+        return false;
+    }
+    remove_created_empty_dir(parent, leaf)
+}
+
+/// Whether the directory behind `dir` holds no entry besides `.` and
+/// `..`, read through a duplicate of the handle. `None` when the
+/// directory stream could not be opened at all.
+fn dir_is_empty_checked(dir: &std::fs::File) -> Option<bool> {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: `dup` returns a second descriptor for the same directory;
+    // `fdopendir` below takes ownership of that duplicate only.
+    let dup_fd = unsafe { libc::dup(dir.as_raw_fd()) };
+    if dup_fd < 0 {
+        return None;
+    }
+    // SAFETY: `fdopendir` takes ownership of `dup_fd`; `closedir`
+    // below releases it. The `dir` handle stays open throughout.
+    let dirp = unsafe { libc::fdopendir(dup_fd) };
+    if dirp.is_null() {
+        // SAFETY: `dup_fd` is still ours when `fdopendir` fails.
+        unsafe { libc::close(dup_fd) };
+        return None;
+    }
+    let mut empty = true;
+    loop {
+        // SAFETY: `dirp` is a live directory stream until closed.
+        let ent = unsafe { libc::readdir(dirp) };
+        if ent.is_null() {
+            break;
+        }
+        // SAFETY: the entry belongs to the stream and stays valid
+        // until the next `readdir` or `closedir`; its name bytes are
+        // copied out here.
+        let child = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) };
+        let bytes = child.to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        empty = false;
+        break;
+    }
+    unsafe { libc::closedir(dirp) };
+    Some(empty)
+}
+
 /// Create the directory `name` inside `dir` and open it, in one step, so
 /// the caller holds a handle on the directory this request created and
 /// can take its identity from that handle (`fstat`) instead of looking
-/// the leaf up by name afterwards. A leaf replaced between a separate
-/// create and a by-name identity capture would otherwise have its
-/// replacement identity recorded -- and later published or recursively
-/// deleted as if it were the staging root.
+/// the leaf up by name afterwards.
+///
+/// The create and the open do not happen at the leaf in `dir`: a
+/// directory replaced in the gap between a `mkdirat` and a separate
+/// `openat` there would have its replacement captured by the open --
+/// and later published or recursively deleted as if it were ours.
+/// Instead the directory is created and opened inside a fresh holder
+/// directory in `dir`, then renamed out to `name` with one atomic
+/// no-overwrite rename between the handles. The holder's leaf carries
+/// a fresh random id under the same Luna namespace as `name`, so it
+/// is hidden from listings and refused by path: no other Luna request
+/// can address inside it, and the new entry cannot be replaced while
+/// it is being created there. The handle returned is the one opened
+/// inside the holder, so its identity is this request's own entry
+/// wherever the rename then puts it.
+///
+/// Every partial failure unwinds what was created: if the mkdir
+/// succeeds and the open fails (for example `EMFILE`), the empty
+/// directory is removed through the holder handle before returning,
+/// and the holder itself is removed through `dir`, so a failed call
+/// leaves nothing on disk.
 fn mkdir_at_open(dir: &std::fs::File, name: &str) -> FsResult<std::fs::File> {
-    mkdir_at(dir, name)?;
-    open_dir_at(dir, name)
+    mkdir_at_open_with(dir, name, open_dir_at)
+}
+
+fn mkdir_at_open_with<F>(dir: &std::fs::File, name: &str, open: F) -> FsResult<std::fs::File>
+where
+    F: Fn(&std::fs::File, &str) -> FsResult<std::fs::File>,
+{
+    if name.is_empty() || name.contains('/') {
+        return Err(FsError::GeneralFailure);
+    }
+    let holder_leaf = format!("{name}-hold.{}", crate::private::new_id());
+    if holder_leaf.len() > 255 {
+        return Err(FsError::GeneralFailure);
+    }
+    mkdir_at(dir, &holder_leaf)?;
+    let holder = match open(dir, &holder_leaf) {
+        Ok(holder) => holder,
+        Err(e) => {
+            let _ = remove_created_empty_dir(dir, &holder_leaf);
+            return Err(e);
+        }
+    };
+    // The holder was empty at its mkdir, moments ago. A holder that
+    // is not empty now is not the directory this request created, so
+    // refuse rather than build inside a replacement; its contents
+    // are not this request's to remove.
+    match dir_is_empty_checked(&holder) {
+        Some(true) => {}
+        Some(false) => {
+            tracing::warn!(holder = %holder_leaf, "a fresh holder directory is not empty; refusing to create inside it");
+            return Err(FsError::GeneralFailure);
+        }
+        None => {
+            let _ = remove_created_empty_dir(dir, &holder_leaf);
+            return Err(FsError::GeneralFailure);
+        }
+    }
+    if let Err(e) = mkdir_at(&holder, name) {
+        let _ = remove_created_empty_dir(dir, &holder_leaf);
+        return Err(e);
+    }
+    let staged = match open(&holder, name) {
+        Ok(staged) => staged,
+        Err(e) => {
+            // Partial creation: the mkdir landed but the open did
+            // not, so nothing records this directory anywhere. It is
+            // still empty inside the holder; remove it (and the
+            // holder) before returning instead of leaving an
+            // unrecorded directory on disk.
+            let _ = remove_created_empty_dir(&holder, name);
+            let _ = remove_created_empty_dir(dir, &holder_leaf);
+            return Err(e);
+        }
+    };
+    match rename_at_noreplace(&holder, name, dir, name) {
+        Ok(()) => {
+            let _ = remove_created_empty_dir(dir, &holder_leaf);
+            Ok(staged)
+        }
+        Err(e) => {
+            let _ = remove_tree_at_verified(&holder, name, identity_of_handle(&staged));
+            let _ = remove_created_empty_dir(dir, &holder_leaf);
+            Err(e)
+        }
+    }
 }
 
 fn remove_tree_at(parent: &std::fs::File, leaf: &std::ffi::OsStr) -> bool {
@@ -3691,6 +4095,19 @@ impl DavFileSystem for GrantFs {
                     Ok(dir) => Arc::new(dir),
                     Err(e) => return Err(e),
                 };
+                // Create the holder the staging root is sealed into at
+                // publish (see `seal_staging_in_holder`) before the
+                // staging tree exists, through the parent handle: an
+                // empty reserved directory beside the staging root,
+                // unaddressable by any other Luna request. If creating
+                // it fails, nothing else has been created yet.
+                let staging_holder_leaf =
+                    format!("{staging_leaf}-hold.{}", crate::private::new_id());
+                let staging_holder_handle =
+                    match mkdir_at_open(&staging_parent, &staging_holder_leaf) {
+                        Ok(handle) => handle,
+                        Err(e) => return Err(e),
+                    };
                 // Create the root through that same handle, not by path:
                 // a concurrent replacement of the parent between the open
                 // and a by-path create would put the tree in the
@@ -3700,14 +4117,21 @@ impl DavFileSystem for GrantFs {
                 {
                     Ok(created) => created,
                     Err(e) => {
-                        // The original folder was never moved; the
+                        // Partial creation cleans up after itself (the
+                        // created directory and, for a private root, its
+                        // registry row are gone before the error returns);
+                        // remove the empty holder as well, so a failed
+                        // root create leaves nothing of this request on
+                        // disk. The original folder was never moved; the
                         // buffered walk stays pending for teardown to
                         // discard.
+                        let _ = remove_created_empty_dir(&staging_parent, &staging_holder_leaf);
                         return Err(e);
                     }
                 };
                 let staging_disk = parent_disk.join(&staging_leaf_on_disk);
                 let staging_root = Arc::new(staging_root_handle);
+                let staging_holder = Arc::new(staging_holder_handle);
                 // Capture both identities through open handles, not by
                 // path: publish later requires the recorded parent
                 // path to still name this folder and the staging root
@@ -3719,21 +4143,51 @@ impl DavFileSystem for GrantFs {
                 // creation and this point is not recorded as ours.
                 let staging_parent_identity = identity_of_handle(&staging_parent);
                 let staging_identity = identity_of_handle(&staging_root);
-                if let Ok(mut backup) = self.copy_backup.lock() {
-                    *backup = Some(DirCopyBackup {
-                        dest_rel: rel.clone(),
-                        stored_rel,
-                        staging_rel: staging_rel.clone(),
-                        staging_disk,
-                        staging_parent,
-                        staging_leaf: staging_leaf_on_disk,
-                        staging_root,
-                        staging_parent_identity,
-                        staging_identity,
-                        dest_identity,
-                        inner: staging_inner,
-                        staging_row_ids,
-                    });
+                let staging_holder_identity = identity_of_handle(&staging_holder);
+                match self.copy_backup.lock() {
+                    Ok(mut backup) => {
+                        *backup = Some(DirCopyBackup {
+                            dest_rel: rel.clone(),
+                            stored_rel,
+                            staging_rel: staging_rel.clone(),
+                            staging_disk,
+                            staging_parent,
+                            staging_leaf: staging_leaf_on_disk,
+                            staging_root,
+                            staging_holder,
+                            staging_holder_leaf,
+                            staging_holder_identity,
+                            staging_parent_identity,
+                            staging_identity,
+                            dest_identity,
+                            inner: staging_inner,
+                            staging_row_ids,
+                        });
+                    }
+                    Err(e) => {
+                        // Recording the backup failed, so no teardown
+                        // will ever settle this staging tree. Remove
+                        // the request-owned tree, the empty holder and
+                        // every private row created under the staging
+                        // paths now, before returning.
+                        tracing::warn!(error = ?e, dest = %rel, "could not record a folder COPY staging tree; discarding it");
+                        let _ = remove_tree_at_verified(
+                            &staging_parent,
+                            &staging_leaf_on_disk,
+                            staging_identity,
+                        );
+                        let _ = remove_empty_dir_at_verified(
+                            &staging_parent,
+                            &staging_holder_leaf,
+                            staging_holder_identity,
+                        );
+                        let ids = staging_row_ids
+                            .lock()
+                            .map(|ids| ids.clone())
+                            .unwrap_or_default();
+                        let _ = crate::private::remove_by_ids(&self.inner.root, &ids);
+                        return Err(FsError::GeneralFailure);
+                    }
                 }
                 if let Ok(mut failed) = self.copy_failed.lock() {
                     *failed = false;
@@ -7322,6 +7776,243 @@ mod tests {
             b"replacement",
             "verified removal against the handle identity preserves the replacement"
         );
+    }
+
+    /// `mkdir_at_open` creates and opens the directory inside a fresh
+    /// holder directory, then renames it out to its leaf: the returned
+    /// handle names the directory at the leaf, and no holder directory
+    /// is left behind in the parent.
+    #[test]
+    fn mkdir_at_open_creates_in_a_holder_and_leaves_no_holder_behind() {
+        let fx = fixture();
+        std::fs::create_dir(fx.root.join("parent")).unwrap();
+        let parent_handle = open_temp_dir(&fx.root.join("parent")).unwrap();
+
+        let handle = mkdir_at_open(&parent_handle, "staging-leaf").unwrap();
+
+        assert!(handle.metadata().unwrap().is_dir());
+        assert_eq!(
+            identity_of_handle(&handle),
+            entry_identity_at_in(&parent_handle, "staging-leaf"),
+            "the returned handle names the directory at the leaf"
+        );
+        let names: Vec<String> = std::fs::read_dir(fx.root.join("parent"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["staging-leaf"],
+            "only the created directory is left in the parent: {names:?}"
+        );
+    }
+
+    /// A failed open after a successful mkdir is a partial creation:
+    /// the directory that landed on disk (and the holder it landed in)
+    /// must be removed before `mkdir_at_open` returns, for both the
+    /// holder open and the inner open, so no unrecorded directory is
+    /// left behind when the caller never gets a staging backup. The
+    /// open failures are forced with a stand-in opener, the same
+    /// failure an `EMFILE` at that point produces.
+    #[test]
+    fn mkdir_at_open_removes_the_partial_directory_when_the_open_fails() {
+        let fx = fixture();
+        std::fs::create_dir(fx.root.join("parent")).unwrap();
+        let parent_handle = open_temp_dir(&fx.root.join("parent")).unwrap();
+        let parent_names = |fx: &Fixture| -> Vec<String> {
+            std::fs::read_dir(fx.root.join("parent"))
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+
+        // The inner open fails after its mkdir succeeded.
+        let inner_fails = |dir: &std::fs::File, name: &str| -> FsResult<std::fs::File> {
+            if name == "staging-leaf" {
+                Err(FsError::GeneralFailure)
+            } else {
+                open_dir_at(dir, name)
+            }
+        };
+        assert!(
+            mkdir_at_open_with(&parent_handle, "staging-leaf", inner_fails).is_err(),
+            "the inner open failure is reported"
+        );
+        assert_eq!(
+            parent_names(&fx),
+            Vec::<String>::new(),
+            "neither the partial directory nor its holder is left behind"
+        );
+
+        // The holder open fails after the holder mkdir succeeded.
+        let holder_fails = |_dir: &std::fs::File, _name: &str| -> FsResult<std::fs::File> {
+            Err(FsError::GeneralFailure)
+        };
+        assert!(
+            mkdir_at_open_with(&parent_handle, "other-leaf", holder_fails).is_err(),
+            "the holder open failure is reported"
+        );
+        assert_eq!(
+            parent_names(&fx),
+            Vec::<String>::new(),
+            "the holder whose open failed is removed as well"
+        );
+    }
+
+    /// Sealing moves the staging root into the holder and verifies it
+    /// there: a replacement swapped in at the staging leaf before the
+    /// seal is caught by that verification -- before the destination
+    /// is flushed -- and moved back to the leaf it was found at.
+    /// Discarding afterwards preserves it and removes the holder.
+    #[tokio::test]
+    async fn grantfs_sealing_refuses_a_replacement_and_moves_it_back() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("src")).unwrap();
+        std::fs::create_dir_all(fx.root.join("dest")).unwrap();
+        std::fs::write(fx.root.join("src/f.txt"), b"new").unwrap();
+        std::fs::write(fx.root.join("dest/old.txt"), b"old").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), "dest".into())));
+
+        fs.symlink_metadata(&davpath("src")).await.unwrap();
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("dest"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("dest/old.txt")).await.unwrap();
+        fs.remove_dir(&davpath("dest")).await.unwrap();
+        fs.create_dir(&davpath("dest")).await.unwrap();
+        fs.copy(&davpath("src/f.txt"), &davpath("dest/f.txt"))
+            .await
+            .unwrap();
+        let staging_disk = {
+            let guard = fs.copy_backup.lock().unwrap();
+            guard.as_ref().unwrap().staging_disk.clone()
+        };
+        // A replacement takes the staging leaf while the copy builds:
+        // the real tree is renamed aside (so its inode cannot be
+        // reused), then the replacement is swapped in.
+        let aside = fx.root.join("aside-staging");
+        std::fs::rename(&staging_disk, &aside).unwrap();
+        std::fs::create_dir(&staging_disk).unwrap();
+        std::fs::write(staging_disk.join("replacement.txt"), b"replacement").unwrap();
+
+        {
+            let guard = fs.copy_backup.lock().unwrap();
+            let backup = guard.as_ref().unwrap();
+            assert!(
+                !fs.seal_staging_in_holder(backup),
+                "sealing must refuse the replacement entry"
+            );
+            assert_eq!(
+                entry_identity_at_in(&backup.staging_holder, &backup.staging_leaf),
+                None,
+                "the replacement was moved back out of the holder"
+            );
+        }
+        assert_eq!(
+            std::fs::read(staging_disk.join("replacement.txt")).unwrap(),
+            b"replacement",
+            "the replacement sits intact at the leaf it was found at"
+        );
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(staging_disk.join("replacement.txt")).unwrap(),
+            b"replacement",
+            "discard preserves the replacement at the staging leaf"
+        );
+        assert_eq!(
+            std::fs::read(fx.root.join("dest/old.txt")).unwrap(),
+            b"old",
+            "the original destination was never flushed"
+        );
+        let names: Vec<String> = std::fs::read_dir(&fx.root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().all(|n| !n.contains("-hold.")),
+            "no holder directory is left in the parent: {names:?}"
+        );
+        assert!(trash_entries(&fx.root).is_empty());
+    }
+
+    /// A sealed staging tree publishes from the holder: sealing before
+    /// settle moves the tree into the holder, and the publishing
+    /// rename then installs that verified entry on the destination
+    /// (replacing the original folder) and removes the holder.
+    #[tokio::test]
+    async fn grantfs_sealed_staging_tree_publishes_from_the_holder() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("src")).unwrap();
+        std::fs::create_dir_all(fx.root.join("dest")).unwrap();
+        std::fs::write(fx.root.join("src/f.txt"), b"new").unwrap();
+        std::fs::write(fx.root.join("dest/old.txt"), b"old").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), "dest".into())));
+
+        fs.symlink_metadata(&davpath("src")).await.unwrap();
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("dest"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("dest/old.txt")).await.unwrap();
+        fs.remove_dir(&davpath("dest")).await.unwrap();
+        fs.create_dir(&davpath("dest")).await.unwrap();
+        fs.copy(&davpath("src/f.txt"), &davpath("dest/f.txt"))
+            .await
+            .unwrap();
+        let staging_disk = {
+            let guard = fs.copy_backup.lock().unwrap();
+            let backup = guard.as_ref().unwrap();
+            assert!(
+                fs.seal_staging_in_holder(backup),
+                "sealing the intact staging tree succeeds"
+            );
+            assert_eq!(
+                entry_identity_at_in(&backup.staging_parent, &backup.staging_leaf),
+                None,
+                "the staging leaf is free once sealed"
+            );
+            assert_eq!(
+                entry_identity_at_in(&backup.staging_holder, &backup.staging_leaf),
+                backup.staging_identity,
+                "the holder now holds the verified staging root"
+            );
+            backup.staging_disk.clone()
+        };
+
+        fs.settle_dir_copy().unwrap();
+
+        assert_eq!(
+            std::fs::read(fx.root.join("dest/f.txt")).unwrap(),
+            b"new",
+            "the sealed tree published onto the destination"
+        );
+        assert!(!fx.root.join("dest/old.txt").exists());
+        assert!(!staging_disk.exists(), "no staging tree is left behind");
+        let names: Vec<String> = std::fs::read_dir(&fx.root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names
+                .iter()
+                .all(|n| !n.contains("-hold.") && !n.contains("-copy.")),
+            "no holder or staging directory is left in the parent: {names:?}"
+        );
+        drop(fs);
     }
 
     /// A private staging child's row is tracked by id immediately after
