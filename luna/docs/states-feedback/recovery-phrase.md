@@ -53,13 +53,13 @@ Backups to local drives don't use it.
 - **Where the card lives:** Settings -> Cloud backup, now shown to everyone all the time. With Connect off it shows the phrase card plus one line saying cloud backup needs Luna Connect.
   - Max questioned the phrase being under Security. The phrase only opens cloud backups. And "Settings -> Cloud backup" is already the copy in lunad (`NO_PHRASE`, the 409).
   - The other option is Security, next to the "You" card. Say so if you prefer it.
-- **The phrase length (24) is stored on Luna** (`phrase_words`). Then the check shows exactly the right number of boxes and needs no 24 switch. It shows only whether the phrase is 24 words, it stays in Luna's database, and Connect never gets it.
+- **The phrase length (24) is stored on Luna** (`phrase_words`). Then the check shows exactly the right number of boxes and needs no length switch. It shows only whether the phrase is 24 words, it stays in Luna's database, and Connect never gets it.
 
 ## 2. Design (a): the check modal
 
 **What's asked.** Every word, in order (1…24).
 - The check signs a challenge with a key made from the whole phrase, and Luna never sees any words. So Luna can't check 3 random words. Partial checks are only possible in the browser, while the new phrase is still on screen (setup confirm).
-- **Box count:** taken from `phrase_words`. If it's 0 (unknown), a 24 switch shows, starting at 24. Pasting 24 words sets the count.
+- **Box count:** always 24, so the check needs no length switch. `phrase_words` only tells the card whether to show the length.
 
 **Layout.**
 - `ModalCard` size md, on `surface-secondary`.
@@ -74,7 +74,7 @@ Backups to local drives don't use it.
 |---|---|---|
 | Empty | nothing typed | plain |
 | Typing | focused, and some list word starts with it | plain, chips showing |
-| On the list | text is a list word | small `Check` icon at the end, `text-success`, fades in (`motion-safe:animate-in fade-in zoom-in-50 duration-150`) |
+| On the list | text is a list word | plain; no success mark |
 | Not on the list | no list word starts with it, or it's not a whole list word and the box lost focus | `border-error`, `AlertCircle` `text-error`, `aria-invalid`, `aria-describedby` -> the line below |
 
 Problems with the whole phrase (checksum, refused by Luna) never point at one word. That would be guessing (AGENTS rule 1).
@@ -149,7 +149,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
    - Heading `Write down your recovery phrase`.
    - Lead `Your recovery phrase locks your cloud backups so only you can open them.` "cloud backups" is a `TermHint`: `Copies of your files kept online with Luna Connect. You can turn this on later.`
    - Second line `Write these 24 words on paper, in order. If you lose them, no one can open your cloud backups for you, including us.`
-   - 24 switch with today's hint text, then the word grid.
+   - The 24-word line, then the word grid.
    - Buttons `Print`, `Download`, `Copy` (outline), and primary `I wrote it down`.
    - Small line `Leaving this page before you finish makes a new phrase.` This is true, and a `beforeunload` guard covers it until the save.
 2. **Confirm.**
@@ -286,13 +286,13 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
   - `REFUSED_STATUSES = new Set([403])`. Any other 4xx throws Luna's message through `apiErrorMessage`.
   - `buildPhraseBody` adds `words: 24`.
   - New export `splitPhraseText(text)` as described in §2.
-- **`PhraseWordsInput.jsx`:** a controlled component, props `{ count, words, onChange(words), onCountChange?, lengthKnown, describedById }`. It holds every per-box state, keyboard rule, chip and paste rule from §2, and calls `haptic("selection")` when a chip is taken.
+- **`PhraseWordsInput.jsx`:** a controlled component, props `{ words, onChange(words), lengthKnown, describedById, strict }`. It holds every per-box state, keyboard rule, chip and paste rule from §2, and calls `haptic("selection")` when a chip is taken.
   - Also export a `WordBox` for a single box at a given position, used by the confirm step.
 - **`PhraseWriteDown.jsx`:** not a modal. Props `{ surface: "secondary", onSave(entropy): Promise, saveLabel, headingLevel, intro? }`.
-  - It owns making the phrase, the 24 switch, Print/Download/Copy (moved from `RecoveryPhraseSetup`), show -> confirm with 3 `WordBox`es, shake and inline errors, and the `beforeunload` guard until `onSave` resolves.
+  - It owns making the phrase, Print/Download/Copy (moved from `RecoveryPhraseSetup`), show -> confirm with 3 `WordBox`es, shake and inline errors, and the `beforeunload` guard until `onSave` resolves.
   - Copy exactly as in §3.
 - **`RecoveryPhraseCheck.jsx`:** rebuilt on `PhraseWordsInput`.
-  - Props: `open`, `onClose`, `verify`, `onVerified`, `mode` (kept for compatibility), `error`, `title`, `submitLabel`, `words` (0, 24), `onLost`.
+  - Props: `open`, `onClose`, `verify`, `onVerified`, `mode` (kept for compatibility), `error`, `title`, `submitLabel`, `words` (accepted for older callers and ignored), `onLost`.
   - The in-modal "Your phrase matches" notice goes: success is always `onVerified(phrase)`.
   - All the §2 copy and error messages.
   - Words are wiped on close and on success.
@@ -334,7 +334,7 @@ The words stay in the boxes after every failure, so one can be fixed. They're wi
 **Render tests to add or update.** Every new component gets one; the contrast check runs on whatever a test renders.
 - **`PhraseWordsInput.test.jsx`:**
   - pasting `"1. abandon\n2. abandon … 24. art"` fills all 24 boxes;
-  - pasting 24 words switches the count when the length is unknown, and is refused with the length line when it's known;
+  - pasting 24 words fills all 24 boxes; a pasted 12-word phrase is refused with `A recovery phrase has 24 words.`;
   - `zzzz` is invalid and gets its line;
   - `aban` highlights `abandon`, and Space takes it and moves focus;
   - Backspace in an empty box moves back;

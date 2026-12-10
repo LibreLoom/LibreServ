@@ -130,7 +130,7 @@ The review below is the code at `646748f2`. `d4f33955` removed the drive-copy fu
 
 Does both sides read it? Yes: Rust `crypto.rs:566,730` (`include_str!`, the whole vector set is regenerated and compared), JS `backupCrypto.test.js:4` (imports the file), Go `lunasig_test.go:93-118` (reads it from disk). `fixture.json` is also read by three JS test files and by Go (`private_open_test.go:259`) for real record formats.
 
-What the vectors cover: labels `x25519`/`mlkem` (jointly, through `seal_secret`/`seal_public`), `self`, `auth` (24-word: secret and public; 24-word: public); the 24-word phrase; the signing seed -> public key -> signature; seal, encrypt, chunk id, pack id, canonical; the private-scope seal chain.
+What the vectors cover: labels `x25519`/`mlkem` (jointly, through `seal_secret`/`seal_public`), `self`, `auth` (secret and public); the 24-word phrase; the signing seed -> public key -> signature; seal, encrypt, chunk id, pack id, canonical; the private-scope seal chain.
 
 Gaps:
 

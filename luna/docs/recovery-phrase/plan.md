@@ -49,7 +49,7 @@ Title `Recovery phrase`, `KeyRound` icon. InfoHint: "The 24 words that open your
 
 - "Not set" copy for a Member while no Admin has a phrase adds one line: "Shared backups also wait for an Admin to set up theirs."
 - Status additions to `GET /api/v1/cloud/phrase`: `last_checked_at`, `admin_has_phrase`, `old_phrase_copies {count, removed_at}` (move it here from the backup rows, or keep both).
-- **Check my phrase** gets the first-class redesign asked for in `dashboard/check-overdue`: title `Check my phrase`, one word box per position (paste spreads across boxes, BIP39 autocomplete, a word turns invalid when it isn't on the list), a 24 switch, and a clear right/wrong outcome. The same component serves the first step of a change, and the dashboard reminder.
+- **Check my phrase** gets the first-class redesign asked for in `dashboard/check-overdue`: title `Check my phrase`, one word box per position (paste spreads across boxes, BIP39 autocomplete, a word turns invalid when it isn't on the list), 24 boxes, and a clear right/wrong outcome. The same component serves the first step of a change, and the dashboard reminder.
 
 ## 4. Replacing a phrase: two questions
 

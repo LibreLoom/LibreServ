@@ -30,8 +30,8 @@ draft is conventional commits since the unit's last tag, scoped to its paths.
 ## Outputs per release
 
 1. Registry files `generic/<unit>/<version>/<file>`, one per part.
-2. `SHA256SUMS.txt` + its signature (`.minisig` for Sol/`luna-connect`, `.pq` for Luna).
-3. `<unit>/<channel>.json` + `.pq` (Luna) or `.minisig` (Sol/`luna-connect`) on the `feeds` branch.
+2. `SHA256SUMS.txt` + its signature (`.minisig` for Sol, `.pq` for Luna's units).
+3. `<unit>/<channel>.json` + `.pq` (Luna's units) or `.minisig` (Sol) on the `feeds` branch.
 4. `chore(release): <unit> <version>` commit bumping `VERSION` (+ the copies
    toolchains need), then tag `<unit>/vX.Y.Z` pushed to Forgejo.
 
@@ -141,8 +141,8 @@ Found and proven automatically, not "configured with fallbacks":
    `tea`, `~/.netrc`, `FORGEJO_TOKEN`, keyring. Android keystore: `~/.android/`,
    user-added paths, home scan for `.jks`/`.keystore`/`.p12`,
    `LUNA_ANDROID_KEYSTORE(_B64)`. Env sources accept `NAME`, `NAME_B64`,
-   `NAME_FILE`, `NAME_CMD`; `LUNA_RELEASE_MINISIG_PK`,
-   `SOL_RELEASE_MINISIG_PK` and `MINISIGN_SECRET_KEY` keep working. Signing-key
+   `NAME_FILE`, `NAME_CMD`; `SOL_RELEASE_MINISIG_PK` and
+   `MINISIGN_SECRET_KEY` keep working. Signing-key
    passwords are never read from the environment.
 
    Luna's units (`luna`, `luna-desktop`, `luna-android`, `luna-connect`) do

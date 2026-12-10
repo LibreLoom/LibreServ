@@ -13,11 +13,11 @@ shared/ui @libreloom/ui — shared React components for both product webs
 infra/    ci-source/ (CI runner), agents/ (repo bots), docs/ (release process)
 ci        CI launcher: ./ci (interactive), ./ci check (fast), ./ci run -p full|sol|luna
 release     release tool launcher: ./release (both products; builds infra/ci-source/cmd/release)
-keys/     release minisign PUBLIC keys
+keys/     release signing PUBLIC keys
 .claude/  Claude Code cloud setup script copy + SessionStart hook
 ```
 
-**Public paths that must not move:** `sol/install.sh` (fetched by raw URL) and `keys/` (Sol and lunad embed their minisign keys at build time; the Connect deploy script and the Flatpak repo server read them from the checkout). Release process: `infra/ci-source/cmd/release/README.md`; feed format: `infra/ci-source/internal/feed/README.md`.
+**Public paths that must not move:** `sol/install.sh` (fetched by raw URL) and `keys/` (Sol and lunad embed their signing keys at build time; the Connect deploy script and the Flatpak repo server read them from the checkout). Release process: `infra/ci-source/cmd/release/README.md`; feed format: `infra/ci-source/internal/feed/README.md`.
 
 ## Plain language (non-negotiable)
 
@@ -55,7 +55,7 @@ Not covered: code comments, logs, internal docs. Dashboard greetings (pigeons, s
 | Apps and helper tools | `Apps and access tokens` |
 | Luna is asking this drive how it feels | `Checking this drive's health` |
 | this box (for Luna) | `Luna` / `this Luna` |
-| recovery words / your words / old words / Check my words | `recovery phrase` / `your phrase` / `old phrase` / `Check my phrase` ("words" only for its length or one position: `12 words`, `word 3`) |
+| recovery words / your words / old words / Check my words | `recovery phrase` / `your phrase` / `old phrase` / `Check my phrase` ("words" only for its length or one position: `24 words`, `word 3`) |
 | Couldn't do that | Name the action that failed |
 | Leave out of Photos / Pictures and videos in this folder won't show | `Exclude contents from Photos` / `Photos and videos in this folder and its subfolders won't appear in Photos.` |
 

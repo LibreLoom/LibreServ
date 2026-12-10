@@ -12,7 +12,7 @@ Two products plus shared glue live here:
 | `luna/connect/` | **Luna Connect** — cloud companion (independent Go module) | Go 1.27, SQLite, Stripe |
 | `shared/ui/` | `@libreloom/ui` — shared design-system components | React 19, consumed as a `file:` dependency by both web apps |
 | `infra/` | CI runner, release pipeline, repo automation bots | Go + shell |
-| `keys/` | Release signing keys — minisign public keys plus the Luna Desktop Flatpak repo key (do not move) | — |
+| `keys/` | Release signing keys — Sol's minisign key, Luna's post-quantum feed key, and the Luna Desktop Flatpak repo key (do not move) | — |
 
 ```
 LibreServ/
