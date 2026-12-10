@@ -10904,3 +10904,273 @@ async fn dav_recursive_copy_over_existing_folder_publishes_the_staging_tree() {
         "no staging tree is left behind: {names:?}"
     );
 }
+
+/// Log in and mint a device token, presented as the Basic password the
+/// way WebDAV clients authenticate.
+async fn dav_device_basic(
+    app: &axum::Router,
+    username: &str,
+    password: &str,
+    token_name: &str,
+) -> String {
+    use base64::Engine;
+    let res = call(
+        app,
+        json_req(
+            Method::POST,
+            "/api/v1/auth/login",
+            &format!(r#"{{"username":"{username}","password":"{password}"}}"#),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200, "login {username}");
+    let (session, csrf) = auth_cookies(&res);
+    let cookie = cookie_header(&session, &csrf);
+    let res = call(
+        app,
+        json_req(
+            Method::POST,
+            "/api/v1/device-tokens",
+            &format!(r#"{{"name":"{token_name}"}}"#),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200, "device token creation");
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let token = v["token"].as_str().unwrap().to_string();
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{username}:{token}"))
+    )
+}
+
+/// The app the DAV tests build (file API plus the DAV router, so requests
+/// run through dav-server for real) with max and sam registered. Returns
+/// the setup dir to keep alive, the app, state, max's Basic credentials,
+/// sam's user id and the drive's marker prefix.
+async fn dav_copy_setup(
+    mount: &std::path::Path,
+) -> (
+    tempfile::TempDir,
+    axum::Router,
+    crate::AppState,
+    String,
+    String,
+    String,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+    let prefix = luna_core::marker::pick_prefix(mount).unwrap();
+    crate::drives::drive_db::create(
+        mount,
+        &luna_core::marker::Marker::new("photos", "Photos"),
+        &prefix,
+    )
+    .unwrap();
+    crate::db::upsert_drive(
+        &conn,
+        "photos",
+        "Photos",
+        "as_is",
+        "ext4",
+        "sda",
+        mount.to_str().unwrap(),
+    )
+    .unwrap();
+    let drive_manager = std::sync::Arc::new(DriveManager::new(shared_mock(), dir.path()));
+    let state = crate::AppState::new(conn, drive_manager, dir.path());
+    let app = api::router()
+        .merge(crate::files::dav::router())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::guard,
+        ))
+        .with_state(state.clone());
+    let (_sam_cookie, _sam_csrf, sam_id) = admin_and_sam(&app).await;
+    let basic = dav_device_basic(&app, "max", "hunter22hunter1", "Finder on the kitchen Mac").await;
+    (dir, app, state, basic, sam_id, prefix)
+}
+
+fn dav_trash_names(mount: &std::path::Path, prefix: &str) -> Vec<String> {
+    match std::fs::read_dir(mount.join(format!("{prefix}-trash"))) {
+        Ok(read) => read
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn dav_root_names(mount: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(mount)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// A COPY destination spelled "/dav//photos/..." normalizes in dav-server
+/// before the drive prefix matches, so it must still be recognized as
+/// this request's COPY and stage its tree: copying a private folder
+/// that way keeps the copy private instead of building a plain folder
+/// at the live destination.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dav_copy_with_doubled_slash_destination_stages_the_copy() {
+    let mount = tempfile::tempdir().unwrap();
+    let (_dir, app, state, _basic_max, sam_id, _prefix) = dav_copy_setup(mount.path()).await;
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-dav-root".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "".into(),
+                album_id: String::new(),
+                user_id: sam_id.clone(),
+                caps: crate::access::CAP_ALL,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        crate::files::mkdir_as(&conn, "photos", "Vault", Some(&sam_id)).unwrap();
+    }
+    let vault_disk = mount
+        .path()
+        .join(crate::private::disk_leaf(mount.path(), "Vault").unwrap());
+    std::fs::write(vault_disk.join("plain.txt"), b"plain").unwrap();
+    let basic_sam = dav_device_basic(&app, "sam", "hunter22hunter1", "Sam laptop").await;
+
+    let mut req = HttpReq::builder()
+        .method(Method::from_bytes(b"COPY").unwrap())
+        .uri("/dav/photos/Vault")
+        .header("authorization", basic_sam)
+        .header("destination", "/dav//photos/Vault copy")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(CLIENT));
+    let res = call(&app, req).await;
+    assert_eq!(
+        res.status(),
+        StatusCode::CREATED,
+        "a doubled-slash destination must copy like any other: {}",
+        res.status()
+    );
+    let _ = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+
+    assert_eq!(
+        crate::private::item_at(mount.path(), "Vault copy").map(|i| i.owner),
+        Some(sam_id.clone()),
+        "the copy of a private folder stays private"
+    );
+    assert_eq!(
+        std::fs::read(mount.path().join(crate::private::disk_rel(
+            mount.path(),
+            "Vault copy/plain.txt"
+        )))
+        .unwrap(),
+        b"plain"
+    );
+    assert!(
+        !mount.path().join("Vault copy").exists(),
+        "no plain folder may appear at the live destination"
+    );
+    assert!(
+        !dav_root_names(mount.path())
+            .iter()
+            .any(|n| n.contains("-copy.")),
+        "no staging tree is left behind"
+    );
+}
+
+/// A recursive COPY over HTTP whose source holds a child this filesystem
+/// rejects at metadata time (a backslash in the name) reports that child
+/// in a 207 and must keep the original destination folder exactly as it
+/// was: no partial staging tree may publish over it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dav_recursive_copy_with_an_unacceptable_child_keeps_the_original_folder() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("src")).unwrap();
+    std::fs::write(mount.path().join("src/f.txt"), b"new").unwrap();
+    std::fs::write(mount.path().join("src").join("bad\\name.txt"), b"bad").unwrap();
+    std::fs::create_dir_all(mount.path().join("dest")).unwrap();
+    std::fs::write(mount.path().join("dest/old.txt"), b"old").unwrap();
+    let (_dir, app, state, basic, sam_id, prefix) = dav_copy_setup(mount.path()).await;
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-dav-dest-bad-child".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "dest".into(),
+                album_id: String::new(),
+                user_id: sam_id.clone(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+    }
+
+    let mut req = HttpReq::builder()
+        .method(Method::from_bytes(b"COPY").unwrap())
+        .uri("/dav/photos/src")
+        .header("authorization", basic)
+        .header("destination", "/dav/photos/dest")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(CLIENT));
+    let res = call(&app, req).await;
+    assert_eq!(
+        res.status(),
+        StatusCode::MULTI_STATUS,
+        "the rejected child is reported per item"
+    );
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains("403"), "the rejected child status: {text}");
+
+    assert_eq!(
+        std::fs::read(mount.path().join("dest/old.txt")).unwrap(),
+        b"old",
+        "the original folder must survive the failed COPY"
+    );
+    assert!(
+        !mount.path().join("dest/f.txt").exists(),
+        "no partial replacement tree may publish"
+    );
+    assert!(
+        dav_trash_names(mount.path(), &prefix).is_empty(),
+        "the original folder must not be left in Trash"
+    );
+    {
+        let conn = state.db.lock().unwrap();
+        let paths: Vec<String> = crate::db::list_access_members_for_user(&conn, &sam_id)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert!(
+            paths.contains(&"dest".to_string()),
+            "a failed COPY must keep the destination grant: {paths:?}"
+        );
+    }
+    assert!(
+        !dav_root_names(mount.path())
+            .iter()
+            .any(|n| n.contains("-copy.")),
+        "no staging tree is left behind"
+    );
+}

@@ -56,7 +56,7 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     // destination lets private folders inside it copy as private.
     let method = req.method().clone();
     let copy = copy_endpoints(&id, &req);
-    let (handler, writes) = match dav_handler_for(&state, &id, user, copy, &method) {
+    let (handler, writes, copy_fs) = match dav_handler_for(&state, &id, user, copy, &method) {
         Ok(pair) => pair,
         Err(err) => return err.into_response(),
     };
@@ -74,22 +74,52 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
         tokio::task::block_in_place(move || rt.block_on(handler.handle(req)))
     })
     .await;
-    let Ok(resp) = joined else {
+    let Ok(mut resp) = joined else {
         writes.discard();
+        copy_fs.discard_dir_copy();
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna couldn't finish that file transfer. Try again.",
         )
         .into_response();
     };
+    // A COPY answers either with a single status (the whole operation is
+    // finished) or with a 207 whose body stream drives the remaining work.
+    // Drain that small status body here so the recursive operation is known
+    // to be complete before its staging tree settles below; other methods
+    // keep streaming their bodies (a download must not buffer here).
+    if method.as_str() == "COPY" {
+        let (parts, body) = resp.into_parts();
+        let bytes = axum::body::to_bytes(axum::body::Body::new(body), usize::MAX)
+            .await
+            .unwrap_or_default();
+        resp = axum::http::Response::from_parts(parts, dav_server::body::Body::from(bytes));
+    }
     // dav-server calls `flush` before it rejects a body whose length does not
     // match Content-Length or Content-Range. Only now, with its answer in
     // hand, may a streamed body replace the document.
     if !resp.status().is_success() {
         writes.discard();
-    } else if let Err(message) = writes.commit() {
-        writes.discard();
-        return json_error(StatusCode::CONFLICT, message).into_response();
+        copy_fs.discard_dir_copy();
+    } else {
+        // Settle a recursive COPY's staging tree before the answer leaves:
+        // publishing only in Drop let a refused publish hide behind a
+        // 201/204. A 207 already reports per-item failures, so its staging
+        // tree is discarded (never published) and the answer stands.
+        let settled = if resp.status() == StatusCode::MULTI_STATUS {
+            copy_fs.discard_dir_copy();
+            Ok(())
+        } else {
+            copy_fs.settle_dir_copy()
+        };
+        if let Err(message) = settled {
+            writes.discard();
+            return json_error(StatusCode::CONFLICT, message).into_response();
+        }
+        if let Err(message) = writes.commit() {
+            writes.discard();
+            return json_error(StatusCode::CONFLICT, message).into_response();
+        }
     }
     let (mut parts, body) = resp.into_parts();
     harden_dav_download(&method, &leaf, &mut parts.headers);
@@ -265,9 +295,13 @@ fn copy_endpoints(id: &str, req: &Request) -> Option<(String, String)> {
             Some((_, rest)) => rest.find('/').map(|i| &rest[i..])?,
             None => raw,
         };
-        let inside = path.strip_prefix(&prefix)?;
-        let dav =
-            dav_server::davpath::DavPath::new(if inside.is_empty() { "/" } else { inside }).ok()?;
+        // Parse exactly as dav-server does: normalize the whole path first
+        // (merging repeated slashes and folding "." and ".."), then match
+        // the drive prefix. Stripping the raw prefix first would miss
+        // spellings like "/dav//photos/target", which dav-server happily
+        // serves while this staging lookup saw no COPY at all.
+        let mut dav = dav_server::davpath::DavPath::new(path).ok()?;
+        dav.set_prefix(&prefix).ok()?;
         // Same spelling the filesystem applies — a COPY that only lines up
         // un-normalized is not a private-copy we track.
         crate::files::canonical_rel(dav.as_rel_ospath().to_str()?).ok()
@@ -283,7 +317,7 @@ fn dav_handler_for(
     user: CurrentUser,
     copy: Option<(String, String)>,
     method: &Method,
-) -> Result<(crate::DavHandler, WriteGate), (StatusCode, axum::Json<serde_json::Value>)> {
+) -> Result<(crate::DavHandler, WriteGate, GrantFs), (StatusCode, axum::Json<serde_json::Value>)> {
     let conn = state.db.lock().map_err(|_| {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -346,6 +380,10 @@ fn dav_handler_for(
     // writes so the caller can install them only after dav-server has
     // accepted the whole body.
     let writes = fs.write_gate();
+    // A second handle on the same shared state, so the caller can settle a
+    // recursive COPY's staging tree (and hear if publishing refused) before
+    // the response is returned, instead of learning about it from Drop.
+    let copy_fs = fs.clone();
     Ok((
         crate::DavHandler::builder()
             .filesystem(Box::new(fs))
@@ -353,6 +391,7 @@ fn dav_handler_for(
             .strip_prefix(format!("/dav/{drive_id}"))
             .build_handler(),
         writes,
+        copy_fs,
     ))
 }
 
@@ -1156,6 +1195,56 @@ mod tests {
     #[test]
     fn hashed_device_token_is_not_the_household_password() {
         assert_ne!(hash_device_token("hunter22hunter1"), hash_device_token(""));
+    }
+
+    /// COPY endpoints are parsed with dav-server's own rules (the whole
+    /// path normalizes before the drive prefix matches), so a destination
+    /// spelled "/dav//photos/target" still names this COPY's staging
+    /// tree instead of falling back to building at the live destination.
+    #[test]
+    fn copy_endpoints_match_dav_server_normalization() {
+        let mk = |uri: &str, dst: &str| {
+            HttpReq::builder()
+                .method(Method::from_bytes(b"COPY").unwrap())
+                .uri(uri)
+                .header("destination", dst)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let want = Some(("src".to_string(), "target".to_string()));
+        assert_eq!(
+            copy_endpoints("photos", &mk("/dav/photos/src", "/dav//photos/target")),
+            want,
+            "a doubled slash in the destination prefix still matches"
+        );
+        assert_eq!(
+            copy_endpoints(
+                "photos",
+                &mk("/dav/photos/src", "http://luna.local/dav//photos/target")
+            ),
+            want,
+            "an absolute destination URL normalizes the same way"
+        );
+        assert_eq!(
+            copy_endpoints("photos", &mk("/dav/photos/src", "/dav/photos//target")),
+            want,
+            "a doubled slash after the drive id still matches"
+        );
+        assert_eq!(
+            copy_endpoints("photos", &mk("/dav/photos/./src", "/dav/photos/target")),
+            Some(("src".to_string(), "target".to_string())),
+            "dot segments fold away as dav-server folds them"
+        );
+        assert_eq!(
+            copy_endpoints("photos", &mk("/dav/photos/src", "/dav/other/target")),
+            None,
+            "a destination on another drive is not this COPY"
+        );
+        assert_eq!(
+            copy_endpoints("photos", &mk("/dav/photos/src", "/target")),
+            None,
+            "a destination outside the drive prefix is not this COPY"
+        );
     }
 
     #[test]

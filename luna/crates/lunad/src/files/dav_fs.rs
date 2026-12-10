@@ -7,7 +7,7 @@
 //! [`GrantFs`] wraps [`JailedFs`] and enforces the same folder grants as the
 //! file API (admins see everything; members only what they were granted).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -388,8 +388,11 @@ pub struct GrantFs {
     /// Shared listing cache — every landed write forgets the cached views it
     /// invalidated. Optional: unit tests run a bare fs.
     cache: Option<crate::drives::ram_cache::RamCache>,
-    /// Deletes buffered for the end of the request (see [`Self::buffer_remove`]).
-    pending_removes: Arc<Mutex<BTreeSet<String>>>,
+    /// Deletes buffered for the end of the request (see [`Self::buffer_remove`]),
+    /// keyed by path with the entry identity captured when the removal was
+    /// buffered. Flushing revalidates that identity under the mutation lock,
+    /// so an entry replaced after the walk is never trashed by this request.
+    pending_removes: Arc<Mutex<BTreeMap<String, Option<(u64, u64)>>>>,
     /// A buffered delete was refused because a form is staged under it. The
     /// whole request must fail: no sibling may be trashed at teardown.
     delete_aborted: Arc<Mutex<bool>>,
@@ -430,6 +433,13 @@ pub struct GrantFs {
     copy_backup: Arc<Mutex<Option<DirCopyBackup>>>,
     /// Any step of the recursive copy failed after its root was created.
     copy_failed: Arc<Mutex<bool>>,
+    /// Live handles on this request's shared state. Drop settles only
+    /// when the last handle goes away: clones travel inside dav-server's
+    /// handler config, its inner stream producer and the HTTP handler's
+    /// settle handle, and the first of those to drop (the handler config
+    /// drops as soon as a 207 answer is formed) must not settle a copy
+    /// whose remaining children are still driven by the response body.
+    handles: Arc<()>,
 }
 
 /// A recursive folder COPY in progress: the replacement tree builds under
@@ -460,6 +470,21 @@ struct DirCopyBackup {
     inner: JailedFs,
 }
 
+/// How a recursive folder COPY's staging tree settled.
+enum DirCopySettled {
+    /// No staging copy was in progress.
+    None,
+    /// The staging tree published onto the destination.
+    Published,
+    /// A step of the copy failed (or the request was already reported
+    /// failed), so the staging tree was discarded unpublished.
+    Discarded,
+    /// Every step landed, but publishing refused (the destination changed
+    /// while staging, a staged form appeared, or the install failed), so
+    /// the staging tree was discarded unpublished.
+    PublishRefused,
+}
+
 /// Everything a caps evaluation needs beyond the path itself — resolved
 /// once per DAV request.
 struct CapsCtx {
@@ -486,7 +511,7 @@ impl GrantFs {
             drive_id: drive_id.into(),
             db,
             cache: None,
-            pending_removes: Arc::new(Mutex::new(BTreeSet::new())),
+            pending_removes: Arc::new(Mutex::new(BTreeMap::new())),
             delete_aborted: Arc::new(Mutex::new(false)),
             delete_root: Arc::new(Mutex::new(None)),
             other_mutation: Arc::new(Mutex::new(false)),
@@ -496,6 +521,7 @@ impl GrantFs {
             caps_ctx: Arc::new(Mutex::new(None)),
             copy_backup: Arc::new(Mutex::new(None)),
             copy_failed: Arc::new(Mutex::new(false)),
+            handles: Arc::new(()),
         }
     }
 
@@ -756,11 +782,16 @@ impl GrantFs {
             }
         }
         {
+            // Capture the walked entry now, not when a later COPY/MOVE
+            // staging step starts: a replacement landing in the gap must
+            // not become the expected entry and be trashed by the flush.
+            // The first buffering of a path wins for the whole request.
+            let identity = entry_identity_at(&self.inner.root, rel);
             let mut pending = self
                 .pending_removes
                 .lock()
                 .map_err(|_| FsError::GeneralFailure)?;
-            pending.insert(rel.to_string());
+            pending.entry(rel.to_string()).or_insert(identity);
         }
         // dav-server walks children first and the requested path last. The
         // last call is still inside the request, so a real DELETE commits
@@ -887,21 +918,31 @@ impl GrantFs {
         rel: &str,
         defer_revoke: bool,
     ) -> FsResult<Vec<(String, String)>> {
-        let mut targets: Vec<String> = {
+        let mut targets: Vec<(String, Option<(u64, u64)>)> = {
             let pending = self
                 .pending_removes
                 .lock()
                 .map_err(|_| FsError::GeneralFailure)?;
             pending
                 .iter()
-                .filter(|r| crate::access::path_contains(rel, r))
-                .cloned()
+                .filter(|(r, _)| crate::access::path_contains(rel, r))
+                .map(|(r, identity)| (r.clone(), *identity))
                 .collect()
         };
-        targets.sort_by_key(|t| t.matches('/').count());
+        // Revalidate every buffered identity before anything moves, here
+        // under the caller's mutation lock: an entry replaced after the
+        // walk (or appearing where the walk found nothing) is a different
+        // entry than the one this request buffered, and must not be
+        // trashed -- or have its shares revoked -- by this flush.
+        for (t, identity) in &targets {
+            if entry_identity_at(&self.inner.root, t) != *identity {
+                return Err(FsError::Exists);
+            }
+        }
+        targets.sort_by_key(|(t, _)| t.matches('/').count());
         let mut trashed: Vec<String> = Vec::new();
         let mut moves: Vec<(String, String)> = Vec::new();
-        for t in targets {
+        for (t, _identity) in targets {
             if trashed
                 .iter()
                 .any(|done| crate::access::path_contains(done, &t))
@@ -919,7 +960,7 @@ impl GrantFs {
             moves.push((stored, trash));
         }
         if let Ok(mut pending) = self.pending_removes.lock() {
-            pending.retain(|r| !trashed.iter().any(|d| crate::access::path_contains(d, r)));
+            pending.retain(|r, _| !trashed.iter().any(|d| crate::access::path_contains(d, r)));
         }
         Ok(moves)
     }
@@ -1033,6 +1074,18 @@ impl GrantFs {
     fn mark_copy_failed(&self) {
         if let Ok(mut failed) = self.copy_failed.lock() {
             *failed = true;
+        }
+    }
+
+    /// Record that a step of an in-progress recursive COPY failed, so its
+    /// staging tree can never publish. Every error path taken while a
+    /// staging tree is active -- metadata, listing, create, path parsing
+    /// included -- must land here; a step dav-server reports as failed
+    /// without the copy call itself ever running (a child whose name this
+    /// filesystem rejects at metadata time) is still a failed copy.
+    fn note_copy_failure(&self) {
+        if self.copy_backup_active() {
+            self.mark_copy_failed();
         }
     }
 
@@ -1183,6 +1236,15 @@ impl GrantFs {
             );
             return false;
         }
+        // The requested destination was validated before staging began;
+        // check it again here so no path to publish can land the tree on
+        // a reserved Luna name or a name this drive cannot hold.
+        if is_reserved(&backup.dest_rel)
+            || check_dav_name(&self.inner.root, &backup.dest_rel).is_err()
+        {
+            tracing::warn!(dest = %backup.dest_rel, "folder COPY destination name is not allowed");
+            return false;
+        }
         let real = crate::files::real_rel(&self.inner.root, &backup.stored_rel).into_owned();
         match crate::files::form_delete_staging_pending(&conn, &self.drive_id, &real, None) {
             Ok(false) => {}
@@ -1232,21 +1294,23 @@ impl GrantFs {
         true
     }
 
-    /// Settle a recursive folder COPY at request teardown, when the whole
-    /// tree is known: publish the staging tree (revoking the replaced
-    /// folder's shares in the same step) only if no step failed,
-    /// otherwise discard the staging tree alone and leave the original
-    /// folder -- and any concurrent writes to it -- exactly as they are.
-    /// Returns whether a staging copy was settled.
-    fn settle_dir_copy_backup(&self) -> bool {
+    /// Settle a recursive folder COPY when the whole tree is known:
+    /// publish the staging tree (revoking the replaced folder's shares in
+    /// the same step) only if no step failed, otherwise discard the
+    /// staging tree alone and leave the original folder -- and any
+    /// concurrent writes to it -- exactly as they are. With
+    /// `discard_only` the tree is always discarded, for requests
+    /// dav-server has already reported as failed.
+    fn settle_dir_copy_inner(&self, discard_only: bool) -> DirCopySettled {
         let backup = match self.copy_backup.lock() {
             Ok(mut guard) => guard.take(),
             Err(_) => None,
         };
         let Some(backup) = backup else {
-            return false;
+            return DirCopySettled::None;
         };
-        let failed = self.copy_failed.lock().map(|guard| *guard).unwrap_or(true)
+        let failed = discard_only
+            || self.copy_failed.lock().map(|guard| *guard).unwrap_or(true)
             || self
                 .delete_aborted
                 .lock()
@@ -1257,18 +1321,49 @@ impl GrantFs {
             // the original folder was never moved.
             self.abort_removes();
             self.discard_staging_tree(&backup);
-            return true;
+            return DirCopySettled::Discarded;
         }
         if self.publish_dir_copy(&backup) {
             self.note_landed(&backup.dest_rel);
             if backup.staging_rel != backup.dest_rel {
                 self.note_landed(&backup.staging_rel);
             }
+            DirCopySettled::Published
         } else {
             self.abort_removes();
             self.discard_staging_tree(&backup);
+            DirCopySettled::PublishRefused
         }
-        true
+    }
+
+    /// [`Self::settle_dir_copy_inner`] as the teardown fallback needs it:
+    /// whether a staging copy was settled at all.
+    fn settle_dir_copy_backup(&self) -> bool {
+        !matches!(self.settle_dir_copy_inner(false), DirCopySettled::None)
+    }
+
+    /// Settle a recursive folder COPY now and report the outcome, for the
+    /// HTTP handler: it settles before returning its response, so a
+    /// refused publish (for example a destination changed while staging)
+    /// becomes an error answer instead of hiding behind a success that
+    /// Drop would only discard afterwards. Settling is idempotent --
+    /// teardown finds no backup left. Ok when there is nothing to settle
+    /// or the tree published.
+    pub(crate) fn settle_dir_copy(&self) -> Result<(), &'static str> {
+        match self.settle_dir_copy_inner(false) {
+            DirCopySettled::None | DirCopySettled::Published => Ok(()),
+            DirCopySettled::Discarded => Err("Luna couldn't copy that folder. Try again."),
+            DirCopySettled::PublishRefused => {
+                Err("That folder changed while it was being copied. Try again.")
+            }
+        }
+    }
+
+    /// Abandon a recursive folder COPY's staging tree without publishing,
+    /// for requests dav-server has already reported as failed (or partial,
+    /// in a 207). The live destination is never touched.
+    pub(crate) fn discard_dir_copy(&self) {
+        let _ = self.settle_dir_copy_inner(true);
     }
 
     /// Shares follow the file: retarget member/link subject rows from
@@ -1342,7 +1437,7 @@ impl GrantFs {
                 // entry being renamed. Drop those buffered removes so the
                 // in-place rename can go ahead.
                 if let Ok(mut pending) = self.pending_removes.lock() {
-                    pending.retain(|r| !crate::access::path_contains(&to_rel, r));
+                    pending.retain(|r, _| !crate::access::path_contains(&to_rel, r));
                 }
                 Vec::new()
             } else {
@@ -1580,6 +1675,13 @@ impl Drop for GrantFs {
     /// DELETE lands as one trash entry instead of per-child litter.
     /// `GrantFs` is built per request, so this runs at request teardown.
     fn drop(&mut self) {
+        // Only the last handle on this request's shared state settles:
+        // earlier clones dropping (handler config, stream producer) must
+        // not publish a staging tree the response body is still building,
+        // nor flush buffered deletes under a live operation.
+        if Arc::strong_count(&self.handles) > 1 {
+            return;
+        }
         // A folder COPY's staging tree settles here, before any
         // buffered-remove handling: the whole recursive copy is known by
         // teardown, so publish it (revoking the replaced folder's
@@ -1604,19 +1706,19 @@ impl Drop for GrantFs {
         if matches!(self.method.as_deref(), Some("MOVE") | Some("COPY")) {
             return;
         }
-        let mut rels: Vec<String> = {
+        let mut rels: Vec<(String, Option<(u64, u64)>)> = {
             let Ok(mut pending) = self.pending_removes.lock() else {
                 return;
             };
             std::mem::take(&mut *pending).into_iter().collect()
         };
-        rels.sort_by_key(|r| r.matches('/').count());
+        rels.sort_by_key(|(r, _)| r.matches('/').count());
         // Re-check the whole buffered tree before trashing any of it. A form
         // can be staged after the last call of a single-file DELETE; without
         // this the teardown would refuse the staged path and still trash its
         // siblings, reporting success over a half-finished DELETE.
         let staging_conflict = match self.db.lock() {
-            Ok(conn) => rels.iter().any(|rel| {
+            Ok(conn) => rels.iter().any(|(rel, _)| {
                 let real = crate::files::real_rel(&self.inner.root, rel);
                 crate::files::form_delete_staging_pending(&conn, &self.drive_id, &real, None)
                     .unwrap_or(true)
@@ -1626,8 +1728,16 @@ impl Drop for GrantFs {
         if staging_conflict {
             return;
         }
+        // Same identity revalidation as an in-request flush: an entry
+        // replaced after it was buffered is not this request's to trash.
+        if rels
+            .iter()
+            .any(|(rel, identity)| entry_identity_at(&self.inner.root, rel) != *identity)
+        {
+            return;
+        }
         let mut trashed: Vec<String> = Vec::new();
-        for rel in rels {
+        for (rel, _identity) in rels {
             if trashed
                 .iter()
                 .any(|done| crate::access::path_contains(done, &rel))
@@ -2455,7 +2565,13 @@ impl DavFileSystem for GrantFs {
         options: OpenOptions,
     ) -> FsFuture<'a, Box<dyn DavFile>> {
         Box::pin(async move {
-            let rel = Self::rel(path)?;
+            let rel = match Self::rel(path) {
+                Ok(rel) => rel,
+                Err(e) => {
+                    self.note_copy_failure();
+                    return Err(e);
+                }
+            };
             if options.create || options.create_new {
                 // A path this request already "deleted" (buffered into one
                 // trash entry) must physically go before the create checks.
@@ -2577,7 +2693,13 @@ impl DavFileSystem for GrantFs {
         meta: ReadDirMeta,
     ) -> FsFuture<'a, FsStream<Box<dyn DavDirEntry>>> {
         Box::pin(async move {
-            let rel = Self::rel(path)?;
+            let rel = match Self::rel(path) {
+                Ok(rel) => rel,
+                Err(e) => {
+                    self.note_copy_failure();
+                    return Err(e);
+                }
+            };
             // dav-server's DELETE walks the requested path first and visits
             // its children from this listing, then calls `remove_dir` on it
             // last. Remembering that path lets the final call commit the
@@ -2650,7 +2772,18 @@ impl DavFileSystem for GrantFs {
 
     fn symlink_metadata<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Box<dyn DavMetaData>> {
         Box::pin(async move {
-            let rel = Self::rel(path)?;
+            // A child dav-server checks before copying (for example a
+            // source entry whose name contains a backslash on ext4) fails
+            // here, before any copy call for it runs. While a staging tree
+            // is active that failure must be recorded, or teardown would
+            // publish the partial tree built from the surviving children.
+            let rel = match Self::rel(path) {
+                Ok(rel) => rel,
+                Err(e) => {
+                    self.note_copy_failure();
+                    return Err(e);
+                }
+            };
             if let Ok(mut paths) = self.inspected.lock() {
                 paths.insert(rel.clone());
             }
@@ -2696,7 +2829,13 @@ impl DavFileSystem for GrantFs {
 
     fn create_dir<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
         Box::pin(async move {
-            let rel = Self::rel(path)?;
+            let rel = match Self::rel(path) {
+                Ok(rel) => rel,
+                Err(e) => {
+                    self.note_copy_failure();
+                    return Err(e);
+                }
+            };
             // A directory COPY creates its destination before copying the
             // children. If that destination holds the COPY source, the walk
             // that cleared it already buffered a remove of the source; the
@@ -2705,6 +2844,7 @@ impl DavFileSystem for GrantFs {
                 && paths_overlap(src, &rel, case_insensitive_at(&self.inner.root))
             {
                 self.abort_removes();
+                self.note_copy_failure();
                 return Err(FsError::Forbidden);
             }
             self.note_mutation();
@@ -2745,6 +2885,16 @@ impl DavFileSystem for GrantFs {
             // child copy discards only this request's staging tree.
             if is_copy_root {
                 self.require_cap(&rel, CAP_UPLOAD)?;
+                // Validate the requested destination itself, before any
+                // staging tree exists: the staging create below only ever
+                // checks its own generated name, so without this the
+                // publish step could land the tree on a reserved Luna
+                // name (".hidden.part", a ".luna-" segment, the trash
+                // alias) or a name this drive's format cannot hold.
+                if is_reserved(&rel) {
+                    return Err(FsError::Forbidden);
+                }
+                check_dav_name(&self.inner.root, &rel)?;
                 if self.copy_backup_active() {
                     return Err(FsError::Exists);
                 }
@@ -2757,7 +2907,7 @@ impl DavFileSystem for GrantFs {
                 let pending_has_dest = self
                     .pending_removes
                     .lock()
-                    .map(|pending| pending.contains(rel.trim_matches('/')))
+                    .map(|pending| pending.contains_key(rel.trim_matches('/')))
                     .unwrap_or(false);
                 let dest_identity = entry_identity_at(&self.inner.root, &rel);
                 if dest_identity.is_some() && !pending_has_dest {
@@ -2832,17 +2982,39 @@ impl DavFileSystem for GrantFs {
 
     fn remove_dir<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
         Box::pin(async move {
-            let rel = Self::rel(path)?;
-            self.buffer_remove(&rel)?;
-            self.commit_standalone_delete(&rel)
+            let rel = match Self::rel(path) {
+                Ok(rel) => rel,
+                Err(e) => {
+                    self.note_copy_failure();
+                    return Err(e);
+                }
+            };
+            let result = self
+                .buffer_remove(&rel)
+                .and_then(|()| self.commit_standalone_delete(&rel));
+            if result.is_err() {
+                self.note_copy_failure();
+            }
+            result
         })
     }
 
     fn remove_file<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
         Box::pin(async move {
-            let rel = Self::rel(path)?;
-            self.buffer_remove(&rel)?;
-            self.commit_standalone_delete(&rel)
+            let rel = match Self::rel(path) {
+                Ok(rel) => rel,
+                Err(e) => {
+                    self.note_copy_failure();
+                    return Err(e);
+                }
+            };
+            let result = self
+                .buffer_remove(&rel)
+                .and_then(|()| self.commit_standalone_delete(&rel));
+            if result.is_err() {
+                self.note_copy_failure();
+            }
+            result
         })
     }
 
@@ -5543,6 +5715,310 @@ mod tests {
                 .metadata(&davpath("Vault copy/secret.txt"))
                 .await
                 .is_err()
+        );
+    }
+
+    /// A recursive COPY child that this filesystem rejects at metadata
+    /// time (a backslash in the name passes an ext4 listing but not the
+    /// one canonical spelling) never reaches a copy call, and dav-server
+    /// goes on with the surviving children. That rejected child must
+    /// still fail the whole staging tree: publishing the partial tree
+    /// would replace the original folder with an incomplete copy.
+    #[tokio::test]
+    async fn grantfs_rejected_child_metadata_discards_the_staging_tree() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("src")).unwrap();
+        std::fs::create_dir_all(fx.root.join("dest")).unwrap();
+        std::fs::write(fx.root.join("src/f.txt"), b"new").unwrap();
+        std::fs::write(fx.root.join("src").join("bad\\name.txt"), b"bad").unwrap();
+        std::fs::write(fx.root.join("dest/old.txt"), b"old").unwrap();
+        grant(&fx, "sam", "dest", CAP_VIEW);
+        link(&fx, "dest-backslash-link", "dest");
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), "dest".into())));
+
+        fs.symlink_metadata(&davpath("src")).await.unwrap();
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("dest"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("dest/old.txt")).await.unwrap();
+        fs.remove_dir(&davpath("dest")).await.unwrap();
+        fs.create_dir(&davpath("dest")).await.unwrap();
+        fs.copy(&davpath("src/f.txt"), &davpath("dest/f.txt"))
+            .await
+            .unwrap();
+        // dav-server checks this child's metadata before copying it; the
+        // check refuses the backslash name and no copy call follows.
+        assert_eq!(
+            fs.symlink_metadata(&davpath("src/bad\\name.txt"))
+                .await
+                .unwrap_err(),
+            FsError::Forbidden
+        );
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("dest/old.txt")).unwrap(),
+            b"old",
+            "the original folder must survive a rejected child"
+        );
+        assert!(
+            !fx.root.join("dest/f.txt").exists(),
+            "no partial staging tree may publish"
+        );
+        assert!(trash_entries(&fx.root).is_empty());
+        assert!(member_paths(&fx, "sam").contains(&"dest".to_string()));
+        {
+            let conn = fx.db.lock().unwrap();
+            assert!(
+                crate::db::get_access_link(&conn, "dest-backslash-link")
+                    .unwrap()
+                    .is_some(),
+                "a failed COPY must keep the destination's share link"
+            );
+        }
+        assert!(fx.root.join("src/f.txt").exists());
+        let names: Vec<String> = std::fs::read_dir(&fx.root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.contains("-copy.")),
+            "no staging tree is left behind: {names:?}"
+        );
+    }
+
+    /// A single-file COPY whose destination was replaced after
+    /// dav-server buffered the walk must refuse at install: the buffered
+    /// identity is the walked entry, so the replacement is never trashed
+    /// to make room for the copy.
+    #[tokio::test]
+    async fn grantfs_file_copy_refuses_a_replacement_made_after_the_walk() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("docs")).unwrap();
+        std::fs::create_dir_all(fx.root.join("drop")).unwrap();
+        std::fs::write(fx.root.join("docs/a.txt"), b"copy").unwrap();
+        std::fs::write(fx.root.join("drop/existing.txt"), b"original").unwrap();
+        grant(&fx, "sam", "drop/existing.txt", CAP_VIEW);
+        link(&fx, "existing-link", "drop/existing.txt");
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("COPY");
+
+        fs.remove_file(&davpath("drop/existing.txt")).await.unwrap();
+        // Another writer replaces the destination between the walk and
+        // the copy staging.
+        std::fs::write(fx.root.join("drop/winner.tmp"), b"replacement").unwrap();
+        std::fs::rename(
+            fx.root.join("drop/winner.tmp"),
+            fx.root.join("drop/existing.txt"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs.copy(&davpath("docs/a.txt"), &davpath("drop/existing.txt"))
+                .await
+                .unwrap_err(),
+            FsError::Exists
+        );
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("drop/existing.txt")).unwrap(),
+            b"replacement",
+            "the replacement must not be trashed by a stale walk"
+        );
+        assert!(trash_entries(&fx.root).is_empty());
+        assert!(member_paths(&fx, "sam").contains(&"drop/existing.txt".to_string()));
+        {
+            let conn = fx.db.lock().unwrap();
+            assert!(
+                crate::db::get_access_link(&conn, "existing-link")
+                    .unwrap()
+                    .is_some(),
+                "a refused COPY must keep the replacement's share link"
+            );
+        }
+        let names: Vec<String> = std::fs::read_dir(fx.root.join("drop"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["existing.txt".to_string()]);
+    }
+
+    /// The folder COPY twin: a destination replaced after the walk must
+    /// survive the publish step, which revalidates the buffered walk
+    /// identities instead of the identity captured when staging began.
+    #[tokio::test]
+    async fn grantfs_folder_copy_refuses_a_replacement_made_after_the_walk() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("src")).unwrap();
+        std::fs::create_dir_all(fx.root.join("dest")).unwrap();
+        std::fs::write(fx.root.join("src/f.txt"), b"new").unwrap();
+        std::fs::write(fx.root.join("dest/old.txt"), b"old").unwrap();
+        grant(&fx, "sam", "dest", CAP_VIEW);
+        link(&fx, "dest-replaced-link", "dest");
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), "dest".into())));
+
+        fs.symlink_metadata(&davpath("src")).await.unwrap();
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("dest"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("dest/old.txt")).await.unwrap();
+        fs.remove_dir(&davpath("dest")).await.unwrap();
+        // Another writer replaces the whole destination folder in the gap
+        // between the walk and the staging root.
+        std::fs::remove_dir_all(fx.root.join("dest")).unwrap();
+        std::fs::create_dir(fx.root.join("dest")).unwrap();
+        std::fs::write(fx.root.join("dest/replacement.txt"), b"replacement").unwrap();
+
+        fs.create_dir(&davpath("dest")).await.unwrap();
+        fs.copy(&davpath("src/f.txt"), &davpath("dest/f.txt"))
+            .await
+            .unwrap();
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("dest/replacement.txt")).unwrap(),
+            b"replacement",
+            "the replacement folder must survive the refused publish"
+        );
+        assert!(!fx.root.join("dest/f.txt").exists());
+        assert!(trash_entries(&fx.root).is_empty());
+        assert!(member_paths(&fx, "sam").contains(&"dest".to_string()));
+        {
+            let conn = fx.db.lock().unwrap();
+            assert!(
+                crate::db::get_access_link(&conn, "dest-replaced-link")
+                    .unwrap()
+                    .is_some(),
+                "a refused publish must keep the destination's share link"
+            );
+        }
+        let names: Vec<String> = std::fs::read_dir(&fx.root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.contains("-copy.")),
+            "no staging tree is left behind: {names:?}"
+        );
+    }
+
+    /// The root of a recursive COPY validates the requested destination
+    /// name itself, not only the generated staging name: a reserved Luna
+    /// name and a name the drive format cannot hold are both refused
+    /// before any staging tree exists.
+    #[tokio::test]
+    async fn grantfs_folder_copy_root_refuses_a_reserved_destination() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("src")).unwrap();
+        std::fs::write(fx.root.join("src/f.txt"), b"new").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), ".hidden.part".into())));
+        assert_eq!(
+            fs.create_dir(&davpath(".hidden.part")).await.unwrap_err(),
+            FsError::Forbidden
+        );
+        drop(fs);
+        assert!(!fx.root.join(".hidden.part").exists());
+        assert!(fx.root.join("src/f.txt").exists());
+
+        let fx = fixture_named("drive-reserved-name");
+        force_exfat(&fx);
+        std::fs::create_dir_all(fx.root.join("src")).unwrap();
+        std::fs::write(fx.root.join("src/f.txt"), b"new").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), "bad:name".into())));
+        assert_eq!(
+            fs.create_dir(&davpath("bad:name")).await.unwrap_err(),
+            FsError::Forbidden
+        );
+        drop(fs);
+        assert!(!fx.root.join("bad:name").exists());
+        assert!(fx.root.join("src/f.txt").exists());
+        let names: Vec<String> = std::fs::read_dir(&fx.root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.contains("-copy.")),
+            "no staging tree is left behind: {names:?}"
+        );
+    }
+
+    /// Settling explicitly (as the HTTP handler now does before answering)
+    /// reports a refused publish instead of only discarding the staging
+    /// tree at teardown, and settling is idempotent: the replacement that
+    /// landed while staging survives both the settle and the drop.
+    #[tokio::test]
+    async fn grantfs_settle_dir_copy_reports_a_refused_publish() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("src")).unwrap();
+        std::fs::create_dir_all(fx.root.join("dest")).unwrap();
+        std::fs::write(fx.root.join("src/f.txt"), b"new").unwrap();
+        std::fs::write(fx.root.join("dest/old.txt"), b"old").unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), "dest".into())));
+
+        fs.symlink_metadata(&davpath("src")).await.unwrap();
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("dest"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("dest/old.txt")).await.unwrap();
+        fs.remove_dir(&davpath("dest")).await.unwrap();
+        fs.create_dir(&davpath("dest")).await.unwrap();
+        fs.copy(&davpath("src/f.txt"), &davpath("dest/f.txt"))
+            .await
+            .unwrap();
+        // The destination changes while the tree is staging.
+        std::fs::remove_dir_all(fx.root.join("dest")).unwrap();
+        std::fs::create_dir(fx.root.join("dest")).unwrap();
+        std::fs::write(fx.root.join("dest/replacement.txt"), b"replacement").unwrap();
+
+        assert!(
+            fs.settle_dir_copy().is_err(),
+            "a refused publish must be reported, not hidden behind success"
+        );
+        assert_eq!(
+            std::fs::read(fx.root.join("dest/replacement.txt")).unwrap(),
+            b"replacement"
+        );
+        assert!(!fx.root.join("dest/f.txt").exists());
+        assert!(trash_entries(&fx.root).is_empty());
+        drop(fs);
+        assert_eq!(
+            std::fs::read(fx.root.join("dest/replacement.txt")).unwrap(),
+            b"replacement",
+            "teardown after an explicit settle must not publish or trash"
+        );
+        assert!(trash_entries(&fx.root).is_empty());
+        let names: Vec<String> = std::fs::read_dir(&fx.root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.contains("-copy.")),
+            "no staging tree is left behind: {names:?}"
         );
     }
 }
