@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import zlib from "zlib";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -38,6 +39,44 @@ const EXCALIDRAW_PACK = path.resolve(
   __dirname,
   "node_modules/@excalidraw/excalidraw/dist/prod",
 );
+
+// Precompress JS/CSS/etc. so lunad can serve the .br/.gz sibling instead of
+// the raw file (see system/staticweb.rs). Brotli first, gzip as the fallback
+// for clients that do not accept it. Only writes a sibling when it saves
+// bytes. Lunad embeds dist, so the siblings ride along in the binary.
+const precompressAssets = () => {
+  let outDir = path.resolve(__dirname, "../crates/lunad/web/dist");
+  const compress = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        compress(full);
+        continue;
+      }
+      if (/\.(gz|br)$/.test(entry.name) || !/\.(js|css|html|svg|json|txt|map)$/.test(entry.name)) {
+        continue;
+      }
+      const data = fs.readFileSync(full);
+      if (data.length < 1024) continue;
+      const gz = zlib.gzipSync(data, { level: 9 });
+      if (gz.length < data.length) fs.writeFileSync(full + ".gz", gz);
+      const br = zlib.brotliCompressSync(data, {
+        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 },
+      });
+      if (br.length < data.length) fs.writeFileSync(full + ".br", br);
+    }
+  };
+  return {
+    name: "luna-precompress-assets",
+    apply: "build",
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      compress(outDir);
+    },
+  };
+};
 
 const excalidrawAssets = () => {
   // The build's real output dir, so `vite build --outDir X` (the release tool
@@ -137,7 +176,7 @@ if (!["127.0.0.1", "localhost", "0.0.0.0", "::", "::1", "[::]"].includes(DEV_HOS
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), excalidrawAssets(), sharedFonts(), statesResults(), bundleReportPlugin()],
+  plugins: [react(), tailwindcss(), excalidrawAssets(), sharedFonts(), precompressAssets(), statesResults(), bundleReportPlugin()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

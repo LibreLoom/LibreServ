@@ -53,10 +53,12 @@ pub struct CacheBudget {
 /// Size the RAM content cache from current free memory.
 pub fn cache_budget_from(available_bytes: u64) -> CacheBudget {
     let avail = available_bytes.max(1);
-    // Thumbs: up to 1/8 of free RAM, clamped 8–64 MiB.
-    let thumb_bytes = clamp(avail / 8, 8 * MIB, 64 * MIB);
-    // Dirty pool: up to 1/16 of free RAM, clamped 1–24 MiB.
-    let dirty_bytes = clamp(avail / 16, MIB, 24 * MIB);
+    // Thumbs: up to 1/10 of free RAM, clamped 8–48 MiB. Thumbnails are on
+    // disk and rebuild in milliseconds, so a smaller ceiling costs a
+    // re-read, not the user; the freed pages matter more on a 2 GiB box.
+    let thumb_bytes = clamp(avail / 10, 8 * MIB, 48 * MIB);
+    // Dirty pool: up to 1/20 of free RAM, clamped 1–16 MiB.
+    let dirty_bytes = clamp(avail / 20, MIB, 16 * MIB);
     // One dirty file: at most half the dirty pool, capped at 8 MiB.
     let dirty_max_file_bytes = clamp(dirty_bytes / 2, 256 * KIB, 8 * MIB).min(dirty_bytes);
     CacheBudget {
@@ -232,10 +234,16 @@ Cached:           300000 kB
     #[test]
     fn cache_budget_stays_within_available() {
         let c = cache_budget_from(400 * MIB);
-        assert!(c.thumb_bytes <= 64 * MIB);
-        assert!(c.thumb_bytes <= 400 * MIB / 8);
-        assert!(c.dirty_bytes <= 24 * MIB);
+        // 400 MiB free: 1/10 thumb ceiling (40 MiB), 1/20 dirty (16 MiB cap).
+        assert_eq!(c.thumb_bytes, 40 * MIB);
+        assert_eq!(c.dirty_bytes, 16 * MIB);
+        assert!(c.thumb_bytes <= 48 * MIB);
+        assert!(c.dirty_bytes <= 16 * MIB);
         assert!(c.dirty_max_file_bytes <= c.dirty_bytes);
         assert!(c.dirty_max_file_bytes <= 8 * MIB);
+        // Ceilings stay capped on a roomy host too.
+        let big = cache_budget_from(16 * 1024 * MIB);
+        assert_eq!(big.thumb_bytes, 48 * MIB);
+        assert_eq!(big.dirty_bytes, 16 * MIB);
     }
 }

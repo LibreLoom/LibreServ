@@ -145,6 +145,15 @@ func Open(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("failed to enable foreign keys: %w", err)
 	}
 
+	// Keep the page cache small: the SQLite default (-2000 = 2 MiB) sits
+	// resident on the single connection for the process's life. 512 KiB
+	// still holds the hot settings/apps pages; misses re-read through the
+	// OS page cache, which is not process RSS.
+	if _, err := sqlDB.Exec("PRAGMA cache_size=-512"); err != nil {
+		_ = sqlDB.Close()
+		return nil, fmt.Errorf("failed to set cache size: %w", err)
+	}
+
 	// Set busy timeout to prevent locking errors (converted from milliseconds)
 	busyTimeoutMs := int(constants.DatabaseBusyTimeout.Milliseconds())
 	if _, err := sqlDB.Exec(fmt.Sprintf("PRAGMA busy_timeout=%d", busyTimeoutMs)); err != nil {

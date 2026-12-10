@@ -45,10 +45,12 @@ import (
 
 func main() {
 	// Small-box default: collect garbage earlier so the heap stays small.
-	// The Docker image sets GOGC=50 too; an explicit GOGC in the environment
-	// always wins over this default.
+	// The Docker image sets GOGC=25 too; an explicit GOGC in the environment
+	// always wins over this default. At 25 the heap goal is live*1.25
+	// instead of live*1.5, which trims retained heap on allocation-heavy
+	// paths for a small GC CPU cost.
 	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(50)
+		debug.SetGCPercent(25)
 	}
 	parsed, err := parseCLIArgs(os.Args[1:])
 	if err != nil {
@@ -597,6 +599,10 @@ func main() {
 
 	appManager.StartInstalledApps(context.Background())
 	appManager.RefreshMetrics(context.Background())
+
+	// Hand startup's transient heap (migrations, catalog load) back to the
+	// OS instead of idling on it: what remains resident is the live heap.
+	debug.FreeOSMemory()
 
 	var mdnsService *network.MDNSService
 	if cfg.Network.MDNS.Enabled {

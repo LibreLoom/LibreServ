@@ -576,3 +576,46 @@ Daemon CPU for the four dedicated runs ranged from 1.40–1.79 s before and
 
 Raw benchmark and response snapshots are under `perf/results/backend-pass/`
 in the local checkout.
+
+## First-load compression and cache ceilings (2026-12-10)
+
+Lunad used to serve the embedded build verbatim: the W1 JS/CSS crossed the
+wire at raw size. The build now writes `.br` and `.gz` siblings at quality
+11/9, and `system/staticweb.rs` serves brotli first when the client accepts
+it (then gzip, then raw), with `Vary: Accept-Encoding` whenever a sibling
+exists. The regular/oblique font tiers and the lazy shortcuts sheet are the
+shared changes described in `sol/perf/RESULTS.md`. Same basis as round 15:
+the regular face actually fetched, not every shipped face.
+
+| Luna basis (W1) | Before | After | Ratio |
+|---|---|---|---|
+| Initial load, regular face actually fetched | 874,299 B | 209,345 B | 4.18x |
+| Initial + DashboardPage chunk | 910,294 B | 220,235 B | 4.13x |
+| Initial load, all shipped faces (upper bound) | 1,128,431 B | 656,969 B | 1.72x |
+
+The entry chunk also shrank with the lazy shortcuts sheet (192,316 B to
+181,862 B raw). Runtime check: a debug lunad built from this tree served
+the entry asset as brotli (181,862 B raw -> 50,879 B br, 59,094 B gz),
+gzip when brotli was refused (`br;q=0`), and raw with no coding header when
+nothing was accepted; both compressed bodies decode byte-identical to the
+raw file, and `index.html` serves its brotli sibling too.
+
+Daemon memory ceilings (the reclaimable caches are empty at idle, so this
+moves peak-under-load, not idle RSS): the thumbnail cache ceiling falls
+from 1/8 of free RAM capped at 64 MiB to 1/10 capped at 48 MiB (at 400 MiB
+free: 50 MiB -> 40 MiB shown in the `budget` unit test), the dirty-write
+pool from 1/16 capped at 24 MiB to 1/20 capped at 16 MiB, the main SQLite
+page cache from 8 MiB to 4 MiB, and each drive database from 4 MiB to
+2 MiB. Against the roughly 37 MiB peak RSS in the comparison above, a
+full-cache peak drops by up to about 36 MiB of ceilings. Thumbnails and
+listing pages rebuild from disk in milliseconds; the freed pages matter
+more on the 2 GiB target.
+
+Not measured here: W/D journey wall-clock on the 3040 stand-in. The ratios
+above are first-load wire bytes fetched, the round-15 basis; on LAN the
+remaining W1 time is parse, layout and round trips (round 15 measured
+1.08x wall-clock for the font-bytes win alone). `cargo check -p lunad`
+passes under Rust 1.99.1, and `./ci check -r` passes 9 of 10 checks; the
+`luna-pq-guardrails` container image does not build on this ARM host
+(x86_64 downloads, `Exec format error`), while the guardrail script passes
+on the host. See `sol/perf/RESULTS.md` for the shared verification notes.

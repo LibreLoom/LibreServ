@@ -289,7 +289,13 @@ pub(super) async fn public_root(
     headers: HeaderMap,
 ) -> Response {
     if prefers_html(&headers) && query.download.unwrap_or(0) == 0 && query.meta.unwrap_or(0) == 0 {
-        return crate::system::staticweb::handle_share_page();
+        let accept_encoding = headers
+            .get(axum::http::header::ACCEPT_ENCODING)
+            .and_then(|v| v.to_str().ok());
+        return crate::system::staticweb::handle_share_page(
+            crate::system::staticweb::accepts_coding(accept_encoding, "br"),
+            crate::system::staticweb::accepts_coding(accept_encoding, "gzip"),
+        );
     }
     let ip = crate::api::auth::client_ip(&addr, &headers).to_string();
     run_public(&state, &addr, &token, &headers, async |state, link| {

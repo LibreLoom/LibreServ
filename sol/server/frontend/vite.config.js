@@ -6,9 +6,9 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-// Precompress build output so the backend's .gz fast path (serveStaticPath)
-// can serve gzip without paying per-request compression cost. Only writes a
-// .gz sibling when it actually saves bytes.
+// Precompress build output so the backend's sibling fast path
+// (serveStaticPath) can serve brotli/gzip without paying per-request
+// compression cost. Only writes a sibling when it actually saves bytes.
 function gzipAssets() {
   const compress = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -25,6 +25,12 @@ function gzipAssets() {
       const gz = zlib.gzipSync(data, { level: 9 });
       if (gz.length < data.length) {
         fs.writeFileSync(full + ".gz", gz);
+      }
+      const br = zlib.brotliCompressSync(data, {
+        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 },
+      });
+      if (br.length < data.length) {
+        fs.writeFileSync(full + ".br", br);
       }
     }
   };

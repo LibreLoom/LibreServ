@@ -58,18 +58,41 @@ pub fn has_asset_named(prefix: &str, suffix: &str) -> bool {
 /// `/assets/*` files are immutable (hashed filenames) and cached for a year.
 /// `index.html` and everything else is no-cache so updates are visible.
 pub fn handle(path: &str) -> Response<Body> {
-    serve(path, None)
+    serve(path, None, false, false)
+}
+
+/// [`handle`] with the client's accepted content codings: when the build
+/// carries a precompressed `.br` (or `.gz`) sibling for a file and the
+/// client accepts it, that sibling is served instead of the raw file.
+pub fn handle_encoded(path: &str, accept_br: bool, accept_gz: bool) -> Response<Body> {
+    serve(path, None, accept_br, accept_gz)
 }
 
 /// The page every public share link (`/s/{token}`) opens. The router matches
 /// the link before it knows what the link is, so it passes no path and the
 /// page must carry the respond policy itself: a form link may embed Stripe.
-pub fn handle_share_page() -> Response<Body> {
-    serve("", Some(CSP_RESPOND))
+pub fn handle_share_page(accept_br: bool, accept_gz: bool) -> Response<Body> {
+    serve("", Some(CSP_RESPOND), accept_br, accept_gz)
+}
+
+/// True when an `Accept-Encoding` value lists `token` (or `*`) without
+/// refusing it (`;q=0`).
+pub fn accepts_coding(value: Option<&str>, token: &str) -> bool {
+    value.is_some_and(|v| {
+        v.split(',').any(|part| {
+            let mut it = part.split(';');
+            let name = it.next().unwrap_or("").trim();
+            let refused = it.any(|p| {
+                let p = p.trim();
+                p == "q=0" || p.strip_prefix("q=0.").is_some_and(|rest| rest.chars().all(|c| c == '0'))
+            });
+            !refused && (name == "*" || name.eq_ignore_ascii_case(token))
+        })
+    })
 }
 
 /// `policy` overrides the path-based choice of content policy.
-fn serve(path: &str, policy: Option<&'static str>) -> Response<Body> {
+fn serve(path: &str, policy: Option<&'static str>, accept_br: bool, accept_gz: bool) -> Response<Body> {
     let path = path.trim_start_matches('/');
     let policy = policy.unwrap_or_else(|| csp_for(path));
     let asset = if path.is_empty() {
@@ -86,7 +109,7 @@ fn serve(path: &str, policy: Option<&'static str>) -> Response<Body> {
                 .body(Body::from("Luna web app not built"))
                 .unwrap();
         };
-        return html(index, policy);
+        return encoded(index, "index.html", policy, accept_br, accept_gz);
     };
 
     let mime = if path.is_empty() {
@@ -101,29 +124,58 @@ fn serve(path: &str, policy: Option<&'static str>) -> Response<Body> {
     } else {
         "no-cache"
     };
-    Response::builder()
+    let dist_path = if path.is_empty() { "index.html" } else { path };
+    encoded_with(file, dist_path, mime, cache, policy, accept_br, accept_gz)
+}
+
+/// Serve `file` (at `dist_path` in the embedded build), preferring its
+/// precompressed `.br` sibling, then `.gz`, when the client accepts them.
+/// `Vary: Accept-Encoding` goes out whenever a sibling exists, accepted or
+/// not, so caches never mix the variants.
+fn encoded(
+    file: &'static include_dir::File<'static>,
+    dist_path: &str,
+    policy: &'static str,
+    accept_br: bool,
+    accept_gz: bool,
+) -> Response<Body> {
+    encoded_with(file, dist_path, "text/html; charset=utf-8".to_string(), "no-cache", policy, accept_br, accept_gz)
+}
+
+fn encoded_with(
+    file: &'static include_dir::File<'static>,
+    dist_path: &str,
+    mime: String,
+    cache: &str,
+    policy: &'static str,
+    accept_br: bool,
+    accept_gz: bool,
+) -> Response<Body> {
+    let br = DIST.get_file(format!("{dist_path}.br"));
+    let gz = DIST.get_file(format!("{dist_path}.gz"));
+    let (body, coding): (&'static [u8], Option<&'static str>) =
+        if accept_br && let Some(f) = br {
+            (f.contents(), Some("br"))
+        } else if accept_gz && let Some(f) = gz {
+            (f.contents(), Some("gzip"))
+        } else {
+            (file.contents(), None)
+        };
+    let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
         .header(header::CACHE_CONTROL, cache)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::X_FRAME_OPTIONS, "DENY")
         .header(header::CONTENT_SECURITY_POLICY, policy)
-        .header(header::REFERRER_POLICY, "strict-origin-when-cross-origin")
-        .body(Body::from(file.contents()))
-        .unwrap()
-}
-
-fn html(file: &'static include_dir::File<'static>, policy: &'static str) -> Response<Body> {
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-cache")
-        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .header(header::X_FRAME_OPTIONS, "DENY")
-        .header(header::CONTENT_SECURITY_POLICY, policy)
-        .header(header::REFERRER_POLICY, "strict-origin-when-cross-origin")
-        .body(Body::from(file.contents()))
-        .unwrap()
+        .header(header::REFERRER_POLICY, "strict-origin-when-cross-origin");
+    if br.is_some() || gz.is_some() {
+        builder = builder.header(header::VARY, "Accept-Encoding");
+    }
+    if let Some(c) = coding {
+        builder = builder.header(header::CONTENT_ENCODING, c);
+    }
+    builder.body(Body::from(body)).unwrap()
 }
 
 #[cfg(test)]
@@ -183,7 +235,7 @@ mod tests {
     fn share_page_carries_stripe_and_video_sources() {
         // `public_root` serves every `/s/{token}` page through this call; it
         // passes no path, so the policy cannot depend on one.
-        let res = super::handle_share_page();
+        let res = super::handle_share_page(false, false);
         let csp = res
             .headers()
             .get("content-security-policy")
@@ -204,6 +256,44 @@ mod tests {
         assert!(app_csp.contains("https://www.youtube-nocookie.com"));
         assert!(app_csp.contains("https://player.vimeo.com"));
         assert!(!app_csp.contains("stripe"));
+    }
+
+    #[test]
+    fn accepts_coding_parses_tokens() {
+        use super::accepts_coding;
+        assert!(accepts_coding(Some("gzip, deflate, br"), "br"));
+        assert!(accepts_coding(Some("gzip;q=1.0, br;q=0.8"), "gzip"));
+        assert!(accepts_coding(Some("*"), "br"));
+        assert!(!accepts_coding(Some("gzip"), "br"));
+        assert!(!accepts_coding(Some("br;q=0"), "br"));
+        assert!(!accepts_coding(Some("br;q=0.0"), "br"));
+        assert!(!accepts_coding(None, "gzip"));
+        // A token that merely contains the coding name is not the coding.
+        assert!(!accepts_coding(Some("xbr-web"), "br"));
+    }
+
+    #[test]
+    fn encoded_serving_prefers_precompressed_sibling_when_present() {
+        // The build's precompress step writes index.html.br/.gz. When they
+        // are embedded, a client accepting br gets that variant; without
+        // the siblings every variant is the raw file with no coding header.
+        let has_br = super::DIST.get_file("index.html.br").is_some();
+        let has_gz = super::DIST.get_file("index.html.gz").is_some();
+        let res = super::handle_encoded("", true, true);
+        if has_br {
+            assert_eq!(res.headers().get("content-encoding").unwrap(), "br");
+            assert_eq!(res.headers().get("vary").unwrap(), "Accept-Encoding");
+        } else if has_gz {
+            assert_eq!(res.headers().get("content-encoding").unwrap(), "gzip");
+        } else {
+            assert!(res.headers().get("content-encoding").is_none());
+        }
+        // Raw requests never claim a coding, whatever the build carries.
+        let raw = super::handle_encoded("", false, false);
+        assert!(raw.headers().get("content-encoding").is_none());
+        if has_br || has_gz {
+            assert_eq!(raw.headers().get("vary").unwrap(), "Accept-Encoding");
+        }
     }
 
     #[test]

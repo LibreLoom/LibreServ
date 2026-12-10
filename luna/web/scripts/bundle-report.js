@@ -70,12 +70,19 @@ export function writeBundleReport({ distDir = DEFAULT_DIST, resultsDir = RESULTS
     .filter((f) => /\.(?:js|css|ttf|woff2?|otf)$/.test(f) && !fallbacks.has(f))
     .map((file) => {
       const bytes = readFileSync(path.join(distDir, file));
-      // Informational only: lunad has no gzip layer, so `wire` below uses the
-      // raw bytes regardless of this hypothetical compressed size.
+      // The hypothetical gzip size, kept as a comparison column.
       const gz = gzipSync(bytes, { level: 9 }).length;
-      // lunad embeds web/dist and serves every file verbatim: no .gz lookup,
-      // no compression layer. What you see here is what the browser gets.
-      const wire = bytes.length;
+      // lunad embeds web/dist and serves the precompressed sibling when the
+      // client accepts it: .br first, then .gz, else the raw file (fonts
+      // never get siblings). Every modern browser accepts brotli, so the
+      // brotli size is the wire size for those files.
+      const sibling = (ext) => {
+        const p = path.join(distDir, `${file}${ext}`);
+        return existsSync(p) ? statSync(p).size : null;
+      };
+      const brSize = FONT_RE.test(file) ? null : sibling(".br");
+      const gzSize = FONT_RE.test(file) ? null : sibling(".gz");
+      const wire = brSize ?? gzSize ?? bytes.length;
       const group = initial.has(file) ? "initial" : PAGE_CHUNK.test(file) ? "pages" : "lazy";
       return { file, group, bytes: bytes.length, gzip: gz, wire };
     })
@@ -94,7 +101,7 @@ export function writeBundleReport({ distDir = DEFAULT_DIST, resultsDir = RESULTS
   const report = {
     generated_at: new Date().toISOString(),
     dist: distDir,
-    note: "initial = entry JS, preloads, CSS and all shipped font faces; pages = per-route chunks; lazy = editors, viewers and the rest. 'wire' is what lunad sends: embedded dist files verbatim, with no gzip layer. A font face is only fetched when something uses it.",
+    note: "initial = entry JS, preloads, CSS and all shipped font faces; pages = per-route chunks; lazy = editors, viewers and the rest. 'wire' is what lunad sends: the .br sibling when the build wrote one (else .gz, else raw), fonts raw. A font face is only fetched when something uses it, and the regular/oblique faces split by unicode-range, so an English page fetches only the base tier.",
     totals: { initial: total("initial"), pages: total("pages"), lazy: total("lazy") },
     files,
   };
