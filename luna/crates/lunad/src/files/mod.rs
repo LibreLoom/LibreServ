@@ -2951,11 +2951,11 @@ fn subject_ids_under(
     drive_id: &str,
     root: &Path,
     path: &str,
-) -> Vec<String> {
-    let captured = capture_trash_subjects(conn, drive_id, root, path);
+) -> Result<Vec<String>, FilesError> {
+    let captured = capture_trash_subjects(conn, drive_id, root, path)?;
     let mut ids = captured.members;
     ids.extend(captured.links);
-    ids
+    Ok(ids)
 }
 
 /// Revoke exactly the grants a captured snapshot names, rather than every
@@ -3053,7 +3053,7 @@ pub fn trash_move_snapshot_with_content(
         source_disk_path: disk_path,
         private_owner,
         private_path,
-        grant_ids: subject_ids_under(conn, drive_id, &root, &original),
+        grant_ids: subject_ids_under(conn, drive_id, &root, &original)?,
     })
 }
 
@@ -4205,6 +4205,7 @@ pub fn delete_to_trash_with_destination(
         before_rename,
         false,
     )
+    .map(|(trash, _)| trash)
 }
 
 /// As [`delete_to_trash`], but leaves the path's member and link grants in
@@ -4216,6 +4217,21 @@ pub fn delete_to_trash_deferring_revoke(
     drive_id: &str,
     rel: &str,
 ) -> Result<String, FilesError> {
+    delete_to_trash_deferring_revoke_captured(conn, drive_id, rel).map(|(trash, _)| trash)
+}
+
+/// As [`delete_to_trash_deferring_revoke`], but also returns the subject
+/// ids captured before the rename. A caller that may replace the path
+/// (a WebDAV overwrite) carries those ids through its own commit and
+/// rollback: it revokes exactly them when the replaced entry stays in
+/// Trash, and leaves them in place when it restores the entry. Revoking
+/// by a stored or requested path spelling instead would miss a grant
+/// stored under another valid casing or short-name alias of the entry.
+pub(crate) fn delete_to_trash_deferring_revoke_captured(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+) -> Result<(String, CapturedTrashSubjects), FilesError> {
     delete_to_trash_with_destination_inner(conn, drive_id, rel, None, false, None, |_| Ok(()), true)
 }
 
@@ -4224,9 +4240,18 @@ pub fn delete_to_trash_deferring_revoke(
 /// reaches rows stored under a different casing (or another alias
 /// spelling) of that path, and reaches only the rows that belonged to
 /// the item that moved -- never a replacement's rows at the same path.
-struct CapturedTrashSubjects {
-    members: Vec<String>,
-    links: Vec<String>,
+pub(crate) struct CapturedTrashSubjects {
+    pub(crate) members: Vec<String>,
+    pub(crate) links: Vec<String>,
+}
+
+impl CapturedTrashSubjects {
+    pub(crate) fn empty() -> Self {
+        CapturedTrashSubjects {
+            members: Vec::new(),
+            links: Vec::new(),
+        }
+    }
 }
 
 /// Whether `parent` contains `child` segment by segment under the
@@ -4307,7 +4332,7 @@ fn capture_trash_subjects(
     drive_id: &str,
     root: &Path,
     trash_rel: &str,
-) -> CapturedTrashSubjects {
+) -> Result<CapturedTrashSubjects, FilesError> {
     let target = crate::access::normalize_subject_path(trash_rel);
     let stored = actual_logical_rel(root, &target).unwrap_or_else(|| target.clone());
     let rules = fsrules::rules_at(root);
@@ -4331,47 +4356,36 @@ fn capture_trash_subjects(
         }
         rules.case_insensitive && path_contains_by_rules(&stored, &subject, &rules)
     };
-    let mut captured = CapturedTrashSubjects {
-        members: Vec::new(),
-        links: Vec::new(),
-    };
-    match crate::db::list_all_access_members(conn) {
-        Ok(rows) => {
-            captured.members = rows
-                .into_iter()
-                .filter(|row| {
-                    row.subject_kind == crate::access::KIND_PATH
-                        && row.drive_id == drive_id
-                        && is_captured(&row.path)
-                })
-                .map(|row| row.id)
-                .collect();
-        }
-        Err(e) => {
-            tracing::warn!(error = ?e, drive_id, "could not list member grants before trashing");
-        }
-    }
-    match crate::db::list_access_links(conn) {
-        Ok(rows) => {
-            captured.links = rows
-                .into_iter()
-                .filter(|row| {
-                    row.subject_kind == crate::access::KIND_PATH
-                        && row.drive_id == drive_id
-                        && is_captured(&row.path)
-                })
-                .map(|row| row.id)
-                .collect();
-        }
-        Err(e) => {
-            tracing::warn!(error = ?e, drive_id, "could not list share links before trashing");
-        }
-    }
-    captured
+    // A failed listing must reach the caller before anything moves: a
+    // partial capture would leave the uncaptured grants active on
+    // whatever later occupies the path, with no ids left to revoke
+    // them by. Callers capture before the rename, so propagating here
+    // stops the delete while the item is still at its original path.
+    let members = crate::db::list_all_access_members(conn)
+        .map_err(FilesError::Db)?
+        .into_iter()
+        .filter(|row| {
+            row.subject_kind == crate::access::KIND_PATH
+                && row.drive_id == drive_id
+                && is_captured(&row.path)
+        })
+        .map(|row| row.id)
+        .collect();
+    let links = crate::db::list_access_links(conn)
+        .map_err(FilesError::Db)?
+        .into_iter()
+        .filter(|row| {
+            row.subject_kind == crate::access::KIND_PATH
+                && row.drive_id == drive_id
+                && is_captured(&row.path)
+        })
+        .map(|row| row.id)
+        .collect();
+    Ok(CapturedTrashSubjects { members, links })
 }
 
 /// Revoke exactly the subjects captured before the move, by id.
-fn revoke_captured_trash_subjects(
+pub(crate) fn revoke_captured_trash_subjects(
     conn: &rusqlite::Connection,
     captured: &CapturedTrashSubjects,
 ) -> Result<(), FilesError> {
@@ -4393,7 +4407,7 @@ fn delete_to_trash_with_destination_inner(
     op_id: Option<&str>,
     mut before_rename: impl FnMut(&str) -> Result<(), FilesError>,
     defer_revoke: bool,
-) -> Result<String, FilesError> {
+) -> Result<(String, CapturedTrashSubjects), FilesError> {
     let (root, path, trash_rel, prefix, name, _) = trash_move_parts(conn, drive_id, rel, prefix)?;
     // Capture the item's subjects by id while it still exists at its
     // original path, so a grant or link stored under a different casing
@@ -4402,7 +4416,7 @@ fn delete_to_trash_with_destination_inner(
     // when a failed rollback leaves the entry in Trash. A receipted
     // caller has already persisted this capture in its snapshot for a
     // replay; this copy revokes on the first attempt without one.
-    let captured_subjects = capture_trash_subjects(conn, drive_id, &root, &trash_rel);
+    let captured_subjects = capture_trash_subjects(conn, drive_id, &root, &trash_rel)?;
     // The delete endpoints (member, WebDAV and shared link) all reach this
     // helper. A form whose delete is still staged owns companions at an
     // earlier Trash candidate; moving the form or a folder holding it here
@@ -4660,7 +4674,7 @@ fn delete_to_trash_with_destination_inner(
     // Return the same API-alias path the receipt recorded (`trash_meta` keeps
     // the real entry name, shared by both forms since the alias only swaps the
     // dir prefix).
-    Ok(trash_path)
+    Ok((trash_path, captured_subjects))
 }
 
 #[cfg(test)]
@@ -8267,7 +8281,7 @@ mod restore_folder_tests {
         )
         .unwrap();
 
-        let captured = capture_trash_subjects(&conn, &id, &root, "longname.txt");
+        let captured = capture_trash_subjects(&conn, &id, &root, "longname.txt").unwrap();
         assert!(
             captured.members.contains(&"g-alias".to_string()),
             "the short-name spelling captures its member grant: {:?}",
@@ -8277,6 +8291,27 @@ mod restore_folder_tests {
             captured.links.contains(&"l-alias".to_string()),
             "the short-name spelling captures its share link: {:?}",
             captured.links
+        );
+    }
+
+    /// A grant listing that fails must reach the caller instead of
+    /// handing back the ids captured so far: a delete that proceeded
+    /// on a partial capture would leave the uncaptured grants active
+    /// for whatever later occupies the path.
+    #[test]
+    fn trash_capture_propagates_a_grant_listing_failure() {
+        let (_dir, conn, id) = drive_dir();
+        let root = PathBuf::from(db::get_drive(&conn, &id).unwrap().unwrap().mount_point);
+        std::fs::write(root.join("note.txt"), b"note").unwrap();
+        conn.execute("DROP TABLE access_members", []).unwrap();
+
+        assert!(
+            capture_trash_subjects(&conn, &id, &root, "note.txt").is_err(),
+            "a failed member listing is an error, not a partial capture"
+        );
+        assert!(
+            trash_move_snapshot(&conn, &id, "note.txt").is_err(),
+            "a receipt snapshot refuses to record a partial grant capture"
         );
     }
 }

@@ -5585,6 +5585,39 @@ fn a_failed_deferred_rollback_revokes_subjects_stored_under_other_capitals() {
     drop(rollback_guards);
 }
 
+/// When the grant capture before a trash move cannot list the grants,
+/// the delete must fail before the rename: reporting success (or
+/// moving the file) on a partial capture would leave the uncaptured
+/// grants active for whatever later occupies the path.
+#[test]
+fn a_failed_grant_capture_stops_a_trash_move_before_the_rename() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("note.txt"), b"note").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+
+    let result = {
+        let conn = state.db.lock().unwrap();
+        conn.execute("DROP TABLE access_members", []).unwrap();
+        files::delete_to_trash_deferring_revoke(&conn, "photos", "note.txt")
+    };
+
+    assert!(
+        result.is_err(),
+        "the capture failure reaches the caller instead of a partial snapshot"
+    );
+    assert_eq!(
+        std::fs::read(mount.path().join("note.txt")).unwrap(),
+        b"note",
+        "the file never moved"
+    );
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let trash = layout.trash_dir(mount.path());
+    assert!(
+        !trash.exists() || std::fs::read_dir(&trash).unwrap().next().is_none(),
+        "nothing landed in Trash"
+    );
+}
+
 /// A successful trash move revokes the grants stored under other
 /// capitals too, not only after a failed rollback. Success used to
 /// revoke by the exact stored spelling, so a differently-cased grant

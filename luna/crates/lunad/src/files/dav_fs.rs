@@ -1029,6 +1029,19 @@ struct CapsCtx {
     users: std::collections::HashMap<String, crate::private::OwnerState>,
 }
 
+/// One destination entry a deferred flush moved to Trash: its stored
+/// path, the Trash address it landed at, and the grant ids captured
+/// before the rename. The ids are the revocation handle for an
+/// overwrite: revoking them reaches a grant stored under another
+/// valid casing or short-name alias of the entry, which neither the
+/// stored path nor the request spelling names, and it reaches only
+/// this entry's grants, never a replacement's at the same path.
+struct ReplacedDestination {
+    stored: String,
+    trash: String,
+    captured: crate::files::CapturedTrashSubjects,
+}
+
 impl GrantFs {
     pub fn new(
         root: impl AsRef<Path>,
@@ -1448,7 +1461,7 @@ impl GrantFs {
         &self,
         conn: &rusqlite::Connection,
         rel: &str,
-    ) -> FsResult<Vec<(String, String)>> {
+    ) -> FsResult<Vec<ReplacedDestination>> {
         self.flush_pending_under_with_conn_inner(conn, rel, false)
     }
 
@@ -1458,7 +1471,7 @@ impl GrantFs {
         &self,
         conn: &rusqlite::Connection,
         rel: &str,
-    ) -> FsResult<Vec<(String, String)>> {
+    ) -> FsResult<Vec<ReplacedDestination>> {
         self.flush_pending_under_with_conn_inner(conn, rel, true)
     }
 
@@ -1467,7 +1480,7 @@ impl GrantFs {
         conn: &rusqlite::Connection,
         rel: &str,
         defer_revoke: bool,
-    ) -> FsResult<Vec<(String, String)>> {
+    ) -> FsResult<Vec<ReplacedDestination>> {
         let mut targets: Vec<(String, Option<(u64, u64)>)> = {
             let pending = self
                 .pending_removes
@@ -1491,7 +1504,7 @@ impl GrantFs {
         }
         targets.sort_by_key(|(t, _)| t.matches('/').count());
         let mut trashed: Vec<String> = Vec::new();
-        let mut moves: Vec<(String, String)> = Vec::new();
+        let mut moves: Vec<ReplacedDestination> = Vec::new();
         for (t, _identity) in targets {
             if trashed
                 .iter()
@@ -1505,23 +1518,28 @@ impl GrantFs {
             // and revoking under the request spelling would miss them.
             let stored =
                 crate::files::actual_logical_rel(&self.inner.root, &t).unwrap_or_else(|| t.clone());
-            let trash = match self.delete_to_trash_with_conn_inner(conn, &stored, defer_revoke) {
-                Ok(trash) => trash,
-                Err(e) => {
-                    // A deferred flush that fails partway has already
-                    // parked the earlier entries in Trash with their
-                    // subjects still active. Put those back before
-                    // reporting the failure, and revoke their subjects
-                    // if even that fails: the caller never learns which
-                    // entries moved, so it cannot restore them itself.
-                    if defer_revoke && !moves.is_empty() {
-                        self.restore_or_revoke_replaced(conn, &moves, rel);
+            let (trash, captured) =
+                match self.delete_to_trash_with_conn_inner(conn, &stored, defer_revoke) {
+                    Ok(moved) => moved,
+                    Err(e) => {
+                        // A deferred flush that fails partway has already
+                        // parked the earlier entries in Trash with their
+                        // subjects still active. Put those back before
+                        // reporting the failure, and revoke their subjects
+                        // if even that fails: the caller never learns which
+                        // entries moved, so it cannot restore them itself.
+                        if defer_revoke && !moves.is_empty() {
+                            self.restore_or_revoke_replaced(conn, &moves);
+                        }
+                        return Err(e);
                     }
-                    return Err(e);
-                }
-            };
+                };
             trashed.push(t.clone());
-            moves.push((stored, trash));
+            moves.push(ReplacedDestination {
+                stored,
+                trash,
+                captured,
+            });
         }
         if let Ok(mut pending) = self.pending_removes.lock() {
             pending.retain(|r, _| !trashed.iter().any(|d| crate::access::path_contains(d, r)));
@@ -1563,6 +1581,7 @@ impl GrantFs {
         rel: &str,
     ) -> FsResult<String> {
         self.delete_to_trash_with_conn_inner(conn, rel, false)
+            .map(|(trash, _)| trash)
     }
 
     fn delete_to_trash_with_conn_inner(
@@ -1570,18 +1589,25 @@ impl GrantFs {
         conn: &rusqlite::Connection,
         rel: &str,
         defer_revoke: bool,
-    ) -> FsResult<String> {
+    ) -> FsResult<(String, crate::files::CapturedTrashSubjects)> {
         // Trash provenance and (non-deferred) revocation key on the stored
         // spelling of the entry actually being moved, not the request's
         // capitals for it.
         let subject = crate::files::actual_logical_rel(&self.inner.root, rel)
             .unwrap_or_else(|| rel.to_string());
-        let trash = if defer_revoke {
-            crate::files::delete_to_trash_deferring_revoke(conn, &self.drive_id, &subject)
+        // A deferred move carries the pre-rename grant ids back to the
+        // caller, so its later revoke reaches grants stored under any
+        // other valid spelling of this same entry. A non-deferred move
+        // has already revoked its captures inside the trash move, so
+        // there is nothing left to carry.
+        let (trash, captured) = if defer_revoke {
+            crate::files::delete_to_trash_deferring_revoke_captured(conn, &self.drive_id, &subject)
+                .map_err(files_to_fs)?
         } else {
-            crate::files::delete_to_trash(conn, &self.drive_id, &subject)
-        }
-        .map_err(files_to_fs)?;
+            let trash = crate::files::delete_to_trash(conn, &self.drive_id, &subject)
+                .map_err(files_to_fs)?;
+            (trash, crate::files::CapturedTrashSubjects::empty())
+        };
         if let Some(cache) = &self.cache {
             self.invalidate_for(cache, &subject);
             // The entry lands under the drive's real trash dir — its cached
@@ -1589,7 +1615,7 @@ impl GrantFs {
             let trash = crate::files::real_rel(&self.inner.root, crate::files::TRASH_API_ALIAS);
             cache.invalidate_listing_tree(&self.drive_id, &trash);
         }
-        Ok(trash)
+        Ok((trash, captured))
     }
 
     fn invalidate_for(&self, cache: &crate::drives::ram_cache::RamCache, rel: &str) {
@@ -1602,62 +1628,75 @@ impl GrantFs {
     /// must not cost the person whatever was at the destination. Put each
     /// entry back from Trash before reporting the error. The entries are
     /// restored shallowest first, the order the flush moved them out in.
-    /// Returns false when any entry could not go back (for example a
-    /// replacement now occupies its path), so callers that deferred the
-    /// destination's revocation can revoke instead of leaving the old
-    /// subjects active on whatever stands at the path now.
-    fn restore_destination(&self, conn: &rusqlite::Connection, moves: &[(String, String)]) -> bool {
-        let mut restored = true;
-        for (rel, trash) in moves {
-            if let Err(e) = crate::files::restore_from_trash(conn, &self.drive_id, trash, rel) {
+    /// Returns one verdict per entry, in the same order: an entry that
+    /// could not go back (for example a replacement now occupies its
+    /// path) is reported false so the caller can revoke exactly that
+    /// entry's deferred subjects, and only that entry's.
+    fn restore_destination(
+        &self,
+        conn: &rusqlite::Connection,
+        moves: &[ReplacedDestination],
+    ) -> Vec<bool> {
+        let mut restored = Vec::with_capacity(moves.len());
+        for entry in moves {
+            if let Err(e) =
+                crate::files::restore_from_trash(conn, &self.drive_id, &entry.trash, &entry.stored)
+            {
                 tracing::warn!(error = ?e, "could not restore a MOVE destination");
-                restored = false;
+                restored.push(false);
                 continue;
             }
             if let Some(cache) = &self.cache {
-                self.invalidate_for(cache, rel);
+                self.invalidate_for(cache, &entry.stored);
             }
+            restored.push(true);
         }
         restored
     }
 
-    /// Restore a deferred-revoke flush, or revoke the old subjects when
-    /// the original entry cannot go back. Deferred subjects stay active
-    /// only after a successful restoration: a failed restore leaves the
-    /// original in Trash, and keeping its grants and share links would
-    /// hand them to whatever replacement now occupies the same path.
+    /// Restore a deferred-revoke flush, revoking by captured id only
+    /// the entries that stay in Trash. An entry back at its path keeps
+    /// its grants and share links; an entry whose restore failed
+    /// stays in Trash, and keeping its grants would hand them to
+    /// whatever replacement now occupies the same path.
     fn restore_or_revoke_replaced(
         &self,
         conn: &rusqlite::Connection,
-        moves: &[(String, String)],
-        request_rel: &str,
+        moves: &[ReplacedDestination],
     ) {
         if moves.is_empty() {
             return;
         }
-        if !self.restore_destination(conn, moves) {
-            self.revoke_replaced_destination(conn, moves, request_rel);
+        let restored = self.restore_destination(conn, moves);
+        for (entry, went_back) in moves.iter().zip(restored) {
+            if !went_back {
+                self.revoke_one_replaced_destination(conn, entry);
+            }
         }
     }
 
-    /// Revoke the replaced destination's grants after an overwrite landed.
-    /// `moved` carries each flushed entry's stored path (captured before it
-    /// moved to Trash); the request's own spelling is revoked too, so a
-    /// grant stored under either spelling of the same entry dies with it.
+    /// Revoke the replaced destinations' grants after an overwrite
+    /// landed, by the ids captured before each entry moved. A grant
+    /// stored under another valid casing or a short-name alias of the
+    /// entry dies with it, and a replacement's grants at the same
+    /// path are never touched.
     fn revoke_replaced_destination(
         &self,
         conn: &rusqlite::Connection,
-        moved: &[(String, String)],
-        request_rel: &str,
+        moved: &[ReplacedDestination],
     ) {
-        let mut subjects: Vec<&str> = moved.iter().map(|(stored, _)| stored.as_str()).collect();
-        if !subjects.contains(&request_rel) {
-            subjects.push(request_rel);
+        for entry in moved {
+            self.revoke_one_replaced_destination(conn, entry);
         }
-        for subject in subjects {
-            if let Err(e) = crate::access::drop_subjects_under(conn, &self.drive_id, subject) {
-                tracing::warn!(error = ?e, "could not revoke a replaced destination's grants");
-            }
+    }
+
+    fn revoke_one_replaced_destination(
+        &self,
+        conn: &rusqlite::Connection,
+        entry: &ReplacedDestination,
+    ) {
+        if let Err(e) = crate::files::revoke_captured_trash_subjects(conn, &entry.captured) {
+            tracing::warn!(error = ?e, "could not revoke a replaced destination's grants");
         }
     }
 
@@ -2236,15 +2275,15 @@ impl GrantFs {
         conn: &rusqlite::Connection,
         backup: &DirCopyBackup,
         dest_leaf: &str,
-        moved: &[(String, String)],
+        moved: &[ReplacedDestination],
     ) -> bool {
         if !self.rollback_published_after_failed_rekey(backup, dest_leaf) {
             if !moved.is_empty() {
-                self.revoke_replaced_destination(conn, moved, &backup.dest_rel);
+                self.revoke_replaced_destination(conn, moved);
             }
             return false;
         }
-        self.restore_or_revoke_replaced(conn, moved, &backup.dest_rel);
+        self.restore_or_revoke_replaced(conn, moved);
         true
     }
 
@@ -2360,7 +2399,7 @@ impl GrantFs {
             }
         };
         if !renamed {
-            self.restore_or_revoke_replaced(&conn, &moved, &backup.dest_rel);
+            self.restore_or_revoke_replaced(&conn, &moved);
             return false;
         }
         // The entry at the destination must still be the staging root
@@ -2382,7 +2421,7 @@ impl GrantFs {
             // through its handles. Restoration cannot land over the
             // entry now at the destination, so the deferred subjects
             // are revoked rather than left active on it.
-            self.restore_or_revoke_replaced(&conn, &moved, &backup.dest_rel);
+            self.restore_or_revoke_replaced(&conn, &moved);
             return false;
         }
         if let Err(e) =
@@ -2408,7 +2447,7 @@ impl GrantFs {
             return false;
         }
         if !moved.is_empty() {
-            self.revoke_replaced_destination(&conn, &moved, &backup.dest_rel);
+            self.revoke_replaced_destination(&conn, &moved);
         }
         // The holder is empty once the tree has published; remove the
         // entry this request created beside the destination.
@@ -2610,7 +2649,7 @@ impl GrantFs {
             } else {
                 self.require_dest_free(&to_rel)
             } {
-                self.restore_or_revoke_replaced(&conn, &moved, &to_rel);
+                self.restore_or_revoke_replaced(&conn, &moved);
                 return Err(e);
             }
             if let Err(e) = self.inner.rename_rel(&from_rel, &to_rel) {
@@ -2621,15 +2660,15 @@ impl GrantFs {
                 // through the trash move, so a restored entry keeps them --
                 // and a destination that cannot be restored loses them
                 // instead of handing them to whatever replaced it.
-                self.restore_or_revoke_replaced(&conn, &moved, &to_rel);
+                self.restore_or_revoke_replaced(&conn, &moved);
                 return Err(e);
             }
             // The rename landed. The replaced destination's shares die now,
             // before the source's shares follow it to the new path. Revoke
-            // under the stored path captured before the flush moved it, not
-            // this request's spelling of the destination.
+            // by the grant ids captured before the flush moved it, not
+            // under any spelling of the destination path.
             if !moved.is_empty() {
-                self.revoke_replaced_destination(&conn, &moved, &to_rel);
+                self.revoke_replaced_destination(&conn, &moved);
             }
         }
         self.repath(&stored_from, &stored_to)?;
@@ -2761,11 +2800,11 @@ impl GrantFs {
             None => self.require_dest_free(to_rel),
         };
         if let Err(e) = dest_err {
-            self.restore_or_revoke_replaced(&conn, &moved, to_rel);
+            self.restore_or_revoke_replaced(&conn, &moved);
             return Err(e);
         }
         if crate::private::item_at(&self.inner.root, to_real).is_some() {
-            self.restore_or_revoke_replaced(&conn, &moved, to_rel);
+            self.restore_or_revoke_replaced(&conn, &moved);
             return Err(FsError::Exists);
         }
         let created_row = staged.private_row.clone();
@@ -2773,7 +2812,7 @@ impl GrantFs {
             && let Err(e) = crate::private::create_with_id(&self.inner.root, path, owner, id)
         {
             tracing::warn!(error = ?e, "could not record a copied private file");
-            self.restore_or_revoke_replaced(&conn, &moved, to_rel);
+            self.restore_or_revoke_replaced(&conn, &moved);
             return Err(FsError::GeneralFailure);
         }
         // An anchored install renames the temp file between handles
@@ -2813,7 +2852,7 @@ impl GrantFs {
             {
                 let _ = crate::private::remove(&self.inner.root, path);
             }
-            self.restore_or_revoke_replaced(&conn, &moved, to_rel);
+            self.restore_or_revoke_replaced(&conn, &moved);
             return Err(e);
         }
         staged.installed = true;
@@ -2827,7 +2866,7 @@ impl GrantFs {
             self.track_staging_row_id(id);
         }
         if !moved.is_empty() {
-            self.revoke_replaced_destination(&conn, &moved, to_rel);
+            self.revoke_replaced_destination(&conn, &moved);
         }
         Ok(())
     }
@@ -7678,6 +7717,110 @@ mod tests {
         let entries = trash_entries(&fx.root);
         assert_eq!(entries.len(), 1);
         assert!(entries[0].ends_with("-Existing.txt"), "{entries:?}");
+    }
+
+    /// An overwrite must revoke grants stored under a third spelling:
+    /// neither the entry's stored capitals nor the request's capitals
+    /// (the grant and link here use two more), so only the ids captured
+    /// before the rename can find them.
+    #[tokio::test]
+    async fn grantfs_overwrite_revokes_grants_stored_under_another_casing() {
+        let fx = fixture();
+        force_exfat(&fx);
+        std::fs::create_dir(fx.root.join("Drop")).unwrap();
+        std::fs::write(fx.root.join("Drop/Existing.txt"), b"old").unwrap();
+        std::fs::write(fx.root.join("src.txt"), b"new").unwrap();
+        grant(&fx, "sam", "DROP/EXISTING.TXT", CAP_VIEW);
+        grant(&fx, "sam", "Drop/Existing.txt", CAP_VIEW);
+        link(&fx, "alias-dest-link", "drop/Existing.TXT");
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("COPY");
+
+        fs.symlink_metadata(&davpath("src.txt")).await.unwrap();
+        fs.remove_file(&davpath("drop/existing.txt")).await.unwrap();
+        fs.copy(&davpath("src.txt"), &davpath("drop/existing.txt"))
+            .await
+            .unwrap();
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("Drop/existing.txt")).unwrap(),
+            b"new"
+        );
+        assert!(
+            !member_paths(&fx, "sam").contains(&"DROP/EXISTING.TXT".to_string()),
+            "the grant stored in all capitals must be revoked"
+        );
+        assert!(
+            !member_paths(&fx, "sam").contains(&"Drop/Existing.txt".to_string()),
+            "the grant stored under the entry spelling must be revoked"
+        );
+        {
+            let conn = fx.db.lock().unwrap();
+            assert!(
+                crate::db::get_access_link(&conn, "alias-dest-link")
+                    .unwrap()
+                    .is_none(),
+                "the link stored under another casing must be revoked"
+            );
+        }
+        assert_eq!(trash_entries(&fx.root).len(), 1);
+    }
+
+    /// Rolling back a deferred flush revokes only the entries that
+    /// stay in Trash: an entry restored to its path keeps its grants,
+    /// and an entry blocked by an occupant loses only its own.
+    #[test]
+    fn grantfs_restore_or_revoke_keeps_grants_of_restored_entries_only() {
+        let fx = fixture();
+        std::fs::write(fx.root.join("first.txt"), b"first").unwrap();
+        std::fs::write(fx.root.join("second.txt"), b"second").unwrap();
+        grant(&fx, "sam", "first.txt", CAP_VIEW);
+        grant(&fx, "sam", "second.txt", CAP_VIEW);
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+        let mut moves = Vec::new();
+        {
+            let conn = fx.db.lock().unwrap();
+            for stored in ["first.txt", "second.txt"] {
+                let (trash, captured) = crate::files::delete_to_trash_deferring_revoke_captured(
+                    &conn,
+                    &fx.drive_id,
+                    stored,
+                )
+                .unwrap();
+                moves.push(ReplacedDestination {
+                    stored: stored.to_string(),
+                    trash,
+                    captured,
+                });
+            }
+        }
+        // An occupant in the second entry's place blocks its restore.
+        std::fs::write(fx.root.join("second.txt"), b"occupant").unwrap();
+        {
+            let conn = fx.db.lock().unwrap();
+            fs.restore_or_revoke_replaced(&conn, &moves);
+        }
+
+        assert_eq!(
+            std::fs::read(fx.root.join("first.txt")).unwrap(),
+            b"first",
+            "the restored entry is back at its path"
+        );
+        assert_eq!(
+            std::fs::read(fx.root.join("second.txt")).unwrap(),
+            b"occupant",
+            "the occupant is not overwritten by the blocked restore"
+        );
+        assert!(
+            member_paths(&fx, "sam").contains(&"first.txt".to_string()),
+            "the restored entry keeps its grant"
+        );
+        assert!(
+            !member_paths(&fx, "sam").contains(&"second.txt".to_string()),
+            "the entry left in Trash loses its grant"
+        );
+        assert_eq!(trash_entries(&fx.root).len(), 1);
     }
 
     /// On a case-sensitive drive two entries can differ only in capitals.
