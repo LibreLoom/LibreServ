@@ -631,10 +631,59 @@ fn walk_total(
 /// A form companion this job wrote beside a copied document. The document's
 /// answers database and uploads folder are siblings, not children, so removing
 /// a failed copy's document does not remove them. Track only what this job
-/// created: a form that arrived later at the same path owns its companions.
+/// created, by the identity (device, inode) it had when this job created it:
+/// a form that arrived later at the same path owns companions under new
+/// identities, and rollback must never delete those by pathname.
 enum FormCompanion {
-    Db(PathBuf),
-    Uploads(PathBuf),
+    Db {
+        db: PathBuf,
+        identity: Option<(u64, u64)>,
+    },
+    Uploads {
+        dir: PathBuf,
+        identity: Option<(u64, u64)>,
+    },
+}
+
+/// Identity of the entry at `path`, without following a final symlink.
+fn companion_identity(path: &Path) -> Option<(u64, u64)> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| files::entry_identity(&meta))
+}
+
+/// Whether the entry at `path` is still the exact entry this job created,
+/// by the identity captured then. No captured identity (the stat right
+/// after creation failed) never matches: deleting by pathname on that
+/// evidence could take a later writer's companion instead.
+fn companion_is_ours(identity: Option<(u64, u64)>, path: &Path) -> bool {
+    identity.is_some_and(|expected| companion_identity(path) == Some(expected))
+}
+
+/// Remove one form companion this job created, only while it is still
+/// that entry. Returns true when a companion this job owned could not
+/// be removed (the existing rollback-failure signal); an entry that is
+/// no longer this job's -- already gone, or replaced by a later writer
+/// at the same path -- is left alone and is not a rollback failure.
+fn remove_owned_companion(companion: &FormCompanion) -> bool {
+    match companion {
+        FormCompanion::Db { db, identity } => {
+            if !companion_is_ours(*identity, db) {
+                return false;
+            }
+            crate::api::forms::store::remove_db_files(db);
+            !form_db_gone(db)
+        }
+        FormCompanion::Uploads { dir, identity } => {
+            if !companion_is_ours(*identity, dir) {
+                return false;
+            }
+            match std::fs::remove_dir_all(dir) {
+                Ok(()) => !is_gone(dir),
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            }
+        }
+    }
 }
 
 /// Mutable state threaded through a copy: bytes copied so far and whether
@@ -1012,7 +1061,29 @@ fn run_job(
     // drive can refuse them, and the terminal message must not then claim the
     // copy is gone. The two removals cover files and folders; only whether the
     // path survived matters, not which one reported the expected error.
+    //
+    // The whole rollback runs under the destination drive's mutation lock,
+    // serialized with every other writer to that drive: removing the
+    // destination document frees its name, and a concurrent writer that
+    // reuses the name between that removal and the companion cleanup below
+    // must not queue behind us only to watch its new form's answers and
+    // uploads deleted by pathname. Holding the lock from before the
+    // document removal until the companions are gone means no such writer
+    // can create, replace or submit to anything at the destination in
+    // between; the per-companion identity check is the second line for
+    // writers that never took the lock. Taken before any database lock
+    // below, like every other writer.
     let mut rollback_failed = false;
+    let rollback_guard =
+        if (state == "cancelled" || state == "error") && (st.owned_dest || created_private_root) {
+            Some(
+                db.drive_lock(&prepared.row.to_drive)
+                    .clone()
+                    .blocking_lock_owned(),
+            )
+        } else {
+            None
+        };
     if (state == "cancelled" || state == "error") && st.owned_dest {
         let _ = std::fs::remove_file(&prepared.dest);
         let _ = std::fs::remove_dir_all(&prepared.dest);
@@ -1022,22 +1093,11 @@ fn run_job(
         // A copied form's companions are siblings of the document, so removing
         // the destination leaf leaves its answers and uploads behind for a
         // later form at the same path to inherit. Remove exactly what this job
-        // wrote; a companion put there by someone else stays theirs.
+        // wrote, verified by identity; a companion put there by someone else
+        // stays theirs.
         for companion in &st.form_companions {
-            match companion {
-                FormCompanion::Db(db) => {
-                    crate::api::forms::store::remove_db_files(db);
-                    if !form_db_gone(db) {
-                        rollback_failed = true;
-                    }
-                }
-                FormCompanion::Uploads(dir) => {
-                    if let Err(e) = std::fs::remove_dir_all(dir)
-                        && e.kind() != std::io::ErrorKind::NotFound
-                    {
-                        rollback_failed = true;
-                    }
-                }
+            if remove_owned_companion(companion) {
+                rollback_failed = true;
             }
         }
     }
@@ -1049,6 +1109,7 @@ fn run_job(
     {
         rollback_failed = true;
     }
+    drop(rollback_guard);
     // Only now that rollback is known can the outcome say what happened to
     // the copy. "Nothing was moved" is true only when it really was removed.
     if state == "error" && st.owned_dest {
@@ -1369,7 +1430,11 @@ fn copy_form_files(
         if let Err(e) = crate::api::forms::store::snapshot_db(&from_db, &to_db) {
             return Err(JobError::Io(std::io::Error::other(e)));
         }
-        st.form_companions.push(FormCompanion::Db(to_db));
+        let identity = companion_identity(&to_db);
+        st.form_companions.push(FormCompanion::Db {
+            db: to_db,
+            identity,
+        });
     }
     let Some(from_dir) = crate::api::forms::files_dir_for(&ctx.src_root, src) else {
         return Ok(());
@@ -1380,18 +1445,13 @@ fn copy_form_files(
     let Some(to_dir) = crate::api::forms::files_dir_for(&to_root, dest) else {
         return Ok(());
     };
-    let result = copy_plain_tree(&from_dir, &to_dir, st, count_bytes);
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(&to_dir);
-        // The DB snapshot was written first; a failed copy must not leave
-        // answers behind for a form that never arrived.
-        if let Some(db) = crate::api::forms::responses_db_for(&to_root, dest) {
-            crate::api::forms::store::remove_db_files(&db);
-        }
-    } else {
-        st.form_companions.push(FormCompanion::Uploads(to_dir));
-    }
-    result
+    // The uploads folder records itself (with its identity) the moment
+    // this job creates it; the answers snapshot above already recorded
+    // itself the same way. A failure here returns straight to the job's
+    // rollback, which removes exactly those tracked entries under the
+    // destination drive lock -- never by pathname from here, where a
+    // replacement at the same path could be taken for this job's tree.
+    copy_plain_tree(&from_dir, &to_dir, st, count_bytes, true)
 }
 
 fn copy_plain_tree(
@@ -1399,6 +1459,7 @@ fn copy_plain_tree(
     dest: &Path,
     st: &mut CopyState<'_>,
     count_bytes: bool,
+    top: bool,
 ) -> Result<(), JobError> {
     if st.cancel.load(Ordering::Relaxed) {
         return Err(JobError::Io(std::io::Error::new(
@@ -1407,12 +1468,24 @@ fn copy_plain_tree(
         )));
     }
     files::create_dir_new(dest).map_err(JobError::Io)?;
+    if top {
+        // Record the folder this job just created, by identity, before
+        // copying into it: a failure partway through the tree still
+        // leaves rollback knowing exactly which entry is ours. A folder
+        // that already existed fails the no-replace create above and is
+        // never recorded, so rollback can never remove it.
+        let identity = companion_identity(dest);
+        st.form_companions.push(FormCompanion::Uploads {
+            dir: dest.to_path_buf(),
+            identity,
+        });
+    }
     for entry in std::fs::read_dir(src).map_err(JobError::Io)? {
         let entry = entry.map_err(JobError::Io)?;
         let meta = std::fs::symlink_metadata(entry.path()).map_err(JobError::Io)?;
         let target = dest.join(entry.file_name());
         if meta.is_dir() {
-            copy_plain_tree(&entry.path(), &target, st, count_bytes)?;
+            copy_plain_tree(&entry.path(), &target, st, count_bytes, false)?;
         } else if meta.is_file() {
             let bytes = std::fs::copy(entry.path(), &target).map_err(JobError::Io)?;
             // No journal on exFAT: the copied file must be on the drive.
@@ -1622,6 +1695,99 @@ mod rollback_tests {
         std::fs::create_dir(PathBuf::from(wal)).unwrap();
         crate::api::forms::store::remove_db_files(&db);
         assert!(!form_db_gone(&db), "the surviving sidecar still counts");
+    }
+
+    /// Rollback removes a companion only while it is still the entry this
+    /// job created, by identity. A replacement landed at the same path
+    /// after the destination document was removed (created while the
+    /// original still existed, so its identity cannot be a reused one)
+    /// is a later writer's answers/uploads and must survive cleanup.
+    #[test]
+    fn a_replaced_form_companion_is_not_deleted_by_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("answers.sqlite");
+        std::fs::write(&db, b"copied answers").unwrap();
+        let db_companion = FormCompanion::Db {
+            db: db.clone(),
+            identity: companion_identity(&db),
+        };
+        let uploads = dir.path().join("uploads");
+        std::fs::create_dir(&uploads).unwrap();
+        std::fs::write(uploads.join("copied.txt"), b"copied upload").unwrap();
+        let uploads_companion = FormCompanion::Uploads {
+            dir: uploads.clone(),
+            identity: companion_identity(&uploads),
+        };
+
+        // Later writers' companions, built beside the originals first so
+        // their identities are certainly different, then swapped in.
+        let new_db = dir.path().join("replacement.sqlite");
+        std::fs::write(&new_db, b"new writer answers").unwrap();
+        std::fs::rename(&new_db, &db).unwrap();
+        let new_uploads = dir.path().join("replacement-uploads");
+        std::fs::create_dir(&new_uploads).unwrap();
+        std::fs::write(new_uploads.join("new.txt"), b"new writer upload").unwrap();
+        std::fs::remove_dir_all(&uploads).unwrap();
+        std::fs::rename(&new_uploads, &uploads).unwrap();
+
+        assert!(
+            !remove_owned_companion(&db_companion),
+            "a foreign answers database is skipped, not a rollback failure"
+        );
+        assert_eq!(
+            std::fs::read(&db).unwrap(),
+            b"new writer answers",
+            "the new writer's answers survive"
+        );
+        assert!(
+            !remove_owned_companion(&uploads_companion),
+            "a foreign uploads folder is skipped, not a rollback failure"
+        );
+        assert_eq!(
+            std::fs::read(uploads.join("new.txt")).unwrap(),
+            b"new writer upload",
+            "the new writer's uploads survive"
+        );
+    }
+
+    #[test]
+    fn an_untouched_form_companion_is_removed_by_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("answers.sqlite");
+        std::fs::write(&db, b"copied answers").unwrap();
+        let db_companion = FormCompanion::Db {
+            db: db.clone(),
+            identity: companion_identity(&db),
+        };
+        let uploads = dir.path().join("uploads");
+        std::fs::create_dir(&uploads).unwrap();
+        std::fs::write(uploads.join("copied.txt"), b"copied upload").unwrap();
+        let uploads_companion = FormCompanion::Uploads {
+            dir: uploads.clone(),
+            identity: companion_identity(&uploads),
+        };
+
+        assert!(!remove_owned_companion(&db_companion));
+        assert!(is_gone(&db), "this job's answers database was removed");
+        assert!(!remove_owned_companion(&uploads_companion));
+        assert!(is_gone(&uploads), "this job's uploads folder was removed");
+    }
+
+    #[test]
+    fn a_companion_without_a_captured_identity_is_never_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("answers.sqlite");
+        std::fs::write(&db, b"answers").unwrap();
+        let companion = FormCompanion::Db {
+            db: db.clone(),
+            identity: None,
+        };
+        assert!(!remove_owned_companion(&companion));
+        assert_eq!(
+            std::fs::read(&db).unwrap(),
+            b"answers",
+            "no captured identity means no pathname delete"
+        );
     }
 }
 

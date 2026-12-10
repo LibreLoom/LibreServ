@@ -108,8 +108,13 @@ impl JailedFs {
 
     /// Reserved Luna names stay unaddressable -- except this handle's own
     /// staging tree, which the request creating it must be able to build.
+    /// The check runs on the resolved entry, not the requested spelling:
+    /// a case variant or a VFAT 8.3 short name reaches the same reserved
+    /// entry, so it is refused here during path resolution (see
+    /// `files::rel_resolves_to_internal_temp`).
     fn reserved_blocked(&self, rel: &str) -> bool {
-        is_reserved(rel) && !self.at_staging(rel)
+        (is_reserved(rel) || crate::files::rel_resolves_to_internal_temp(&self.root, rel))
+            && !self.at_staging(rel)
     }
 
     /// Record a private row id this staging handle created, so cleanup
@@ -1252,8 +1257,10 @@ impl GrantFs {
     /// the same request to discard.
     fn buffer_remove(&self, rel: &str) -> FsResult<()> {
         // Check before `require_cap`: a real `.luna-trash/…` path would
-        // otherwise compute caps through the alias's origin remap.
-        if is_reserved(rel) {
+        // otherwise compute caps through the alias's origin remap. The
+        // resolution-aware check also refuses alias spellings of a
+        // reserved entry, which have no staging exemption here.
+        if is_reserved(rel) || crate::files::rel_resolves_to_internal_temp(&self.inner.root, rel) {
             return Err(FsError::NotFound);
         }
         // The mount/drive root itself never moves to trash.
@@ -3013,7 +3020,15 @@ fn fs_synthesizes_modes(_dir: &std::fs::File) -> bool {
 /// outside Luna with write access to the mount could still tamper,
 /// but it could equally write the shared folder beside the sandbox
 /// directly; what this boundary holds is other Luna writers, which
-/// is the boundary Luna itself enforces.
+/// is the boundary Luna itself enforces. That claim depends on path
+/// resolution refusing every spelling that reaches the leaf: VFAT
+/// also answers to the generated 8.3 short name for a long reserved
+/// leaf, so reserved checks run on the resolved stored name (see
+/// `files::rel_resolves_to_internal_temp`, applied in
+/// `JailedFs::reserved_blocked`), not the requested spelling. The
+/// leaf check below is the requested name only; without the
+/// resolution-side rejection the fallback would leave the sandbox
+/// addressable through its alias and must not be relied on.
 fn mode_synthesized_isolation(
     dir: &std::fs::File,
     identity: Option<(u64, u64)>,
@@ -4995,7 +5010,9 @@ impl DavFileSystem for GrantFs {
                 // publish step could land the tree on a reserved Luna
                 // name (".hidden.part", a ".luna-" segment, the trash
                 // alias) or a name this drive's format cannot hold.
-                if is_reserved(&rel) {
+                if is_reserved(&rel)
+                    || crate::files::rel_resolves_to_internal_temp(&self.inner.root, &rel)
+                {
                     return Err(FsError::Forbidden);
                 }
                 check_dav_name(&self.inner.root, &rel)?;
@@ -9266,6 +9283,74 @@ mod tests {
         assert!(
             !mode_synthesized_isolation(&handle, None, &leaf),
             "the fallback requires a captured identity"
+        );
+    }
+
+    /// A reserved entry stays unaddressable under a spelling that is not
+    /// its stored name. The requested-spelling check passes these
+    /// aliases, but resolution must not: a differently-cased name on a
+    /// case-insensitive drive, and a second name for the same entry
+    /// (the shape a VFAT 8.3 short name takes -- the kernel resolves it
+    /// to the same entry, and the stored reserved name is found by
+    /// identity in the same listing). This rejection during path
+    /// resolution is what the mode-synthesizing fallback above relies
+    /// on for its isolation claim on VFAT.
+    #[tokio::test]
+    async fn reserved_entries_stay_blocked_under_alias_spellings() {
+        let fx = fixture();
+        force_exfat(&fx);
+        std::fs::create_dir(fx.root.join(".staging-copy.part")).unwrap();
+        std::fs::write(fx.root.join(".staging-copy.part/secret.txt"), b"secret").unwrap();
+        let cased = ".STAGING-COPY.PART";
+        assert!(
+            !is_reserved(cased),
+            "the alias spelling itself reads harmless"
+        );
+        assert!(
+            crate::files::rel_resolves_to_internal_temp(&fx.root, cased),
+            "the case-variant spelling resolves to the reserved entry"
+        );
+        assert!(
+            crate::files::rel_resolves_to_internal_temp(&fx.root, ".staging-copy.part/secret.txt"),
+            "a child of a reserved entry resolves to it too"
+        );
+
+        std::fs::write(fx.root.join(".hidden-copy.part"), b"hidden").unwrap();
+        std::fs::hard_link(fx.root.join(".hidden-copy.part"), fx.root.join("HIDDEN~1")).unwrap();
+        assert!(
+            !is_reserved("HIDDEN~1"),
+            "the short-name spelling itself reads harmless"
+        );
+        assert!(
+            crate::files::rel_resolves_to_internal_temp(&fx.root, "HIDDEN~1"),
+            "the second name resolves to an entry with a reserved name"
+        );
+
+        std::fs::write(fx.root.join("note.txt"), b"note").unwrap();
+        std::fs::hard_link(fx.root.join("note.txt"), fx.root.join("NOTE~1.TXT")).unwrap();
+        assert!(
+            !crate::files::rel_resolves_to_internal_temp(&fx.root, "NOTE~1.TXT"),
+            "a second name for an ordinary entry is not reserved by association"
+        );
+        assert!(!crate::files::rel_resolves_to_internal_temp(
+            &fx.root, "note.txt"
+        ));
+
+        let fs = JailedFs::new(&fx.root);
+        assert_eq!(
+            fs.symlink_metadata(&davpath("HIDDEN~1")).await.unwrap_err(),
+            FsError::NotFound,
+            "the alias spelling is refused at the jail, not just by the helper"
+        );
+        assert!(
+            fs.read_dir(&davpath(cased), ReadDirMeta::DataSymlink)
+                .await
+                .is_err(),
+            "the reserved directory does not list under its alias spelling"
+        );
+        assert!(
+            fs.symlink_metadata(&davpath("NOTE~1.TXT")).await.is_ok(),
+            "an ordinary entry still answers under its second name"
         );
     }
 

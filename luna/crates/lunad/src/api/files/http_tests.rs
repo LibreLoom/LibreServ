@@ -5326,6 +5326,125 @@ fn a_failed_no_receipt_rollback_keeps_the_trash_entry_and_its_provenance() {
     drop(rollback_guard);
 }
 
+/// A deferred-revoke trash move whose bookkeeping fails, and whose
+/// rollback also fails, returns the error before the caller can record
+/// or undo the move. The entry stays in Trash, so its deferred grants
+/// and share links must die with the move instead of staying active on
+/// the original path for whatever later occupies it.
+#[test]
+fn a_failed_deferred_rollback_revokes_the_subjects_on_the_original_path() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::write(mount.path().join("note.txt"), b"note").unwrap();
+    std::fs::write(mount.path().join("other.txt"), b"other").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-note".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "note.txt".into(),
+                album_id: String::new(),
+                user_id: "sam".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-other".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "other.txt".into(),
+                album_id: String::new(),
+                user_id: "sam".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        crate::db::insert_access_link(
+            &conn,
+            &crate::db::AccessLinkRow {
+                id: "l-note".into(),
+                token_hash: "hash-note".into(),
+                token: String::new(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "note.txt".into(),
+                album_id: String::new(),
+                caps: crate::access::CAP_VIEW,
+                password_hash: String::new(),
+                expires_at: None,
+                created_by: "test".into(),
+                created_at: 1,
+            },
+        )
+        .unwrap();
+    }
+
+    // The deferred entry point stamps the entry with the current second;
+    // cover the tick on either side so the failure hooks name the entry
+    // this call lands regardless of when the second rolls over.
+    let base = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut rollback_guards = Vec::new();
+    for secs in base.saturating_sub(2)..=base + 3 {
+        let entry = format!("{secs}-note.txt");
+        files::fail_test_trash_bookkeeping(&entry);
+        rollback_guards.push(files::fail_test_trash_rollback(&entry));
+    }
+    let result = {
+        let conn = state.db.lock().unwrap();
+        files::delete_to_trash_deferring_revoke(&conn, "photos", "note.txt")
+    };
+    files::clear_test_trash_bookkeeping();
+    assert!(
+        result.is_err(),
+        "the bookkeeping failure reaches the caller"
+    );
+
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let landed = (base.saturating_sub(2)..=base + 3)
+        .map(|secs| {
+            layout
+                .trash_dir(mount.path())
+                .join(format!("{secs}-note.txt"))
+        })
+        .find(|path| path.exists())
+        .expect("the document stays in Trash");
+    assert!(landed.is_file());
+    assert!(
+        !mount.path().join("note.txt").exists(),
+        "the original path is vacant, so nothing may keep its grants"
+    );
+
+    let conn = state.db.lock().unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_members WHERE id = 'g-note'"),
+        0,
+        "the deferred member grant was revoked when the rollback failed"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_links WHERE id = 'l-note'"),
+        0,
+        "the deferred share link was revoked when the rollback failed"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_members WHERE id = 'g-other'"),
+        1,
+        "a grant on another path is untouched"
+    );
+    drop(rollback_guards);
+}
+
 /// A capture made from the listing response returns a generation that a later
 /// delete must carry. A same-second replacement cannot reuse that generation.
 #[tokio::test]
@@ -10542,6 +10661,275 @@ async fn a_surviving_form_sidecar_keeps_a_cross_drive_move_from_claiming_success
         "a surviving sidecar must be reported: {final_error}"
     );
     assert!(form.exists(), "the staged source stayed put");
+}
+
+/// A refused cross-drive move whose copied form companions were replaced
+/// at the destination before rollback must not delete the replacements:
+/// they are a later writer's answers and uploads, not this job's copies,
+/// even though removing the destination document freed the name they
+/// were created under.
+#[tokio::test]
+async fn a_refused_cross_drive_move_keeps_replaced_form_companions() {
+    let Some((dir_a, dir_b, app, state)) = cross_fs_test_app() else {
+        eprintln!("skip: no distinct /dev/shm filesystem for EXDEV test");
+        return;
+    };
+    let root_a = dir_a.path().join("a");
+    let root_b = dir_b.path().join("b");
+    let form = root_a.join("rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_db_for(&root_a, &form).unwrap();
+    {
+        let mut store = crate::api::forms::store::FormStore::open(&answers).unwrap();
+        store
+            .insert("r1", "", crate::db::now_unix(), &serde_json::Map::new())
+            .unwrap();
+    }
+    let uploads = crate::api::forms::files_dir_for(&root_a, &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let commit_guard = state.db.drive_lock("a").lock_owned().await;
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "a",
+                "from_path": "rsvp.lunaform",
+                "to_drive": "b",
+                "to_path": "",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dest = root_b.join("rsvp.lunaform");
+    let dest_answers = crate::api::forms::responses_db_for(&root_b, &dest).unwrap();
+    let dest_uploads = crate::api::forms::files_dir_for(&root_b, &dest).unwrap();
+    for _ in 0..200 {
+        if dest_answers.is_file() && dest_uploads.join("upload.txt").is_file() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        dest_answers.is_file() && dest_uploads.join("upload.txt").is_file(),
+        "the form and its companions were copied before the source commit"
+    );
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-replaced-cross",
+            "a",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    }
+    // A later writer's companions, built beside the job's copies first
+    // (so their entries cannot be reused identities) and swapped in
+    // while the job is still waiting to commit on the source drive.
+    let new_answers = root_b.join("replacement.sqlite");
+    std::fs::write(&new_answers, b"new writer answers").unwrap();
+    std::fs::rename(&new_answers, &dest_answers).unwrap();
+    let new_uploads = root_b.join("replacement-uploads");
+    std::fs::create_dir(&new_uploads).unwrap();
+    std::fs::write(new_uploads.join("new.txt"), b"new writer upload").unwrap();
+    std::fs::remove_dir_all(&dest_uploads).unwrap();
+    std::fs::rename(&new_uploads, &dest_uploads).unwrap();
+    drop(commit_guard);
+
+    let mut final_error = String::new();
+    let mut final_state = String::new();
+    for _ in 0..200 {
+        let res = call(
+            &app,
+            json_req(
+                Method::GET,
+                &format!("/api/v1/jobs/{id}"),
+                "",
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        final_state = v["state"].as_str().unwrap_or("").to_string();
+        if final_state != "running" {
+            final_error = v["error"].as_str().unwrap_or("").to_string();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(final_state, "error", "the move never settled");
+    assert!(
+        final_error.contains("Nothing was moved."),
+        "foreign companions left behind are not this job's copy: {final_error}"
+    );
+    assert!(form.exists(), "the staged source stayed put");
+    assert!(!dest.exists(), "the partial document was removed");
+    assert_eq!(
+        std::fs::read(&dest_answers).unwrap(),
+        b"new writer answers",
+        "the new writer's answers survive rollback"
+    );
+    assert_eq!(
+        std::fs::read(dest_uploads.join("new.txt")).unwrap(),
+        b"new writer upload",
+        "the new writer's uploads survive rollback"
+    );
+}
+
+/// A refused cross-drive move's rollback removes the destination under
+/// the destination drive's mutation lock: while that lock is held by
+/// someone else, the copied document and its companions must still be
+/// there, because no destination writer can interleave with the
+/// cleanup between the document removal and the companion removal.
+#[tokio::test]
+async fn a_refused_cross_drive_move_rollback_waits_for_the_destination_drive_lock() {
+    let Some((dir_a, dir_b, app, state)) = cross_fs_test_app() else {
+        eprintln!("skip: no distinct /dev/shm filesystem for EXDEV test");
+        return;
+    };
+    let root_a = dir_a.path().join("a");
+    let root_b = dir_b.path().join("b");
+    let form = root_a.join("rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_db_for(&root_a, &form).unwrap();
+    {
+        let mut store = crate::api::forms::store::FormStore::open(&answers).unwrap();
+        store
+            .insert("r1", "", crate::db::now_unix(), &serde_json::Map::new())
+            .unwrap();
+    }
+    let uploads = crate::api::forms::files_dir_for(&root_a, &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let commit_guard = state.db.drive_lock("a").lock_owned().await;
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "a",
+                "from_path": "rsvp.lunaform",
+                "to_drive": "b",
+                "to_path": "",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dest = root_b.join("rsvp.lunaform");
+    let dest_answers = crate::api::forms::responses_db_for(&root_b, &dest).unwrap();
+    let dest_uploads = crate::api::forms::files_dir_for(&root_b, &dest).unwrap();
+    for _ in 0..200 {
+        if dest_answers.is_file() && dest_uploads.join("upload.txt").is_file() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        dest_answers.is_file() && dest_uploads.join("upload.txt").is_file(),
+        "the form and its companions were copied before the source commit"
+    );
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-locked-cross",
+            "a",
+            "rsvp.lunaform",
+            "rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    }
+    let dest_guard = state.db.drive_lock("b").lock_owned().await;
+    drop(commit_guard);
+    for _ in 0..25 {
+        assert!(
+            dest.exists() && dest_answers.is_file() && dest_uploads.is_dir(),
+            "rollback waits for the destination drive lock"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    drop(dest_guard);
+
+    let mut final_state = String::new();
+    for _ in 0..200 {
+        let res = call(
+            &app,
+            json_req(
+                Method::GET,
+                &format!("/api/v1/jobs/{id}"),
+                "",
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        final_state = v["state"].as_str().unwrap_or("").to_string();
+        if final_state != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(final_state, "error", "the move never settled");
+    assert!(form.exists(), "the staged source stayed put");
+    assert!(
+        !dest.exists(),
+        "the partial document was removed after the lock"
+    );
+    assert!(
+        !dest_answers.exists(),
+        "the copied answers database was removed after the lock"
+    );
+    assert!(
+        !dest_uploads.exists(),
+        "the copied uploads folder was removed after the lock"
+    );
 }
 
 /// A cancel that arrives while a queued move waits for the drive lock must

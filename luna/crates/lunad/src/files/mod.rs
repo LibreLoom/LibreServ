@@ -222,7 +222,9 @@ impl From<luna_core::path::PathError> for FilesError {
     }
 }
 
-pub(crate) use luna_core::path::{resolve_child, resolve_for_create_nofollow};
+pub(crate) use luna_core::path::{
+    resolve_child, resolve_child_nofollow, resolve_for_create_nofollow,
+};
 
 /// The name a file goes by: its own, or for a private item (stored under a
 /// `.luna-` name) the real one. Names, extensions and types come from this,
@@ -409,7 +411,7 @@ fn list_dir_unstamped(
     let drive_id = drive.id.as_str();
     let root = PathBuf::from(&drive.mount_point);
     let rel = real_rel(&root, rel).into_owned();
-    if is_internal_temp(&rel) {
+    if is_internal_temp(&rel) || rel_resolves_to_internal_temp(&root, &rel) {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "not found",
@@ -620,7 +622,9 @@ pub fn resolve_any_at(
     let real = real_rel(&root, &rel).into_owned();
     // Trash resolves through the `.luna-trash` API alias only — a raw
     // `{prefix}-trash` name would reach any entry with no origin check.
-    if is_internal_temp(&real) && !(allow_trash && is_trash_api(&rel)) {
+    if (is_internal_temp(&real) || rel_resolves_to_internal_temp(&root, &real))
+        && !(allow_trash && is_trash_api(&rel))
+    {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "not found",
@@ -1206,6 +1210,12 @@ pub fn stat_at(drive: &DriveRow, rel: &str) -> Result<FileStat, FilesError> {
             "not found",
         )));
     }
+    if rel_resolves_to_internal_temp(&root, &real) && !is_trash_api(&rel) {
+        return Err(FilesError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "not found",
+        )));
+    }
     let rel = real;
     // The trash root is created on the first delete. Until then it is an
     // empty folder, the same answer `list_trash_dir` gives.
@@ -1760,7 +1770,7 @@ pub fn dest_dir(
     let drive = drive_root(conn, drive_id)?;
     let root = PathBuf::from(&drive.mount_point);
     let rel = real_rel(&root, &canonical_rel(rel)?).into_owned();
-    if is_internal_temp(&rel) {
+    if is_internal_temp(&rel) || rel_resolves_to_internal_temp(&root, &rel) {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "not found",
@@ -1792,7 +1802,7 @@ pub fn dest_dir_create(
     let drive = drive_root(conn, drive_id)?;
     let root = PathBuf::from(&drive.mount_point);
     let rel = real_rel(&root, &canonical_rel(rel)?).into_owned();
-    if is_internal_temp(&rel) {
+    if is_internal_temp(&rel) || rel_resolves_to_internal_temp(&root, &rel) {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "not found",
@@ -2018,6 +2028,128 @@ pub(crate) fn actual_logical_dest(root: &Path, rel: &str) -> String {
     } else {
         format!("{parent_logical}/{leaf}")
     }
+}
+
+/// Whether one stored segment is Luna's own bookkeeping: a `.luna-` name or
+/// a `.part` temp ([`is_internal_temp`]), or the Trash API alias segment,
+/// which names the trash dir without carrying a Luna namespace name.
+fn internal_segment(seg: &str) -> bool {
+    is_internal_temp(seg) || seg == TRASH_API_ALIAS
+}
+
+/// Whether `rel` reaches a reserved entry through path resolution, not
+/// just by its requested spelling. On a case-insensitive drive a
+/// differently-cased request resolves to the stored entry, and on VFAT a
+/// long reserved name also answers to its generated 8.3 short name -- a
+/// spelling no directory listing shows. Either way the alias names the
+/// reserved entry, so checks that only read the requested spelling (as
+/// [`is_internal_temp`] does) would wave it through. Every segment prefix
+/// is resolved, so creating under an aliased reserved folder is refused
+/// too. On a case-sensitive drive no spelling but the stored one
+/// resolves, and the requested-name check is the whole answer.
+pub(crate) fn rel_resolves_to_internal_temp(root: &Path, rel: &str) -> bool {
+    let rel = rel.trim_matches('/');
+    if rel.is_empty() {
+        return false;
+    }
+    if rel.split('/').any(internal_segment) {
+        return true;
+    }
+    if !fsrules::rules_at(root).case_insensitive {
+        return false;
+    }
+    let segments: Vec<&str> = rel.split('/').collect();
+    for end in 1..=segments.len() {
+        let prefix = segments[..end].join("/");
+        if let Some(stored) = actual_logical_rel(root, &prefix)
+            && stored.split('/').any(internal_segment)
+        {
+            return true;
+        }
+        if kernel_path_has_internal_segment(root, &prefix) {
+            return true;
+        }
+    }
+    actual_logical_dest(root, rel)
+        .split('/')
+        .any(internal_segment)
+}
+
+/// Whether the entry the kernel resolves `rel` to carries a reserved
+/// stored name, found by identity rather than by spelling: each
+/// component of the kernel-resolved path is matched back to every name
+/// in its parent listing that shares the component's identity, and any
+/// reserved name among them counts. Several names can share one entry,
+/// and passing an alias because one of its names is harmless would
+/// reopen the hole this closes. Private disk names are translated to
+/// their logical names first, so a private item's own name never counts
+/// against it.
+fn kernel_path_has_internal_segment(root: &Path, rel: &str) -> bool {
+    let Ok(canon_root) = root.canonicalize() else {
+        return false;
+    };
+    let Ok(disk) = resolve_child_nofollow(root, rel) else {
+        return false;
+    };
+    let Ok(stripped) = disk.strip_prefix(&canon_root) else {
+        return false;
+    };
+    let mut parent_disk = canon_root;
+    let mut logical = String::new();
+    for component in stripped.components() {
+        let std::path::Component::Normal(name) = component else {
+            return false;
+        };
+        let seg_disk = parent_disk.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&seg_disk) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() {
+            return false;
+        }
+        let identity = entry_identity(&meta);
+        let children = crate::private::children_of(root, &logical);
+        let requested = name.to_str().unwrap_or("");
+        let mut logical_seg: Option<String> = None;
+        let mut found = false;
+        let Ok(entries) = std::fs::read_dir(&parent_disk) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let Ok(entry_meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if entry_identity(&entry_meta) != identity {
+                continue;
+            }
+            found = true;
+            let name_os = entry.file_name();
+            let Some(disk_name) = name_os.to_str() else {
+                continue;
+            };
+            let shown = children
+                .get(disk_name)
+                .map(|item| item.name().to_string())
+                .unwrap_or_else(|| disk_name.to_string());
+            if internal_segment(&shown) {
+                return true;
+            }
+            if disk_name == requested || logical_seg.is_none() {
+                logical_seg = Some(shown);
+            }
+        }
+        if !found {
+            return false;
+        }
+        let seg = logical_seg.unwrap_or_default();
+        if logical.is_empty() {
+            logical = seg;
+        } else {
+            logical = format!("{logical}/{seg}");
+        }
+        parent_disk = seg_disk;
+    }
+    false
 }
 
 /// Is `rel` the drive's `{prefix}-trash` dir or a path inside it? Operates on
@@ -2403,7 +2535,7 @@ fn trash_move_parts(
     let drive = drive_root(conn, drive_id)?;
     let root = PathBuf::from(&drive.mount_point);
     let rel = real_rel(&root, &canonical_rel(rel)?).into_owned();
-    if is_internal_temp(&rel) {
+    if is_internal_temp(&rel) || rel_resolves_to_internal_temp(&root, &rel) {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "not found",
@@ -4322,19 +4454,38 @@ fn delete_to_trash_with_destination_inner(
             // a failed bookkeeping step left half-moved. Roll the file and the
             // records back together; the error still reaches the caller, but a
             // retry sees the original path and can try the whole move again.
+            let trash_dest = trash.join(private_leaf.as_deref().unwrap_or(&entry));
             if let Err(rollback) = rollback_no_receipt_trash_move(
                 conn,
                 drive_id,
                 &root,
                 &path,
                 &trash_rel,
-                &trash.join(private_leaf.as_deref().unwrap_or(&entry)),
+                &trash_dest,
                 &entry,
             ) {
                 // The file stays in Trash with its provenance intact; the
                 // original bookkeeping error still reaches the caller, and a
                 // later repair can finish what the rollback could not.
                 tracing::warn!(?rollback, entry, "no-receipt trash rollback incomplete");
+                // Bookkeeping failed before revocation ran (or the caller's
+                // deferred revocation was never recorded because this
+                // function returns the error first), so the subject's grants
+                // and share links are still active on the original path. The
+                // document did not come back -- it is still at the trash
+                // entry -- so revoke them now instead of leaving them for
+                // whatever later occupies that path. A rollback that got the
+                // document back (only its provenance delete failed) leaves
+                // the grants exactly as a deferred caller expects.
+                if std::fs::symlink_metadata(&trash_dest).is_ok()
+                    && let Err(e) = crate::access::drop_subjects_under(conn, drive_id, &trash_rel)
+                {
+                    tracing::warn!(
+                        error = ?e,
+                        entry,
+                        "could not revoke grants of an entry left in trash by a failed rollback"
+                    );
+                }
             }
         }
         // A receipted move keeps the rename: the incomplete receipt names this
@@ -7147,6 +7298,7 @@ pub fn restore_from_trash(
     }
     if is_trash_rel(&dest_rel)
         || is_internal_temp(&dest_rel)
+        || rel_resolves_to_internal_temp(&root, &dest_rel)
         || dest_rel == TRASH_API_ALIAS
         || dest_rel.starts_with(&format!("{TRASH_API_ALIAS}/"))
     {
@@ -7337,7 +7489,10 @@ pub fn mkdir_as(
             "cannot create the drive root",
         )));
     }
-    if is_internal_temp(&rel) || rel.split('/').next() == Some(TRASH_API_ALIAS) {
+    if is_internal_temp(&rel)
+        || rel_resolves_to_internal_temp(&root, &rel)
+        || rel.split('/').next() == Some(TRASH_API_ALIAS)
+    {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "that name is reserved for Luna",
@@ -7400,7 +7555,7 @@ pub fn create(conn: &rusqlite::Connection, drive_id: &str, rel: &str) -> Result<
     }
     let leaf = rel.rsplit_once('/').map(|(_, name)| name).unwrap_or(&rel);
     let _ = safe_name(leaf)?;
-    if is_internal_temp(&rel) {
+    if is_internal_temp(&rel) || rel_resolves_to_internal_temp(&root, &rel) {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "that name is reserved for Luna",
@@ -7480,7 +7635,8 @@ pub fn rename(
             "not found",
         )));
     }
-    if is_internal_temp(&rel) && !is_trash_rel(&rel) {
+    if (is_internal_temp(&rel) || rel_resolves_to_internal_temp(&root, &rel)) && !is_trash_rel(&rel)
+    {
         return Err(FilesError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "not found",
@@ -7616,8 +7772,10 @@ pub fn move_rel(
             "not found",
         )));
     }
-    if (is_internal_temp(&from_rel) && !is_trash_rel(&from_rel))
+    if ((is_internal_temp(&from_rel) || rel_resolves_to_internal_temp(&root, &from_rel))
+        && !is_trash_rel(&from_rel))
         || is_internal_temp(&to_rel)
+        || rel_resolves_to_internal_temp(&root, &to_rel)
         || (is_trash_rel(&from_rel) && trash_entry_parts(&from_rel).is_none())
     {
         return Err(FilesError::Io(std::io::Error::new(
