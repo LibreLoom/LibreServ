@@ -42,6 +42,7 @@ ureq.workspace = true
 dav-server.workspace = true
 bytes = "1"
 libc = "0.2"
+url = "2"
 futures-util = "0.3"
 getrandom.workspace = true
 zeroize = "1"

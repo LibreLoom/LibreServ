@@ -11250,10 +11250,89 @@ async fn dav_copy_with_backslash_absolute_destination_stages_the_copy() {
     );
 }
 
-/// A COPY whose destination cannot be resolved the way dav-server resolves
-/// it (here an absolute URL with a raw space) is refused before dav-server
-/// runs, so the original destination folder survives exactly as it was
-/// instead of being flushed to Trash ahead of a live build.
+/// An absolute COPY destination holding a dot segment is folded by the
+/// url parser dav-server uses ("a/../dest" resolves to "dest") before
+/// dav-server sees it. This request's staging endpoint must resolve it
+/// the same way, or the recursive COPY would miss its staging tree and
+/// build at the live destination after dav-server cleared it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dav_copy_with_dot_segment_absolute_destination_stages_the_copy() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("src")).unwrap();
+    std::fs::write(mount.path().join("src/f.txt"), b"new").unwrap();
+    std::fs::create_dir_all(mount.path().join("dest")).unwrap();
+    std::fs::write(mount.path().join("dest/old.txt"), b"old").unwrap();
+    let (_dir, app, state, basic, sam_id, prefix) = dav_copy_setup(mount.path()).await;
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-dav-dest-dot-segment".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "dest".into(),
+                album_id: String::new(),
+                user_id: sam_id.clone(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+    }
+
+    let mut req = HttpReq::builder()
+        .method(Method::from_bytes(b"COPY").unwrap())
+        .uri("/dav/photos/src")
+        .header("authorization", basic)
+        .header("destination", "http://luna.local/dav/photos/a/../dest")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(CLIENT));
+    let res = call(&app, req).await;
+    assert!(
+        res.status().is_success(),
+        "a dot-segment absolute destination must copy like any other: {}",
+        res.status()
+    );
+    let _ = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+
+    assert_eq!(
+        std::fs::read(mount.path().join("dest/f.txt")).unwrap(),
+        b"new",
+        "the staged replacement tree published"
+    );
+    assert!(!mount.path().join("dest/old.txt").exists());
+    {
+        let conn = state.db.lock().unwrap();
+        let paths: Vec<String> = crate::db::list_access_members_for_user(&conn, &sam_id)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert!(
+            !paths.contains(&"dest".to_string()),
+            "a successful COPY must revoke the replaced folder's grant: {paths:?}"
+        );
+    }
+    let entries = dav_trash_names(mount.path(), &prefix);
+    assert_eq!(entries.len(), 1, "one trash entry: {entries:?}");
+    assert!(entries[0].ends_with("-dest"), "{entries:?}");
+    assert!(
+        !dav_root_names(mount.path())
+            .iter()
+            .any(|n| n.contains("-copy.")),
+        "no staging tree is left behind"
+    );
+}
+
+/// An absolute COPY destination whose path segment decodes to a slash
+/// ("dest%2Fold.txt") cannot be resolved the way dav-server resolves it:
+/// dav-server rejects a decoded segment holding a separator, and this
+/// request's COPY endpoint resolution rejects it too, before dav-server
+/// runs. The COPY is refused up front, so the original destination
+/// folder survives exactly as it was instead of being flushed to Trash
+/// ahead of a live build.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dav_copy_with_unresolvable_destination_keeps_the_original_folder() {
     let mount = tempfile::tempdir().unwrap();
@@ -11284,7 +11363,7 @@ async fn dav_copy_with_unresolvable_destination_keeps_the_original_folder() {
         .method(Method::from_bytes(b"COPY").unwrap())
         .uri("/dav/photos/src")
         .header("authorization", basic)
-        .header("destination", "http://luna.local/dav/photos/my dest")
+        .header("destination", "http://luna.local/dav/photos/dest%2Fold.txt")
         .body(Body::empty())
         .unwrap();
     req.extensions_mut().insert(ConnectInfo(CLIENT));

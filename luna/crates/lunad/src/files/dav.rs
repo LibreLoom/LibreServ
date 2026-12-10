@@ -296,57 +296,24 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
 }
 
 /// The path dav-server takes from a `Destination` header: the value itself
-/// when it starts with `/`, otherwise the path of the value parsed as a URL
-/// (tab and newline characters removed anywhere in it, a fragment dropped,
-/// and a backslash treated as a separator for the special schemes). A
-/// destination this resolution cannot reproduce -- a relative value, a raw
-/// space or control character, a scheme `Uri` rejects -- is refused by the
-/// caller instead of guessed at, so an accepted COPY always stages under
-/// the same destination dav-server will use.
+/// when it starts with `/`, otherwise the path component of the value
+/// parsed as a URL. This is dav-server's own resolution, word for word,
+/// using the same `url` parser it uses -- not an approximation of it. A
+/// different parser resolves some destinations differently (the `url`
+/// parser folds `.` and `..` segments, including percent-encoded spellings,
+/// and percent-encodes raw spaces, where `http::Uri` leaves the path as
+/// written), and a recursive COPY whose staging endpoint differed from
+/// the destination dav-server supplies would miss its staging branch,
+/// build at the live path, and do so after dav-server cleared the
+/// original folder there. A destination this resolution rejects -- a
+/// relative value the URL parser cannot parse -- is refused by the
+/// caller instead of guessed at.
 fn dav_destination_path(raw: &str) -> Option<String> {
-    let raw = raw.trim_ascii();
     if raw.starts_with('/') {
         return Some(raw.to_string());
     }
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect();
-    let raw = cleaned.split('#').next()?;
-    if raw.is_empty() || raw.bytes().any(|b| b <= b' ' || b == 0x7f) {
-        return None;
-    }
-    let scheme_end = raw.find(':')?;
-    let scheme = &raw[..scheme_end];
-    let valid_scheme = !scheme.is_empty()
-        && scheme
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic())
-        && scheme
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
-    if !valid_scheme {
-        return None;
-    }
-    let special = matches!(
-        scheme.to_ascii_lowercase().as_str(),
-        "http" | "https" | "ws" | "wss" | "ftp" | "file"
-    );
-    let normalized: String = if special {
-        raw.replace('\\', "/")
-    } else {
-        raw.to_string()
-    };
-    let uri: axum::http::Uri = normalized.parse().ok()?;
-    if uri.scheme().is_none() {
-        return None;
-    }
-    let path = uri.path();
-    if path.is_empty() && uri.authority().is_some() {
-        return Some("/".to_string());
-    }
-    Some(path.to_string())
+    let url: url::Url = raw.parse().ok()?;
+    Some(url.path().to_string())
 }
 
 /// Drive-relative source and destination of a WebDAV COPY, if this is one.
@@ -1319,8 +1286,38 @@ mod tests {
                 "photos",
                 &mk("/dav/photos/src", "http://luna.local/dav/photos/my folder")
             ),
+            Some(("src".to_string(), "my folder".to_string())),
+            "the url parser percent-encodes a raw space and dav-server decodes it back"
+        );
+        assert_eq!(
+            copy_endpoints(
+                "photos",
+                &mk(
+                    "/dav/photos/src",
+                    "http://luna.local/dav/photos/a/../target"
+                )
+            ),
+            want,
+            "the url parser folds a plain dot-dot segment before dav-server sees the path"
+        );
+        assert_eq!(
+            copy_endpoints(
+                "photos",
+                &mk(
+                    "/dav/photos/src",
+                    "http://luna.local/dav/photos/a/%2e%2e/target"
+                )
+            ),
+            want,
+            "the url parser folds a percent-encoded dot-dot segment the same way"
+        );
+        assert_eq!(
+            copy_endpoints(
+                "photos",
+                &mk("/dav/photos/src", "http://luna.local/dav/photos/a%2Fb")
+            ),
             None,
-            "an absolute destination with a raw space cannot be resolved and is refused"
+            "a segment that decodes to a slash is refused, as dav-server refuses it"
         );
         assert_eq!(
             copy_endpoints("photos", &mk("/dav/photos/src", "dav/photos/target")),
