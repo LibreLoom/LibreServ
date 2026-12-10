@@ -114,6 +114,9 @@ describe("table in live preview", () => {
     expect(view.state.doc.toString()).toBe(
       "intro\n\n| A | B |\n| --- | ---: |\n| 12 | 2 |\n\nafter",
     );
+    // The edit rebuilds the table widget; its React root remounts on a later
+    // task, so wait for the open cell to come back before typing again.
+    await vi.waitFor(() => expect(input(view).value).toBe("12"));
     fireEvent.change(input(view), { target: { value: "" } });
     expect(view.state.doc.toString()).toContain("| | 2 |");
     view.destroy();
