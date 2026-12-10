@@ -1921,24 +1921,30 @@ pub(crate) fn real_rel<'a>(root: &Path, rel: &'a str) -> std::borrow::Cow<'a, st
 }
 
 /// Resolve `rel` segment by segment against the entries actually on disk,
-/// matching each segment without regard to capitals and translating private
-/// disk names back to the real names private rows store. Returns the absolute
-/// disk path and the logical (real-name) path with its stored spelling.
-/// `None` when any segment is not found or is a symlink: a differently
-/// capitalized request must still find the one entry it names on a drive
-/// whose rules are case-insensitive, and grants, private rows and trash
-/// provenance are all keyed on the stored spelling, not the request's.
+/// translating private disk names back to the real names private rows
+/// store. Returns the absolute disk path and the logical (real-name) path
+/// with its stored spelling. An exact spelling always wins. A
+/// case-insensitive match is only used on a case-insensitive drive, where
+/// the two spellings cannot be different entries: a differently capitalized
+/// request must still find the one entry it names there, and grants,
+/// private rows and trash provenance are all keyed on the stored spelling,
+/// not the request's. On a case-sensitive drive `File.txt` and `file.txt`
+/// are two entries, so taking the first case-insensitive match could hand
+/// back the wrong twin -- the caller would authorize one entry and mutate
+/// the other. `None` when any segment is not found or is a symlink.
 fn actual_path_parts(root: &Path, rel: &str) -> Option<(PathBuf, String)> {
     let canon_root = root.canonicalize().ok()?;
     let rel = canonical_rel(rel).ok()?;
     if rel.is_empty() {
         return Some((canon_root, String::new()));
     }
+    let case_insensitive = fsrules::rules_at(root).case_insensitive;
     let mut disk = canon_root;
     let mut logical = String::new();
     for seg in rel.split('/') {
         let children = crate::private::children_of(root, &logical);
-        let mut found: Option<(PathBuf, String)> = None;
+        let mut exact: Option<(PathBuf, String)> = None;
+        let mut insensitive: Option<(PathBuf, String)> = None;
         for entry in std::fs::read_dir(&disk).ok()? {
             let entry = entry.ok()?;
             let name = entry.file_name();
@@ -1949,12 +1955,15 @@ fn actual_path_parts(root: &Path, rel: &str) -> Option<(PathBuf, String)> {
                 .get(name_s)
                 .map(|item| item.name().to_string())
                 .unwrap_or_else(|| name_s.to_string());
-            if shown.eq_ignore_ascii_case(seg) {
-                found = Some((entry.path(), shown));
+            if shown == seg {
+                exact = Some((entry.path(), shown));
                 break;
             }
+            if insensitive.is_none() && shown.eq_ignore_ascii_case(seg) {
+                insensitive = Some((entry.path(), shown));
+            }
         }
-        let (path, shown) = found?;
+        let (path, shown) = exact.or(if case_insensitive { insensitive } else { None })?;
         if std::fs::symlink_metadata(&path)
             .ok()?
             .file_type()

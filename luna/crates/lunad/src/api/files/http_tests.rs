@@ -10747,3 +10747,160 @@ async fn a_share_link_upload_complete_reports_a_staged_form_as_retryable() {
         b"replacement"
     );
 }
+
+/// A recursive WebDAV COPY over HTTP builds under a staging tree and
+/// publishes the whole replacement at once: the overwritten folder lands
+/// in Trash as one entry, its shares die with it, and no staging tree is
+/// left beside the destination.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dav_recursive_copy_over_existing_folder_publishes_the_staging_tree() {
+    use base64::Engine;
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("src/sub")).unwrap();
+    std::fs::write(mount.path().join("src/f.txt"), b"new").unwrap();
+    std::fs::write(mount.path().join("src/sub/g.txt"), b"nested").unwrap();
+    std::fs::create_dir_all(mount.path().join("dest")).unwrap();
+    std::fs::write(mount.path().join("dest/old.txt"), b"old").unwrap();
+
+    // The same app the dav module's own tests build: file API plus the
+    // DAV router, so the request runs through dav-server for real.
+    let dir = tempfile::tempdir().unwrap();
+    let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+    let prefix = luna_core::marker::pick_prefix(mount.path()).unwrap();
+    crate::drives::drive_db::create(
+        mount.path(),
+        &luna_core::marker::Marker::new("photos", "Photos"),
+        &prefix,
+    )
+    .unwrap();
+    crate::db::upsert_drive(
+        &conn,
+        "photos",
+        "Photos",
+        "as_is",
+        "ext4",
+        "sda",
+        mount.path().to_str().unwrap(),
+    )
+    .unwrap();
+    let drive_manager = std::sync::Arc::new(DriveManager::new(shared_mock(), dir.path()));
+    let state = crate::AppState::new(conn, drive_manager, dir.path());
+    let app = api::router()
+        .merge(crate::files::dav::router())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::guard,
+        ))
+        .with_state(state.clone());
+    let (_sam_cookie, _sam_csrf, sam_id) = admin_and_sam(&app).await;
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-dav-dest".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "dest".into(),
+                album_id: String::new(),
+                user_id: sam_id.clone(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+    }
+
+    // A device token for max, presented as the Basic password.
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/auth/login",
+            r#"{"username":"max","password":"hunter22hunter1"}"#,
+            None,
+            None,
+        ),
+    )
+    .await;
+    let (session, csrf) = auth_cookies(&res);
+    let cookie = cookie_header(&session, &csrf);
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/device-tokens",
+            r#"{"name":"Finder on the kitchen Mac"}"#,
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200, "device token creation");
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let token = v["token"].as_str().unwrap().to_string();
+    let basic = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("max:{token}"))
+    );
+
+    let mut req = HttpReq::builder()
+        .method(Method::from_bytes(b"COPY").unwrap())
+        .uri("/dav/photos/src")
+        .header("authorization", basic)
+        .header("destination", "/dav/photos/dest")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(CLIENT));
+    let res = call(&app, req).await;
+    assert!(
+        res.status().is_success() || res.status() == StatusCode::MULTI_STATUS,
+        "recursive COPY failed: {}",
+        res.status()
+    );
+    let _ = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+
+    assert_eq!(
+        std::fs::read(mount.path().join("dest/f.txt")).unwrap(),
+        b"new"
+    );
+    assert_eq!(
+        std::fs::read(mount.path().join("dest/sub/g.txt")).unwrap(),
+        b"nested"
+    );
+    assert!(!mount.path().join("dest/old.txt").exists());
+    // The replaced folder's member grant died with the publish.
+    {
+        let conn = state.db.lock().unwrap();
+        let paths: Vec<String> = crate::db::list_access_members_for_user(&conn, &sam_id)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        assert!(
+            !paths.contains(&"dest".to_string()),
+            "a successful COPY must revoke the replaced folder's grant: {paths:?}"
+        );
+    }
+    // One trash entry for the original folder, and no staging tree left.
+    let trash = mount.path().join(format!("{prefix}-trash"));
+    let entries: Vec<String> = std::fs::read_dir(&trash)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries.len(), 1, "one trash entry: {entries:?}");
+    assert!(entries[0].ends_with("-dest"), "{entries:?}");
+    let names: Vec<String> = std::fs::read_dir(mount.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.contains("-copy.")),
+        "no staging tree is left behind: {names:?}"
+    );
+}
