@@ -327,36 +327,74 @@ pub fn repath_subjects_move(
         return Ok(0);
     }
     // Every Luna move and rename passes through here, so this is also where
-    // in-app links get their forwarding address and recents update.
-    crate::files::forwarding::record(conn, old_drive, &old_path, new_drive, &new_path)?;
-    crate::files::recents::repath(conn, old_drive, &old_path, new_drive, &new_path)?;
-    let mut moved = 0usize;
-    for table in SUBJECT_TABLES {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT id, path FROM {table} WHERE subject_kind = ?1 AND drive_id = ?2"
-        ))?;
-        let rows = stmt
-            .query_map(rusqlite::params![KIND_PATH, old_drive], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        for (id, path) in rows {
-            // Rows are stored canonical, but an old or hand-edited row is
-            // compared normalized so one spelling can never drift out of
-            // a move's reach.
-            let path = normalize_subject_path(&path);
-            if !path_contains(&old_path, &path) {
-                continue;
+    // in-app links get their forwarding address and recents update. The
+    // whole retarget runs under one savepoint: a failure partway through
+    // (a grant table refusing an update, say) must not leave the earlier
+    // forwarding, recents or grant rows pointing at the destination while
+    // the caller puts the file back at the source.
+    conn.execute("SAVEPOINT repath_subjects_move", rusqlite::params![])?;
+    let result = (|| -> anyhow::Result<usize> {
+        crate::files::forwarding::record(conn, old_drive, &old_path, new_drive, &new_path)?;
+        crate::files::recents::repath(conn, old_drive, &old_path, new_drive, &new_path)?;
+        let mut moved = 0usize;
+        for table in SUBJECT_TABLES {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT id, path FROM {table} WHERE subject_kind = ?1 AND drive_id = ?2"
+            ))?;
+            let rows = stmt
+                .query_map(rusqlite::params![KIND_PATH, old_drive], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            for (id, path) in rows {
+                // Rows are stored canonical, but an old or hand-edited row is
+                // compared normalized so one spelling can never drift out of
+                // a move's reach.
+                let path = normalize_subject_path(&path);
+                if !path_contains(&old_path, &path) {
+                    continue;
+                }
+                let suffix = &path[old_path.len()..];
+                let retargeted = format!("{new_path}{suffix}");
+                conn.execute(
+                    &format!("UPDATE {table} SET drive_id = ?1, path = ?2 WHERE id = ?3"),
+                    rusqlite::params![new_drive, retargeted, id],
+                )?;
+                moved += 1;
             }
-            let suffix = &path[old_path.len()..];
-            let retargeted = format!("{new_path}{suffix}");
-            conn.execute(
-                &format!("UPDATE {table} SET drive_id = ?1, path = ?2 WHERE id = ?3"),
-                rusqlite::params![new_drive, retargeted, id],
-            )?;
-            moved += 1;
         }
-    }
+        Ok(moved)
+    })();
+    let moved = match result {
+        Ok(moved) => {
+            if let Err(e) = conn.execute(
+                "RELEASE SAVEPOINT repath_subjects_move",
+                rusqlite::params![],
+            ) {
+                let _ = conn.execute(
+                    "ROLLBACK TO SAVEPOINT repath_subjects_move",
+                    rusqlite::params![],
+                );
+                let _ = conn.execute(
+                    "RELEASE SAVEPOINT repath_subjects_move",
+                    rusqlite::params![],
+                );
+                return Err(e.into());
+            }
+            moved
+        }
+        Err(e) => {
+            let _ = conn.execute(
+                "ROLLBACK TO SAVEPOINT repath_subjects_move",
+                rusqlite::params![],
+            );
+            let _ = conn.execute(
+                "RELEASE SAVEPOINT repath_subjects_move",
+                rusqlite::params![],
+            );
+            return Err(e);
+        }
+    };
     // Backups follow the folder too, whether or not any grant moved.
     crate::backup::drive_backup::on_moved(conn, old_drive, &old_path, new_drive, &new_path);
     Ok(moved)
@@ -619,6 +657,65 @@ mod tests {
 
         // A whole-drive subject isn't a path op — nothing moves.
         assert_eq!(repath_subjects_move(&conn, "a", "", "b", "x").unwrap(), 0);
+    }
+
+    /// A failure partway through the retarget rolls the whole savepoint
+    /// back: the forwarding entry, the recent row and the member grant
+    /// that already moved must still point at the source when the link
+    /// update refuses, or a caller restoring the file there would leave
+    /// shares pointing at a destination that no longer holds it.
+    #[test]
+    fn a_failed_repath_rolls_back_forwarding_recents_and_earlier_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = crate::db::open(&dir.path().join("luna.db")).unwrap();
+        db::insert_access_member(&conn, &member_row("m1", "d", "family")).unwrap();
+        db::insert_access_link(&conn, &link_row("l1", "d", "family/kids")).unwrap();
+        conn.execute(
+            "INSERT INTO user_recents (user_id, drive_id, path, kind, accessed_at) \
+             VALUES ('u', 'd', 'family/kids', 'folder', 7)",
+            rusqlite::params![],
+        )
+        .unwrap();
+        // Members update before links in the retarget, so refusing the
+        // link update fails the repath after the earlier rows moved.
+        conn.execute(
+            "CREATE TRIGGER fail_link_repath BEFORE UPDATE ON access_links \
+             BEGIN SELECT RAISE(ABORT, 'forced link failure'); END",
+            rusqlite::params![],
+        )
+        .unwrap();
+
+        let result = repath_subjects(&conn, "d", "family", "kin");
+        assert!(result.is_err(), "the refused link update fails the repath");
+
+        let member = db::get_access_member(&conn, "m1").unwrap().unwrap();
+        assert_eq!(
+            member.path, "family",
+            "the earlier grant stayed at the source"
+        );
+        let link = db::get_access_link(&conn, "l1").unwrap().unwrap();
+        assert_eq!(link.path, "family/kids");
+        let forwards: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM path_moves WHERE drive_id = 'd' AND old_path = 'family'",
+                rusqlite::params![],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            forwards, 0,
+            "no forwarding entry survives the failed repath"
+        );
+        let recents: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT path FROM user_recents WHERE drive_id = 'd' ORDER BY path")
+                .unwrap();
+            let rows = stmt
+                .query_map(rusqlite::params![], |r| r.get::<_, String>(0))
+                .unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        assert_eq!(recents, vec!["family/kids".to_string()]);
     }
 
     #[test]

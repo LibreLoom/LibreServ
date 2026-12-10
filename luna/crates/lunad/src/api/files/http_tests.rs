@@ -2154,6 +2154,84 @@ async fn moving_a_trash_item_out_uses_the_original_name() {
     assert_eq!(entries.as_array().unwrap().len(), 0);
 }
 
+/// A form that was never responded to has no answers database, but an
+/// orphaned one at the destination must refuse its same-drive move:
+/// committing would attach those answers to a form they never belonged
+/// to. The move fails, the form stays at the source, and the orphan is
+/// left exactly as it stood.
+#[tokio::test]
+async fn moving_a_form_without_answers_refuses_an_orphaned_answers_database() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("inbox")).unwrap();
+    std::fs::write(mount.path().join("rsvp.lunaform"), b"{}").unwrap();
+    let (_dir, app) = test_app(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    let dest_form = mount.path().join("inbox/rsvp.lunaform");
+    let orphan_db = crate::api::forms::responses_db_for(mount.path(), &dest_form).unwrap();
+    std::fs::write(&orphan_db, b"orphan answers").unwrap();
+    let src_db =
+        crate::api::forms::responses_db_for(mount.path(), &mount.path().join("rsvp.lunaform"))
+            .unwrap();
+    assert!(!src_db.exists(), "the source form was never responded to");
+
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "photos",
+                "from_path": "rsvp.lunaform",
+                "to_drive": "photos",
+                "to_path": "inbox",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let job: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let job_id = job["id"].as_str().unwrap().to_string();
+
+    let mut state = String::new();
+    for _ in 0..200 {
+        let res = call(
+            &app,
+            json_req(
+                Method::GET,
+                &format!("/api/v1/jobs/{job_id}"),
+                "",
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        state = v["state"].as_str().unwrap().to_string();
+        if state == "done" || state == "error" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(state, "error", "the occupied destination refuses the move");
+    assert!(
+        mount.path().join("rsvp.lunaform").is_file(),
+        "the form stayed put"
+    );
+    assert!(!dest_form.exists(), "no form landed beside the orphan");
+    assert!(!src_db.exists(), "no answers appeared at the source");
+    assert_eq!(std::fs::read(&orphan_db).unwrap(), b"orphan answers");
+}
+
 #[tokio::test]
 async fn member_actions_follow_trash_origins() {
     let mount = tempfile::tempdir().unwrap();
