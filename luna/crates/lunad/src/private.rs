@@ -1148,7 +1148,7 @@ pub fn privatize(root: &Path, path: &str, owner: &str) -> anyhow::Result<Item> {
         &item.id,
     ));
     if let Err(e) = std::fs::rename(&src, &dest) {
-        let _ = remove(root, path);
+        let _ = remove_by_id(root, &item.id);
         return Err(e.into());
     }
     if let Ok(dir) = std::fs::File::open(dest.parent().unwrap_or(root)) {
@@ -1230,6 +1230,14 @@ pub fn remove_by_ids(root: &Path, ids: &std::collections::BTreeSet<String>) -> a
     tx.commit()?;
     g.by_path.retain(|_, item| !ids.contains(&item.id));
     Ok(())
+}
+
+/// Remove the row with `id`, at whatever path it holds when the delete
+/// runs. Deleting by id (rather than by the path the row was created
+/// under) means a rename that re-keyed the row between its creation and
+/// this cleanup cannot strand it at its new path.
+pub fn remove_by_id(root: &Path, id: &str) -> anyhow::Result<()> {
+    remove_by_ids(root, &std::collections::BTreeSet::from([id.to_string()]))
 }
 
 /// Remove every row at or below `path`.
@@ -1460,6 +1468,35 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM private_items", [], |r| r.get(0))
             .unwrap();
         assert_eq!(remaining, 1, "the database rows went with the cache");
+    }
+
+    #[test]
+    fn remove_by_id_deletes_the_row_at_its_current_path_after_a_repath() {
+        install();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("one");
+        std::fs::create_dir(&root).unwrap();
+        let prefix = luna_core::marker::pick_prefix(&root).unwrap();
+        crate::drives::drive_db::create(&root, &luna_core::marker::Marker::new("d", "d"), &prefix)
+            .unwrap();
+        std::fs::create_dir(root.join("a")).unwrap();
+        privatize(&root, "a", "alice").unwrap();
+        let id = item_at(&root, "a").unwrap().id;
+
+        // A parent rename re-keys the row between its creation and the
+        // cleanup that the creation's caller runs on failure.
+        repath(&root, "a", "moved/a").unwrap();
+        assert!(item_at(&root, "moved/a").is_some());
+
+        remove_by_id(&root, &id).unwrap();
+
+        assert!(item_at(&root, "moved/a").is_none());
+        assert!(under(&root, "").iter().all(|i| i.id != id));
+        let conn = crate::drives::drive_db::open(&root).unwrap();
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM private_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining, 0, "the database row went with the cache");
     }
 
     fn fixture() -> (tempfile::TempDir, crate::AppState) {

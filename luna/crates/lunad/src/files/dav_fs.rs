@@ -353,13 +353,19 @@ impl JailedFs {
         let owner = self.actor.clone().unwrap_or(item.owner);
         crate::private::create_with_id(&self.root, real, &owner, &id)
             .map_err(|_| FsError::GeneralFailure)?;
+        // Track the row by id now, before the mkdir: a concurrent rename
+        // of the parent folder between this insert and the mkdir re-keys
+        // the row to the new logical path (and makes the mkdir fail at
+        // the old one), so tracking only after a successful mkdir would
+        // leave the row untracked and unreachable by staging-path
+        // cleanup at its new path.
+        self.track_staging_row(&id);
         match std::fs::create_dir(disk.with_file_name(crate::private::disk_name(&prefix, &id))) {
-            Ok(()) => {
-                self.track_staging_row(&id);
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(e) => {
-                let _ = crate::private::remove(&self.root, real);
+                // Remove by id, not by `real`: the rename above may have
+                // re-keyed the row, and a by-path remove would miss it.
+                let _ = crate::private::remove_by_id(&self.root, &id);
                 Err(io_to_fs(e))
             }
         }
@@ -371,8 +377,14 @@ impl JailedFs {
     /// it keeps the tree in the same directory the cleanup handle names,
     /// even if the parent folder is replaced between the open and this
     /// call (a by-path create would land in the replacement, out of
-    /// reach of the handle). Returns the on-disk leaf name created: the
-    /// plain staging leaf, or the `.luna-` disk name of a private root.
+    /// reach of the handle). Returns the on-disk leaf name created (the
+    /// plain staging leaf, or the `.luna-` disk name of a private root)
+    /// together with an open handle on the directory this call created,
+    /// so the caller takes the staging root identity from that handle
+    /// rather than by looking the leaf up afterwards: a replacement
+    /// swapped in between creation and a by-name capture must never be
+    /// recorded as this request's staging root (it could then be
+    /// published, or recursively deleted on discard, as if ours).
     /// The `copy` mapping on this handle decides privacy, exactly as in
     /// [`Self::create_dir_rel`].
     fn create_staging_dir_at(
@@ -380,7 +392,7 @@ impl JailedFs {
         parent: &std::fs::File,
         rel: &str,
         staging_leaf: &str,
-    ) -> FsResult<String> {
+    ) -> FsResult<(String, std::fs::File)> {
         if self.reserved_blocked(rel) {
             return Err(FsError::Forbidden);
         }
@@ -394,22 +406,23 @@ impl JailedFs {
             crate::private::item_at(&self.root, from.trim_matches('/'))
         });
         let Some(item) = source else {
-            mkdir_at(parent, staging_leaf)?;
-            return Ok(staging_leaf.to_string());
+            let handle = mkdir_at_open(parent, staging_leaf)?;
+            return Ok((staging_leaf.to_string(), handle));
         };
         let prefix = crate::private::prefix_of(&self.root).ok_or(FsError::GeneralFailure)?;
         let id = crate::private::new_id();
         let owner = self.actor.clone().unwrap_or(item.owner);
         crate::private::create_with_id(&self.root, real, &owner, &id)
             .map_err(|_| FsError::GeneralFailure)?;
+        // Track the row by id now, before the mkdir, exactly as in
+        // `create_dir_rel`: a parent rename re-keying the row before the
+        // mkdir lands must not strand it untracked at its new path.
+        self.track_staging_row(&id);
         let leaf = crate::private::disk_name(&prefix, &id);
-        match mkdir_at(parent, &leaf) {
-            Ok(()) => {
-                self.track_staging_row(&id);
-                Ok(leaf)
-            }
+        match mkdir_at_open(parent, &leaf) {
+            Ok(handle) => Ok((leaf, handle)),
             Err(e) => {
-                let _ = crate::private::remove(&self.root, real);
+                let _ = crate::private::remove_by_id(&self.root, &id);
                 Err(e)
             }
         }
@@ -591,6 +604,13 @@ struct DirCopyBackup {
     staging_parent: Arc<std::fs::File>,
     /// On-disk leaf name of the staging root inside `staging_parent`.
     staging_leaf: String,
+    /// Open handle on the staging root directory this request created,
+    /// captured at creation. The staging root identity is taken from
+    /// this handle, and publish/discard validate the leaf inside
+    /// `staging_parent` against it: a replacement swapped in at the
+    /// leaf after creation is a different entry from the one this
+    /// handle names, so it is neither published nor deleted.
+    staging_root: Arc<std::fs::File>,
     /// Identity of the destination's parent folder when the staging
     /// handle was opened. Publish requires the folder at the recorded
     /// parent path to still be this entry: a parent that moved between
@@ -1329,8 +1349,13 @@ impl GrantFs {
         // removed regardless; the sweep by staging path in
         // `remove_staging_rows` re-checks the leaf, so it cannot sweep
         // a replacement's rows.
+        // The leaf must be both the captured identity and the entry the
+        // open staging-root handle names: a replacement swapped in at
+        // the leaf after creation matches neither the handle nor (in
+        // production) the captured identity, and is preserved.
         let ours = backup.staging_identity.is_some_and(|expected| {
-            entry_identity_at_in(&backup.staging_parent, &backup.staging_leaf) == Some(expected)
+            let at_leaf = entry_identity_at_in(&backup.staging_parent, &backup.staging_leaf);
+            at_leaf == Some(expected) && at_leaf == staging_root_identity(backup)
         });
         if ours {
             let _ = remove_tree_at_verified(
@@ -1364,10 +1389,14 @@ impl GrantFs {
     /// occupies the leaf, whose rows are not this request's to sweep.
     fn remove_staging_rows(&self, backup: &DirCopyBackup) {
         let current = entry_identity_at_in(&backup.staging_parent, &backup.staging_leaf);
+        // The by-path sweep may run only over this request's own tree:
+        // nothing at the leaf, or the leaf is still the captured entry
+        // the open staging-root handle names.
         let sweep_under = current.is_none()
-            || backup
+            || (backup
                 .staging_identity
-                .is_some_and(|expected| current == Some(expected));
+                .is_some_and(|expected| current == Some(expected))
+                && current == staging_root_identity(backup));
         let ids: BTreeSet<String> = backup
             .staging_row_ids
             .lock()
@@ -1489,9 +1518,20 @@ impl GrantFs {
             );
             return false;
         }
-        if entry_identity_at_in(&backup.staging_parent, &backup.staging_leaf)
-            != backup.staging_identity
-        {
+        // The leaf must still name the entry the open staging-root
+        // handle names, and that handle identity must be the captured
+        // one: a replacement swapped in at the leaf after creation is a
+        // different entry from the handled directory, even if a by-name
+        // capture at creation recorded the replacement.
+        let handle_identity = staging_root_identity(backup);
+        if handle_identity.is_none() || handle_identity != backup.staging_identity {
+            tracing::warn!(
+                dest = %backup.dest_rel,
+                "folder COPY staging root handle does not match the captured identity; refusing to publish"
+            );
+            return false;
+        }
+        if entry_identity_at_in(&backup.staging_parent, &backup.staging_leaf) != handle_identity {
             tracing::warn!(
                 dest = %backup.dest_rel,
                 "folder COPY staging root changed while staging; refusing to publish"
@@ -1501,7 +1541,7 @@ impl GrantFs {
         let at_staging_disk = std::fs::symlink_metadata(&backup.staging_disk)
             .ok()
             .map(|meta| crate::files::entry_identity(&meta));
-        if at_staging_disk != backup.staging_identity {
+        if at_staging_disk != handle_identity {
             tracing::warn!(
                 dest = %backup.dest_rel,
                 "folder COPY staging tree is not at its recorded path; refusing to publish"
@@ -1601,7 +1641,10 @@ impl GrantFs {
         let published_identity = std::fs::symlink_metadata(&dest_disk)
             .ok()
             .map(|meta| crate::files::entry_identity(&meta));
-        if backup.staging_identity.is_none() || published_identity != backup.staging_identity {
+        if backup.staging_identity.is_none()
+            || published_identity != backup.staging_identity
+            || published_identity != staging_root_identity(backup)
+        {
             tracing::warn!(
                 dest = %backup.dest_rel,
                 "folder COPY staging tree is not at its destination after the rename; refusing to publish"
@@ -2091,6 +2134,22 @@ fn entry_identity_at_in(parent: &std::fs::File, leaf: &str) -> Option<(u64, u64)
     Some((stat.st_dev, stat.st_ino))
 }
 
+/// Identity of the entry an open directory handle names, from `fstat`
+/// on the handle itself -- never by looking a leaf up by name, so a
+/// replacement swapped in at the leaf after the handle was opened
+/// cannot be recorded as the handled entry.
+fn identity_of_handle(dir: &std::fs::File) -> Option<(u64, u64)> {
+    dir.metadata()
+        .ok()
+        .map(|meta| crate::files::entry_identity(&meta))
+}
+
+/// Identity of a folder COPY's staging root, from the open handle on
+/// the directory this request created.
+fn staging_root_identity(backup: &DirCopyBackup) -> Option<(u64, u64)> {
+    identity_of_handle(&backup.staging_root)
+}
+
 /// Delete the private row with `id`, at whatever path it holds when the
 /// delete runs. Deleting by id (in one transaction, under the registry
 /// lock -- see `private::remove_by_ids`) means a rename re-keying the
@@ -2099,8 +2158,7 @@ fn entry_identity_at_in(parent: &std::fs::File, leaf: &str) -> Option<(u64, u64)
 /// passes every tracked id to `remove_by_ids` at once.
 #[cfg(test)]
 fn remove_private_row_by_id(root: &Path, id: &str) {
-    let ids = BTreeSet::from([id.to_string()]);
-    let _ = crate::private::remove_by_ids(root, &ids);
+    let _ = crate::private::remove_by_id(root, id);
 }
 
 /// Do two paths name the same entry (or not exist in the same way)?
@@ -2461,6 +2519,42 @@ fn mkdir_at(dir: &std::fs::File, name: &str) -> FsResult<()> {
         return Err(io_to_fs(std::io::Error::last_os_error()));
     }
     Ok(())
+}
+
+/// Open the directory `name` inside `dir` through the parent handle,
+/// without following a symlink at the leaf.
+fn open_dir_at(dir: &std::fs::File, name: &str) -> FsResult<std::fs::File> {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    if name.is_empty() || name.contains('/') {
+        return Err(FsError::GeneralFailure);
+    }
+    let leaf = CString::new(name.as_bytes()).map_err(|_| FsError::GeneralFailure)?;
+    // SAFETY: `dir` is a live directory descriptor for the call and
+    // `leaf` is a NUL-terminated single leaf name.
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            leaf.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io_to_fs(std::io::Error::last_os_error()));
+    }
+    // SAFETY: `fd` is a newly opened directory descriptor owned here.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+/// Create the directory `name` inside `dir` and open it, in one step, so
+/// the caller holds a handle on the directory this request created and
+/// can take its identity from that handle (`fstat`) instead of looking
+/// the leaf up by name afterwards. A leaf replaced between a separate
+/// create and a by-name identity capture would otherwise have its
+/// replacement identity recorded -- and later published or recursively
+/// deleted as if it were the staging root.
+fn mkdir_at_open(dir: &std::fs::File, name: &str) -> FsResult<std::fs::File> {
+    mkdir_at(dir, name)?;
+    open_dir_at(dir, name)
 }
 
 fn remove_tree_at(parent: &std::fs::File, leaf: &std::ffi::OsStr) -> bool {
@@ -3601,12 +3695,10 @@ impl DavFileSystem for GrantFs {
                 // a concurrent replacement of the parent between the open
                 // and a by-path create would put the tree in the
                 // replacement folder, out of reach of the cleanup handle.
-                let staging_leaf_on_disk = match staging_inner.create_staging_dir_at(
-                    &staging_parent,
-                    &staging_rel,
-                    &staging_leaf,
-                ) {
-                    Ok(leaf) => leaf,
+                let (staging_leaf_on_disk, staging_root_handle) = match staging_inner
+                    .create_staging_dir_at(&staging_parent, &staging_rel, &staging_leaf)
+                {
+                    Ok(created) => created,
                     Err(e) => {
                         // The original folder was never moved; the
                         // buffered walk stays pending for teardown to
@@ -3615,16 +3707,18 @@ impl DavFileSystem for GrantFs {
                     }
                 };
                 let staging_disk = parent_disk.join(&staging_leaf_on_disk);
-                // Capture both identities through the open handle, not
-                // by path: publish later requires the recorded parent
+                let staging_root = Arc::new(staging_root_handle);
+                // Capture both identities through open handles, not by
+                // path: publish later requires the recorded parent
                 // path to still name this folder and the staging root
                 // to still be this exact entry, so a parent moved after
-                // this point cannot publish over stale paths.
-                let staging_parent_identity = staging_parent
-                    .metadata()
-                    .ok()
-                    .map(|meta| crate::files::entry_identity(&meta));
-                let staging_identity = entry_identity_at_in(&staging_parent, &staging_leaf_on_disk);
+                // this point cannot publish over stale paths. The
+                // staging root identity comes from `fstat` on the handle
+                // opened at creation, never from a by-name lookup at the
+                // leaf, so a replacement swapped in at the leaf between
+                // creation and this point is not recorded as ours.
+                let staging_parent_identity = identity_of_handle(&staging_parent);
+                let staging_identity = identity_of_handle(&staging_root);
                 if let Ok(mut backup) = self.copy_backup.lock() {
                     *backup = Some(DirCopyBackup {
                         dest_rel: rel.clone(),
@@ -3633,6 +3727,7 @@ impl DavFileSystem for GrantFs {
                         staging_disk,
                         staging_parent,
                         staging_leaf: staging_leaf_on_disk,
+                        staging_root,
                         staging_parent_identity,
                         staging_identity,
                         dest_identity,
@@ -7148,11 +7243,16 @@ mod tests {
         inner.copy = Some(("src".into(), "parent/staging-leaf".into()));
         inner.staging_root = Some("parent/staging-leaf".into());
         inner.staging_row_ids = Some(Arc::new(Mutex::new(BTreeSet::new())));
-        let leaf = inner
+        let (leaf, staging_root) = inner
             .create_staging_dir_at(&parent_handle, "parent/staging-leaf", "staging-leaf")
             .unwrap();
 
         assert_eq!(leaf, "staging-leaf");
+        assert_eq!(
+            identity_of_handle(&staging_root),
+            entry_identity_at_in(&parent_handle, &leaf),
+            "the returned handle names the directory this call created"
+        );
         assert!(
             fx.root.join("moved/staging-leaf").is_dir(),
             "the staging root lands in the captured parent"
@@ -7161,6 +7261,142 @@ mod tests {
             !fx.root.join("parent/staging-leaf").exists(),
             "nothing is created in the replacement parent"
         );
+    }
+
+    /// The staging root identity comes from the open handle returned by
+    /// creation, never from a by-name lookup after it: swapping the leaf
+    /// in the gap where a separate identity capture used to run (here,
+    /// immediately after `create_staging_dir_at` returns, which is where
+    /// the caller captured identity by name) must not change the captured
+    /// identity. The handle still names the created directory, the leaf
+    /// now names a different entry, and a verified removal against the
+    /// captured identity preserves the replacement.
+    #[test]
+    fn grantfs_staging_root_identity_comes_from_the_open_handle_not_the_leaf() {
+        let fx = fixture();
+        std::fs::create_dir(fx.root.join("parent")).unwrap();
+        let parent_handle = open_temp_dir(&fx.root.join("parent")).unwrap();
+
+        let mut inner = JailedFs::new(&fx.root);
+        inner.copy = Some(("src".into(), "parent/staging-leaf".into()));
+        inner.staging_root = Some("parent/staging-leaf".into());
+        inner.staging_row_ids = Some(Arc::new(Mutex::new(BTreeSet::new())));
+        let (leaf, staging_root) = inner
+            .create_staging_dir_at(&parent_handle, "parent/staging-leaf", "staging-leaf")
+            .unwrap();
+        let captured = identity_of_handle(&staging_root);
+        assert_eq!(captured, entry_identity_at_in(&parent_handle, &leaf));
+
+        // Swap the leaf in the gap a by-name capture used to run in: the
+        // created directory is renamed aside (so its inode cannot be
+        // reused by the replacement) and a replacement takes the leaf.
+        std::fs::rename(
+            fx.root.join("parent/staging-leaf"),
+            fx.root.join("parent/original-kept"),
+        )
+        .unwrap();
+        std::fs::create_dir(fx.root.join("parent/staging-leaf")).unwrap();
+        std::fs::write(
+            fx.root.join("parent/staging-leaf/replacement.txt"),
+            b"replacement",
+        )
+        .unwrap();
+
+        assert_eq!(
+            identity_of_handle(&staging_root),
+            captured,
+            "the handle still names the directory this request created"
+        );
+        assert_eq!(
+            captured,
+            entry_identity_at_in(&parent_handle, "original-kept")
+        );
+        assert_ne!(
+            captured,
+            entry_identity_at_in(&parent_handle, &leaf),
+            "the leaf now names a different entry than the handled directory"
+        );
+        assert!(!remove_tree_at_verified(&parent_handle, &leaf, captured));
+        assert_eq!(
+            std::fs::read(fx.root.join("parent/staging-leaf/replacement.txt")).unwrap(),
+            b"replacement",
+            "verified removal against the handle identity preserves the replacement"
+        );
+    }
+
+    /// A private staging child's row is tracked by id immediately after
+    /// the row is inserted, before its mkdir, and removed by id when
+    /// that mkdir fails: a parent rename in that gap re-keys the row to
+    /// a new logical path (and fails the mkdir at the old one), so
+    /// tracking only after a successful mkdir, or cleaning up by the
+    /// old path, would strand the row untracked at its new path. The
+    /// mkdir failure is forced with a read-only staging folder, so the
+    /// failure assertions run only for a non-root test process.
+    #[tokio::test]
+    async fn grantfs_failed_private_staging_child_tracks_and_removes_its_row_by_id() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("src")).unwrap();
+        {
+            let conn = fx.db.lock().unwrap();
+            crate::db::insert_user(&conn, "admin-1", "admin", "Admin", "hash", "admin").unwrap();
+            crate::db::insert_user(&conn, "sam", "sam", "Sam", "hash", "user").unwrap();
+            crate::files::mkdir_as(&conn, &fx.drive_id, "src/secret", Some("sam")).unwrap();
+        }
+        std::fs::create_dir_all(fx.root.join("parent")).unwrap();
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), "parent/dest".into())));
+        fs.create_dir(&davpath("parent/dest")).await.unwrap();
+        let (staging_disk, staging_rel, staging_row_ids) = {
+            let guard = fs.copy_backup.lock().unwrap();
+            let backup = guard.as_ref().unwrap();
+            (
+                backup.staging_disk.clone(),
+                backup.staging_rel.clone(),
+                backup.staging_row_ids.clone(),
+            )
+        };
+        // Root bypasses directory permissions, so a read-only staging
+        // folder can only force the mkdir failure for a non-root process.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&staging_disk, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = fs.create_dir(&davpath("parent/dest/secret")).await;
+        std::fs::set_permissions(&staging_disk, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            result.is_err(),
+            "the child mkdir fails in a read-only folder"
+        );
+
+        let tracked = staging_row_ids.lock().unwrap().clone();
+        assert_eq!(
+            tracked.len(),
+            1,
+            "the child row was tracked by id before its mkdir ran"
+        );
+        assert!(
+            crate::private::item_at(&fx.root, &format!("{staging_rel}/secret")).is_none(),
+            "the failed child row was removed by id, not left at the staging path"
+        );
+        assert!(
+            crate::private::under(&fx.root, "parent")
+                .iter()
+                .all(|i| !tracked.contains(&i.id)),
+            "no tracked staging row survives the failed child create"
+        );
+        assert!(
+            crate::private::item_at(&fx.root, "src/secret").is_some(),
+            "the source private folder is untouched"
+        );
+
+        drop(fs);
+        assert!(
+            crate::private::under(&fx.root, "parent").is_empty(),
+            "discarding the staging tree leaves no private rows behind"
+        );
+        assert!(trash_entries(&fx.root).is_empty());
     }
 
     /// Cleanup of a discarded staging tree follows the captured parent
