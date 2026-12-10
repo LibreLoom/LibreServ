@@ -584,6 +584,11 @@ pub fn repath_form_files_named_checked(
 /// mover keep its replay meaning (a companion already landed at the
 /// destination is success there); this strict form has no replay caller.
 ///
+/// Validation runs whenever the destination name is a form, even when the
+/// source name is not one and has no companions to move: renaming a plain
+/// file to a `.lunaform` name would otherwise let it inherit whatever
+/// answers or uploads already stand at the destination companion paths.
+///
 /// Returns each companion this call renamed as a `(destination, source)`
 /// pair in forward order, so the caller can return exactly those entries
 /// if a later commit step fails. Compensation inside this call removes a
@@ -598,32 +603,42 @@ pub fn repath_form_files_named_checked_strict_recording(
     to_name: &str,
 ) -> (Vec<(PathBuf, PathBuf)>, std::io::Result<()>) {
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    if !is_form_path(from_name) {
+    let from_is_form = is_form_path(from_name);
+    let to_is_form = is_form_path(to_name);
+    if !from_is_form && !to_is_form {
         return (moved, Ok(()));
     }
     let (from_folder, to_folder) = form_folder_names(from, from_name, to, to_name);
     let lock = form_write_lock(from);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-    // A pair whose two paths are the same spelling apart from case names
-    // one entry on a case-insensitive drive (a capitals-only rename): the
-    // companion is already beside the renamed form under its new spelling,
-    // so there is nothing to refuse and nothing to move.
-    let same_entry_spelling = |a: &FsPath, b: &FsPath| {
-        a.to_string_lossy()
-            .eq_ignore_ascii_case(&b.to_string_lossy())
-    };
-    let uploads_pair = match (
-        files_dir_named(from_root, from, &from_folder),
-        files_dir_named(to_root, to, &to_folder),
-    ) {
-        (Some(a), Some(b)) if a != b && !same_entry_spelling(&a, &b) => Some((a, b)),
-        _ => None,
+    // A pair is skipped only when both spellings resolve to the same
+    // on-disk entry (a capitals-only rename on a case-insensitive drive):
+    // the companion is already beside the renamed form under its new
+    // spelling, so there is nothing to refuse and nothing to move. Two
+    // spellings that merely fold to the same letters name distinct
+    // entries on a case-sensitive drive, and folding them together would
+    // strand the source companion and skip the conflict check at the
+    // destination, attaching whatever stands there instead.
+    let uploads_pair = if from_is_form {
+        match (
+            files_dir_named(from_root, from, &from_folder),
+            files_dir_named(to_root, to, &to_folder),
+        ) {
+            (Some(a), Some(b)) if a != b && !crate::files::same_directory_entry(&a, &b) => {
+                Some((a, b))
+            }
+            _ => None,
+        }
+    } else {
+        None
     };
     let mut db_pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
-    if let (Some(a), Some(b)) = (
-        store::db_path_for_root(from_root, from),
-        store::db_path_for_root(to_root, to),
-    ) {
+    if from_is_form
+        && let (Some(a), Some(b)) = (
+            store::db_path_for_root(from_root, from),
+            store::db_path_for_root(to_root, to),
+        )
+    {
         for suffix in ["", "-journal", "-wal", "-shm", ".bak"] {
             let mut src = a.as_os_str().to_os_string();
             src.push(suffix);
@@ -631,29 +646,59 @@ pub fn repath_form_files_named_checked_strict_recording(
             let mut dest = b.as_os_str().to_os_string();
             dest.push(suffix);
             let dest = PathBuf::from(dest);
-            if src != dest && !same_entry_spelling(&src, &dest) {
+            if src != dest && !crate::files::same_directory_entry(&src, &dest) {
                 db_pairs.push((src, dest));
             }
         }
     }
-    // Refuse before anything moves when any destination companion path is
-    // already taken, whatever the source holds.
-    let dest_taken = |pair: &(PathBuf, PathBuf)| -> std::io::Result<bool> {
-        match std::fs::symlink_metadata(&pair.1) {
-            Ok(_) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e),
+    // Every destination companion path that a form destination would own
+    // must be free before anything moves, whatever the source holds. The
+    // moving pairs above contribute their destinations; a form destination
+    // with no source form (or a source pair skipped as the same entry, or
+    // no source companion path at all) contributes its own, excluding only
+    // a destination that is the very entry its source spelling names.
+    let mut dest_paths: Vec<PathBuf> = Vec::new();
+    if let Some((_, dest)) = &uploads_pair {
+        dest_paths.push(dest.clone());
+    }
+    for (_, dest) in &db_pairs {
+        dest_paths.push(dest.clone());
+    }
+    if to_is_form {
+        if let Some(dest) = files_dir_named(to_root, to, &to_folder) {
+            let same_as_source = from_is_form
+                && files_dir_named(from_root, from, &from_folder)
+                    .is_some_and(|src| crate::files::same_directory_entry(&src, &dest));
+            if !same_as_source && !dest_paths.contains(&dest) {
+                dest_paths.push(dest);
+            }
         }
-    };
-    for pair in uploads_pair.iter().chain(db_pairs.iter()) {
-        match dest_taken(pair) {
-            Ok(true) => {
+        if let Some(dest_db) = store::db_path_for_root(to_root, to) {
+            for suffix in ["", "-journal", "-wal", "-shm", ".bak"] {
+                let mut dest = dest_db.as_os_str().to_os_string();
+                dest.push(suffix);
+                let dest = PathBuf::from(dest);
+                let same_as_source = from_is_form
+                    && store::db_path_for_root(from_root, from).is_some_and(|src_db| {
+                        let mut src = src_db.as_os_str().to_os_string();
+                        src.push(suffix);
+                        crate::files::same_directory_entry(&PathBuf::from(src), &dest)
+                    });
+                if !same_as_source && !dest_paths.contains(&dest) {
+                    dest_paths.push(dest);
+                }
+            }
+        }
+    }
+    for dest in &dest_paths {
+        match std::fs::symlink_metadata(dest) {
+            Ok(_) => {
                 return (
                     moved,
                     Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
                 );
             }
-            Ok(false) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return (moved, Err(e)),
         }
     }
@@ -662,7 +707,7 @@ pub fn repath_form_files_named_checked_strict_recording(
     let mut failure: Option<std::io::Error> = None;
     if let Some((src, dest)) = &uploads_pair {
         match std::fs::symlink_metadata(src) {
-            Ok(_) => match crate::files::rename_noreplace(src, dest) {
+            Ok(_) => match crate::files::rename_noreplace_with_checked_fallback(src, dest) {
                 Ok(()) => moved.push((dest.clone(), src.clone())),
                 Err(e) => failure = Some(e),
             },
@@ -683,7 +728,7 @@ pub fn repath_form_files_named_checked_strict_recording(
     if failure.is_none() {
         for (src, dest) in &db_pairs {
             match std::fs::symlink_metadata(src) {
-                Ok(_) => match crate::files::rename_noreplace(src, dest) {
+                Ok(_) => match crate::files::rename_noreplace_with_checked_fallback(src, dest) {
                     Ok(()) => moved.push((dest.clone(), src.clone())),
                     Err(e) => {
                         failure = Some(e);
@@ -701,7 +746,7 @@ pub fn repath_form_files_named_checked_strict_recording(
     if let Some(e) = failure {
         let mut stranded: Vec<(PathBuf, PathBuf)> = Vec::new();
         for (dest, src) in moved.into_iter().rev() {
-            if let Err(undo) = crate::files::rename_noreplace(&dest, &src) {
+            if let Err(undo) = crate::files::rename_noreplace_with_checked_fallback(&dest, &src) {
                 tracing::warn!(error = %undo, from = %dest.display(), to = %src.display(), "could not return a form companion after a failed rename");
                 stranded.push((dest, src));
             }

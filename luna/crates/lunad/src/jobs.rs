@@ -1302,7 +1302,10 @@ fn refuse_staged_move(conn: &Connection, prepared: &PreparedJob) -> Result<(), J
 /// Move a form's files folder and answers sidecars from `from` to `to`,
 /// recording every successful rename as a `(destination, source)` pair
 /// in forward order. An occupied destination companion path refuses the
-/// move even when the source companion is absent. The record is built here, while this mover holds
+/// move even when the source companion is absent, and validation runs
+/// whenever the destination name is a form even when the source name is
+/// not one: moving a plain file to a `.lunaform` name must not let it
+/// inherit answers or uploads standing at the destination. The record is built here, while this mover holds
 /// the form write lock, instead of by snapshotting companion paths
 /// before the call: a submission already holding that lock can create
 /// the answers database after a caller snapshot but before this mover
@@ -1324,7 +1327,9 @@ fn repath_form_companions_checked_recording(
     to_name: &str,
 ) -> (Vec<(PathBuf, PathBuf)>, std::io::Result<()>) {
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    if !crate::api::forms::is_form_path(from_name) {
+    let from_is_form = crate::api::forms::is_form_path(from_name);
+    let to_is_form = crate::api::forms::is_form_path(to_name);
+    if !from_is_form && !to_is_form {
         return (moved, Ok(()));
     }
     let leaf_name = |path: &Path| -> Option<String> {
@@ -1355,11 +1360,42 @@ fn repath_form_companions_checked_recording(
     let to_folder = folder_name(to, to_name);
     let lock = crate::api::forms::form_write_lock(from);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    if !from_is_form && to_is_form {
+        // The source is not a form and has no companions to move, but the
+        // destination name is one: whatever stands at its companion paths
+        // would become this file's answers and uploads, so refuse when
+        // any of those paths is already taken.
+        let mut dest_paths: Vec<PathBuf> = Vec::new();
+        if let Some(dest) = files_dir_named(to_root, to, &to_folder) {
+            dest_paths.push(dest);
+        }
+        if let Some(dest_db) = crate::api::forms::store::db_path_for_root(to_root, to) {
+            for suffix in ["", "-journal", "-wal", "-shm", ".bak"] {
+                let mut dest = dest_db.as_os_str().to_os_string();
+                dest.push(suffix);
+                dest_paths.push(PathBuf::from(dest));
+            }
+        }
+        for dest in &dest_paths {
+            match companion_dest_taken(dest) {
+                Ok(true) => {
+                    return (
+                        moved,
+                        Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
+                    );
+                }
+                Ok(false) => {}
+                Err(e) => return (moved, Err(e)),
+            }
+        }
+        return (moved, Ok(()));
+    }
     let mut moved_files: Option<(PathBuf, PathBuf)> = None;
     if let (Some(a), Some(b)) = (
         files_dir_named(from_root, from, &from_folder),
         files_dir_named(to_root, to, &to_folder),
     ) && a != b
+        && !files::same_directory_entry(&a, &b)
     {
         // An occupied destination uploads folder refuses the move even
         // when the source has none of its own: committing anyway would
@@ -1375,7 +1411,7 @@ fn repath_form_companions_checked_recording(
             Err(e) => return (moved, Err(e)),
         }
         match std::fs::symlink_metadata(&a) {
-            Ok(_) => match files::rename_noreplace(&a, &b) {
+            Ok(_) => match files::rename_noreplace_with_checked_fallback(&a, &b) {
                 Ok(()) => {
                     moved.push((b.clone(), a.clone()));
                     moved_files = Some((a, b));
@@ -1399,7 +1435,9 @@ fn repath_form_companions_checked_recording(
             let mut dest_sidecar = b.as_os_str().to_os_string();
             dest_sidecar.push(suffix);
             let dest_sidecar = PathBuf::from(dest_sidecar);
-            if src_sidecar == dest_sidecar {
+            if src_sidecar == dest_sidecar
+                || files::same_directory_entry(&src_sidecar, &dest_sidecar)
+            {
                 continue;
             }
             // An occupied destination sidecar refuses the move even when
@@ -1418,13 +1456,16 @@ fn repath_form_companions_checked_recording(
                 }
             }
             match std::fs::symlink_metadata(&src_sidecar) {
-                Ok(_) => match files::rename_noreplace(&src_sidecar, &dest_sidecar) {
-                    Ok(()) => moved.push((dest_sidecar, src_sidecar)),
-                    Err(e) => {
-                        sidecar_error = Some(e);
-                        break;
+                Ok(_) => {
+                    match files::rename_noreplace_with_checked_fallback(&src_sidecar, &dest_sidecar)
+                    {
+                        Ok(()) => moved.push((dest_sidecar, src_sidecar)),
+                        Err(e) => {
+                            sidecar_error = Some(e);
+                            break;
+                        }
                     }
-                },
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
                     sidecar_error = Some(e);
@@ -1439,7 +1480,9 @@ fn repath_form_companions_checked_recording(
             let landed: Vec<(PathBuf, PathBuf)> = moved.drain(db_moved_start..).collect();
             let mut stranded: Vec<(PathBuf, PathBuf)> = Vec::new();
             for (dest_sidecar, src_sidecar) in landed.into_iter().rev() {
-                if let Err(e) = files::rename_noreplace(&dest_sidecar, &src_sidecar) {
+                if let Err(e) =
+                    files::rename_noreplace_with_checked_fallback(&dest_sidecar, &src_sidecar)
+                {
                     tracing::warn!(
                         error = %e,
                         from = %dest_sidecar.display(),
@@ -1454,7 +1497,7 @@ fn repath_form_companions_checked_recording(
     }
     if let Some(e) = sidecar_error {
         if let Some((source, destination)) = &moved_files {
-            match files::rename_noreplace(destination, source) {
+            match files::rename_noreplace_with_checked_fallback(destination, source) {
                 Ok(()) => {
                     moved.retain(|(dest_companion, src_companion)| {
                         dest_companion != destination || src_companion != source
@@ -1902,9 +1945,10 @@ fn run_job(
                                 // at the destination to the restored source.
                                 for (dest_companion, src_companion) in moved_companions.iter().rev()
                                 {
-                                    if let Err(e) =
-                                        files::rename_noreplace(dest_companion, src_companion)
-                                    {
+                                    if let Err(e) = files::rename_noreplace_with_checked_fallback(
+                                        dest_companion,
+                                        src_companion,
+                                    ) {
                                         tracing::warn!(error = %e, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed move");
                                     }
                                 }
@@ -4559,6 +4603,132 @@ mod rollback_tests {
             std::fs::read(dest_uploads.join("orphan.txt")).unwrap(),
             b"orphan upload"
         );
+    }
+
+    /// Moving a plain file to a `.lunaform` name turns it into a form, so
+    /// destination companions standing at the new name must refuse it even
+    /// though the source name is not a form and has nothing to move.
+    #[test]
+    fn a_non_form_moving_to_a_form_name_refuses_orphaned_companions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let prefix = luna_core::marker::pick_prefix(root).unwrap();
+        crate::drives::drive_db::create(
+            root,
+            &luna_core::marker::Marker::new("photos", "Photos"),
+            &prefix,
+        )
+        .unwrap();
+        let src_root = root.join("forms");
+        let dest_root = root.join("moved");
+        std::fs::create_dir_all(&src_root).unwrap();
+        std::fs::create_dir_all(&dest_root).unwrap();
+        let src = src_root.join("note.txt");
+        let dest = dest_root.join("party.lunaform");
+        std::fs::write(&src, b"{}").unwrap();
+        std::fs::write(&dest, b"{}").unwrap();
+        let dest_db = crate::api::forms::responses_db_for(root, &dest).unwrap();
+        std::fs::write(&dest_db, b"orphan answers").unwrap();
+        let dest_uploads = crate::api::forms::files_dir_for(root, &dest).unwrap();
+        std::fs::create_dir_all(&dest_uploads).unwrap();
+        std::fs::write(dest_uploads.join("orphan.txt"), b"orphan upload").unwrap();
+
+        let (moved, result) = repath_form_companions_checked_recording(
+            root,
+            &src,
+            "note.txt",
+            root,
+            &dest,
+            "party.lunaform",
+        );
+        assert!(result.is_err(), "the occupied destination refuses the move");
+        assert!(moved.is_empty(), "nothing was recorded as moved");
+        assert_eq!(std::fs::read(&dest_db).unwrap(), b"orphan answers");
+        assert_eq!(
+            std::fs::read(dest_uploads.join("orphan.txt")).unwrap(),
+            b"orphan upload"
+        );
+
+        std::fs::remove_file(&dest_db).unwrap();
+        let (moved, result) = repath_form_companions_checked_recording(
+            root,
+            &src,
+            "note.txt",
+            root,
+            &dest,
+            "party.lunaform",
+        );
+        assert!(
+            result.is_err(),
+            "the orphaned uploads alone refuse the move"
+        );
+        assert!(moved.is_empty(), "nothing was recorded as moved");
+
+        std::fs::remove_dir_all(&dest_uploads).unwrap();
+        let (moved, result) = repath_form_companions_checked_recording(
+            root,
+            &src,
+            "note.txt",
+            root,
+            &dest,
+            "party.lunaform",
+        );
+        result.unwrap();
+        assert!(moved.is_empty(), "a plain file has no companions to move");
+        assert!(!dest_db.exists() && !dest_uploads.exists());
+    }
+
+    /// On a case-sensitive drive the two capitals spellings of a form name
+    /// own different answers databases: an orphan at the new spelling
+    /// refuses, and without one the source answers move to it.
+    #[test]
+    fn a_capitals_only_form_move_moves_answers_on_a_case_sensitive_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let prefix = luna_core::marker::pick_prefix(root).unwrap();
+        crate::drives::drive_db::create(
+            root,
+            &luna_core::marker::Marker::new("photos", "Photos"),
+            &prefix,
+        )
+        .unwrap();
+        let src_root = root.join("forms");
+        std::fs::create_dir_all(&src_root).unwrap();
+        let src = src_root.join("Survey.lunaform");
+        let dest = src_root.join("survey.lunaform");
+        std::fs::write(&src, b"{}").unwrap();
+        let src_db = crate::api::forms::responses_db_for(root, &src).unwrap();
+        let dest_db = crate::api::forms::responses_db_for(root, &dest).unwrap();
+        assert_ne!(src_db, dest_db);
+        std::fs::write(&src_db, b"source answers").unwrap();
+        std::fs::write(&dest_db, b"orphan answers").unwrap();
+
+        let (moved, result) = repath_form_companions_checked_recording(
+            root,
+            &src,
+            "Survey.lunaform",
+            root,
+            &dest,
+            "survey.lunaform",
+        );
+        assert!(result.is_err(), "the occupied destination refuses the move");
+        assert!(moved.is_empty(), "nothing was recorded as moved");
+        assert_eq!(std::fs::read(&src_db).unwrap(), b"source answers");
+        assert_eq!(std::fs::read(&dest_db).unwrap(), b"orphan answers");
+
+        std::fs::remove_file(&dest_db).unwrap();
+        let (moved, result) = repath_form_companions_checked_recording(
+            root,
+            &src,
+            "Survey.lunaform",
+            root,
+            &dest,
+            "survey.lunaform",
+        );
+        result.unwrap();
+        assert_eq!(moved, vec![(dest_db.clone(), src_db.clone())]);
+        assert_eq!(std::fs::read(&dest_db).unwrap(), b"source answers");
+        assert!(!src_db.exists(), "no answers stayed at the old spelling");
     }
 
     /// An orphaned sidecar behind a present main database also refuses,

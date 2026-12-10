@@ -2334,6 +2334,10 @@ pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
     if crate::private::sibling_clash(to) {
         return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
     }
+    #[cfg(test)]
+    if test_noreplace_unavailable(from, to) {
+        return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -2415,6 +2419,82 @@ fn install_by_exclusive_rename(temp: &Path, dest: &Path) -> Result<(), FilesErro
         }
         Err(e) => Err(FilesError::Io(e)),
     }
+}
+
+/// [`rename_noreplace`] with the checked plain rename some mounts need when
+/// they refuse `RENAME_NOREPLACE` outright. The plain rename replaces an
+/// existing destination, so it runs only after the destination was seen
+/// free: the same never-overwrites contract, without the atomicity the
+/// mount will not give. Used in both directions of a rename and its
+/// rollback, so a document that landed through the fallback can also come
+/// back through it.
+pub(crate) fn rename_noreplace_with_checked_fallback(
+    from: &Path,
+    to: &Path,
+) -> std::io::Result<()> {
+    match rename_noreplace(from, to) {
+        Ok(()) => Ok(()),
+        Err(e) if noreplace_unavailable(&e) => match to.symlink_metadata() {
+            Ok(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "destination exists",
+            )),
+            Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => std::fs::rename(from, to),
+            Err(e2) => Err(e2),
+        },
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether two spellings name the same on-disk entry, by device and inode.
+/// A missing spelling names nothing, so a present path beside an absent
+/// case-variant is never the same entry. On a case-insensitive drive both
+/// spellings resolve to the one entry and this holds; on a case-sensitive
+/// drive distinct entries never match.
+pub(crate) fn same_directory_entry(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Ok(left), Ok(right)) = (a.symlink_metadata(), b.symlink_metadata()) else {
+        return false;
+    };
+    entry_identity(&left) == entry_identity(&right)
+}
+
+/// Paths whose no-replace rename must report Unsupported in tests, as a
+/// mount rejecting `RENAME_NOREPLACE` does. Either endpoint matching is
+/// enough, so a forward rename and its rollback both take the fallback.
+#[cfg(test)]
+static TEST_NOREPLACE_UNAVAILABLE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+#[cfg(test)]
+pub struct NoreplaceUnavailableGuard(PathBuf);
+
+#[cfg(test)]
+impl Drop for NoreplaceUnavailableGuard {
+    fn drop(&mut self) {
+        if let Ok(mut paths) = TEST_NOREPLACE_UNAVAILABLE.lock() {
+            paths.remove(&self.0);
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn fail_test_rename_noreplace(path: &Path) -> NoreplaceUnavailableGuard {
+    let key = path.to_path_buf();
+    TEST_NOREPLACE_UNAVAILABLE
+        .lock()
+        .unwrap()
+        .insert(key.clone());
+    NoreplaceUnavailableGuard(key)
+}
+
+#[cfg(test)]
+fn test_noreplace_unavailable(from: &Path, to: &Path) -> bool {
+    let paths = TEST_NOREPLACE_UNAVAILABLE.lock().unwrap();
+    paths.contains(from) || paths.contains(to)
 }
 
 /// A numeric tag derived from the client's operation id. Trash entry names
@@ -7535,12 +7615,12 @@ pub fn restore_from_trash(
     let dest = parent.join(private_leaf.as_deref().unwrap_or(&dest_name));
     // No-replace move: a concurrent restore to the same name gets
     // AlreadyExists instead of silently clobbering the earlier winner.
-    if let Err(e) = rename_noreplace(&src, &dest) {
+    if let Err(e) = rename_noreplace_with_checked_fallback(&src, &dest) {
         remove_made_folders(&root, &made);
         return Err(FilesError::Io(e));
     }
     if let Err(e) = crate::private::repath(&root, &trash_rel, dest_real) {
-        let _ = rename_noreplace(&dest, &src);
+        let _ = rename_noreplace_with_checked_fallback(&dest, &src);
         remove_made_folders(&root, &made);
         return Err(FilesError::Db(e));
     }
@@ -7567,14 +7647,15 @@ pub fn restore_from_trash(
         );
     if let Err(e) = companion_result {
         for (dest_companion, src_companion) in moved_companions.iter().rev() {
-            if let Err(undo) = rename_noreplace(dest_companion, src_companion) {
+            if let Err(undo) = rename_noreplace_with_checked_fallback(dest_companion, src_companion)
+            {
                 tracing::warn!(error = %undo, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed restore");
             }
         }
         if let Err(pe) = crate::private::repath(&root, dest_real, &trash_rel) {
             tracing::warn!(error = %pe, "could not return a private row after a failed restore");
         }
-        let _ = rename_noreplace(&dest, &src);
+        let _ = rename_noreplace_with_checked_fallback(&dest, &src);
         remove_made_folders(&root, &made);
         for rel in &made {
             note_write(conn, drive_id, rel);
@@ -7915,41 +7996,46 @@ pub fn rename(
     } else {
         // No-replace move keeps the never-overwrites contract honest under
         // concurrency; plain rename(2) would silently overwrite.
-        match rename_noreplace(&path, &dest) {
-            Err(e) if noreplace_unavailable(&e) => install_by_exclusive_rename(&path, &dest)?,
-            other => other.map_err(FilesError::Io)?,
-        }
+        rename_noreplace_with_checked_fallback(&path, &dest).map_err(FilesError::Io)?;
     }
     // Return any companions this rename moved, the private row and the
     // document itself to their source paths. A commit step that refuses
     // after the rename landed (a companion path already taken, or the
     // grant repath failing and its savepoint restoring the old rows) must
     // not leave the form at the new path while the rows point at the old.
-    let undo_rename = |moved_companions: &[(PathBuf, PathBuf)]| {
+    // A private repath that succeeded is reversed here, not only for a
+    // private leaf: a shared folder carries private descendants whose
+    // rows follow the folder name, and skipping them would strand
+    // those rows at the new name while the folder goes back.
+    let undo_rename = |moved_companions: &[(PathBuf, PathBuf)], private_repathed: bool| {
         for (dest_companion, src_companion) in moved_companions.iter().rev() {
-            if let Err(e) = rename_noreplace(dest_companion, src_companion) {
+            if let Err(e) = rename_noreplace_with_checked_fallback(dest_companion, src_companion) {
                 tracing::warn!(error = %e, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed rename");
             }
         }
+        if private_repathed && let Err(e) = crate::private::repath(&root, &new_real, &rel) {
+            tracing::warn!(error = %e, "could not return a private row after a failed rename");
+        }
         if private_leaf.is_some() {
-            if let Err(e) = crate::private::repath(&root, &new_real, &rel) {
-                tracing::warn!(error = %e, "could not return a private row after a failed rename");
-            }
+            // A private item never moved on disk; only its row did.
         } else if case_only_rename {
             if let Err(e) = fsrules::rename_case_only(&dest, &path) {
                 tracing::warn!(error = %e, "could not return a renamed form after a failed rename");
             }
-        } else if let Err(e) = rename_noreplace(&dest, &path) {
+        } else if let Err(e) = rename_noreplace_with_checked_fallback(&dest, &path) {
             tracing::warn!(error = %e, "could not return a renamed form after a failed rename");
         }
     };
-    if let Err(e) = crate::private::repath(&root, &rel, &new_real) {
-        // A private item never moved on disk; anything else did. The
-        // companions have not moved yet, so only the document (and, for a
-        // private item, a row the failed repath left where it was) is due back.
-        undo_rename(&[]);
-        return Err(FilesError::Db(e));
-    }
+    let private_repathed = match crate::private::repath(&root, &rel, &new_real) {
+        Ok(()) => true,
+        Err(e) => {
+            // A private item never moved on disk; anything else did. The
+            // companions have not moved yet, so only the document is due
+            // back: the failed repath left its rows where they were.
+            undo_rename(&[], false);
+            return Err(FilesError::Db(e));
+        }
+    };
     // Checked companion move: an answers database or uploads folder already
     // standing at the destination name refuses the rename even when this
     // form has no companions of its own, instead of attaching the orphan.
@@ -7963,7 +8049,7 @@ pub fn rename(
             &dest_name,
         );
     if let Err(e) = companion_result {
-        undo_rename(&moved_companions);
+        undo_rename(&moved_companions, private_repathed);
         return Err(FilesError::Io(e));
     }
     if let Ok(dir) = std::fs::File::open(parent) {
@@ -7978,7 +8064,7 @@ pub fn rename(
         // The savepoint inside the repath restored the old grant rows, so
         // the document, its companions and any private row must go back to
         // the old path they still describe.
-        undo_rename(&moved_companions);
+        undo_rename(&moved_companions, private_repathed);
         return Err(FilesError::Db(e));
     }
     // A top-level entry's origin retitles with it: `docs/old` trashed and
@@ -8089,14 +8175,16 @@ pub fn move_rel(
             // old path are truthful about where the item actually is.
             let undo_move = |moved_companions: &[(PathBuf, PathBuf)]| {
                 for (dest_companion, src_companion) in moved_companions.iter().rev() {
-                    if let Err(e) = rename_noreplace(dest_companion, src_companion) {
+                    if let Err(e) =
+                        rename_noreplace_with_checked_fallback(dest_companion, src_companion)
+                    {
                         tracing::warn!(error = %e, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed move");
                     }
                 }
                 if let Err(e) = crate::private::repath(&root, &to_rel, &from_rel) {
                     tracing::warn!(error = %e, "could not return a private row after a failed move");
                 }
-                if let Err(e) = rename_noreplace(&to, &from) {
+                if let Err(e) = rename_noreplace_with_checked_fallback(&to, &from) {
                     tracing::warn!(error = %e, "could not return a moved form after a failed move");
                 }
             };

@@ -10681,6 +10681,201 @@ fn a_rename_whose_grant_repath_fails_puts_a_private_folder_back() {
     assert_eq!(link.path, "Mine", "the grant stayed at the old path");
 }
 
+/// A shared folder can hold a private folder. Renaming the shared folder
+/// repaths that descendant row to the new name, so when the grant repath
+/// then refuses and the folder goes back, the descendant row must go back
+/// with it even though the renamed folder itself is not private.
+#[test]
+fn a_rename_whose_grant_repath_fails_returns_a_private_descendant() {
+    let mount = tempfile::tempdir().unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    files::mkdir(&conn, "photos", "Shared").unwrap();
+    files::mkdir_as(&conn, "photos", "Shared/Mine", Some("alice")).unwrap();
+    files::create(&conn, "photos", "Shared/Mine/note.txt").unwrap();
+    assert_eq!(
+        crate::private::item_at(mount.path(), "Shared/Mine").map(|i| i.owner),
+        Some("alice".to_string()),
+        "the private descendant starts under the shared folder"
+    );
+    insert_link_and_fail_its_repath(&conn, "link-shared-rename", "Shared");
+
+    let result = files::rename(&conn, "photos", "Shared", "Shared2");
+    assert!(
+        matches!(result, Err(FilesError::Db(_))),
+        "the refused grant repath fails the rename: {result:?}"
+    );
+    assert_eq!(
+        crate::private::item_at(mount.path(), "Shared/Mine").map(|i| i.owner),
+        Some("alice".to_string()),
+        "the private descendant row went back under the old folder name"
+    );
+    assert!(
+        crate::private::item_at(mount.path(), "Shared2/Mine").is_none(),
+        "no private descendant row stayed at the new folder name"
+    );
+    assert!(mount.path().join("Shared").is_dir(), "the folder went back");
+    assert!(
+        !mount.path().join("Shared2").exists(),
+        "nothing stayed at the new name"
+    );
+    let note_disk = mount.path().join(crate::private::disk_rel(
+        mount.path(),
+        "Shared/Mine/note.txt",
+    ));
+    assert!(
+        note_disk.is_file(),
+        "the file inside the private folder is back with it"
+    );
+    let link = crate::db::get_access_link(&conn, "link-shared-rename")
+        .unwrap()
+        .unwrap();
+    assert_eq!(link.path, "Shared", "the grant stayed at the old path");
+}
+
+/// On a case-sensitive drive, `Survey.lunaform` and `survey.lunaform` are
+/// different files with different answers databases. A capitals-only
+/// rename must refuse when an answers database already stands at the new
+/// spelling, and must carry its own answers to the new spelling when it
+/// does not: folding the two spellings together would strand the source
+/// answers and attach the destination orphan instead.
+#[test]
+fn a_capitals_only_form_rename_moves_answers_on_a_case_sensitive_drive() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/Survey.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let src_db = crate::api::forms::responses_db_for(mount.path(), &form).unwrap();
+    std::fs::write(&src_db, b"answers").unwrap();
+    let src_uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    std::fs::create_dir_all(&src_uploads).unwrap();
+    std::fs::write(src_uploads.join("note.txt"), b"upload").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    let dest_form = mount.path().join("forms/survey.lunaform");
+    let dest_db = crate::api::forms::responses_db_for(mount.path(), &dest_form).unwrap();
+    let dest_uploads = crate::api::forms::files_dir_for(mount.path(), &dest_form).unwrap();
+    assert_ne!(src_db, dest_db);
+    std::fs::write(&dest_db, b"orphan answers").unwrap();
+
+    let result = files::rename(&conn, "photos", "forms/Survey.lunaform", "survey.lunaform");
+    assert!(
+        matches!(result, Err(FilesError::Io(ref io)) if io.kind() == std::io::ErrorKind::AlreadyExists),
+        "the occupied destination refuses the rename: {result:?}"
+    );
+    assert!(form.exists(), "the form stayed at the old spelling");
+    assert!(!dest_form.exists(), "no form landed beside the orphan");
+    assert_eq!(std::fs::read(&src_db).unwrap(), b"answers");
+    assert_eq!(std::fs::read(&dest_db).unwrap(), b"orphan answers");
+    assert_eq!(
+        std::fs::read(src_uploads.join("note.txt")).unwrap(),
+        b"upload"
+    );
+
+    std::fs::remove_file(&dest_db).unwrap();
+    files::rename(&conn, "photos", "forms/Survey.lunaform", "survey.lunaform").unwrap();
+    assert!(dest_form.exists(), "the form renamed to the new spelling");
+    assert!(!form.exists());
+    assert_eq!(
+        std::fs::read(&dest_db).unwrap(),
+        b"answers",
+        "the answers followed the capitals-only rename"
+    );
+    assert!(!src_db.exists(), "no answers stayed at the old spelling");
+    assert_eq!(
+        std::fs::read(dest_uploads.join("note.txt")).unwrap(),
+        b"upload"
+    );
+    assert!(!src_uploads.exists());
+}
+
+/// Renaming a plain file to a `.lunaform` name turns it into a form, so
+/// destination companions standing at the new name must refuse it just
+/// as they refuse a form rename: committing would attach orphaned
+/// answers and uploads to a file that was never a form and had no
+/// companions of its own to move.
+#[test]
+fn renaming_a_non_form_to_a_form_name_refuses_orphaned_companions() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let src = mount.path().join("forms/note.txt");
+    std::fs::write(&src, b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    let dest_form = mount.path().join("forms/party.lunaform");
+    let orphan_db = crate::api::forms::responses_db_for(mount.path(), &dest_form).unwrap();
+    std::fs::write(&orphan_db, b"orphan answers").unwrap();
+    let orphan_uploads = crate::api::forms::files_dir_for(mount.path(), &dest_form).unwrap();
+    std::fs::create_dir_all(&orphan_uploads).unwrap();
+    std::fs::write(orphan_uploads.join("orphan.txt"), b"orphan upload").unwrap();
+
+    let refused = |conn: &rusqlite::Connection| {
+        matches!(
+            files::rename(conn, "photos", "forms/note.txt", "party.lunaform"),
+            Err(FilesError::Io(ref io)) if io.kind() == std::io::ErrorKind::AlreadyExists
+        )
+    };
+    assert!(
+        refused(&conn),
+        "the occupied destination refuses the rename"
+    );
+    assert!(src.exists(), "the file stayed a plain file");
+    assert!(!dest_form.exists(), "no form landed beside the orphans");
+    assert_eq!(std::fs::read(&orphan_db).unwrap(), b"orphan answers");
+    assert_eq!(
+        std::fs::read(orphan_uploads.join("orphan.txt")).unwrap(),
+        b"orphan upload"
+    );
+
+    std::fs::remove_dir_all(&orphan_uploads).unwrap();
+    assert!(
+        refused(&conn),
+        "the orphaned answers alone refuse the rename"
+    );
+    assert!(src.exists(), "the file stayed put again");
+    assert_eq!(std::fs::read(&orphan_db).unwrap(), b"orphan answers");
+
+    std::fs::remove_file(&orphan_db).unwrap();
+    files::rename(&conn, "photos", "forms/note.txt", "party.lunaform").unwrap();
+    assert!(
+        dest_form.exists(),
+        "the file renamed once the orphans were gone"
+    );
+    assert!(!src.exists());
+    assert!(!orphan_db.exists() && !orphan_uploads.exists());
+}
+
+/// On a mount that refuses `RENAME_NOREPLACE` the document rename lands
+/// through the checked fallback, so the rollback must come back through
+/// the same fallback: a companion refusal after the document moved must
+/// not leave it at the new name just because the reverse rename alone
+/// cannot use the unsupported syscall.
+#[test]
+fn a_failed_form_rename_returns_the_document_when_no_replace_is_unavailable() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    let dest_form = mount.path().join("forms/party.lunaform");
+    let orphan_db = crate::api::forms::responses_db_for(mount.path(), &dest_form).unwrap();
+    std::fs::write(&orphan_db, b"orphan answers").unwrap();
+    let _unavailable = files::fail_test_rename_noreplace(&form);
+
+    let result = files::rename(&conn, "photos", "forms/rsvp.lunaform", "party.lunaform");
+    assert!(
+        matches!(result, Err(FilesError::Io(ref io)) if io.kind() == std::io::ErrorKind::AlreadyExists),
+        "the companion conflict refuses the rename: {result:?}"
+    );
+    assert!(form.exists(), "the document came back through the fallback");
+    assert!(
+        !dest_form.exists(),
+        "the document did not stay at the new name"
+    );
+    assert_eq!(std::fs::read(&orphan_db).unwrap(), b"orphan answers");
+}
+
 /// The editor resolves the form through a canonical path. A query that spells
 /// the same path with `./` must hit the staging guard as well, or the save
 /// would install answers the replay then treats as a racing copy.
