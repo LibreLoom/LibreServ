@@ -3981,7 +3981,41 @@ pub fn delete_to_trash_with_destination(
     // roll the move back so a retry starts from a coherent state.
     receipted: bool,
     op_id: Option<&str>,
+    before_rename: impl FnMut(&str) -> Result<(), FilesError>,
+) -> Result<String, FilesError> {
+    delete_to_trash_with_destination_inner(
+        conn,
+        drive_id,
+        rel,
+        prefix,
+        receipted,
+        op_id,
+        before_rename,
+        false,
+    )
+}
+
+/// As [`delete_to_trash`], but leaves the path's member and link grants in
+/// place. Used when a MOVE/COPY may still refuse the path it just cleared:
+/// the caller revokes the shares through [`finish_trash_move`] once the
+/// replacement lands, or leaves them untouched when it restores from Trash.
+pub fn delete_to_trash_deferring_revoke(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+) -> Result<String, FilesError> {
+    delete_to_trash_with_destination_inner(conn, drive_id, rel, None, false, None, |_| Ok(()), true)
+}
+
+fn delete_to_trash_with_destination_inner(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    rel: &str,
+    prefix: Option<&str>,
+    receipted: bool,
+    op_id: Option<&str>,
     mut before_rename: impl FnMut(&str) -> Result<(), FilesError>,
+    defer_revoke: bool,
 ) -> Result<String, FilesError> {
     let (root, path, trash_rel, prefix, name, _) = trash_move_parts(conn, drive_id, rel, prefix)?;
     // The delete endpoints (member, WebDAV and shared link) all reach this
@@ -4182,7 +4216,7 @@ pub fn delete_to_trash_with_destination(
     // `finish_trash_move` expects the API-alias path, not the bare entry name:
     // it strips the `.luna-trash/` prefix to find the entry it must book.
     let trash_path = format!("{TRASH_API_ALIAS}/{entry}");
-    if let Err(e) = finish_trash_move(conn, drive_id, &trash_rel, &trash_path) {
+    if let Err(e) = finish_trash_move_inner(conn, drive_id, &trash_rel, &trash_path, defer_revoke) {
         if !receipted {
             // No receipt names this entry, so no replay can repair the records
             // a failed bookkeeping step left half-moved. Roll the file and the
@@ -4407,6 +4441,20 @@ pub fn finish_trash_move(
     original_rel: &str,
     trash_path: &str,
 ) -> Result<(), FilesError> {
+    finish_trash_move_inner(conn, drive_id, original_rel, trash_path, false)
+}
+
+/// [`finish_trash_move`] with a flag to leave path grants in place. A
+/// MOVE/COPY destination walk only *might* replace the entry; it must be able
+/// to keep the shares if the operation fails and the entry comes back from
+/// Trash. The caller revokes them itself once the replacement lands.
+fn finish_trash_move_inner(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    original_rel: &str,
+    trash_path: &str,
+    defer_revoke: bool,
+) -> Result<(), FilesError> {
     let drive = drive_root(conn, drive_id)?;
     let root = PathBuf::from(&drive.mount_point);
     let layout = crate::drives::layout::Layout::detect(&root).ok_or_else(|| {
@@ -4490,8 +4538,11 @@ pub fn finish_trash_move(
         },
     )?;
     // Trash is a revoke, not a move: grants on the trashed subject die here
-    // and restoring the file never brings them back.
-    crate::access::drop_subjects_under(conn, drive_id, &trash_rel).map_err(FilesError::Db)?;
+    // and restoring the file never brings them back. A deferred call leaves
+    // them until the caller knows the replacement really landed.
+    if !defer_revoke {
+        crate::access::drop_subjects_under(conn, drive_id, &trash_rel).map_err(FilesError::Db)?;
+    }
     note_write(conn, drive_id, &trash_rel);
     // Photo previews are keyed by the path the item just left. Left behind,
     // they keep serving a deleted picture (including one from a private
