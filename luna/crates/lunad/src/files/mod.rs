@@ -4239,6 +4239,155 @@ pub fn delete_to_trash_deferring_revoke(
     delete_to_trash_with_destination_inner(conn, drive_id, rel, None, false, None, |_| Ok(()), true)
 }
 
+/// Member and link subject rows captured, by id, while the item being
+/// trashed still sits at its original path. Revocation by id later
+/// reaches rows stored under a different casing (or another alias
+/// spelling) of that path, and reaches only the rows that belonged to
+/// the item that moved -- never a replacement's rows at the same path.
+struct CapturedTrashSubjects {
+    members: Vec<String>,
+    links: Vec<String>,
+}
+
+/// Whether `parent` contains `child` segment by segment under the
+/// drive's name rules, so a subject stored in other capitals on a
+/// case-insensitive drive still counts as under the trashed item.
+fn path_contains_by_rules(parent: &str, child: &str, rules: &fsrules::FsRules) -> bool {
+    let parent_segs: Vec<&str> = parent.split('/').filter(|s| !s.is_empty()).collect();
+    let child_segs: Vec<&str> = child.split('/').filter(|s| !s.is_empty()).collect();
+    if parent_segs.is_empty() || child_segs.len() < parent_segs.len() {
+        return false;
+    }
+    parent_segs
+        .iter()
+        .zip(child_segs.iter())
+        .all(|(p, c)| rules.name_key(p) == rules.name_key(c))
+}
+
+/// Whether the first segments of `subject` resolve (through the kernel,
+/// without following a final symlink) to the very entry `target`
+/// names. This is the identity check for alias spellings a listing
+/// never shows, such as a VFAT short name: the hard-linked short name
+/// and the stored long name share one entry.
+fn subject_resolves_under_target(root: &Path, subject: &str, target: &str) -> bool {
+    let subject_segs: Vec<&str> = subject
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    let target_segs: Vec<&str> = target
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if target_segs.is_empty() || subject_segs.len() < target_segs.len() {
+        return false;
+    }
+    let subject_prefix = subject_segs[..target_segs.len()].join("/");
+    let (Ok(subject_disk), Ok(target_disk)) = (
+        resolve_child_nofollow(root, &subject_prefix),
+        resolve_child_nofollow(root, target),
+    ) else {
+        return false;
+    };
+    let (Ok(subject_meta), Ok(target_meta)) = (
+        std::fs::symlink_metadata(&subject_disk),
+        std::fs::symlink_metadata(&target_disk),
+    ) else {
+        return false;
+    };
+    !subject_meta.file_type().is_symlink()
+        && !target_meta.file_type().is_symlink()
+        && entry_identity(&subject_meta) == entry_identity(&target_meta)
+}
+
+/// Capture every path-subject row at or under the item at `trash_rel`,
+/// while that item still exists at its original path. A subject stored
+/// under a different casing matches through the stored spelling the
+/// original resolves to (and, on a case-insensitive drive, through a
+/// purely capital-insensitive comparison for subjects whose entry is
+/// not there to resolve); a subject naming the same entry through a
+/// kernel alias matches by identity. Whole-drive subjects and grants
+/// on parent folders are not captured: they legitimately cover
+/// whatever later occupies the path.
+fn capture_trash_subjects(
+    conn: &rusqlite::Connection,
+    drive_id: &str,
+    root: &Path,
+    trash_rel: &str,
+) -> CapturedTrashSubjects {
+    let target = crate::access::normalize_subject_path(trash_rel);
+    let stored = actual_logical_rel(root, &target).unwrap_or_else(|| target.clone());
+    let rules = fsrules::rules_at(root);
+    let is_captured = |raw_path: &str| -> bool {
+        let subject = crate::access::normalize_subject_path(raw_path);
+        if subject.is_empty() {
+            return false;
+        }
+        if crate::access::path_contains(&stored, &subject) {
+            return true;
+        }
+        if let Some(resolved) = actual_logical_rel(root, &subject)
+            && crate::access::path_contains(&stored, &resolved)
+        {
+            return true;
+        }
+        if subject_resolves_under_target(root, &subject, &stored) {
+            return true;
+        }
+        rules.case_insensitive && path_contains_by_rules(&stored, &subject, &rules)
+    };
+    let mut captured = CapturedTrashSubjects {
+        members: Vec::new(),
+        links: Vec::new(),
+    };
+    match crate::db::list_all_access_members(conn) {
+        Ok(rows) => {
+            captured.members = rows
+                .into_iter()
+                .filter(|row| {
+                    row.subject_kind == crate::access::KIND_PATH
+                        && row.drive_id == drive_id
+                        && is_captured(&row.path)
+                })
+                .map(|row| row.id)
+                .collect();
+        }
+        Err(e) => {
+            tracing::warn!(error = ?e, drive_id, "could not list member grants before trashing");
+        }
+    }
+    match crate::db::list_access_links(conn) {
+        Ok(rows) => {
+            captured.links = rows
+                .into_iter()
+                .filter(|row| {
+                    row.subject_kind == crate::access::KIND_PATH
+                        && row.drive_id == drive_id
+                        && is_captured(&row.path)
+                })
+                .map(|row| row.id)
+                .collect();
+        }
+        Err(e) => {
+            tracing::warn!(error = ?e, drive_id, "could not list share links before trashing");
+        }
+    }
+    captured
+}
+
+/// Revoke exactly the subjects captured before the move, by id.
+fn revoke_captured_trash_subjects(
+    conn: &rusqlite::Connection,
+    captured: &CapturedTrashSubjects,
+) -> Result<(), FilesError> {
+    for id in &captured.members {
+        crate::db::delete_access_member(conn, id).map_err(FilesError::Db)?;
+    }
+    for id in &captured.links {
+        crate::db::delete_access_link(conn, id).map_err(FilesError::Db)?;
+    }
+    Ok(())
+}
+
 fn delete_to_trash_with_destination_inner(
     conn: &rusqlite::Connection,
     drive_id: &str,
@@ -4250,6 +4399,18 @@ fn delete_to_trash_with_destination_inner(
     defer_revoke: bool,
 ) -> Result<String, FilesError> {
     let (root, path, trash_rel, prefix, name, _) = trash_move_parts(conn, drive_id, rel, prefix)?;
+    // Capture the item's subjects by id while it still exists at its
+    // original path, so a grant or link stored under a different casing
+    // can be found now. Only a no-receipt move can roll back, and only
+    // that rollback path revokes them when the item stays in Trash.
+    let captured_subjects = if receipted {
+        CapturedTrashSubjects {
+            members: Vec::new(),
+            links: Vec::new(),
+        }
+    } else {
+        capture_trash_subjects(conn, drive_id, &root, &trash_rel)
+    };
     // The delete endpoints (member, WebDAV and shared link) all reach this
     // helper. A form whose delete is still staged owns companions at an
     // earlier Trash candidate; moving the form or a folder holding it here
@@ -4476,9 +4637,13 @@ fn delete_to_trash_with_destination_inner(
                 // entry -- so revoke them now instead of leaving them for
                 // whatever later occupies that path. A rollback that got the
                 // document back (only its provenance delete failed) leaves
-                // the grants exactly as a deferred caller expects.
+                // the grants exactly as a deferred caller expects. Revoke
+                // by the ids captured while the item was still at its
+                // original path: a subject stored under a different
+                // casing is found there, and a replacement's subjects
+                // at the same path are never touched.
                 if std::fs::symlink_metadata(&trash_dest).is_ok()
-                    && let Err(e) = crate::access::drop_subjects_under(conn, drive_id, &trash_rel)
+                    && let Err(e) = revoke_captured_trash_subjects(conn, &captured_subjects)
                 {
                     tracing::warn!(
                         error = ?e,

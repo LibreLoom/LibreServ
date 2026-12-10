@@ -32,6 +32,16 @@ fn stale_thumb_error() -> (StatusCode, Json<Value>) {
     )
 }
 
+/// Whether `rel` reaches a reserved Luna entry under any spelling the
+/// drive resolves to it. The no-follow resolver accepts a VFAT short
+/// name or a case variant of a reserved entry, and the decoder's own
+/// reserved-name check compares the spelling it was handed, so neither
+/// stops an alias. This resolution-aware check (the same one the file
+/// jail uses) must run before a thumbnail is looked up or generated.
+fn thumb_source_is_reserved(root: &FsPath, rel: &str) -> bool {
+    crate::files::rel_resolves_to_internal_temp(root, rel)
+}
+
 pub(crate) fn requested_generation_matches(
     root: &FsPath,
     rel: &str,
@@ -1078,6 +1088,16 @@ async fn thumb(
             "You don't have permission to view this.",
         ));
     }
+    let root = resolve_mount(&state, &query.drive_id)?;
+    // A reserved entry under a VFAT short name or case variant is still
+    // a reserved entry: refuse it before the cache, the on-disk lookup
+    // or any decode can turn its bytes into a thumbnail.
+    if thumb_source_is_reserved(&root, &query.path) {
+        return Err(json_error(
+            StatusCode::NOT_FOUND,
+            "Luna couldn't find that photo.",
+        ));
+    }
     let small = query.size.as_deref() == Some("s");
     if !small
         && let Some(cached) = cached_thumb(
@@ -1095,7 +1115,6 @@ async fn thumb(
             &headers,
         );
     }
-    let root = resolve_mount(&state, &query.drive_id)?;
     // The small-thumbnail path serves bytes and validators straight from disk,
     // so it needs the same generation check as the RAM cache hit above.
     if !requested_generation_matches(&root, &query.path, query.generation.as_deref()) {
@@ -1116,6 +1135,9 @@ async fn thumb(
         tokio::task::spawn_blocking(move || -> Result<(), ()> {
             // Held until the decode ends, even if the client went away.
             let _permit = permit;
+            if thumb_source_is_reserved(&root2, &path) {
+                return Err(());
+            }
             let dest = photos::thumb_path(&root2, &drive_id, &path).ok_or(())?;
             // Another request for the same photo may have built it while
             // this one waited for a slot.
@@ -2583,6 +2605,12 @@ async fn cover(
     } else {
         resolve_mount(&state, &cover_drive)?
     };
+    if thumb_source_is_reserved(&mount, &album.cover_path) {
+        return Err(json_error(
+            StatusCode::NOT_FOUND,
+            "This album has no cover photo.",
+        ));
+    }
     let Some(thumb_path) = photos::thumb_path(&mount, &cover_drive, &album.cover_path) else {
         return Err(json_error(
             StatusCode::NOT_FOUND,
@@ -2593,6 +2621,9 @@ async fn cover(
         let mount2 = mount.clone();
         let (cdrive, cpath) = (cover_drive.clone(), album.cover_path.clone());
         tokio::task::spawn_blocking(move || -> Result<(), ()> {
+            if thumb_source_is_reserved(&mount2, &cpath) {
+                return Err(());
+            }
             let src = luna_core::path::resolve_child_nofollow(&mount2, &cpath).map_err(|_| ())?;
             let dest = photos::thumb_path(&mount2, &cdrive, &cpath).ok_or(())?;
             let kind = if photos::is_video(&src) {
@@ -2625,6 +2656,55 @@ async fn cover(
         &headers,
     )
     .await
+}
+
+#[cfg(test)]
+mod reserved_thumb_tests {
+    use super::*;
+
+    #[test]
+    fn reserved_aliases_are_refused_as_thumbnail_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::files::fsrules::force_rules_for_tests(
+            dir.path(),
+            crate::files::fsrules::FsRules::for_fs("vfat"),
+        );
+        std::fs::write(dir.path().join(".hidden-copy.part"), b"hidden").unwrap();
+        std::fs::hard_link(
+            dir.path().join(".hidden-copy.part"),
+            dir.path().join("HIDDEN~1"),
+        )
+        .unwrap();
+        std::fs::create_dir(dir.path().join(".staging-copy.part")).unwrap();
+        std::fs::write(dir.path().join(".staging-copy.part/secret.jpg"), b"secret").unwrap();
+        std::fs::write(dir.path().join("note.jpg"), b"note").unwrap();
+        std::fs::hard_link(dir.path().join("note.jpg"), dir.path().join("NOTE~1.JPG")).unwrap();
+
+        assert!(
+            thumb_source_is_reserved(dir.path(), ".hidden-copy.part"),
+            "the stored reserved spelling is refused"
+        );
+        assert!(
+            thumb_source_is_reserved(dir.path(), ".HIDDEN-COPY.PART"),
+            "a case variant of a reserved entry is refused"
+        );
+        assert!(
+            thumb_source_is_reserved(dir.path(), "HIDDEN~1"),
+            "a VFAT short name for a reserved entry is refused"
+        );
+        assert!(
+            thumb_source_is_reserved(dir.path(), ".STAGING-COPY.PART/secret.jpg"),
+            "a child reached through a case-variant reserved folder is refused"
+        );
+        assert!(
+            !thumb_source_is_reserved(dir.path(), "NOTE~1.JPG"),
+            "a second name for an ordinary entry is not reserved by association"
+        );
+        assert!(
+            !thumb_source_is_reserved(dir.path(), "note.jpg"),
+            "an ordinary photo is not refused"
+        );
+    }
 }
 
 mod small_thumb;

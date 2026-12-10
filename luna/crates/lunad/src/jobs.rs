@@ -686,6 +686,23 @@ fn remove_owned_companion(companion: &FormCompanion) -> bool {
     }
 }
 
+/// Remove the destination root this job created, only while it is still
+/// that exact entry, by the identity captured when the job claimed it.
+/// The boolean `owned_dest` alone is not enough: a user can rename the
+/// partial copy away and put a different file or folder at the same path
+/// before rollback takes the destination drive lock, and deleting by
+/// pathname then would take the replacement instead. Returns true when
+/// an entry this job owned could not be removed; an entry that is no
+/// longer this job's is left alone and is not a rollback failure.
+fn remove_owned_dest(dest: &Path, identity: Option<(u64, u64)>) -> bool {
+    if !companion_is_ours(identity, dest) {
+        return false;
+    }
+    let _ = std::fs::remove_file(dest);
+    let _ = std::fs::remove_dir_all(dest);
+    !is_gone(dest)
+}
+
 /// Mutable state threaded through a copy: bytes copied so far and whether
 /// this job created the destination root (only then may the failure cleanup
 /// below delete it — otherwise a concurrent writer that claimed the name
@@ -694,6 +711,11 @@ fn remove_owned_companion(companion: &FormCompanion) -> bool {
 struct CopyState<'a> {
     done: u64,
     owned_dest: bool,
+    /// Identity (device, inode) of the destination root when this job
+    /// claimed it. Captured once, at that first claim; nested entries
+    /// never overwrite it. Rollback verifies it before removing the
+    /// destination or any private rows under it.
+    owned_dest_identity: Option<(u64, u64)>,
     job_id: &'a str,
     total: u64,
     cancel: &'a AtomicBool,
@@ -933,6 +955,7 @@ fn run_job(
     let mut st = CopyState {
         done: 0,
         owned_dest: false,
+        owned_dest_identity: None,
         job_id: &prepared.row.id,
         total: prepared.total,
         cancel: &cancel,
@@ -1022,6 +1045,7 @@ fn run_job(
                 // the user can remove by hand.
                 tracing::warn!(error = ?e, "a copied original could not be moved to Trash");
                 st.owned_dest = false;
+                st.owned_dest_identity = None;
                 created_private_root = false;
                 return Err(JobError::SourceNotTrashed);
             }
@@ -1084,10 +1108,18 @@ fn run_job(
         } else {
             None
         };
+    // The destination was claimed without holding this lock, so the
+    // boolean alone proves nothing about what sits at the path now: the
+    // partial copy may have been renamed away and a replacement put in
+    // its place. Verify the identity captured when this job claimed the
+    // destination, under the lock, before removing the destination or
+    // any private rows under it. A mismatched or missing entry is left
+    // exactly as it is.
+    let dest_is_ours = (state == "cancelled" || state == "error")
+        && st.owned_dest
+        && companion_is_ours(st.owned_dest_identity, &prepared.dest);
     if (state == "cancelled" || state == "error") && st.owned_dest {
-        let _ = std::fs::remove_file(&prepared.dest);
-        let _ = std::fs::remove_dir_all(&prepared.dest);
-        if !is_gone(&prepared.dest) {
+        if remove_owned_dest(&prepared.dest, st.owned_dest_identity) {
             rollback_failed = true;
         }
         // A copied form's companions are siblings of the document, so removing
@@ -1101,12 +1133,23 @@ fn run_job(
             }
         }
     }
-    if (state == "cancelled" || state == "error")
-        && (st.owned_dest || created_private_root)
+    if dest_is_ours
         && let Ok(conn) = db.lock()
         && let Ok(drive) = files::drive_root(&conn, &prepared.row.to_drive)
         && crate::private::remove_under(Path::new(&drive.mount_point), &prepared.dest_rel).is_err()
     {
+        rollback_failed = true;
+    } else if (state == "cancelled" || state == "error")
+        && created_private_root
+        && !st.owned_dest
+        && let Some((_, private_id)) = &prepared.private_root
+        && let Ok(conn) = db.lock()
+        && let Ok(drive) = files::drive_root(&conn, &prepared.row.to_drive)
+        && crate::private::remove_by_id(Path::new(&drive.mount_point), private_id).is_err()
+    {
+        // No destination was ever claimed, so there is no identity to
+        // verify: the row this job created is removed by its own id,
+        // never by the path a replacement item could now occupy.
         rollback_failed = true;
     }
     drop(rollback_guard);
@@ -1274,6 +1317,7 @@ fn copy_node(
                 }
             })?;
             st.owned_dest = true;
+            st.owned_dest_identity = companion_identity(dest);
         } else {
             files::create_dir_new(dest).map_err(JobError::Io)?;
         }
@@ -1390,7 +1434,13 @@ fn copy_node(
     output.sync_all().map_err(JobError::Io)?;
     drop(output);
     files::install_temp(&tmp, dest, false)?;
-    // We own this leaf now; only our cleanup may ever remove it.
+    // We own this leaf now; only our cleanup may ever remove it. Capture
+    // the identity only on the transition that first claims the
+    // destination root, so a file copied inside a folder never replaces
+    // the folder root identity captured earlier.
+    if !st.owned_dest {
+        st.owned_dest_identity = companion_identity(dest);
+    }
     st.owned_dest = true;
     copy_form_files(ctx, src, dest, st, count_bytes)?;
     Ok(st.done)
@@ -1771,6 +1821,79 @@ mod rollback_tests {
         assert!(is_gone(&db), "this job's answers database was removed");
         assert!(!remove_owned_companion(&uploads_companion));
         assert!(is_gone(&uploads), "this job's uploads folder was removed");
+    }
+
+    #[test]
+    fn a_replaced_destination_is_not_deleted_by_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("dest.txt");
+        std::fs::write(&dest, b"partial copy").unwrap();
+        let identity = companion_identity(&dest);
+        let folder = dir.path().join("dest-folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("partial.txt"), b"partial").unwrap();
+        let folder_identity = companion_identity(&folder);
+
+        // Replacements built while the originals still exist, so their
+        // identities cannot be reused ones, then swapped in as a later
+        // writer arriving at the same path would.
+        let new_file = dir.path().join("new.txt");
+        std::fs::write(&new_file, b"replacement file").unwrap();
+        std::fs::rename(&new_file, &dest).unwrap();
+        let new_folder = dir.path().join("new-folder");
+        std::fs::create_dir(&new_folder).unwrap();
+        std::fs::write(new_folder.join("kept.txt"), b"replacement folder").unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::rename(&new_folder, &folder).unwrap();
+
+        assert!(
+            !remove_owned_dest(&dest, identity),
+            "a foreign file is skipped, not a rollback failure"
+        );
+        assert_eq!(
+            std::fs::read(&dest).unwrap(),
+            b"replacement file",
+            "the replacement file survives rollback"
+        );
+        assert!(
+            !remove_owned_dest(&folder, folder_identity),
+            "a foreign folder is skipped, not a rollback failure"
+        );
+        assert_eq!(
+            std::fs::read(folder.join("kept.txt")).unwrap(),
+            b"replacement folder",
+            "the replacement folder survives rollback"
+        );
+    }
+
+    #[test]
+    fn an_untouched_destination_is_removed_by_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("dest.txt");
+        std::fs::write(&dest, b"partial copy").unwrap();
+        let identity = companion_identity(&dest);
+        assert!(!remove_owned_dest(&dest, identity));
+        assert!(is_gone(&dest), "this job's destination was removed");
+
+        let folder = dir.path().join("dest-folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("partial.txt"), b"partial").unwrap();
+        let folder_identity = companion_identity(&folder);
+        assert!(!remove_owned_dest(&folder, folder_identity));
+        assert!(is_gone(&folder), "this job's folder was removed");
+    }
+
+    #[test]
+    fn a_destination_without_a_captured_identity_is_never_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("dest.txt");
+        std::fs::write(&dest, b"partial copy").unwrap();
+        assert!(!remove_owned_dest(&dest, None));
+        assert_eq!(
+            std::fs::read(&dest).unwrap(),
+            b"partial copy",
+            "no captured identity means no pathname delete"
+        );
     }
 
     #[test]

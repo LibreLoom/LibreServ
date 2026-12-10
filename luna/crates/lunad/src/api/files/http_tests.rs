@@ -5445,6 +5445,146 @@ fn a_failed_deferred_rollback_revokes_the_subjects_on_the_original_path() {
     drop(rollback_guards);
 }
 
+/// Same failed deferred rollback as above, but the grants and link on
+/// the trashed file are stored under a different casing than the file
+/// itself. On a case-insensitive drive those spellings name the same
+/// entry, so they must be captured while the file is still there and
+/// revoked when it stays in Trash; a stored-spelling-only revoke would
+/// leave them active for whatever later occupies the path.
+#[test]
+fn a_failed_deferred_rollback_revokes_subjects_stored_under_other_capitals() {
+    let mount = tempfile::tempdir().unwrap();
+    files::fsrules::force_rules_for_tests(mount.path(), files::fsrules::FsRules::for_fs("vfat"));
+    std::fs::write(mount.path().join("Note.txt"), b"note").unwrap();
+    std::fs::write(mount.path().join("Other.txt"), b"other").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-note-alt".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "note.txt".into(),
+                album_id: String::new(),
+                user_id: "sam".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-other".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "other.txt".into(),
+                album_id: String::new(),
+                user_id: "sam".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-drive".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "".into(),
+                album_id: String::new(),
+                user_id: "sam".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        crate::db::insert_access_link(
+            &conn,
+            &crate::db::AccessLinkRow {
+                id: "l-note-alt".into(),
+                token_hash: "hash-note-alt".into(),
+                token: String::new(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "NOTE.TXT".into(),
+                album_id: String::new(),
+                caps: crate::access::CAP_VIEW,
+                password_hash: String::new(),
+                expires_at: None,
+                created_by: "test".into(),
+                created_at: 1,
+            },
+        )
+        .unwrap();
+    }
+
+    // The deferred entry point stamps the entry with the current second;
+    // cover the tick on either side so the failure hooks name the entry
+    // this call lands regardless of when the second rolls over.
+    let base = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut rollback_guards = Vec::new();
+    for secs in base.saturating_sub(2)..=base + 3 {
+        let entry = format!("{secs}-Note.txt");
+        files::fail_test_trash_bookkeeping(&entry);
+        rollback_guards.push(files::fail_test_trash_rollback(&entry));
+    }
+    let result = {
+        let conn = state.db.lock().unwrap();
+        files::delete_to_trash_deferring_revoke(&conn, "photos", "Note.txt")
+    };
+    files::clear_test_trash_bookkeeping();
+    assert!(
+        result.is_err(),
+        "the bookkeeping failure reaches the caller"
+    );
+
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let landed = (base.saturating_sub(2)..=base + 3)
+        .map(|secs| {
+            layout
+                .trash_dir(mount.path())
+                .join(format!("{secs}-Note.txt"))
+        })
+        .find(|path| path.exists())
+        .expect("the document stays in Trash");
+    assert!(landed.is_file());
+    assert!(
+        !mount.path().join("Note.txt").exists(),
+        "the original path is vacant, so nothing may keep its grants"
+    );
+
+    let conn = state.db.lock().unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_members WHERE id = 'g-note-alt'"),
+        0,
+        "the member grant stored in lower case was revoked when the rollback failed"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_links WHERE id = 'l-note-alt'"),
+        0,
+        "the share link stored in upper case was revoked when the rollback failed"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_members WHERE id = 'g-other'"),
+        1,
+        "a grant on another path is untouched"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_members WHERE id = 'g-drive'"),
+        1,
+        "a whole-drive grant is untouched"
+    );
+    drop(rollback_guards);
+}
+
 /// A capture made from the listing response returns a generation that a later
 /// delete must carry. A same-second replacement cannot reuse that generation.
 #[tokio::test]
