@@ -67,25 +67,28 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
         )
         .into_response();
     }
-    let (handler, writes, copy_fs) = match dav_handler_for(&state, &id, user, copy, &method) {
-        Ok(pair) => pair,
-        Err(err) => return err.into_response(),
-    };
-    // A mutating request holds the drive's mutation lock from the
-    // handler call through the streamed-write commit and any
-    // teardown flush below, the same lock every other writer to this
-    // drive takes (see `Db::drive_lock`). Without it a WebDAV write
-    // could land inside a folder a copy/move job just published while
-    // the job waits to commit its source, and a cancel rollback would
-    // then recursively delete the folder including that write. Reads
-    // keep running concurrently. Taken after `dav_handler_for`
-    // released the database lock, and before any lock the handler
-    // takes itself, which is the order every other writer uses.
     let mutating = !matches!(method.as_str(), "GET" | "HEAD" | "PROPFIND" | "OPTIONS");
-    let _drive_guard = if mutating {
+    // A mutating request holds the drive's mutation lock from before
+    // the handler is built through the streamed-write commit and any
+    // teardown flush in the task below, the same lock every other
+    // writer to this drive takes (see `Db::drive_lock`). Taking it
+    // first matters: `dav_handler_for` captures the drive's mount
+    // point and checks that the drive is not locked or being erased,
+    // so building the handler before the wait let a lock or format
+    // that took the drive lock during the wait leave the handler
+    // writing to the old mount point. Without the lock at all a
+    // WebDAV write could also land inside a folder a copy/move job
+    // just published while the job waits to commit its source, and a
+    // cancel rollback would then recursively delete the folder
+    // including that write. Reads keep running concurrently.
+    let drive_guard = if mutating {
         Some(state.db.drive_lock(&id).lock_owned().await)
     } else {
         None
+    };
+    let (handler, writes, copy_fs) = match dav_handler_for(&state, &id, user, copy, &method) {
+        Ok(pair) => pair,
+        Err(err) => return err.into_response(),
     };
     // dav-server drives its sync filesystem trait inline; on two worker
     // threads a slow drive walk would stall the whole API. block_in_place
@@ -97,80 +100,93 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     // first read waits forever for bytes nobody is reading.
     let leaf = uri_leaf(req.uri().path());
     let rt = tokio::runtime::Handle::current();
+    // The drive guard moves into the spawned task, and that task owns
+    // the whole request: handler execution, response draining, the
+    // streamed-write commit, and the filesystem-handle teardown below
+    // all run before the guard drops at the end of the task. Dropping
+    // this request future while the task runs therefore cannot
+    // release the lock under a detached task that is still writing
+    // or flushing deletes.
     let joined = tokio::spawn(async move {
-        tokio::task::block_in_place(move || rt.block_on(handler.handle(req)))
-    })
-    .await;
-    let Ok(mut resp) = joined else {
-        writes.discard();
-        copy_fs.discard_dir_copy();
+        let _drive_guard = drive_guard;
+        let mut resp = tokio::task::block_in_place(move || rt.block_on(handler.handle(req)));
+        // A COPY answers either with a single status (the whole operation is
+        // finished) or with a 207 whose body stream drives the remaining work.
+        // Drain that small status body here so the recursive operation is known
+        // to be complete before its staging tree settles below; other methods
+        // keep streaming their bodies (a download must not buffer here).
+        // The same applies to every other mutating 207 (a DELETE or MOVE over
+        // a tree): its body stream is what walks the tree, and the stream
+        // retains a `GrantFs` clone, so returning it undrained let the walk
+        // -- and the buffered removes it flushes -- run after this handler
+        // dropped its own handles and released the drive lock. Draining it
+        // here finishes the walk, and drops the stream's filesystem clone,
+        // while the drive guard above is still held. Read methods keep
+        // streaming: a PROPFIND 207 mutates nothing and can be large.
+        if method.as_str() == "COPY" || (mutating && resp.status() == StatusCode::MULTI_STATUS) {
+            let (parts, body) = resp.into_parts();
+            let bytes = axum::body::to_bytes(axum::body::Body::new(body), usize::MAX)
+                .await
+                .unwrap_or_default();
+            resp = axum::http::Response::from_parts(parts, dav_server::body::Body::from(bytes));
+        }
+        // dav-server calls `flush` before it rejects a body whose length does not
+        // match Content-Length or Content-Range. Only now, with its answer in
+        // hand, may a streamed body replace the document.
+        let mut conflict: Option<&'static str> = None;
+        if !resp.status().is_success() {
+            writes.discard();
+            copy_fs.discard_dir_copy();
+        } else {
+            // Settle a recursive COPY's staging tree before the answer leaves:
+            // publishing only in Drop let a refused publish hide behind a
+            // 201/204. A 207 already reports per-item failures, so its staging
+            // tree is discarded (never published) and the answer stands.
+            let settled = if resp.status() == StatusCode::MULTI_STATUS {
+                copy_fs.discard_dir_copy();
+                Ok(())
+            } else {
+                copy_fs.settle_dir_copy()
+            };
+            match settled {
+                Err(message) => {
+                    writes.discard();
+                    conflict = Some(message);
+                }
+                Ok(()) => {
+                    if let Err(message) = writes.commit() {
+                        writes.discard();
+                        conflict = Some(message);
+                    }
+                }
+            }
+        }
+        // Drop this request's filesystem handles while the drive lock is
+        // still held: the last `GrantFs` handle flushes buffered removes
+        // and settles a staging copy in its `Drop`, and that teardown must
+        // run under the same lock as the request itself, not after it.
+        // The explicit drops here run before `_drive_guard` drops at the
+        // end of this task.
         drop(copy_fs);
         drop(writes);
+        match conflict {
+            Some(message) => json_error(StatusCode::CONFLICT, message).into_response(),
+            None => {
+                let (mut parts, body) = resp.into_parts();
+                harden_dav_download(&method, &leaf, &mut parts.headers);
+                axum::response::Response::from_parts(parts, axum::body::Body::new(body))
+            }
+        }
+    })
+    .await;
+    let Ok(resp) = joined else {
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna couldn't finish that file transfer. Try again.",
         )
         .into_response();
     };
-    // A COPY answers either with a single status (the whole operation is
-    // finished) or with a 207 whose body stream drives the remaining work.
-    // Drain that small status body here so the recursive operation is known
-    // to be complete before its staging tree settles below; other methods
-    // keep streaming their bodies (a download must not buffer here).
-    // The same applies to every other mutating 207 (a DELETE or MOVE over
-    // a tree): its body stream is what walks the tree, and the stream
-    // retains a `GrantFs` clone, so returning it undrained let the walk
-    // -- and the buffered removes it flushes -- run after this handler
-    // dropped its own handles and released the drive lock. Draining it
-    // here finishes the walk, and drops the stream's filesystem clone,
-    // while the drive guard above is still held. Read methods keep
-    // streaming: a PROPFIND 207 mutates nothing and can be large.
-    if method.as_str() == "COPY" || (mutating && resp.status() == StatusCode::MULTI_STATUS) {
-        let (parts, body) = resp.into_parts();
-        let bytes = axum::body::to_bytes(axum::body::Body::new(body), usize::MAX)
-            .await
-            .unwrap_or_default();
-        resp = axum::http::Response::from_parts(parts, dav_server::body::Body::from(bytes));
-    }
-    // dav-server calls `flush` before it rejects a body whose length does not
-    // match Content-Length or Content-Range. Only now, with its answer in
-    // hand, may a streamed body replace the document.
-    if !resp.status().is_success() {
-        writes.discard();
-        copy_fs.discard_dir_copy();
-    } else {
-        // Settle a recursive COPY's staging tree before the answer leaves:
-        // publishing only in Drop let a refused publish hide behind a
-        // 201/204. A 207 already reports per-item failures, so its staging
-        // tree is discarded (never published) and the answer stands.
-        let settled = if resp.status() == StatusCode::MULTI_STATUS {
-            copy_fs.discard_dir_copy();
-            Ok(())
-        } else {
-            copy_fs.settle_dir_copy()
-        };
-        if let Err(message) = settled {
-            writes.discard();
-            drop(copy_fs);
-            drop(writes);
-            return json_error(StatusCode::CONFLICT, message).into_response();
-        }
-        if let Err(message) = writes.commit() {
-            writes.discard();
-            drop(copy_fs);
-            drop(writes);
-            return json_error(StatusCode::CONFLICT, message).into_response();
-        }
-    }
-    // Drop this request's filesystem handles while the drive lock is
-    // still held: the last `GrantFs` handle flushes buffered removes
-    // and settles a staging copy in its `Drop`, and that teardown must
-    // run under the same lock as the request itself, not after it.
-    drop(copy_fs);
-    drop(writes);
-    let (mut parts, body) = resp.into_parts();
-    harden_dav_download(&method, &leaf, &mut parts.headers);
-    axum::response::Response::from_parts(parts, axum::body::Body::new(body))
+    resp
 }
 
 /// Last path segment of a DAV request, used as the download's suggested name.
@@ -869,6 +885,142 @@ mod tests {
             b"data",
             "the PUT lands whole once the lock frees"
         );
+    }
+
+    /// A mutating request builds its handler only after the drive lock
+    /// frees: a mount point change that lands while the request waits
+    /// for the lock is the one the handler writes to, never the mount
+    /// point captured before the wait.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dav_put_builds_its_handler_after_the_drive_lock() {
+        let mount = tempfile::tempdir().unwrap();
+        let (_dir, app, state) = test_app(mount.path());
+        let token = setup_admin_and_token(&app).await;
+        let mount2 = tempfile::tempdir().unwrap();
+        let prefix2 = luna_core::marker::pick_prefix(mount2.path()).unwrap();
+        crate::drives::drive_db::create(
+            mount2.path(),
+            &luna_core::marker::Marker::new("photos", "Photos"),
+            &prefix2,
+        )
+        .unwrap();
+        let drive_guard = state.db.drive_lock("photos").lock_owned().await;
+
+        let app2 = app.clone();
+        let auth = basic("max", &token);
+        let mut put = tokio::spawn(async move {
+            let res = call(
+                &app2,
+                req_body(Method::PUT, "/dav/photos/new.txt", Some(&auth), b"data"),
+            )
+            .await;
+            res.status()
+        });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), &mut put)
+                .await
+                .is_err(),
+            "the PUT waits behind the drive lock holding nothing"
+        );
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "UPDATE drives SET mount_point = ?1 WHERE id = 'photos'",
+                rusqlite::params![mount2.path().to_str().unwrap()],
+            )
+            .unwrap();
+        }
+        drop(drive_guard);
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), &mut put)
+            .await
+            .expect("the PUT settles once the drive lock frees")
+            .unwrap();
+        assert!(status.is_success(), "PUT status {status}");
+        assert_eq!(
+            std::fs::read(mount2.path().join("new.txt")).unwrap(),
+            b"data",
+            "the PUT lands on the mount point current after the wait"
+        );
+        assert!(
+            !mount.path().join("new.txt").exists(),
+            "the PUT does not write to the mount point captured before the wait"
+        );
+    }
+
+    /// The drive guard lives in the spawned task that runs the request:
+    /// dropping the request future mid-upload (a client that goes away)
+    /// cannot release the lock while the detached task is still
+    /// writing, and the upload still lands whole once its body arrives.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dav_drive_lock_stays_with_the_task_after_the_request_future_is_dropped() {
+        let mount = tempfile::tempdir().unwrap();
+        let (_dir, app, state) = test_app(mount.path());
+        let token = setup_admin_and_token(&app).await;
+        let notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let notify2 = notify.clone();
+        let frames = futures_util::stream::once(async move {
+            notify2.notified().await;
+            Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(b"data"))
+        });
+        let mut http = HttpReq::builder()
+            .method(Method::PUT)
+            .uri("/dav/photos/new.txt")
+            .header("authorization", basic("max", &token))
+            .header("content-length", "4")
+            .body(axum::body::Body::from_stream(frames))
+            .unwrap();
+        http.extensions_mut().insert(ConnectInfo(CLIENT));
+        let app2 = app.clone();
+        let mut request = tokio::spawn(async move { call(&app2, http).await.status() });
+
+        // Wait until the upload is staged mid-body: the task is inside
+        // the handler, holding the drive lock, with its body parked.
+        let mut staged_seen = false;
+        for _ in 0..250 {
+            let staged = std::fs::read_dir(mount.path())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .any(|e| e.file_name().to_string_lossy().contains("-upload."));
+            if staged {
+                staged_seen = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(staged_seen, "the PUT reached its staged body write");
+
+        request.abort();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut request).await;
+        assert!(
+            state.db.drive_lock("photos").try_lock_owned().is_err(),
+            "the detached task still holds the drive lock after the request future is dropped"
+        );
+
+        notify.notify_one();
+        let mut landed = false;
+        for _ in 0..250 {
+            if std::fs::read(mount.path().join("new.txt")).is_ok_and(|b| b == b"data") {
+                landed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            landed,
+            "the PUT lands whole after the request future was dropped"
+        );
+        let mut freed = false;
+        for _ in 0..250 {
+            match state.db.drive_lock("photos").try_lock_owned() {
+                Ok(guard) => {
+                    drop(guard);
+                    freed = true;
+                    break;
+                }
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            }
+        }
+        assert!(freed, "the drive lock frees once the task's teardown ends");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

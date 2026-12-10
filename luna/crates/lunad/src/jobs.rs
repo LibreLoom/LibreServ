@@ -1448,10 +1448,15 @@ fn run_job(
                 }
                 return;
             }
-            let staged = db
-                .lock()
-                .map_err(|_| index_busy())
-                .and_then(|conn| refuse_staged_move(&conn, &prepared));
+            // Recheck both permissions here, under the drive locks and
+            // immediately before the rename below: the check at the top
+            // of `run_job` ran before this job waited for the locks, so
+            // a grant revoked during that wait must still stop the
+            // rename instead of letting it commit.
+            let staged = db.lock().map_err(|_| index_busy()).and_then(|conn| {
+                recheck_job_caps_for(&conn, &prepared.row, &prepared.row.from_path)
+                    .and_then(|()| refuse_staged_move(&conn, &prepared))
+            });
             if let Err(e) = staged {
                 if let Ok(conn) = db.lock() {
                     let _ =
@@ -1467,15 +1472,25 @@ fn run_job(
             Ok(true) => {
                 if let Ok(conn) = db.lock() {
                     // A form's files folder and answers database follow it.
-                    if let (Ok(from), Ok(to)) = (
+                    // Keep both roots: if the grant update below fails, the
+                    // rollback must carry the companions back on these same
+                    // roots, not leave them at the destination.
+                    let roots = match (
                         files::drive_root(&conn, &prepared.row.from_drive),
                         files::drive_root(&conn, &prepared.row.to_drive),
                     ) {
+                        (Ok(from), Ok(to)) => Some((
+                            PathBuf::from(from.mount_point),
+                            PathBuf::from(to.mount_point),
+                        )),
+                        _ => None,
+                    };
+                    if let Some((from_root, to_root)) = roots.as_ref() {
                         crate::api::forms::repath_form_files_named(
-                            Path::new(&from.mount_point),
+                            from_root,
                             &prepared.src,
                             prepared.from_real.rsplit('/').next().unwrap_or(""),
-                            Path::new(&to.mount_point),
+                            to_root,
                             &prepared.dest,
                             prepared.dest_rel.rsplit('/').next().unwrap_or(""),
                         );
@@ -1494,8 +1509,23 @@ fn run_job(
                     }) {
                         let _ = repath_rows(&conn, &prepared, true);
                         // The rename already landed but the share rows
-                        // still point at the source — put the tree back so
+                        // still point at the source -- put the tree back so
                         // they stay truthful, then report the failure.
+                        // The form companions moved to the destination
+                        // above must come back too, in reverse order:
+                        // moving only the document would strand the
+                        // answers and uploads beside a form that is no
+                        // longer there.
+                        if let Some((from_root, to_root)) = roots.as_ref() {
+                            crate::api::forms::repath_form_files_named(
+                                to_root,
+                                &prepared.dest,
+                                prepared.dest_rel.rsplit('/').next().unwrap_or(""),
+                                from_root,
+                                &prepared.src,
+                                prepared.from_real.rsplit('/').next().unwrap_or(""),
+                            );
+                        }
                         let _ = files::try_rename_move(&prepared.dest, &prepared.src);
                         let _ = db::set_job_state(
                             &conn,

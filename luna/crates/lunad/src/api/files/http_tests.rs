@@ -12328,6 +12328,241 @@ async fn a_same_filesystem_cross_drive_rename_waits_for_the_destination_drive_lo
     );
 }
 
+/// A same-filesystem move rechecks both permissions once it holds the
+/// drive locks, immediately before the rename: a member whose source
+/// and destination grants are revoked while the move waits for the
+/// destination lock must not rename anyway once the lock frees.
+#[tokio::test]
+async fn a_same_filesystem_move_rechecks_permissions_revoked_while_waiting_for_the_lock() {
+    let (dir, app, state) = same_fs_cross_drive_test_app();
+    let root_a = dir.path().join("a");
+    let root_b = dir.path().join("b");
+    std::fs::write(root_a.join("note.txt"), b"stay put").unwrap();
+    let (sam_cookie, sam_csrf, sam_id) = admin_and_sam(&app).await;
+    {
+        let conn = state.db.lock().unwrap();
+        for (id, drive) in [("g-sam-a", "a"), ("g-sam-b", "b")] {
+            crate::db::insert_access_member(
+                &conn,
+                &crate::db::AccessMemberRow {
+                    id: id.into(),
+                    subject_kind: crate::access::KIND_PATH.into(),
+                    drive_id: drive.into(),
+                    path: String::new(),
+                    album_id: String::new(),
+                    user_id: sam_id.clone(),
+                    caps: crate::access::CAP_ALL,
+                    created_by: "test".into(),
+                },
+            )
+            .unwrap();
+        }
+    }
+    let dest_guard = state.db.drive_lock("b").lock_owned().await;
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "a",
+                "from_path": "note.txt",
+                "to_drive": "b",
+                "to_path": "",
+            })
+            .to_string(),
+            Some(&sam_cookie),
+            Some(&sam_csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // The sorted lock order takes "a" first: once the job holds it, the
+    // enqueue-time and run-start checks are behind it and it is waiting
+    // only on the destination lock this test holds.
+    let drive_held = |drive: &str| match state.db.drive_lock(drive).try_lock_owned() {
+        Ok(guard) => {
+            drop(guard);
+            false
+        }
+        Err(_) => true,
+    };
+    let mut reached_lock_wait = false;
+    for _ in 0..100 {
+        if drive_held("a") {
+            reached_lock_wait = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        reached_lock_wait,
+        "the rename reaches its sorted lock wait holding the source drive"
+    );
+    {
+        let conn = state.db.lock().unwrap();
+        conn.execute(
+            "DELETE FROM access_members WHERE user_id = ?1",
+            rusqlite::params![sam_id],
+        )
+        .unwrap();
+    }
+    drop(dest_guard);
+
+    let mut final_row = None;
+    for _ in 0..200 {
+        final_row = Some(state.job_manager.get(&id).unwrap().unwrap());
+        if final_row.as_ref().unwrap().state != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let final_row = final_row.unwrap();
+    assert_eq!(final_row.state, "error", "the move never settled");
+    assert_eq!(
+        final_row.error, "You no longer have permission to do this.",
+        "the revoked grants refuse the rename under the locks"
+    );
+    assert_eq!(
+        std::fs::read(root_a.join("note.txt")).unwrap(),
+        b"stay put",
+        "the refused rename leaves the source in place"
+    );
+    assert!(
+        !root_b.join("note.txt").exists(),
+        "nothing renamed into the destination after the grants were revoked"
+    );
+}
+
+/// A same-filesystem form move whose grant update fails rolls the whole
+/// move back: the document returns to the source and its answers and
+/// uploads come back with it, leaving nothing beside the destination.
+#[tokio::test]
+async fn a_same_filesystem_form_move_rolls_companions_back_when_the_grant_update_fails() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    std::fs::create_dir_all(mount.path().join("archive")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_db_for(mount.path(), &form).unwrap();
+    {
+        let mut store = crate::api::forms::store::FormStore::open(&answers).unwrap();
+        store
+            .insert("r1", "", crate::db::now_unix(), &serde_json::Map::new())
+            .unwrap();
+    }
+    let uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (_sam_cookie, _sam_csrf, sam_id) = admin_and_sam(&app).await;
+    let (cookie, csrf) = admin_login(&app).await;
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-form".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "forms/rsvp.lunaform".into(),
+                album_id: String::new(),
+                user_id: sam_id,
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_grant_repath_test BEFORE UPDATE ON access_members \
+             WHEN OLD.path = 'forms/rsvp.lunaform' \
+             BEGIN SELECT RAISE(ABORT, 'grant update failed'); END",
+        )
+        .unwrap();
+    }
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "photos",
+                "from_path": "forms/rsvp.lunaform",
+                "to_drive": "photos",
+                "to_path": "archive",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut final_state = String::new();
+    for _ in 0..200 {
+        final_state = state.job_manager.get(&id).unwrap().unwrap().state;
+        if final_state != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        final_state, "error",
+        "the grant failure settles the move as an error"
+    );
+    assert_eq!(
+        std::fs::read(&form).unwrap(),
+        b"{}",
+        "the document itself rolled back to the source"
+    );
+    assert!(
+        answers.is_file(),
+        "the answers database rolled back to the source"
+    );
+    {
+        let store = crate::api::forms::store::FormStore::open(&answers).unwrap();
+        assert!(
+            store.get("r1").unwrap().is_some(),
+            "the rolled-back answers are the moved ones"
+        );
+    }
+    assert_eq!(
+        std::fs::read(uploads.join("upload.txt")).unwrap(),
+        b"attachment",
+        "the uploads folder rolled back to the source"
+    );
+    let dest = mount.path().join("archive/rsvp.lunaform");
+    let dest_answers = crate::api::forms::responses_db_for(mount.path(), &dest).unwrap();
+    let dest_uploads = crate::api::forms::files_dir_for(mount.path(), &dest).unwrap();
+    assert!(!dest.exists(), "no document is left at the destination");
+    assert!(
+        !dest_answers.exists(),
+        "no answers database is stranded at the destination"
+    );
+    assert!(
+        !dest_uploads.exists(),
+        "no uploads folder is stranded at the destination"
+    );
+}
+
 /// A share-link upload completing over a form whose delete is still staged
 /// must get the same retryable 409 the signed-in endpoint returns, not a
 /// 500: the browser cancels the session on any other answer and discards
