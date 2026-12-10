@@ -12453,6 +12453,9 @@ async fn a_same_filesystem_form_move_rolls_companions_back_when_the_grant_update
     std::fs::create_dir_all(mount.path().join("archive")).unwrap();
     let form = mount.path().join("forms/rsvp.lunaform");
     std::fs::write(&form, b"{}").unwrap();
+    // Adopt the drive before resolving either companion path: both lookups
+    // read the drive layout from its marker, which this call creates.
+    let (_dir, app, state) = test_app_with_state(mount.path());
     let answers = crate::api::forms::responses_db_for(mount.path(), &form).unwrap();
     {
         let mut store = crate::api::forms::store::FormStore::open(&answers).unwrap();
@@ -12463,7 +12466,6 @@ async fn a_same_filesystem_form_move_rolls_companions_back_when_the_grant_update
     let uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
     std::fs::create_dir_all(&uploads).unwrap();
     std::fs::write(uploads.join("upload.txt"), b"attachment").unwrap();
-    let (_dir, app, state) = test_app_with_state(mount.path());
     let (_sam_cookie, _sam_csrf, sam_id) = admin_and_sam(&app).await;
     let (cookie, csrf) = admin_login(&app).await;
     {

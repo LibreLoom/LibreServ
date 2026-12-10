@@ -1436,41 +1436,63 @@ fn run_job(
         // (root identity unchanged by a rename into it) with the moved
         // file inside. Both guards stay held through the rename and
         // through putting the tree back when repathing shares fails.
-        let _drive_guards = if rename_in_place {
+        let (drive_guards, held_conn) = if rename_in_place {
             let guards =
                 lock_move_drives(&db, &prepared.row.to_drive, Some(&prepared.row.from_drive));
+            // Hold the database lock from the final check below through
+            // the rename and the commit that follows it. Grant edits take
+            // the database lock without the drive lock, so releasing it
+            // between the check and the rename let a revocation (or a new
+            // grant) land in that gap and the rename commit against stale
+            // permissions.
+            let conn = match db.lock() {
+                Ok(conn) => conn,
+                Err(_) => return,
+            };
             // The queue-level check ran before the wait. A cancel that arrived
             // while this job waited for another writer must still stop the
             // rename.
             if cancel.load(Ordering::Relaxed) {
-                if let Ok(conn) = db.lock() {
-                    let _ = db::set_job_state(&conn, &prepared.row.id, "cancelled", "");
-                }
+                let _ = db::set_job_state(&conn, &prepared.row.id, "cancelled", "");
                 return;
             }
             // Recheck both permissions here, under the drive locks and
             // immediately before the rename below: the check at the top
             // of `run_job` ran before this job waited for the locks, so
             // a grant revoked during that wait must still stop the
-            // rename instead of letting it commit.
-            let staged = db.lock().map_err(|_| index_busy()).and_then(|conn| {
-                recheck_job_caps_for(&conn, &prepared.row, &prepared.row.from_path)
-                    .and_then(|()| refuse_staged_move(&conn, &prepared))
-            });
-            if let Err(e) = staged {
-                if let Ok(conn) = db.lock() {
-                    let _ =
-                        db::set_job_state(&conn, &prepared.row.id, "error", &plain_job_error(&e));
-                }
+            // rename instead of letting it commit. The guard holding
+            // `conn` stays alive in `held_conn` through the rename and
+            // through the grant repath (or the rollback) below.
+            if let Err(e) = recheck_job_caps_for(&conn, &prepared.row, &prepared.row.from_path)
+                .and_then(|()| refuse_staged_move(&conn, &prepared))
+            {
+                let _ = db::set_job_state(&conn, &prepared.row.id, "error", &plain_job_error(&e));
                 return;
             }
-            Some(guards)
+            (Some(guards), Some(conn))
         } else {
-            None
+            (None, None)
         };
         match files::try_rename_move(&prepared.src, &prepared.dest) {
             Ok(true) => {
-                if let Ok(conn) = db.lock() {
+                // Reuse the guard held since the final check when there is
+                // one (the rename-in-place path); a rename that landed
+                // without it still commits under a fresh lock here.
+                let fallback_conn;
+                let conn: &Connection = match held_conn.as_ref() {
+                    Some(guard) => guard,
+                    None => match db.lock() {
+                        Ok(guard) => {
+                            fallback_conn = Some(guard);
+                            fallback_conn.as_ref().expect("just stored")
+                        }
+                        Err(_) => {
+                            notify_job_photos(&photos, &prepared, true);
+                            return;
+                        }
+                    },
+                };
+                {
                     // A form's files folder and answers database follow it.
                     // Keep both roots: if the grant update below fails, the
                     // rollback must carry the companions back on these same
@@ -1485,53 +1507,122 @@ fn run_job(
                         )),
                         _ => None,
                     };
+                    // Record every companion standing at the source before
+                    // the forward move. Only a companion recorded here and
+                    // gone from the source afterwards was moved by this
+                    // job: a rollback may undo exactly those moves, never
+                    // whatever happens to stand at the destination (an
+                    // orphaned answers database there, left by some other
+                    // form, must not be pulled beside the restored source).
+                    let mut companion_candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
                     if let Some((from_root, to_root)) = roots.as_ref() {
-                        crate::api::forms::repath_form_files_named(
-                            from_root,
-                            &prepared.src,
-                            prepared.from_real.rsplit('/').next().unwrap_or(""),
-                            to_root,
-                            &prepared.dest,
-                            prepared.dest_rel.rsplit('/').next().unwrap_or(""),
-                        );
+                        if let (Some(src_dir), Some(dest_dir)) = (
+                            crate::api::forms::files_dir_for(from_root, &prepared.src),
+                            crate::api::forms::files_dir_for(to_root, &prepared.dest),
+                        ) {
+                            companion_candidates.push((src_dir, dest_dir));
+                        }
+                        if let (Some(src_db), Some(dest_db)) = (
+                            crate::api::forms::responses_db_for(from_root, &prepared.src),
+                            crate::api::forms::responses_db_for(to_root, &prepared.dest),
+                        ) {
+                            for suffix in ["", "-journal", "-wal", "-shm", ".bak"] {
+                                let mut src_sidecar = src_db.as_os_str().to_os_string();
+                                src_sidecar.push(suffix);
+                                let mut dest_sidecar = dest_db.as_os_str().to_os_string();
+                                dest_sidecar.push(suffix);
+                                companion_candidates.push((
+                                    PathBuf::from(src_sidecar),
+                                    PathBuf::from(dest_sidecar),
+                                ));
+                            }
+                        }
                     }
-                    // Shares follow the file: subject rows point at the new
-                    // drive/path before the job reports done.
-                    let new_rel = prepared.dest_rel.clone();
-                    if let Err(e) = repath_rows(&conn, &prepared, false).and_then(|()| {
-                        crate::access::repath_subjects_move(
-                            &conn,
-                            &prepared.row.from_drive,
-                            &prepared.row.from_path,
-                            &prepared.row.to_drive,
-                            &new_rel,
-                        )
-                    }) {
-                        let _ = repath_rows(&conn, &prepared, true);
-                        // The rename already landed but the share rows
-                        // still point at the source -- put the tree back so
-                        // they stay truthful, then report the failure.
-                        // The form companions moved to the destination
-                        // above must come back too, in reverse order:
-                        // moving only the document would strand the
-                        // answers and uploads beside a form that is no
-                        // longer there.
-                        if let Some((from_root, to_root)) = roots.as_ref() {
-                            crate::api::forms::repath_form_files_named(
-                                to_root,
-                                &prepared.dest,
-                                prepared.dest_rel.rsplit('/').next().unwrap_or(""),
+                    let present_before: Vec<bool> = companion_candidates
+                        .iter()
+                        .map(|(src_companion, _)| std::fs::symlink_metadata(src_companion).is_ok())
+                        .collect();
+                    let companion_result: Result<(), JobError> = match roots.as_ref() {
+                        Some((from_root, to_root)) => {
+                            crate::api::forms::repath_form_files_named_checked(
                                 from_root,
                                 &prepared.src,
                                 prepared.from_real.rsplit('/').next().unwrap_or(""),
-                            );
+                                to_root,
+                                &prepared.dest,
+                                prepared.dest_rel.rsplit('/').next().unwrap_or(""),
+                            )
+                            .map_err(JobError::Io)
+                        }
+                        None => Ok(()),
+                    };
+                    // Each successful companion move still standing at the
+                    // destination, as (destination, source) pairs in
+                    // forward order. A failed forward move leaves the
+                    // checked mover's own compensation in charge of what
+                    // it already returned; anything it could not return
+                    // is still standing here and is undone below.
+                    let moved_companions: Vec<(PathBuf, PathBuf)> = companion_candidates
+                        .iter()
+                        .zip(present_before.iter())
+                        .filter(|((src_companion, dest_companion), was_present)| {
+                            **was_present
+                                && std::fs::symlink_metadata(src_companion).is_err()
+                                && std::fs::symlink_metadata(dest_companion).is_ok()
+                        })
+                        .map(|((src_companion, dest_companion), _)| {
+                            (dest_companion.clone(), src_companion.clone())
+                        })
+                        .collect();
+                    // Shares follow the file: subject rows point at the new
+                    // drive/path before the job reports done.
+                    let new_rel = prepared.dest_rel.clone();
+                    // A companion move that failed stops the commit before
+                    // any grant row moves; the error propagates instead of
+                    // being logged and forgotten while the job reports
+                    // done with answers or uploads left at the source.
+                    let companion_error = companion_result.err();
+                    let grant_attempted = companion_error.is_none();
+                    let grant_error = if grant_attempted {
+                        repath_rows(conn, &prepared, false)
+                            .and_then(|()| {
+                                crate::access::repath_subjects_move(
+                                    conn,
+                                    &prepared.row.from_drive,
+                                    &prepared.row.from_path,
+                                    &prepared.row.to_drive,
+                                    &new_rel,
+                                )
+                            })
+                            .err()
+                            .map(JobError::Db)
+                    } else {
+                        None
+                    };
+                    if let Some(err) = companion_error.or(grant_error) {
+                        if grant_attempted {
+                            let _ = repath_rows(conn, &prepared, true);
+                        }
+                        // The rename already landed but the commit failed --
+                        // put the tree back so the share rows stay truthful,
+                        // then report the failure. The form companions this
+                        // job moved to the destination above must come back
+                        // too, in reverse order, and only those: moving only
+                        // the document would strand the answers and uploads
+                        // beside a form that is no longer there, while a
+                        // blind reverse repath would attach whatever stands
+                        // at the destination to the restored source.
+                        for (dest_companion, src_companion) in moved_companions.iter().rev() {
+                            if let Err(e) = files::rename_noreplace(dest_companion, src_companion) {
+                                tracing::warn!(error = %e, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed move");
+                            }
                         }
                         let _ = files::try_rename_move(&prepared.dest, &prepared.src);
                         let _ = db::set_job_state(
-                            &conn,
+                            conn,
                             &prepared.row.id,
                             "error",
-                            &plain_job_error(&JobError::Db(e)),
+                            &plain_job_error(&err),
                         );
                     } else {
                         // An item dragged out of trash loses its origin
@@ -1561,29 +1652,52 @@ fn run_job(
                 // before its first copied byte.
             }
             Err(FilesError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if let Ok(conn) = db.lock() {
-                    let _ = db::set_job_state(
-                        &conn,
-                        &prepared.row.id,
-                        "error",
-                        &plain_job_error(&JobError::Conflict),
-                    );
-                }
+                // Reuse the guard held since the final check when there is
+                // one; locking again on this thread would deadlock.
+                let fallback_conn;
+                let conn: &Connection = match held_conn.as_ref() {
+                    Some(guard) => guard,
+                    None => match db.lock() {
+                        Ok(guard) => {
+                            fallback_conn = Some(guard);
+                            fallback_conn.as_ref().expect("just stored")
+                        }
+                        Err(_) => return,
+                    },
+                };
+                let _ = db::set_job_state(
+                    conn,
+                    &prepared.row.id,
+                    "error",
+                    &plain_job_error(&JobError::Conflict),
+                );
                 return;
             }
             Err(e) => {
-                if let Ok(conn) = db.lock() {
-                    let _ = db::set_job_state(
-                        &conn,
-                        &prepared.row.id,
-                        "error",
-                        &plain_job_error(&JobError::from(e)),
-                    );
-                }
+                let fallback_conn;
+                let conn: &Connection = match held_conn.as_ref() {
+                    Some(guard) => guard,
+                    None => match db.lock() {
+                        Ok(guard) => {
+                            fallback_conn = Some(guard);
+                            fallback_conn.as_ref().expect("just stored")
+                        }
+                        Err(_) => return,
+                    },
+                };
+                let _ = db::set_job_state(
+                    conn,
+                    &prepared.row.id,
+                    "error",
+                    &plain_job_error(&JobError::from(e)),
+                );
                 return;
             }
         }
-        drop(_drive_guards);
+        // The cross-device fall-through re-acquires both locks below:
+        // release the database guard first, the drive guards after it.
+        drop(held_conn);
+        drop(drive_guards);
     }
 
     let mut st = CopyState {
@@ -1749,6 +1863,14 @@ fn run_job(
             if cancel.load(Ordering::Relaxed) {
                 return Err(cancelled_error());
             }
+            // Final authorization, under the database lock held from here
+            // through the repath and the source trash below. The companion
+            // refresh above released the database lock, so a grant revoked
+            // while it ran must still stop this commit; and grant edits,
+            // which take only the database lock, cannot land between this
+            // check and the commit while this guard is held.
+            recheck_job_caps_for(&conn, &prepared.row, &prepared.row.from_path)?;
+            refuse_staged_move(&conn, &prepared)?;
             // Retarget the subject rows to the destination BEFORE trashing
             // the source — delete_to_trash revokes whatever still points at
             // the old path, so shares must already live at the new one.

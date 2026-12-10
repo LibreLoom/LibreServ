@@ -48,7 +48,7 @@ async fn handle_dav_wild(
 }
 
 async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::response::Response {
-    let user = match require_dav_user(&state, &req) {
+    let mut user = match require_dav_user(&state, &req) {
         Ok(user) => user,
         Err(err) => return err.into_response(),
     };
@@ -86,6 +86,17 @@ async fn handle_dav_inner(state: AppState, id: String, req: Request) -> axum::re
     } else {
         None
     };
+    // The identity above was captured before the wait for the drive lock.
+    // A token revoked (or a role demoted) while this request queued must
+    // not ride into the handler on that stale identity, so revalidate the
+    // credentials now, after the lock is held and before the handler is
+    // built from them. Reads never waited, so their capture is still fresh.
+    if mutating {
+        user = match require_dav_user(&state, &req) {
+            Ok(user) => user,
+            Err(err) => return err.into_response(),
+        };
+    }
     let (handler, writes, copy_fs) = match dav_handler_for(&state, &id, user, copy, &method) {
         Ok(pair) => pair,
         Err(err) => return err.into_response(),
@@ -991,12 +1002,17 @@ mod tests {
 
         request.abort();
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut request).await;
-        assert!(
-            state.db.drive_lock("photos").try_lock_owned().is_err(),
-            "the detached task still holds the drive lock after the request future is dropped"
-        );
+        // Capture the result and release the body stream before asserting:
+        // if the guard had dropped early, an assertion panic here would
+        // leave the block_in_place task parked on a body that never
+        // arrives, and the runtime would wait for it instead of failing.
+        let lock_held = state.db.drive_lock("photos").try_lock_owned().is_err();
 
         notify.notify_one();
+        assert!(
+            lock_held,
+            "the detached task still holds the drive lock after the request future is dropped"
+        );
         let mut landed = false;
         for _ in 0..250 {
             if std::fs::read(mount.path().join("new.txt")).is_ok_and(|b| b == b"data") {
