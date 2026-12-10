@@ -575,6 +575,143 @@ pub fn repath_form_files_named_checked(
     Ok(())
 }
 
+/// [`repath_form_files_named_checked`] for an ordinary rename or move, where
+/// the destination name has never belonged to this form: every companion
+/// path at the destination must be free before anything moves, even when
+/// the source companion is absent. An orphaned answers database or uploads
+/// folder standing at the destination is not this form's, and letting the
+/// rename commit would attach it. The trash-repair callers of the checked
+/// mover keep its replay meaning (a companion already landed at the
+/// destination is success there); this strict form has no replay caller.
+///
+/// Returns each companion this call renamed as a `(destination, source)`
+/// pair in forward order, so the caller can return exactly those entries
+/// if a later commit step fails. Compensation inside this call removes a
+/// pair from the record when it puts the companion back; a companion it
+/// could not return stays recorded.
+pub fn repath_form_files_named_checked_strict_recording(
+    from_root: &FsPath,
+    from: &FsPath,
+    from_name: &str,
+    to_root: &FsPath,
+    to: &FsPath,
+    to_name: &str,
+) -> (Vec<(PathBuf, PathBuf)>, std::io::Result<()>) {
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    if !is_form_path(from_name) {
+        return (moved, Ok(()));
+    }
+    let (from_folder, to_folder) = form_folder_names(from, from_name, to, to_name);
+    let lock = form_write_lock(from);
+    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    // A pair whose two paths are the same spelling apart from case names
+    // one entry on a case-insensitive drive (a capitals-only rename): the
+    // companion is already beside the renamed form under its new spelling,
+    // so there is nothing to refuse and nothing to move.
+    let same_entry_spelling = |a: &FsPath, b: &FsPath| {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    };
+    let uploads_pair = match (
+        files_dir_named(from_root, from, &from_folder),
+        files_dir_named(to_root, to, &to_folder),
+    ) {
+        (Some(a), Some(b)) if a != b && !same_entry_spelling(&a, &b) => Some((a, b)),
+        _ => None,
+    };
+    let mut db_pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    if let (Some(a), Some(b)) = (
+        store::db_path_for_root(from_root, from),
+        store::db_path_for_root(to_root, to),
+    ) {
+        for suffix in ["", "-journal", "-wal", "-shm", ".bak"] {
+            let mut src = a.as_os_str().to_os_string();
+            src.push(suffix);
+            let src = PathBuf::from(src);
+            let mut dest = b.as_os_str().to_os_string();
+            dest.push(suffix);
+            let dest = PathBuf::from(dest);
+            if src != dest && !same_entry_spelling(&src, &dest) {
+                db_pairs.push((src, dest));
+            }
+        }
+    }
+    // Refuse before anything moves when any destination companion path is
+    // already taken, whatever the source holds.
+    let dest_taken = |pair: &(PathBuf, PathBuf)| -> std::io::Result<bool> {
+        match std::fs::symlink_metadata(&pair.1) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    for pair in uploads_pair.iter().chain(db_pairs.iter()) {
+        match dest_taken(pair) {
+            Ok(true) => {
+                return (
+                    moved,
+                    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
+                );
+            }
+            Ok(false) => {}
+            Err(e) => return (moved, Err(e)),
+        }
+    }
+    // Move the uploads folder first, then each answers sidecar, undoing
+    // every landed rename in reverse order when a later step fails.
+    let mut failure: Option<std::io::Error> = None;
+    if let Some((src, dest)) = &uploads_pair {
+        match std::fs::symlink_metadata(src) {
+            Ok(_) => match crate::files::rename_noreplace(src, dest) {
+                Ok(()) => moved.push((dest.clone(), src.clone())),
+                Err(e) => failure = Some(e),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => failure = Some(e),
+        }
+    }
+    if failure.is_none() {
+        #[cfg(test)]
+        if TEST_FORM_SIDECAR_FAILURES
+            .lock()
+            .unwrap()
+            .contains(&from.to_string_lossy().into_owned())
+        {
+            failure = Some(std::io::Error::other("test form sidecar move failure"));
+        }
+    }
+    if failure.is_none() {
+        for (src, dest) in &db_pairs {
+            match std::fs::symlink_metadata(src) {
+                Ok(_) => match crate::files::rename_noreplace(src, dest) {
+                    Ok(()) => moved.push((dest.clone(), src.clone())),
+                    Err(e) => {
+                        failure = Some(e);
+                        break;
+                    }
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(e) = failure {
+        let mut stranded: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for (dest, src) in moved.into_iter().rev() {
+            if let Err(undo) = crate::files::rename_noreplace(&dest, &src) {
+                tracing::warn!(error = %undo, from = %dest.display(), to = %src.display(), "could not return a form companion after a failed rename");
+                stranded.push((dest, src));
+            }
+        }
+        stranded.reverse();
+        return (stranded, Err(e));
+    }
+    (moved, Ok(()))
+}
+
 /// A form file is being deleted for good: remove its files folder, answers
 /// file, and every numbered answers segment so they don't keep using drive
 /// space. No-op for non-forms.

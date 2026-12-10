@@ -10492,6 +10492,195 @@ fn a_staged_form_blocks_ordinary_renames_and_moves() {
     files::rename(&conn, "photos", "note.txt", "moved.txt").unwrap();
 }
 
+/// Insert a path link and refuse every later link update, so a rename's
+/// grant repath fails partway through (after the member rows moved).
+fn insert_link_and_fail_its_repath(conn: &rusqlite::Connection, id: &str, path: &str) {
+    let owner = crate::db::get_user_by_username(conn, "max")
+        .unwrap()
+        .unwrap();
+    crate::db::insert_access_link(
+        conn,
+        &crate::db::AccessLinkRow {
+            id: id.to_string(),
+            token_hash: format!("hash-{id}"),
+            token: String::new(),
+            subject_kind: crate::access::KIND_PATH.to_string(),
+            drive_id: "photos".to_string(),
+            path: path.to_string(),
+            album_id: String::new(),
+            caps: crate::access::CAP_VIEW,
+            password_hash: String::new(),
+            expires_at: None,
+            created_by: owner.id,
+            created_at: 1,
+        },
+    )
+    .unwrap();
+    conn.execute(
+        "CREATE TRIGGER fail_link_repath BEFORE UPDATE ON access_links \
+         BEGIN SELECT RAISE(ABORT, 'forced link failure'); END",
+        [],
+    )
+    .unwrap();
+}
+
+/// An ordinary rename of a form that was never responded to has no
+/// companions of its own to move, but orphaned answers and uploads
+/// standing at the new name must still refuse it: committing would
+/// attach them to this form. The document stays put and the orphans are
+/// left exactly as they stood.
+#[test]
+fn an_ordinary_rename_refuses_orphaned_form_companions() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    let dest_form = mount.path().join("forms/party.lunaform");
+    let orphan_db = crate::api::forms::responses_db_for(mount.path(), &dest_form).unwrap();
+    std::fs::write(&orphan_db, b"orphan answers").unwrap();
+    let orphan_uploads = crate::api::forms::files_dir_for(mount.path(), &dest_form).unwrap();
+    std::fs::create_dir_all(&orphan_uploads).unwrap();
+    std::fs::write(orphan_uploads.join("orphan.txt"), b"orphan upload").unwrap();
+    let src_db = crate::api::forms::responses_db_for(mount.path(), &form).unwrap();
+    let src_uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    assert!(
+        !src_db.exists() && !src_uploads.exists(),
+        "the source form was never responded to and has no uploads"
+    );
+
+    let refused = |conn: &rusqlite::Connection| {
+        matches!(
+            files::rename(conn, "photos", "forms/rsvp.lunaform", "party.lunaform"),
+            Err(FilesError::Io(ref io)) if io.kind() == std::io::ErrorKind::AlreadyExists
+        )
+    };
+    assert!(
+        refused(&conn),
+        "the occupied destination refuses the rename"
+    );
+    assert!(form.exists(), "the form stayed put");
+    assert!(!dest_form.exists(), "no form landed beside the orphans");
+    assert_eq!(std::fs::read(&orphan_db).unwrap(), b"orphan answers");
+    assert_eq!(
+        std::fs::read(orphan_uploads.join("orphan.txt")).unwrap(),
+        b"orphan upload"
+    );
+
+    // With only the answers orphan left, the rename still refuses.
+    std::fs::remove_dir_all(&orphan_uploads).unwrap();
+    assert!(
+        refused(&conn),
+        "the orphaned answers alone refuse the rename"
+    );
+    assert!(form.exists(), "the form stayed put again");
+    assert_eq!(std::fs::read(&orphan_db).unwrap(), b"orphan answers");
+
+    // Both destination companion paths free: the rename lands and, the
+    // source having none, no companions appear at the new name.
+    std::fs::remove_file(&orphan_db).unwrap();
+    files::rename(&conn, "photos", "forms/rsvp.lunaform", "party.lunaform").unwrap();
+    assert!(
+        dest_form.exists(),
+        "the form renamed once the orphans were gone"
+    );
+    assert!(!form.exists());
+    assert!(!src_db.exists() && !src_uploads.exists());
+}
+
+/// When the grant repath behind an ordinary rename fails, its savepoint
+/// restores the old grant rows: the document and companions must go back
+/// to the old path those rows still describe, not stay at the new name.
+#[test]
+fn a_rename_whose_grant_repath_fails_puts_the_form_and_companions_back() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    let form = mount.path().join("forms/rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let answers = crate::api::forms::responses_db_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"answers").unwrap();
+    let uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("note.txt"), b"upload").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    insert_link_and_fail_its_repath(&conn, "link-rename", "forms/rsvp.lunaform");
+
+    let result = files::rename(&conn, "photos", "forms/rsvp.lunaform", "party.lunaform");
+    assert!(
+        matches!(result, Err(FilesError::Db(_))),
+        "the refused grant repath fails the rename: {result:?}"
+    );
+
+    let dest_form = mount.path().join("forms/party.lunaform");
+    assert!(form.exists(), "the document went back to the old name");
+    assert!(!dest_form.exists(), "nothing stayed at the new name");
+    assert_eq!(
+        std::fs::read(&answers).unwrap(),
+        b"answers",
+        "the answers went back with the form"
+    );
+    assert_eq!(
+        std::fs::read(uploads.join("note.txt")).unwrap(),
+        b"upload",
+        "the uploads went back with the form"
+    );
+    let dest_answers = crate::api::forms::responses_db_for(mount.path(), &dest_form).unwrap();
+    let dest_uploads = crate::api::forms::files_dir_for(mount.path(), &dest_form).unwrap();
+    assert!(!dest_answers.exists() && !dest_uploads.exists());
+    let link = crate::db::get_access_link(&conn, "link-rename")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        link.path, "forms/rsvp.lunaform",
+        "the grant stayed at the old path"
+    );
+}
+
+/// The same rollback covers a private item: its row was repathed to the
+/// new name before the grant repath refused, so the row (and the form
+/// inside the folder) must be back at the old name afterwards.
+#[test]
+fn a_rename_whose_grant_repath_fails_puts_a_private_folder_back() {
+    let mount = tempfile::tempdir().unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let conn = state.db.lock().unwrap();
+    files::mkdir_as(&conn, "photos", "Mine", Some("alice")).unwrap();
+    files::create(&conn, "photos", "Mine/rsvp.lunaform").unwrap();
+    let form = mount
+        .path()
+        .join(crate::private::disk_rel(mount.path(), "Mine/rsvp.lunaform"));
+    let answers = crate::api::forms::responses_db_for(mount.path(), &form).unwrap();
+    std::fs::write(&answers, b"answers").unwrap();
+    let uploads = crate::api::forms::files_dir_for(mount.path(), &form).unwrap();
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("note.txt"), b"upload").unwrap();
+    insert_link_and_fail_its_repath(&conn, "link-private-rename", "Mine");
+
+    let result = files::rename(&conn, "photos", "Mine", "Mine2");
+    assert!(
+        matches!(result, Err(FilesError::Db(_))),
+        "the refused grant repath fails the rename: {result:?}"
+    );
+    assert_eq!(
+        crate::private::item_at(mount.path(), "Mine").map(|i| i.owner),
+        Some("alice".to_string()),
+        "the private row went back to the old name"
+    );
+    assert!(
+        crate::private::item_at(mount.path(), "Mine2").is_none(),
+        "no private row stayed at the new name"
+    );
+    assert!(form.exists(), "the form inside stayed under the old folder");
+    assert_eq!(std::fs::read(&answers).unwrap(), b"answers");
+    assert_eq!(std::fs::read(uploads.join("note.txt")).unwrap(), b"upload");
+    let link = crate::db::get_access_link(&conn, "link-private-rename")
+        .unwrap()
+        .unwrap();
+    assert_eq!(link.path, "Mine", "the grant stayed at the old path");
+}
+
 /// The editor resolves the form through a canonical path. A query that spells
 /// the same path with `./` must hit the staging guard as well, or the save
 /// would install answers the replay then treats as a racing copy.
@@ -11102,6 +11291,212 @@ fn same_fs_cross_drive_test_app() -> (tempfile::TempDir, axum::Router, crate::Ap
         ))
         .with_state(state.clone());
     (dir, app, state)
+}
+
+/// A cross-drive move of a form with no companions of its own stages
+/// none, so publication must check every destination companion path:
+/// orphaned answers and uploads at the destination refuse the move
+/// before the document lands, the orphans survive, and the source is
+/// never trashed for a copy that did not happen.
+#[tokio::test]
+async fn a_cross_drive_move_without_companions_refuses_orphaned_destination_companions() {
+    let Some((dir_a, dir_b, app, _state)) = cross_fs_test_app() else {
+        eprintln!("skip: no distinct /dev/shm filesystem for EXDEV test");
+        return;
+    };
+    let root_a = dir_a.path().join("a");
+    let root_b = dir_b.path().join("b");
+    let form = root_a.join("rsvp.lunaform");
+    std::fs::write(&form, b"{}").unwrap();
+    let src_answers = crate::api::forms::responses_db_for(&root_a, &form).unwrap();
+    let src_uploads = crate::api::forms::files_dir_for(&root_a, &form).unwrap();
+    assert!(
+        !src_answers.exists() && !src_uploads.exists(),
+        "the source form has no companions to stage"
+    );
+    let dest = root_b.join("rsvp.lunaform");
+    let orphan_answers = crate::api::forms::responses_db_for(&root_b, &dest).unwrap();
+    std::fs::write(&orphan_answers, b"orphan answers").unwrap();
+    let orphan_uploads = crate::api::forms::files_dir_for(&root_b, &dest).unwrap();
+    std::fs::create_dir_all(&orphan_uploads).unwrap();
+    std::fs::write(orphan_uploads.join("orphan.txt"), b"orphan upload").unwrap();
+    let (cookie, csrf) = admin_cookie(&app).await;
+
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "a",
+                "from_path": "rsvp.lunaform",
+                "to_drive": "b",
+                "to_path": "",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut final_state = String::new();
+    for _ in 0..200 {
+        let res = call(
+            &app,
+            json_req(
+                Method::GET,
+                &format!("/api/v1/jobs/{id}"),
+                "",
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        final_state = v["state"].as_str().unwrap_or("").to_string();
+        if final_state != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        final_state, "error",
+        "the occupied destination refuses the move"
+    );
+    assert!(form.exists(), "the source form was never trashed");
+    assert!(!src_answers.exists() && !src_uploads.exists());
+    assert!(!dest.exists(), "no form landed beside the orphans");
+    assert_eq!(
+        std::fs::read(&orphan_answers).unwrap(),
+        b"orphan answers",
+        "the orphan answers were not deleted by the refresh"
+    );
+    assert_eq!(
+        std::fs::read(orphan_uploads.join("orphan.txt")).unwrap(),
+        b"orphan upload",
+        "the orphan uploads were not deleted by the refresh"
+    );
+}
+
+/// A queued move whose destination drive remounts while it waits for
+/// the drive lock, leaving the requested folder missing at the new
+/// mount, aborts instead of publishing at the old mount and trashing
+/// the source at its current path.
+#[tokio::test]
+async fn a_queued_move_aborts_when_its_destination_folder_vanishes_at_the_new_mount() {
+    let old_mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(old_mount.path().join("inbox")).unwrap();
+    std::fs::write(old_mount.path().join("note.txt"), b"old mount").unwrap();
+    let new_mount = tempfile::tempdir().unwrap();
+    std::fs::write(new_mount.path().join("note.txt"), b"new mount").unwrap();
+    {
+        let prefix = luna_core::marker::pick_prefix(new_mount.path()).unwrap();
+        crate::drives::drive_db::create(
+            new_mount.path(),
+            &luna_core::marker::Marker::new("photos", "Photos"),
+            &prefix,
+        )
+        .unwrap();
+    }
+    let (_dir, app, state) = test_app_with_state(old_mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+    // Hold the drive lock so the job waits before it resolves its paths.
+    let drive_guard = state.db.drive_lock("photos").lock_owned().await;
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/jobs",
+            &serde_json::json!({
+                "kind": "move",
+                "from_drive": "photos",
+                "from_path": "note.txt",
+                "to_drive": "photos",
+                "to_path": "inbox",
+            })
+            .to_string(),
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    {
+        let conn = state.db.lock().unwrap();
+        conn.execute(
+            "UPDATE drives SET mount_point = ?1 WHERE id = 'photos'",
+            [new_mount.path().to_str().unwrap()],
+        )
+        .unwrap();
+    }
+    drop(drive_guard);
+
+    let mut final_state = String::new();
+    for _ in 0..200 {
+        let res = call(
+            &app,
+            json_req(
+                Method::GET,
+                &format!("/api/v1/jobs/{id}"),
+                "",
+                Some(&cookie),
+                Some(&csrf),
+            ),
+        )
+        .await;
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        final_state = v["state"].as_str().unwrap_or("").to_string();
+        if final_state != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        final_state, "error",
+        "the move aborts when its destination folder is missing at the new mount"
+    );
+    assert_eq!(
+        std::fs::read(new_mount.path().join("note.txt")).unwrap(),
+        b"new mount",
+        "the source at the current mount was never trashed"
+    );
+    assert_eq!(
+        std::fs::read(old_mount.path().join("note.txt")).unwrap(),
+        b"old mount",
+        "the old mount's file was never touched"
+    );
+    assert!(
+        !old_mount.path().join("inbox/note.txt").exists(),
+        "nothing was published at the old mount"
+    );
+    assert!(
+        !new_mount.path().join("inbox").exists(),
+        "no destination folder was invented at the new mount"
+    );
 }
 
 /// Refusing a cross-drive move at commit must not leave the copied answers and

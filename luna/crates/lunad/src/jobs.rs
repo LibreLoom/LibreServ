@@ -957,6 +957,7 @@ fn install_dest_file_claimed(
     also_drive: Option<&str>,
     tmp: &Path,
     dest: &Path,
+    to_root: &Path,
     staged_identity: Option<(u64, u64)>,
     companions: StagedFormCompanions,
     cancel: &AtomicBool,
@@ -993,17 +994,49 @@ fn install_dest_file_claimed(
         let _ = std::fs::remove_file(tmp);
         return Err(cancelled_error());
     }
-    let companion_target_taken = [&companions.db, &companions.uploads]
-        .iter()
-        .any(|companion| {
-            companion
-                .as_ref()
-                .is_some_and(|(_, target, _)| std::fs::symlink_metadata(target).is_ok())
-        });
-    if companion_target_taken {
-        companions.discard();
-        let _ = std::fs::remove_file(tmp);
-        return Err(JobError::Conflict);
+    // Every companion path the destination form will own must be free, not
+    // only the ones this job staged: a form with no source companions
+    // stages none, and an orphan standing at the destination answers or
+    // uploads path would otherwise be attached to the published document
+    // (and later deleted by the commit-time refresh that mirrors the
+    // source). The answers sidecars are companion paths too.
+    let mut companion_paths: Vec<PathBuf> = Vec::new();
+    if is_form {
+        if let Some(db_path) = crate::api::forms::responses_db_for(to_root, dest)
+            .or_else(|| crate::api::forms::store::db_path_for(dest))
+        {
+            for suffix in ["", "-journal", "-wal", "-shm", ".bak"] {
+                let mut sidecar = db_path.as_os_str().to_os_string();
+                sidecar.push(suffix);
+                companion_paths.push(PathBuf::from(sidecar));
+            }
+        }
+        if let Some(uploads) = crate::api::forms::files_dir_for(to_root, dest) {
+            companion_paths.push(uploads);
+        }
+    }
+    if let Some((_, target, _)) = &companions.db {
+        companion_paths.push(target.clone());
+    }
+    if let Some((_, target, _)) = &companions.uploads {
+        companion_paths.push(target.clone());
+    }
+    companion_paths.sort();
+    companion_paths.dedup();
+    for companion_path in &companion_paths {
+        match companion_dest_taken(companion_path) {
+            Ok(true) => {
+                companions.discard();
+                let _ = std::fs::remove_file(tmp);
+                return Err(JobError::Conflict);
+            }
+            Ok(false) => {}
+            Err(e) => {
+                companions.discard();
+                let _ = std::fs::remove_file(tmp);
+                return Err(JobError::Io(e));
+            }
+        }
     }
     if let Err(e) = files::install_temp(tmp, dest, false) {
         companions.discard();
@@ -1175,7 +1208,7 @@ struct CopyState<'a> {
     /// whose published destination was replaced) removes exactly its
     /// own rows by id.
     created_private_ids: Vec<String>,
-    job_id: &'a str,
+    job_id: String,
     total: u64,
     cancel: &'a AtomicBool,
     /// Companions this job copied for forms at the destination.
@@ -1473,6 +1506,22 @@ fn drop_form_companion_record(st: &mut CopyState<'_>, is_db: bool, path: &Path) 
     }
 }
 
+/// Whether the companion at `path` is still the exact entry this job
+/// published there, by the identity recorded when it landed. An entry this
+/// job never recorded, or one a later writer replaced under it, is not
+/// this job's to delete: the refresh below must refuse instead of
+/// removing answers or uploads that belong to someone else.
+fn job_owns_companion(st: &CopyState<'_>, path: &Path, is_db: bool) -> bool {
+    st.form_companions.iter().any(|companion| match companion {
+        FormCompanion::Db { db, identity } => {
+            is_db && db == path && companion_is_ours(*identity, path)
+        }
+        FormCompanion::Uploads { dir, identity } => {
+            !is_db && dir == path && companion_is_ours(*identity, path)
+        }
+    })
+}
+
 /// Re-snapshot every copied form's companions at commit time, replacing
 /// the copy-time snapshot at the destination. A submission accepted on
 /// the source after the copy took its snapshot would otherwise be
@@ -1482,7 +1531,11 @@ fn drop_form_companion_record(st: &mut CopyState<'_>, is_db: bool, path: &Path) 
 /// destination forms' publication locks, and this refresh takes each
 /// destination form's write lock before replacing its companions, so
 /// no writer can interleave. A companion the source no longer has is
-/// removed at the destination, mirroring the source exactly.
+/// removed at the destination only when this job published it there,
+/// mirroring the source exactly for this job's own copy: whatever stands
+/// at a destination companion path that this job never recorded is not
+/// deleted, and the refresh refuses instead, so a pre-existing orphan is
+/// never destroyed to make room for the refreshed snapshot.
 fn refresh_form_companions(ctx: &CopyCtx<'_>, st: &mut CopyState<'_>) -> Result<(), JobError> {
     let mut pairs = st.source_forms.clone();
     pairs.sort();
@@ -1508,6 +1561,9 @@ fn refresh_form_companions(ctx: &CopyCtx<'_>, st: &mut CopyState<'_>) -> Result<
         let install = (|| -> Result<(), JobError> {
             if let Some((staged_db, target, identity)) = &staged.db {
                 if std::fs::symlink_metadata(target).is_ok() {
+                    if !job_owns_companion(st, target, true) {
+                        return Err(JobError::Conflict);
+                    }
                     crate::api::forms::store::remove_db_files(target);
                 }
                 files::rename_noreplace(staged_db, target).map_err(JobError::Io)?;
@@ -1520,12 +1576,18 @@ fn refresh_form_companions(ctx: &CopyCtx<'_>, st: &mut CopyState<'_>) -> Result<
                 );
             } else if let Some(target) = crate::api::forms::responses_db_for(&ctx.to_root, dest) {
                 if std::fs::symlink_metadata(&target).is_ok() {
+                    if !job_owns_companion(st, &target, true) {
+                        return Err(JobError::Conflict);
+                    }
                     crate::api::forms::store::remove_db_files(&target);
                 }
                 drop_form_companion_record(st, true, &target);
             }
             if let Some((staged_dir, target, identity)) = &staged.uploads {
                 if std::fs::symlink_metadata(target).is_ok() {
+                    if !job_owns_companion(st, target, false) {
+                        return Err(JobError::Conflict);
+                    }
                     let _ = std::fs::remove_dir_all(target);
                 }
                 files::rename_noreplace(staged_dir, target).map_err(JobError::Io)?;
@@ -1538,6 +1600,9 @@ fn refresh_form_companions(ctx: &CopyCtx<'_>, st: &mut CopyState<'_>) -> Result<
                 );
             } else if let Some(target) = crate::api::forms::files_dir_for(&ctx.to_root, dest) {
                 if std::fs::symlink_metadata(&target).is_ok() {
+                    if !job_owns_companion(st, &target, false) {
+                        return Err(JobError::Conflict);
+                    }
                     let _ = std::fs::remove_dir_all(&target);
                 }
                 drop_form_companion_record(st, false, &target);
@@ -1722,10 +1787,25 @@ fn run_job(
         // re-resolved paths replace the captured ones for the rename,
         // for the form companions, for putting the tree back, and for
         // the copy-then-trash fall-through. A source or destination
-        // folder that no longer resolves falls through to that path
-        // with the captured paths, which reports the failure there.
-        let resolved = resolve_rename_move_paths(&conn, &prepared).ok();
-        if let Some((src, dest, from_root, to_root)) = resolved {
+        // folder that no longer resolves at the current mount aborts the
+        // job here: falling through to the copy with the captured paths
+        // would publish at the old mount (still writable) and then trash
+        // the source at its current path, stranding the copy on a drive
+        // Luna no longer knows by that mount. The copy path below
+        // re-resolves again under its own locks for the same reason.
+        let (src, dest, from_root, to_root) = match resolve_rename_move_paths(&conn, &prepared) {
+            Ok(resolved) => resolved,
+            Err(e) => {
+                let _ = db::set_job_state(
+                    &conn,
+                    &prepared.row.id,
+                    "error",
+                    &plain_job_error(&JobError::from(e)),
+                );
+                return;
+            }
+        };
+        {
             prepared.src = src.clone();
             prepared.dest = dest.clone();
             // A move whose device check on the re-resolved paths
@@ -1912,7 +1992,7 @@ fn run_job(
         form_guards: Vec::new(),
         form_paths: Vec::new(),
         created_private_ids: Vec::new(),
-        job_id: &prepared.row.id,
+        job_id: prepared.row.id.clone(),
         total: prepared.total,
         cancel: &cancel,
         form_companions: Vec::new(),
@@ -1930,7 +2010,7 @@ fn run_job(
                 "cancelled",
             )));
         }
-        let ctx = {
+        let mut ctx = {
             let conn = db
                 .lock()
                 .map_err(|_| JobError::Db(anyhow::anyhow!("db busy")))?;
@@ -1970,6 +2050,27 @@ fn run_job(
             if cancel.load(Ordering::Relaxed) {
                 return Err(cancelled_error());
             }
+            // Re-resolve both paths under the drive locks this copy runs
+            // under, from the drive rows as they stand now. The paths in
+            // `prepared` (and the ctx roots above) predate the wait for
+            // these locks: a mount that changed during that wait would
+            // leave the copy reading and publishing at the old mount,
+            // still writable, while the commit below trashes the source
+            // at its current path. Abort instead when either path no
+            // longer resolves at the current mount, so nothing is copied
+            // and the source is never trashed for a copy Luna published
+            // somewhere it no longer looks.
+            let conn = db
+                .lock()
+                .map_err(|_| JobError::Db(anyhow::anyhow!("db busy")))?;
+            let (src, dest, from_root, to_root) =
+                resolve_rename_move_paths(&conn, &prepared).map_err(JobError::Files)?;
+            prepared.src = src;
+            prepared.dest = dest;
+            st.final_dest = prepared.dest.clone();
+            ctx.src_root = from_root;
+            ctx.to_root = to_root;
+            ctx.to_prefix = crate::private::prefix_of(&ctx.to_root);
         }
         if let Some((owner, id)) = &prepared.private_root {
             crate::private::create_with_id(&ctx.to_root, &prepared.dest_rel, owner, id)
@@ -2612,7 +2713,7 @@ fn copy_node(
             && let Ok(conn) = ctx.db.lock()
         {
             st.last_progress = std::time::Instant::now();
-            let _ = db::update_job_progress(&conn, st.job_id, st.done, st.total);
+            let _ = db::update_job_progress(&conn, &st.job_id, st.done, st.total);
         }
     }
     if st.cancel.load(Ordering::Relaxed) {
@@ -2658,6 +2759,7 @@ fn copy_node(
                 .then_some(ctx.row.from_drive.as_str()),
             &tmp,
             dest,
+            &ctx.to_root,
             staged_identity,
             companions,
             st.cancel,
@@ -3326,6 +3428,7 @@ mod rollback_tests {
             None,
             &tmp,
             &dest,
+            dir.path(),
             staged_identity,
             StagedFormCompanions::default(),
             &AtomicBool::new(false),
@@ -3665,7 +3768,7 @@ mod rollback_tests {
                 form_guards: Vec::new(),
                 form_paths: Vec::new(),
                 created_private_ids: Vec::new(),
-                job_id: "j-refresh",
+                job_id: "j-refresh".to_string(),
                 total: 0,
                 cancel,
                 form_companions: Vec::new(),
@@ -3692,6 +3795,123 @@ mod rollback_tests {
         );
     }
 
+    /// The commit-time refresh mirrors the source exactly only for
+    /// companions this job published. With no source companions and no
+    /// companion recorded for the destination, standing answers and
+    /// uploads there are not deleted to mirror the source: the refresh
+    /// refuses and both survive. Companions recorded with the identity
+    /// this job wrote are still removed, as before.
+    #[test]
+    fn a_companion_refresh_never_deletes_companions_it_did_not_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(crate::Db::new(
+            db::open(&dir.path().join("luna.db")).unwrap(),
+        ));
+        let src_root = dir.path().join("a");
+        let to_root = dir.path().join("b");
+        adopt_test_root(&src_root);
+        adopt_test_root(&to_root);
+        let src = src_root.join("form.lunaform");
+        let dest = to_root.join("form.lunaform");
+        std::fs::write(&src, b"{}").unwrap();
+        std::fs::write(&dest, b"{}").unwrap();
+        let row = JobRow {
+            id: "j-refresh-owned".into(),
+            kind: "move".into(),
+            state: "running".into(),
+            from_drive: "a".into(),
+            from_path: "form.lunaform".into(),
+            to_drive: "b".into(),
+            to_path: String::new(),
+            progress: 0,
+            total: 0,
+            error: String::new(),
+            user_id: "user-1".into(),
+            from_private: false,
+            to_private: false,
+        };
+        let ctx = CopyCtx {
+            db: &db,
+            row: &row,
+            src_root: src_root.clone(),
+            to_root: to_root.clone(),
+            to_prefix: None,
+        };
+        let dest_db = crate::api::forms::responses_db_for(&to_root, &dest).unwrap();
+        let dest_uploads = crate::api::forms::files_dir_for(&to_root, &dest).unwrap();
+        std::fs::write(&dest_db, b"orphan answers").unwrap();
+        std::fs::create_dir_all(&dest_uploads).unwrap();
+        std::fs::write(dest_uploads.join("orphan.txt"), b"orphan upload").unwrap();
+        let cancel = AtomicBool::new(false);
+        let make_state = |companions: Vec<FormCompanion>| CopyState {
+            done: 0,
+            owned_dest: false,
+            owned_dest_identity: None,
+            final_dest: dest.clone(),
+            staging_root: None,
+            staging_identity: None,
+            dest_guard: None,
+            source_guard: None,
+            source_forms: vec![(src.clone(), dest.clone())],
+            form_guards: Vec::new(),
+            form_paths: Vec::new(),
+            created_private_ids: Vec::new(),
+            job_id: "j-refresh-owned".to_string(),
+            total: 0,
+            cancel: &cancel,
+            form_companions: companions,
+            last_progress: std::time::Instant::now(),
+        };
+
+        // Nothing recorded: the answers refuse first, then (with the
+        // answers gone) the uploads refuse on their own.
+        let mut st = make_state(Vec::new());
+        let refused = refresh_form_companions(&ctx, &mut st);
+        assert!(
+            matches!(refused, Err(JobError::Conflict)),
+            "an unowned answers database refuses the refresh: {refused:?}"
+        );
+        assert_eq!(std::fs::read(&dest_db).unwrap(), b"orphan answers");
+        assert_eq!(
+            std::fs::read(dest_uploads.join("orphan.txt")).unwrap(),
+            b"orphan upload"
+        );
+        std::fs::remove_file(&dest_db).unwrap();
+        let mut st = make_state(Vec::new());
+        let refused = refresh_form_companions(&ctx, &mut st);
+        assert!(
+            matches!(refused, Err(JobError::Conflict)),
+            "an unowned uploads folder refuses the refresh: {refused:?}"
+        );
+        assert_eq!(
+            std::fs::read(dest_uploads.join("orphan.txt")).unwrap(),
+            b"orphan upload",
+            "the orphan uploads survive the refused refresh"
+        );
+
+        // Recorded with this job's identities: mirroring the companion-free
+        // source removes exactly those entries.
+        std::fs::write(&dest_db, b"copied answers").unwrap();
+        let mut st = make_state(vec![
+            FormCompanion::Db {
+                db: dest_db.clone(),
+                identity: companion_identity(&dest_db),
+            },
+            FormCompanion::Uploads {
+                dir: dest_uploads.clone(),
+                identity: companion_identity(&dest_uploads),
+            },
+        ]);
+        refresh_form_companions(&ctx, &mut st)
+            .expect("recorded companions are removed to mirror the source");
+        assert!(!dest_db.exists(), "the job's own answers copy is gone");
+        assert!(!dest_uploads.exists(), "the job's own uploads copy is gone");
+        assert!(
+            st.form_companions.is_empty(),
+            "the records are dropped with their companions"
+        );
+    }
+
     /// A single-file publish cancelled while it waits for the new
     /// destination lock discards its staged file instead of publishing
     /// it: the file must neither land nor report done.
@@ -3715,6 +3935,7 @@ mod rollback_tests {
         let cancel2 = cancel.clone();
         let tmp2 = tmp.clone();
         let dest2 = dest.clone();
+        let to_root2 = dir.path().to_path_buf();
         let worker = std::thread::spawn(move || {
             let result = install_dest_file_claimed(
                 &db2,
@@ -3722,6 +3943,7 @@ mod rollback_tests {
                 None,
                 &tmp2,
                 &dest2,
+                &to_root2,
                 staged_identity,
                 StagedFormCompanions::default(),
                 &cancel2,
@@ -3787,6 +4009,7 @@ mod rollback_tests {
             None,
             &tmp,
             &dest,
+            dir.path(),
             staged_identity,
             companions,
             &AtomicBool::new(false),
@@ -3804,6 +4027,100 @@ mod rollback_tests {
         );
         assert!(!tmp.exists(), "the staged document was discarded");
         assert!(!staged_db.exists(), "the staged answers were discarded");
+    }
+
+    /// A cross-device move of a form that has no answers stages no
+    /// answers companion, so the publish check cannot stop at the staged
+    /// set: an orphaned answers database already standing at the
+    /// destination path refuses the publish before the document lands,
+    /// and the orphan survives byte for byte for the commit refresh to
+    /// leave alone as well.
+    #[test]
+    fn publishing_a_form_without_answers_refuses_an_orphaned_answers_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        let db = Arc::new(crate::Db::new(
+            db::open(&dir.path().join("luna.db")).unwrap(),
+        ));
+        let tmp = root.join("stage.part");
+        let dest = root.join("form.lunaform");
+        std::fs::write(&tmp, b"copied form").unwrap();
+        let staged_identity = std::fs::File::open(&tmp)
+            .ok()
+            .and_then(|file| identity_of_open_file(&file));
+        let orphan_db = crate::api::forms::responses_db_for(&root, &dest).unwrap();
+        std::fs::write(&orphan_db, b"orphan answers").unwrap();
+
+        let result = install_dest_file_claimed(
+            &db,
+            "b",
+            None,
+            &tmp,
+            &dest,
+            &root,
+            staged_identity,
+            StagedFormCompanions::default(),
+            &AtomicBool::new(false),
+            None,
+        );
+        assert!(
+            matches!(result, Err(JobError::Conflict)),
+            "an orphaned answers path refuses the publish: {result:?}"
+        );
+        assert!(!dest.exists(), "the document never published");
+        assert_eq!(
+            std::fs::read(&orphan_db).unwrap(),
+            b"orphan answers",
+            "the orphan answers survive byte for byte"
+        );
+        assert!(!tmp.exists(), "the staged document was discarded");
+    }
+
+    /// The same rule covers the uploads folder: standing at the
+    /// destination while the source form has none still refuses, because
+    /// publishing would attach the folder to a form that never had it.
+    #[test]
+    fn publishing_a_form_without_uploads_refuses_an_orphaned_uploads_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        adopt_test_root(&root);
+        let db = Arc::new(crate::Db::new(
+            db::open(&dir.path().join("luna.db")).unwrap(),
+        ));
+        let tmp = root.join("stage.part");
+        let dest = root.join("form.lunaform");
+        std::fs::write(&tmp, b"copied form").unwrap();
+        let staged_identity = std::fs::File::open(&tmp)
+            .ok()
+            .and_then(|file| identity_of_open_file(&file));
+        let orphan_uploads = crate::api::forms::files_dir_for(&root, &dest).unwrap();
+        std::fs::create_dir_all(&orphan_uploads).unwrap();
+        std::fs::write(orphan_uploads.join("orphan.txt"), b"orphan upload").unwrap();
+
+        let result = install_dest_file_claimed(
+            &db,
+            "b",
+            None,
+            &tmp,
+            &dest,
+            &root,
+            staged_identity,
+            StagedFormCompanions::default(),
+            &AtomicBool::new(false),
+            None,
+        );
+        assert!(
+            matches!(result, Err(JobError::Conflict)),
+            "an orphaned uploads path refuses the publish: {result:?}"
+        );
+        assert!(!dest.exists(), "the document never published");
+        assert_eq!(
+            std::fs::read(orphan_uploads.join("orphan.txt")).unwrap(),
+            b"orphan upload",
+            "the orphan uploads survive byte for byte"
+        );
+        assert!(!tmp.exists(), "the staged document was discarded");
     }
 
     /// A form copy with free companion paths publishes the document
@@ -3843,6 +4160,7 @@ mod rollback_tests {
                 None,
                 &tmp,
                 &dest,
+                dir.path(),
                 staged_identity,
                 companions,
                 &AtomicBool::new(false),
@@ -3917,6 +4235,7 @@ mod rollback_tests {
         let db2 = db.clone();
         let tmp2 = tmp.clone();
         let dest2 = dest.clone();
+        let to_root2 = dir.path().to_path_buf();
         let worker = std::thread::spawn(move || {
             let result = install_dest_file_claimed(
                 &db2,
@@ -3924,6 +4243,7 @@ mod rollback_tests {
                 None,
                 &tmp2,
                 &dest2,
+                &to_root2,
                 staged_identity,
                 companions,
                 &AtomicBool::new(false),
@@ -3981,7 +4301,7 @@ mod rollback_tests {
             form_guards: Vec::new(),
             form_paths: Vec::new(),
             created_private_ids: Vec::new(),
-            job_id: "test",
+            job_id: "test".to_string(),
             total: 0,
             cancel: &cancel,
             form_companions: Vec::new(),
@@ -4372,6 +4692,87 @@ mod rollback_tests {
             std::fs::read(old_root.join("in.txt")).unwrap(),
             b"old",
             "the old mount's file was not touched"
+        );
+    }
+
+    /// When the destination folder is missing at the current mount,
+    /// re-resolution fails outright. The queued move aborts on that
+    /// failure instead of falling through to the copy with the captured
+    /// destination at the old mount, where it would publish and then
+    /// trash the source at its current path.
+    #[test]
+    fn rename_paths_fail_when_the_destination_folder_is_missing_at_the_new_mount() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_root = dir.path().join("old-drive");
+        let new_root = dir.path().join("new-drive");
+        adopt_test_root(&old_root);
+        adopt_test_root(&new_root);
+        std::fs::create_dir(old_root.join("inbox")).unwrap();
+        std::fs::write(old_root.join("in.txt"), b"old").unwrap();
+        std::fs::write(new_root.join("in.txt"), b"new").unwrap();
+        let conn = db::open(&dir.path().join("luna.db")).unwrap();
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "ext4",
+            "sda",
+            old_root.to_str().unwrap(),
+        )
+        .unwrap();
+        let prepared = PreparedJob {
+            row: JobRow {
+                id: "job-1".into(),
+                kind: "move".into(),
+                state: "running".into(),
+                from_drive: "a".into(),
+                from_path: "in.txt".into(),
+                to_drive: "a".into(),
+                to_path: "inbox".into(),
+                progress: 0,
+                total: 0,
+                error: String::new(),
+                user_id: "u".into(),
+                from_private: false,
+                to_private: false,
+            },
+            src: old_root.join("in.txt"),
+            dest: old_root.join("inbox/out.txt"),
+            total: 0,
+            from_real: "in.txt".into(),
+            dest_rel: "inbox/out.txt".into(),
+            private_root: None,
+        };
+        assert!(
+            resolve_rename_move_paths(&conn, &prepared).is_ok(),
+            "the captured mount still resolves the destination folder"
+        );
+
+        // The mount point changes while the job waits for its locks, and
+        // the requested folder is not there any more.
+        db::upsert_drive(
+            &conn,
+            "a",
+            "A",
+            "as_is",
+            "ext4",
+            "sda",
+            new_root.to_str().unwrap(),
+        )
+        .unwrap();
+        assert!(
+            resolve_rename_move_paths(&conn, &prepared).is_err(),
+            "the missing destination folder at the new mount fails resolution"
+        );
+        assert_eq!(
+            std::fs::read(old_root.join("in.txt")).unwrap(),
+            b"old",
+            "the old mount's file was not touched"
+        );
+        assert!(
+            !old_root.join("inbox/out.txt").exists(),
+            "nothing was published at the old mount"
         );
     }
 

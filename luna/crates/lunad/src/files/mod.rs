@@ -7556,7 +7556,31 @@ pub fn restore_from_trash(
             .unwrap_or(&dest_name)
             .to_string()
     };
-    crate::api::forms::repath_form_files_named(&root, &src, &from_name, &root, &dest, &dest_name);
+    // Checked companion move, as on rename: an answers database or uploads
+    // folder already standing at the restored name is not this form's, so
+    // it refuses the restore instead of attaching the orphan. The document
+    // and its private row go back to Trash, whose metadata removal below
+    // is only reached once the companions landed.
+    let (moved_companions, companion_result) =
+        crate::api::forms::repath_form_files_named_checked_strict_recording(
+            &root, &src, &from_name, &root, &dest, &dest_name,
+        );
+    if let Err(e) = companion_result {
+        for (dest_companion, src_companion) in moved_companions.iter().rev() {
+            if let Err(undo) = rename_noreplace(dest_companion, src_companion) {
+                tracing::warn!(error = %undo, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed restore");
+            }
+        }
+        if let Err(pe) = crate::private::repath(&root, dest_real, &trash_rel) {
+            tracing::warn!(error = %pe, "could not return a private row after a failed restore");
+        }
+        let _ = rename_noreplace(&dest, &src);
+        remove_made_folders(&root, &made);
+        for rel in &made {
+            note_write(conn, drive_id, rel);
+        }
+        return Err(FilesError::Io(e));
+    }
     if let Some(parent) = dest.parent()
         && let Ok(dir) = std::fs::File::open(parent)
     {
@@ -7875,6 +7899,7 @@ pub fn rename(
     let rules = fsrules::rules_at(&root);
     rules.check_name(&new_name).map_err(FilesError::from)?;
     let dest = parent.join(private_leaf.as_deref().unwrap_or(&dest_name));
+    let mut case_only_rename = false;
     if private_leaf.is_none()
         && rules.case_insensitive
         && fsrules::is_case_only_change(&path, &dest)
@@ -7882,6 +7907,7 @@ pub fn rename(
         // exFAT answers "taken" because the new spelling finds this very
         // entry, so a capitals-only rename takes its own path.
         fsrules::rename_case_only(&path, &dest).map_err(FilesError::Io)?;
+        case_only_rename = true;
     } else if private_leaf.is_some() {
         if resolve_child(&root, &new_real).is_ok() {
             return Err(already_exists());
@@ -7894,21 +7920,52 @@ pub fn rename(
             other => other.map_err(FilesError::Io)?,
         }
     }
-    if let Err(e) = crate::private::repath(&root, &rel, &new_real) {
-        // A private item never moved on disk; anything else did.
-        if private_leaf.is_none() {
-            let _ = rename_noreplace(&dest, &path);
+    // Return any companions this rename moved, the private row and the
+    // document itself to their source paths. A commit step that refuses
+    // after the rename landed (a companion path already taken, or the
+    // grant repath failing and its savepoint restoring the old rows) must
+    // not leave the form at the new path while the rows point at the old.
+    let undo_rename = |moved_companions: &[(PathBuf, PathBuf)]| {
+        for (dest_companion, src_companion) in moved_companions.iter().rev() {
+            if let Err(e) = rename_noreplace(dest_companion, src_companion) {
+                tracing::warn!(error = %e, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed rename");
+            }
         }
+        if private_leaf.is_some() {
+            if let Err(e) = crate::private::repath(&root, &new_real, &rel) {
+                tracing::warn!(error = %e, "could not return a private row after a failed rename");
+            }
+        } else if case_only_rename {
+            if let Err(e) = fsrules::rename_case_only(&dest, &path) {
+                tracing::warn!(error = %e, "could not return a renamed form after a failed rename");
+            }
+        } else if let Err(e) = rename_noreplace(&dest, &path) {
+            tracing::warn!(error = %e, "could not return a renamed form after a failed rename");
+        }
+    };
+    if let Err(e) = crate::private::repath(&root, &rel, &new_real) {
+        // A private item never moved on disk; anything else did. The
+        // companions have not moved yet, so only the document (and, for a
+        // private item, a row the failed repath left where it was) is due back.
+        undo_rename(&[]);
         return Err(FilesError::Db(e));
     }
-    crate::api::forms::repath_form_files_named(
-        &root,
-        &path,
-        rel.rsplit('/').next().unwrap_or(&rel),
-        &root,
-        &dest,
-        &dest_name,
-    );
+    // Checked companion move: an answers database or uploads folder already
+    // standing at the destination name refuses the rename even when this
+    // form has no companions of its own, instead of attaching the orphan.
+    let (moved_companions, companion_result) =
+        crate::api::forms::repath_form_files_named_checked_strict_recording(
+            &root,
+            &path,
+            rel.rsplit('/').next().unwrap_or(&rel),
+            &root,
+            &dest,
+            &dest_name,
+        );
+    if let Err(e) = companion_result {
+        undo_rename(&moved_companions);
+        return Err(FilesError::Io(e));
+    }
     if let Ok(dir) = std::fs::File::open(parent) {
         let _ = dir.sync_all();
     }
@@ -7917,7 +7974,13 @@ pub fn rename(
     // API paths, so repath with the `.luna-trash` form for trash items.
     let parent_rel = api_rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
     let new_rel = crate::photos::photos_indexer::join_rel(parent_rel, &dest_name);
-    crate::access::repath_subjects(conn, drive_id, &api_rel, &new_rel).map_err(FilesError::Db)?;
+    if let Err(e) = crate::access::repath_subjects(conn, drive_id, &api_rel, &new_rel) {
+        // The savepoint inside the repath restored the old grant rows, so
+        // the document, its companions and any private row must go back to
+        // the old path they still describe.
+        undo_rename(&moved_companions);
+        return Err(FilesError::Db(e));
+    }
     // A top-level entry's origin retitles with it: `docs/old` trashed and
     // renamed to `new` restores as `docs/new`.
     if let Some(old_entry) = top_entry
@@ -8020,26 +8083,53 @@ pub fn move_rel(
     }
     match try_rename_move(&from, &to)? {
         true => {
+            // Return any companions this move carried, the private row and
+            // the document itself to their source paths when a later commit
+            // step refuses, so the grant rows the savepoint restored to the
+            // old path are truthful about where the item actually is.
+            let undo_move = |moved_companions: &[(PathBuf, PathBuf)]| {
+                for (dest_companion, src_companion) in moved_companions.iter().rev() {
+                    if let Err(e) = rename_noreplace(dest_companion, src_companion) {
+                        tracing::warn!(error = %e, from = %dest_companion.display(), to = %src_companion.display(), "could not return a form companion after a failed move");
+                    }
+                }
+                if let Err(e) = crate::private::repath(&root, &to_rel, &from_rel) {
+                    tracing::warn!(error = %e, "could not return a private row after a failed move");
+                }
+                if let Err(e) = rename_noreplace(&to, &from) {
+                    tracing::warn!(error = %e, "could not return a moved form after a failed move");
+                }
+            };
             if let Err(e) = crate::private::repath(&root, &from_rel, &to_rel) {
-                let _ = rename_noreplace(&to, &from);
+                undo_move(&[]);
                 return Err(FilesError::Db(e));
             }
-            crate::api::forms::repath_form_files_named(
-                &root,
-                &from,
-                from_rel.rsplit('/').next().unwrap_or(&from_rel),
-                &root,
-                &to,
-                to_rel.rsplit('/').next().unwrap_or(&to_rel),
-            );
+            // Checked companion move: an answers database or uploads folder
+            // already standing at the destination refuses the move even when
+            // this form has no companions of its own.
+            let (moved_companions, companion_result) =
+                crate::api::forms::repath_form_files_named_checked_strict_recording(
+                    &root,
+                    &from,
+                    from_rel.rsplit('/').next().unwrap_or(&from_rel),
+                    &root,
+                    &to,
+                    to_rel.rsplit('/').next().unwrap_or(&to_rel),
+                );
+            if let Err(e) = companion_result {
+                undo_move(&moved_companions);
+                return Err(FilesError::Io(e));
+            }
+            // Shares follow the file to its new location: API paths, so a
+            // link on a trash item points at wherever it lands.
+            if let Err(e) = crate::access::repath_subjects(conn, drive_id, &api_from, &api_to) {
+                undo_move(&moved_companions);
+                return Err(FilesError::Db(e));
+            }
             // An item leaving trash loses its origin metadata.
             if let Some((entry, None)) = trash_entry_parts(&from_rel) {
                 remove_trash_meta(&root, entry);
             }
-            // Shares follow the file to its new location — API paths, so a
-            // link on a trash item points at wherever it lands.
-            crate::access::repath_subjects(conn, drive_id, &api_from, &api_to)
-                .map_err(FilesError::Db)?;
             note_write(conn, drive_id, &api_from);
             note_write(conn, drive_id, &api_to);
             Ok(())
