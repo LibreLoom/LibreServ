@@ -2940,42 +2940,22 @@ pub fn trash_entry_matches_with_content(
     }
 }
 
-/// Path grants at or under `path`, captured before a receipt's rename so a
-/// replay revokes exactly those rows and never a grant a replacement earned
-/// afterwards at the original path.
+/// Path-grant ids at or under `path`, captured before a receipt's rename so
+/// a replay revokes exactly those rows and never a grant a replacement
+/// earned afterwards at the original path. The capture uses the same rules
+/// as a rollback revoke: a grant stored under different capitals on a
+/// case-insensitive drive names this entry too, so its id is persisted with
+/// the receipt instead of surviving for a replacement at the path.
 fn subject_ids_under(
     conn: &rusqlite::Connection,
     drive_id: &str,
+    root: &Path,
     path: &str,
-) -> Result<Vec<String>, FilesError> {
-    let parent = crate::access::normalize_subject_path(path);
-    if parent.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut ids = Vec::new();
-    for table in ["access_members", "access_links"] {
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT id, path FROM {table} WHERE subject_kind = ?1 AND drive_id = ?2"
-            ))
-            .map_err(|e| FilesError::Db(e.into()))?;
-        let rows = stmt
-            .query_map(
-                rusqlite::params![crate::access::KIND_PATH, drive_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .map_err(|e| FilesError::Db(e.into()))?;
-        for row in rows {
-            let (id, row_path) = row.map_err(|e| FilesError::Db(e.into()))?;
-            if crate::access::path_contains(
-                &parent,
-                &crate::access::normalize_subject_path(&row_path),
-            ) {
-                ids.push(id);
-            }
-        }
-    }
-    Ok(ids)
+) -> Vec<String> {
+    let captured = capture_trash_subjects(conn, drive_id, root, path);
+    let mut ids = captured.members;
+    ids.extend(captured.links);
+    ids
 }
 
 /// Revoke exactly the grants a captured snapshot names, rather than every
@@ -3073,7 +3053,7 @@ pub fn trash_move_snapshot_with_content(
         source_disk_path: disk_path,
         private_owner,
         private_path,
-        grant_ids: subject_ids_under(conn, drive_id, &original)?,
+        grant_ids: subject_ids_under(conn, drive_id, &root, &original),
     })
 }
 
@@ -4264,11 +4244,24 @@ fn path_contains_by_rules(parent: &str, child: &str, rules: &fsrules::FsRules) -
         .all(|(p, c)| rules.name_key(p) == rules.name_key(c))
 }
 
+/// Whether this filesystem exposes short-name aliases: a second spelling
+/// (the generated 8.3 name) resolving to the same entry, on a filesystem
+/// with no hard links. `FsRules` marks that family (VFAT/FAT) with the
+/// FAT file-size cap; POSIX filesystems and exFAT carry no short names,
+/// and on them a matching device and inode under another name is a
+/// separate hard link that stays in place when this path is trashed.
+fn exposes_short_name_aliases(rules: &fsrules::FsRules) -> bool {
+    rules.max_file.is_some()
+}
+
 /// Whether the first segments of `subject` resolve (through the kernel,
 /// without following a final symlink) to the very entry `target`
 /// names. This is the identity check for alias spellings a listing
-/// never shows, such as a VFAT short name: the hard-linked short name
-/// and the stored long name share one entry.
+/// never shows, such as a VFAT short name: the short name and the
+/// stored long name share one entry. Callers restrict it to
+/// filesystems that expose short-name aliases
+/// ([`exposes_short_name_aliases`]): elsewhere the same identity under
+/// another name is a hard link, not an alias.
 fn subject_resolves_under_target(root: &Path, subject: &str, target: &str) -> bool {
     let subject_segs: Vec<&str> = subject
         .split('/')
@@ -4305,9 +4298,10 @@ fn subject_resolves_under_target(root: &Path, subject: &str, target: &str) -> bo
 /// original resolves to (and, on a case-insensitive drive, through a
 /// purely capital-insensitive comparison for subjects whose entry is
 /// not there to resolve); a subject naming the same entry through a
-/// kernel alias matches by identity. Whole-drive subjects and grants
-/// on parent folders are not captured: they legitimately cover
-/// whatever later occupies the path.
+/// short-name alias matches by identity, but only on a filesystem that
+/// exposes short names. Whole-drive subjects and grants on parent
+/// folders are not captured: they legitimately cover whatever later
+/// occupies the path.
 fn capture_trash_subjects(
     conn: &rusqlite::Connection,
     drive_id: &str,
@@ -4330,7 +4324,9 @@ fn capture_trash_subjects(
         {
             return true;
         }
-        if subject_resolves_under_target(root, &subject, &stored) {
+        if exposes_short_name_aliases(&rules)
+            && subject_resolves_under_target(root, &subject, &stored)
+        {
             return true;
         }
         rules.case_insensitive && path_contains_by_rules(&stored, &subject, &rules)
@@ -4401,16 +4397,12 @@ fn delete_to_trash_with_destination_inner(
     let (root, path, trash_rel, prefix, name, _) = trash_move_parts(conn, drive_id, rel, prefix)?;
     // Capture the item's subjects by id while it still exists at its
     // original path, so a grant or link stored under a different casing
-    // can be found now. Only a no-receipt move can roll back, and only
-    // that rollback path revokes them when the item stays in Trash.
-    let captured_subjects = if receipted {
-        CapturedTrashSubjects {
-            members: Vec::new(),
-            links: Vec::new(),
-        }
-    } else {
-        capture_trash_subjects(conn, drive_id, &root, &trash_rel)
-    };
+    // can be found now. The same captured ids revoke on success (through
+    // `finish_trash_move_inner`, never by the exact path spelling) and
+    // when a failed rollback leaves the entry in Trash. A receipted
+    // caller has already persisted this capture in its snapshot for a
+    // replay; this copy revokes on the first attempt without one.
+    let captured_subjects = capture_trash_subjects(conn, drive_id, &root, &trash_rel);
     // The delete endpoints (member, WebDAV and shared link) all reach this
     // helper. A form whose delete is still staged owns companions at an
     // earlier Trash candidate; moving the form or a folder holding it here
@@ -4609,7 +4601,14 @@ fn delete_to_trash_with_destination_inner(
     // `finish_trash_move` expects the API-alias path, not the bare entry name:
     // it strips the `.luna-trash/` prefix to find the entry it must book.
     let trash_path = format!("{TRASH_API_ALIAS}/{entry}");
-    if let Err(e) = finish_trash_move_inner(conn, drive_id, &trash_rel, &trash_path, defer_revoke) {
+    if let Err(e) = finish_trash_move_inner(
+        conn,
+        drive_id,
+        &trash_rel,
+        &trash_path,
+        defer_revoke,
+        Some(&captured_subjects),
+    ) {
         if !receipted {
             // No receipt names this entry, so no replay can repair the records
             // a failed bookkeeping step left half-moved. Roll the file and the
@@ -4857,19 +4856,23 @@ pub fn finish_trash_move(
     original_rel: &str,
     trash_path: &str,
 ) -> Result<(), FilesError> {
-    finish_trash_move_inner(conn, drive_id, original_rel, trash_path, false)
+    finish_trash_move_inner(conn, drive_id, original_rel, trash_path, false, None)
 }
 
 /// [`finish_trash_move`] with a flag to leave path grants in place. A
 /// MOVE/COPY destination walk only *might* replace the entry; it must be able
 /// to keep the shares if the operation fails and the entry comes back from
 /// Trash. The caller revokes them itself once the replacement lands.
+/// `captured` holds the subject ids captured before the rename: when it is
+/// present, success revokes exactly those rows, so a grant stored under a
+/// different casing dies here instead of surviving for a replacement.
 fn finish_trash_move_inner(
     conn: &rusqlite::Connection,
     drive_id: &str,
     original_rel: &str,
     trash_path: &str,
     defer_revoke: bool,
+    captured: Option<&CapturedTrashSubjects>,
 ) -> Result<(), FilesError> {
     let drive = drive_root(conn, drive_id)?;
     let root = PathBuf::from(&drive.mount_point);
@@ -4955,9 +4958,22 @@ fn finish_trash_move_inner(
     )?;
     // Trash is a revoke, not a move: grants on the trashed subject die here
     // and restoring the file never brings them back. A deferred call leaves
-    // them until the caller knows the replacement really landed.
+    // them until the caller knows the replacement really landed. With a
+    // pre-rename capture, revoke exactly those ids (plus the recents the
+    // by-path revoke used to drop), never whatever spelling lookup finds
+    // now: a grant stored in other capitals must die with this move, and a
+    // replacement's grants at the same path must not.
     if !defer_revoke {
-        crate::access::drop_subjects_under(conn, drive_id, &trash_rel).map_err(FilesError::Db)?;
+        match captured {
+            Some(captured) => {
+                let _ = crate::files::recents::drop_under(conn, drive_id, &trash_rel);
+                revoke_captured_trash_subjects(conn, captured)?;
+            }
+            None => {
+                crate::access::drop_subjects_under(conn, drive_id, &trash_rel)
+                    .map_err(FilesError::Db)?;
+            }
+        }
     }
     note_write(conn, drive_id, &trash_rel);
     // Photo previews are keyed by the path the item just left. Left behind,
@@ -8203,5 +8219,64 @@ mod restore_folder_tests {
             "ext4 keeps two names that differ only in capitals apart"
         );
         assert!(form_delete_staging_pending(&conn, &id, "Docs/Rsvp.LunaForm", None).unwrap());
+    }
+
+    /// On a filesystem that exposes short names (VFAT/FAT), a subject
+    /// stored under the generated 8.3 spelling names the same entry as
+    /// the long name being trashed, so the inode fallback captures it.
+    /// The hard link here stands in for that short name on the
+    /// case-sensitive test host: the kernel resolves both spellings to
+    /// the one entry.
+    #[test]
+    fn trash_capture_takes_a_short_name_alias_on_short_name_drives() {
+        let (_dir, conn, id) = drive_dir();
+        let root = PathBuf::from(db::get_drive(&conn, &id).unwrap().unwrap().mount_point);
+        fsrules::force_rules_for_tests(&root, fsrules::FsRules::for_fs("vfat"));
+        std::fs::write(root.join("longname.txt"), b"note").unwrap();
+        std::fs::hard_link(root.join("longname.txt"), root.join("LONGNA~1.TXT")).unwrap();
+        db::insert_access_member(
+            &conn,
+            &db::AccessMemberRow {
+                id: "g-alias".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: id.clone(),
+                path: "LONGNA~1.TXT".into(),
+                album_id: String::new(),
+                user_id: "sam".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        db::insert_access_link(
+            &conn,
+            &db::AccessLinkRow {
+                id: "l-alias".into(),
+                token_hash: "hash-alias".into(),
+                token: String::new(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: id.clone(),
+                path: "LONGNA~1.TXT".into(),
+                album_id: String::new(),
+                caps: crate::access::CAP_VIEW,
+                password_hash: String::new(),
+                expires_at: None,
+                created_by: "test".into(),
+                created_at: 1,
+            },
+        )
+        .unwrap();
+
+        let captured = capture_trash_subjects(&conn, &id, &root, "longname.txt");
+        assert!(
+            captured.members.contains(&"g-alias".to_string()),
+            "the short-name spelling captures its member grant: {:?}",
+            captured.members
+        );
+        assert!(
+            captured.links.contains(&"l-alias".to_string()),
+            "the short-name spelling captures its share link: {:?}",
+            captured.links
+        );
     }
 }

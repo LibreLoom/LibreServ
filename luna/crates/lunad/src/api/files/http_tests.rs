@@ -5585,6 +5585,408 @@ fn a_failed_deferred_rollback_revokes_subjects_stored_under_other_capitals() {
     drop(rollback_guards);
 }
 
+/// A successful trash move revokes the grants stored under other
+/// capitals too, not only after a failed rollback. Success used to
+/// revoke by the exact stored spelling, so a differently-cased grant
+/// survived the move and would apply to whatever later occupied the
+/// path. The receipt snapshot captured before the rename must carry
+/// those ids as well, so a replay revokes the same rows.
+#[test]
+fn a_successful_trash_revokes_subjects_stored_under_other_capitals() {
+    let mount = tempfile::tempdir().unwrap();
+    files::fsrules::force_rules_for_tests(mount.path(), files::fsrules::FsRules::for_fs("vfat"));
+    std::fs::write(mount.path().join("Note.txt"), b"note").unwrap();
+    std::fs::write(mount.path().join("Other.txt"), b"other").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    {
+        let conn = state.db.lock().unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-note-alt".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "note.txt".into(),
+                album_id: String::new(),
+                user_id: "sam".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        crate::db::insert_access_link(
+            &conn,
+            &crate::db::AccessLinkRow {
+                id: "l-note-alt".into(),
+                token_hash: "hash-note-alt".into(),
+                token: String::new(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "NOTE.TXT".into(),
+                album_id: String::new(),
+                caps: crate::access::CAP_VIEW,
+                password_hash: String::new(),
+                expires_at: None,
+                created_by: "test".into(),
+                created_at: 1,
+            },
+        )
+        .unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-other".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "other.txt".into(),
+                album_id: String::new(),
+                user_id: "sam".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+        crate::db::insert_access_member(
+            &conn,
+            &crate::db::AccessMemberRow {
+                id: "g-drive".into(),
+                subject_kind: crate::access::KIND_PATH.into(),
+                drive_id: "photos".into(),
+                path: "".into(),
+                album_id: String::new(),
+                user_id: "sam".into(),
+                caps: crate::access::CAP_VIEW,
+                created_by: "test".into(),
+            },
+        )
+        .unwrap();
+
+        let snapshot = files::trash_move_snapshot(&conn, "photos", "Note.txt").unwrap();
+        assert!(
+            snapshot.grant_ids.contains(&"g-note-alt".to_string()),
+            "the receipt captures the lower-case member id: {:?}",
+            snapshot.grant_ids
+        );
+        assert!(
+            snapshot.grant_ids.contains(&"l-note-alt".to_string()),
+            "the receipt captures the upper-case link id: {:?}",
+            snapshot.grant_ids
+        );
+        assert!(
+            !snapshot.grant_ids.contains(&"g-other".to_string()),
+            "another file's grant is not captured: {:?}",
+            snapshot.grant_ids
+        );
+        assert!(
+            !snapshot.grant_ids.contains(&"g-drive".to_string()),
+            "a whole-drive grant is not captured: {:?}",
+            snapshot.grant_ids
+        );
+
+        files::delete_to_trash(&conn, "photos", "Note.txt").unwrap();
+    }
+    assert!(
+        !mount.path().join("Note.txt").exists(),
+        "the original path is vacant after the move"
+    );
+
+    let conn = state.db.lock().unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_members WHERE id = 'g-note-alt'"),
+        0,
+        "the member grant stored in lower case was revoked on success"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_links WHERE id = 'l-note-alt'"),
+        0,
+        "the share link stored in upper case was revoked on success"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_members WHERE id = 'g-other'"),
+        1,
+        "a grant on another path is untouched"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_members WHERE id = 'g-drive'"),
+        1,
+        "a whole-drive grant is untouched"
+    );
+}
+
+/// A crash between the rename and the completion leaves the replay to
+/// revoke from the ids persisted on the receipt. Those ids must include
+/// a grant stored under different capitals, and a replacement grant
+/// earned at the freed path afterwards must survive the replay.
+#[test]
+fn a_receipt_replay_revokes_subjects_persisted_under_other_capitals() {
+    let mount = tempfile::tempdir().unwrap();
+    files::fsrules::force_rules_for_tests(mount.path(), files::fsrules::FsRules::for_fs("vfat"));
+    std::fs::write(mount.path().join("Note.txt"), b"note").unwrap();
+    std::fs::write(mount.path().join("Other.txt"), b"other").unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    let op = "op-alt-case-receipt";
+    files::set_test_trash_nonce(op, 1_710_001_000);
+    let prefix = files::trash_entry_prefix(op);
+
+    let conn = state.db.lock().unwrap();
+    crate::db::insert_access_member(
+        &conn,
+        &crate::db::AccessMemberRow {
+            id: "g-note-alt".into(),
+            subject_kind: crate::access::KIND_PATH.into(),
+            drive_id: "photos".into(),
+            path: "note.txt".into(),
+            album_id: String::new(),
+            user_id: "sam".into(),
+            caps: crate::access::CAP_VIEW,
+            created_by: "test".into(),
+        },
+    )
+    .unwrap();
+    crate::db::insert_access_link(
+        &conn,
+        &crate::db::AccessLinkRow {
+            id: "l-note-alt".into(),
+            token_hash: "hash-note-alt".into(),
+            token: String::new(),
+            subject_kind: crate::access::KIND_PATH.into(),
+            drive_id: "photos".into(),
+            path: "NOTE.TXT".into(),
+            album_id: String::new(),
+            caps: crate::access::CAP_VIEW,
+            password_hash: String::new(),
+            expires_at: None,
+            created_by: "test".into(),
+            created_at: 1,
+        },
+    )
+    .unwrap();
+    crate::db::insert_access_member(
+        &conn,
+        &crate::db::AccessMemberRow {
+            id: "g-other".into(),
+            subject_kind: crate::access::KIND_PATH.into(),
+            drive_id: "photos".into(),
+            path: "other.txt".into(),
+            album_id: String::new(),
+            user_id: "sam".into(),
+            caps: crate::access::CAP_VIEW,
+            created_by: "test".into(),
+        },
+    )
+    .unwrap();
+
+    let planned = files::planned_trash_path(&conn, "photos", "Note.txt", &prefix).unwrap();
+    let snapshot = files::trash_move_snapshot(&conn, "photos", "Note.txt").unwrap();
+    crate::db::begin_delete_receipt_with_snapshot(
+        &conn, op, "u1", "photos", "Note.txt", None, &planned, &snapshot,
+    )
+    .unwrap();
+    let persisted = crate::db::get_delete_receipt(&conn, op).unwrap().unwrap();
+    assert!(
+        persisted
+            .snapshot
+            .grant_ids
+            .contains(&"g-note-alt".to_string()),
+        "the persisted receipt carries the lower-case member id: {:?}",
+        persisted.snapshot.grant_ids
+    );
+    assert!(
+        persisted
+            .snapshot
+            .grant_ids
+            .contains(&"l-note-alt".to_string()),
+        "the persisted receipt carries the upper-case link id: {:?}",
+        persisted.snapshot.grant_ids
+    );
+
+    // The rename landed but the completion did not: move the entry by
+    // hand, the way the rename alone would leave it.
+    let entry = planned.strip_prefix(".luna-trash/").unwrap().to_string();
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let trash = layout.trash_dir(mount.path());
+    std::fs::create_dir_all(&trash).unwrap();
+    files::rename_noreplace(&mount.path().join("Note.txt"), &trash.join(&entry)).unwrap();
+
+    // A replacement at the freed path earns its own grant afterwards.
+    crate::db::insert_access_member(
+        &conn,
+        &crate::db::AccessMemberRow {
+            id: "g-replacement".into(),
+            subject_kind: crate::access::KIND_PATH.into(),
+            drive_id: "photos".into(),
+            path: "Note.txt".into(),
+            album_id: String::new(),
+            user_id: "sam".into(),
+            caps: crate::access::CAP_VIEW,
+            created_by: "test".into(),
+        },
+    )
+    .unwrap();
+
+    files::repair_trash_move(
+        &conn,
+        "photos",
+        "Note.txt",
+        &planned,
+        op,
+        &persisted.snapshot,
+    )
+    .unwrap();
+    files::clear_test_trash_nonce(op);
+
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_members WHERE id = 'g-note-alt'"),
+        0,
+        "the replay revoked the member grant persisted in lower case"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_links WHERE id = 'l-note-alt'"),
+        0,
+        "the replay revoked the share link persisted in upper case"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_members WHERE id = 'g-replacement'"),
+        1,
+        "the replacement's own grant survives the replay"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_members WHERE id = 'g-other'"),
+        1,
+        "a grant on another path is untouched"
+    );
+}
+
+/// A failed deferred rollback must not revoke grants for a separate
+/// hard link to the trashed file that remains in place. Matching
+/// device and inode under another name proves a short-name alias only
+/// on a filesystem that exposes short names; on a case-sensitive drive
+/// it is a distinct hard link, and its shares still apply to the file
+/// readers reach through that remaining name.
+#[test]
+fn a_failed_rollback_keeps_grants_on_a_separate_hard_link() {
+    let mount = tempfile::tempdir().unwrap();
+    files::fsrules::force_rules_for_tests(mount.path(), files::fsrules::FsRules::NONE);
+    std::fs::write(mount.path().join("note.txt"), b"note").unwrap();
+    std::fs::hard_link(
+        mount.path().join("note.txt"),
+        mount.path().join("alias.txt"),
+    )
+    .unwrap();
+    let (_dir, _app, state) = test_app_with_state(mount.path());
+    {
+        let conn = state.db.lock().unwrap();
+        for (id, path) in [("g-note", "note.txt"), ("g-alias", "alias.txt")] {
+            crate::db::insert_access_member(
+                &conn,
+                &crate::db::AccessMemberRow {
+                    id: id.into(),
+                    subject_kind: crate::access::KIND_PATH.into(),
+                    drive_id: "photos".into(),
+                    path: path.into(),
+                    album_id: String::new(),
+                    user_id: "sam".into(),
+                    caps: crate::access::CAP_VIEW,
+                    created_by: "test".into(),
+                },
+            )
+            .unwrap();
+        }
+        for (id, hash, path) in [
+            ("l-note", "hash-note", "note.txt"),
+            ("l-alias", "hash-alias", "alias.txt"),
+        ] {
+            crate::db::insert_access_link(
+                &conn,
+                &crate::db::AccessLinkRow {
+                    id: id.into(),
+                    token_hash: hash.into(),
+                    token: String::new(),
+                    subject_kind: crate::access::KIND_PATH.into(),
+                    drive_id: "photos".into(),
+                    path: path.into(),
+                    album_id: String::new(),
+                    caps: crate::access::CAP_VIEW,
+                    password_hash: String::new(),
+                    expires_at: None,
+                    created_by: "test".into(),
+                    created_at: 1,
+                },
+            )
+            .unwrap();
+        }
+    }
+
+    // The deferred entry point stamps the entry with the current second;
+    // cover the tick on either side so the failure hooks name the entry
+    // this call lands regardless of when the second rolls over.
+    let base = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut rollback_guards = Vec::new();
+    for secs in base.saturating_sub(2)..=base + 3 {
+        let entry = format!("{secs}-note.txt");
+        files::fail_test_trash_bookkeeping(&entry);
+        rollback_guards.push(files::fail_test_trash_rollback(&entry));
+    }
+    let result = {
+        let conn = state.db.lock().unwrap();
+        files::delete_to_trash_deferring_revoke(&conn, "photos", "note.txt")
+    };
+    files::clear_test_trash_bookkeeping();
+    assert!(
+        result.is_err(),
+        "the bookkeeping failure reaches the caller"
+    );
+
+    let layout = crate::drives::layout::Layout::detect(mount.path()).unwrap();
+    let landed = (base.saturating_sub(2)..=base + 3)
+        .map(|secs| {
+            layout
+                .trash_dir(mount.path())
+                .join(format!("{secs}-note.txt"))
+        })
+        .find(|path| path.exists())
+        .expect("the document stays in Trash");
+    assert!(landed.is_file());
+    assert!(
+        !mount.path().join("note.txt").exists(),
+        "the trashed name is vacant"
+    );
+    assert_eq!(
+        std::fs::read(mount.path().join("alias.txt")).unwrap(),
+        b"note",
+        "the separate hard link remains in place with its bytes"
+    );
+
+    let conn = state.db.lock().unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_members WHERE id = 'g-note'"),
+        0,
+        "the trashed name's member grant was revoked when the rollback failed"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_links WHERE id = 'l-note'"),
+        0,
+        "the trashed name's share link was revoked when the rollback failed"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_members WHERE id = 'g-alias'"),
+        1,
+        "the remaining hard link keeps its member grant"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM access_links WHERE id = 'l-alias'"),
+        1,
+        "the remaining hard link keeps its share link"
+    );
+    drop(rollback_guards);
+}
+
 /// A capture made from the listing response returns a generation that a later
 /// delete must carry. A same-second replacement cannot reuse that generation.
 #[tokio::test]

@@ -660,6 +660,58 @@ fn companion_is_ours(identity: Option<(u64, u64)>, path: &Path) -> bool {
     identity.is_some_and(|expected| companion_identity(path) == Some(expected))
 }
 
+/// Identity taken from a handle this job already holds open, never by
+/// looking the path up again: a rename-and-replacement at the destination
+/// between publishing and a pathname lookup cannot turn a replacement's
+/// identity into this job's captured one.
+fn identity_of_open_file(file: &std::fs::File) -> Option<(u64, u64)> {
+    file.metadata()
+        .ok()
+        .map(|meta| files::entry_identity(&meta))
+}
+
+/// Create the destination folder this job owns and capture its identity
+/// in the same destination-drive lock hold, so a writer queued on that
+/// lock cannot swap the new folder for a replacement between its
+/// creation and the identity capture.
+fn create_dest_dir_claimed(
+    db: &crate::Db,
+    drive_id: &str,
+    dest: &Path,
+) -> Result<Option<(u64, u64)>, JobError> {
+    let drive_lock = db.drive_lock(drive_id);
+    let _drive_guard = drive_lock.blocking_lock();
+    files::create_dir_new(dest).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            JobError::Conflict
+        } else {
+            JobError::Io(e)
+        }
+    })?;
+    let identity = std::fs::File::open(dest)
+        .ok()
+        .and_then(|dir| identity_of_open_file(&dir));
+    Ok(identity)
+}
+
+/// Publish a staged file as the destination this job owns, holding the
+/// destination drive lock across the install. The caller captured
+/// `staged_identity` from the open staging file before this install, so
+/// the returned identity is the staging entry's own, preserved by the
+/// install, and never a pathname lookup after publishing.
+fn install_dest_file_claimed(
+    db: &crate::Db,
+    drive_id: &str,
+    tmp: &Path,
+    dest: &Path,
+    staged_identity: Option<(u64, u64)>,
+) -> Result<Option<(u64, u64)>, JobError> {
+    let drive_lock = db.drive_lock(drive_id);
+    let _drive_guard = drive_lock.blocking_lock();
+    files::install_temp(tmp, dest, false)?;
+    Ok(staged_identity)
+}
+
 /// Remove one form companion this job created, only while it is still
 /// that entry. Returns true when a companion this job owned could not
 /// be removed (the existing rollback-failure signal); an entry that is
@@ -1309,15 +1361,12 @@ fn copy_node(
         // silently merge into a concurrently-created tree. Child levels are
         // reached only through this root, so plain create_dir is enough.
         if !st.owned_dest {
-            files::create_dir_new(dest).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    JobError::Conflict
-                } else {
-                    JobError::Io(e)
-                }
-            })?;
+            // Claim the destination root under its drive lock (see
+            // `create_dest_dir_claimed`): creation and identity capture
+            // are one hold, with no gap for a queued writer to swap in a
+            // replacement whose identity rollback would then take for ours.
+            st.owned_dest_identity = create_dest_dir_claimed(ctx.db, &ctx.row.to_drive, dest)?;
             st.owned_dest = true;
-            st.owned_dest_identity = companion_identity(dest);
         } else {
             files::create_dir_new(dest).map_err(JobError::Io)?;
         }
@@ -1432,15 +1481,22 @@ fn copy_node(
     }
     output.flush().map_err(JobError::Io)?;
     output.sync_all().map_err(JobError::Io)?;
+    // Capture the staging entry's identity from the handle still open,
+    // before publishing: the install preserves that entry, so rollback
+    // later verifies exactly this inode and a replacement swapped in
+    // after publishing can never pass for it.
+    let staged_identity = identity_of_open_file(&output);
     drop(output);
-    files::install_temp(&tmp, dest, false)?;
-    // We own this leaf now; only our cleanup may ever remove it. Capture
+    if !st.owned_dest {
+        st.owned_dest_identity =
+            install_dest_file_claimed(ctx.db, &ctx.row.to_drive, &tmp, dest, staged_identity)?;
+    } else {
+        files::install_temp(&tmp, dest, false)?;
+    }
+    // We own this leaf now; only our cleanup may ever remove it. Record
     // the identity only on the transition that first claims the
     // destination root, so a file copied inside a folder never replaces
     // the folder root identity captured earlier.
-    if !st.owned_dest {
-        st.owned_dest_identity = companion_identity(dest);
-    }
     st.owned_dest = true;
     copy_form_files(ctx, src, dest, st, count_bytes)?;
     Ok(st.done)
@@ -1893,6 +1949,107 @@ mod rollback_tests {
             std::fs::read(&dest).unwrap(),
             b"partial copy",
             "no captured identity means no pathname delete"
+        );
+    }
+
+    /// The identity a file claim records comes from the open staging
+    /// file, captured before publishing. A replacement swapped into the
+    /// destination after the install therefore cannot pass rollback's
+    /// identity check the way a pathname lookup in the publish gap could.
+    #[test]
+    fn a_staged_files_identity_from_its_open_handle_rejects_a_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(crate::Db::new(
+            db::open(&dir.path().join("luna.db")).unwrap(),
+        ));
+        let tmp = dir.path().join("stage.part");
+        let dest = dir.path().join("dest.txt");
+        let mut staged = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .unwrap();
+        staged.write_all(b"partial copy").unwrap();
+        staged.sync_all().unwrap();
+        let staged_identity = identity_of_open_file(&staged);
+        drop(staged);
+
+        let identity = install_dest_file_claimed(&db, "b", &tmp, &dest, staged_identity).unwrap();
+        assert_eq!(
+            identity,
+            companion_identity(&dest),
+            "the install preserved the staging entry captured from its handle"
+        );
+
+        // A replacement built while ours still existed, then swapped in
+        // as a concurrent rename-and-replace would.
+        let new_file = dir.path().join("new.txt");
+        std::fs::write(&new_file, b"replacement file").unwrap();
+        std::fs::rename(&new_file, &dest).unwrap();
+
+        assert!(
+            !remove_owned_dest(&dest, identity),
+            "a foreign file is skipped, not a rollback failure"
+        );
+        assert_eq!(
+            std::fs::read(&dest).unwrap(),
+            b"replacement file",
+            "the replacement file survives rollback"
+        );
+    }
+
+    /// Claiming the destination folder takes the destination drive lock
+    /// across creation and identity capture, so a queued writer cannot
+    /// swap in a replacement whose identity rollback would take for ours.
+    #[test]
+    fn claiming_a_destination_folder_waits_for_the_destination_drive_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(crate::Db::new(
+            db::open(&dir.path().join("luna.db")).unwrap(),
+        ));
+        let dest = dir.path().join("dest-folder");
+
+        let guard = db.drive_lock("b").clone().blocking_lock_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let db2 = db.clone();
+        let dest2 = dest.clone();
+        let worker = std::thread::spawn(move || {
+            let claimed = create_dest_dir_claimed(&db2, "b", &dest2);
+            let _ = tx.send(matches!(claimed, Ok(Some(_))));
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "the claim waits for the destination drive lock"
+        );
+        drop(guard);
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            true,
+            "the claim completes once the lock frees"
+        );
+        worker.join().unwrap();
+
+        let identity = companion_identity(&dest);
+        assert!(
+            identity.is_some(),
+            "the claimed folder identity was captured"
+        );
+
+        let new_folder = dir.path().join("new-folder");
+        std::fs::create_dir(&new_folder).unwrap();
+        std::fs::write(new_folder.join("kept.txt"), b"replacement folder").unwrap();
+        std::fs::remove_dir_all(&dest).unwrap();
+        std::fs::rename(&new_folder, &dest).unwrap();
+
+        assert!(
+            !remove_owned_dest(&dest, identity),
+            "a foreign folder is skipped, not a rollback failure"
+        );
+        assert_eq!(
+            std::fs::read(dest.join("kept.txt")).unwrap(),
+            b"replacement folder",
+            "the replacement folder survives rollback"
         );
     }
 
