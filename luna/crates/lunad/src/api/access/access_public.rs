@@ -1590,6 +1590,24 @@ pub(super) fn map_upload_err(err: uploads::UploadError) -> ApiError {
             StatusCode::CONFLICT,
             "A file with this name is already here. Rename it or choose another.",
         ),
+        // Same retryable conflict the signed-in upload endpoint returns: a
+        // form's answers are still staged at a Trash candidate, so the
+        // browser retries completion with this same session instead of
+        // cancelling it and discarding every chunk.
+        uploads::UploadError::Files(ref e) if files::is_form_staging_busy(e) => {
+            crate::api::response::json_error_code(
+                StatusCode::CONFLICT,
+                "form_staging_busy",
+                "This form is still being moved to the trash. Try again in a moment.",
+            )
+        }
+        uploads::UploadError::Io(e) if e.kind() == ErrorKind::ResourceBusy => {
+            crate::api::response::json_error_code(
+                StatusCode::CONFLICT,
+                "form_staging_busy",
+                "This form is still being moved to the trash. Try again in a moment.",
+            )
+        }
         _ => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Luna couldn't finish that upload. Try again, or ask the person who shared this link to check the drive.",

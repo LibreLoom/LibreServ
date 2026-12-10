@@ -1920,6 +1920,97 @@ pub(crate) fn real_rel<'a>(root: &Path, rel: &'a str) -> std::borrow::Cow<'a, st
     }
 }
 
+/// Resolve `rel` segment by segment against the entries actually on disk,
+/// matching each segment without regard to capitals and translating private
+/// disk names back to the real names private rows store. Returns the absolute
+/// disk path and the logical (real-name) path with its stored spelling.
+/// `None` when any segment is not found or is a symlink: a differently
+/// capitalized request must still find the one entry it names on a drive
+/// whose rules are case-insensitive, and grants, private rows and trash
+/// provenance are all keyed on the stored spelling, not the request's.
+fn actual_path_parts(root: &Path, rel: &str) -> Option<(PathBuf, String)> {
+    let canon_root = root.canonicalize().ok()?;
+    let rel = canonical_rel(rel).ok()?;
+    if rel.is_empty() {
+        return Some((canon_root, String::new()));
+    }
+    let mut disk = canon_root;
+    let mut logical = String::new();
+    for seg in rel.split('/') {
+        let children = crate::private::children_of(root, &logical);
+        let mut found: Option<(PathBuf, String)> = None;
+        for entry in std::fs::read_dir(&disk).ok()? {
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            let Some(name_s) = name.to_str() else {
+                continue;
+            };
+            let shown = children
+                .get(name_s)
+                .map(|item| item.name().to_string())
+                .unwrap_or_else(|| name_s.to_string());
+            if shown.eq_ignore_ascii_case(seg) {
+                found = Some((entry.path(), shown));
+                break;
+            }
+        }
+        let (path, shown) = found?;
+        if std::fs::symlink_metadata(&path)
+            .ok()?
+            .file_type()
+            .is_symlink()
+        {
+            return None;
+        }
+        disk = path;
+        logical = if logical.is_empty() {
+            shown
+        } else {
+            format!("{logical}/{shown}")
+        };
+    }
+    Some((disk, logical))
+}
+
+/// The logical path `rel` names, spelled the way it is stored: private rows,
+/// access subjects and trash provenance all key on this form, so a request
+/// that differs only in capitals must be translated back before any of them
+/// is updated or revoked. `None` when the entry is not there.
+pub(crate) fn actual_logical_rel(root: &Path, rel: &str) -> Option<String> {
+    actual_path_parts(root, rel).map(|(_, logical)| logical)
+}
+
+/// The on-disk path of the entry `rel` names, with every segment spelled as
+/// it sits in its folder (private ancestors under their `.luna-` disk
+/// names). `None` when the entry is not there or a segment is a symlink.
+pub(crate) fn actual_disk_path(root: &Path, rel: &str) -> Option<PathBuf> {
+    actual_path_parts(root, rel).map(|(disk, _)| disk)
+}
+
+/// The logical path a create or rename to `rel` will occupy: the parent's
+/// stored spelling (resolved segment by segment as in
+/// [`actual_logical_rel`]) plus the requested leaf name. Falls back to
+/// `rel` itself when the parent cannot be resolved that way.
+pub(crate) fn actual_logical_dest(root: &Path, rel: &str) -> String {
+    let Ok(rel) = canonical_rel(rel) else {
+        return rel.to_string();
+    };
+    let (parent, leaf) = match rel.rsplit_once('/') {
+        Some((parent, leaf)) => (parent, leaf),
+        None => ("", rel.as_str()),
+    };
+    let parent_logical = if parent.is_empty() {
+        String::new()
+    } else {
+        actual_logical_rel(root, parent).unwrap_or_else(|| parent.to_string())
+    };
+    if parent_logical.is_empty() {
+        leaf.to_string()
+    } else {
+        format!("{parent_logical}/{leaf}")
+    }
+}
+
 /// Is `rel` the drive's `{prefix}-trash` dir or a path inside it? Operates on
 /// real (post-translation) paths.
 pub(crate) fn is_trash_rel(rel: &str) -> bool {

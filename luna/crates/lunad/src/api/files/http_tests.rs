@@ -10627,3 +10627,123 @@ async fn a_cancel_while_waiting_for_the_drive_lock_stops_a_rename() {
     );
     assert!(!mount.path().join("archive/note.txt").exists());
 }
+
+/// A share-link upload completing over a form whose delete is still staged
+/// must get the same retryable 409 the signed-in endpoint returns, not a
+/// 500: the browser cancels the session on any other answer and discards
+/// every chunk. Once staging clears, the same session completes.
+#[tokio::test]
+async fn a_share_link_upload_complete_reports_a_staged_form_as_retryable() {
+    let mount = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mount.path().join("forms")).unwrap();
+    std::fs::write(mount.path().join("forms/rsvp.lunaform"), b"original").unwrap();
+    let (_dir, app, state) = test_app_with_state(mount.path());
+    let (cookie, csrf) = admin_cookie(&app).await;
+
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/v1/access/links",
+            r#"{"kind":"folder","drive_id":"photos","path":"forms","caps":"full"}"#,
+            Some(&cookie),
+            Some(&csrf),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let link: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let token = link["token"].as_str().unwrap().to_string();
+
+    let res = call(
+        &app,
+        json_req(
+            Method::POST,
+            &format!("/s/{token}/upload"),
+            r#"{"name":"rsvp.lunaform","size":11}"#,
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let up: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let upload_id = up["upload_id"].as_str().unwrap().to_string();
+
+    // Stage the form's delete after the session opened, as a concurrent
+    // delete would.
+    {
+        let conn = state.db.lock().unwrap();
+        files::note_trash_form_staging_state(
+            &conn,
+            "op-public-upload",
+            "photos",
+            "forms/rsvp.lunaform",
+            "forms/rsvp.lunaform",
+            "1-rsvp.lunaform",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    }
+    let mut chunk = HttpReq::builder()
+        .method(Method::PUT)
+        .uri(format!("/s/{token}/upload/{upload_id}"))
+        .header("content-type", "application/octet-stream")
+        .header("content-range", "bytes 0-10/11")
+        .body(Body::from("replacement"))
+        .unwrap();
+    chunk.extensions_mut().insert(ConnectInfo(CLIENT));
+    let res = call(&app, chunk).await;
+    assert_eq!(res.status(), 200);
+
+    let complete = |app: axum::Router, token: String, upload_id: String| async move {
+        call(
+            &app,
+            json_req(
+                Method::POST,
+                &format!("/s/{token}/upload/{upload_id}/complete?overwrite=1"),
+                "{}",
+                None,
+                None,
+            ),
+        )
+        .await
+    };
+    let res = complete(app.clone(), token.clone(), upload_id.clone()).await;
+    assert_eq!(
+        res.status(),
+        StatusCode::CONFLICT,
+        "a staged form must answer the retryable conflict, not its upload error"
+    );
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let err: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(err["code"].as_str(), Some("form_staging_busy"));
+    assert_eq!(
+        std::fs::read(mount.path().join("forms/rsvp.lunaform")).unwrap(),
+        b"original",
+        "the staged form was not overwritten"
+    );
+
+    // The session survived the refusal: clearing the staging journal lets
+    // the very same upload complete.
+    {
+        let conn = state.db.lock().unwrap();
+        conn.execute("DELETE FROM trash_form_staging", []).unwrap();
+    }
+    let res = complete(app, token, upload_id).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        std::fs::read(mount.path().join("forms/rsvp.lunaform")).unwrap(),
+        b"replacement"
+    );
+}

@@ -124,32 +124,71 @@ impl JailedFs {
         if case_insensitive_at(&self.root)
             && crate::files::fsrules::is_case_only_change(&src, &dest)
         {
-            crate::files::fsrules::rename_case_only(&src, &dest).map_err(io_to_fs)?;
-            // The rename keeps the parent's on-disk spelling and changes only
-            // the leaf's capitals. Private rows are keyed on real paths, so
-            // re-key them to the parent spelling actually left on disk; a
-            // differently spelled parent would hide every private child.
-            let root = self
-                .root
-                .canonicalize()
-                .unwrap_or_else(|_| self.root.clone());
-            let on_disk = src
-                .parent()
-                .ok_or(FsError::GeneralFailure)?
-                .join(dest.file_name().ok_or(FsError::GeneralFailure)?);
-            let to_book = on_disk
-                .strip_prefix(&root)
-                .map_err(|_| FsError::GeneralFailure)?
-                .to_string_lossy()
-                .into_owned();
-            crate::private::repath(&self.root, from_rel.trim_matches('/'), &to_book)
+            // Resolve the actual spelling of both endpoints first. Private
+            // rows are keyed on logical paths, but a private parent sits on
+            // disk under an opaque `.luna-` name: booking the on-disk path
+            // would key every descendant under that opaque name, and a
+            // listing by logical path would lose them. Translating the
+            // resolved disk paths back to logical paths keeps the rows (and
+            // a private child renamed here) findable by their real names.
+            let from_real = from_rel.trim_matches('/');
+            let to_real = to_rel.trim_matches('/');
+            let logical_from = crate::files::actual_logical_rel(&self.root, from_real)
+                .unwrap_or_else(|| from_real.to_string());
+            let logical_to = crate::files::actual_logical_dest(&self.root, to_real);
+            let src_actual = crate::files::actual_disk_path(&self.root, from_real)
+                .unwrap_or_else(|| src.clone());
+            if crate::private::item_at(&self.root, &logical_from).is_some() {
+                // The item itself is private: its disk name carries no
+                // logical spelling to recapitalize, so the entry stays put
+                // and only its row moves to the new capitals.
+                crate::private::repath(&self.root, &logical_from, &logical_to)
+                    .map_err(|_| FsError::GeneralFailure)?;
+                return Ok(());
+            }
+            let dest_parent = match to_real.rsplit_once('/') {
+                Some((parent, _)) if !parent.is_empty() => {
+                    crate::files::actual_disk_path(&self.root, parent).unwrap_or_else(|| {
+                        dest.parent()
+                            .map(Path::to_path_buf)
+                            .unwrap_or_else(|| self.root.clone())
+                    })
+                }
+                _ => self
+                    .root
+                    .canonicalize()
+                    .unwrap_or_else(|_| self.root.clone()),
+            };
+            let disk_dest = dest_parent.join(
+                dest.file_name()
+                    .ok_or(FsError::GeneralFailure)?
+                    .to_os_string(),
+            );
+            crate::files::fsrules::rename_case_only(&src_actual, &disk_dest).map_err(io_to_fs)?;
+            crate::private::repath(&self.root, &logical_from, &logical_to)
                 .map_err(|_| FsError::GeneralFailure)?;
             return Ok(());
         }
         // A private item keeps its `.luna-` disk name; its real name
         // must be free of plain and private items alike.
         let (from_real, to_real) = (from_rel.trim_matches('/'), to_rel.trim_matches('/'));
-        let dest = match crate::private::disk_leaf(&self.root, from_real) {
+        // Private rows key on stored logical spellings, so resolve both
+        // endpoints to the spelling actually on disk before the move: a
+        // request whose capitals differ from the stored ancestor (or whose
+        // parent only resolves case-insensitively) must still find its rows.
+        let logical_from = crate::files::actual_logical_rel(&self.root, from_real)
+            .unwrap_or_else(|| from_real.to_string());
+        let logical_to = crate::files::actual_logical_dest(&self.root, to_real);
+        let dest = if case_insensitive_at(&self.root)
+            && let Some(parent) = dest.parent()
+            && let Ok(parent) = crate::files::fsrules::resolve_case_alias(parent)
+            && let Some(leaf) = dest.file_name()
+        {
+            parent.join(leaf)
+        } else {
+            dest
+        };
+        let dest = match crate::private::disk_leaf(&self.root, &logical_from) {
             Some(leaf) => {
                 if resolve_child_nofollow(&self.root, to_real).is_ok() {
                     return Err(FsError::Exists);
@@ -167,13 +206,89 @@ impl JailedFs {
         // dav-server deletes an overwritten destination first anyway.
         match crate::files::try_rename_move(&src, &dest).map_err(files_to_fs)? {
             true => {
-                crate::private::repath(&self.root, from_real, to_real)
+                crate::private::repath(&self.root, &logical_from, &logical_to)
                     .map_err(|_| FsError::GeneralFailure)?;
                 Ok(())
             }
             // A move inside one jail root cannot be cross-device.
             false => Err(FsError::GeneralFailure),
         }
+    }
+
+    /// Stage a file copy's bytes in a temp sibling of the destination,
+    /// without touching the destination address or creating a private row.
+    /// The caller installs the staged file with a no-overwrite move (see
+    /// `GrantFs::commit_staged_copy`); until then a failed stage cleans up
+    /// only its own temp file, so a concurrent winner at the destination
+    /// is never unlinked by this request's rollback.
+    fn stage_copy(&self, from_rel: &str, to_rel: &str) -> FsResult<StagedCopy> {
+        if is_reserved(from_rel) || is_reserved(to_rel) {
+            return Err(FsError::Forbidden);
+        }
+        check_dav_name(&self.root, to_rel)?;
+        let src = resolve_child_nofollow(&self.root, from_rel).map_err(Self::map_err)?;
+        let mut dest = resolve_for_create_nofollow(&self.root, to_rel).map_err(Self::map_err)?;
+        // On a case-insensitive drive the destination parent may be spelled
+        // with different capitals than the folder on disk; resolve it to
+        // the real folder so the staged file lands beside the entry it
+        // will replace (and the no-overwrite install meets a concurrent
+        // winner there instead of a lookalike path).
+        if case_insensitive_at(&self.root)
+            && let Some(parent) = dest.parent()
+            && let Ok(parent) = crate::files::fsrules::resolve_case_alias(parent)
+            && let Some(leaf) = dest.file_name()
+        {
+            dest = parent.join(leaf);
+        }
+        let to_real = to_rel.trim_matches('/');
+        let (dest_disk, private_row) =
+            match crate::private::item_at(&self.root, from_rel.trim_matches('/')) {
+                Some(item) => {
+                    let prefix =
+                        crate::private::prefix_of(&self.root).ok_or(FsError::GeneralFailure)?;
+                    let id = crate::private::new_id();
+                    let owner = self.actor.clone().unwrap_or(item.owner);
+                    let disk = dest.with_file_name(crate::private::disk_name(&prefix, &id));
+                    (disk, Some((id, owner, to_real.to_string())))
+                }
+                None => (dest, None),
+            };
+        let parent = dest_disk
+            .parent()
+            .ok_or(FsError::GeneralFailure)?
+            .to_path_buf();
+        let dir = Arc::new(open_temp_dir(&parent)?);
+        let temp_path = crate::files::temp_path_at(&self.root, &parent).map_err(files_to_fs)?;
+        let leaf = temp_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(FsError::GeneralFailure)?;
+        let mut handle = create_temp_at(&dir, leaf)?;
+        // From here until the staged copy is handed to its caller, any
+        // error removes only this temp file.
+        let guard = TempGuard::new(TempFile::new(temp_path, dir));
+        let mut src_file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&src)
+            .map_err(io_to_fs)?;
+        std::io::copy(&mut src_file, &mut handle).map_err(io_to_fs)?;
+        // Match fs::copy: the destination inherits the source's mode.
+        // (exFAT has no permission bits; the call is skipped there.)
+        let restricted = crate::files::fsrules::rules_at(&self.root).is_restricted();
+        if !restricted && let Ok(meta) = src_file.metadata() {
+            let _ = handle.set_permissions(meta.permissions());
+        }
+        handle.flush().map_err(io_to_fs)?;
+        if restricted {
+            handle.sync_all().map_err(io_to_fs)?;
+        }
+        Ok(StagedCopy {
+            temp: guard.disarm(),
+            dest_disk,
+            private_row,
+            installed: false,
+        })
     }
 }
 
@@ -219,6 +334,26 @@ pub struct GrantFs {
     /// rows and the drive mount once keeps that to one lock + a few reads
     /// per request instead of per entry.
     caps_ctx: Arc<Mutex<Option<Arc<CapsCtx>>>>,
+    /// An overwritten folder COPY destination parked in Trash (grants
+    /// deferred) while dav-server builds the replacement tree. Settled at
+    /// request teardown: committed (shares revoked) only when the whole
+    /// recursive copy succeeded, otherwise the partial tree is discarded
+    /// and the original restored with its shares intact.
+    copy_backup: Arc<Mutex<Option<DirCopyBackup>>>,
+    /// Any step of the recursive copy failed after its root was created.
+    copy_failed: Arc<Mutex<bool>>,
+}
+
+/// The destination a recursive folder COPY replaced, held in Trash with its
+/// grants deferred until the whole tree is known to have landed.
+struct DirCopyBackup {
+    /// Destination as dav-server spelled it in this request.
+    dest_rel: String,
+    /// Destination spelled as stored on disk, captured before the move to
+    /// Trash; revocation and restore key on this spelling.
+    stored_rel: String,
+    /// Each entry flushed to Trash, as `(stored path, trash path)` pairs.
+    moved: Vec<(String, String)>,
 }
 
 /// Everything a caps evaluation needs beyond the path itself — resolved
@@ -255,6 +390,8 @@ impl GrantFs {
             method: None,
             write_gate: WriteGate::default(),
             caps_ctx: Arc::new(Mutex::new(None)),
+            copy_backup: Arc::new(Mutex::new(None)),
+            copy_failed: Arc::new(Mutex::new(false)),
         }
     }
 
@@ -656,9 +793,15 @@ impl GrantFs {
             {
                 continue;
             }
-            let trash = self.delete_to_trash_with_conn_inner(conn, &t, defer_revoke)?;
+            // Capture the replaced entry's stored path before it moves: on
+            // a case-insensitive drive the request may spell the same entry
+            // with different capitals than the grants and share links store,
+            // and revoking under the request spelling would miss them.
+            let stored =
+                crate::files::actual_logical_rel(&self.inner.root, &t).unwrap_or_else(|| t.clone());
+            let trash = self.delete_to_trash_with_conn_inner(conn, &stored, defer_revoke)?;
             trashed.push(t.clone());
-            moves.push((t, trash));
+            moves.push((stored, trash));
         }
         if let Ok(mut pending) = self.pending_removes.lock() {
             pending.retain(|r| !trashed.iter().any(|d| crate::access::path_contains(d, r)));
@@ -708,7 +851,11 @@ impl GrantFs {
         rel: &str,
         defer_revoke: bool,
     ) -> FsResult<String> {
-        let subject = rel.to_string();
+        // Trash provenance and (non-deferred) revocation key on the stored
+        // spelling of the entry actually being moved, not the request's
+        // capitals for it.
+        let subject = crate::files::actual_logical_rel(&self.inner.root, rel)
+            .unwrap_or_else(|| rel.to_string());
         let trash = if defer_revoke {
             crate::files::delete_to_trash_deferring_revoke(conn, &self.drive_id, &subject)
         } else {
@@ -716,7 +863,7 @@ impl GrantFs {
         }
         .map_err(files_to_fs)?;
         if let Some(cache) = &self.cache {
-            self.invalidate_for(cache, rel);
+            self.invalidate_for(cache, &subject);
             // The entry lands under the drive's real trash dir — its cached
             // listing stales the same way the origin's did.
             let trash = crate::files::real_rel(&self.inner.root, crate::files::TRASH_API_ALIAS);
@@ -747,24 +894,126 @@ impl GrantFs {
         }
     }
 
-    /// Clear a partial COPY left at `rel` when the copy failed mid-write.
-    /// `JailedFs::copy` creates the destination with `create_new`, so a failed
-    /// stream leaves an empty or half-written file (and, for a private source,
-    /// a fresh private row) at the address the old entry just vacated.
-    fn discard_partial_copy(&self, rel: &str) {
-        let real = rel.trim_matches('/');
-        let Ok(mut dest) = self.inner.create_path(real) else {
-            return;
-        };
-        if let Some(item) = crate::private::item_at(&self.inner.root, real)
-            && let Some(prefix) = crate::private::prefix_of(&self.inner.root)
-        {
-            dest = dest.with_file_name(crate::private::disk_name(&prefix, &item.id));
-            let _ = std::fs::remove_file(&dest);
-            let _ = crate::private::remove(&self.inner.root, real);
-        } else {
-            let _ = std::fs::remove_file(&dest);
+    /// Revoke the replaced destination's grants after an overwrite landed.
+    /// `moved` carries each flushed entry's stored path (captured before it
+    /// moved to Trash); the request's own spelling is revoked too, so a
+    /// grant stored under either spelling of the same entry dies with it.
+    fn revoke_replaced_destination(
+        &self,
+        conn: &rusqlite::Connection,
+        moved: &[(String, String)],
+        request_rel: &str,
+    ) {
+        let mut subjects: Vec<&str> = moved.iter().map(|(stored, _)| stored.as_str()).collect();
+        if !subjects.contains(&request_rel) {
+            subjects.push(request_rel);
         }
+        for subject in subjects {
+            if let Err(e) = crate::access::drop_subjects_under(conn, &self.drive_id, subject) {
+                tracing::warn!(error = ?e, "could not revoke a replaced destination's grants");
+            }
+        }
+    }
+
+    fn mark_copy_failed(&self) {
+        if let Ok(mut failed) = self.copy_failed.lock() {
+            *failed = true;
+        }
+    }
+
+    fn copy_backup_active(&self) -> bool {
+        self.copy_backup
+            .lock()
+            .map(|backup| backup.is_some())
+            .unwrap_or(false)
+    }
+
+    /// Remove the partial replacement tree a failed recursive COPY built at
+    /// the destination, including the private rows its copied private items
+    /// created. The disk path is captured before any row goes, while the
+    /// private disk names are still resolvable.
+    fn discard_copy_tree(&self, backup: &DirCopyBackup) {
+        let disk = crate::files::actual_disk_path(&self.inner.root, &backup.dest_rel)
+            .or_else(|| crate::files::actual_disk_path(&self.inner.root, &backup.stored_rel));
+        if let Some(disk) = disk {
+            let canon = self
+                .inner
+                .root
+                .canonicalize()
+                .unwrap_or_else(|_| self.inner.root.clone());
+            if disk.starts_with(&canon) {
+                match std::fs::symlink_metadata(&disk) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        let _ = std::fs::remove_file(&disk);
+                    }
+                    Ok(meta) if meta.is_dir() => {
+                        let _ = std::fs::remove_dir_all(&disk);
+                    }
+                    Ok(_) => {
+                        let _ = std::fs::remove_file(&disk);
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        let _ = crate::private::remove_under(&self.inner.root, &backup.dest_rel);
+        if backup.stored_rel != backup.dest_rel {
+            let _ = crate::private::remove_under(&self.inner.root, &backup.stored_rel);
+        }
+        if let Some(cache) = &self.cache {
+            self.invalidate_for(cache, &backup.dest_rel);
+            if backup.stored_rel != backup.dest_rel {
+                self.invalidate_for(cache, &backup.stored_rel);
+            }
+        }
+    }
+
+    /// Settle a recursive folder COPY at request teardown, when the whole
+    /// tree is known: commit the parked destination (revoke its shares) only
+    /// if no step failed, otherwise discard the partial replacement and put
+    /// the original folder back with its shares intact. Returns whether a
+    /// backup was settled.
+    fn settle_dir_copy_backup(&self) -> bool {
+        let backup = match self.copy_backup.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(_) => None,
+        };
+        let Some(backup) = backup else {
+            return false;
+        };
+        let failed = self.copy_failed.lock().map(|guard| *guard).unwrap_or(true)
+            || self
+                .delete_aborted
+                .lock()
+                .map(|guard| *guard)
+                .unwrap_or(false);
+        if !failed {
+            // Only a destination that was actually replaced has shares to
+            // revoke; a brand-new folder keeps any grants pre-created for
+            // its path.
+            if !backup.moved.is_empty() {
+                match self.db.lock() {
+                    Ok(conn) => {
+                        self.revoke_replaced_destination(&conn, &backup.moved, &backup.dest_rel)
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = ?e, "could not revoke a replaced COPY destination's grants");
+                    }
+                }
+            }
+            return true;
+        }
+        // Nothing buffered in this request may land in Trash now, and the
+        // partial destination tree must go before the original returns.
+        self.abort_removes();
+        self.discard_copy_tree(&backup);
+        match self.db.lock() {
+            Ok(conn) => self.restore_destination(&conn, &backup.moved),
+            Err(e) => {
+                tracing::warn!(error = ?e, "could not restore a COPY destination");
+            }
+        }
+        true
     }
 
     /// Shares follow the file: retarget member/link subject rows from
@@ -810,6 +1059,13 @@ impl GrantFs {
         // deletes the destination first, which is the very file being
         // renamed. Drop those pending deletes and rename in place.
         let real_from = crate::files::real_rel(&self.inner.root, &from_rel).into_owned();
+        // Shares key on stored spellings: resolve both endpoints to the
+        // spelling actually on disk before anything moves, so retargeting
+        // them after the rename finds the rows this request's capitals
+        // may differ from.
+        let stored_from = crate::files::actual_logical_rel(&self.inner.root, &from_rel)
+            .unwrap_or_else(|| from_rel.clone());
+        let stored_to = crate::files::actual_logical_dest(&self.inner.root, &to_rel);
         {
             let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
             if crate::files::form_delete_staging_pending(&conn, &self.drive_id, &real_from, None)
@@ -861,14 +1117,14 @@ impl GrantFs {
                 return Err(e);
             }
             // The rename landed. The replaced destination's shares die now,
-            // before the source's shares follow it to the new path.
-            if !moved.is_empty()
-                && let Err(e) = crate::access::drop_subjects_under(&conn, &self.drive_id, &to_rel)
-            {
-                tracing::warn!(error = ?e, "could not revoke a replaced MOVE destination's grants");
+            // before the source's shares follow it to the new path. Revoke
+            // under the stored path captured before the flush moved it, not
+            // this request's spelling of the destination.
+            if !moved.is_empty() {
+                self.revoke_replaced_destination(&conn, &moved, &to_rel);
             }
         }
-        self.repath(&from_rel, &to_rel)?;
+        self.repath(&stored_from, &stored_to)?;
         self.note_landed(&from_rel);
         self.note_landed(&to_rel);
         Ok(())
@@ -911,23 +1167,73 @@ impl GrantFs {
             }
             moved
         };
-        // Do not hold the DB lock while the body is copied. On failure remove
-        // whatever the copy left at the address, then put the trashed
-        // destination back; a full drive must not cost the person the file
-        // they meant to replace.
-        if let Err(e) = self.inner.copy(from, to).await {
-            self.discard_partial_copy(&to_rel);
+        // Do not hold the DB lock while the body is copied, and never copy
+        // onto the destination address itself: stage the bytes in a temp
+        // sibling first. A concurrent write that won the destination while
+        // the lock was released must survive a failed copy -- cleanup may
+        // only ever remove this request's own staged file.
+        let mut staged = match self.inner.stage_copy(&from_rel, &to_rel) {
+            Ok(staged) => staged,
+            Err(e) => {
+                let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
+                self.restore_destination(&conn, &moved);
+                return Err(e);
+            }
+        };
+        if let Err(e) = self.commit_staged_copy(&mut staged, &to_rel, &moved) {
+            staged.discard();
             let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
             self.restore_destination(&conn, &moved);
             return Err(e);
         }
-        if !moved.is_empty() {
-            let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
-            if let Err(e) = crate::access::drop_subjects_under(&conn, &self.drive_id, &to_rel) {
-                tracing::warn!(error = ?e, "could not revoke a replaced COPY destination's grants");
-            }
-        }
         self.note_landed(&to_rel);
+        Ok(())
+    }
+
+    /// Install a staged copy at its destination under the DB lock, so the
+    /// destination-free check, the private row for a private source and the
+    /// no-overwrite install are one critical section against other writers
+    /// that take the same lock. Revokes the replaced destination's grants
+    /// (under the stored paths captured before it moved to Trash) only once
+    /// the copy has landed.
+    fn commit_staged_copy(
+        &self,
+        staged: &mut StagedCopy,
+        to_rel: &str,
+        moved: &[(String, String)],
+    ) -> FsResult<()> {
+        let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
+        self.require_dest_free(to_rel)?;
+        let to_real = to_rel.trim_matches('/');
+        if crate::private::item_at(&self.inner.root, to_real).is_some() {
+            return Err(FsError::Exists);
+        }
+        let real = crate::files::real_rel(&self.inner.root, to_real).into_owned();
+        if crate::files::form_delete_staging_pending(&conn, &self.drive_id, &real, None)
+            .map_err(files_to_fs)?
+        {
+            return Err(FsError::Forbidden);
+        }
+        let created_row = staged.private_row.clone();
+        if let Some((id, owner, path)) = &created_row {
+            crate::private::create_with_id(&self.inner.root, path, owner, id)
+                .map_err(|_| FsError::GeneralFailure)?;
+        }
+        if let Err(e) = crate::files::install_temp(&staged.temp.path, &staged.dest_disk, false) {
+            // Only the row this commit created may be withdrawn, and only
+            // while it still names this copy's id.
+            if let Some((id, _, path)) = &created_row
+                && crate::private::item_at(&self.inner.root, path)
+                    .is_some_and(|item| item.id == *id)
+            {
+                let _ = crate::private::remove(&self.inner.root, path);
+            }
+            return Err(files_to_fs(e));
+        }
+        staged.installed = true;
+        if !moved.is_empty() {
+            self.revoke_replaced_destination(&conn, moved, to_rel);
+        }
         Ok(())
     }
 
@@ -935,6 +1241,7 @@ impl GrantFs {
         let result = self.copy_checked(from, to).await;
         if result.is_err() {
             self.abort_removes();
+            self.mark_copy_failed();
         }
         result
     }
@@ -990,6 +1297,13 @@ impl Drop for GrantFs {
     /// DELETE lands as one trash entry instead of per-child litter.
     /// `GrantFs` is built per request, so this runs at request teardown.
     fn drop(&mut self) {
+        // A folder COPY that parked its overwritten destination settles
+        // here, before any buffered-remove handling: the whole recursive
+        // copy is known by teardown, so commit its shares or restore the
+        // original folder (see `settle_dir_copy_backup`).
+        if self.settle_dir_copy_backup() {
+            return;
+        }
         // A refused DELETE was already reported to the caller through
         // `buffer_remove`; teardown must not partially delete its subtree.
         if self
@@ -1317,6 +1631,37 @@ impl Drop for TempGuard {
         if self.armed {
             self.temp.remove();
         }
+    }
+}
+
+/// A COPY's bytes staged beside their destination, not yet installed. Owns
+/// the temp file until the no-overwrite install moves it onto `dest_disk`
+/// (or `discard` removes it); the destination address is never touched
+/// while staged, so rolling a failed copy back cannot unlink a file a
+/// concurrent request created there. `private_row` is `(id, owner, path)`
+/// for a copy of a private source: the row is created at install time,
+/// under the same lock, never before.
+struct StagedCopy {
+    temp: TempFile,
+    dest_disk: PathBuf,
+    private_row: Option<(String, String, String)>,
+    installed: bool,
+}
+
+impl StagedCopy {
+    /// Remove this request's staged temp file. Never touches the
+    /// destination address.
+    fn discard(&mut self) {
+        if !self.installed {
+            self.temp.remove();
+            self.installed = true;
+        }
+    }
+}
+
+impl Drop for StagedCopy {
+    fn drop(&mut self) {
+        self.discard();
     }
 }
 
@@ -1986,8 +2331,21 @@ impl DavFileSystem for GrantFs {
             {
                 *root = Some(rel.clone());
             }
-            self.require_browse(&rel)?;
-            let stream = self.inner.read_dir(path, meta).await?;
+            if let Err(e) = self.require_browse(&rel) {
+                if self.copy_backup_active() {
+                    self.mark_copy_failed();
+                }
+                return Err(e);
+            }
+            let stream = match self.inner.read_dir(path, meta).await {
+                Ok(stream) => stream,
+                Err(e) => {
+                    if self.copy_backup_active() {
+                        self.mark_copy_failed();
+                    }
+                    return Err(e);
+                }
+            };
             // Filter to grant-visible children; traversal-waypoint ancestors
             // are listed but report masked metadata.
             use futures_util::StreamExt;
@@ -2004,7 +2362,12 @@ impl DavFileSystem for GrantFs {
                                 .push(Ok(Box::new(WaypointEntry(ent)) as Box<dyn DavDirEntry>)),
                         }
                     }
-                    Err(e) => entries.push(Err(e)),
+                    Err(e) => {
+                        if self.copy_backup_active() {
+                            self.mark_copy_failed();
+                        }
+                        entries.push(Err(e));
+                    }
                 }
             }
             Ok(Box::pin(futures_util::stream::iter(entries)) as FsStream<Box<dyn DavDirEntry>>)
@@ -2021,8 +2384,24 @@ impl DavFileSystem for GrantFs {
             if let Ok(mut paths) = self.inspected.lock() {
                 paths.insert(rel.clone());
             }
-            let caps = self.browse_caps(&rel)?;
-            let meta = self.inner.symlink_metadata(path).await?;
+            let caps = match self.browse_caps(&rel) {
+                Ok(caps) => caps,
+                Err(e) => {
+                    if self.copy_backup_active() {
+                        self.mark_copy_failed();
+                    }
+                    return Err(e);
+                }
+            };
+            let meta = match self.inner.symlink_metadata(path).await {
+                Ok(meta) => meta,
+                Err(e) => {
+                    if self.copy_backup_active() {
+                        self.mark_copy_failed();
+                    }
+                    return Err(e);
+                }
+            };
             if caps & CAP_VIEW == CAP_VIEW {
                 Ok(meta)
             } else {
@@ -2048,11 +2427,65 @@ impl DavFileSystem for GrantFs {
                 return Err(FsError::Forbidden);
             }
             self.note_mutation();
-            self.flush_pending_under(&rel)?;
-            self.require_cap(&rel, CAP_UPLOAD)?;
-            self.inner.create_dir(path).await?;
-            self.note_landed(&rel);
-            Ok(())
+            // The root of a folder COPY: park the overwritten destination
+            // in Trash with its grants deferred instead of revoking it
+            // here. dav-server builds the replacement tree next, child by
+            // child; only when the whole copy has succeeded (request
+            // teardown, see `settle_dir_copy_backup`) may the original's
+            // shares die. A failed mkdir or child copy restores the
+            // original folder instead of leaving it in Trash beside a
+            // partial tree.
+            let is_copy_root = self
+                .inner
+                .copy
+                .as_ref()
+                .is_some_and(|(_, dst)| dst.trim_matches('/') == rel.trim_matches('/'));
+            if is_copy_root {
+                self.require_cap(&rel, CAP_UPLOAD)?;
+                let stored_rel = crate::files::actual_logical_rel(&self.inner.root, &rel)
+                    .unwrap_or_else(|| rel.clone());
+                let moved = {
+                    let conn = self.db.lock().map_err(|_| FsError::GeneralFailure)?;
+                    self.flush_pending_under_with_conn_deferring_revoke(&conn, &rel)?
+                };
+                return match self.inner.create_dir(path).await {
+                    Ok(()) => {
+                        if let Ok(mut backup) = self.copy_backup.lock() {
+                            *backup = Some(DirCopyBackup {
+                                dest_rel: rel.clone(),
+                                stored_rel,
+                                moved,
+                            });
+                        }
+                        if let Ok(mut failed) = self.copy_failed.lock() {
+                            *failed = false;
+                        }
+                        self.note_landed(&rel);
+                        Ok(())
+                    }
+                    Err(e) => {
+                        // The mkdir itself failed: put the original back
+                        // now, with its grants (never revoked) intact.
+                        if let Ok(conn) = self.db.lock() {
+                            self.restore_destination(&conn, &moved);
+                        }
+                        self.mark_copy_failed();
+                        Err(e)
+                    }
+                };
+            }
+            let result = async {
+                self.flush_pending_under(&rel)?;
+                self.require_cap(&rel, CAP_UPLOAD)?;
+                self.inner.create_dir(path).await?;
+                self.note_landed(&rel);
+                Ok::<(), FsError>(())
+            }
+            .await;
+            if result.is_err() && self.copy_backup_active() {
+                self.mark_copy_failed();
+            }
+            result
         })
     }
 
@@ -3993,5 +4426,345 @@ mod tests {
             std::fs::read(fx.root.join("note.txt")).unwrap(),
             b"original"
         );
+    }
+
+    /// A COPY stages its bytes beside the destination and installs them
+    /// with a no-overwrite move. If a concurrent write wins the destination
+    /// while the body is being staged, the commit refuses and cleanup
+    /// removes only this request's temp file -- never the winner's file.
+    #[tokio::test]
+    async fn grantfs_staged_copy_commit_never_deletes_a_concurrent_winner() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("docs")).unwrap();
+        std::fs::create_dir_all(fx.root.join("drop")).unwrap();
+        std::fs::write(fx.root.join("docs/a.txt"), b"copy").unwrap();
+        grant(&fx, "sam", "drop/new.txt", CAP_VIEW);
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone());
+
+        let mut staged = fs.inner.stage_copy("docs/a.txt", "drop/new.txt").unwrap();
+        // Another request lands its file at the destination meanwhile.
+        std::fs::write(fx.root.join("drop/new.txt"), b"winner").unwrap();
+        assert_eq!(
+            fs.commit_staged_copy(&mut staged, "drop/new.txt", &[]),
+            Err(FsError::Exists)
+        );
+        staged.discard();
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("drop/new.txt")).unwrap(),
+            b"winner",
+            "the concurrent winner must survive the failed copy"
+        );
+        assert!(
+            member_paths(&fx, "sam").contains(&"drop/new.txt".to_string()),
+            "a refused commit must not revoke the winner's grant"
+        );
+        let names: Vec<String> = std::fs::read_dir(fx.root.join("drop"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["new.txt".to_string()], "no staged temp is left");
+    }
+
+    /// A recursive folder COPY that fails on a child must put the original
+    /// folder back with its shares intact and leave no partial tree. The
+    /// `bad:name` child is refused by the forced exFAT name rules after the
+    /// destination root was already created.
+    #[tokio::test]
+    async fn grantfs_failed_recursive_copy_restores_the_original_folder() {
+        let fx = fixture();
+        force_exfat(&fx);
+        std::fs::create_dir_all(fx.root.join("src")).unwrap();
+        std::fs::create_dir_all(fx.root.join("dest")).unwrap();
+        std::fs::write(fx.root.join("src/f.txt"), b"new").unwrap();
+        std::fs::write(fx.root.join("src/bad:name.txt"), b"bad").unwrap();
+        std::fs::write(fx.root.join("dest/old.txt"), b"old").unwrap();
+        grant(&fx, "sam", "dest", CAP_VIEW);
+        link(&fx, "dest-folder-link", "dest");
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), "dest".into())));
+
+        // Same order as dav-server: source metadata, destination walk, root
+        // create, then the children one by one.
+        fs.symlink_metadata(&davpath("src")).await.unwrap();
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("dest"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("dest/old.txt")).await.unwrap();
+        fs.remove_dir(&davpath("dest")).await.unwrap();
+        fs.create_dir(&davpath("dest")).await.unwrap();
+        fs.copy(&davpath("src/f.txt"), &davpath("dest/f.txt"))
+            .await
+            .unwrap();
+        assert!(
+            fs.copy(&davpath("src/bad:name.txt"), &davpath("dest/bad:name.txt"))
+                .await
+                .is_err()
+        );
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("dest/old.txt")).unwrap(),
+            b"old",
+            "the original folder must be restored"
+        );
+        assert!(
+            !fx.root.join("dest/f.txt").exists(),
+            "no partial replacement tree may remain"
+        );
+        assert!(
+            trash_entries(&fx.root).is_empty(),
+            "the original folder must not be left in Trash"
+        );
+        assert!(
+            member_paths(&fx, "sam").contains(&"dest".to_string()),
+            "a failed COPY must keep the destination's member grant"
+        );
+        {
+            let conn = fx.db.lock().unwrap();
+            assert!(
+                crate::db::get_access_link(&conn, "dest-folder-link")
+                    .unwrap()
+                    .is_some(),
+                "a failed COPY must keep the destination's share link"
+            );
+        }
+        assert!(fx.root.join("src/f.txt").exists());
+    }
+
+    /// The same recursive COPY succeeding replaces the destination: the
+    /// parked original stays in Trash as one entry and its shares are
+    /// revoked when the request settles.
+    #[tokio::test]
+    async fn grantfs_successful_recursive_copy_replaces_the_original_folder() {
+        let fx = fixture();
+        std::fs::create_dir_all(fx.root.join("src")).unwrap();
+        std::fs::create_dir_all(fx.root.join("dest")).unwrap();
+        std::fs::write(fx.root.join("src/f.txt"), b"new").unwrap();
+        std::fs::write(fx.root.join("dest/old.txt"), b"old").unwrap();
+        grant(&fx, "sam", "dest", CAP_VIEW);
+        link(&fx, "dest-folder-link", "dest");
+        let fs = GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone())
+            .with_method("COPY")
+            .with_copy(Some(("src".into(), "dest".into())));
+
+        fs.symlink_metadata(&davpath("src")).await.unwrap();
+        use futures_util::StreamExt;
+        let mut listed = fs
+            .read_dir(&davpath("dest"), ReadDirMeta::DataSymlink)
+            .await
+            .unwrap();
+        while listed.next().await.is_some() {}
+        fs.remove_file(&davpath("dest/old.txt")).await.unwrap();
+        fs.remove_dir(&davpath("dest")).await.unwrap();
+        fs.create_dir(&davpath("dest")).await.unwrap();
+        fs.copy(&davpath("src/f.txt"), &davpath("dest/f.txt"))
+            .await
+            .unwrap();
+        assert!(
+            member_paths(&fx, "sam").contains(&"dest".to_string()),
+            "the original's shares stay deferred until the copy settles"
+        );
+        drop(fs);
+
+        assert_eq!(std::fs::read(fx.root.join("dest/f.txt")).unwrap(), b"new");
+        assert!(!fx.root.join("dest/old.txt").exists());
+        let entries = trash_entries(&fx.root);
+        assert_eq!(entries.len(), 1, "the original folder is one trash entry");
+        assert!(entries[0].ends_with("-dest"));
+        assert!(
+            !member_paths(&fx, "sam").contains(&"dest".to_string()),
+            "a successful COPY must revoke the replaced folder's grant"
+        );
+        {
+            let conn = fx.db.lock().unwrap();
+            assert!(
+                crate::db::get_access_link(&conn, "dest-folder-link")
+                    .unwrap()
+                    .is_none(),
+                "a successful COPY must revoke the replaced folder's share link"
+            );
+        }
+    }
+
+    /// A case-only rename beneath a private folder must key private
+    /// descendants (and a private child renamed itself) by logical path,
+    /// not by the parent folder's opaque disk name.
+    #[tokio::test]
+    async fn grantfs_case_only_rename_beneath_a_private_folder_keeps_private_children() {
+        let fx = fixture();
+        force_exfat(&fx);
+        {
+            let conn = fx.db.lock().unwrap();
+            crate::db::insert_user(&conn, "admin-1", "admin", "Admin", "hash", "admin").unwrap();
+            crate::db::insert_user(&conn, "sam", "sam", "Sam", "hash", "user").unwrap();
+            crate::files::mkdir_as(&conn, &fx.drive_id, "Vault", Some("admin-1")).unwrap();
+        }
+        let prefix = crate::private::prefix_of(&fx.root).unwrap();
+        let vault_disk = fx
+            .root
+            .join(crate::private::disk_leaf(&fx.root, "Vault").unwrap());
+        std::fs::create_dir_all(vault_disk.join("Inner")).unwrap();
+        std::fs::write(vault_disk.join("Inner/plain.txt"), b"plain").unwrap();
+        crate::private::create_with_id(&fx.root, "Vault/Inner/secret.txt", "admin-1", "secret-id")
+            .unwrap();
+        std::fs::write(
+            vault_disk
+                .join("Inner")
+                .join(crate::private::disk_name(&prefix, "secret-id")),
+            b"secret",
+        )
+        .unwrap();
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("MOVE");
+
+        fs.symlink_metadata(&davpath("Vault/Inner")).await.unwrap();
+        fs.remove_file(&davpath("Vault/INNER/plain.txt"))
+            .await
+            .unwrap();
+        fs.remove_dir(&davpath("Vault/INNER")).await.unwrap();
+        fs.rename(&davpath("Vault/Inner"), &davpath("Vault/INNER"))
+            .await
+            .unwrap();
+
+        assert!(
+            crate::private::item_at(&fx.root, "Vault/INNER/secret.txt").is_some(),
+            "the private child must be re-keyed under the logical parent"
+        );
+        assert!(crate::private::item_at(&fx.root, "Vault/Inner/secret.txt").is_none());
+        assert!(
+            crate::private::children_of(&fx.root, "Vault/INNER")
+                .values()
+                .any(|item| item.path == "Vault/INNER/secret.txt"),
+            "listing the renamed folder by logical path must find its private child"
+        );
+        assert_eq!(
+            std::fs::read(vault_disk.join("INNER/plain.txt")).unwrap(),
+            b"plain"
+        );
+
+        // The private child itself, renamed case-only: its disk entry keeps
+        // its opaque name and only its row takes the new capitals.
+        fs.symlink_metadata(&davpath("Vault/INNER/secret.txt"))
+            .await
+            .unwrap();
+        fs.remove_file(&davpath("Vault/INNER/SECRET.txt"))
+            .await
+            .unwrap();
+        fs.rename(
+            &davpath("Vault/INNER/secret.txt"),
+            &davpath("Vault/INNER/SECRET.txt"),
+        )
+        .await
+        .unwrap();
+        assert!(
+            crate::private::item_at(&fx.root, "Vault/INNER/SECRET.txt").is_some(),
+            "the private child itself must keep its row under the new capitals"
+        );
+        assert!(crate::private::item_at(&fx.root, "Vault/INNER/secret.txt").is_none());
+        assert_eq!(
+            std::fs::read(
+                fx.root
+                    .join(crate::private::disk_rel(&fx.root, "Vault/INNER/SECRET.txt"))
+            )
+            .unwrap(),
+            b"secret"
+        );
+        drop(fs);
+        assert!(trash_entries(&fx.root).is_empty());
+    }
+
+    /// An overwrite MOVE whose request spells the destination with
+    /// different capitals than the stored entry must still revoke the
+    /// replaced entry's grants and share links.
+    #[tokio::test]
+    async fn grantfs_move_over_a_differently_cased_destination_revokes_its_shares() {
+        let fx = fixture();
+        force_exfat(&fx);
+        std::fs::create_dir(fx.root.join("Drop")).unwrap();
+        std::fs::write(fx.root.join("Drop/Existing.txt"), b"old").unwrap();
+        std::fs::write(fx.root.join("src.txt"), b"new").unwrap();
+        grant(&fx, "sam", "Drop/Existing.txt", CAP_VIEW);
+        link(&fx, "cased-dest-link", "Drop/Existing.txt");
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("MOVE");
+
+        fs.symlink_metadata(&davpath("src.txt")).await.unwrap();
+        fs.remove_file(&davpath("drop/existing.txt")).await.unwrap();
+        fs.rename(&davpath("src.txt"), &davpath("drop/existing.txt"))
+            .await
+            .unwrap();
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("Drop/existing.txt")).unwrap(),
+            b"new"
+        );
+        assert!(
+            !member_paths(&fx, "sam").contains(&"Drop/Existing.txt".to_string()),
+            "the replaced entry's stored grant must be revoked"
+        );
+        {
+            let conn = fx.db.lock().unwrap();
+            assert!(
+                crate::db::get_access_link(&conn, "cased-dest-link")
+                    .unwrap()
+                    .is_none(),
+                "the replaced entry's stored share link must be revoked"
+            );
+        }
+        let entries = trash_entries(&fx.root);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].ends_with("-Existing.txt"), "{entries:?}");
+    }
+
+    /// The COPY twin of the differently cased overwrite: the staged copy
+    /// lands on the same entry and its stored shares die with the original.
+    #[tokio::test]
+    async fn grantfs_copy_over_a_differently_cased_destination_revokes_its_shares() {
+        let fx = fixture();
+        force_exfat(&fx);
+        std::fs::create_dir(fx.root.join("Drop")).unwrap();
+        std::fs::write(fx.root.join("Drop/Existing.txt"), b"old").unwrap();
+        std::fs::write(fx.root.join("src.txt"), b"new").unwrap();
+        grant(&fx, "sam", "Drop/Existing.txt", CAP_VIEW);
+        link(&fx, "cased-dest-link", "Drop/Existing.txt");
+        let fs =
+            GrantFs::new(&fx.root, admin(), fx.drive_id.clone(), fx.db.clone()).with_method("COPY");
+
+        fs.symlink_metadata(&davpath("src.txt")).await.unwrap();
+        fs.remove_file(&davpath("drop/existing.txt")).await.unwrap();
+        fs.copy(&davpath("src.txt"), &davpath("drop/existing.txt"))
+            .await
+            .unwrap();
+        drop(fs);
+
+        assert_eq!(
+            std::fs::read(fx.root.join("Drop/existing.txt")).unwrap(),
+            b"new"
+        );
+        assert_eq!(std::fs::read(fx.root.join("src.txt")).unwrap(), b"new");
+        assert!(
+            !member_paths(&fx, "sam").contains(&"Drop/Existing.txt".to_string()),
+            "the replaced entry's stored grant must be revoked"
+        );
+        {
+            let conn = fx.db.lock().unwrap();
+            assert!(
+                crate::db::get_access_link(&conn, "cased-dest-link")
+                    .unwrap()
+                    .is_none(),
+                "the replaced entry's stored share link must be revoked"
+            );
+        }
+        let entries = trash_entries(&fx.root);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].ends_with("-Existing.txt"), "{entries:?}");
     }
 }
