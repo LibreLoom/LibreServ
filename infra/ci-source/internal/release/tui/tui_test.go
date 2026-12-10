@@ -25,7 +25,7 @@ func TestHomeShowsUnitsFeedsAndUnfinished(t *testing.T) {
 	h := newHarness(t)
 	h.start()
 	v := h.wantView("LibreServ release", "main · fe58182 · clean", "sol", "0.9.2", "14 commits", "0.4.1-beta.2",
-		"Unfinished cuts", "luna 0.4.1-beta.3 (beta) stopped before upload", "Secrets", "1/3 ready", "Podman", "5.6.1 rootless", "system keyring")
+		"Unfinished cuts", "luna 0.4.1-beta.3 (beta) stopped before upload", "Secrets", "2/4 ready", "Podman", "5.6.1 rootless", "system keyring")
 	show(t, "home", v)
 	if !strings.Contains(v, "b build") {
 		t.Fatal("actions missing")
@@ -43,7 +43,7 @@ func TestVaultAskedOnceAtStart(t *testing.T) {
 	h.wantView("That passphrase is wrong")
 	h.typ("correct")
 	h.key("enter")
-	v := h.wantView("LibreServ release", "1/3 ready", "passphrase vault, unlocked")
+	v := h.wantView("LibreServ release", "2/4 ready", "passphrase vault, unlocked")
 	if strings.Contains(v, "Unlock the vault") {
 		t.Fatal("still asking")
 	}
@@ -330,6 +330,8 @@ func TestProtonScreen(t *testing.T) {
 	if !h.be.sec.proton.Enabled {
 		t.Fatal("not enabled")
 	}
+	// Rows are: enabled, Command, then one per slot.
+	h.key("down")
 	h.key("down")
 	h.key("enter")
 	h.typ("pass://Release/Forgejo/token")
@@ -344,6 +346,8 @@ func TestProtonScreenRejectsPastedValue(t *testing.T) {
 	h.start()
 	h.key("s")
 	h.key("p")
+	// Rows are: enabled, Command, then one per slot.
+	h.key("down")
 	h.key("down")
 	h.key("enter")
 	h.typ("hunter2hunter2")

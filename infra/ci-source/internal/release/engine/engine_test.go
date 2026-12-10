@@ -110,11 +110,14 @@ func TestBuildArgs(t *testing.T) {
 	}
 	line := strings.Join(args, " ")
 	host := filepath.Join(e.CacheDir(), "kernel-build")
-	for _, want := range []string{"build --layers", "--no-cache", "--volume " + host + ":/build",
-		"label=disable", "libreserv-release/luna-os:abc /d"} {
+	for _, want := range []string{"build --layers", "--tag " + img.Ref(), "--no-cache",
+		"--volume " + host + ":/build", "label=disable"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("missing %q in %s", want, line)
 		}
+	}
+	if got := args[len(args)-1]; got != img.Context {
+		t.Errorf("build context %q is not the last argument: %v", got, args)
 	}
 	if fi, err := os.Stat(host); err != nil || !fi.IsDir() {
 		t.Fatalf("build mount source was not created: %v", err)

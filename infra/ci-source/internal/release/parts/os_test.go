@@ -281,8 +281,26 @@ func TestOSSpecs(t *testing.T) {
 	}
 	os.MkdirAll(filepath.Join(b.SrcDir, "luna", "os"), 0o755)
 	osdir := filepath.Join(b.SrcDir, "luna", "os") + ":/luna/os:ro"
-	check("rootfs", rootfs, "luna-os", osdir, engine.VolumePrefix+"luna-os-rootfs:/rootfs", engine.VolumePrefix+"luna-os-cache:/cache", "/in/lunad:ro", "/in/console:ro", "/in/packs:ro", "LUNAD_BIN", "EXPECTED_EUROOFFICE_PACK_INPUTS="+wantPackInputs, "EXPECTED_PACK_CHECKSUMS="+wantPackSums, "ROOTFS_BUILD_ID="+wantBuildID)
-	check("image", image, "luna-os", osdir, engine.VolumePrefix+"luna-os-rootfs:/rootfs", b.PartOutDir("os")+":/out", "EXPECTED_EUROOFFICE_PACK_INPUTS="+wantPackInputs, "EXPECTED_PACK_CHECKSUMS="+wantPackSums, "EXPECTED_ROOTFS_BUILD_ID="+wantBuildID)
+	check("rootfs", rootfs, "luna-os", osdir, engine.VolumePrefix+"luna-os-rootfs:/rootfs", engine.VolumePrefix+"luna-os-cache:/cache", "/in/lunad:ro", "/in/console:ro", "/in/packs:ro", "LUNAD_BIN", "EXPECTED_EUROOFFICE_PACK_INPUTS", "EXPECTED_PACK_CHECKSUMS", "ROOTFS_BUILD_ID")
+	check("image", image, "luna-os", osdir, engine.VolumePrefix+"luna-os-rootfs:/rootfs", b.PartOutDir("os")+":/out", "EXPECTED_EUROOFFICE_PACK_INPUTS", "EXPECTED_PACK_CHECKSUMS", "EXPECTED_ROOTFS_BUILD_ID")
+	// Values travel in the private env file, never argv, so RunArgs carries the
+	// names only: check the values where the engine actually passes them.
+	for name, spec := range map[string]engine.RunSpec{"rootfs": rootfs, "image": image} {
+		for key, want := range map[string]string{
+			"EXPECTED_EUROOFFICE_PACK_INPUTS": wantPackInputs,
+			"EXPECTED_PACK_CHECKSUMS":         wantPackSums,
+		} {
+			if got := spec.Env[key]; got != want {
+				t.Errorf("%s %s = %q, want %q", name, key, got, want)
+			}
+		}
+	}
+	if got := rootfs.Env["ROOTFS_BUILD_ID"]; got != wantBuildID {
+		t.Errorf("rootfs ROOTFS_BUILD_ID = %q, want %q", got, wantBuildID)
+	}
+	if got := image.Env["EXPECTED_ROOTFS_BUILD_ID"]; got != wantBuildID {
+		t.Errorf("image EXPECTED_ROOTFS_BUILD_ID = %q, want %q", got, wantBuildID)
+	}
 	check("live", live, "luna-iso", osdir, engine.VolumePrefix+"luna-iso-cache:/cache", "LIVE_ONLY")
 	check("iso", iso, "luna-iso", osdir, payload+":/payload:ro", b.PartOutDir("installer")+":/out", engine.VolumePrefix+"luna-iso-cache:/cache")
 	if strings.Join(rootfs.Cmd, " ") != "sh /luna/os/build/rootfs.sh" || strings.Join(image.Cmd, " ") != "sh /luna/os/build/image.sh" ||
